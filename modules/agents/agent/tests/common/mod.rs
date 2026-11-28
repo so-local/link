@@ -75,7 +75,9 @@ pub fn own_machine(home: &Path) {
 }
 
 /// `lines` added to the agent policy of the machine whose home is `home`,
-/// a new file naming its schema as every file Link saves does.
+/// a new file naming its schema as every file Link saves does. Only the
+/// Linux suites set a policy.
+#[cfg(target_os = "linux")]
 pub fn add_policy(home: &Path, lines: &str) {
     let path = link_files::layout::Hidden::AgentPolicy.in_home(home);
     let kept = std::fs::read_to_string(&path).unwrap_or_else(|_| "schema = 1\n".into());
