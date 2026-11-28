@@ -38,6 +38,8 @@ pub(crate) struct Settings {
     idle_ms: u64,
     /// Your own browsers' profiles, under your home.
     pub own_profiles: Vec<String>,
+    /// Chromium's flags that keep it from calling Google's services.
+    pub quiet: Vec<String>,
     /// What a browser's line naming why it stopped holds.
     pub causes: Vec<String>,
     /// The keys `key` presses, by name.
@@ -152,6 +154,7 @@ mod tests {
         assert!(settings.pages_max > 0 && !settings.events.is_empty());
         assert!(settings.width > 0 && settings.height > 0);
         assert!(!settings.own_profiles.is_empty());
+        assert!(settings.quiet.iter().all(|flag| flag.starts_with("--")));
     }
 
     /// `key`'s declaration lists each key named here, and each modifier,

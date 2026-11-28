@@ -41,9 +41,12 @@ Chromium refuses its own sandbox.
 
 ### Chromium's flags
 
-It runs with `--disable-extensions`, and with `--use-mock-keychain` and `--password-store=basic`, so saved
-sign-ins stay in its profile rather than a system keychain its sandbox
-doesn't reach.
+It runs with `--disable-extensions`, and with `--use-mock-keychain` and
+`--password-store=basic`, so saved sign-ins stay in its profile rather
+than a system keychain its sandbox doesn't reach. The flags in
+`browser.toml`'s `quiet` stop its own calls to Google's services, such as
+component updates and autofill. The sandbox refuses each such call and
+pauses the browser's whole network after 30 refusals in a minute.
 
 ### Pages by conversation
 

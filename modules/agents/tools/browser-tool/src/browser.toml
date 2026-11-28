@@ -77,6 +77,25 @@ events = [
 # closed opens a new one at its next call.
 pages_max = 16
 
+# Chromium's flags that keep it from calling Google's services by itself:
+# component updates, autofill's server, search preconnects, metrics, sync
+# and the rest. The sandbox refuses each such call, as the agent's
+# internet hosts name none of them, and pauses the browser's whole
+# network after 30 refusals in a minute, its own pages' included.
+quiet = [
+  "--disable-component-update",
+  "--disable-features=AutofillServerCommunication,OptimizationHints,MediaRouter,Translate,PreconnectToSearch",
+  "--disable-domain-reliability",
+  "--disable-sync",
+  "--no-pings",
+  "--metrics-recording-only",
+  "--disable-client-side-phishing-detection",
+  "--disable-default-apps",
+  "--disable-search-engine-choice-screen",
+  "--disable-field-trial-config",
+  "--dns-prefetch-disable",
+]
+
 # What Chromium writes on the line that says why it stopped, which a
 # startup failure names before a crash's stack and registers bury it.
 causes = ["FATAL:", "Check failed", "Received signal", "ERROR:"]
