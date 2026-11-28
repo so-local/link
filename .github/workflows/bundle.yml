@@ -69,7 +69,7 @@ jobs:
         run: |
           matrix=$(for target in $TARGETS; do
             case $target in
-              *-apple-darwin) os=macos-14 ;;
+              *-apple-darwin) os=macos-26 ;;
               aarch64-unknown-linux-musl) os=ubuntu-24.04-arm ;;
               x86_64-unknown-linux-musl) os=ubuntu-24.04 ;;
               *) echo "no runner builds $target" >&2; exit 1 ;;

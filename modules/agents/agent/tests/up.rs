@@ -813,12 +813,15 @@ esac
 }
 
 /// A home that is a link starts its agent: every path under it is the
-/// one it leads to, as the sandbox binds it.
+/// one it leads to, as the sandbox binds it. The link is root's, as a
+/// system's own is (a distribution's `/home`): the sandbox refuses a grant
+/// through a link any other user owns, which could be pointed elsewhere,
+/// so only a test run as root makes a link it follows.
 #[cfg(target_os = "linux")]
 #[test]
 #[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
 fn a_home_that_is_a_link_starts() {
-    if !link_test_kit::gate::sandbox_with_landlock() {
+    if !link_test_kit::gate::sandbox_with_landlock() || !link_test_kit::gate::root() {
         return;
     }
     let root = TempDir::new("up-linked-home");

@@ -238,8 +238,9 @@ fn a_linux_browser_runs_without_its_own_sandbox_inside_links() {
     assert!(args.iter().any(|a| a == "--no-sandbox"), "{args:?}");
 }
 
-/// The browser keeps no extension and no system keychain: its saved
-/// sign-ins stay in its profile, which its sandbox writes.
+/// The browser keeps no extension and no system keychain, and calls no
+/// Google service by itself: its saved sign-ins stay in its profile,
+/// which its sandbox writes.
 #[test]
 fn the_browser_runs_without_extensions_or_the_systems_keychain() {
     let args = browser(&[]).argv(Path::new("/opt/chromium/chrome"));
@@ -247,6 +248,8 @@ fn the_browser_runs_without_extensions_or_the_systems_keychain() {
         "--disable-extensions",
         "--use-mock-keychain",
         "--password-store=basic",
+        "--disable-component-update",
+        "--disable-sync",
     ] {
         assert!(args.iter().any(|a| a == flag), "{flag}: {args:?}");
     }

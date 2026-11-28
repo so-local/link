@@ -100,9 +100,12 @@ fn what_bubblewrap_leaves_running_ends_with_its_stage() {
 
 /// Bubblewrap standing in, with a first process that ignores a stop, as a
 /// sandbox's process 1 does, and has started nothing yet: it reports it
-/// and waits for it, as bubblewrap does.
+/// and waits for it, as bubblewrap does. Once the stage has read the
+/// report (the pipe holds none of it), it says so in `read`, which any
+/// user sees: the stage is never dumpable, so its descriptors in `/proc`
+/// are root's alone to read.
 const SETTING_UP: &str = r#"#!/usr/bin/python3
-import os, signal, sys, time
+import fcntl, os, signal, struct, sys, termios, time
 args = sys.argv[1:]
 report = int(args[args.index("--info-fd") + 1])
 ready, told = os.pipe()
@@ -124,6 +127,13 @@ os.read(ready, 1)
 with open(os.path.join(os.path.dirname(sys.argv[0]), "child"), "w") as f:
     f.write(str(child))
 os.write(report, ('{"child-pid": %d}\n' % child).encode())
+waiting = lambda: struct.unpack("i", fcntl.ioctl(report, termios.FIONREAD, b"\0" * 4))[0]
+while waiting():
+    time.sleep(0.01)
+here = os.path.dirname(sys.argv[0])
+with open(os.path.join(here, "read.part"), "w") as f:
+    f.write("read")
+os.rename(os.path.join(here, "read.part"), os.path.join(here, "read"))
 os.close(report)
 os.waitpid(child, 0)
 "#;
@@ -151,20 +161,12 @@ fn a_stop_while_the_sandbox_sets_up_ends_it() {
         .arg(&bwrap)
         .args(["--new-session", "--", "/bin/true"]);
     let stage = ChildGroup::spawn(&mut command).unwrap();
-    // Once the stage holds the first process its report named (a pidfd).
+    // Once the stage has read bubblewrap's report, which names the first
+    // process.
     wait::eventually(
         "the stage to read bubblewrap's report",
         Duration::from_secs(10),
-        || {
-            std::fs::read_dir(format!("/proc/{}/fd", stage.id()))
-                .into_iter()
-                .flatten()
-                .flatten()
-                .any(|fd| {
-                    std::fs::read_link(fd.path())
-                        .is_ok_and(|to| to.to_string_lossy() == "anon_inode:[pidfd]")
-                })
-        },
+        || root.join("read").exists(),
     );
     let child: u32 = std::fs::read_to_string(root.join("child"))
         .unwrap()

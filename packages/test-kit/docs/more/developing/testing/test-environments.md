@@ -53,6 +53,16 @@ so each test names its users after itself and removes them however it
 ends. A test killed mid-run leaves its user, and the next run refuses to
 take it over: remove it with `userdel -r lnk-<name>`.
 
+### What Only Root Sees
+
+Root also passes checks an ordinary user can't. Link's processes that
+hold secrets make themselves non-dumpable, so only root reads their
+`/proc/<pid>/fd`. A test waits for an event its fixture shows, such as a
+file a stand-in writes, never for another process's descriptors. A
+symbolic link a test makes is root's only when root runs it. The sandbox
+follows only a root-owned link, so a test of a followed link uses
+`gate::root`.
+
 ### User Namespaces
 
 A command runner can wrap tests in a user namespace of its own. Link

@@ -217,8 +217,10 @@ fn real_temp() -> PathBuf {
 /// `parent`, when absolute and short enough that `name`'s folder in it
 /// ([`TempDir::under`]'s `lnk-t<pid>-<n>-<name>`) is a short folder.
 fn short_parent(parent: Option<PathBuf>, name: &str) -> Option<PathBuf> {
-    // `lnk-t`, a pid's 7 digits at most, a count and two dashes.
-    const NAMING: usize = 20;
+    // The separator, `lnk-t`, a pid's 7 digits at most, two dashes and a
+    // count's two hex digits: 17, counted exactly, since one more turned a
+    // CI account's `/home/runner/.cache` away and its tests fell to `/tmp`.
+    const NAMING: usize = 1 + 5 + 7 + 2 + 2;
     parent.filter(|p| p.is_absolute() && p.as_os_str().len() + NAMING + name.len() <= SHORT)
 }
 
@@ -312,9 +314,14 @@ mod tests {
         assert_eq!(short_parent(long, "runtime"), None);
         assert_eq!(short_parent(Some(".cache".into()), "runtime"), None);
         assert_eq!(short_parent(None, "runtime"), None);
+        // GitHub's runner account, whose tests fell to `/tmp` before.
+        let runner = || Some(PathBuf::from("/home/runner/.cache"));
+        assert_eq!(short_parent(runner(), "runtime"), runner());
         // What it makes there is a short folder, at the longest pid.
-        let made = format!("/home/me/.cache/lnk-t{}-ff-runtime", "9".repeat(7));
-        assert!(made.len() <= SHORT, "{made}");
+        for parent in ["/home/me/.cache", "/home/runner/.cache"] {
+            let made = format!("{parent}/lnk-t{}-ff-runtime", "9".repeat(7));
+            assert!(made.len() <= SHORT, "{made}");
+        }
     }
 
     #[test]

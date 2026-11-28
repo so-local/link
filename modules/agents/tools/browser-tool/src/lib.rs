@@ -403,6 +403,9 @@ impl Browser {
             "--mute-audio".into(),
             "--hide-scrollbars".into(),
         ]);
+        // What Chromium would ask of Google's services by itself, kept
+        // from the sandbox, which pauses after so many refusals.
+        argv.extend(crate::settings::get().quiet.iter().cloned());
         if !own_sandbox() {
             argv.push("--no-sandbox".into());
         }
