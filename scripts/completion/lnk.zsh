@@ -12,6 +12,7 @@ cloud:Commands: connect, disconnect, list, show
 env:Commands: approval, check, create, image, reset, setup
 help:Show Link'\''s commands or the help for one command
 issue:Commands: create
+loc:Commands: check, create, list, set
 location:Commands: check, create, list, set
 man:Commands: show
 manual:Commands: show
@@ -1243,7 +1244,7 @@ rotate:Give a webhook a new secret, printed once'
 import:Import the things in an archive on disk, each as a new one'
   'lnk archive export' '--all:Every thing here of every kind that exports
 --from:An archive kept as a folder, archive.toml at its top, to write as one .tar.gz [default name: the folder'\''s]
---select:The things to export, comma-separated, each as <kind>.<name>: agent.programmer,agent.work
+--select:The things to export, comma-separated, each as <kind>.<name>: agent.coder,agent.work
 --to:The archive to write, a new .tar.gz file [default: in `~/Link/Archive`]'
   'lnk archive import' '--select:Only these things, each as <kind>.<name>, or <kind>.<name>=<kind>.<new name> to import it under another name'
   'lnk box' 'check:Check a specification'\''s attachments in a cloud account, or plan it for a cloud of
@@ -1433,14 +1434,14 @@ signer:Commands: create, show'
   'lnk bundle show' '--json:Print the answer as JSON for other programs
 --root:Print only its folder, checked, for another program to use
 --signer:The signer it must be signed by: link, staging, or an allowed-signers file [default: Link'\''s signer, said either way]'
-  'lnk bundle signer' 'create:Make a signer of your own, kept in the Safe, to sign bundles by its name
-show:Show a signer of your own: its folder in the Safe and the line a machine trusts it by'
+  'lnk bundle signer' 'create:Make a signer of your own, kept in Link Safe, to sign bundles by its name
+show:Show a signer of your own: its folder in Link Safe and the line a machine trusts it by'
   'lnk bundle signer create' '--json:Print the answer as JSON for other programs'
   'lnk bundle signer show' '--json:Print the answer as JSON for other programs'
   'lnk cloud' 'connect:Connect an AWS or Google Cloud account, for buckets and boxes
-disconnect:Forget an account and its credential (deletes nothing in it)
+disconnect:Forget an account and its secret (deletes nothing in it)
 list:List the cloud accounts you connected
-show:Show a cloud account: its kind, place and who it signs in as, without its credential'
+show:Show a cloud account: its kind, place and who it signs in as, without its secret'
   'lnk cloud connect' '--credential-file:gcp: A service account'\''s credential file, instead of your gcloud login
 --key-id:aws: The access ID of an AWS credential from the AWS console; its secret is asked for
 --machine:gcp: this machine'\''s own service account, from Google'\''s metadata server, with no credential file
@@ -1532,6 +1533,14 @@ show:Whether you'\''ve said yes to giving the environment file a secret'
   'lnk issue' 'create:Turn the last failure into a bug report: its fields, scrubbed of what'\''s'
   'lnk issue create' '--json:Print the answer as JSON for other programs
 --open:Open the bug form in your browser with what fits filled in'
+  'lnk loc' 'check:List old atomic-write staging files in your data without deleting them
+create:Make a new, empty Link folder at `~/Link`, in place of one that'\''s gone
+list:List the map: each location, by its ID, and where it is on this machine,
+set:Move a location to a path: its files, when they'\''re there, and its entry in'
+  'lnk loc check' '--json:Print the answer as JSON for other programs'
+  'lnk loc create' '--json:Print the answer as JSON for other programs'
+  'lnk loc list' '--json:Print the answer as JSON for other programs'
+  'lnk loc set' '--json:Print the answer as JSON for other programs'
   'lnk location' 'check:List old atomic-write staging files in your data without deleting them
 create:Make a new, empty Link folder at `~/Link`, in place of one that'\''s gone
 list:List the map: each location, by its ID, and where it is on this machine,
@@ -1839,13 +1848,13 @@ show:Show a kind'\''s fields with their flags, the actions that consume it and i
 connect:Use buckets that exist already (from another machine, or after
 create:Make buckets in a cloud: aws, gcp, s3, drive --path <folder>, or any
 delete:Delete a cloud'\''s buckets and everything in them, and forget it
-disconnect:Forget a cloud and its credentials (deletes nothing in it)
+disconnect:Forget a cloud and its secrets (deletes nothing in it)
 list:List your clouds, or with --tree what'\''s where: here, offloaded, and in
 pull:Get files back from the cheapest cloud that has them, and check each
 push:Send files to every cloud, and check each copy
 rclone:Run rclone itself on your clouds: mount, sync, serve, ...
 remove:Remove files from clouds
-show:Show how one cloud is set up and what it holds, never a credential'
+show:Show how one cloud is set up and what it holds, never a secret'
   'lnk storage clean' '--dry:Check, and say what would be deleted, without deleting
 --yes:Say yes to what it would ask'
   'lnk storage connect' '--bucket:The bucket for your files (for a drive cloud, the folder inside it,

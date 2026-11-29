@@ -138,7 +138,11 @@ fn it_installs_and_gives_each_shell_its_own_path_line() {
         .collect();
     assert_eq!(left, ["lnk"], "only lnk is left in its folder");
     assert!(said(&fish).contains("fish_add_path"), "{}", said(&fish));
-    assert!(said(&fish).contains("Next: lnk up"), "{}", said(&fish));
+    assert!(
+        said(&fish).contains("  Next\n    lnk up   "),
+        "{}",
+        said(&fish)
+    );
     let mac_bash = installing.run(&[("SHELL", "/bin/bash"), ("UNAME_S", "Darwin")]);
     assert!(
         said(&mac_bash).contains("~/.bash_profile"),
@@ -171,7 +175,7 @@ fn over_an_older_install_it_names_the_upgrade() {
     assert!(output.status.success(), "{}", said(&output));
     let text = said(&output);
     assert!(text.contains("another release's: lnk-example"), "{text}");
-    assert!(text.contains("Next: lnk upgrade"), "{text}");
+    assert!(text.contains("  Next\n    lnk upgrade   "), "{text}");
 }
 
 /// A folder it can't write is refused before anything is downloaded.
@@ -200,7 +204,7 @@ fn a_failed_download_says_which_and_why() {
     let unreachable = installing.run(&[("CURL_UNREACHABLE", "SHA256SUMS.sig")]);
     assert!(!unreachable.status.success());
     let text = said(&unreachable);
-    assert!(text.contains("couldn't download SHA256SUMS.sig"), "{text}");
+    assert!(text.contains("Couldn't download SHA256SUMS.sig"), "{text}");
     assert!(!text.contains("not signed"), "{text}");
     std::fs::remove_file(installing.release.join("SHA256SUMS.sig")).unwrap();
     let unsigned = installing.run(&[]);

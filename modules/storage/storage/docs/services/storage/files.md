@@ -48,9 +48,9 @@ copies, so it reads each back once. [An owner's manifest](security.md#owners-fol
 ID's name-safe form, `<kind>-<id>`, since a file's name here holds no
 `:`.
 
-## Personal Files Location
+## Link Drive's Location
 
-`LNK_PERSONAL_DIR` selects your files folder for this process instead of
-`~/Link/Files`. Its value must be an absolute path, and a relative value is
-refused. It changes which personal files storage commands inspect and transfer,
+`LNK_DRIVE_DIR` selects Link Drive's folder for this process instead of
+`~/Link/Drive`. Its value must be an absolute path, and a relative value is
+refused. It changes which of your files storage commands inspect and transfer,
 so use a dedicated folder when isolating a storage fixture.

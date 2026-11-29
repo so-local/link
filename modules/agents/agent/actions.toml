@@ -181,19 +181,19 @@ sandbox = { type = "string", description = "A sandbox file, a TOML file of what 
 spec = { type = "string", description = "A specification file, a TOML file of its opinions over Link's, its field flags laid over it (`lnk agent spec show` prints the whole): kept with its settings, read at every start", x-link-path = true }
 yes = { x-link-cli = { shared = "yes" } }
 
-[actions."agent.ready-made.list"]
+[actions."agent.readymade.list"]
 description = """
-List the ready-made agents a new agent may start from
+List the readymade agents a new agent may start from
 
 Each by its name, which agent create's from takes, with its title and
 what it does, from its archive. A cloud that hosts agents answers it,
-with every ready-made agent it runs.
+with every readymade agent it runs.
 """
 role = "secondary"
 surfaces = ["rest"]
 keeps = { for = "1h", shared = true }
 
-[actions."agent.ready-made.list".args]
+[actions."agent.readymade.list".args]
 agent = false
 
 [actions."agent.agent.delete"]
@@ -455,7 +455,7 @@ its files, settings and secrets stay.
 An agent whose machine is gone: finds its bucket in your cloud accounts
 (`lnk cloud`) by its name, asks for the encryption password shown when
 the bucket was made, and puts back its files and what it knew, as the
-same agent. Its model credential and bot aren't in the bucket: asked again.
+same agent. Its model's API key and bot aren't in the bucket: asked again.
 """
 resource = "agent"
 role = "plumbing"
@@ -509,7 +509,7 @@ http = { type = "string", description = "Route through this HTTP proxy on this m
 
 [actions."agent.agent.secret"]
 description = """
-Where the hosted model's credential is: `wire`, added by the agent's proxy
+Where the hosted model's API key is: `wire`, added by the agent's proxy
 outside its sandbox (the harness holds a placeholder), or `agent`, in
 the harness's own settings; and restart it. `wire` needs the filtering
 proxy (not with `[network] mode = "host"`)
@@ -602,7 +602,7 @@ Start your agent (Link Harness by default), in the background
 
 Installs the harness the first time, gives it your settings, and keeps
 it running, sandboxed, and enables startup at login after a reboot.
-With no agent here, it creates the first, Onboarding, which answers
+With no agent here, it creates the first, Starter, which answers
 what Local Link can do. With several, `--agent` names one and `--all`
 starts every one. It ends with what `lnk agent show` shows, then
 `lnk agent chat` to talk to it.
@@ -647,7 +647,7 @@ held = { type = "string", description = "What the other end holds, as JSON (- fo
 move = { type = "string", description = "The move's ID, the same in its copy and its switch: refused while another move holds the agent here" }
 phase = { type = "string", description = "copy (its files and memory's index, while it runs) or switch (the rest, once it's paused; the default)" }
 seal-to = { type = "string", description = "The public key the other end made for this switch (`lnk agent receive` says it): its secrets are sealed to it" }
-without-model-credentials = { type = "boolean", description = "Keep model credentials here when the receiving machine supplies its own" }
+without-model-credentials = { type = "boolean", description = "Keep model API keys here when the receiving machine supplies its own" }
 
 [actions."agent.agent.stop"]
 description = "Stop your agent"
@@ -682,10 +682,10 @@ description = "Click an element of the open page"
 resource = "agent"
 role = "secondary"
 output = "core.mcp"
-docs = "/agents/tools/browser/guide#terminal-actions"
+docs = "/agents/tools/browser#terminal-actions"
 next = ["agent.tool.list", "agent.agent.show"]
 fail = ["agent.agent.show", "core.module.list"]
-route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "browser click", docs = "/agents/tools/browser/guide#click-type-and-select", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
+route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "browser click", docs = "/agents/tools/browser#slash-commands", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
 
 [actions."agent.browser.click".args]
 json = { x-link-cli = { shared = "json" } }
@@ -696,10 +696,10 @@ description = "Close the page open in the agent's browser"
 resource = "agent"
 role = "secondary"
 output = "core.mcp"
-docs = "/agents/tools/browser/guide#terminal-actions"
+docs = "/agents/tools/browser#terminal-actions"
 next = ["agent.tool.list", "agent.agent.show"]
 fail = ["agent.agent.show", "core.module.list"]
-route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "browser close", docs = "/agents/tools/browser/guide#scroll-screenshot-and-close", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
+route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "browser close", docs = "/agents/tools/browser#slash-commands", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
 
 [actions."agent.browser.close".args]
 json = { x-link-cli = { shared = "json" } }
@@ -710,10 +710,10 @@ description = "Open a page in the agent's browser"
 resource = "agent"
 role = "secondary"
 output = "core.mcp"
-docs = "/agents/tools/browser/guide#terminal-actions"
+docs = "/agents/tools/browser#terminal-actions"
 next = ["agent.tool.list", "agent.agent.show", "agent.browser.read", "agent.browser.click", "agent.browser.type", "agent.browser.select", "agent.browser.scroll", "agent.browser.screenshot", "agent.browser.close"]
 fail = ["agent.agent.show", "core.module.list"]
-route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "browser open", docs = "/agents/tools/browser/guide#open-and-read", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
+route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "browser open", docs = "/agents/tools/browser#slash-commands", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
 
 [actions."agent.browser.open".args]
 json = { x-link-cli = { shared = "json" } }
@@ -724,10 +724,10 @@ description = "Read the page open in the agent's browser"
 resource = "agent"
 role = "secondary"
 output = "core.mcp"
-docs = "/agents/tools/browser/guide#terminal-actions"
+docs = "/agents/tools/browser#terminal-actions"
 next = ["agent.tool.list", "agent.agent.show"]
 fail = ["agent.agent.show", "core.module.list"]
-route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "browser read", docs = "/agents/tools/browser/guide#open-and-read", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
+route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "browser read", docs = "/agents/tools/browser#slash-commands", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
 
 [actions."agent.browser.read".args]
 json = { x-link-cli = { shared = "json" } }
@@ -738,10 +738,10 @@ description = "Take a screenshot of the open page"
 resource = "agent"
 role = "secondary"
 output = "core.mcp"
-docs = "/agents/tools/browser/guide#terminal-actions"
+docs = "/agents/tools/browser#terminal-actions"
 next = ["agent.tool.list", "agent.agent.show"]
 fail = ["agent.agent.show", "core.module.list"]
-route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "browser screenshot", docs = "/agents/tools/browser/guide#scroll-screenshot-and-close", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
+route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "browser screenshot", docs = "/agents/tools/browser#slash-commands", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
 
 [actions."agent.browser.screenshot".args]
 json = { x-link-cli = { shared = "json" } }
@@ -752,10 +752,10 @@ description = "Scroll the open page"
 resource = "agent"
 role = "secondary"
 output = "core.mcp"
-docs = "/agents/tools/browser/guide#terminal-actions"
+docs = "/agents/tools/browser#terminal-actions"
 next = ["agent.tool.list", "agent.agent.show"]
 fail = ["agent.agent.show", "core.module.list"]
-route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "browser scroll", docs = "/agents/tools/browser/guide#scroll-screenshot-and-close", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
+route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "browser scroll", docs = "/agents/tools/browser#slash-commands", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
 
 [actions."agent.browser.scroll".args]
 json = { x-link-cli = { shared = "json" } }
@@ -766,10 +766,10 @@ description = "Choose an option of a menu on the open page"
 resource = "agent"
 role = "secondary"
 output = "core.mcp"
-docs = "/agents/tools/browser/guide#terminal-actions"
+docs = "/agents/tools/browser#terminal-actions"
 next = ["agent.tool.list", "agent.agent.show"]
 fail = ["agent.agent.show", "core.module.list"]
-route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "browser select", docs = "/agents/tools/browser/guide#click-type-and-select", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
+route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "browser select", docs = "/agents/tools/browser#slash-commands", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
 
 [actions."agent.browser.select".args]
 json = { x-link-cli = { shared = "json" } }
@@ -780,10 +780,10 @@ description = "Type into an element of the open page"
 resource = "agent"
 role = "secondary"
 output = "core.mcp"
-docs = "/agents/tools/browser/guide#terminal-actions"
+docs = "/agents/tools/browser#terminal-actions"
 next = ["agent.tool.list", "agent.agent.show"]
 fail = ["agent.agent.show", "core.module.list"]
-route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "browser type", docs = "/agents/tools/browser/guide#click-type-and-select", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
+route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "browser type", docs = "/agents/tools/browser#slash-commands", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
 
 [actions."agent.browser.type".args]
 json = { x-link-cli = { shared = "json" } }
@@ -1146,10 +1146,10 @@ description = "Click a point of the desktop"
 resource = "agent"
 role = "secondary"
 output = "core.mcp"
-docs = "/agents/tools/desktop/guide#terminal-actions"
+docs = "/agents/tools/desktop#terminal-actions"
 next = ["agent.tool.list", "agent.agent.show"]
 fail = ["agent.agent.show", "core.module.list"]
-route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "desktop click", docs = "/agents/tools/desktop/guide#click-scroll-and-drag", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
+route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "desktop click", docs = "/agents/tools/desktop#slash-commands", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
 
 [actions."agent.desktop.click".args]
 json = { x-link-cli = { shared = "json" } }
@@ -1160,10 +1160,10 @@ description = "Drag from one point of the desktop to another"
 resource = "agent"
 role = "secondary"
 output = "core.mcp"
-docs = "/agents/tools/desktop/guide#terminal-actions"
+docs = "/agents/tools/desktop#terminal-actions"
 next = ["agent.tool.list", "agent.agent.show"]
 fail = ["agent.agent.show", "core.module.list"]
-route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "desktop drag", docs = "/agents/tools/desktop/guide#click-scroll-and-drag", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
+route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "desktop drag", docs = "/agents/tools/desktop#slash-commands", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
 
 [actions."agent.desktop.drag".args]
 json = { x-link-cli = { shared = "json" } }
@@ -1174,10 +1174,10 @@ description = "Press a key or a combination on the desktop"
 resource = "agent"
 role = "secondary"
 output = "core.mcp"
-docs = "/agents/tools/desktop/guide#terminal-actions"
+docs = "/agents/tools/desktop#terminal-actions"
 next = ["agent.tool.list", "agent.agent.show"]
 fail = ["agent.agent.show", "core.module.list"]
-route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "desktop key", docs = "/agents/tools/desktop/guide#type-and-key", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
+route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "desktop key", docs = "/agents/tools/desktop#slash-commands", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
 
 [actions."agent.desktop.key".args]
 json = { x-link-cli = { shared = "json" } }
@@ -1188,10 +1188,10 @@ description = "Take a screenshot of the desktop"
 resource = "agent"
 role = "secondary"
 output = "core.mcp"
-docs = "/agents/tools/desktop/guide#terminal-actions"
+docs = "/agents/tools/desktop#terminal-actions"
 next = ["agent.tool.list", "agent.agent.show", "agent.desktop.click", "agent.desktop.drag", "agent.desktop.key", "agent.desktop.scroll", "agent.desktop.type"]
 fail = ["agent.agent.show", "core.module.list"]
-route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "desktop screenshot", docs = "/agents/tools/desktop/guide#screenshot", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
+route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "desktop screenshot", docs = "/agents/tools/desktop#slash-commands", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
 
 [actions."agent.desktop.screenshot".args]
 json = { x-link-cli = { shared = "json" } }
@@ -1202,10 +1202,10 @@ description = "Scroll the desktop"
 resource = "agent"
 role = "secondary"
 output = "core.mcp"
-docs = "/agents/tools/desktop/guide#terminal-actions"
+docs = "/agents/tools/desktop#terminal-actions"
 next = ["agent.tool.list", "agent.agent.show"]
 fail = ["agent.agent.show", "core.module.list"]
-route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "desktop scroll", docs = "/agents/tools/desktop/guide#click-scroll-and-drag", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
+route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "desktop scroll", docs = "/agents/tools/desktop#slash-commands", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
 
 [actions."agent.desktop.scroll".args]
 json = { x-link-cli = { shared = "json" } }
@@ -1216,10 +1216,10 @@ description = "Type text on the desktop"
 resource = "agent"
 role = "secondary"
 output = "core.mcp"
-docs = "/agents/tools/desktop/guide#terminal-actions"
+docs = "/agents/tools/desktop#terminal-actions"
 next = ["agent.tool.list", "agent.agent.show"]
 fail = ["agent.agent.show", "core.module.list"]
-route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "desktop type", docs = "/agents/tools/desktop/guide#type-and-key", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
+route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "desktop type", docs = "/agents/tools/desktop#slash-commands", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
 
 [actions."agent.desktop.type".args]
 json = { x-link-cli = { shared = "json" } }
@@ -1230,10 +1230,10 @@ description = "Find where a symbol is defined"
 resource = "agent"
 role = "secondary"
 output = "core.mcp"
-docs = "/agents/tools/code/guide#terminal-actions"
+docs = "/agents/tools/code#call-code-yourself"
 next = ["agent.tool.list", "agent.agent.show"]
 fail = ["agent.agent.show", "core.module.list"]
-route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "file definition", docs = "/agents/tools/code/guide#definitions-and-references", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
+route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "file definition", docs = "/agents/tools/code#call-code-yourself", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
 
 [actions."agent.file.definition".args]
 json = { x-link-cli = { shared = "json" } }
@@ -1244,10 +1244,10 @@ description = "List a file's errors and warnings"
 resource = "agent"
 role = "secondary"
 output = "core.mcp"
-docs = "/agents/tools/code/guide#terminal-actions"
+docs = "/agents/tools/code#call-code-yourself"
 next = ["agent.tool.list", "agent.agent.show"]
 fail = ["agent.agent.show", "core.module.list"]
-route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "file diagnostics", docs = "/agents/tools/code/guide#diagnostics", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
+route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "file diagnostics", docs = "/agents/tools/code#call-code-yourself", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
 
 [actions."agent.file.diagnostics".args]
 json = { x-link-cli = { shared = "json" } }
@@ -1258,10 +1258,10 @@ description = "Replace text in a file"
 resource = "agent"
 role = "secondary"
 output = "core.mcp"
-docs = "/agents/tools/file/guide#terminal-actions"
+docs = "/agents/tools/file#call-files-yourself"
 next = ["agent.tool.list", "agent.agent.show"]
 fail = ["agent.agent.show", "core.module.list"]
-route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "file edit", docs = "/agents/tools/file/guide#file__write-and-file__edit", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
+route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "file edit", docs = "/agents/tools/file#call-files-yourself", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
 
 [actions."agent.file.edit".args]
 json = { x-link-cli = { shared = "json" } }
@@ -1272,10 +1272,10 @@ description = "Find files in the agent's files by a glob"
 resource = "agent"
 role = "secondary"
 output = "core.mcp"
-docs = "/agents/tools/file/guide#terminal-actions"
+docs = "/agents/tools/file#call-files-yourself"
 next = ["agent.tool.list", "agent.agent.show", "agent.file.read", "agent.file.definition", "agent.file.references", "agent.file.diagnostics", "agent.file.edit", "agent.file.write"]
 fail = ["agent.agent.show", "core.module.list"]
-route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "file glob", docs = "/agents/tools/file/guide#file__glob-and-file__grep", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
+route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "file glob", docs = "/agents/tools/file#call-files-yourself", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
 
 [actions."agent.file.glob".args]
 json = { x-link-cli = { shared = "json" } }
@@ -1286,10 +1286,10 @@ description = "Find lines in the agent's files by a regular expression"
 resource = "agent"
 role = "secondary"
 output = "core.mcp"
-docs = "/agents/tools/file/guide#terminal-actions"
+docs = "/agents/tools/file#call-files-yourself"
 next = ["agent.tool.list", "agent.agent.show", "agent.file.glob", "agent.file.read", "agent.file.definition", "agent.file.references", "agent.file.diagnostics", "agent.file.edit", "agent.file.write"]
 fail = ["agent.agent.show", "core.module.list"]
-route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "file grep", docs = "/agents/tools/file/guide#file__glob-and-file__grep", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
+route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "file grep", docs = "/agents/tools/file#call-files-yourself", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
 
 [actions."agent.file.grep".args]
 json = { x-link-cli = { shared = "json" } }
@@ -1300,10 +1300,10 @@ description = "Read a file"
 resource = "agent"
 role = "secondary"
 output = "core.mcp"
-docs = "/agents/tools/file/guide#terminal-actions"
+docs = "/agents/tools/file#call-files-yourself"
 next = ["agent.tool.list", "agent.agent.show"]
 fail = ["agent.agent.show", "core.module.list"]
-route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "file read", docs = "/agents/tools/file/guide#file__read", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
+route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "file read", docs = "/agents/tools/file#call-files-yourself", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
 
 [actions."agent.file.read".args]
 json = { x-link-cli = { shared = "json" } }
@@ -1314,10 +1314,10 @@ description = "Find where a symbol is used"
 resource = "agent"
 role = "secondary"
 output = "core.mcp"
-docs = "/agents/tools/code/guide#terminal-actions"
+docs = "/agents/tools/code#call-code-yourself"
 next = ["agent.tool.list", "agent.agent.show"]
 fail = ["agent.agent.show", "core.module.list"]
-route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "file references", docs = "/agents/tools/code/guide#definitions-and-references", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
+route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "file references", docs = "/agents/tools/code#call-code-yourself", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
 
 [actions."agent.file.references".args]
 json = { x-link-cli = { shared = "json" } }
@@ -1328,10 +1328,10 @@ description = "Write a file"
 resource = "agent"
 role = "secondary"
 output = "core.mcp"
-docs = "/agents/tools/file/guide#terminal-actions"
+docs = "/agents/tools/file#call-files-yourself"
 next = ["agent.tool.list", "agent.agent.show"]
 fail = ["agent.agent.show", "core.module.list"]
-route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "file write", docs = "/agents/tools/file/guide#file__write-and-file__edit", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
+route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "file write", docs = "/agents/tools/file#call-files-yourself", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
 
 [actions."agent.file.write".args]
 json = { x-link-cli = { shared = "json" } }
@@ -1542,7 +1542,7 @@ description = "Show the links of a note"
 resource = "agent"
 role = "secondary"
 output = "core.mcp"
-docs = "/agents/tools/memory/guide#links"
+docs = "/agents/tools/memory#list-and-follow-links"
 surfaces = ["tool"]
 route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "memory links", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
 
@@ -1551,7 +1551,7 @@ description = "List the agent's notes and files"
 resource = "agent"
 role = "secondary"
 output = "core.mcp"
-docs = "/agents/tools/memory/guide#list"
+docs = "/agents/tools/memory#list-and-follow-links"
 surfaces = ["tool"]
 route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "memory list", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
 
@@ -1560,7 +1560,7 @@ description = "Read a note or a file of the agent's"
 resource = "agent"
 role = "secondary"
 output = "core.mcp"
-docs = "/agents/tools/memory/guide#search-and-read"
+docs = "/agents/tools/memory#search-and-read"
 surfaces = ["tool"]
 route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "memory read", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
 
@@ -1569,7 +1569,7 @@ description = "Save a note"
 resource = "agent"
 role = "secondary"
 output = "core.mcp"
-docs = "/agents/tools/memory/guide#let-it-take-notes"
+docs = "/agents/tools/memory#remember"
 surfaces = ["tool"]
 route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "memory remember", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
 
@@ -1578,7 +1578,7 @@ description = "Search the agent's notes and files"
 resource = "agent"
 role = "secondary"
 output = "core.mcp"
-docs = "/agents/tools/memory/guide#search-and-read"
+docs = "/agents/tools/memory#search-and-read"
 surfaces = ["tool"]
 route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "memory search", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
 
@@ -1621,7 +1621,7 @@ agent.
 resource = "agent"
 role = "secondary"
 output = "memory.remembered"
-docs = "/agents/tools/memory/guide#inspect-memory"
+docs = "/agents/tools/memory#check-the-engine"
 default = true
 next = ["agent.memory.start", "agent.memory.stop"]
 fail = ["agent.agent.show", "core.module.list", "agent.agent.start"]
@@ -1636,7 +1636,7 @@ description = "Serve a memory engine over your agent's files: link (the default)
 resource = "agent"
 role = "primary"
 output = "core.report"
-docs = "/agents/tools/memory#memory-start"
+docs = "/agents/tools/memory#start-and-stop-memory"
 next = ["agent.memory.show"]
 fail = ["agent.agent.show", "core.module.list", "agent.agent.start"]
 
@@ -1648,7 +1648,7 @@ description = "Stop serving your agent's memory (its files stay)"
 resource = "agent"
 role = "secondary"
 output = "core.report"
-docs = "/agents/tools/memory/guide#stop-memory"
+docs = "/agents/tools/memory#stop-the-engine"
 next = ["agent.memory.show", "agent.memory.start"]
 fail = ["agent.agent.show", "core.module.list", "agent.agent.start"]
 
@@ -2088,7 +2088,7 @@ output = "core.mcp"
 docs = "/agents/tools/scheduler/task#run-commands"
 next = ["agent.tool.list", "agent.agent.show"]
 fail = ["agent.agent.show", "core.module.list"]
-route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "task run", docs = "/agents/tools/run/guide#how-your-agent-calls-it", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
+route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "task run", docs = "/agents/tools/run#call-run-yourself", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
 
 [actions."agent.task.run".args]
 json = { x-link-cli = { shared = "json" } }
@@ -2269,7 +2269,7 @@ description = "List the teams, each member's purpose and what it reaches"
 resource = "agent"
 role = "secondary"
 output = "teams-listed"
-docs = "/agents#create-an-agent-team"
+docs = "/agents#create-a-team"
 next = ["agent.team.create", "agent.team.add", "agent.team.delete", "agent.team.show", "agent.team.join", "agent.team-member.add"]
 fail = ["agent.agent.show", "core.module.list"]
 
@@ -2420,10 +2420,10 @@ description = "Fetch a web page"
 resource = "agent"
 role = "secondary"
 output = "web-tool.page"
-docs = "/agents/tools/web/guide#terminal-actions"
+docs = "/agents/tools/web#terminal-actions"
 next = ["agent.tool.list", "agent.agent.show"]
 fail = ["agent.agent.show", "core.module.list"]
-route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "web fetch", docs = "/agents/tools/web/guide#what-a-fetch-gives", limits = { bytes = 8388608, time_ms = 600000 }, command = true }
+route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "web fetch", docs = "/agents/tools/web#fetch-a-page", limits = { bytes = 8388608, time_ms = 600000 }, command = true }
 
 [actions."agent.web.fetch".args]
 json = { x-link-cli = { shared = "json" } }
@@ -2434,10 +2434,10 @@ description = "Search the web"
 resource = "agent"
 role = "secondary"
 output = "web-tool.results"
-docs = "/agents/tools/web/guide#terminal-actions"
+docs = "/agents/tools/web#terminal-actions"
 next = ["agent.tool.list", "agent.agent.show", "agent.web.fetch"]
 fail = ["agent.agent.show", "core.module.list"]
-route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "web search", docs = "/agents/tools/web/guide#search-with-your-key", limits = { bytes = 8388608, time_ms = 600000 }, command = true }
+route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "web search", docs = "/agents/tools/web#terminal-actions", limits = { bytes = 8388608, time_ms = 600000 }, command = true }
 
 [actions."agent.web.search".args]
 json = { x-link-cli = { shared = "json" } }

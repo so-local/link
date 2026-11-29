@@ -27,7 +27,7 @@ It answers `cloud.listed`.
 
 ## `lnk cloud disconnect`
 
-Forget an account and its credential (deletes nothing in it)
+Forget an account and its secret (deletes nothing in it)
 
 ```usage
 lnk cloud disconnect <name>
@@ -47,7 +47,7 @@ It takes `--json`, boolean: Print the answer as JSON for other programs. It answ
 
 ## `lnk cloud show`
 
-Show a cloud account: its kind, place and who it signs in as, without its credential
+Show a cloud account: its kind, place and who it signs in as, without its secret
 
 ```usage
 lnk cloud show <name> [--json]

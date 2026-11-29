@@ -308,7 +308,7 @@ fn the_environment_names_a_whole_team_folder_as_file_takes_it() {
         teams: vec![TeamPlace {
             name: "life".into(),
             id: "t6p1s4z9m3ef".into(),
-            member: "coach".into(),
+            member: "fitness-coach".into(),
             shared: Some("/home/me/Link/Teams/life/shared".into()),
             ..Default::default()
         }],

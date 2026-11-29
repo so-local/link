@@ -127,7 +127,7 @@ and removed.
 ### Why a bucket per folder, not one bucket with a folder per part?
 
 Every cloud can limit a key to one bucket simply, but not to a prefix. A
-bucket per folder (`~/Link/Files`, and each owner's folder) also
+bucket per folder (`~/Link/Drive`, and each owner's folder) also
 lets each have its own settings, so an owner's is always encrypted, and
 yours holds exactly your folder. The path picks the bucket. Your files'
 bucket is made at `lnk storage create`; an owner's on its first push.

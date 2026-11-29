@@ -1,5 +1,5 @@
 //! The agent the first `lnk agent start` creates on a machine with none:
-//! Onboarding, whose archive folder the build carries into this module
+//! Starter, whose archive folder the build carries into this module
 //! (`first_agent.toml`), imported as any archive is.
 
 use std::path::Path;

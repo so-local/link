@@ -32,15 +32,11 @@ macro_rules! credentials {
 }
 
 credentials! {
-    InstallationKey => ("installation-key", "This installation's key", "installation.md#the-installation-key"),
-    InstallationSealingKey => ("installation-sealing-key", "This installation's sealing key", "installation.md#the-sealing-key"),
-    InstallationAssertion => ("installation-assertion", "An installation assertion", "installation.md#the-installation-assertion"),
-    DeviceCode => ("device-code", "A device code", "installation.md#the-device-code"),
+    InstallationKey => ("installation-key", "This installation's signing secret", "installation.md#installation-signer"),
+    InstallationSealingKey => ("installation-sealing-key", "This installation's sealing secret", "installation.md#sealing-secret"),
+    InstallationAssertion => ("installation-assertion", "An installation assertion", "installation.md#installation-assertion"),
+    DeviceCode => ("device-code", "A device code", "installation.md#device-code"),
     AccessToken => ("access-token", "An access token", "access-token.md"),
-    VisitorPass => ("visitor-pass", "A visitor's pass", "relay.md#a-visitors-pass"),
-    OperatorToken => ("operator-token", "An operator token", "relay.md#an-operator-token"),
-    TunnelPassword => ("tunnel-password", "A tunnel or share-link password", "relay.md#passwords-for-tunnels-and-share-links"),
-    ShareLink => ("share-link", "A share link", "relay.md#a-share-link"),
     AgentKey => ("agent-key", "An agent's key", "agent.md#an-agents-key"),
     MemoryEmbeddingProof => ("memory-embedding-proof", "A memory embedding proof", "agent.md#a-memory-embedding-proof"),
     SandboxProxySecret => ("sandbox-proxy-secret", "A sandbox proxy's secret", "agent.md#the-sandbox-proxys-secret"),
@@ -78,6 +74,19 @@ impl Credential {
         match self.0 {
             Label::Known(kind) => Some(kind),
             Label::Outside(_) => None,
+        }
+    }
+
+    /// A credential a module outside this catalogue holds, by the label its
+    /// owner gives it. A label the catalogue knows is that kind.
+    pub fn outside(label: impl Into<String>) -> Self {
+        let label = label.into();
+        match CredentialKind::ALL
+            .iter()
+            .find(|kind| kind.label() == label)
+        {
+            Some(kind) => (*kind).into(),
+            None => Self(Label::Outside(label)),
         }
     }
 
@@ -123,16 +132,7 @@ impl Serialize for Credential {
 
 impl<'de> Deserialize<'de> for Credential {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let label = String::deserialize(deserializer)?;
-        Ok(
-            match CredentialKind::ALL
-                .iter()
-                .find(|kind| kind.label() == label)
-            {
-                Some(kind) => (*kind).into(),
-                None => Self(Label::Outside(label)),
-            },
-        )
+        Ok(Self::outside(String::deserialize(deserializer)?))
     }
 }
 
@@ -180,6 +180,14 @@ mod tests {
         let held: super::super::Held = serde_json::from_str(outside).unwrap();
         assert_eq!(held.what.kind(), None);
         assert_eq!(held.what.as_str(), "Outside module's credential");
+        assert_eq!(
+            held.what,
+            Credential::outside("Outside module's credential")
+        );
+        assert_eq!(
+            Credential::outside("An agent's key").kind(),
+            Some(CredentialKind::AgentKey)
+        );
         assert_eq!(
             serde_json::to_value(&held).unwrap(),
             serde_json::from_str::<serde_json::Value>(outside).unwrap()

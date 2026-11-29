@@ -72,18 +72,35 @@ impl<'de> Deserialize<'de> for Relative {
     }
 }
 
-/// A path a person picked, stored as Link stores paths: `~/...` when
-/// it's in the home folder, so it holds when the home folder's path
-/// changes (another machine, another user); absolute only when it's
-/// outside, where no folder of Link's or the person's holds it. A
-/// relative one not under `~` is refused when read; an absolute one into
-/// the home folder, as a file written by hand holds, is read as it is
-/// and written as `~/...` the next time. For `#[serde(with = "...")]` on
-/// an `Option<PathBuf>`.
-pub mod in_home {
-    use std::path::PathBuf;
+/// A path a person picked, stored as Link stores paths: relative to the
+/// Link folder when it's inside it (`Agents/main/home`), so it holds when
+/// that folder moves; `~/...` when it's elsewhere in the home folder, so
+/// it holds when the home folder's path changes (another machine, another
+/// user); absolute only when it's outside both, where no folder of Link's
+/// or the person's holds it. An absolute one into either, as a file
+/// written by hand holds, is read as it is and written relative the next
+/// time. For `#[serde(with = "...")]` on an `Option<PathBuf>`.
+pub mod in_link {
+    use std::path::{Path, PathBuf};
 
     use serde::{Deserialize, Deserializer, Serializer};
+
+    /// The folders a stored path is relative to: the home folder and the
+    /// Link folder in it.
+    pub struct Bases {
+        pub home: PathBuf,
+        pub link: PathBuf,
+    }
+
+    impl Bases {
+        /// This user's, as this machine's map places the Link folder.
+        pub fn here() -> anyhow::Result<Bases> {
+            Ok(Bases {
+                home: crate::try_home_dir()?,
+                link: crate::try_link_dir()?,
+            })
+        }
+    }
 
     pub fn serialize<S: Serializer>(
         path: &Option<PathBuf>,
@@ -91,7 +108,10 @@ pub mod in_home {
     ) -> Result<S::Ok, S::Error> {
         match path {
             None => serializer.serialize_none(),
-            Some(path) => serializer.serialize_str(&to_text(path, &crate::home_dir())),
+            Some(path) => {
+                let bases = Bases::here().map_err(serde::ser::Error::custom)?;
+                serializer.serialize_str(&to_text(path, &bases))
+            }
         }
     }
 
@@ -99,33 +119,39 @@ pub mod in_home {
         deserializer: D,
     ) -> Result<Option<PathBuf>, D::Error> {
         Option::<String>::deserialize(deserializer)?
-            .map(|text| from_text(&text, &crate::home_dir()).map_err(serde::de::Error::custom))
+            .map(|text| {
+                Bases::here()
+                    .and_then(|bases| from_text(&text, &bases))
+                    .map_err(serde::de::Error::custom)
+            })
             .transpose()
     }
 
-    /// `path` as it's stored, for home folder `home`.
-    pub fn to_text(path: &std::path::Path, home: &std::path::Path) -> String {
-        match path.strip_prefix(home) {
+    /// `path` as it's stored, for `bases`.
+    pub fn to_text(path: &Path, bases: &Bases) -> String {
+        if let Some(inside) = super::Relative::within(&bases.link, path) {
+            return inside.as_str().to_string();
+        }
+        match path.strip_prefix(&bases.home) {
             Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
             Ok(rest) => format!("~/{}", rest.display()),
             Err(_) => path.display().to_string(),
         }
     }
 
-    /// The path `text` stores, for home folder `home`.
-    pub fn from_text(text: &str, home: &std::path::Path) -> anyhow::Result<PathBuf> {
+    /// The path `text` stores, for `bases`.
+    pub fn from_text(text: &str, bases: &Bases) -> anyhow::Result<PathBuf> {
         if text == "~" {
-            return Ok(home.to_path_buf());
+            return Ok(bases.home.clone());
         }
         if let Some(rest) = text.strip_prefix("~/") {
-            return Ok(super::Relative::new(rest)?.under(home));
+            return Ok(super::Relative::new(rest)?.under(&bases.home));
         }
         let path = PathBuf::from(text);
-        anyhow::ensure!(
-            path.is_absolute(),
-            "{text} is a relative path: Link stores one in your home folder as ~/..."
-        );
-        Ok(path)
+        match path.is_absolute() {
+            true => Ok(path),
+            false => Ok(super::Relative::new(text)?.under(&bases.link)),
+        }
     }
 }
 
@@ -145,25 +171,42 @@ mod tests {
     }
 
     #[test]
-    fn a_path_picked_in_the_home_folder_is_stored_under_tilde() {
-        let home = Path::new("/home/me");
+    fn a_picked_path_is_stored_relative_to_the_link_folder_or_home() {
+        let bases = |home: &str, link: &str| in_link::Bases {
+            home: home.into(),
+            link: link.into(),
+        };
+        let me = bases("/home/me", "/home/me/Link");
         for (path, text) in [
+            ("/home/me/Link/Agents/main/home", "Agents/main/home"),
             ("/home/me/Documents/x", "~/Documents/x"),
             ("/home/me", "~"),
             ("/srv/repo", "/srv/repo"),
         ] {
-            assert_eq!(in_home::to_text(Path::new(path), home), text);
-            assert_eq!(in_home::from_text(text, home).unwrap(), Path::new(path));
+            assert_eq!(in_link::to_text(Path::new(path), &me), text);
+            assert_eq!(in_link::from_text(text, &me).unwrap(), Path::new(path));
         }
+        // The Link folder moved, or another user's: each path into it
+        // follows it, and one elsewhere in the home folder follows that.
+        let moved = bases("/home/you", "/home/you/Documents/Link");
         assert_eq!(
-            in_home::from_text("~/x", Path::new("/home/you")).unwrap(),
+            in_link::from_text("Agents/main/home", &moved).unwrap(),
+            Path::new("/home/you/Documents/Link/Agents/main/home")
+        );
+        assert_eq!(
+            in_link::from_text("~/x", &moved).unwrap(),
             Path::new("/home/you/x")
         );
         // Written by hand: read, and written as Link writes it.
-        let by_hand = in_home::from_text("/home/me/Documents", home).unwrap();
-        assert_eq!(in_home::to_text(&by_hand, home), "~/Documents");
-        for bad in ["Documents", "~/../etc"] {
-            assert!(in_home::from_text(bad, home).is_err(), "{bad}");
+        for (by_hand, text) in [
+            ("/home/me/Documents", "~/Documents"),
+            ("/home/me/Link/Drive", "Drive"),
+        ] {
+            let read = in_link::from_text(by_hand, &me).unwrap();
+            assert_eq!(in_link::to_text(&read, &me), text);
+        }
+        for bad in ["~/../etc", "../etc", "Agents/../../etc"] {
+            assert!(in_link::from_text(bad, &me).is_err(), "{bad}");
         }
     }
 

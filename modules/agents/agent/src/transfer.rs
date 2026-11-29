@@ -22,7 +22,7 @@
 //!     `lnk-<connection> state` says, from the agent's folder for the connection. Not what the connection's module installed there:
 //!     the other machine installs its own.
 //!
-//! Nothing goes through the relay: `lnk agent move` pipes one machine's
+//! `lnk agent move` pipes one machine's
 //! `send` into the other's `receive`, over SSH for a box, or through a
 //! cloud's adapter for one that hosts agents.
 

@@ -45,7 +45,7 @@ yes ahead instead, for the file in this folder:
 lnk env approval add STRIPE_KEY --spec env.toml
 ```
 
-The environment module keeps your yes in your Safe for this file's path,
+The environment module keeps your yes in Link Safe for this file's path,
 its `name` and the secret's ID. A copy of the file elsewhere, a changed
 `name` or a secret made again asks again, as
 [Approvals](../../../../../compute/env/docs/services/environments/approval/approvals.md)

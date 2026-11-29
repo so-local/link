@@ -1,7 +1,7 @@
 # Link Memory
 
 Link Memory (`lnk-memory-tool`) runs locally and lets an agent search,
-read, and list its folder with no credential. The tool indexes the
+read, and list its folder with no API key. The tool indexes the
 agent's `memory/` folder and conversations, and reads unindexed skill
 files by their paths.
 
@@ -11,11 +11,15 @@ files by their paths.
 
 ### Pages
 
-- [Memory](docs/agents/tools/memory/README.md): Your agent's memory is a search over the agent's own files
-  - [Memory Guide](docs/agents/tools/memory/guide.md): Start Link Memory, add searchable documents, and choose whether searches match words or meaning
+- [Memory](docs/agents/tools/memory/README.md): Your agent's memory is a search over the agent's own documents and past conversations, by their words and by their meaning, and notes the agent reads at every message
+  - [Memory Guide](docs/agents/tools/memory/guide.md): Put Memory to work finding what you and your agent already wrote, recalling past conversations, and keeping facts across chats
   - [Memory's Index](docs/agents/tools/memory/more/index.md): How Link Memory keeps each agent's index, writes it in the background, and keeps it whole through a crash, a schema change or a full disk
   - [How Memory Stays Current](docs/agents/tools/memory/more/freshness.md): How Link Memory learns that a file changed without walking the agent's folder to answer a call
   - [What Is Embedded, and When](docs/agents/tools/memory/more/embedding.md): How Link Memory chooses which passages to embed next, how one thread embeds for every agent a service serves, and how the vectors are kept
+
+### References
+
+- [Memory Tool Functions](docs/agents/tools/memory/functions.md): Every function the `memory-tool` module's program offers a model once an agent's harness adds the tool, each with its name, description, and input schema as the model receives them
 
 ### Modules
 

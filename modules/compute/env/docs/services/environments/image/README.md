@@ -13,7 +13,8 @@ yes, and with no terminal and no `--yes` it makes nothing and says to add
 `--yes`. `--timeout` ends a build that runs too long, as failed.
 
 ```sh
-lnk env image create --spec env.toml --timeout 1h --yes aws|gcp
+lnk env image create --spec env.toml --timeout 1h --yes aws
+lnk env image create --spec env.toml --timeout 1h --yes gcp
 ```
 
 ### How an Image Is Built
@@ -47,10 +48,6 @@ An image is named `<name>-<first 8 of the hash>`, after the environment's
 `name`, and tagged `lnk-hash=<hash>` with the whole hash. Local Link finds
 an environment's image by that tag, never by its name, so two environments
 never share an image by accident.
-
-```sh
-lnk box image list aws|gcp
-```
 
 ## Image Hashes
 
@@ -93,7 +90,8 @@ from it keep their disks. The next `lnk env create` with the same hash
 builds the image again.
 
 ```sh
-lnk box image delete app-3f2a9c01 aws|gcp
+lnk box image delete app-3f2a9c01 aws
+lnk box image delete app-3f2a9c01 gcp
 ```
 
 ## Images and Docker Images

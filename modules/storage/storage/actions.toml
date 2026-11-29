@@ -97,7 +97,7 @@ next = ["storage.storage.clean", "storage.storage.list", "storage.storage.pull"]
 fail = ["storage.storage.list", "storage.storage.push", "storage.storage.clean"]
 
 [actions."storage.storage.clean".args]
-paths = { type = "array", items = { type = "string" }, description = "Paths in `~/Link/Files` or an owner's folder", required = true, x-link-cli = { position = 1 } }
+paths = { type = "array", items = { type = "string" }, description = "Paths in `~/Link/Drive` or an owner's folder", required = true, x-link-cli = { position = 1 } }
 dry = { type = "boolean", description = "Check, and say what would be deleted, without deleting" }
 yes = { x-link-cli = { shared = "yes" } }
 
@@ -228,7 +228,7 @@ yes = { x-link-cli = { shared = "yes" } }
 
 [actions."storage.storage.disconnect"]
 output = "core.report"
-description = "Forget a cloud and its credentials (deletes nothing in it)"
+description = "Forget a cloud and its secrets (deletes nothing in it)"
 role = "secondary"
 docs = "/services/storage/guide#disconnect-or-delete-a-cloud"
 next = ["storage.storage.list", "storage.storage.connect"]
@@ -316,7 +316,7 @@ fail = ["storage.storage.create"]
 [actions."storage.storage.list".args]
 tree = { type = "boolean", description = "What's where instead: every file of each folder, here, offloaded, and in which clouds" }
 path = { type = "string", description = """
-With --tree, a path in `~/Link/Files` or an owner's folder [default: every
+With --tree, a path in `~/Link/Drive` or an owner's folder [default: every
 folder]
 """, x-link-cli = { position = 1, requires = ["tree"] } }
 level = { type = "integer", minimum = 0, description = "With --tree, descend only this many levels, like `tree -L`", x-link-cli = { short = "L", requires = ["tree"] } }
@@ -353,7 +353,7 @@ fail = ["storage.storage.list", "storage.storage.push", "storage.storage.pull", 
 
 [actions."storage.storage.push".args]
 paths = { type = "array", items = { type = "string" }, description = """
-Paths in `~/Link/Files` or an owner's folder (from the current folder
+Paths in `~/Link/Drive` or an owner's folder (from the current folder
 when you're in one of them)
 """, required = true, x-link-cli = { position = 1 } }
 cloud = { type = "array", items = { type = "string" }, description = "Only these cloud accounts (`lnk cloud list`)" }
@@ -406,7 +406,7 @@ next = ["storage.storage.clean", "storage.storage.list", "storage.storage.pull"]
 fail = ["storage.storage.list", "storage.storage.pull", "storage.storage.remove"]
 
 [actions."storage.storage.remove".args]
-paths = { type = "array", items = { type = "string" }, description = "Paths in `~/Link/Files` or an owner's folder", required = true, x-link-cli = { position = 1 } }
+paths = { type = "array", items = { type = "string" }, description = "Paths in `~/Link/Drive` or an owner's folder", required = true, x-link-cli = { position = 1 } }
 cloud = { type = "array", items = { type = "string" }, description = "Only from these cloud accounts (`lnk cloud list`) [default: every cloud]" }
 remote = { type = "array", items = { type = "string" }, description = "Only from these remotes: s3, a folder or rclone's (`lnk storage list`)" }
 everywhere = { type = "boolean", description = "Remove them even where that's the last copy anywhere" }
@@ -444,7 +444,7 @@ owner = { type = "string", description = "The owner's ID, <kind>:<id>", required
 [actions."storage.storage.show"]
 diagnoses = "storage"
 output = "core.report"
-description = "Show how one cloud is set up and what it holds, never a credential"
+description = "Show how one cloud is set up and what it holds, never a secret"
 role = "secondary"
 docs = "/services/storage#show-a-connected-cloud"
 next = ["storage.storage.disconnect", "storage.storage.delete", "storage.storage.list"]

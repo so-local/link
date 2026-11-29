@@ -338,7 +338,7 @@ commit's build ID (`0.0.1-dev.202610131900.g1a2b3c4d5e6f`), ordered as a staging
 ## Make a dev build
 
 `lnk bundle` makes one with a signer of your own, `dev`, which it
-creates in the Safe the first time. For a dev box, the
+creates in Link Safe the first time. For a dev box, the
 [`devbox` bundle](../../../../modules/tooling/bundle/docs/tooling/bundle/README.md#devbox) builds what a box needs, and
 [Developer Boxes](setup/dev-boxes.md) makes the box from it.
 

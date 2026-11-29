@@ -31,7 +31,7 @@ from a folder or a URL, and [Skills](../tools/use/skill/README.md)
 explains how one is written.
 
 ```sh
-lnk agent skill remove team-sport --agent coach
+lnk agent skill remove team-sport --agent fitness-coach
 ```
 
 ## Choose Tools and Reach
@@ -44,8 +44,8 @@ describes each. [Permissions](../../tooling/sandbox/permissions/README.md)
 chooses the folders and hosts it reaches.
 
 ```sh
-lnk agent tool add memory --agent coach
-lnk agent tool remove memory --agent coach
+lnk agent tool add memory --agent fitness-coach
+lnk agent tool remove memory --agent fitness-coach
 ```
 
 ## Keep Records in the Home
@@ -77,7 +77,7 @@ Before you share an agent, import your own archive under another name
 and start it fresh, as its recipient will. Delete `owner.md`, which holds
 who you are, and anything private in its Home first. What the new copy
 gets wrong without your history is what to fix in its instructions and
-skills, and [Share Your Agent](export.md) says what the archive carries.
+skills, and [Export Your Agent](export.md) says what the archive carries.
 
 ```sh
 lnk archive import ~/Link/Archive/main.tar.gz --select agent.main=agent.work

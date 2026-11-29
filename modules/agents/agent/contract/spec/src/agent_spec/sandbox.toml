@@ -1,5 +1,5 @@
 # Link's sandbox template, used to describe optional tool access. It is
-# never a fallback for a missing sandbox.toml in the agent's Safe folder: that stays closed.
+# never a fallback for a missing sandbox.toml in the agent's safe: that stays closed.
 # A sandbox's spec, as yours is: a section left out stays closed.
 schema = 1
 

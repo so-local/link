@@ -10,7 +10,7 @@ Next configuration. Each declaration points directly to its final address.
 
 The docs app adds redirects in `apps/docs/next.config.ts` while retaining
 the shared configuration. Link Harness is a part under Harnesses, so its
-pages are at `/agents/harnesses/link`, and `/agents/link` is the Leverage
+pages are at `/agents/harnesses/link`, and `/agents/link` is the Use
 Link Harness guide. Addresses below `/agents/link` redirect to
 `/agents/harnesses/link`, with the remaining path and query preserved.
 The shared configuration, which other apps use, has none of these feature redirects.

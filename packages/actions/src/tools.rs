@@ -9,7 +9,7 @@ mod check;
 mod offer;
 
 pub(crate) use check::check;
-pub use offer::{Fill, Fills, Template, TemplateTool, Uses, offer};
+pub use offer::{Fill, Fills, Offered, Template, TemplateTool, Uses, offer};
 
 /// Argument `arg` as a model calls it: a declared name's dashes are
 /// underscores (`start-coordinate` is `start_coordinate`), the shape the

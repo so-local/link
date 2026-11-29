@@ -1,12 +1,12 @@
 # Models Guide
 
-Install or discover a local model, choose a hosted provider, and inspect the model your agent uses. A runtime’s configuration determines where inference runs; provider calls use your credential and the provider’s billing.
+Install or discover a local model, choose a hosted provider, and inspect the model your agent uses. A runtime’s configuration determines where inference runs; provider calls use your API key and the provider’s billing.
 
 - **On your computer, without a Link inference fee.** `lnk` installs a model for
   you with Ollama, or finds the one you already run. [Local inference](local.md) uses
   your hardware.
-- **A provider's model, with your own credential.** Anthropic, OpenAI or
-  OpenRouter. [Keys on the wire](providers.md) keep the credential outside compatible
+- **A provider's model, with your own API key.** Anthropic, OpenAI or
+  OpenRouter. [Keys on the wire](providers/README.md) keep the API key outside compatible
   harnesses.
 
 - **For model builders.** A model you're building gets [its own address](runtime/README.md), for
@@ -36,7 +36,7 @@ Switch your agent between them in one command:
 | | Costs | Who sees your words |
 |---|---|---|
 | [On your computer](local.md) | Your hardware and runtime costs | Determined by the runtime’s configuration |
-| [A model provider](providers.md) | What the provider bills you | The provider |
+| [A model provider](providers/README.md) | What the provider bills you | The provider |
 | [For model builders](runtime/README.md) | Nothing | Your server, and whoever you give the password |
 
 ## What it needs

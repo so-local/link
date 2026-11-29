@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 /// An archive's record.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Manifest {
-    /// What it holds, in a few words, as a list shows it (`Coach`): none
+    /// What it holds, in a few words, as a list shows it (`Fitness Coach`): none
     /// for an archive a person exported.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub title: String,
@@ -27,7 +27,7 @@ pub struct Manifest {
     /// (`"link.agents" = "Agents"`): the default path a new machine has.
     #[serde(default)]
     pub map: BTreeMap<String, String>,
-    /// Each thing it holds, by its selection (`"agent.programmer"`).
+    /// Each thing it holds, by its selection (`"agent.coder"`).
     #[serde(flatten, deserialize_with = "things")]
     pub things: BTreeMap<String, Thing>,
 }

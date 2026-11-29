@@ -38,7 +38,7 @@ Contributor setup and checks are in [Developing](../developing/README.md).
 ### Pages
 
 - [Environment Variables](environment.md): Find the environment variables declared by Link's commands and libraries, including internal and test overrides
-- [Where Link Keeps Things](locations.md): Local Link keeps what's yours in `~/Link` and what it needs in `~/.lnk`
+- [Where Local Link Keeps Things](locations.md): Local Link keeps what's yours in `~/Link` and what it needs in `~/.lnk`
 - [Repository Files](files.md): What each recurring file in the repository is, who reads it and who edits it, so a contributor can tell a declaration from generated data
 - [Command Index](commands.md): Find the commands declared by the core and registered modules
 

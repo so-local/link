@@ -89,10 +89,13 @@ connections, and says so. Talk to that harness on a connection instead.
 
 Connect a messaging app, and you can text your agent from anywhere.
 [Connect Messaging Apps](../connections/connect/README.md) shows how to create
-a bot, supply its credentials, and pair the bot with your agent.
+a bot, supply its token, and pair the bot with your agent.
 
 ```sh
-lnk agent connect telegram|slack|discord|signal
+lnk agent connect telegram
+lnk agent connect slack
+lnk agent connect discord
+lnk agent connect signal
 ```
 
 ## Talk Somewhere Else

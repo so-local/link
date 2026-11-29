@@ -47,7 +47,7 @@ never expires.
 
 Pruned as `~/.lnk/data/agents/move/` is, and removed by [`lnk uninstall`](../../../../../../docs/more/modules/guide.md#uninstall).
 A move never keeps an agent's harness homes: a harness keeps
-credentials there, so they go when the agent leaves.
+secrets there, so they go when the agent leaves.
 
 ## `~/.lnk/safe/agents/transfers/receiving/<id>/` (700)
 

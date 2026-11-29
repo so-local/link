@@ -31,8 +31,8 @@ Each generator is one module of this package.
 - **`rust`:** Rust types and a request per action.
 - **`pages`:** a web page per action.
 - **`tools`:** agents' tool schemas.
-- **`reference`:** the command reference, specification references, and variable
-  index.
+- **`reference`:** the command reference, specification references, each
+  tool's functions page, and the variable index.
 - **`completion`:** `lnk`'s shell completion for bash and zsh.
 
 ## OpenAPI Document
@@ -153,6 +153,32 @@ command line can't disagree. A table has no flag of its own, but each
 value inside it does, as `--server.port`, and a map's values do by their
 key, as `--variables.<name>`.
 
+### Functions Pages
+
+A tool module's program offers a model its own calls, each with a `tool`
+table. Its functions page, `functions.md` beside its section page (the
+folder `module.toml`'s `[documentation]` names), shows each call as an
+agent's harness receives it once the tool is added. Each call is a
+heading, by the name a model calls it, in the order `tools/list` gives.
+
+### What a Functions Page Says
+
+A call's section gives its description, its fills still in braces, and
+the condition it's offered on. It then says what its annotations tell
+the host, whether a call asks the person first, the arguments its
+title shows, and each argument by its called name, with its type,
+bounds, choices, and default. The page says once that every call
+answers a `core.mcp` result and links the page saying what one holds.
+
+### One Source for the Page and the Program
+
+Last in each call's section is the call itself, as JSON, from
+`tools::template`, the template the program serves, and
+`TemplateTool::declared`, the shape `link_actions::tools::offer` gives
+before it fills it in, so the page and the program can't disagree. A
+tool's section page links its functions page in its opening, which the
+docs check holds.
+
 ### Variable Index
 
 The workspace's variable index lists every variable a module defines,
@@ -162,7 +188,7 @@ one when it is absent says so in its command's reference.
 ### One Page Each
 
 Each reference is one page, however long: a module's commands, a specification
-kind's fields, and the variable index. A reader looks an entry up by its
+kind's fields, a tool's functions, and the variable index. A reader looks an entry up by its
 heading, on the website or in GitHub's outline, so a page is never split
 to fit a length. The docs' limits on lines and headings hold every page
 a person writes, and `tests/docs/limits.toml` exempts these. A module
@@ -197,8 +223,9 @@ person wrote.
 
 A file is generated only if it carries the marker on its first line, or as its top-level `x-link-generator` in JSON, so a person's
 page quoting the marker is never removed. Each module's command and specification
-folders are the generators' own, so a page whose kind was renamed or
-whose commands are gone is found and removed.
+folders, and a tool's section folder, are the generators' own, so a page
+whose kind was renamed or whose commands or calls are gone is found and
+removed.
 
 ### Modules Read
 

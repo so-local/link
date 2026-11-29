@@ -16,7 +16,7 @@ fn package(root: &Path, name: &str, folder: &str, bin: &str) -> Package {
 /// `lnk` copied into `home`'s Cargo installation, `installation/bin`.
 #[cfg(unix)]
 fn installed_lnk(home: &Path) -> PathBuf {
-    let config: Config = toml::from_str(include_str!("../../source.toml")).unwrap();
+    let config = Config::read().unwrap();
     let root = home.join("installation");
     let bin = root.join(&config.bin_directory);
     std::fs::create_dir_all(&bin).unwrap();
@@ -29,7 +29,7 @@ fn installed_lnk(home: &Path) -> PathBuf {
 /// profile, a Cargo installation's root, or nowhere, said.
 #[test]
 fn modules_go_where_lnk_is() {
-    let config: Config = toml::from_str(include_str!("../../source.toml")).unwrap();
+    let config = Config::read().unwrap();
     let home = link_test_kit::TempDir::new("source-where");
     let target = home.join("target");
     for profile in ["debug", "release"] {
@@ -70,10 +70,57 @@ fn modules_go_where_lnk_is() {
     }
 }
 
+/// A source-built `lnk` copied out of its checkout, or into a Cargo
+/// installation the checkout didn't make, has no checkout to choose from:
+/// `--stale` and `--module` without `--source` are refused, naming
+/// `--source`, before Cargo runs.
+#[cfg(unix)]
+#[test]
+fn copied_lnk_refuses_choosing_modules_without_source() {
+    let home = link_test_kit::TempDir::new("source-copied");
+    let bin = home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let log = home.join("cargo.log");
+    link_test_kit::write_program(
+        &bin.join("cargo"),
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$SOURCE_LOG\"\n",
+    )
+    .unwrap();
+    let path =
+        std::env::join_paths([bin.as_path(), Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
+    let elsewhere = home.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let copied = elsewhere.join("lnk");
+    link_test_kit::copy_program(&link_test_kit::programs().join("lnk"), &copied).unwrap();
+    for lnk in [copied, installed_lnk(&home)] {
+        for flags in [&["--stale"][..], &["--module", "agent"]] {
+            let output = link_test_kit::env::command(&lnk, &home)
+                .arg("up")
+                .args(flags)
+                .env("PATH", &path)
+                .env("SOURCE_LOG", &log)
+                .output()
+                .unwrap();
+            let text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(!output.status.success(), "{flags:?} ran: {text}");
+            assert!(text.contains("give --source"), "{flags:?}: {text}");
+        }
+    }
+    assert!(
+        !log.exists(),
+        "Cargo ran: {:?}",
+        std::fs::read_to_string(&log)
+    );
+}
+
 #[test]
 fn source_install_excludes_core_fixtures_dependencies_and_libraries() {
     let root = PathBuf::from("checkout");
-    let config: Config = toml::from_str(include_str!("../../source.toml")).unwrap();
+    let config = Config::read().unwrap();
     let mut library = package(&root, "library", "packages/library", "lnk-library");
     library.targets[0].kind = vec!["lib".into()];
     let packages = vec![
@@ -122,8 +169,9 @@ fn source_flag_requires_a_checkout_and_rejects_release_choices() {
         cli::Cli::try_parse_from(["lnk", "up", "--source", ".", "--source", "../extra"]).is_ok()
     );
     assert!(cli::Cli::try_parse_from(["lnk", "up", "--source"]).is_err());
-    // A source-built lnk chooses from its own checkout; a release has none.
-    let built_from_source = link_core::CHECKOUT.is_some();
+    // A source-built lnk still where its checkout put it chooses from that
+    // checkout; a release, or a copy elsewhere, has none.
+    let built_from_source = link_cli::place::own_checkout().is_some();
     assert_eq!(
         cli::Cli::try_parse_from(["lnk", "up", "--module", "agent"]).is_ok(),
         built_from_source
@@ -172,7 +220,7 @@ fn source_flag_requires_a_checkout_and_rejects_release_choices() {
 /// built on every host.
 #[test]
 fn source_plans_keep_each_package_to_the_hosts_it_names() {
-    let config: Config = toml::from_str(include_str!("../../source.toml")).unwrap();
+    let config = Config::read().unwrap();
     let package = |name: &str, source: serde_json::Value| {
         serde_json::json!({"id": name, "name": name,
             "manifest_path": format!("checkout/{name}/Cargo.toml"),

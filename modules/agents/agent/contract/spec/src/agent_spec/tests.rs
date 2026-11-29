@@ -888,14 +888,14 @@ fn a_tools_key_follows_history() {
     );
 }
 
-/// Each ready-made agent's spec fits how it runs: a run or code tool's
+/// Each readymade agent's spec fits how it runs: a run or code tool's
 /// own timeout is within the `[tools]` timeout every call waits for, its
 /// own or Link's, which the agent refuses to serve the tool past; and an
 /// awake one with the scheduler lets its recurring schedules through.
 #[test]
-fn every_ready_made_agents_spec_fits_how_it_runs() {
+fn every_readymade_agents_spec_fits_how_it_runs() {
     let agents =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../../agents/ready-made");
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../../agents/readymade");
     let link = crate::link();
     let calls = |spec: &Spec| spec.tools.as_ref().and_then(|tools| tools.timeout);
     let mut seen = 0;
@@ -930,7 +930,7 @@ fn every_ready_made_agents_spec_fits_how_it_runs() {
                 }
             }
             // An awake one with the scheduler makes its recurring
-            // schedules itself (a coach's check-ins, a morning brief),
+            // schedules itself (a fitness coach's check-ins, a morning brief),
             // often with no one there to answer: they start without asking.
             let scheduler = spec.tool("scheduler");
             if file.get("awake").and_then(toml::Value::as_bool) == Some(true)
@@ -948,7 +948,7 @@ fn every_ready_made_agents_spec_fits_how_it_runs() {
     }
     assert!(
         seen >= 4,
-        "{seen} ready-made agents found in {}",
+        "{seen} readymade agents found in {}",
         agents.display()
     );
 }

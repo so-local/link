@@ -16,9 +16,9 @@ Make any agent you can imagine, share it with your community, and start the agen
 - [What Are Agents](../modules/agents/agent/docs/agents/agent.md): the five parts every agent is made of
 - [Start Your Agent](../modules/agents/agent/docs/agents/start/README.md): start your first agent, blank or from an archive
 - [Talk to Your Agent](../modules/agents/agent/docs/agents/chat/README.md): chat in the terminal, or text your agent from your phone
-- [Create a Shareable Agent](../modules/agents/agent/docs/agents/share/README.md): start from a community agent, make it yours, and pass it on
-- [Leverage Link Harness](../modules/agents/harnesses/link/docs/agents/link.md): edit, inspect, and measure the harness Local Link made
-- [Create an Agent Team](../modules/agents/agent/docs/agents/team/README.md): give several agents distinct purposes and a shared folder
+- [Share Your Agent](../modules/agents/agent/docs/agents/share/README.md): start from a community agent, make it yours, and pass it on
+- [Use Link Harness](../modules/agents/harnesses/link/docs/agents/link.md): edit, inspect, and measure the harness Local Link made
+- [Create a Team](../modules/agents/agent/docs/agents/team/README.md): give several agents distinct purposes and a shared folder
 - [Move Your Agent](../modules/agents/agent/docs/agents/move/README.md): take your agent between your computer and your cloud
 - [Migrate to Local Link](../modules/agents/agent/docs/agents/migrate/README.md): bring an OpenClaw, Hermes, or DeepSeek agent under Local Link
 
@@ -37,7 +37,7 @@ Tooling is what you use around Local Link to make it easier to use. The [Sandbox
 
 - [Sandbox](../modules/security/sandbox/docs/tooling/sandbox/README.md): run any program with only the access you give it
 - [Permissions](../modules/agents/agent/docs/tooling/sandbox/permissions/README.md): choose the folders and hosts an agent can reach
-- [Where Link Keeps Things](more/reference/locations.md): see what Local Link keeps where, and which folders no agent can read
+- [Where Local Link Keeps Things](more/reference/locations.md): see what Local Link keeps where, and which folders no agent can read
 - [Measure](../modules/tooling/measure/docs/tooling/measure/README.md): see what each agent costs
 - [Manual](../modules/tooling/manual/docs/tooling/manual/README.md): read these docs offline with [`lnk man`](../modules/tooling/manual/docs/tooling/manual/README.md#manual)
 - [Bundle](../modules/tooling/bundle/docs/tooling/bundle/README.md): build Local Link's programs yourself
@@ -49,7 +49,7 @@ Configuration is specifications and settings together. Use [specifications](conf
 
 - [Specifications](config/specs/README.md): describe an agent, a box, or a sandbox in a TOML file
 - [Installations](../packages/machine/docs/config/installation.md): who Local Link is on this machine, under your user
-- [Configuration](config/README.md): specifications, settings, secrets, and credentials
+- [Configuration](config/README.md): specifications, settings, and secrets
 
 ## More
 

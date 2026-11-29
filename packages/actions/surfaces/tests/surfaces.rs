@@ -554,3 +554,140 @@ fn rust_declares_each_reached_shape_and_a_request_per_action() {
         "{handler}"
     );
 }
+
+/// A tool module, `probe`, whose program offers two calls of its own: one
+/// with a fill, a condition, an asking argument, choices the program
+/// gives and bounds, and one with no arguments. Its section page is its
+/// `[documentation]`'s.
+fn tool_module(root: &Path) -> Catalog {
+    let dir = root.join("probe");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("module.toml"),
+        "schema = 1\n[module]\nid = \"probe\"\nkind = \"tool\"\nowner = \"probe\"\n\
+         [documentation]\ntopic = \"agents/tools/probe\"\nroot = \"docs\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("actions.toml"),
+        r#"schema = 1
+[verbs]
+dig = { description = "Dig, for a model", effect = "insert" }
+look = { description = "Look, for a model", effect = "find" }
+
+[tools]
+fills = ["depth", "places"]
+conditions = ["outside"]
+
+[actions."probe.probe.dig"]
+description = "Digs a hole, at most {depth} deep"
+surfaces = ["tool"]
+output = "core.mcp"
+
+[actions."probe.probe.dig".tool]
+name = "dig"
+open-world = false
+when = "outside"
+
+[actions."probe.probe.dig".args]
+place = { type = "string", description = "Where to dig", required = true, x-link-fill = "places", x-link-summary = 1 }
+start-depth = { type = "integer", minimum = 1, maximum = 9, description = "How deep it starts", default = 1 }
+point = { type = "array", items = { type = "integer" }, minItems = 2, maxItems = 2, description = "Where, [x, y]" }
+careful = { type = "boolean", description = "Ask first", x-link-asks = true }
+
+[actions."probe.probe.look"]
+description = "Looks around"
+surfaces = ["tool"]
+output = "core.mcp"
+
+[actions."probe.probe.look".tool]
+name = "look"
+"#,
+    )
+    .unwrap();
+    Catalog::load(&[&dir]).unwrap_or_else(|e| panic!("{e:#}"))
+}
+
+/// A tool's functions page is beside its section page and shows each call
+/// as its program offers it: its wire name, its description with its fill,
+/// its condition, its annotations, whether it asks, each argument by its
+/// called name, and the very call its template gives, as JSON.
+#[test]
+fn a_tools_functions_page_shows_each_call_as_its_model_receives_it() {
+    let root = link_test_kit::temp::TempDir::new("functions");
+    let catalog = tool_module(root.path());
+    let files = reference::generate(&catalog, root.path(), 1).unwrap();
+    let page = files
+        .get("probe/docs/agents/tools/probe/functions.md")
+        .unwrap_or_else(|| panic!("{:?}", files.paths().collect::<Vec<_>>()));
+    assert!(page.starts_with("<!--"), "{page}");
+    assert!(page.contains("# Probe Functions\n"), "{page}");
+    assert!(page.contains("[`core.mcp`]("), "{page}");
+    assert!(
+        page.contains("This module's fills are `{depth}` and `{places}`."),
+        "{page}"
+    );
+    // By the name a model calls each, in order.
+    let dig = page.find("\n## `dig`\n").expect("dig's heading");
+    let look = page.find("\n## `look`\n").expect("look's heading");
+    assert!(dig < look, "{page}");
+    let dig = &page[dig..look];
+    for said in [
+        "Digs a hole, at most {depth} deep",
+        "It is offered only while the program says `outside`.",
+        "It changes state (`readOnlyHint` false), only adds (`destructiveHint` false), and \
+         changes more each time it's called (`idempotentHint` false).",
+        "It stays on the machine (`openWorldHint` false).",
+        "A call asks the person first unless it gives `careful` as false.",
+        "Its call's title shows `place`.",
+        "- `place`, string, its choices the program's `{places}`, required: Where to dig",
+        "- `start_depth`, integer, at least 1, at most 9, default `1`: How deep it starts",
+        "- `point`, list of integer, exactly 2 items: Where, [x, y]",
+        "- `careful`, boolean: Ask first",
+        "<!-- json: link_actions::tools::Offered -->\n```json\n{\n  \"name\": \"dig\",",
+    ] {
+        assert!(dig.contains(said), "{said}\n{dig}");
+    }
+    let look = &page[look..];
+    assert!(
+        look.contains("It is always offered. It only reads (`readOnlyHint` true)."),
+        "{look}"
+    );
+    assert!(
+        look.contains("MCP's default, that it may, holds."),
+        "{look}"
+    );
+    assert!(look.contains("It takes no arguments."), "{look}");
+    // The JSON is the template's own call, as the program serves it.
+    let template = tools::template(&catalog, "probe").unwrap();
+    for (tool, section) in template.tools.iter().zip([dig, look]) {
+        let json = section
+            .split("```json\n")
+            .nth(1)
+            .and_then(|rest| rest.split("\n```").next())
+            .unwrap();
+        let shown: link_actions::tools::Offered = serde_json::from_str(json).unwrap();
+        assert_eq!(shown, tool.declared());
+    }
+    // Its section page, which links it, is the one its `[documentation]`
+    // names.
+    let place = reference::functions::place(catalog.module("probe").unwrap(), root.path())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        place.section,
+        Path::new("probe/docs/agents/tools/probe/README.md")
+    );
+}
+
+/// A module whose calls are its program's own, but with no section page to
+/// hold them, has no functions page, and one offering only commands none.
+#[test]
+fn only_a_tool_with_a_section_has_a_functions_page() {
+    let files = references();
+    assert!(
+        files.paths().all(|p| !p.ends_with("functions.md")),
+        "{:?}",
+        files.paths().collect::<Vec<_>>()
+    );
+}

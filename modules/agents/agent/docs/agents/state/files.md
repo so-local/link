@@ -110,7 +110,7 @@ user running Link on this machine, `owner = { kind = "machine-user", user
 prints it too. An agent without one is refused, and any
 command's `--agent` takes the ID as well as the name. Deleting
 `agent.toml` keeps it, so the recreated agent has the same identity.
-It holds no credentials and no sandbox reaches it.
+It holds no secrets and no sandbox reaches it.
 
 #### `~/.lnk/safe/agents/<name>/here.toml` (600)
 
@@ -352,7 +352,7 @@ endpoint over HTTP is refused.
 
 ### `~/.lnk/safe/sandboxes/tools/memory-<id>.json` (600)
 
-Its memory, as a tool, started by [`lnk agent memory start`](../../../../tools/memory-tool/docs/agents/tools/memory/README.md#memory-start), by the agent's ID.
+Its memory, as a tool, started by [`lnk agent memory start`](../../../../tools/memory-tool/docs/agents/tools/memory/README.md#start-and-stop-memory), by the agent's ID.
 Defined again at a start only when something it's made from changed.
 
 ### `~/.lnk/safe/agents/<name>/memory.json`

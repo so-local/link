@@ -11,12 +11,13 @@ account to your agent on a box.
 ## Connect a Cloud
 
 Connect your Amazon Web Services or Google Cloud account, then list the
-accounts you connected. Have your cloud credentials ready. Connecting
+accounts you connected. Have your cloud account's sign-in ready. Connecting
 creates nothing, and your provider bills you only for what you create.
 You can connect [more than one account](../../modules/cloud/cloud/docs/services/cloud/README.md).
 
 ```sh
-lnk cloud connect aws|gcp
+lnk cloud connect aws
+lnk cloud connect gcp
 lnk cloud list
 ```
 
@@ -28,7 +29,8 @@ size and image, and you remove the box when you finish. Your cloud bills
 you for the box, and Local Link bills nothing.
 
 ```sh
-lnk box create aws|gcp
+lnk box create aws
+lnk box create gcp
 ```
 
 ## Open a Shell on a Box
@@ -61,7 +63,8 @@ the folders and storage accounts to back up, and verify the copies before
 you remove the local files.
 
 ```sh
-lnk storage create aws|gcp
+lnk storage create aws
+lnk storage create gcp
 lnk storage push photos/2019
 ```
 
@@ -77,7 +80,8 @@ computer whenever you like.
 shows every option.
 
 ```sh
-lnk agent move aws|gcp
+lnk agent move aws
+lnk agent move gcp
 lnk agent move here
 ```
 

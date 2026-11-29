@@ -80,7 +80,8 @@ A `lnk` built from source always installs from its own checkout as well, so
 `lnk up --module agent` needs no `--source`, and `--source` names only the
 other workspaces. That holds while it's where the checkout put it, in the
 checkout's target folder or a Cargo installation made from the checkout. A
-copy moved anywhere else installs only the workspaces `--source` names.
+copy moved anywhere else installs only the workspaces `--source` names, and
+refuses `--module` and `--stale` without one.
 
 ```sh
 lnk up --source . --module agent,man,model

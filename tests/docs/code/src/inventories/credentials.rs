@@ -166,7 +166,7 @@ mod tests {
         let original = tree.files[&page].clone();
         tree.files.insert(
             page,
-            original.replace("## The sealing key", "## A renamed explanation"),
+            original.replace("## Sealing Secret", "## A renamed explanation"),
         );
         assert!(catalog(&tree).unwrap_err().contains("anchor missing"));
     }

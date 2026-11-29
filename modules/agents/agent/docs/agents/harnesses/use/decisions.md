@@ -76,7 +76,7 @@ doesn't come with comes from its own repository.
 Through a versioned contract. They release apart, so a newer `lnk-agent`
 must run an older adapter and the other way round. The adapter says
 which version it speaks (`lnk-<name> contract`), and each change is
-additive, as in the relay's protocol: a new command with what
+additive: a new command with what
 `lnk-agent` assumes when an adapter doesn't answer it, or a new field
 with a default. What one harness needs, such as how long it takes to
 answer after a start or whether it takes the proxy's address, is the

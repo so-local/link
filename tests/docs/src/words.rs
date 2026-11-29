@@ -304,6 +304,25 @@ mod tests {
         }
     }
 
+    /// Readymade is one word: "ready-made" is refused in any case.
+    #[test]
+    fn prose_says_readymade() {
+        for said in [
+            "Import a ready-made agent.",
+            "## Agents\n\nThe Ready-Made agents start you off.",
+            "The ready-mades come with Link.",
+        ] {
+            assert!(!said_of(listed(), said).is_empty(), "{said}");
+        }
+        for kept in [
+            "Import a readymade agent.",
+            "## Readymade Agents",
+            "The archive was already made.",
+        ] {
+            assert!(said_of(listed(), kept).is_empty(), "{kept}");
+        }
+    }
+
     #[test]
     fn a_phrase_is_said_as_whole_words_in_its_case() {
         assert!(says("Each signing key is kept.", "signing key"));

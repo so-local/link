@@ -7,7 +7,7 @@ control how much the model sees on each turn.
 ## Read your conversations
 
 Each chat's folder is named by its connection and chat, and
-`conversation.md` in it is [a copy to read](../../../../../../tools/memory-tool/docs/agents/tools/memory/guide.md#what-it-finds), added to as the agent
+`conversation.md` in it is [a copy to read](../../../../../../tools/memory-tool/docs/agents/tools/memory/README.md#what-memory-finds), added to as the agent
 answers.
 
 ### `events.jsonl`

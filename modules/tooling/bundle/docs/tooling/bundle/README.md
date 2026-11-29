@@ -57,7 +57,8 @@ the box installs only what you signed and never Local Link's own releases.
 
 ```sh
 lnk bundle create prodbox
-lnk box create aws|gcp --name prod-1 --bundle prodbox
+lnk box create aws --name prod-1 --bundle prodbox
+lnk box create gcp --name prod-1 --bundle prodbox
 ```
 
 ### staging
@@ -69,7 +70,7 @@ release does.
 
 ## Signers
 
-A bundle is signed by a signer you keep by name in the Safe, and the
+A bundle is signed by a signer you keep by name in Link Safe, and the
 bundle's stage says which signers its `lnk` trusts. [Signers](signers/README.md)
 shows how to make one, where each is kept, and which signers are Local
 Link's own.
@@ -244,11 +245,12 @@ lnk bundle create --from part-mac --from part-linux --signer link --signing-secr
 A dev box runs your checkout's commit. The `devbox` bundle builds the commit
 for this computer and the box. [`lnk box create --bundle devbox`](../../../../../compute/box/docs/services/boxes/guide.md#create-a-box)
 then makes the box from the newest `devbox` bundle, through the bundle's own
-`lnk`, which trusts your `dev` signer.
+`lnk`, which trusts your `dev` signer. Run the box line for your cloud.
 
 ```sh
 lnk bundle create devbox
-lnk box create aws|gcp --name gcp-1 --bundle devbox
+lnk box create aws --name aws-1 --bundle devbox
+lnk box create gcp --name gcp-1 --bundle devbox
 ```
 
 Connect your cloud account first, as [Platforms](../../../../../cloud/cloud/docs/services/cloud/README.md)

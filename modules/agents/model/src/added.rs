@@ -1,7 +1,7 @@
 //! Runtime addresses the user gave Link (`lnk model runtime add <url>`), such as a
 //! model they're building on a port of its own. Discovery asks them as it
-//! asks the default ports, so an agent and the tunnel see that model as
-//! they see Ollama's.
+//! asks the default ports, so an agent sees that model as it sees
+//! Ollama's.
 //!
 //! They're kept in `~/Link/Safe/Models/models.toml`, one `[[runtime]]` each.
 

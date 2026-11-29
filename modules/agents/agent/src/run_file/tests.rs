@@ -1,4 +1,4 @@
-/// A programmer's whole files folder, `.`, reaches the file tool as a name,
+/// A coder's whole files folder, `.`, reaches the file tool as a name,
 /// never as an argument `lnk sandbox tool add` reads as a path.
 #[test]
 fn the_folders_it_writes_reach_the_file_tool_as_names() {
@@ -146,7 +146,7 @@ fn an_agent_in_a_repository_is_each_calls_sandbox() {
 #[test]
 fn dot_files_granted_reach_each_call() {
     let folder = link_agent_contract::folder::Folder::new(
-        Path::new("/home/u/Link/Agents/programmer"),
+        Path::new("/home/u/Link/Agents/coder"),
         Some(Path::new("/home/u/repo")),
     );
     let teams = settings::TeamReach::default();
@@ -179,7 +179,7 @@ fn dot_files_granted_reach_each_call() {
 #[test]
 fn the_file_tool_writes_no_dot_files() {
     let folder = link_agent_contract::folder::Folder::new(
-        Path::new("/home/u/Link/Agents/programmer"),
+        Path::new("/home/u/Link/Agents/coder"),
         Some(Path::new("/home/u/repo")),
     );
     let teams = settings::TeamReach::default();

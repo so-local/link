@@ -13,6 +13,7 @@ pub mod examples;
 pub mod md;
 pub mod navigation;
 pub mod outlines;
+mod plurals;
 
 mod groups;
 pub mod kinds;
@@ -169,6 +170,7 @@ pub fn rules() -> Vec<Rule> {
         .chain(structure::RULES)
         .chain(words::RULES)
         .chain(list_titles::RULES)
+        .chain(plurals::RULES)
         .chain(asides::RULES)
         .chain(rust_names::RULES)
         .chain(references::RULES)
@@ -217,8 +219,8 @@ pub fn generated_reference(text: &str) -> bool {
 
 impl Tree {
     /// Whether `rule` doesn't hold `file`, a page `link-actions-surfaces`
-    /// wrote in one of its folders, as `limits.toml`'s `[spec-pages]` and
-    /// `[reference-pages]` declare.
+    /// wrote in one of its folders, as `limits.toml`'s `[spec-pages]`,
+    /// `[reference-pages]` and `[function-pages]` declare.
     pub fn generated_exempt(&self, rule: &str, file: &Path, text: &str) -> bool {
         let within = |folder: &str| {
             let folder: Vec<_> = Path::new(folder).components().collect();
@@ -231,9 +233,13 @@ impl Tree {
                 .any(|run| run == folder.as_slice())
         };
         generated_reference(text)
-            && [&self.limits.spec_pages, &self.limits.reference_pages]
-                .into_iter()
-                .any(|pages| pages.exempt.iter().any(|r| r == rule) && within(&pages.folder))
+            && [
+                &self.limits.spec_pages,
+                &self.limits.reference_pages,
+                &self.limits.function_pages,
+            ]
+            .into_iter()
+            .any(|pages| pages.exempt.iter().any(|r| r == rule) && within(&pages.folder))
     }
 
     /// Reads the workspace at `root`, the checkout's `.github/`, `.agents/`
@@ -545,9 +551,13 @@ mod discovery_tests {
     fn an_archive_kept_as_a_folder_is_data_not_documentation() {
         let dir = link_test_kit::TempDir::new("docs-archives");
         std::fs::write(dir.join("README.md"), "# Agents\n").unwrap();
-        std::fs::create_dir_all(dir.join("coach/Agents/coach/home")).unwrap();
-        std::fs::write(dir.join("coach").join(super::ARCHIVE_MANIFEST), "").unwrap();
-        std::fs::write(dir.join("coach/Agents/coach/home/README.md"), "# Notes\n").unwrap();
+        std::fs::create_dir_all(dir.join("fitness-coach/Agents/fitness-coach/home")).unwrap();
+        std::fs::write(dir.join("fitness-coach").join(super::ARCHIVE_MANIFEST), "").unwrap();
+        std::fs::write(
+            dir.join("fitness-coach/Agents/fitness-coach/home/README.md"),
+            "# Notes\n",
+        )
+        .unwrap();
         let mut found = super::Found::default();
         found.walk(&dir);
         assert_eq!(

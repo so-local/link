@@ -19,8 +19,8 @@ output = "input-schema"
 description = """
 Connect an AWS or Google Cloud account, for buckets and boxes
 
-Reuses your aws or gcloud login, or asks for a credential: the one sign-in
-everything in Link uses there. Nothing is made in it: `lnk storage create
+Reuses your aws or gcloud login, or asks for one: the one sign-in
+everything in Local Link uses there. Nothing is made in it: `lnk storage create
 <kind> --cloud <name>` makes buckets there, and `lnk box create <name>`
 machines.
 """
@@ -45,7 +45,7 @@ quiet = { x-link-cli = { shared = "quiet" } }
 
 [actions."cloud.cloud.disconnect"]
 description = """
-Forget an account and its credential (deletes nothing in it)
+Forget an account and its secret (deletes nothing in it)
 
 Its buckets and boxes wait until you connect it again: `lnk storage
 disconnect` forgets its buckets.
@@ -82,7 +82,7 @@ fail = ["cloud.cloud.connect"]
 json = { x-link-cli = { shared = "json" } }
 
 [actions."cloud.cloud.show"]
-description = "Show a cloud account: its kind, place and who it signs in as, without its credential"
+description = "Show a cloud account: its kind, place and who it signs in as, without its secret"
 role = "primary"
 docs = "/services/cloud/guide#show-an-account"
 output = "listed"

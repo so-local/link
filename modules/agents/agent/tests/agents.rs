@@ -327,23 +327,16 @@ fn a_new_agent_writes_out_links_behavior() {
     std::fs::write(&given, "schema = 1\n[turns]\nrounds = 3\n").unwrap();
     let given = given.display().to_string();
     ok(&world.start_on_owned_port(
-        "programmer",
-        &[
-            "create",
-            "programmer",
-            "--harness",
-            "fake",
-            "--spec",
-            &given,
-        ],
+        "coder",
+        &["create", "coder", "--harness", "fake", "--spec", &given],
     ));
-    let given: toml::Table = spec("programmer").parse().unwrap();
+    let given: toml::Table = spec("coder").parse().unwrap();
     assert_eq!(given["behavior"]["turns"]["rounds"].as_integer(), Some(3));
     assert_eq!(
         given["behavior"]["instructions"]["repository"].as_str(),
         Some("none")
     );
-    assert!(!spec("programmer").contains("extends ="));
+    assert!(!spec("coder").contains("extends ="));
 }
 
 /// `lnk agent show` reads the agent whole, formatted for a person, never

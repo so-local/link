@@ -15,7 +15,7 @@ lnk sandbox run --commands.toolchains shell --files.write . -- sh
 ## Files
 
 What a sandbox reads and writes of your files. Agents' folders are
-hidden to every sandbox, Link's settings, its Safes (`~/.lnk/safe`,
+hidden to every sandbox, Local Link's settings, Link Safe (`~/.lnk/safe`,
 `~/Link/Safe` and the system's), are closed read or written but for a
 harness's own home there, and a grant reached through
 a link is named by its real path.
@@ -32,7 +32,7 @@ keys, anything named `private`, and writing any of it.
 | Your whole home, read | Reading every folder of your home | Link's settings, agents' folders, writing | `read = ["~"]`, `--files.read '~'` | both | `files.home` |
 | Folder hidden | The `write` and `read` folders inside it | Everything else in it, even under `--files.read '~'` | `[files] hide`, `--files.hide` | both | `files.hide` |
 | Agents' folders hidden | A folder in them that flags name, as its harness has | `~/Link/Agents`, `~/Link/Archive`, named in a specification | none | both | `files.agents` |
-| Link's settings closed | Link's programs by their file; a harness's own home | The Safes; a grant in one, a write holding one | none | both | `files.settings` |
+| Link's settings closed | Link's programs by their file; a harness's own home | Link Safe; a grant in it, a write holding it | none | both | `files.settings` |
 | Project's dot files read only | Reading them at the top of a folder it writes | Writing, renaming or removing them | none | both | `files.dot` |
 | Project's dot files written | Writing them in a folder of `write` it names | Naming a folder that isn't in `write` | `[files] write_dot_files`, `--files.write_dot_files` | both | `files.dot-write` |
 | No grant through a link | A link root owns, such as the system's own | A grant through a link another user owns | none | both | `files.links` |

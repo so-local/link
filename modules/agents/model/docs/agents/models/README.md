@@ -2,8 +2,13 @@
 
 > Models for Local and Hosted Inference
 
-**Run a model on your computer for free, or use Anthropic, OpenAI or
-OpenRouter with your own credential.** Use an existing local runtime or add one you are building.
+**Run a model on your computer for free, or use Anthropic, OpenAI, or
+OpenRouter with your own API key.** Use an existing local runtime or add one you are building.
+
+- [Anthropic](providers/anthropic.md)
+- [OpenAI](providers/openai.md)
+- [OpenRouter](providers/openrouter.md)
+- [On Your Computer](local.md)
 
 <!-- quickstart -->
 
@@ -41,10 +46,13 @@ lnk model list
 
 ## Choose Where a Model Runs
 
-Install and serve a model [on your computer](local.md), use a hosted model
-with [your own credential](providers.md), or connect
+Install and serve a model [on your computer](local.md), or connect
 [a runtime you are building](runtime/README.md) at an address you choose.
-The [model guide](guide.md) brings those routes together.
+A hosted model comes from [Anthropic](providers/anthropic.md), [OpenAI](providers/openai.md),
+or [OpenRouter](providers/openrouter.md), each page saying how to give that
+provider your API key and start your agent on its models. What all
+three share is in [Model Providers](providers/README.md), and the
+[model guide](guide.md) brings every route together.
 
 ## Choose an Agent’s Model
 
@@ -70,10 +78,10 @@ discovery or model request with [Troubleshooting](troubleshooting.md).
 ### Pages
 
 - [Models Guide](guide.md): Install or discover a local model, choose a hosted provider, and inspect the model your agent uses
+- [Model Providers](providers/README.md): Use Anthropic, OpenAI, OpenRouter, or a provider an installed module adds, with your own API key
 - [On Your Computer](local.md): Run a model through a runtime on your computer, without a Link inference fee
 - [Model Runtimes](runtime/README.md): `lnk model runtime` manages the local inference servers Local Link discovers
 - [Context Reporting](context.md): See what your agent's context is spent on, part by part, for every harness: its instructions, each tool, and the conversation down to each tool's calls and results
-- [Model Provider](providers.md): Use Anthropic, OpenAI, OpenRouter, or a provider an installed module adds, with your own credential
 
 ### More
 

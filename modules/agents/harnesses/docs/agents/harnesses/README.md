@@ -7,6 +7,12 @@ keeps the conversation, and calls tools. You choose a supported harness,
 and Local Link installs it, keeps it in a sandbox and up to date, and
 lets you switch any time.
 
+- [Link Harness](../../../link/docs/agents/harnesses/link/README.md)
+- [Mini Harness](../../../mini/docs/agents/harnesses/more/mini/README.md)
+- [DeepSeek Harness](../../../../../../interop/agents/harnesses/deepseek/docs/agents/harnesses/deepseek/README.md)
+- [Hermes Agent](../../../../../../interop/agents/harnesses/hermes/docs/agents/harnesses/hermes/README.md)
+- [OpenClaw](../../../../../../interop/agents/harnesses/openclaw/docs/agents/harnesses/openclaw/README.md)
+
 <!-- quickstart -->
 
 ## List the Harnesses

@@ -81,7 +81,7 @@ checked again on the box.
 ### The script on the box
 
 The box runs that script as it was checked, copied into its setup: it
-fetches no script of its own, from a relay or anywhere. It runs it at
+fetches no script of its own from anywhere. It runs it at
 the version checked, the latest's too, so the box installs that version
 or nothing, whatever the latest is by then.
 

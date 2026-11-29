@@ -224,14 +224,14 @@ post's id and a rolled secret are kept.
 
 On 127.0.0.1 alone, in the agent's bridge, which already runs outside
 its sandbox beside it and holds its endpoint's key. Anything public in
-front of it is a tunnel you open (a relay client), so the
+front of it is one you open yourself, so the
 address a stranger can reach is always one you chose, and `add` never
 opens one.
 
 #### Its port
 
-The port is chosen once and kept with the agent's settings, so a tunnel
-to it keeps working after every restart. The listener names no
+The port is chosen once and kept with the agent's settings, so whatever
+forwards to it keeps working after every restart. The listener names no
 connection: each hook says which module checks its posts (`sift`), as on
 a machine that packs agents, where the same module answers the same
 `sift`.

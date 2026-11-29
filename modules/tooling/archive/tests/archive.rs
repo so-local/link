@@ -94,11 +94,11 @@ fn an_agent_goes_from_one_machine_to_another_as_a_new_copy() {
     let (here, there) = (TempDir::new("archive-here"), TempDir::new("archive-there"));
     owner(&here);
     owner(&there);
-    agent(&here, "programmer");
-    let exported = ok(&archive(&here, &["export", "--select", "agent.programmer"]));
-    let file = here.join("Link/Archive/programmer.tar.gz");
+    agent(&here, "coder");
+    let exported = ok(&archive(&here, &["export", "--select", "agent.coder"]));
+    let file = here.join("Link/Archive/coder.tar.gz");
     assert!(file.is_file(), "{exported}");
-    assert!(exported.contains("agent.programmer"), "{exported}");
+    assert!(exported.contains("agent.coder"), "{exported}");
     let asked = std::fs::read_to_string(here.join("asked.log")).unwrap();
     assert_eq!(
         asked,
@@ -107,34 +107,26 @@ fn an_agent_goes_from_one_machine_to_another_as_a_new_copy() {
 
     let file = file.display().to_string();
     let imported = ok(&archive(&there, &["import", &file]));
-    assert!(imported.contains("Imported programmer"), "{imported}");
+    assert!(imported.contains("Imported coder"), "{imported}");
     assert!(
         imported.contains("lnk agent connect telegram"),
         "{imported}"
     );
     assert!(
-        imported.contains("lnk agent start --agent programmer"),
+        imported.contains("lnk agent start --agent coder"),
         "{imported}"
     );
-    assert!(
-        there
-            .join("Link/Agents/programmer/home/notes.txt")
-            .is_file()
-    );
-    assert!(
-        there
-            .join("Link/Safe/Agents/programmer/agent.toml")
-            .is_file()
-    );
+    assert!(there.join("Link/Agents/coder/home/notes.txt").is_file());
+    assert!(there.join("Link/Safe/Agents/coder/agent.toml").is_file());
 
     // Taken now, and no terminal to ask: refused, naming the way out.
     refused(
         &archive(&there, &["import", &file]),
-        "--select agent.programmer=agent.",
+        "--select agent.coder=agent.",
     );
     let renamed = ok(&archive(
         &there,
-        &["import", &file, "--select", "agent.programmer=agent.mine"],
+        &["import", &file, "--select", "agent.coder=agent.mine"],
     ));
     assert!(
         renamed.contains("lnk agent start --agent mine"),
@@ -182,7 +174,7 @@ fn export_refuses_what_its_owner_refuses() {
 fn all_exports_every_agent_here_to_one_dated_archive() {
     let here = TempDir::new("archive-all");
     owner(&here);
-    agent(&here, "programmer");
+    agent(&here, "coder");
     agent(&here, "work");
     ok(&archive(&here, &["export", "--all"]));
     let written: Vec<_> = std::fs::read_dir(here.join("Link/Archive"))
@@ -195,8 +187,8 @@ fn all_exports_every_agent_here_to_one_dated_archive() {
         written[0].ends_with(".tar.gz") && written[0].starts_with("20"),
         "{written:?}"
     );
-    ok(&archive(&here, &["export", "--select", "agent.programmer"]));
-    let default_single = here.join("Link/Archive/programmer.tar.gz");
+    ok(&archive(&here, &["export", "--select", "agent.coder"]));
+    let default_single = here.join("Link/Archive/coder.tar.gz");
     assert!(default_single.is_file());
     assert_eq!(
         link_archive::read_manifest(&default_single)
@@ -204,24 +196,15 @@ fn all_exports_every_agent_here_to_one_dated_archive() {
             .things
             .into_keys()
             .collect::<Vec<_>>(),
-        ["agent.programmer"]
+        ["agent.coder"]
     );
     let to = here.join("both.tar.gz").display().to_string();
     ok(&archive(
         &here,
-        &[
-            "export",
-            "--select",
-            "agent.programmer,agent.work",
-            "--to",
-            &to,
-        ],
+        &["export", "--select", "agent.coder,agent.work", "--to", &to],
     ));
     refused(
-        &archive(
-            &here,
-            &["export", "--select", "agent.programmer", "--to", &to],
-        ),
+        &archive(&here, &["export", "--select", "agent.coder", "--to", &to]),
         "there already",
     );
     let single = here.join("one.tar.gz");
@@ -230,7 +213,7 @@ fn all_exports_every_agent_here_to_one_dated_archive() {
         &[
             "export",
             "--select",
-            "agent.programmer",
+            "agent.coder",
             "--to",
             &single.display().to_string(),
         ],
@@ -241,12 +224,12 @@ fn all_exports_every_agent_here_to_one_dated_archive() {
             .things
             .into_keys()
             .collect::<Vec<_>>(),
-        ["agent.programmer"]
+        ["agent.coder"]
     );
     let full = TempDir::new("archive-all-import");
     owner(&full);
     ok(&archive(&full, &["import", &to]));
-    assert!(full.join("Link/Agents/programmer/home/notes.txt").is_file());
+    assert!(full.join("Link/Agents/coder/home/notes.txt").is_file());
     assert!(full.join("Link/Agents/work/home/notes.txt").is_file());
     let filtered = TempDir::new("archive-filtered-import");
     owner(&filtered);
@@ -259,7 +242,7 @@ fn all_exports_every_agent_here_to_one_dated_archive() {
             .join("Link/Agents/focused/home/notes.txt")
             .is_file()
     );
-    assert!(!filtered.join("Link/Agents/programmer").exists());
+    assert!(!filtered.join("Link/Agents/coder").exists());
     assert!(!filtered.join("Link/Agents/work").exists());
     refused(
         &archive(
@@ -289,33 +272,37 @@ fn an_archive_kept_as_a_folder_exports_from_it_and_imports() {
     );
     owner(&here);
     owner(&there);
-    let folder = here.join("shelf/coach");
+    let folder = here.join("shelf/fitness-coach");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(
         folder.join("archive.toml"),
-        "schema = 1\ndescription = \"A coach\"\n\n[map]\n\"link.agents\" = \"Agents\"\n\
-         \"link.agent-settings\" = \"Safe/Agents\"\n\n[\"agent.coach\"]\n",
+        "schema = 1\ndescription = \"A fitness coach\"\n\n[map]\n\"link.agents\" = \"Agents\"\n\
+         \"link.agent-settings\" = \"Safe/Agents\"\n\n[\"agent.fitness-coach\"]\n",
     )
     .unwrap();
-    std::fs::create_dir_all(folder.join("Agents/coach/home")).unwrap();
-    std::fs::write(folder.join("Agents/coach/home/plan.md"), "# Plan\n").unwrap();
-    std::fs::create_dir_all(folder.join("Safe/Agents/coach")).unwrap();
+    std::fs::create_dir_all(folder.join("Agents/fitness-coach/home")).unwrap();
+    std::fs::write(folder.join("Agents/fitness-coach/home/plan.md"), "# Plan\n").unwrap();
+    std::fs::create_dir_all(folder.join("Safe/Agents/fitness-coach")).unwrap();
     std::fs::write(
-        folder.join("Safe/Agents/coach/agent.toml"),
+        folder.join("Safe/Agents/fitness-coach/agent.toml"),
         "harness = \"link\"\n",
     )
     .unwrap();
     let from = folder.display().to_string();
     let exported = ok(&archive(&here, &["export", "--from", &from]));
-    let file = here.join("Link/Archive/coach.tar.gz");
+    let file = here.join("Link/Archive/fitness-coach.tar.gz");
     assert!(file.is_file(), "{exported}");
     assert!(!here.join("asked.log").exists(), "packing asks no owner");
 
-    let to = here.join("link-coach.tar.gz").display().to_string();
+    let to = here.join("link-fitness-coach.tar.gz").display().to_string();
     ok(&archive(&here, &["export", "--from", &from, "--to", &to]));
     let imported = ok(&archive(&there, &["import", &to]));
-    assert!(imported.contains("Imported coach"), "{imported}");
-    assert!(there.join("Link/Agents/coach/home/plan.md").is_file());
+    assert!(imported.contains("Imported fitness-coach"), "{imported}");
+    assert!(
+        there
+            .join("Link/Agents/fitness-coach/home/plan.md")
+            .is_file()
+    );
 
     std::fs::write(folder.join("stray.txt"), "x").unwrap();
     let again = here.join("again.tar.gz").display().to_string();
@@ -326,7 +313,7 @@ fn an_archive_kept_as_a_folder_exports_from_it_and_imports() {
     refused(
         &archive(
             &here,
-            &["export", "--from", &from, "--select", "agent.coach"],
+            &["export", "--from", &from, "--select", "agent.fitness-coach"],
         ),
         "--select",
     );

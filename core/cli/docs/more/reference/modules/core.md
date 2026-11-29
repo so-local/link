@@ -5,7 +5,7 @@ Every command the `core` module offers, from its declarations, in order of the r
 
 ## Aliases
 
-A group's alias is a word a person may type in place of its own, declared in the module's `[aliases]`. `lnk module` is typed short as `lnk mod`.
+A group's alias is a word a person may type in place of its own, declared in the module's `[aliases]`. `lnk location` is typed short as `lnk loc`. `lnk module` is typed short as `lnk mod`.
 
 ## Core
 

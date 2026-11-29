@@ -25,7 +25,7 @@ through its build's owner for the `model` module.
 
 `lnk model
 show` prints the facts, and the harness module hands a harness [its
-agent's model's facts](../../../../../../docs/agents/models/providers.md#what-link-knows-of-a-model) with its settings (`Settings::model_facts`), so
+agent's model's facts](../../../../../../docs/agents/models/providers/README.md#what-link-knows-of-a-model) with its settings (`Settings::model_facts`), so
 any harness reads them.
 
 ### Facts Fields

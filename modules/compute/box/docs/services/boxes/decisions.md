@@ -58,8 +58,8 @@ its releases.
 
 ### What is a box?
 
-Just another machine running `lnk`, as your computer is. Tunnels, models
-and buckets work on a box by working on a headless Linux server. Only
+Just another machine running `lnk`, as your computer is. Models and
+buckets work on a box by working on a headless Linux server. Only
 making a box, moving an agent to it and its exit are new.
 
 ### Why is a new box `create`, and a stopped one `start`?
@@ -323,8 +323,7 @@ set it up and save it as an image.
 `lnk box copy`, over the box's SSH as `lnk box ssh` reaches it: Link's
 key, the host keys pinned for the box, the options that keep this
 computer's SSH agent and forwards off it, and the shared connection.
-Never through the relay, so a file is only ever between your computer
-and your box.
+A file is only ever between your computer and your box.
 
 #### One session, many files
 

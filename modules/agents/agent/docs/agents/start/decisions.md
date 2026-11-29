@@ -37,7 +37,7 @@ Each has a name you type and a random ID, kept in `machine.toml` and the
 agent's settings. An agent's ID is 12 random characters that never
 change. Names are what people say; IDs keep two machines' or two users'
 agents of one name apart, with no registry to hand out numbers. The
-first `lnk agent start` creates `onboarding`, its archive's name, so a
+first `lnk agent start` creates `starter`, its archive's name, so a
 first agent says what it's for. No
 agent or box is named `here`, `home` or `all`, Link's own words where a
 command takes a name, so `lnk agent move here` always means this

@@ -11,7 +11,7 @@ as your agent's harness.
 
 ## Start an Agent on Hermes Agent
 
-Start the agent that will run Hermes Agent. The [guide](guide.md) explains the supported model providers and the credentials they need.
+Start the agent that will run Hermes Agent. The [guide](guide.md) explains the supported model providers and the API keys they need.
 
 ```sh
 lnk agent start
@@ -30,7 +30,10 @@ lnk agent harness set hermes
 Connect Hermes Agent to a chat app through Local Link's bridge. The [guide](guide.md) explains how messages reach the harness and what state each chat keeps.
 
 ```sh
-lnk agent connect telegram|slack|discord|signal
+lnk agent connect telegram
+lnk agent connect slack
+lnk agent connect discord
+lnk agent connect signal
 ```
 
 ## Check Your Agent

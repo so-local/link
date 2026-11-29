@@ -49,12 +49,12 @@ the activity, and integration tests already hold the word. `providers/`,
 `drivers/`, `bridges/` and `connectors/` each name something else in
 Link, and `portable/` names what the contract is.
 
-### Why are the agents in `agents/ready-made/`?
+### Why are the agents in `agents/readymade/`?
 
-A newcomer who opens `agents/` first meets `ready-made/`, and in it
-agents that work: `coach`, `personal`, `programmer` and `researcher`, each an
+A newcomer who opens `agents/` first meets `readymade/`, and in it
+agents that work: `fitness-coach`, `personal`, `coder` and `researcher`, each an
 archive kept as a folder. The folder keeps them apart from the
-`README.md` and the packing script beside them. Ready-made names only
+`README.md` and the packing script beside them. Readymade names only
 these agents, never a harness, a model, a module, a preset or a default,
 so the word always means an agent you import and start as it is.
 

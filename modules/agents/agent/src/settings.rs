@@ -128,7 +128,7 @@ pub struct Settings {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        with = "link_files::relative::in_home"
+        with = "link_files::relative::in_link"
     )]
     pub files: Option<PathBuf>,
     /// Whether it runs in its sandbox: off from `lnk agent start

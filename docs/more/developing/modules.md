@@ -149,7 +149,7 @@ A primary or secondary command names the section explaining it, by its
 page's website address and the heading's anchor: `docs =
 "/services/boxes/guide#make-a-box"`. The address is what a reader's
 link uses, so it holds when a page moves between owners, and a command
-whose tool explains it, such as [`lnk agent browser`](../../../modules/agents/tools/browser-tool/docs/agents/tools/browser/guide.md#terminal-actions), names the tool's page. The
+whose tool explains it, such as [`lnk agent browser`](../../../modules/agents/tools/browser-tool/docs/agents/tools/browser/README.md#terminal-actions), names the tool's page. The
 docs checks resolve it, want that section to show `lnk <command>`, and
 want a primary command's section to be a heading of its own: below its
 page's title, and no other primary command's of its module. Plumbing
@@ -340,7 +340,7 @@ Then add a line to `MEMORIES` in the harness settings, with the name you
 type, its module and what it is. For a module that comes with Link, declare its kind and operational
 requirements in `module.toml`. `lnk-memory-tool`, in
 `modules/agents/tools/memory-tool`, is the example. Its `tests/agent.rs` drives it through
-[`lnk agent memory start`](../../../modules/agents/tools/memory-tool/docs/agents/tools/memory/README.md#memory-start) and searches it from the agent's sandbox.
+[`lnk agent memory start`](../../../modules/agents/tools/memory-tool/docs/agents/tools/memory/README.md#start-and-stop-memory) and searches it from the agent's sandbox.
 
 ## Adding a connection
 

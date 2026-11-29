@@ -14,11 +14,6 @@ pub fn measures_of(home: &Path) -> PathBuf {
     link_files::state::path(home, link_files::state::Area::Measures)
 }
 
-/// The system's PATH, with (macOS, `developer_tools`) the real developer
-/// tools first: `/usr/bin/git` is a launcher that runs git through xcrun,
-/// which tries to write a cache in the user's temp folder the sandbox
-/// keeps closed (a harness could otherwise point the user's own `git`
-/// anywhere), and complains.
 /// `mktemp`, first on a sandboxed harness's PATH on macOS. There, a call
 /// without a template makes its file in the per-user temp folder
 /// (`/var/folders/.../T`), whatever `TMPDIR` says, and the sandbox refuses
@@ -26,7 +21,7 @@ pub fn measures_of(home: &Path) -> PathBuf {
 /// (uv's, in one harness's) failed. This makes it in `TMPDIR`, the home's
 /// `tmp`; a call with a template or `-p` goes to `/usr/bin/mktemp` as is.
 const MKTEMP: &str = r#"#!/bin/sh
-# Written by lnk: see "mktemp" in the harness module's adapter.rs.
+# Written by lnk: see MKTEMP in the agent module's src/adapter/home.rs.
 real=/usr/bin/mktemp
 case "$TMPDIR" in /*) ;; *) exec "$real" "$@" ;; esac
 flags='' prefix=tmp next=''
@@ -44,15 +39,9 @@ done
 exec "$real" $flags "${TMPDIR%/}/$prefix.XXXXXXXXXX"
 "#;
 
-/// Writes Link's shims into `dir/exec/agents/shims` (unless they're there as
-/// they are), and returns that folder. The harness writes `dir`, maybe
-/// while this runs, and `lnk` runs outside its sandbox: no link there is
-/// followed. Each folder is opened from the one holding it, a link in
-/// its place refused, and a shim is written as a new file then renamed
-/// over whatever is at its name, a link included, never through it.
-/// Whether harness home `dir` holds nothing but what Link puts there
-/// ([`Boxed::new`]: `tmp`, and `.lnk` for its shims): its harness was
-/// never installed in it.
+/// Whether harness home `dir` holds nothing but what Local Link puts
+/// there, its `tmp` folder ([`Boxed::new`]): its harness was never
+/// installed in it.
 pub(super) fn fresh(dir: &Path) -> bool {
     std::fs::read_dir(dir).map_or(true, |entries| {
         entries.flatten().all(|e| e.file_name() == "tmp")
@@ -82,14 +71,21 @@ pub(super) fn runtime_asked(
     Ok(())
 }
 
+/// Writes Local Link's shims into `dir/exec/agents/shims`, where `dir` is
+/// Local Link's own folder (`~/.lnk`), unless they're there as they are,
+/// and returns that folder. `lnk` runs outside any sandbox, so it follows
+/// no link on the way, whoever may have put one there. Each folder is
+/// opened from the one holding it, a link in its place refused, and a
+/// shim is written as a new file then renamed over whatever is at its
+/// name, a link included, never through it.
 pub(super) fn write_shims(dir: &Path) -> anyhow::Result<PathBuf> {
     use link_files::nofollow::Dir;
     link_files::create_private_dir(dir)?;
-    let bin = link_files::layout::Hidden::Shims.at(dir);
+    let shims = link_files::layout::Hidden::Shims.at(dir);
     let refused = |err: std::io::Error| {
         anyhow::Error::from(err).context(format!(
             "making {} (a link on the way? not following it: remove it to go on)",
-            bin.display()
+            shims.display()
         ))
     };
     let home = Dir::open(dir).within(format!("opening {}", dir.display()))?;
@@ -111,7 +107,7 @@ pub(super) fn write_shims(dir: &Path) -> anyhow::Result<PathBuf> {
         Some(text)
     });
     if current.as_deref() == Some(MKTEMP) {
-        return Ok(bin);
+        return Ok(shims);
     }
     let temp = std::ffi::OsString::from(format!(
         ".mktemp.{}.{}",
@@ -122,16 +118,21 @@ pub(super) fn write_shims(dir: &Path) -> anyhow::Result<PathBuf> {
             .as_nanos()
     ));
     let written = (|| -> std::io::Result<()> {
-        link_files::write_program(&bin.join(&temp), MKTEMP)?;
+        link_files::write_program(&shims.join(&temp), MKTEMP)?;
         folder.rename(&temp, name)
     })();
     if written.is_err() {
         let _ = folder.remove_file(&temp);
     }
     written.map_err(refused)?;
-    Ok(bin)
+    Ok(shims)
 }
 
+/// The system's PATH, with (macOS, `developer_tools`) the real developer
+/// tools first: `/usr/bin/git` is a launcher that runs git through xcrun,
+/// which tries to write a cache in the user's temp folder the sandbox
+/// keeps closed (a harness could otherwise point the user's own `git`
+/// anywhere), and complains.
 pub(super) fn path(developer_tools: bool) -> String {
     let system = "/usr/bin:/bin:/usr/sbin:/sbin";
     if !cfg!(target_os = "macos") || !developer_tools {
@@ -197,9 +198,8 @@ mod tests {
         assert!(!fresh(&dir));
     }
 
-    /// The harness writes its home: a link it put where a shim goes, or
-    /// on the way there, is never written through, and what it points to
-    /// is left as it was.
+    /// A link where a shim goes, or on the way there, is never written
+    /// through, and what it points to is left as it was.
     #[test]
     fn a_shim_is_never_written_through_a_link() {
         use std::os::unix::fs::{PermissionsExt, symlink};
@@ -232,9 +232,9 @@ mod tests {
         let home = fresh("file");
         std::fs::create_dir_all(home.join("exec/agents/shims")).unwrap();
         symlink(&key, home.join("exec/agents/shims/mktemp")).unwrap();
-        let bin = write_shims(&home).unwrap();
+        let shims = write_shims(&home).unwrap();
         untouched(&home);
-        let shim = bin.join("mktemp");
+        let shim = shims.join("mktemp");
         assert!(std::fs::symlink_metadata(&shim).unwrap().is_file());
         assert_eq!(std::fs::read_to_string(&shim).unwrap(), MKTEMP);
         assert_eq!(
@@ -264,11 +264,11 @@ mod tests {
     #[cfg(unix)]
     fn mktemp_makes_its_files_in_tmpdir() {
         let root = link_test_kit::TempDir::new("shim");
-        let bin = write_shims(&root).unwrap();
+        let shims = write_shims(&root).unwrap();
         let tmp = root.join("tmp");
         std::fs::create_dir_all(&tmp).unwrap();
         let mktemp = |args: &[&str], tmpdir: Option<&Path>| {
-            let mut command = link_test_kit::env::command(bin.join("mktemp"), &root);
+            let mut command = link_test_kit::env::command(shims.join("mktemp"), &root);
             command.args(args).env_remove("TMPDIR");
             if let Some(dir) = tmpdir {
                 command.env("TMPDIR", dir);

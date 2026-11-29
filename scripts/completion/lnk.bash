@@ -3,7 +3,7 @@
 # shellcheck disable=SC2034
 
 declare -gA _lnk_next=(
-  ['lnk']='agent archive box bundle cloud env help issue location man manual mcp measure mod model module sandbox secret spec storage uninstall up upgrade variable'
+  ['lnk']='agent archive box bundle cloud env help issue loc location man manual mcp measure mod model module sandbox secret spec storage uninstall up upgrade variable'
   ['lnk agent']='browser chat connect create cron delete desktop disconnect file harness harness-permission list log memory migrate model move permission question restart share show skill start state stop task team team-member team-memory tool web webhook'
   ['lnk agent browser']='click close open read screenshot scroll select type'
   ['lnk agent browser click']='--agent --json --request -a'
@@ -183,6 +183,11 @@ declare -gA _lnk_next=(
   ['lnk help']='--json'
   ['lnk issue']='create'
   ['lnk issue create']='--json --open'
+  ['lnk loc']='check create list set'
+  ['lnk loc check']='--json'
+  ['lnk loc create']='--json'
+  ['lnk loc list']='--json'
+  ['lnk loc set']='--json'
   ['lnk location']='check create list set'
   ['lnk location check']='--json'
   ['lnk location create']='--json'

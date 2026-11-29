@@ -449,7 +449,7 @@ pub(crate) async fn try_main(
             .next(cmd!("lnk agent start --agent <name>"), "start one of them")
             .next(cmd!("lnk agent start --all"), "start every one"));
         }
-        // The first start on a machine with no agent creates Onboarding
+        // The first start on a machine with no agent creates Starter
         // from the archive carried in, then starts it.
         Command::AgentStart(_)
             if named.is_none() && settings::names()?.is_empty() && settings::away()?.is_empty() =>

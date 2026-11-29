@@ -207,9 +207,9 @@ account that hosts agents answers the commands of
 
 ### `lnk agent state-send`
 
-`lnk agent state-send [--phase copy|switch] [--move <id>] [--held <file>|-]
-[--seal-to <key>]` writes the move's stream of that phase on stdout.
-Read by `lnk agent move`.
+`lnk agent state-send [--phase <phase>] [--move <id>] [--held <file>]
+[--seal-to <key>]` writes the move's stream of its phase, `copy` or
+`switch`, on stdout, and `--held -` reads stdin. Read by `lnk agent move`.
 
 #### Phase `copy`
 
@@ -260,8 +260,8 @@ an authenticated final record.
 
 ### `lnk agent receive`
 
-`lnk agent receive [--no-start] [--phase copy|switch]` reads one JSON
-line, then `send`'s stream on stdin, into the agent's staging,
+`lnk agent receive [--no-start] [--phase <phase>]`, its phase `copy` or
+`switch`, reads one JSON line, then `send`'s stream on stdin, into the agent's staging,
 `~/.lnk/safe/agents/transfers/receiving/<agent id>` (0700). Read by `lnk agent move`.
 
 #### Its key

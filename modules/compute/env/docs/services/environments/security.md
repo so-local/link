@@ -145,7 +145,7 @@ ordinary configuration connection.
 ### Your yes
 
 An environment you run acts as you: it's given a secret its file names
-only once [you've said yes](approval/approvals.md), kept in your Safe by the env module for the
+only once [you've said yes](approval/approvals.md), kept in Link Safe by the env module for the
 file's real path, its `name` and the secret's ID, never in the file. A copy, a moved file, a changed `name` or a
 secret made again asks again. A run no one is there to answer is refused
 a secret with no yes, and a job, which runs with no one there, is given

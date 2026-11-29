@@ -1,6 +1,6 @@
 //! The local side: the folders Link backs up, the paths users type, and
 //! the files under them. Each folder has its own bucket in every cloud:
-//! your files (`~/Link/Files`) and each owner's, a folder another
+//! your files (`~/Link/Drive`) and each owner's, a folder another
 //! module says is its own ([`FOLDERS`]), named by the owner's ID.
 //! Paths inside a folder are always relative and `/`-separated
 //! (`photos/2019/a.jpg`), the same in its bucket.
@@ -191,12 +191,12 @@ pub fn label_of(key: &str) -> String {
     }
 }
 
-/// Your files: `LNK_PERSONAL_DIR`, else `~/Link/Files`.
+/// Link Drive, your files: `LNK_DRIVE_DIR`, else `~/Link/Drive`.
 pub fn personal() -> anyhow::Result<Folder> {
-    let root = match std::env::var_os("LNK_PERSONAL_DIR").map(PathBuf::from) {
+    let root = match std::env::var_os("LNK_DRIVE_DIR").map(PathBuf::from) {
         Some(dir) if dir.is_absolute() => dir,
-        Some(_) => bail!("LNK_PERSONAL_DIR must be an absolute path"),
-        None => link_files::layout::Home::Files.try_path()?,
+        Some(_) => bail!("LNK_DRIVE_DIR must be an absolute path"),
+        None => link_files::layout::Home::Drive.try_path()?,
     };
     Ok(Folder::personal(root))
 }
@@ -771,7 +771,7 @@ mod tests {
     #[test]
     fn locates_paths_in_the_right_folder() {
         let folders = [
-            Folder::personal("/home/me/Link/Files".into()),
+            Folder::personal("/home/me/Link/Drive".into()),
             Folder::of_owner(
                 &OWNER.parse().unwrap(),
                 "main",
@@ -788,7 +788,7 @@ mod tests {
         assert_eq!(at("/tmp", ".").unwrap(), ok(0, ""));
         // An absolute path picks its folder.
         assert_eq!(
-            at("/tmp", "/home/me/Link/Files/a/b.txt").unwrap(),
+            at("/tmp", "/home/me/Link/Drive/a/b.txt").unwrap(),
             ok(0, "a/b.txt")
         );
         assert_eq!(
@@ -797,11 +797,11 @@ mod tests {
         );
         // Inside a folder: relative to where you are, in that folder.
         assert_eq!(
-            at("/home/me/Link/Files/photos", "2019").unwrap(),
+            at("/home/me/Link/Drive/photos", "2019").unwrap(),
             ok(0, "photos/2019")
         );
         assert_eq!(
-            at("/home/me/Link/Files/photos", "../docs").unwrap(),
+            at("/home/me/Link/Drive/photos", "../docs").unwrap(),
             ok(0, "docs")
         );
         assert_eq!(
@@ -809,14 +809,14 @@ mod tests {
             ok(1, "notes")
         );
         assert_eq!(
-            at("/home/me/Link/Jobs/build", "../../Files/x").unwrap(),
+            at("/home/me/Link/Jobs/build", "../../Drive/x").unwrap(),
             ok(0, "x")
         );
         // Anywhere else is refused.
         assert!(at("/tmp", "../secrets").is_err());
         assert!(at("/tmp", "/etc/passwd").is_err());
         assert!(at("/home/me/Link/Jobs/build", "..").is_err());
-        assert!(at("/home/me/Link/Files/photos", "../../x").is_err());
+        assert!(at("/home/me/Link/Drive/photos", "../../x").is_err());
         assert!(at("/tmp", ".link/x").is_err());
     }
 
@@ -920,7 +920,7 @@ mod tests {
             id => Folder::of_owner(&id.parse().unwrap(), "main", root.into(), Running::No),
         };
         let ok = [
-            folder(PERSONAL, "/home/me/Link/Files"),
+            folder(PERSONAL, "/home/me/Link/Drive"),
             folder(OWNER, "/home/me/Link/Jobs/build"),
         ];
         assert!(check_folders(&ok, home, config).is_ok());
@@ -930,15 +930,15 @@ mod tests {
                 folder(OWNER, "/home/me/Link/Jobs/build"),
             ],
             [
-                folder(PERSONAL, "/home/me/Link/Files"),
-                folder(OWNER, "/home/me/Link/Files/job"),
+                folder(PERSONAL, "/home/me/Link/Drive"),
+                folder(OWNER, "/home/me/Link/Drive/job"),
             ],
             [
-                folder(PERSONAL, "/home/me/Link/Files"),
+                folder(PERSONAL, "/home/me/Link/Drive"),
                 folder(OWNER, "/home/me"),
             ],
             [
-                folder(PERSONAL, "/home/me/Link/Files"),
+                folder(PERSONAL, "/home/me/Link/Drive"),
                 folder(OWNER, "/home/me/.lnk"),
             ],
             [

@@ -539,9 +539,9 @@ mod tests {
     /// without the grant.
     #[test]
     fn dot_files_granted_are_written_where_its_folder_is() {
-        let folder = Folder::new(Path::new("/a/programmer"), Some(Path::new("/code/app")));
+        let folder = Folder::new(Path::new("/a/coder"), Some(Path::new("/code/app")));
         let granted = read("[files]\nwrite = [\".\"]\nwrite_dot_files = [\".\"]\n");
-        assert_eq!(read(&granted.text("programmer").unwrap()), granted);
+        assert_eq!(read(&granted.text("coder").unwrap()), granted);
         let spec = granted.resolve(&Spec::default(), &folder, Route::Direct);
         let files = spec.files.unwrap();
         assert_eq!(

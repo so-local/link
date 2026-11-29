@@ -2,28 +2,20 @@
 
 > Credentials Prove Who May Do What
 
-A credential is a secret that authorizes, named by whose it is, such as
-this computer's credential for a box it reaches. This page builds on
+A credential is a secret that authenticates: it proves who is asking.
+Each is named by whose it is, such as this computer's credential for a
+box it reaches. This page is the
+security reference for developers, and it builds on
 [Secrets](../../../secret/docs/config/secrets/README.md) with what a
-credential adds: who holds it, what it opens, and how it's issued,
-rotated and revoked.
-
-## List Your Credentials
-
-Every credential is a secret, so [`lnk secret list`](../../../secret/contract/docs/config/secrets/more/contract.md#listed-for-lnk-secret-list) lists each one among
-the secrets this machine holds. For each it says whose it is, where it's
-kept and what it may do, never its value. [Held Credentials](held.md#where-theyre-kept)
-says where each is kept on a machine and who there can read it.
-
-```sh
-lnk secret list
-```
+credential adds: who holds it, what it authorizes, and how it's issued,
+rotated and revoked. People meet one word, secret, and `lnk secret list`
+lists every one.
 
 ## What a Credential Adds to a Secret
 
 A credential is kept, carried and guarded as every secret is, by the
 rules in [How Local Link Handles Every Secret](../../../secret/docs/config/secrets/README.md#how-local-link-handles-every-secret).
-A secret that authorizes needs more said of it, so each credential
+A secret that authenticates needs more said of it, so each credential
 Local Link mints, holds or checks is written down here, with its owner
 and what it opens. A credential Local Link handles that this page
 doesn't name is a bug.
@@ -83,25 +75,18 @@ and authority rather than trusting a display name supplied by the caller.
 
 ### Machine
 
-Its [installation key](installation.md#the-installation-key), signing for [access
+Its [signing secret](installation.md#installation-signer), signing for [access
 tokens](access-token.md), proves it to the account service, then to an audience that accepts those access tokens.
 
-### Visitor to a Tunnel
+### Agent and Service
 
-A [visitor pass](relay.md#a-visitors-pass) proves the visitor's permitted
-access to its issuing service. The provider must check the pass's audience
-and lifetime rather than accepting it as a machine credential.
-
-### Relay User, Agent, and Service
-
-An [operator token](relay.md#an-operator-token) authorizes its holder only
-at its issuing service. An agent proves itself to its bridges with its
+An agent proves itself to its bridges with its
 [agent credential](agent.md#an-agents-key), and a service uses its own signer
 under the receiving service's declared verification rules.
 
 ## Where Each Is Listed From
 
-`lnk secret list` asks [`lnk uninstall --parts --json`](../../../../../docs/more/modules/guide.md#uninstall), where each of
+[`lnk secret list`](../../../secret/contract/docs/config/secrets/more/contract.md#listed-for-lnk-secret-list) asks [`lnk uninstall --parts --json`](../../../../../docs/more/modules/guide.md#uninstall), where each of
 Link's modules keeping something [says so by part](../../../../../docs/more/modules/contracts.md): each
 part names the secrets it holds in its `credentials` list, as
 `{"what", "of", "kept", "may"}`, never a value. So the list is what the modules installed here hold,
@@ -142,13 +127,13 @@ stable identifier and a link to its owning explanation. Credential views
 use these kinds while keeping their existing display labels, and the
 inventory is generated from the same declaration as those runtime values.
 
-### Secrets in the Catalogue That Authorize Nothing
+### Secrets in the Catalogue That Authenticate No One
 
-Most kinds are credentials, but a few are secrets that authorize
-nothing, listed so that every secret a module holds is findable. A
+Most kinds are credentials, but a few are secrets that authenticate
+no one, listed so that every secret a module holds is findable. A
 bucket's encryption password encrypts files, and this installation's
 sealing key opens what was sealed to it. A secret you keep is a
-credential only when its value authorizes something, and unreadable
+credential only when its value proves who is asking, and unreadable
 secrets are a status, not a value.
 
 ### Every Kind
@@ -164,7 +149,7 @@ signed post and distinguishes its possible refusals.
 - [A bucket's keys (`bucket-keys`)](held.md#a-buckets-keys-and-encryption-password)
 - [A cloud account's key (`cloud-account-key`)](held.md#a-cloud-accounts-keys)
 - [A connection's token (`connection-token`)](held.md#a-connections-token)
-- [A device code (`device-code`)](installation.md#the-device-code)
+- [A device code (`device-code`)](installation.md#device-code)
 - [A harness's token (`harness-token`)](held.md#a-harnesss-token)
 - [A memory embedding proof (`memory-embedding-proof`)](agent.md#a-memory-embedding-proof)
 - [A model's key (`model-key`)](held.md#a-models-key)
@@ -172,22 +157,18 @@ signed post and distinguishes its possible refusals.
 - [A sandbox proxy's secret (`sandbox-proxy-secret`)](agent.md#the-sandbox-proxys-secret)
 - [A secret you keep (`kept-secret`)](held.md#a-secret-you-keep)
 - [A service's signer (`service-signing-key`)](README.md#each-services-own)
-- [A share link (`share-link`)](relay.md#a-share-link)
 - [A storage token that refreshes itself (`storage-refresh-token`)](held.md#a-storage-token-that-refreshes-itself)
 - [A tool's key (`tool-key`)](held.md#a-tools-key-and-a-remote-tools-headers)
-- [A tunnel or share-link password (`tunnel-password`)](relay.md#passwords-for-tunnels-and-share-links)
-- [A visitor's pass (`visitor-pass`)](relay.md#a-visitors-pass)
 - [A webhook's secret (`webhook-secret`)](webhook.md)
 - [An access token (`access-token`)](access-token.md)
 - [An agent's key (`agent-key`)](agent.md#an-agents-key)
 - [An export's header (`export-header`)](held.md#an-exports-headers)
-- [An installation assertion (`installation-assertion`)](installation.md#the-installation-assertion)
-- [An operator token (`operator-token`)](relay.md#an-operator-token)
+- [An installation assertion (`installation-assertion`)](installation.md#installation-assertion)
 - [Link's SSH key for boxes (`box-ssh-key`)](held.md#links-ssh-key-for-boxes)
 - [Secrets you keep, unreadable (`unreadable-secrets`)](held.md#when-saved-secrets-cannot-be-read)
 - [The box SSH secret (`box-ssh-secret`)](held.md#the-box-ssh-secret)
-- [This installation's key (`installation-key`)](installation.md#the-installation-key)
-- [This installation's sealing key (`installation-sealing-key`)](installation.md#the-sealing-key)
+- [This installation's sealing secret (`installation-sealing-key`)](installation.md#sealing-secret)
+- [This installation's signing secret (`installation-key`)](installation.md#installation-signer)
 
 <!-- inventory:credentials:end -->
 
@@ -200,20 +181,15 @@ kind rather than inventing another label.
 
 ## What Each May Do
 
-What each credential opens at the account service, the relay, another
-service and an agent's bridges, where a dash means nothing there.
+What each credential authorizes at the account service, another service
+and an agent's bridges, where a dash means nothing there.
 
-| Credential | Account service | Relay | A service | A bridge |
-|---|---|---|---|---|
-| Machine key | Access tokens, by assertion | — | — | — |
-| Access token, `tunnel` | — | Open and serve tunnels | — | — |
-| Access token, `share` | — | Share links | — | — |
-| Access token, `visit` | — | Visit tunnels that let its account in | — | — |
-| Access token, `api` | Its API, as the machine | — | — | — |
-| Access token, `identify` | — | — | Say who it is, to its audience alone | — |
-| Visitor's pass | — | Visit one tunnel | — | — |
-| Operator token | — | Tunnels and share links, as its user | — | — |
-| Agent key | — | — | — | Its agent's calls |
+| Credential | Account service | A service | A bridge |
+|---|---|---|---|
+| Machine key | Access tokens, by assertion | — | — |
+| Access token, `api` | Its API, as the machine | — | — |
+| Access token, `identify` | — | Say who it is, to its audience alone | — |
+| Agent key | — | — | Its agent's calls |
 
 <!-- docs-tree:start -->
 
@@ -221,9 +197,8 @@ service and an agent's bridges, where a dash means nothing there.
 
 - [Held Credentials](held.md): The credentials you hold for other services, such as a model provider's API key or a cloud account's keys, which Local Link keeps and uses but never mints
 - [Agent Credentials](agent.md): What proves a call comes from an agent, and what keeps another program from acting as it: its key, its memory's embedding proof and its sandbox proxy's secret
-- [Installation Credentials](installation.md): Installation credentials prove which installation is asking, and its sealing key, a secret kept beside them, opens what was sealed to it
+- [Installation Credentials](installation.md): Installation credentials prove which installation is asking
 - [Access Tokens](access-token.md): An access token identifies a principal and the authority it may exercise at one audience until an expiry time
-- [Relay Credentials](relay.md): Relay credentials authorize a visitor, an operator, or whoever holds a link or a password at a tunnel or a share link
 - [Webhook Secrets](webhook.md): What proves a post from outside comes from the sender that holds the secret, and the one way every receiver of Link's checks it
 
 <!-- docs-tree:end -->

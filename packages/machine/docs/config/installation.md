@@ -2,11 +2,10 @@
 
 > Installations Keep a Stable Identity
 
-An installation is Link under one OS user; the machine it runs on is
-hardware. This installation keeps its stable ID and name in
-`~/.lnk/safe/installation.toml`,
-readable only by you (600). Read the file in any editor before changing
-it, and keep its existing identity when changing a name.
+An installation is Local Link under one OS user, and the machine it runs
+on is hardware. Local Link writes the installation's stable ID and name
+in `~/.lnk/safe/installation.toml` the first time it needs them, readable
+only by you (600).
 
 ```toml
 # ~/.lnk/safe/installation.toml
@@ -17,20 +16,33 @@ name = "mac"
 ## Stable Identity
 
 `id` never changes when the installation is renamed. Output writes it
-as `installation:<id>`. Concurrent identity
-creation shares a stable writer lock, so callers agree on one identity.
-An existing document requires both fields and refuses unknown fields.
+as `installation:<id>`. When two programs start at once on a new
+installation, a lock makes them agree on one ID. Local Link refuses an
+installation file that lacks either field or holds any other.
+
+## From Install to Uninstall
+
+**An installation lasts from your first `lnk` command until you delete
+its `rest` part.** [Install](../../../../docs/more/modules/install.md)
+puts `lnk` on this computer, and the first command writes
+`installation.toml`. [`lnk upgrade`](../../../../docs/more/modules/guide.md#upgrade)
+keeps the file and its ID. [`lnk uninstall`](../../../../docs/more/modules/guide.md#uninstall)
+keeps the file too unless you pick `rest`, so installing again is the
+same installation.
 
 ## Settings Owned by Modules
 
 [Machine-wide agent policy](../../../../modules/agents/agent/docs/agents/more/settings/README.md) lives in `~/.lnk/safe/agents/policy.toml`.
 [Keeper settings](../../../../modules/security/secret/docs/config/secrets/README.md) live in `~/.lnk/safe/secrets/settings.toml`.
 Each module reads only its own typed settings document. Installation identity
-contains no module settings, and an incomplete identity is an error.
+contains no module settings.
 
 ## Machine Kind
 
-Root's `/etc/lnk/kind.toml` identifies a box's `os` and `arch`. The OS
+Machine kind describes the machine, not the installation. Root's
+`/etc/lnk/kind.toml` says whether the machine is a box (`kind = "box"`),
+with its `os` and `arch`, or your computer (`kind = "computer"`), the
+kind a machine with no such file has. The OS
 labels are `ubuntu-24.04`, `ubuntu-22.04`, `debian-13` and `macos`.
 These labels describe the guest. Each provider separately refuses an
 OS it cannot supply, and the cloud contract accepts only its

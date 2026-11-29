@@ -2,7 +2,7 @@ schema = 1
 
 [safe]
 type = "object"
-description = "One owner's Safe, which holds the control files that steer it, named by its ID"
+description = "One owner's safe, which holds the control files that steer it, named by its ID"
 x-link-resource = { id = "id" }
 required = ["id", "files"]
 additionalProperties = false
@@ -11,7 +11,7 @@ properties.files = { type = "integer", minimum = 0, description = "How many file
 
 [file]
 type = "object"
-description = "One file in a Safe: its path and revision, never its contents"
+description = "One file in a safe: its path and revision, never its contents"
 required = ["path", "revision"]
 additionalProperties = false
 properties.path = { type = "string", description = "Its path in its Safe, as sandbox.toml" }
@@ -19,7 +19,7 @@ properties.revision = { type = "string", description = "Its revision, which chan
 
 [file-text]
 type = "object"
-description = "One file of a Safe, its text and the revision it was read at"
+description = "One file of a safe, its text and the revision it was read at"
 required = ["path", "text", "revision"]
 additionalProperties = false
 properties.path = { type = "string", description = "Its path in its Safe" }

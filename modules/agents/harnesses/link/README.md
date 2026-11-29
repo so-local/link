@@ -8,7 +8,7 @@ Link Harness, `lnk-harness`, is Local Link's own harness, run like any other. It
 
 ### Pages
 
-- [Leverage Link Harness](docs/agents/link.md): Link Harness is Local Link's own harness, and it gives you an agent you can read, change, and measure
+- [Use Link Harness](docs/agents/link.md): Link Harness is Local Link's own harness, and it gives you an agent you can read, change, and measure
 - [Link Harness](docs/agents/harnesses/link/README.md): Link Harness is Local Link's own agent runner
   - [Link Harness Guide](docs/agents/harnesses/link/guide.md): Configure Link Harness’s instructions, skills, tools, and model fallback, then inspect the prompt and conversation it keeps
   - [Agent Client Protocol](docs/agents/harnesses/link/more/acp/README.md): Link Harness speaks ACP, so an ACP client can open a session on one of its conversations, prompt it, and receive the answer as it's written, with the tool calls beside it

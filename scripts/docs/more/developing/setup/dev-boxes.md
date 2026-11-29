@@ -44,7 +44,7 @@ one commit twice gives one version.
 The `devbox` bundle builds `lnk`, the modules that make a box and reach
 its cloud, and the `secret` and `sandbox` modules every box installs,
 for this computer and for a Linux x86-64 box. The first build makes your
-`dev` signer in the Safe. `lnk box create --bundle devbox` then makes
+`dev` signer in Link Safe. `lnk box create --bundle devbox` then makes
 the box through the bundle's own `lnk`, which trusts that signer.
 
 ```sh

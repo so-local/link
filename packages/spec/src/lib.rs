@@ -9,7 +9,7 @@ pub use link_files::schema;
 pub use link_files::schema::{Specification, parse, print, print_spec};
 mod argv;
 mod constants;
-pub use constants::{CONFINED_PATH_FORMAT, FREE_KEY, RESERVED};
+pub use constants::{CONFINED_PATH_FORMAT, FREE_KEY, RESERVED, TOOL_MODULE};
 pub mod entry;
 pub mod fields;
 pub mod follow;

@@ -31,9 +31,9 @@ limits, so common management does not imply identical native behavior.
 - It sandboxes the harness. The harness writes only its own folders and
   reaches the internet only through Link's filtering proxy, and [it asks
   you before it gets anything more](../../../../agent/docs/agents/harnesses/use/harness-permissions/README.md#allow-what-a-harness-needs).
-- It configures the model route and credential handling the adapter
+- It configures the model route and API key handling the adapter
   supports. The adapter's guide and security page describe whether
-  the harness receives a credential or Link's proxy adds it on the wire.
+  the harness receives the key or Local Link's proxy adds it on the wire.
 - It connects your phone with [`lnk agent connect telegram`](../../../../agent/docs/agents/connections/connect/README.md#choose-an-app), and [only you
   can talk to the agent](../../../../connections/docs/agents/connections/README.md).
 - It makes [Link Memory](../../../../tools/memory-tool/docs/agents/tools/memory/README.md)

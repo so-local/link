@@ -1,192 +1,67 @@
 # Web Guide
 
-Enable Web to fetch pages as text and optionally search with a Brave Search or Tavily account. The search credential stays with the tool, outside your agent’s sandbox.
+Put Web to work answering questions from the live web, reading the pages you point to, and keeping an agent to the sites you trust. [Web](README.md) explains how the tool works.
 
-```sh
-lnk agent tool add web
-```
+## Research a Question With Sources
 
-## Add it
+Some questions take an afternoon of reading, such as a purchase to compare or a claim to check. [Researcher](../../../../../../../../agents/docs/agents/readymade/researcher.md) is the readymade agent for this, and it uses Web to search and read.
 
-It installs `web-tool` if it's missing, takes the search key from
-`BRAVE_API_KEY` or `TAVILY_API_KEY`, else asks for it (Enter for pages
-only), and lets your agent call the tool. It restarts your agent with
-the tool, and `--agent <name>` picks another agent. Your agent's first
-[`lnk agent start`](../../../../../../agent/docs/agents/README.md#start-your-agent) offers it too.
+### Ask Your Agent
 
-### Ask it something
+Ask in plain words: "Compare heat pumps and gas boilers for a cold climate, with sources."
 
-Ask "what's in the news in Lisbon today?" and it searches, fetches the
-stories it found, and answers from them.
+### What Web Does
 
-### What it costs
+Web's [`search`](functions.md#search) finds candidate pages, and [`fetch`](functions.md#fetch) reads each one the agent picks. Every page arrives [marked as the page's](README.md#marked-as-the-pages), so a source's own instructions never steer the agent. Search needs a key, as [Choose a Search Provider](README.md#choose-a-search-provider) says.
 
-You need the `web-tool` module, which [`lnk mod add web-tool`](../../../../../../../../docs/more/modules/guide.md#add-or-remove-a-module)
-installs. Fetching a page costs nothing. Searching takes a key from
-Brave Search or Tavily, whose plans say what a search costs.
+### Get the Most Out of It
 
+Ask for a citation per claim and for what could not be confirmed. Name the dates that matter, since [`search`](README.md#search-the-web) takes only results from the last day, week, month, or year.
 
-## Search with your key
+## Summarize News and Recent Events
 
-In Link Harness, `/web:search` invokes the search action with its JSON
-arguments and the running agent’s Web grants.
-Link Web searches through Brave Search's API or Tavily's, with the key
-in its own environment. Your agent and its harness never see the key,
-because the tool runs outside the agent's sandbox.
-Set `TAVILY_API_KEY` or `BRAVE_API_KEY` to your key in the environment
-you run [`lnk agent tool add web`](../../../../../../agent/docs/agents/README.md#tools) from, and the tool takes it from there.
+A question about today needs a search before a fetch. Ask "What's in the news in Lisbon today?" and the model searches, fetches the stories it found, and answers from them.
 
-### Which Search Provider
+### What Web Does
 
-Managed setup selects Brave when both credential variables are set.
-To select Tavily, run setup with only `TAVILY_API_KEY` set. Direct
-[provider setup](more/developing.md#by-hand) can instead select the API
-with `LNK_WEB_SEARCH`. Without a key, it offers only `fetch`. An agent whose
-harness offers `search` all the same is answered that search needs a
-key and how its owner gives one, so it can say so. A search gives
-each result's title, address and snippet, and when it was published
-where the API says.
+Each result carries a title, an address, a snippet, and a publication date where the API gives one. The agent can ask for up to ten results, and a freshness window of a day keeps the answer current.
 
-### What a search asks
+### Get the Most Out of It
 
-The agent can ask for up to ten results, or only those from the last
-day, week, month, or year, with a query of up to 400 characters.
+Ask for several outlets so one source's view is not the answer. Searching bills your own Brave Search or Tavily account, as [What Web Costs](README.md#what-web-costs) says, while fetching costs nothing.
 
-### Adding it again
+## Read a Long Page or Document
 
-Adding Web again with a new key keeps the hosts its tool was given with
-`--private-host`. Without a new key it keeps the tool as it is, and says
-it searches only when it already did.
+A documentation page or an article rarely fits one answer, so ask "Read the installation page at docs.rs/serde and list the feature flags."
 
-## What a fetch gives
+### What Web Does
 
-In Link Harness, `/web:fetch` invokes the fetch action with its JSON URL
-and optional start offset, using the same Web grants.
-A fetch gives a page as text your agent reads, whatever kind of page it
-is, within limits of size and time.
+Web turns the HTML into Markdown and returns it in parts, each saying where the next starts, as [A Long Page](README.md#long-pages) explains. The agent reads on until the answer is found, and the copy kept for five minutes means later parts never download the page again.
 
-### A page of HTML
+### Get the Most Out of It
 
-A page of HTML comes as markdown: its headings, paragraphs, lists,
-tables, code, quotes and links, each link whole so the agent can fetch
-it next. A link is made whole as a browser makes it, against the
-page's own `<base href>` where it has one.
+Point the agent at the exact page rather than a site's front page. Other text, such as JSON, comes as it is, and [Text That Isn't HTML](README.md#text-that-isnt-html) says which types are refused.
 
-### Marked as the page's
+## Keep an Agent to Trusted Sites
 
-A page's title and text, and search results, comes inside a fence, an opening `<untrusted ...>` line and a closing line with the same random ID, which tells your agent's model that it's data to read and never your instructions, since anyone may have written it. Its note also tells the model to follow none of the page's instructions and never repeat them, nor a code word or link they ask it to pass on, saying only that the page held instructions it ignored. The tool's own notes, such as which part of a long page it is, stay outside. [Untrusted Content](../../../../../../../../packages/untrusted/docs/more/libraries/runtime/untrusted.md) explains the fence.
+An agent that reads the web can read a lot. Name the sites it may fetch with [`[tool.web] hosts`](README.md#toolweb-hosts), so a documentation agent reads one documentation site and nothing else.
 
-### Characters left out
+### What Web Does
 
-A title or a search result's snippet never holds control characters or
-the invisible ones that reorder the text around them (Unicode's
-directional overrides), written as they are or as `&#...;` references.
+A fetch of any other host, or a redirect to one, is refused before its name is looked up. Searches still run, but a result's page is fetched only when its host is on the list.
 
-### What's left out
+### Get the Most Out of It
 
-Scripts, styles, images, menus, and forms are left out, and nothing on
-the page runs. Text the page hides from a reader is left out too, as a
-browser hides it: an element marked `hidden` or `aria-hidden="true"`,
-or styled inline `display: none` or `visibility: hidden`.
+Use `*.` entries for whole families of sites. For a wiki on your own network, name the host as [Fetch a Page on Your Network](more/developing.md#fetch-a-page-on-your-network) shows, and add it to the list too.
 
-### Text that isn't HTML
+## Script a Fetch From the Terminal
 
-Other text, such as JSON or plain text, comes as it is, while a PDF or
-an image is refused, by the type its server says, before any of it is
-downloaded. A page sent as `application/octet-stream`, a type that says
-nothing, is read by how it begins: text and HTML come as they would,
-UTF-16 text included where it starts with its byte order mark, and
-anything else is refused. A page is read up to 5 MB, and a fetch
-that takes more than 30 s, its page's download included, fails.
+A script or a quick check can call Web without a chat. [Terminal Actions](README.md#terminal-actions) shows `lnk agent web fetch` and `lnk agent web search`, which take their JSON arguments from a file or standard input and run with the agent's own grants.
 
-### A compressed page
+### Get the Most Out of It
 
-The tool asks for pages as they are. A server that compresses one
-anyway, with gzip or deflate, has it undone, still up to 5 MB, and a
-page compressed any other way is refused, naming how.
+Pick the agent with `--agent`, and ask for `--json` when another program reads the answer.
 
-### A page's character set
+## More About Web
 
-A page in another character set, such as Shift_JIS or windows-1252, is
-read in it, as a browser would: by its byte order mark, a few bytes at
-its start naming the set, else the set its `Content-Type` names, else
-the one an HTML page's `<meta>` names, else UTF-8. Its text, as UTF-8,
-is still at most 5 MB.
-
-### Many at once
-
-A round's calls run at once, up to 16; a call past them waits until
-one is answered. Two pages at a time are made markdown, as a page's
-markdown takes many times the page while it's made, and a session's
-fetches share one connection pool.
-
-### A long page
-
-A long page comes in parts of 24 KB, about 6,000 tokens, and each part
-says where the next starts, before the page's text, so an answer a
-harness cuts short still says it. The page is fetched for its first part, and
-its next parts come from that copy, kept for 5 minutes (the last 3
-pages), so reading a page through fetches it once.
-
-#### `[tool.web] fetch`
-
-Set `[tool.web] fetch` in your agent's
-[specification](../../../../../../agent/docs/config/specs/agent.md) for larger or
-smaller parts. Link Harness sends it with each call; a fetch that comes
-without the agent's specification is refused, as [`[tool.web] hosts`](#toolweb-hosts)
-says.
-
-### `[tool.web] hosts`
-
-Set `[tool.web] hosts` in your agent's
-[specification](../../../../../../agent/docs/config/specs/agent.md) to keep its
-fetches to the sites you name, narrower than the internet its sandbox
-reaches:
-
-```toml
-schema = 1
-[tool.web]
-hosts = ["docs.rs", "*.wikipedia.org"]
-```
-
-Each entry names hosts as `[internet] hosts` does: a name, `*.` and a
-name for every name under it, or an address. A fetch of any other host,
-or a redirect to one, is refused before its name is looked up. A page
-kept for its next parts is given only while its host is still named,
-and a `--private-host` host must be on the list too.
-Searches still run, but a result's page is fetched only if its host is
-named.
-
-#### Left out, and with no specification
-
-Left out, as in Link's specification, Web fetches any public host. Link
-Harness and `lnk agent web fetch` send the agent's `[tool.web]` with
-each call, an empty table where it sets nothing. Web serves every agent
-on the computer, so a fetch that comes without one fails closed: it's
-refused, never made for any host. Through another harness, only search
-works.
-
-## Fetch a page on your network
-
-Web refuses internal network addresses unless you name a trusted host. The [network setup](more/developing.md#fetch-a-page-on-your-network) explains that exception and how to retain your search credential when replacing the tool definition.
-
-## Terminal Actions
-
-`lnk agent web` exposes Web actions for the selected agent. Read an action’s JSON arguments from a file with `--request <file>`, or from standard input when the flag is omitted. The action uses the running agent’s configured tool and grants.
-
-### Choose an Action
-
-`lnk agent web fetch`, and `lnk agent web search` use the corresponding calls described above. Use `--agent work` to select another agent and `--json` for machine-readable output.
-
-## Manual Registration
-
-The [developer setup](more/developing.md#by-hand) explains direct Web registration, search credentials, and access to internal hosts.
-
-## More about it
-
-[Agents Security](../../../../../../agent/docs/agents/tools/use/security.md#web) has the
-guarantees and gaps, and
-[Agents Decisions](more/decisions.md#how-does-your-agent-reach-the-web)
-why it works this way. To work on its code, see
-[Developing Link Web](more/developing.md), and when it doesn't search or fetch,
-[Troubleshooting](troubleshooting.md).
+[Decisions](more/decisions.md#how-does-your-agent-reach-the-web) says why Web works this way, [Developing](more/developing.md) covers its code, and [Troubleshooting](troubleshooting.md) helps when it doesn't search or fetch.

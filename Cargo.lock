@@ -1750,6 +1750,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "link-actions",
+ "link-component",
  "link-spec",
  "link-test-kit",
  "serde",

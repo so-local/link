@@ -87,9 +87,9 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
         let kept = u::Kept {
             parts: vec![
             u::Part {
-                name: "personal".into(),
-                about: "your files in ~/Link/Files, including any never pushed to a cloud".into(),
-                paths: vec![u::files(link_files::layout::Home::Files)?],
+                name: "drive".into(),
+                about: "Link Drive, your files in ~/Link/Drive, including any never pushed to a cloud".into(),
+                paths: vec![u::files(link_files::layout::Home::Drive)?],
                 keys: vec![],
                 first: "lnk storage push copies your files to your clouds first.".into(),
                 secrets: None,

@@ -1,4 +1,4 @@
-# Leverage Link Harness
+# Use Link Harness
 
 Link Harness is Local Link's own harness, and it gives you an agent you can
 read, change, and measure. Switch your agent to Link Harness, then make the

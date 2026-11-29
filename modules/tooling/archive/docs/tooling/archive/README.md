@@ -55,7 +55,7 @@ agents this way. `--from` writes such a folder as one `.tar.gz`, with the
 same writer, in place of `--select` or `--all`.
 
 ```sh
-lnk archive export --from coach --to link-coach.tar.gz
+lnk archive export --from fitness-coach --to link-fitness-coach.tar.gz
 ```
 
 The manifest and selected state folders are checked before packing, and
@@ -66,7 +66,7 @@ to `~/Link/Archive/<folder's name>.tar.gz`.
 
 ### Review Private Values Before Sharing
 
-Export selects state locations and leaves Local Link's credentials,
+Export selects state locations and leaves Local Link's secrets,
 approvals, and installed programs behind. It copies personal files and chats
 whole, including private values you or the agent wrote there. Review the
 content before you share it, and export an agent prepared for its recipient.
@@ -134,7 +134,7 @@ imported and reports that uncertainty alongside its owner's suggested command.
 Everything Local Link keeps for a thing is either its state or what the
 thing needs to run. An archive carries state only. Each machine sets up
 the prerequisites with the owner's own commands, so an archive moves
-between machines with different harnesses, clouds and credentials
+between machines with different harnesses, clouds and secrets
 unchanged.
 
 ### State Is in `~/Link`
@@ -147,10 +147,10 @@ loses this state, and someone else needs it to have the same agent.
 ### Prerequisites Are in `~/.lnk`
 
 What a thing needs to run is in `~/.lnk`: an installed harness in `exec`,
-a connected cloud account, credentials and approvals in `safe`, and
+a connected cloud account, secrets and approvals in `safe`, and
 caches in `data`. None of it is in an archive. Each is made on a machine
 by one command, such as [`lnk agent create work --harness hermes`](../../../../../agents/agent/docs/agents/start/create.md#create-on-a-hosting-account) or `lnk
-cloud connect aws|gcp`, which you run yourself.
+cloud connect aws`, which you run yourself.
 
 ### Identity Stays Here
 
@@ -159,7 +159,7 @@ An agent's ID, service identity, and owner are [machine-managed records](../../.
 Its `agent.toml` carries its setup and specification. These installation identity records
 are not part of the archive, and an import creates a new agent.
 Which locations are state, and the test that holds it, are in
-[Where Link Keeps Things](../../../../../../docs/more/reference/locations.md#state-and-prerequisites).
+[Where Local Link Keeps Things](../../../../../../docs/more/reference/locations.md#state-and-prerequisites).
 
 ## Archives Use Files Only
 

@@ -13,7 +13,7 @@ pub fn prepare() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Expired staging leaves Link's Safes, at most once a period. Best
+/// Expired staging leaves Link Safe, at most once a period. Best
 /// effort: what the sweep can't read is left as it is and said aside,
 /// and never stops the command the person asked for.
 fn sweep_staging() {
@@ -24,7 +24,7 @@ fn sweep_staging() {
             for left in unswept {
                 format::aside(
                     Report::warning(sentence!(
-                        "Link left {} as it was, removing expired staging from its Safes.",
+                        "Local Link left {} as it was, removing expired staging from Link Safe.",
                         Shown::new(&left.path)
                     ))
                     .why(because(left.error.to_string())),
@@ -33,7 +33,7 @@ fn sweep_staging() {
         }
         Err(err) => format::aside(
             Report::warning(sentence!(
-                "Link couldn't remove expired staging from its Safes."
+                "Local Link couldn't remove expired staging from Link Safe."
             ))
             .why(because(format!("{err:#}"))),
         ),

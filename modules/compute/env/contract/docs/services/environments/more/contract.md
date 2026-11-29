@@ -114,7 +114,7 @@ approves it. A job's run (`of_job`, `of_unattended`) is given none.
 
 ### Approvals
 
-`approvals` keeps your yes in the Safe (`~/.lnk/safe/envs/approvals.toml`),
+`approvals` keeps your yes in Link Safe (`~/.lnk/safe/envs/approvals.toml`),
 each for a specification's real path, its `name`, the secret's ID (`secret:<id>`)
 and the name the specification asks it by. It reads your secrets through the
 secret contract (`list`, `for_you`), and leaves out an approval whose

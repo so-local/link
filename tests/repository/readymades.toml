@@ -1,0 +1,45 @@
+# Where a readymade agent's Home is in its archive folder, the files in
+# a Home that describe it rather than hold an entry, and the tools each
+# readymade agent comes with (`link_repository_check::readymades`).
+
+# The archives' folder, from the workspace's root.
+archives = "agents/readymade"
+# Each agent's folder in an archive, a folder per agent below it.
+agents = "Agents"
+# The agent's Home, in its folder.
+home = "home"
+# A Home's guides, by file name: they say what each file holds.
+guides = ["README.md"]
+# Each agent's settings folder in an archive, its spec and sandbox file in
+# a folder per agent below it.
+settings = "Safe/Agents"
+
+# Each readymade agent's tools: those its spec turns on
+# (`[behavior.tool.<name>] enabled = true`), the programs its sandbox file
+# allows (`[commands] allow`) and the tools it names (`[tools] names`).
+# What an agent comes with changes here, on purpose, or not at all.
+[tools.fitness-coach]
+enabled = ["file", "scheduler"]
+commands = []
+named = []
+
+[tools.coder]
+enabled = ["code", "file", "mcp", "run", "scheduler"]
+commands = []
+named = []
+
+[tools.personal]
+enabled = ["browser", "file", "scheduler"]
+commands = []
+named = ["web"]
+
+[tools.researcher]
+enabled = ["file", "scheduler"]
+commands = []
+named = ["web"]
+
+[tools.starter]
+enabled = ["file", "mcp", "scheduler"]
+commands = []
+named = []
+

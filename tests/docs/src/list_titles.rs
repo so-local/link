@@ -85,7 +85,7 @@ pub fn item_link(line: &str) -> Option<(&str, &str)> {
 
 /// The Markdown file a link's target opens, from the file at `from`:
 /// none for another site, a heading, or a file that isn't Markdown.
-fn page(from: &Path, target: &str) -> Option<PathBuf> {
+pub(crate) fn page(from: &Path, target: &str) -> Option<PathBuf> {
     if target.contains("://") || target.contains('#') || !target.ends_with(".md") {
         return None;
     }

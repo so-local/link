@@ -96,14 +96,14 @@ and `placed.toml` lists the formats still unplaced (`placed::`). A
 format of state at a map location is made a `Saved` in its own crate
 (`Saved::of::<T>` or `Saved::shipped::<T>`), for its program to own.
 
-### Ready-Made Agents
+### Readymade Agents
 
-Each ready-made agent's Home [holds only headings, table headers and
-empty fields](../../../../../../agents/docs/agents/ready-made/README.md#blank-until-you-speak),
+Each readymade agent's Home [holds only headings, table headers and
+empty fields](../../../../../../agents/docs/agents/readymade/README.md#blank-until-you-speak),
 so the agent never takes an example for its owner's data, and its tools
-are pinned in `ready-mades.toml`, so [what it comes with changes only
-on purpose](../../../../../../agents/docs/agents/ready-made/README.md#choose-an-agent)
-(`ready_mades::`).
+are pinned in `readymades.toml`, so [what it comes with changes only
+on purpose](../../../../../../agents/docs/agents/readymade/README.md#choose-an-agent)
+(`readymades::`).
 
 ## Declarations
 

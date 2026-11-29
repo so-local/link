@@ -1,7 +1,7 @@
 [package]
 authors.workspace = true
 name = "link-safe"
-description = "`link-safe` declares the Safe, where the control files that steer Local Link live, and the actions that list, read, and write a Safe's files, each named by the Safe's ID, `safe:<id>`"
+description = "`link-safe` declares Link Safe, where the control files that steer Local Link live, and the actions that list, read, and write an owner's safe, each named by the safe's ID, `safe:<id>`"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

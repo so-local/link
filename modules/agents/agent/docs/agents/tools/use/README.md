@@ -1,8 +1,11 @@
-# Tools and Skills
+# Manage Tools
 
 > Tools and Skills for Your Agent
 
-Choose the tools your agent can call, and add reusable instructions for recurring work.
+Choose the tools your agent can call, and add reusable instructions for
+recurring work. What applies to every tool is here: adding, removing,
+and listing tools, their switches and grants, and what each agent starts
+with.
 
 ```sh
 lnk agent tool list
@@ -10,92 +13,136 @@ lnk agent tool list
 
 ## Give It Tools
 
-Add Local Link's tools to your agent, or take them away, one at a time.
+Add one of Local Link's tools to your agent, or take one away, by its
+name. Each tool's page in [Tools](../../../../../tools/docs/agents/tools/README.md)
+names it and says what the tool does once added.
 
 ```sh
 lnk agent tool add web
 lnk agent tool remove web
 ```
 
-`State` is `on` when the tool is configured for this agent, and `off`
-otherwise. An installed module alone does not enable its tool. File starts
-on, so when you ask, your agent changes its files, instructions, and skills.
-Scheduler, run, and code start off in every profile.
+### Read the List
 
-### Set Switches and Grants
+`lnk agent tool list` shows each tool and its `State`: `on` when the
+tool is configured for this agent, and `off` otherwise. An installed
+module alone doesn't turn its tool on.
 
-`add` and `remove` save
-the tool's `[behavior.tool.<name>] enabled` switch in `~/Link/Safe/Agents/<agent>/agent.toml`, preserving
-other opinions and comments. You can also set that switch yourself.
-Grant the folders or programs each tool needs in its sandbox file.
-Only confirming a proposal widens those grants. The tool refuses a request outside them.
-Saved memory uses its separate notes permission.
+### What Each Agent Starts With
 
-### Choose a Capability
+Link's defaults keep every tool off. Each readymade agent turns on what
+its work needs in its own settings, so an agent made from one starts
+with those tools on.
 
-Choose the capability you need. Each adds an independent
-tool to the same agent, and installing every tool is optional.
+| Readymade agent | Tools on |
+|---|---|
+| [Starter](../../../../../../../agents/docs/agents/readymade/starter.md) | File, Scheduler, and Link MCP |
+| Fitness Coach | File and Scheduler |
+| Personal | File, Scheduler, and Browser, with Link Memory |
+| Coder | Run, File, Scheduler, Link MCP, and Code |
+| Researcher | File and Scheduler |
 
-```sh
-lnk agent tool add mcp|memory|browser|desktop|file|scheduler
-```
+### Offered at the First Start
 
-### Run Local Link Commands
-
-[Link MCP](../../../../../tools/mcp/docs/agents/tools/mcp/README.md) reads documentation, inspects capabilities, and offers explicitly declared commands. Read calls are allowed, while changes ask through the sandbox. Link MCP is off by default, and the Onboarding ready-made agent comes with it on. Add it with `lnk agent tool add mcp`.
-
-### Approve Missing Sandbox Permissions
-
-Adding a built-in tool displays any missing file or program permissions
-and asks before saving them in `~/Link/Safe/Agents/<agent>/sandbox.toml`. Without approval,
-the tool stays off. `--yes` explicitly approves the displayed proposal.
-Existing sufficient grants are reused. Removing a tool switches it off
-without revoking grants that another tool may share. Setup and tool
-switches live together in `~/Link/Safe/Agents/<agent>/agent.toml` under `[behavior]`.
-
-### Add Web
-
-`add web` installs Link Web if it isn't here, and takes its search key
-from `BRAVE_API_KEY` or `TAVILY_API_KEY`, else asks for it. Without
-a key, your agent fetches pages but doesn't search. The key stays with
-Local Link's sandbox, outside your agent. [`lnk sandbox tool list`](../../../../../../security/sandbox/docs/tooling/sandbox/tools/README.md#tools-and-asking) shows Web's shared
-definition, and [`lnk sandbox tool remove web`](../../../../../../security/sandbox/docs/tooling/sandbox/reach.md#call-a-tool-that-runs-outside) removes it for every agent.
-
-### Add Web on a New Machine
-
-An agent's sandbox file can name web on a machine where it was never
-added, such as one you imported the agent to. The agent then starts
-without web and says so, with `lnk agent tool add web --agent <agent>`
-as the step that adds web here. A tool of your own that was removed
-since says instead how to forget it.
-
-### Add a Tool of Your Own
-
-Add a tool of your own, an MCP server
-[`lnk sandbox tool add`](../../../../../../security/sandbox/docs/tooling/sandbox/reach.md#call-a-tool-that-runs-outside) defines, by its name. Each change says
-where it's written. [Local Link's tools](../../../../../tools/docs/agents/tools/README.md) has each one.
+An agent's start in a terminal asks once whether to add each tool the
+agent lacks of Memory, Web, Browser, and Desktop, and says which of
+Link Harness's own tools are already on. With no terminal to ask in, or
+with `--yes`, the first start names those tools and the command that
+adds one, and adds none.
 
 ### Restart for a Change
 
 A running agent gets a change when it restarts, and each change asks
-before restarting the agent. `lnk agent tool add --yes` restarts the agent without
-asking. With no terminal to ask in, the agent keeps running as it was, and
-`lnk agent restart` gives it the change.
+before restarting the agent. `lnk agent tool add --yes` restarts the
+agent without asking. With no terminal to ask in, the agent keeps
+running as it was, and `lnk agent restart` gives the agent the change.
+
+## Set Switches and Grants
+
+For Scheduler, Run, File, Code, Browser, Desktop, and Link MCP, `add`
+and `remove` save the tool's `[behavior.tool.<name>] enabled` switch in
+`~/Link/Safe/Agents/<agent>/agent.toml`, keeping your other opinions and
+comments. An agent's specification can say the same, `[tool.<name>]
+enabled = true`, and each start then gives the agent that tool.
+
+### Grants Stay in the Sandbox File
+
+The folders or programs each tool needs are granted in the agent's
+sandbox file, and a tool refuses a request outside them. Only confirming
+a proposal widens those grants, and saved memory uses its own notes
+permission. [Security](security.md) says what each tool reaches.
+
+### Approve Missing Sandbox Permissions
+
+Adding a tool shows any missing file or program permissions and asks
+before saving them in `~/Link/Safe/Agents/<agent>/sandbox.toml`. Without
+approval, the tool stays off, and `--yes` approves the proposal shown.
+Grants already sufficient are reused. Removing a tool switches it off
+without revoking grants that another tool may share.
+
+## Add Particular Tools
+
+Most tools need nothing beyond their switch and grants. Memory, Web, and
+a tool of your own each do more as they're added.
+
+### Add Memory
+
+`lnk agent tool add memory` does what [`lnk agent memory start`](../../../../../tools/memory-tool/docs/agents/tools/memory/README.md#start-and-stop-memory)
+does: it selects Link Memory as the agent's memory engine and starts
+serving the agent's files and conversations. Removing memory stops the
+engine and keeps what memory saved.
+
+### Add Web
+
+`add web` installs Link Web if it isn't here, and takes its search
+API key from `BRAVE_API_KEY` or `TAVILY_API_KEY`, else asks for it.
+Without an API key, your agent fetches pages but doesn't search. The
+API key stays with Local Link's sandbox, outside your agent.
+[`lnk sandbox tool list`](../../../../../../security/sandbox/docs/tooling/sandbox/tools/README.md#tools-and-asking)
+shows Web's shared definition, and [`lnk sandbox tool remove web`](../../../../../../security/sandbox/docs/tooling/sandbox/reach.md#call-a-tool-that-runs-outside)
+removes Web for every agent.
+
+### Add Web on a New Machine
+
+An agent's sandbox file can name Web on a machine where Web was never
+added, such as one you imported the agent to. The agent then starts
+without Web and says so, with `lnk agent tool add web --agent <agent>`
+as the step that adds Web here. A tool of your own that was removed
+since says instead how to forget the tool.
+
+### Add a Tool of Your Own
+
+Add a tool of your own, an MCP server that
+[`lnk sandbox tool add`](../../../../../../security/sandbox/docs/tooling/sandbox/reach.md#call-a-tool-that-runs-outside)
+defines, by its name. Each change says where it's written, and the
+agent's sandbox file then names the tool.
 
 ## Inspect Available Actions
 
 In Link Harness, `/tool:list` reports the namespaces and action names
-exposed to the current agent. The command reads capability metadata without
-enabling a provider or granting a tool. [Command rules](../../../../../harnesses/link/docs/agents/harnesses/link/commands/README.md)
-explain owner-only slash invocation and unavailable commands.
+offered to the current agent. The command reads capability metadata
+without enabling a provider or granting a tool.
+[Command rules](../../../../../harnesses/link/docs/agents/harnesses/link/commands/README.md)
+explain owner-only slash commands and unavailable commands.
+
+### Follow One Call
+
+What the model receives once a tool is on, and what happens when the
+model calls a tool, is the same for every tool.
+[How a Tool Call Runs](../../../../../tools/docs/agents/tools/calls.md)
+follows one call and says in what order a turn's calls run.
 
 ## Add Reusable Skills
 
-Add task instructions your agent can read and reuse with [Skills](skill/README.md). Skills are ordinary files you can inspect and edit, and installing one grants no extra permissions.
+Add task instructions your agent can read and reuse with
+[Skills](skill/README.md). Skills are ordinary files you can inspect and
+edit, and installing one grants no extra permissions.
 
 ## Understand Tool Boundaries
 
-What the memory, network, browser, program, and file tools reach is in [Security](security.md). Scheduled work, bounded delegation, and retained delivery are in [Decisions](decisions.md).
+What the memory, network, browser, program, and file tools reach is in
+[Security](security.md). Scheduled work, bounded delegation, and
+retained delivery are in [Decisions](decisions.md).
 
 ## Contribute Here
 
@@ -103,6 +150,13 @@ A new tool gives agents something they can't do today, on every harness
 that runs them. A tool is a module, and
 [Extend Link with a Module](../../../../../../../docs/more/developing/modules.md)
 shows how one is declared, built, and tested.
+
+### Test the Tools
+
+The tools are members of the workspace, so a test builds them beside
+`lnk`, and some run the core's `lnk` from the workspace's
+`target/debug`. [Tests that run inside the sandbox skip without bubblewrap](../../../../../../../packages/test-kit/docs/more/developing/testing/test-environments.md)
+unless `LNK_REQUIRE_SANDBOX=1` makes the missing program a failure.
 
 <!-- docs-tree:start -->
 

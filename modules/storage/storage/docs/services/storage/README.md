@@ -17,13 +17,15 @@ other providers and existing buckets](guide.md#connect-a-cloud), and
 you can read them.
 
 ```sh
-lnk storage create aws|gcp
+lnk storage create aws
+lnk storage create gcp
 ```
 
 ## Back Up a Folder
 
 Copy a folder to every connected cloud and verify the copies. This
-example uses `photos/2019` in `~/Link/Files`. You can [select other
+example uses `photos/2019` in Link Drive, `~/Link/Drive`, the folder
+for your own files. You can [select other
 folders](guide.md#its-paths) to back up.
 
 ```sh
@@ -52,17 +54,18 @@ lnk storage pull 'photos/2019/**/*.jpg'
 ## Show a Connected Cloud
 
 Inspect one connected cloud's configuration and what it holds. The command
-never prints a credential or encryption password, and the saved records
+never prints a secret or encryption password, and the saved records
 behind it are in [Files](files.md).
 
 ```sh
-lnk storage show aws|gcp
+lnk storage show aws
+lnk storage show gcp
 ```
 
 ## Trust a Copy and Fix Failures
 
 You learn when a copy is trusted and what encryption protects in
-[Security](security.md). You fix transfer and credential failures with
+[Security](security.md). You fix transfer and sign-in failures with
 [Troubleshooting](troubleshooting.md), and you read why storage and
 encryption work as they do in [Decisions](decisions.md).
 

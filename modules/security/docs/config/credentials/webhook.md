@@ -17,8 +17,8 @@ Link's own).
 
 ### Sender's Credential
 
-A webhook's secret is a credential, the sender's, because it authorizes
-the sender's posts to one receiver. The sender and the receiver both
+A webhook's secret is a credential, the sender's, because it proves
+each post to one receiver comes from the sender. The sender and the receiver both
 hold it, so it's kept and guarded as every secret is, and it rolls as
 [Any Secret Rolls with No Restart](#any-secret-rolls-with-no-restart)
 says.

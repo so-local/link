@@ -13,7 +13,8 @@ from another repository.
 
 ```sh
 lnk agent harness list
-lnk agent harness set hermes|link
+lnk agent harness set hermes
+lnk agent harness set link
 ```
 
 ### Choose Mini
@@ -182,10 +183,12 @@ Mini runs its own executable without a separate Node or Python runtime.
 
 ### Switch to a Native Harness
 
-Choose the harness you want. The four are alternatives for the same agent, not steps to run in sequence.
+Run the line for the harness you want. Each line is an alternative for the same agent, not a step in a sequence.
 
 ```sh
-lnk agent harness set openclaw|hermes|deepseek
+lnk agent harness set openclaw
+lnk agent harness set hermes
+lnk agent harness set deepseek
 ```
 
 | Harness | What it is |

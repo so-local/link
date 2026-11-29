@@ -104,9 +104,9 @@ Where to put `lnk`, the folder its program is installed in. Left out,
 
 ### `LNK_VERSION`
 
-A specific version such as `0.0.1`. Left out, the latest. It is also the way
-past a latest release older than the server's, which the installer refuses
-while one is being published.
+A specific version such as `0.0.1`. Left out, the latest. It is also the
+way past a latest release that comes before the website's version, which
+the installer refuses while one is being published.
 
 ### `LNK_INSECURE=1`
 

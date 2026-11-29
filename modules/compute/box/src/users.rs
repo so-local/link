@@ -1,4 +1,4 @@
-//! `lnk box user add|list|remove`, run on a box as root: a Linux user of
+//! `lnk box user add`, `list` and `remove`, run on a box as root: a Linux user of
 //! the box for each person, made with their own home, their key let in
 //! only to their sandbox (`link_sandbox_contract::box_users`, which says where root
 //! keeps them and how a session enters).

@@ -29,7 +29,7 @@ A model reads markdown as well as HTML at a fraction of the tokens, and
 the tags around the content (scripts, styles, menus) are most of a page.
 A part's size is an opinion, `[tool.web] fetch` in the specification, and 24 KB
 in Link's, about 6,000 tokens, under what Link Harness keeps of a tool's
-answer. Each part says where the next starts, as memory’s calls do. Keeping a recent page for [its later parts](../guide.md#a-long-page) avoids repeated downloads and lets those parts describe the same copy.
+answer. Each part says where the next starts, as memory’s calls do. Keeping a recent page for [its later parts](../README.md#long-pages) avoids repeated downloads and lets those parts describe the same copy.
 
 ## How does the tool learn the agent's opinions?
 

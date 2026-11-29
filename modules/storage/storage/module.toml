@@ -33,7 +33,7 @@ owner = "modules/storage/storage"
 "root" = "docs"
 
 ["removal"]
-"parts" = ["personal", "buckets"]
+"parts" = ["drive", "buckets"]
 
 ["pins"."rclone"]
 "file" = "externals.json"

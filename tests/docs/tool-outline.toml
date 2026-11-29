@@ -1,0 +1,24 @@
+# The outline every tool's section page follows, below its quickstart: ten
+# subjects in this order, each a `##` heading marked by the comment
+# `<!-- tool:<subject> -->` on the line above it, so a heading names its
+# tool in its own words and the rule (`tool-quickstart`) still finds it.
+subjects = [
+  "works-on",   # the set of things the tool recognizes
+  "functions",  # what the model receives, each linked to its functions page
+  "reach",      # the sandbox grants it needs, and how to widen them
+  "asking",     # which functions read, change, or ask first, and the wait
+  "runs",       # in order or in the background, timeouts, inside or outside
+  "cost",       # local and free, or a provider billed to your credential
+  "settings",   # its [tool.<name>] keys
+  "limits",     # its fixed values
+  "where",      # platforms and harnesses
+  "keeps",      # its saved state and where it's kept
+]
+
+# The subject whose section holds a generated list: `lnk-docs-inventories`
+# writes the tool's `limits.toml` values between
+# `<!-- inventory:<inventory>:<tool>:start -->` and its `:end -->`, and
+# `tool-quickstart` fails a page whose section lacks the pair.
+[generated]
+subject = "limits"
+inventory = "tool-limits"

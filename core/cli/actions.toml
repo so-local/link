@@ -23,6 +23,7 @@ json = { x-link-cli = { shared = "json" } }
 
 # Short forms a person may type for a group, by its words after `lnk`.
 [aliases]
+location = "loc"
 module = "mod"
 
 [actions."core.location.check"]

@@ -163,7 +163,7 @@ properties.architecture = "architecture"
 
 [signer]
 type = "object"
-description = "A signer of your own, kept in the Safe: its name, its folder, its allowed-signers file and the one line in it"
+description = "A signer of your own, kept in Link Safe: its name, its folder, its allowed-signers file and the one line in it"
 x-link-display = { key = "folder" }
 x-link-resource = { id = "name" }
 required = ["name", "folder", "signers", "line"]

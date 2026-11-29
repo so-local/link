@@ -8,7 +8,7 @@ lnk storage list
 
 ## "is in none of Link's folders"
 
-Move the files into `~/Link/Files` or an owner's folder: `lnk
+Move the files into `~/Link/Drive` or an owner's folder: `lnk
 storage` takes only paths in them.
 
 ## "Leaving out the folders the ... module keeps"

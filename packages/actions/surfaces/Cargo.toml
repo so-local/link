@@ -14,6 +14,8 @@ owner = "packages/actions"
 [dependencies]
 anyhow.workspace = true
 link-actions.workspace = true
+# A module's `[documentation]`, the section its tool's functions page is in.
+link-component.workspace = true
 # The field flags the command line takes, which the spec pages name.
 link-spec.workspace = true
 serde.workspace = true

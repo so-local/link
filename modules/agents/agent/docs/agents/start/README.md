@@ -2,7 +2,7 @@
 
 > Start Small, Keep Your Choices
 
-Your first `lnk agent start` creates [Onboarding](../../../../../../agents/docs/agents/ready-made/onboarding.md), an agent that
+Your first `lnk agent start` creates [Starter](../../../../../../agents/docs/agents/readymade/starter.md), an agent that
 answers what Local Link can do. Start more agents, blank or from an
 archive someone shared, and each keeps its settings for later starts.
 
@@ -53,13 +53,13 @@ Brave Search or Tavily key for its search. Browser needs Chromium or Google
 Chrome on this computer. Desktop needs Linux's `Xvfb`. Later starts reuse what
 you chose.
 
-### Ask Onboarding About Local Link
+### Ask Starter About Local Link
 
-On a computer with no agent, `lnk agent start` creates Onboarding from
+On a computer with no agent, `lnk agent start` creates Starter from
 the archive the agent module carries, so it needs no download. Ask
-Onboarding "What can you do?" or "How do I start another agent?", and
+Starter "What can you do?" or "How do I start another agent?", and
 it answers from Local Link's offline manual with the command to type.
-Onboarding reads the manual through [Link MCP](../../../../tools/mcp/docs/agents/tools/mcp/README.md),
+Starter reads the manual through [Link MCP](../../../../tools/mcp/docs/agents/tools/mcp/README.md),
 which any agent gets with `lnk agent tool add mcp`.
 
 ### Start Several Agents
@@ -174,7 +174,7 @@ job or answers a message until it starts again.
 ## Start From an Archive
 
 Skip the setup and start from an agent someone already made, as
-[Create a Shareable Agent](../share/README.md#start-from-a-community-agent) shows.
+[Share Your Agent](../share/README.md#start-from-a-community-agent) shows.
 
 ## Manage Your Agents
 

@@ -293,7 +293,32 @@ fn every_rule_fails_where_it_is_broken() {
         );
     }
 
-    write(&root, "Cargo.toml", "[workspace]\nmembers = [\"m\"]\n");
+    write(
+        &root,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"m\", \"t\"]\n",
+    );
+    // A tool whose section page never links the functions its model
+    // receives, and whose quickstart neither starts the agent nor adds
+    // `t`, but lists the agent's tools (`tool-quickstart`).
+    write(
+        &root,
+        "t/module.toml",
+        "schema = 1\n[module]\nid = \"t\"\nkind = \"tool\"\nowner = \"modules/t\"\n\
+         [documentation]\ntopic = \"agents/tools/t\"\nroot = \"docs\"\n",
+    );
+    write(
+        &root,
+        "t/actions.toml",
+        "schema = 1\n[verbs]\nread = { description = \"Read a thing\", effect = \"find\" }\n\
+         [actions.\"t.t.read\"]\ndescription = \"Reads a thing\"\nsurfaces = [\"tool\"]\n\
+         output = \"core.mcp\"\n[actions.\"t.t.read\".tool]\nname = \"read\"\n",
+    );
+    write(
+        &root,
+        "t/docs/agents/tools/t/README.md",
+        "# T\n\nT reads a thing.\n\n```sh\nlnk agent tool list\n```\n\n## Use\n\nAsk your agent.\n",
+    );
     write(
         &root,
         "m/module.toml",

@@ -3,7 +3,7 @@
 //! enabled` keeps it. Off by default, like an agent's own memory.
 use super::*;
 
-/// `lnk agent team-memory start|stop <team>`: its memory turned `on` or
+/// `lnk agent team-memory start <team>` and `stop <team>`: its memory turned `on` or
 /// off, its file changed, and the members it's handed to restarted, each
 /// once, so each takes it at a start of its own.
 pub(super) async fn run(out: &mut Out, team: &str, on: bool) -> Result<Done, Report> {

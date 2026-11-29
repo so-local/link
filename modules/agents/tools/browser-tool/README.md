@@ -8,8 +8,12 @@ Link Browser (`lnk-browser-tool`) lets an agent open pages in a Chromium of its 
 
 ### Pages
 
-- [Browser](docs/agents/tools/browser/README.md): Your agent uses a browser
-  - [Browser Guide](docs/agents/tools/browser/guide.md): Enable Browser to open pages, fill forms, and inspect screenshots with a browser profile reserved for your agent
+- [Browser](docs/agents/tools/browser/README.md): Your agent uses a browser of its own on Linux and macOS: the agent opens pages, reads them, clicks, types into forms, and sees screenshots
+  - [Browser Guide](docs/agents/tools/browser/guide.md): Use Browser to book, fill in, and check pages that need a real browser, and to test your own sites
+
+### References
+
+- [Browser Tool Functions](docs/agents/tools/browser/functions.md): Every function the `browser-tool` module's program offers a model once an agent's harness adds the tool, each with its name, description, and input schema as the model receives them
 
 ### Packages
 

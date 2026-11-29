@@ -26,13 +26,13 @@ account, for `lnk box create --image`.
 Everything on the box's disk is copied into every box made from it. Its
 disk alone: a volume attached to the box (`[attach] disks`) stays out
 of the image, on AWS as on Google Cloud, so no box made from it holds or
-keeps a copy. Image creation refuses credentials reported by any
+keeps a copy. Image creation refuses secrets reported by any
 installed module.
 Remove them through their owning module before saving.
 
 ### Deleted files' blocks
 
-After credentials are removed, `fstrim -a` (with `sudo`) drops
+After secrets are removed, `fstrim -a` (with `sudo`) drops
 the disk's freed blocks before it's saved, where the disk takes it; on
 one that doesn't, the old file's blocks can stay in the image until
 written over.
@@ -88,7 +88,7 @@ asks them.
 
 [`lnk cloud`](../../../../../../cloud/cloud/docs/services/cloud/README.md#platforms)'s, `lnk box`'s and each cloud adapter's folders (accounts,
 logins, the SSH key), [`lnk storage`](../../../../../../storage/storage/docs/services/storage/README.md#storage)'s (keys and encryption passwords)
-and `~/Link/Files`, the agents' folders, settings and notes
+and `~/Link/Drive`, the agents' folders, settings and notes
 (`~/Link/Agents`, `~/.lnk/data/agents/move`) are refused wherever their
 module keeps them; [`lnk measure`](../../../../../../tooling/measure/docs/tooling/measure/README.md#measure)'s numbers aren't secrets. Its login
 (`relay`) is signed out instead, above.
@@ -113,7 +113,7 @@ A box with [users of its own](../user/README.md) is refused, naming
 them: each member of the `lnk-users` group, and each folder in `/home`
 but `ubuntu`'s, a removed user's kept folder among them. The secret scan
 reads `ubuntu`'s home alone, so an image would otherwise carry their
-homes, Safes, keys and secrets to every box made from it.
+homes, Link Safe, keys and secrets to every box made from it.
 
 ### It removes nothing
 

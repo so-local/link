@@ -19,7 +19,7 @@ Inspection creates no folder, marker, or map. `folders::inspect` reads
 the current location, and `folders::need` creates and protects a needed
 Home before remembering it. Before untrusted code starts,
 `execution::prepare` prepares those roots and the runtime socket root
-before sandbox masks resolve, then sweeps abandoned Safe
+before sandbox masks resolve, then sweeps abandoned Link Safe
 staging.
 
 #### Records and Addresses

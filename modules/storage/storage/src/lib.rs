@@ -1,4 +1,4 @@
-//! The storage module: your files (`~/Link/Files`) and each owner's
+//! The storage module: your files (`~/Link/Drive`) and each owner's
 //! folder, one another module says is its own, each backed up to its own
 //! bucket in every cloud you connect. `lnk storage push` sends files to
 //! every connected cloud and checks them; `lnk storage clean` deletes the

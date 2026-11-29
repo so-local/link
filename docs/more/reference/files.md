@@ -68,7 +68,7 @@ it the workspace holds. A file is of the first kind that matches it.
 - **.cargo/checks.toml** (1 file): The steps of the workspace's full and session checks, in order, and what each needs. Read by `lnk-check`, run as `cargo full-check` and `cargo session-check`.
 - **clippy.toml** (1 file): Clippy's settings, such as the methods a test may not call. Read by Clippy.
 - **Specification cases** (177 files): One case of a specification each: the specification as a user writes it and what must come of it. Read by each specification's owning crate's tests, and the docs code checks.
-- **Repository policy** (25 files): The repository and docs checks' lists and limits: approved exceptions, which may only shrink. Read by `link-docs-check` and `link-repository-check`.
+- **Repository policy** (27 files): The repository and docs checks' lists and limits: approved exceptions, which may only shrink. Read by `link-docs-check` and `link-repository-check`.
 - **Test inputs** (26 files): What a package's tests read: cases, fixtures and expected results. Read by the owning package's tests.
 - **Release inputs** (1 file): What sealing a release reads, such as accepted advisories. Read by `link-bundle`.
 - **Owned values** (268 files): A package's own values, defaults, schemas and pins, read once into a type and checked by a test. Read by the owning package.

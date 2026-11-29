@@ -9,7 +9,7 @@ lnk secret list
 ## Each, Where It Lives and Who Reads It
 
 What each held credential is, where Link keeps it, and which program
-reads it. A few secrets held beside them authorize nothing, and each of
+reads it. A few secrets held beside them authenticate no one, and each of
 those says so.
 
 ### A harness's token
@@ -53,7 +53,7 @@ From [`lnk cloud connect`](../../../../cloud/cloud/docs/services/cloud/guide.md#
 ### A bucket's keys and encryption password
 
 A bucket's keys are its credentials, which open the bucket. Its
-encryption password is a secret that authorizes nothing: it encrypts
+encryption password is a secret that authenticates no one: it encrypts
 what you push with `--encrypt`. Both live in the Keychain, else
 rclone's settings, read by `lnk storage`, and by the files bridge for an
 agent's folder.
@@ -67,7 +67,7 @@ the bridge never holds a cloud's own sign-in.
 ### A secret you keep
 
 A secret you keep with [`lnk secret create`](../../../secret/docs/config/secrets/README.md#create-a-secret)
-is a credential when its value authorizes something, such as an API
+is a credential when its value proves who is asking, such as an API
 key, and a secret all the same when it doesn't. It lives in the Keychain on a Mac, and on Linux in the
 keeper's store, else `~/.lnk/safe/secrets/secrets.toml`, mode 600, with how it's
 given (a sealed one's host) and where it's granted. Only what its grants
@@ -113,7 +113,7 @@ grant names it, and a sealed one reaches only the run's proxy.
 ### Credentials Other Modules Keep
 
 A module that keeps a credential of its own keeps it in the Keychain or
-the Safe, out of every sandbox, and names it for [`lnk secret list`](../../../secret/contract/docs/config/secrets/more/contract.md#listed-for-lnk-secret-list).
+Link Safe, out of every sandbox, and names it for [`lnk secret list`](../../../secret/contract/docs/config/secrets/more/contract.md#listed-for-lnk-secret-list).
 
 #### Cloud Accounts' Settings
 
@@ -155,7 +155,7 @@ it.
 ### A connection's token sent from the account service
 
 It's sealed, as you ask for it, to the receiving machine's [sealing
-key](installation.md#the-sealing-key), for that machine's agent (`<machine
+secret](installation.md#sealing-secret), for that machine's agent (`<machine
 id>/<agent>`) and connection, so the service never keeps it readable,
 and hands over only what's sealed. A machine whose `lnk` hasn't said
 what to seal to is asked no connect.

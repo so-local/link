@@ -13,11 +13,11 @@ An agent reads and writes its own files as it works. [Agent Files](files.md)
 lists each one by purpose, and [Stores](../../../../stores/docs/agents/more/stores/README.md)
 explains the folder, SQLite file, or encrypted bucket each collection is kept in.
 
-## Safe the Agent Can't Touch
+## Agent's Safe, Which the Agent Can't Touch
 
-The [Safe](../../../../../storage/safe/docs/config/safe/README.md) keeps the
-agent's settings, sandbox rules, secrets, and credentials. The agent works
-under the Safe but never reads or changes it, and
+The agent's safe, its folder in [Link Safe](../../../../../storage/safe/docs/config/safe/README.md), keeps the
+agent's settings, sandbox rules, and secrets. The agent works
+under its safe but never reads or changes it, and
 [Agent Configuration](../more/settings/README.md) explains each file.
 
 ## State on the Move

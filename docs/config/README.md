@@ -34,7 +34,8 @@ Write `web.toml` using the [Box Specification Guide](../../modules/compute/box/d
 then create that machine in your connected cloud account.
 
 ```sh
-lnk box create aws|gcp --spec web.toml
+lnk box create aws --spec web.toml
+lnk box create gcp --spec web.toml
 ```
 
 ## Run a Program from a File
@@ -56,10 +57,10 @@ cases](../../tests/specs/README.md), each a specification and what must come of 
 
 ## Where Control Files Live
 
-Every setting, specification, and grant that steers Link is a control file, kept
-in a [Safe](../../modules/storage/safe/docs/config/safe/README.md) that
+Every setting, specification, and grant that steers Local Link is a control file, kept
+in [Link Safe](../../modules/storage/safe/docs/config/safe/README.md), which
 no run reaches, so nothing a run does can change what steers it. That
-page explains what a Safe holds and how its files are listed, read, and
+page explains what Link Safe holds and how its files are listed, read, and
 written.
 
 ## Where an Agent's Things Are Kept
@@ -83,7 +84,7 @@ A few more files are yours to edit. Each agent keeps setup and behavior
 in `~/Link/Safe/Agents/<name>/agent.toml`, and [permissions](../../modules/agents/agent/docs/tooling/sandbox/permissions/README.md) in
 `~/Link/Safe/Agents/<name>/sandbox.toml`, whichever harness runs the agent.
 [A team keeps the opinions its agents share](../../modules/agents/agent/contract/spec/docs/config/specs/guides/agent.md#where-its-kept) in `~/Link/Safe/Teams/<team>.toml`.
-[You describe models](../../modules/agents/model/docs/agents/models/providers.md#what-link-knows-of-a-model), or correct Local Link's figures, in
+[You describe models](../../modules/agents/model/docs/agents/models/providers/README.md#what-link-knows-of-a-model), or correct Local Link's figures, in
 `~/.lnk/safe/models/facts.toml`.
 
 ### `~/.lnk/safe/agents/policy.toml`
@@ -93,23 +94,22 @@ and where agents' things may be kept.
 
 ### Every Other File
 
-Local Link keeps every other file under `~/.lnk`. [Where Link Keeps
+Local Link keeps every other file under `~/.lnk`. [Where Local Link Keeps
 Things](../more/reference/locations.md) explains the layout and lists
 every location, and each file is on its module's Files page.
-[`lnk location list`](../../core/cli/docs/config/locations.md#list-the-locations)
+[`lnk loc list`](../../core/cli/docs/config/locations.md#list-the-locations)
 lists where each location is on this machine. [`lnk variable list <command>`](../../core/cli/docs/config/variables.md#list-a-commands-variables) lists the
 environment variables a command reads.
 
-## Secrets and Credentials
+## Secrets
 
 A specification holds no secret, and the command names the accounts and
 secrets it uses. A secret is any value kept private, and Local Link keeps
 your [secrets](../../modules/security/secret/docs/config/secrets/README.md)
-on this computer and gives them only where you grant them. A credential
-is a secret that authorizes, and the
+on this computer and gives them only where you grant them. For
+developers, the
 [Credentials](../../modules/security/docs/config/credentials/README.md)
-page lists every credential Local Link mints, holds, or checks, and whom
-each authorizes.
+reference lists every secret that proves who is asking, and whose each is.
 
 ## Shared Specification Rules
 

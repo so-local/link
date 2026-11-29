@@ -8,6 +8,9 @@ account once, and your boxes and buckets there use it.** Local Link
 connects the account through an adapter, lists your accounts, and
 removes a connection when you ask.
 
+- [Amazon Web Services](../../../../../../interop/cloud/aws/docs/services/cloud/aws.md)
+- [Google Cloud](../../../../../../interop/cloud/gcp/docs/services/cloud/gcp.md)
+
 <!-- quickstart -->
 
 ## Connect a Cloud Account
@@ -17,13 +20,14 @@ nothing in the account. The guide covers the [complete
 workflow](guide.md#connect-a-cloud-account).
 
 ```sh
-lnk cloud connect aws|gcp
+lnk cloud connect aws
+lnk cloud connect gcp
 ```
 
 ## List Your Cloud Accounts
 
 List the connected cloud accounts and the identities they sign in as. The
-guide explains [multiple accounts and credential
+guide explains [multiple accounts and sign-in
 selection](guide.md#connect-a-cloud-account).
 
 ```sh

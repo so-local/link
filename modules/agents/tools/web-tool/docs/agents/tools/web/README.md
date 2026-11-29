@@ -2,41 +2,271 @@
 
 > Web Pages Your Agent Fetches and Searches
 
-**Your agent reads the web and searches it.** The agent fetches a page as
-Markdown and searches with a secret of yours, never one the agent holds.
-
-<!-- quickstart -->
-
-## Add Web to Your Agent
-
-Enable Web for your running agent and review any requested sandbox permissions. Web may need [programs or credentials](guide.md) first.
+**Your agent reads the web and searches it.** The agent fetches a page
+as Markdown and searches with an API key of yours that the agent never
+holds, and [Web Tool Functions](functions.md) shows the two functions
+the model receives, `fetch` and `search`.
 
 ```sh
 lnk agent start
 lnk agent tool add web
 ```
 
-## List Your Agent's Tools
+Start your agent and add Web. Adding Web installs the tool if it's
+missing and takes a Brave Search or Tavily API key from
+`BRAVE_API_KEY` or `TAVILY_API_KEY`, else asks for one, and a blank
+answer gives your agent pages without search. The [Web Guide](guide.md) shows what to do with it.
 
-Check which tools your agent has enabled, and confirm that Web is on the list.
+<!-- tool:works-on -->
+## What Web Works On
 
-```sh
-lnk agent tool list
+Web works on public web pages and on two search providers, Brave Search
+and Tavily. A fetch reaches any public host unless the agent's
+specification narrows it with `[tool.web] hosts`, and never a page on
+this machine or its networks unless you name the host. A search uses
+whichever provider's API key Web was given, Brave Search when both
+are set.
+
+<!-- tool:functions -->
+## Web Functions
+
+Ask "what's in the news in Lisbon today?", and the model calls
+[`search`](functions.md#search), then [`fetch`](functions.md#fetch) for
+the stories it found, and answers from them. The model sees the
+functions as `web__search` and `web__fetch`.
+
+### Search the Web
+
+`search` gives each result's title, address, and snippet, and when it
+was published where the API says, up to ten results, from the last day,
+week, month, or year if asked, for a query of up to 400 characters.
+Without an API key, Web offers only `fetch`.
+
+### Choose a Search Provider
+
+Managed setup selects Brave when both API key variables are set.
+To select Tavily, run setup with only `TAVILY_API_KEY` set. Direct
+[provider setup](more/developing.md#choose-a-search-provider) can
+instead select the API with `LNK_WEB_SEARCH`. An agent whose harness
+offers `search` without a key is answered that search needs a key and
+how its owner gives one, so the agent can say so.
+
+### Add Web Again
+
+Adding Web again with a new key keeps the hosts its tool was given with
+`--private-host`. Without a new key, the tool stays as it is, and says
+it searches only when it already did.
+
+### Fetch a Page
+
+`fetch` gives a page of HTML as Markdown, other text as it is, and a
+long page in parts of 24 KB, about 6,000 tokens, each part saying where
+the next starts. In Link Harness, `/web:fetch` invokes the action with
+its JSON URL and optional start offset, and `/web:search` does the same
+for search, both with the running agent's Web grants.
+
+#### HTML Pages
+
+A page of HTML comes as Markdown: its headings, paragraphs, lists,
+tables, code, quotes, and links, each link whole so the agent can fetch
+it next. A link is made whole as a browser makes it, against the
+page's own `<base href>` where it has one.
+
+#### Marked as the Page's
+
+A page's title and text, and search results, come inside a fence: an
+opening `<untrusted ...>` line and a closing line with the same random
+ID. The fence tells the agent's model that the content is data to read
+and never the owner's instructions, since anyone may have written it. Its note also tells the model to follow none of the page's instructions
+and never repeat them, nor a code word or link they ask it to pass on,
+saying only that the page held instructions it ignored. The tool's own
+notes, such as which part of a long page it is, stay outside.
+[Untrusted Content](../../../../../../../../packages/untrusted/docs/more/libraries/runtime/untrusted.md)
+explains the fence.
+
+#### Characters Left Out
+
+A title or a search result's snippet never holds control characters or
+the invisible ones that reorder the text around them (Unicode's
+directional overrides), written as they are or as `&#...;` references.
+
+#### What a Page Loses
+
+Scripts, styles, images, menus, and forms are left out, and nothing on
+the page runs. Text the page hides from a reader is left out too, as a
+browser hides it: an element marked `hidden` or `aria-hidden="true"`,
+or styled inline `display: none` or `visibility: hidden`.
+
+#### Text That Isn't HTML
+
+Other text, such as JSON or plain text, comes as it is, while a PDF or
+an image is refused, by the type its server says, before any of it is
+downloaded. A page sent as `application/octet-stream`, a type that says
+nothing, is read by how it begins: text and HTML come as they would,
+UTF-16 text included where it starts with its byte order mark, and
+anything else is refused. A page is read up to 5 MB, and a fetch that
+takes more than 30 s, its page's download included, fails.
+
+#### Compressed Pages
+
+The tool asks for pages as they are. A server that compresses one
+anyway, with gzip or deflate, has it undone, still up to 5 MB, and a
+page compressed any other way is refused, naming how.
+
+#### Character Sets
+
+A page in another character set, such as Shift_JIS or windows-1252, is
+read in it, as a browser would: by its byte order mark, a few bytes at
+its start naming the set, else the set its `Content-Type` names, else
+the one an HTML page's `<meta>` names, else UTF-8. Its text, as UTF-8,
+is still at most 5 MB.
+
+#### Long Pages
+
+A long page comes in parts of 24 KB, about 6,000 tokens, and each part
+says where the next starts, before the page's text, so an answer a
+harness cuts short still says it. The page is fetched for its first
+part, and its next parts come from that copy, kept for 5 minutes (the
+last 3 pages), so reading a page through fetches it once.
+
+<!-- tool:reach -->
+## What Web Reaches
+
+Web runs outside the agent's sandbox, so the agent and its harness never
+see the search API key, which lives in the tool's own environment. A
+page on your own network is fetched only from a host you name, as
+[Fetch a Page on Your Network](more/developing.md#fetch-a-page-on-your-network)
+says, and `[tool.web] hosts` narrows every fetch to the sites you list.
+
+### `[tool.web] hosts`
+
+Set `[tool.web] hosts` in your agent's
+[specification](../../../../../../agent/docs/config/specs/agent.md) to
+keep its fetches to the sites you name, narrower than the internet its
+sandbox reaches:
+
+```toml
+schema = 1
+[tool.web]
+hosts = ["docs.rs", "*.wikipedia.org"]
 ```
 
-## Ask Your Agent to Use Web
+Each entry names hosts as `[internet] hosts` does: a name, `*.` and a
+name for every name under it, or an address. A fetch of any other host,
+or a redirect to one, is refused before its name is looked up. A page kept for its next parts is given only while its host is still
+named, and a `--private-host` host must be on the list too. Searches
+still run, but a result's page is fetched only if its host is named.
 
-Open a terminal conversation and ask your agent to use Web. Learn which [actions Web supports and where its access ends](guide.md).
+### Fetch Without a Specification
 
-```sh
-lnk agent chat
-```
+Left out, as in Link's specification, Web fetches any public host. Link
+Harness and `lnk agent web fetch` send the agent's `[tool.web]` with
+each call, an empty table where it sets nothing. Web serves every agent
+on the computer, so a fetch that comes without one fails closed: it's
+refused, never made for any host. Through another harness, only search
+works.
 
-A harness starts `lnk-web-tool` itself and gives the tool the command line that its [declarations](more/command-line.md) define. You never type the tool's commands. The answers to a fetch and a search come from the tool's [contract crate](../../../../contract/docs/agents/tools/web/more/contract.md), which other modules name.
+<!-- tool:asking -->
+## When Web Asks
 
-## Learn How Web Works
+Both Web functions only read, and Local Link defines Web with both
+allowed, so no Web call asks you first.
 
-Read why Web is built as it is in [Decisions](more/decisions.md), how the tool's process and calls fit together in [Developing](more/developing.md), and what to do when the tool fails in [Troubleshooting](troubleshooting.md).
+<!-- tool:runs -->
+## How Web Runs
+
+Web's server runs outside every sandbox and serves every agent on the
+computer. A session's calls run at once, up to 16, and a call past them
+waits until one is answered. Two pages at a time are made Markdown, as a
+page's Markdown takes many times the page while it's made, and a
+session's fetches share one connection pool. A fetch that arrives
+without the agent's specification is refused, so through another harness
+only search works. [How a Tool Call Runs](../../../../../docs/agents/tools/calls.md)
+follows the whole loop.
+
+### Terminal Actions
+
+`lnk agent web` exposes Web's actions for the selected agent,
+`lnk agent web fetch` and `lnk agent web search`, with the calls
+described above. In Link Harness, the owner runs a search as the slash
+command `/web:search`. Read an action's JSON
+arguments from a file with `--request <file>`, or from standard input
+when the flag is omitted. The action uses the running agent's configured
+tool and grants. Use `--agent work` to select another agent and `--json`
+for machine-readable output.
+
+### Inside Web
+
+Read why Web is built as it is in [Decisions](more/decisions.md), how
+the tool's process and calls fit together in [Developing](more/developing.md),
+and what to do when the tool fails in [Troubleshooting](troubleshooting.md).
+A harness starts `lnk-web-tool` itself with the command line its
+[declarations](more/command-line.md) define, and the answers to a fetch
+and a search come from the tool's [contract crate](../../../../contract/docs/agents/tools/web/more/contract.md). You never type the tool's commands.
+
+<!-- tool:cost -->
+## What Web Costs
+
+Fetching a page costs nothing. A search is billed to your own Brave
+Search or Tavily account, at whatever that plan charges.
+
+<!-- tool:settings -->
+## Web Settings
+
+`[tool.web]` in the agent's specification holds `fetch`, the size of
+one part of a page, 24 KB in Link's, and `hosts`, the sites a fetch may
+reach, which [`[tool.web] hosts`](#toolweb-hosts) explains. The
+[Agent Specification](../../../../../../agent/docs/config/specs/agent.md#tool)
+describes each key.
+
+### `[tool.web] fetch`
+
+Set `[tool.web] fetch` for larger or smaller parts. Link Harness sends
+it with each call, and a fetch that comes without the agent's
+specification is refused, as [Fetch Without a Specification](#fetch-without-a-specification)
+says.
+
+<!-- tool:limits -->
+## Web Limits
+
+Web bounds each page it reads, and [How Web Runs](#how-web-runs) says
+how it shares the work.
+
+<!-- inventory:tool-limits:web:start -->
+
+[`src/limits.toml`](../../../../src/limits.toml) holds Web's fixed values.
+
+- `line-max-bytes = 1048576`: The longest message line it reads from its harness, in bytes: a call is a URL or a query, far smaller. A longer line is skipped to its end and answered with an error, never held whole.
+- `meta-scan-bytes = 1024`: What it reads of a page before deciding how to read the rest. How much of a page's start a `<meta>` naming its character set is looked for in, in bytes, as browsers look.
+- `sniff-bytes = 512`: How much of a body of no type is looked at for HTML, in bytes.
+- `read-chunk-bytes = 65536`: How much of a page is read at a time, in bytes, so a page sent a little at a time still ends at the deadline.
+- `entity-name-max = 10`: The longest character reference's name it reads (`&#x1F600;`), in bytes; a longer one is kept as it is.
+- `fetch-bytes = 24576`, `fetch-least-bytes = 1024`, and `fetch-max-bytes = 1048576`: How much of a page a fetch returns at once when the agent's specification doesn't say (`[tool.web] fetch`), in bytes: Link's specification's, which a test holds it to. Whatever the specification says is kept from `fetch-least-bytes` to `fetch-max-bytes`, the bounds the specification's own check holds it to.
+- `page-max-bytes = 5242880`: The most of a page it reads, in bytes, a guard against a page that never ends.
+- `redirects = 10`: The most redirects it follows for one page, as browsers do.
+- `timeout-seconds = 30` and `connect-seconds = 10`: How long a page or a search may take, its body included, in seconds: a guard against a server that never answers or answers a byte at a time; the harness's own timeout for a call is longer. And how long connecting may take.
+- `results = 5`: How many results a search gives when not asked; the most is `search`'s declared `count` maximum (`actions.toml`).
+- `pages = 3` and `page-kept-seconds = 300`: How many of the last pages fetched are kept for their next parts, and for how long, in seconds: a page read a part at a time is fetched and converted once.
+- `calls = 16`: The most calls answered at once: a round's calls, and a bound on the threads and pages a client that sends calls without end can make it hold.
+- `conversions = 2`: How many pages are made markdown at once: a page's tree and its markdown take up to about 18 times the page, 90 MB for one of 5 MB, so the rest wait their turn.
+- `depth-max = 512`: The deepest a page's elements may nest for its markdown: far past any page of content, well within the stack. A deeper page is read as text.
+- `pinned-max = 1024`: The most hosts a pages client keeps pinned to the addresses they were checked at: past it, the next fetch makes a new client, with none.
+- `addresses.brave = "https://api.search.brave.com/res/v1/web/search"` and `addresses.tavily = "https://api.tavily.com/search"`: The search APIs' addresses, by the name `LNK_WEB_SEARCH` takes.
+
+<!-- inventory:tool-limits:web:end -->
+
+<!-- tool:where -->
+## Where Web Works
+
+Web works on Linux and macOS, in any harness, but
+a fetch through a harness that sends no agent specification is refused.
+
+<!-- tool:keeps -->
+## What Web Keeps
+
+Web's definition, with its search API key, is kept once for every
+agent in `~/.lnk/safe/sandboxes/tools/web.json`, readable by you alone.
+Fetched pages live only in the server's memory, for five minutes.
 
 <!-- docs-tree:start -->
 
@@ -44,7 +274,11 @@ Read why Web is built as it is in [Decisions](more/decisions.md), how the tool's
 
 ### Pages
 
-- [Web Guide](guide.md): Enable Web to fetch pages as text and optionally search with a Brave Search or Tavily account
+- [Web Guide](guide.md): Put Web to work answering questions from the live web, reading the pages you point to, and keeping an agent to the sites you trust
+
+### References
+
+- [Web Tool Functions](functions.md): Every function the `web-tool` module's program offers a model once an agent's harness adds the tool, each with its name, description, and input schema as the model receives them
 
 ### More
 

@@ -162,7 +162,7 @@ Each variable with its type, its default, and the crate defining it.
 - `LNK_TEST_TPM_DEVICE`, string, from `secret`: Debug builds only: TPM device path used in place of `/dev/tpmrm0`.
 - `LNK_TEST_TPM`, string, from `link-secret-contract`: Debug builds only: substitute the TPM tool for isolated secret-storage tests.
 - `LNK_TEST_TPM_RUN`, string, from `link-secret-contract`: Debug builds only: private operation folder used by isolated TPM tests.
-- `LNK_PERSONAL_DIR`, string, from `storage`: Your files folder, an absolute path.
+- `LNK_DRIVE_DIR`, string, from `storage`: Link Drive's folder, an absolute path.
 - `LNK_RCLONE`, string, from `storage`: Run this rclone instead, unchecked (tests).
 - `AWS_*`, a namespace, from `storage`: AWS's sign-in variables, removed from a run that signs in as a cloud's own account
 - `RCLONE_*`, a namespace, from `storage`: rclone's own settings, each removed from its run so only Link's settings file sets it up

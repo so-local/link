@@ -15,8 +15,10 @@ provider bills you for running machines and stored disks. You can also
 choose [another cloud, a machine size, or an image](guide.md).
 
 ```sh
-lnk cloud connect aws|gcp
-lnk box create aws|gcp
+lnk cloud connect aws
+lnk cloud connect gcp
+lnk box create aws
+lnk box create gcp
 ```
 
 ## Open a Shell on a Box
@@ -65,7 +67,7 @@ an environment sets it up, and how to confirm a deleted box is gone.
 [Preview the machines](size/README.md) that match your specification before you create a box. Save a configured box as an
 [image](image/README.md), and reuse its disk in new boxes.
 [Box Images](image/images.md) explains what an image holds and how its
-credentials are checked. Give people their own sandboxed logins on a box
+secrets are checked. Give people their own sandboxed logins on a box
 with [Box Users](user/README.md).
 
 ### Limits and Fixes

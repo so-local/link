@@ -5,6 +5,12 @@
 Text your agent from the apps you already use. Your agent answers you
 and no one else, whichever harness runs it.
 
+- [Telegram](../../../../../../interop/agents/connections/telegram/docs/agents/connections/telegram/README.md)
+- [Slack](../../../../../../interop/agents/connections/slack/docs/agents/connections/slack/README.md)
+- [Discord](../../../../../../interop/agents/connections/discord/docs/agents/connections/discord/README.md)
+- [Signal](../../../../../../interop/agents/connections/signal/docs/agents/connections/signal/README.md)
+- [Webhook Module](../../../webhook/docs/agents/connections/webhook/README.md)
+
 <!-- quickstart -->
 
 ## Start Your Agent
@@ -20,7 +26,10 @@ lnk agent start
 Connect your running agent to [Telegram](../../../../../../interop/agents/connections/telegram/docs/agents/connections/telegram/README.md), [Slack](../../../../../../interop/agents/connections/slack/docs/agents/connections/slack/README.md), [Discord](../../../../../../interop/agents/connections/discord/docs/agents/connections/discord/README.md), or [Signal](../../../../../../interop/agents/connections/signal/docs/agents/connections/signal/README.md). Local Link prompts you for the bot credentials and confirms the bot is yours. [Connect Your Channels](../../../../agent/docs/agents/connections/connect/README.md) also covers disconnecting a channel and sharing a chat with other people.
 
 ```sh
-lnk agent connect telegram|slack|discord|signal
+lnk agent connect telegram
+lnk agent connect slack
+lnk agent connect discord
+lnk agent connect signal
 ```
 
 ## Let a Service Post to Your Agent

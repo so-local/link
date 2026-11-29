@@ -1,4 +1,4 @@
-# Share Your Agent
+# Export Your Agent
 
 Export an agent you made to one archive file, and give it to your friends or your community. Whoever imports the archive gets a copy of their own, with an ID of its own.
 
@@ -21,7 +21,7 @@ shows how to try it as its recipient will.
 An agent's archive carries its whole state, its two folders under
 `~/Link`: its settings and sandbox file from
 `~/Link/Safe/Agents/<name>/`, and its instructions, skills, chats,
-memory and Home from `~/Link/Agents/<name>/`. Its credentials,
+memory and Home from `~/Link/Agents/<name>/`. Its secrets,
 connections' tokens, installed harness and approvals stay behind, since
 none of them is under `~/Link`, and so do its ID and ports, which are
 this machine's records.

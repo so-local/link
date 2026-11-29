@@ -15,7 +15,10 @@
 id = "guide"
 files = ["guide.md"]
 # A guide, decisions, security or troubleshooting page has no pages
-# under it: what it holds is one page's subject.
+# under it: what it holds is one page's subject. A guide puts its
+# thing to work with use cases that link to the main page, which
+# explains what the thing is, why, how it works and its limits; the
+# two share almost no content, and a reader can start from either.
 leaf = true
 
 [[kind]]

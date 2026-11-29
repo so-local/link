@@ -6,7 +6,7 @@ serve = { description = "Answer a client over a protocol until it stops", effect
 [actions."mcp.mcp.serve"]
 description = "Serve Link's declared command tools over the Model Context Protocol on stdio"
 role = "primary"
-docs = "/agents/tools/mcp#add-local-link-to-another-mcp-client"
+docs = "/agents/tools/mcp#where-link-mcp-works"
 default = true
 output = "served"
 

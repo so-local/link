@@ -54,7 +54,7 @@ pub struct Owner {
     /// Every part it has a folder in; any other is declared one-sided.
     pub parts: BTreeSet<Part>,
     /// The word for one of its things, as an archive selects it
-    /// (`agent.programmer`): none for an owner whose things no archive holds.
+    /// (`agent.coder`): none for an owner whose things no archive holds.
     #[serde(default)]
     pub kind: Option<String>,
     /// The parts whose folder of a thing is its state, which an archive

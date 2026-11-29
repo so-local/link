@@ -2,7 +2,7 @@
 
 What's protected: your cloud accounts, whose keys `lnk cloud` keeps, and
 the machines `lnk box` makes in them, against anyone but you reaching
-them. Neither module talks to the relay, and Local Link holds no cloud
+them. Local Link holds no cloud
 account: everything runs in, and is billed to, yours. What they do is
 [clouds and boxes](README.md). What's on a box, its install, its
 workers and its users: [What's on a Box](lifecycle/on-a-box.md); an image's:

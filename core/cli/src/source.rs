@@ -5,88 +5,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, ensure};
 use serde::Deserialize;
 
+use link_cli::place::{Config, Where, own_checkout};
+
 use super::*;
-
-#[derive(Deserialize)]
-struct Config {
-    cargo: String,
-    binary: String,
-    fixtures: String,
-    bin_directory: String,
-    /// The file Cargo marks its target folder with.
-    target_tag: String,
-    /// The file Cargo keeps in an installation's root.
-    install_record: String,
-    /// The target folder's subfolder of the profile named `debug_profile`,
-    /// the one profile whose subfolder isn't its name.
-    debug_directory: String,
-    debug_profile: String,
-    /// The profile `cargo install` builds with.
-    install_profile: String,
-    /// The file beside a module's `Cargo.toml` that declares it.
-    declaration: String,
-}
-
-/// Where a source build's modules go: where `lnk` itself is, so it finds
-/// them beside it and no second install mixes versions with it.
-#[derive(Debug, PartialEq)]
-enum Where {
-    /// `<dir>/<profile's folder>/lnk`, a Cargo target folder: modules are
-    /// built into it with `profile`, beside `lnk`.
-    Target {
-        dir: PathBuf,
-        profile: String,
-        bin: PathBuf,
-    },
-    /// `<root>/bin/lnk`, a Cargo installation: modules are installed into
-    /// `root`.
-    Installed { root: PathBuf },
-}
-
-impl Where {
-    /// Where `lnk`, at `exe`, is: else why its modules have nowhere to go.
-    fn of(config: &Config, exe: &Path) -> anyhow::Result<Where> {
-        let exe = exe.canonicalize().unwrap_or_else(|_| exe.to_path_buf());
-        let bin = exe.parent().context("finding lnk's folder")?;
-        let above = bin.parent().context("finding lnk's folder")?;
-        if above.join(&config.target_tag).is_file() {
-            let folder = bin
-                .file_name()
-                .and_then(|n| n.to_str())
-                .context("reading lnk's profile folder")?;
-            let profile = match folder == config.debug_directory {
-                true => config.debug_profile.clone(),
-                false => folder.to_string(),
-            };
-            return Ok(Where::Target {
-                dir: above.to_path_buf(),
-                profile,
-                bin: bin.to_path_buf(),
-            });
-        }
-        if bin
-            .file_name()
-            .is_some_and(|n| n == config.bin_directory.as_str())
-            && above.join(&config.install_record).is_file()
-        {
-            return Ok(Where::Installed {
-                root: above.to_path_buf(),
-            });
-        }
-        anyhow::bail!(
-            "this lnk is at {}, neither in a Cargo target folder nor a Cargo installation, so its modules have nowhere to go beside it. Run the lnk your checkout builds (cargo build -p link-cli, then target/debug/lnk up --source .), or install it with sh core/cli/install.sh --source",
-            exe.display()
-        )
-    }
-
-    /// The folder its modules land in, beside `lnk`.
-    fn bin(&self, config: &Config) -> PathBuf {
-        match self {
-            Where::Target { bin, .. } => bin.clone(),
-            Where::Installed { root } => root.join(&config.bin_directory),
-        }
-    }
-}
 
 #[derive(Deserialize)]
 struct Metadata {
@@ -195,34 +116,12 @@ impl Metadata {
 /// elsewhere installs exactly the workspaces it's given.
 pub(super) fn with_checkout(mut asked: cli::CoreUpArgs) -> cli::CoreUpArgs {
     let same = |a: &Path, b: &Path| a.canonicalize().ok() == b.canonicalize().ok();
-    if let Some(root) = link_core::CHECKOUT.map(|checkout| checkout.root())
-        && from_checkout(&root)
+    if let Some(root) = own_checkout()
         && !asked.source.iter().any(|given| same(given, &root))
     {
         asked.source.insert(0, root);
     }
     asked
-}
-
-/// Whether this `lnk` is where the checkout at `root` put it: in a target
-/// folder inside that checkout, or in a Cargo installation whose record
-/// says it was installed from there.
-fn from_checkout(root: &Path) -> bool {
-    let (Ok(config), Ok(exe), Ok(root)) = (
-        toml::from_str::<Config>(include_str!("../source.toml")),
-        std::env::current_exe(),
-        root.canonicalize(),
-    ) else {
-        return false;
-    };
-    match Where::of(&config, &exe) {
-        Ok(Where::Target { dir, .. }) => dir.starts_with(&root),
-        Ok(Where::Installed { root: installed }) => {
-            std::fs::read_to_string(installed.join(&config.install_record))
-                .is_ok_and(|record| record.contains(&format!("(path+file://{}/", root.display())))
-        }
-        Err(_) => false,
-    }
 }
 
 /// The modules `--module` names and every module they need, by the
@@ -323,7 +222,7 @@ fn read_workspace(config: &Config, path: &Path) -> anyhow::Result<Metadata> {
 }
 
 fn run(out: &mut Out, asked: &cli::CoreUpArgs) -> anyhow::Result<Done> {
-    let config: Config = toml::from_str(include_str!("../source.toml"))?;
+    let config: Config = Config::read()?;
     let place = Where::of(
         &config,
         &std::env::current_exe().context("finding this lnk")?,

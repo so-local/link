@@ -204,7 +204,7 @@ fn transfers(format: &super::Format) -> anyhow::Result<()> {
         );
         ensure!(
             control(&transfer.source.location)?,
-            "{kind} takes from {from} in {}, outside control: a transfer reads only what a Safe \
+            "{kind} takes from {from} in {}, outside control: a transfer reads only what Link Safe \
              holds",
             transfer.source.location
         );

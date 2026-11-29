@@ -12,7 +12,7 @@ lnk storage clean <paths> [--dry] [--yes]
 ```
 
 - `--dry`, boolean: Check, and say what would be deleted, without deleting
-- `paths`, position 1, list of string, required: Paths in `~/Link/Files` or an owner's folder
+- `paths`, position 1, list of string, required: Paths in `~/Link/Drive` or an owner's folder
 - `--yes`, boolean: Say yes to what it would ask
 
 It answers `core.report`.
@@ -81,7 +81,7 @@ It answers `core.report`.
 
 ## `lnk storage disconnect`
 
-Forget a cloud and its credentials (deletes nothing in it)
+Forget a cloud and its secrets (deletes nothing in it)
 
 ```usage
 lnk storage disconnect <name> [--yes]
@@ -100,7 +100,7 @@ lnk storage list [path] [--dirs-only] [--json] [--level <level>] [--refresh] [--
 - `--dirs-only`, `-d`, boolean: With --tree, folders only, like `tree -d`
 - `--json`, boolean: Print the answer as JSON for other programs
 - `--level`, `-L`, integer: With --tree, descend only this many levels, like `tree -L`
-- `path`, position 1, string: With --tree, a path in `~/Link/Files` or an owner's folder [default: every folder]
+- `path`, position 1, string: With --tree, a path in `~/Link/Drive` or an owner's folder [default: every folder]
 - `--refresh`, boolean: With --tree, list the clouds again first (finds files pushed from another machine)
 - `--tree`, boolean: What's where instead: every file of each folder, here, offloaded, and in which clouds
 
@@ -134,7 +134,7 @@ lnk storage push <paths> [--archive] [--cloud <cloud>] [-- <flags>...] [--rechec
 - `--archive`, boolean: Store them in the archive tier (aws, gcp): about $1 per TB a month, but slow and costly to read back
 - `--cloud`, list of string: Only these cloud accounts (`lnk cloud list`)
 - `flags`, after `--`, list of string: After --: flags for rclone's copy, e.g. -- --bwlimit 10M --transfers 8
-- `paths`, position 1, list of string, required: Paths in `~/Link/Files` or an owner's folder (from the current folder when you're in one of them)
+- `paths`, position 1, list of string, required: Paths in `~/Link/Drive` or an owner's folder (from the current folder when you're in one of them)
 - `--recheck`, boolean: Send and check every file, even those unchanged (same size and modification time) since their copy was checked
 - `--remote`, list of string: Only these remotes: s3, a folder or rclone's (`lnk storage list`)
 - `--replace`, boolean: Replace cloud copies that differ from the files here; without it they're kept and reported
@@ -162,7 +162,7 @@ lnk storage remove <paths> [--cloud <cloud>] [--everywhere] [--remote <remote>] 
 
 - `--cloud`, list of string: Only from these cloud accounts (`lnk cloud list`) [default: every cloud]
 - `--everywhere`, boolean: Remove them even where that's the last copy anywhere
-- `paths`, position 1, list of string, required: Paths in `~/Link/Files` or an owner's folder
+- `paths`, position 1, list of string, required: Paths in `~/Link/Drive` or an owner's folder
 - `--remote`, list of string: Only from these remotes: s3, a folder or rclone's (`lnk storage list`)
 - `--yes`, boolean: Say yes to what it would ask
 
@@ -170,7 +170,7 @@ It answers `core.report`.
 
 ## `lnk storage show`
 
-Show how one cloud is set up and what it holds, never a credential
+Show how one cloud is set up and what it holds, never a secret
 
 ```usage
 lnk storage show <name> [--json]
