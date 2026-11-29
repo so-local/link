@@ -36,9 +36,9 @@ lnk agent start
 
 ## Skip the Setup
 
-**Get an always-on agent with no cloud account, model keys, or command line
-to manage.** These are the three hardest parts of running your own AI agent.
-[Join the presale for early pricing](https://cloud.local.link).
+**Get early access.** Start your always-on agent with no cloud account,
+model keys, or command line to manage. These are the three hardest parts
+of running your own AI agent. [Join the presale](https://cloud.local.link).
 
 ## Agents
 

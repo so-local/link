@@ -152,7 +152,7 @@ jobs:
           args=()
           if [ -s "$RUNNER_TEMP/test-timing/status" ]; then args+=(--status "$(cat "$RUNNER_TEMP/test-timing/status")"); fi
           if [ -s "$RUNNER_TEMP/test-timing/wall-seconds" ]; then args+=(--wall-seconds "$(cat "$RUNNER_TEMP/test-timing/wall-seconds")"); fi
-          cargo run --locked --package link-test-timing -- \
+          cargo run --locked --package link-test-timing --bin lnk-test-timing -- \
             --metadata "$RUNNER_TEMP/test-timing/metadata.json" --log "$RUNNER_TEMP/test-timing/cargo.log" \
             --output "$RUNNER_TEMP/test-timing/report" --phases "$RUNNER_TEMP/test-timing/phases.json" \
             "${args[@]}" --revision "$GITHUB_SHA" --machine "$RUNNER_OS/$RUNNER_ARCH" --threads 16

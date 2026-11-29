@@ -183,7 +183,7 @@ A page's address, title, and text, what its dialogs say, and a download's name e
 
 ## Its sandbox
 
-The browser starts at the first call, headless, in a sandbox of its own, which [`lnk sandbox run`](../../../../../../../security/sandbox/docs/tooling/sandbox/guide.md#sandbox-guide) makes. It reads its own program, writes only its profile,
+The browser starts at the first call, headless, in a sandbox of its own, which [`lnk sandbox run`](../../../../../../../security/sandbox/docs/tooling/sandbox/guide.md#sandbox-guide) makes. It reads its own program, writes only its profile (its crash reporter's folder, `Crash Reports`, is in it too),
 and reaches the internet hosts the agent's `[internet] hosts` name
 through the sandbox's proxy. It reaches nothing else on this computer or
 your network, however a page asks: a link, a redirect, or a script, but

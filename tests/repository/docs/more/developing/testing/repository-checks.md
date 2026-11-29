@@ -52,8 +52,9 @@ applies.
 The evidence (owners from crates.io and npm, npm's weekly downloads and
 OSV's advisories) is saved in `trust.toml`, so a new or updated package
 fails until it is read again. Run `cargo test -p link-repository-check
--- --ignored refresh` with `LNK_TODAY` set to the day, then review the
-change to `trust.toml`. A package neither first-party nor widely used is
+-- --ignored refresh` with `LNK_TODAY` set to the day and
+`LNK_TEST_TIME_SCALE=10`, which its 25 minutes need, then review
+`trust.toml`. A package neither first-party nor widely used is
 replaced, or its owner trusted with why. An advisory is fixed by
 upgrading. One no release fixes is listed, and an unmaintained crate
 only when it reads no outside input.
