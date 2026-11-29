@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use link_test_kit::TempDir;
 
-/// A port for a server the sandbox starts, held by this test across test
-/// programs until it's dropped. From below the ports the system hands
+/// A port for a server the sandbox starts or reaches, held by this test
+/// across test programs until it's dropped. From below the ports the system hands
 /// out, so the proxy's own listener, bound to a port of the system's
 /// picking, never lands on it, and below the ports Link's own lookup
 /// gives out.
@@ -69,9 +69,12 @@ fn a_proxied_sandbox_reaches_nothing_but_its_proxy_and_its_ports() {
     let held = free_port();
     let port = held.number() as u16;
     // A server on this machine it must not reach, and a "model" it may.
+    // The model's port is opened into the sandbox, so it comes from the
+    // held range, never the system's, which holds the proxy's own port.
     let host = TcpListener::bind("127.0.0.1:0").unwrap();
     let host_port = host.local_addr().unwrap().port();
-    let model = TcpListener::bind("127.0.0.1:0").unwrap();
+    let model_held = free_port();
+    let model = TcpListener::bind(("127.0.0.1", model_held.number() as u16)).unwrap();
     let model_port = model.local_addr().unwrap().port();
     std::thread::spawn(move || {
         for mut s in model.incoming().flatten() {
