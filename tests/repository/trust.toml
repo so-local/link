@@ -2,4003 +2,3999 @@
 # them, as crates.io, npm's registry and OSV said on `checked`. Written by
 # its package's refresh test, `cargo test -- --ignored refresh`; read by
 # every test run.
-checked = "2026-11-23"
+checked = "2026-11-28"
 
 [crates.adler2]
 owners = ["oyvindln"]
-downloads = 709963285
+downloads = 727733508
 
 [crates.aead]
 owners = ["newpavlov", "rustcrypto"]
-downloads = 296647048
+downloads = 304850819
 
 [crates.aes]
 owners = ["newpavlov", "rustcrypto"]
-downloads = 431240094
+downloads = 441828059
 
 [crates.agent-client-protocol]
 owners = ["benbrandt", "agu-z", "agentclientprotocol"]
-downloads = 6631991
+downloads = 6823685
 
 [crates.agent-client-protocol-derive]
 owners = ["benbrandt", "agentclientprotocol"]
-downloads = 2665474
+downloads = 2828087
 
 [crates.agent-client-protocol-schema]
 owners = ["benbrandt", "agentclientprotocol"]
-downloads = 7330461
+downloads = 7565700
 
 [crates.aho-corasick]
 owners = ["BurntSushi"]
-downloads = 1434721985
+downloads = 1461230988
 
 [crates.alloc-no-stdlib]
 owners = ["danielrh"]
-downloads = 308235308
+downloads = 315853625
 
 [crates.alloc-stdlib]
 owners = ["danielrh"]
-downloads = 310047617
+downloads = 317662047
 
 [crates.android_system_properties]
 owners = ["nical"]
-downloads = 387879774
+downloads = 395675202
 
 [crates.anstream]
 owners = ["epage", "rust-cli"]
-downloads = 871841175
+downloads = 887570199
 
 [crates.anstyle]
 owners = ["epage", "rust-cli"]
-downloads = 947056670
+downloads = 964786296
 
 [crates.anstyle-parse]
 owners = ["epage", "rust-cli"]
-downloads = 856591522
+downloads = 872220049
 
 [crates.anstyle-query]
 owners = ["epage", "rust-cli"]
-downloads = 833678276
+downloads = 848875710
 
 [crates.anstyle-wincon]
 owners = ["epage", "rust-cli"]
-downloads = 418142104
+downloads = 425306165
 
 [crates.anyhow]
 owners = ["dtolnay"]
-downloads = 1211074073
+downloads = 1233803716
 
 [crates.arc-swap]
 owners = ["vorner", "rust-bus"]
-downloads = 427307664
+downloads = 436520775
 
 [crates.async-trait]
 owners = ["dtolnay"]
-downloads = 844680093
+downloads = 861109959
 
 [crates.atomic-waker]
 owners = ["taiki-e", "smol-rs"]
-downloads = 662002389
+downloads = 679894269
 
 [crates.autocfg]
 owners = ["cuviper", "matklad"]
-downloads = 1613108650
+downloads = 1641808896
 
 [crates.axum]
 owners = ["carllerche", "davidpdrsn", "tokio-rs", "tokio-rs"]
-downloads = 616034773
+downloads = 628918986
 
 [crates.axum-core]
 owners = ["carllerche", "davidpdrsn", "tokio-rs", "tokio-rs"]
-downloads = 610306988
+downloads = 623115678
 
 [crates.base64]
 owners = ["alicemaz", "marshallpierce"]
-downloads = 2049110513
+downloads = 2093155819
 
 [crates.bitflags]
 owners = ["KodrAus"]
-downloads = 2352120426
+downloads = 2396152030
 
 [crates.bitpacking]
 owners = ["fulmicoton", "PSeitz"]
-downloads = 31051214
+downloads = 31555620
 
 [crates.block-buffer]
 owners = ["newpavlov", "rustcrypto"]
-downloads = 1412622057
+downloads = 1446565916
 
 [crates.block-padding]
 owners = ["newpavlov", "rustcrypto"]
-downloads = 258747197
+downloads = 264885180
 
 [crates.bon]
 owners = ["Veetaha", "anelson"]
-downloads = 82088987
+downloads = 84104590
 
 [crates.bon-macros]
 owners = ["Veetaha", "anelson"]
-downloads = 82084243
+downloads = 84099902
 
 [crates.brotli-decompressor]
 owners = ["danielrh"]
-downloads = 351383721
+downloads = 359525249
 
 [crates.bs58]
 owners = ["Nemo157"]
-downloads = 204082854
+downloads = 210505825
 
 [crates.bumpalo]
 owners = ["alexcrichton", "fitzgen"]
-downloads = 757609230
+downloads = 773657689
 
 [crates.byteorder]
 owners = ["BurntSushi"]
-downloads = 984111323
+downloads = 999982552
 
 [crates.bytes]
 owners = ["carllerche", "Darksonn", "tokio-rs"]
-downloads = 1324426359
+downloads = 1350715247
 
 [crates.cbc]
 owners = ["newpavlov", "rustcrypto"]
-downloads = 153400342
+downloads = 158834983
 
 [crates.cc]
 owners = ["rust-lang-owner"]
-downloads = 1573256845
+downloads = 1604205533
 
 [crates.census]
 owners = ["fulmicoton"]
-downloads = 25917136
+downloads = 26333815
 
 [crates.cfg-if]
 owners = ["rust-lang-owner"]
-downloads = 1828740426
+downloads = 1864290332
 
 [crates.cfg_aliases]
 owners = ["zicklag", "katharostech"]
-downloads = 713202833
+downloads = 732417545
 
 [crates.chacha20]
 owners = ["newpavlov", "rustcrypto"]
-downloads = 410551874
+downloads = 429181400
 
 [crates.chacha20poly1305]
 owners = ["newpavlov", "rustcrypto"]
-downloads = 122290550
+downloads = 126140469
 
 [crates.chrono]
 owners = ["lifthrasiir", "chronotope"]
-downloads = 1014152534
+downloads = 1032477105
 
 [crates.cipher]
 owners = ["newpavlov", "rustcrypto"]
-downloads = 492973336
+downloads = 505146560
 
 [crates.clap]
 owners = ["kbknapp", "rust-cli", "clap-rs"]
-downloads = 1376258972
+downloads = 1396458756
 
 [crates.clap_builder]
 owners = ["epage", "rust-cli", "clap-rs"]
-downloads = 965060488
+downloads = 982970358
 
 [crates.clap_derive]
 owners = ["kbknapp", "clap-rs"]
-downloads = 952105420
+downloads = 968328157
 
 [crates.clap_lex]
 owners = ["epage", "rust-cli", "clap-rs"]
-downloads = 1091261728
+downloads = 1109545870
 
 [crates.cmov]
 owners = ["tarcieri", "rustcrypto"]
-downloads = 165566734
+downloads = 174657123
 
 [crates.colorchoice]
 owners = ["epage", "rust-cli"]
-downloads = 835828764
+downloads = 851187699
 
 [crates.combine]
 owners = ["Marwes"]
-downloads = 348933535
+downloads = 356680234
 
 [crates.const-oid]
 owners = ["tarcieri", "rustcrypto"]
-downloads = 678113113
+downloads = 699979898
 
 [crates.convert_case]
 owners = ["rutrum"]
-downloads = 672269497
+downloads = 684358816
 
 [crates.core-foundation]
 owners = ["larsbergstrom", "metajack", "mbrubeck", "pcwalton", "servo"]
-downloads = 578967921
+downloads = 590361239
 
 [crates.core-foundation-sys]
 owners = ["larsbergstrom", "servo"]
-downloads = 524777832
+downloads = 534481632
 
 [crates.core_detect]
 owners = ["thomcc"]
-downloads = 53643062
+downloads = 60377306
 
 [crates.cpubits]
 owners = ["tarcieri", "rustcrypto"]
-downloads = 58400881
+downloads = 63183433
 
 [crates.cpufeatures]
 owners = ["tarcieri", "rustcrypto"]
-downloads = 1358247243
+downloads = 1396468448
 
 [crates.crc32fast]
 owners = ["srijs"]
-downloads = 906130862
+downloads = 926521406
 
 [crates.crossbeam-channel]
 owners = ["jeehoonkang", "Amanieu", "taiki-e", "crossbeam-rs"]
-downloads = 729443825
+downloads = 741073347
 
 [crates.crossbeam-deque]
 owners = ["jeehoonkang", "Amanieu", "taiki-e", "crossbeam-rs"]
-downloads = 797977450
+downloads = 812119476
 
 [crates.crossbeam-epoch]
 owners = ["jeehoonkang", "Amanieu", "taiki-e", "crossbeam-rs"]
-downloads = 845846063
+downloads = 861457225
 
 [crates.crossbeam-utils]
 owners = ["jeehoonkang", "Amanieu", "taiki-e", "crossbeam-rs"]
-downloads = 1153613284
+downloads = 1174624708
 
 [crates.crunchy]
 owners = ["eira-fransham"]
-downloads = 472430898
+downloads = 481678169
 
 [crates.crypto-common]
 owners = ["newpavlov", "rustcrypto"]
-downloads = 1233163620
+downloads = 1266981769
 
 [crates.ctutils]
 owners = ["tarcieri", "rustcrypto"]
-downloads = 164125492
+downloads = 173557576
 
 [crates.curve25519-dalek]
 owners = ["isislovecruft", "dalek-cryptography"]
-downloads = 348235486
+downloads = 357590966
 
 [crates.curve25519-dalek-derive]
 owners = ["rozbb"]
-downloads = 253044714
+downloads = 260167343
 
 [crates.darling]
 owners = ["TedDriggs"]
-downloads = 956019742
+downloads = 975059976
 
 [crates.darling_core]
 owners = ["TedDriggs"]
-downloads = 956239218
+downloads = 975282275
 
 [crates.darling_macro]
 owners = ["TedDriggs"]
-downloads = 956011713
+downloads = 975044591
 
 [crates.data-encoding]
 owners = ["ia0"]
-downloads = 551399424
+downloads = 564002405
 
 [crates.datasketches]
 owners = ["tisonkun", "notfilippo"]
-downloads = 7813802
+downloads = 8219201
 
 [crates.defmt]
 owners = ["japaric", "jonathanpallant", "knurling-infra", "knurling-rs"]
-downloads = 125751333
+downloads = 132492915
 
 [crates.defmt-macros]
 owners = ["japaric", "jonathanpallant", "knurling-infra", "knurling-rs"]
-downloads = 113062023
+downloads = 118991411
 
 [crates.defmt-parser]
 owners = ["japaric", "jonathanpallant", "knurling-infra", "knurling-rs"]
-downloads = 111841986
+downloads = 117746019
 
 [crates.deranged]
 owners = ["jhpratt"]
-downloads = 791720844
+downloads = 809093036
 
 [crates.derive_more]
 owners = ["JelteF"]
-downloads = 617263282
+downloads = 628674203
 
 [crates.derive_more-impl]
 owners = ["JelteF"]
-downloads = 375803839
+downloads = 385319368
 
 [crates.digest]
 owners = ["newpavlov", "rustcrypto"]
-downloads = 1442721776
+downloads = 1477252062
 
 [crates.displaydoc]
 owners = ["Manishearth", "yaahc"]
-downloads = 822197899
+downloads = 843918914
 
 [crates.downcast-rs]
 owners = ["marcianx"]
-downloads = 220162973
+downloads = 225290414
 
 [crates.dyn-clone]
 owners = ["dtolnay"]
-downloads = 465496775
+downloads = 476649257
 
 [crates.ecb]
 owners = ["newpavlov", "rustcrypto"]
-downloads = 26104152
+downloads = 27295205
 
 [crates.either]
 owners = ["bluss", "cuviper", "jswrenn"]
-downloads = 1273581979
+downloads = 1297256465
 
 [crates.encoding_rs]
 owners = ["hsivonen"]
-downloads = 664392128
+downloads = 676685483
 
 [crates.equivalent]
 owners = ["cuviper"]
-downloads = 1109257246
+downloads = 1136484496
 
 [crates.erased-serde]
 owners = ["dtolnay"]
-downloads = 293200672
+downloads = 298445666
 
 [crates.errno]
 owners = ["lambda-fairy", "sunfishcode"]
-downloads = 1098567227
+downloads = 1123145250
 
 [crates.fallible-iterator]
 owners = ["sfackler", "dpc"]
-downloads = 363272475
+downloads = 372298392
 
 [crates.fallible-streaming-iterator]
 owners = ["sfackler"]
-downloads = 181426160
+downloads = 187029488
 
 [crates.fastdivide]
 owners = ["fulmicoton"]
-downloads = 25852350
+downloads = 26273254
 
 [crates.fastrand]
 owners = ["taiki-e", "smol-rs"]
-downloads = 1165941746
+downloads = 1188818038
 
 [crates.fiat-crypto]
 owners = ["JasonGross"]
-downloads = 182612626
+downloads = 186842207
 
 [crates.filetime]
 owners = ["alexcrichton"]
-downloads = 477869075
+downloads = 486721507
 
 [crates.find-msvc-tools]
 owners = ["rust-lang-owner"]
-downloads = 739724723
+downloads = 766181502
 
 [crates.fixedbitset]
 owners = ["bluss", "jrraymond", "james7132", "petgraph"]
-downloads = 627147128
+downloads = 638336623
 
 [crates.flate2]
 owners = ["rust-lang-owner"]
-downloads = 886569147
+downloads = 905610164
 
 [crates.fnv]
 owners = ["SimonSapin", "servo"]
-downloads = 997284307
+downloads = 1015161073
 
 [crates.foldhash]
 owners = ["orlp"]
-downloads = 879473686
+downloads = 907872718
 
 [crates.form_urlencoded]
 owners = ["SimonSapin", "servo", "servo"]
-downloads = 1023882335
+downloads = 1045880158
 
 [crates.frostem]
 owners = ["Xuanwo"]
-downloads = 1263781
+downloads = 1459372
 
 [crates.fs4]
 owners = ["al8n"]
-downloads = 84214185
+downloads = 85636181
 
 [crates.futures]
 owners = ["rust-lang-owner"]
-downloads = 968529305
+downloads = 983949249
 
 [crates.futures-channel]
 owners = ["rust-lang-owner"]
-downloads = 1115369612
+downloads = 1136863181
 
 [crates.futures-concurrency]
 owners = ["eholk", "yoshuawuyts", "matheus-consoli"]
-downloads = 17506450
+downloads = 18144792
 
 [crates.futures-core]
 owners = ["rust-lang-owner"]
-downloads = 1194103854
+downloads = 1218446654
 
 [crates.futures-io]
 owners = ["rust-lang-owner"]
-downloads = 1059689375
+downloads = 1079485621
 
 [crates.futures-lite]
 owners = ["taiki-e", "smol-rs"]
-downloads = 373042124
+downloads = 379041258
 
 [crates.futures-macro]
 owners = ["rust-lang-owner"]
-downloads = 997261805
+downloads = 1016015144
 
 [crates.futures-sink]
 owners = ["rust-lang-owner"]
-downloads = 1115334235
+downloads = 1136785977
 
 [crates.futures-task]
 owners = ["rust-lang-owner"]
-downloads = 1176396342
+downloads = 1200375266
 
 [crates.futures-util]
 owners = ["rust-lang-owner"]
-downloads = 1179220318
+downloads = 1203309123
 
 [crates.generic-array]
 owners = ["fizyk20", "novacrazy"]
-downloads = 1140098271
+downloads = 1162150515
 
 [crates.gethostname]
 owners = ["swsnr"]
-downloads = 162860032
+downloads = 166699045
 
 [crates.getrandom]
 owners = ["dhardy", "rust-random"]
-downloads = 2723942377
+downloads = 2788268215
 
 [crates.hashbrown]
 owners = ["rust-lang-owner"]
-downloads = 3221143911
+downloads = 3290568484
 
 [crates.hashlink]
 owners = ["djc", "kyren"]
-downloads = 463798320
+downloads = 475383948
 
 [crates.heck]
 owners = ["withoutboats", "jplatte"]
-downloads = 1615042849
+downloads = 1642924888
 
 [crates.hex]
 owners = ["KokaKiwi"]
-downloads = 833937340
+downloads = 850434571
 
 [crates.hkdf]
 owners = ["newpavlov", "rustcrypto"]
-downloads = 368374484
+downloads = 378166108
 
 [crates.hmac]
 owners = ["newpavlov", "rustcrypto"]
-downloads = 790471312
+downloads = 809241890
 
 [crates.hpke]
 owners = ["rozbb"]
-downloads = 20377619
+downloads = 21822782
 
 [crates.html5ever]
 owners = ["SimonSapin", "larsbergstrom", "Manishearth", "metajack", "jdm", "servo"]
-downloads = 160289690
+downloads = 165432415
 
 [crates.htmlescape]
 owners = ["veddan"]
-downloads = 31306472
+downloads = 31777489
 
 [crates.http]
 owners = ["carllerche", "seanmonstar"]
-downloads = 1301776655
+downloads = 1327160934
 
 [crates.http-body]
 owners = ["carllerche", "seanmonstar", "hyperium"]
-downloads = 1121593672
+downloads = 1143679292
 
 [crates.http-body-util]
 owners = ["seanmonstar"]
-downloads = 651571503
+downloads = 669173610
 
 [crates.httparse]
 owners = ["seanmonstar"]
-downloads = 929677710
+downloads = 949467900
 
 [crates.httpdate]
 owners = ["pyfisch"]
-downloads = 757001908
+downloads = 772318095
 
 [crates.hybrid-array]
 owners = ["tarcieri", "rustcrypto"]
-downloads = 254975555
+downloads = 269121020
 
 [crates.hyper]
 owners = ["seanmonstar", "hyperium"]
-downloads = 1168156497
+downloads = 1190274340
 
 [crates.hyper-rustls]
 owners = ["ctz", "djc", "rustls"]
-downloads = 836863038
+downloads = 853434524
 
 [crates.hyper-util]
 owners = ["seanmonstar"]
-downloads = 667889650
+downloads = 685580621
 
 [crates.iana-time-zone]
 owners = ["astraw", "Kijewski"]
-downloads = 849706557
+downloads = 865760315
 
 [crates.iana-time-zone-haiku]
 owners = ["astraw", "Kijewski"]
-downloads = 369516121
+downloads = 376811962
 
 [crates.icu_collections]
 owners = ["Manishearth", "sffc", "unicode-org"]
-downloads = 803401330
+downloads = 825338895
 
 [crates.icu_locale_core]
 owners = ["sffc", "unicode-org"]
-downloads = 615147479
+downloads = 635651684
 
 [crates.icu_normalizer]
 owners = ["Manishearth", "unicode-org"]
-downloads = 791979308
+downloads = 813454384
 
 [crates.icu_normalizer_data]
 owners = ["sffc", "unicode-org"]
-downloads = 795542398
+downloads = 817017047
 
 [crates.icu_properties]
 owners = ["Manishearth", "sffc", "unicode-org"]
-downloads = 804479774
+downloads = 826125078
 
 [crates.icu_properties_data]
 owners = ["sffc", "unicode-org"]
-downloads = 808124473
+downloads = 829792707
 
 [crates.icu_provider]
 owners = ["zbraniecki", "unicode-org"]
-downloads = 806975830
+downloads = 828953210
 
 [crates.ident_case]
 owners = ["TedDriggs"]
-downloads = 602815402
+downloads = 614566720
 
 [crates.idna]
 owners = ["SimonSapin", "servo", "servo"]
-downloads = 1192705678
+downloads = 1213915110
 
 [crates.idna_adapter]
 owners = ["Manishearth", "hsivonen", "valenting"]
-downloads = 758626227
+downloads = 778803737
 
 [crates.indexmap]
 owners = ["bluss", "cuviper"]
-downloads = 1955144155
+downloads = 1991887429
 
 [crates.inout]
 owners = ["newpavlov", "rustcrypto"]
-downloads = 413458979
+downloads = 425215416
 
 [crates.inventory]
 owners = ["dtolnay"]
-downloads = 167646602
+downloads = 171084837
 
 [crates.ipnet]
 owners = ["krisprice"]
-downloads = 766230088
+downloads = 782631408
 
 [crates.is_terminal_polyfill]
 owners = ["epage"]
-downloads = 702254436
+downloads = 716801429
 
 [crates.itertools]
 owners = ["bluss", "jswrenn", "phimuemue"]
-downloads = 1905973593
+downloads = 1939719202
 
 [crates.itoa]
 owners = ["dtolnay"]
-downloads = 1708739781
+downloads = 1743029345
 
 [crates.jiff]
 owners = ["BurntSushi"]
-downloads = 301107972
+downloads = 313423222
 
 [crates.jiff-core]
 owners = ["BurntSushi"]
-downloads = 93905158
+downloads = 103927212
 
 [crates.jiff-static]
 owners = ["BurntSushi"]
-downloads = 187756447
+downloads = 195331716
 
 [crates.jiff-tzdb]
 owners = ["BurntSushi"]
-downloads = 82863854
+downloads = 87662471
 
 [crates.jiff-tzdb-platform]
 owners = ["BurntSushi"]
-downloads = 75611536
+downloads = 79705216
 
 [crates.jni]
 owners = ["jrobsonchase", "stanislav-tkach", "dmitry-timofeev", "rib"]
-downloads = 259819062
+downloads = 266509735
 
 [crates.jni-macros]
 owners = ["rib"]
-downloads = 81772674
+downloads = 86241361
 
 [crates.jni-sys]
 owners = ["sfackler", "rib"]
-downloads = 269616272
+downloads = 277712882
 
 [crates.jni-sys-macros]
 owners = ["rib"]
-downloads = 105924552
+downloads = 111164158
 
 [crates.jobserver]
 owners = ["rust-lang-owner"]
-downloads = 720399096
+downloads = 736053133
 
 [crates.js-sys]
 owners = ["RReverser", "daxpedda", "guybedford", "wasm-bindgen"]
-downloads = 637444976
+downloads = 649954971
 
 [crates.lazy_static]
 owners = ["rust-lang-owner"]
-downloads = 1212337421
+downloads = 1233181922
 
 [crates.levenshtein_automata]
 owners = ["fulmicoton"]
-downloads = 27255819
+downloads = 27698822
 
 [crates.libc]
 owners = ["rust-lang-owner"]
-downloads = 2046333427
+downloads = 2083573146
 
 [crates.libsqlite3-sys]
 owners = ["thomcc", "gwenn"]
-downloads = 334428844
+downloads = 343709380
 
 [crates.linux-raw-sys]
 owners = ["sunfishcode"]
-downloads = 1373507572
+downloads = 1399853276
 
 [crates.litemap]
 owners = ["Manishearth", "unicode-org"]
-downloads = 811710221
+downloads = 833292226
 
 [crates.lock_api]
 owners = ["faern", "Amanieu"]
-downloads = 1228551293
+downloads = 1250735087
 
 [crates.log]
 owners = ["rust-lang-owner"]
-downloads = 1588915404
+downloads = 1619974986
 
 [crates.lopdf]
 owners = ["J-F-Liu"]
-downloads = 32338263
+downloads = 33666205
 
 [crates.lru]
 owners = ["jeromefroe"]
-downloads = 461681702
+downloads = 470980979
 
 [crates.markup5ever]
 owners = ["SimonSapin", "servo"]
-downloads = 161682581
+downloads = 166865107
 
 [crates.matchers]
 owners = ["hawkw"]
-downloads = 623934415
+downloads = 636211845
 
 [crates.matchit]
 owners = ["ibraheemdev"]
-downloads = 587640260
+downloads = 600651792
 
 [crates.md-5]
 owners = ["newpavlov", "rustcrypto"]
-downloads = 486588923
+downloads = 498662763
 
 [crates.measure_time]
 owners = ["PSeitz"]
-downloads = 26524963
+downloads = 26949512
 
 [crates.memchr]
 owners = ["BurntSushi"]
-downloads = 1806777661
+downloads = 1842139507
 
 [crates.memmap2]
 owners = ["tbu-", "RazrFalcon", "de-vri-es", "allan2"]
-downloads = 445497729
+downloads = 454662583
 
 [crates.mime]
 owners = ["seanmonstar"]
-downloads = 787905552
+downloads = 804190072
 
 [crates.minimal-lexical]
 owners = ["Alexhuszagh"]
-downloads = 661595222
+downloads = 673305187
 
 [crates.miniz_oxide]
 owners = ["oyvindln", "Frommi"]
-downloads = 1162045571
+downloads = 1187168516
 
 [crates.mio]
 owners = ["carllerche", "tokio-rs"]
-downloads = 1309212416
+downloads = 1333783385
 
 [crates.multiversion_no_op]
 owners = ["hsivonen"]
-downloads = 46807633
+downloads = 52346795
 
 [crates.murmurhash32]
 owners = ["fulmicoton"]
-downloads = 25971143
+downloads = 26390548
 
 [crates.new_debug_unreachable]
 owners = ["mbrubeck", "servo"]
-downloads = 260088607
+downloads = 266144651
 
 [crates.nix]
 owners = ["carllerche", "nix-rust"]
-downloads = 1014790022
+downloads = 1033630788
 
 [crates.nom]
 owners = ["Geal"]
-downloads = 927878419
+downloads = 945982802
 
 [crates.nu-ansi-term]
 owners = ["sophiajt", "sholderbach", "nushell"]
-downloads = 678022147
+downloads = 691375046
 
 [crates.num-conv]
 owners = ["jhpratt"]
-downloads = 743640152
+downloads = 760789267
 
 [crates.num-traits]
 owners = ["cuviper"]
-downloads = 1283110852
+downloads = 1308202493
 
 [crates.once_cell]
 owners = ["matklad", "vorner"]
-downloads = 1586219546
+downloads = 1616366079
 
 [crates.once_cell_polyfill]
 owners = ["epage"]
-downloads = 274928670
+downloads = 281325867
 
 [crates.oneshot]
 owners = ["faern"]
-downloads = 38776036
+downloads = 39580558
 
 [crates.openssl-probe]
 owners = ["alexcrichton", "djc", "rustls"]
-downloads = 774749184
+downloads = 790132967
 
 [crates.ordered-float]
 owners = ["reem", "mbrubeck", "servo"]
-downloads = 565027415
+downloads = 574933230
 
 [crates.ownedbytes]
 owners = ["fulmicoton", "PSeitz"]
-downloads = 22451422
+downloads = 22838327
 
 [crates.parking]
 owners = ["taiki-e", "smol-rs"]
-downloads = 450032963
+downloads = 460048586
 
 [crates.parking_lot]
 owners = ["faern", "Amanieu"]
-downloads = 1317700355
+downloads = 1339947518
 
 [crates.parking_lot_core]
 owners = ["faern", "Amanieu"]
-downloads = 1350117411
+downloads = 1372740884
 
 [crates.pbkdf2]
 owners = ["newpavlov", "rustcrypto"]
-downloads = 305792517
+downloads = 311525540
 
 [crates.percent-encoding]
 owners = ["SimonSapin", "servo", "servo"]
-downloads = 1145286787
+downloads = 1168289145
 
 [crates.phf]
 owners = ["sfackler", "abonander", "JohnTitor"]
-downloads = 752460767
+downloads = 771184494
 
 [crates.phf_codegen]
 owners = ["sfackler", "abonander", "JohnTitor"]
-downloads = 401206284
+downloads = 409434576
 
 [crates.phf_generator]
 owners = ["sfackler", "abonander", "JohnTitor"]
-downloads = 592883598
+downloads = 605993188
 
 [crates.phf_shared]
 owners = ["sfackler", "abonander", "JohnTitor"]
-downloads = 805384144
+downloads = 824765529
 
 [crates.pin-project]
 owners = ["taiki-e"]
-downloads = 705947584
+downloads = 716852212
 
 [crates.pin-project-internal]
 owners = ["taiki-e"]
-downloads = 706173553
+downloads = 717079111
 
 [crates.pin-project-lite]
 owners = ["taiki-e"]
-downloads = 1304628174
+downloads = 1331045449
 
 [crates.pkg-config]
 owners = ["rust-lang-owner"]
-downloads = 981845759
+downloads = 1002694196
 
 [crates.poly1305]
 owners = ["newpavlov", "rustcrypto"]
-downloads = 141670779
+downloads = 146165998
 
 [crates.portable-atomic]
 owners = ["taiki-e"]
-downloads = 617398968
+downloads = 632044606
 
 [crates.portable-atomic-util]
 owners = ["taiki-e"]
-downloads = 168997983
+downloads = 175150316
 
 [crates.potential_utf]
 owners = ["Manishearth", "sffc", "unicode-org"]
-downloads = 613763512
+downloads = 633878332
 
 [crates.powerfmt]
 owners = ["jhpratt"]
-downloads = 726522013
+downloads = 743603313
 
 [crates.ppv-lite86]
 owners = ["kazcw"]
-downloads = 1107172487
+downloads = 1125750227
 
 [crates.precomputed-hash]
 owners = ["emilio"]
-downloads = 215008622
+downloads = 220036139
 
 [crates.prettyplease]
 owners = ["dtolnay"]
-downloads = 630838352
+downloads = 642607128
 
 [crates.proc-macro2]
 owners = ["dtolnay"]
-downloads = 2021396329
+downloads = 2058393657
 
 [crates.proptest]
 owners = ["Centril", "AltSysrq", "proptest-rs"]
-downloads = 258070120
+downloads = 264144667
 
 [crates.pulldown-cmark]
 owners = ["marcusklaas", "raphlinus", "Martin1887"]
-downloads = 218179703
+downloads = 223558677
 
 [crates.qrcode]
 owners = ["kennytm"]
-downloads = 27527641
+downloads = 28280252
 
 [crates.quote]
 owners = ["dtolnay"]
-downloads = 2031672978
+downloads = 2068954392
 
 [crates.r-efi]
 owners = ["dvdhrm"]
-downloads = 542688407
+downloads = 560398735
 
 [crates.rand]
 owners = ["dhardy", "rust-random"]
-downloads = 2268854423
+downloads = 2317366804
 
 [crates.rand_chacha]
 owners = ["dhardy", "rust-random"]
-downloads = 1727726689
+downloads = 1756934688
 
 [crates.rand_core]
 owners = ["dhardy", "rust-random"]
-downloads = 2289792131
+downloads = 2339006985
 
 [crates.rand_xorshift]
 owners = ["dhardy", "rust-random"]
-downloads = 349667496
+downloads = 356343390
 
 [crates.rangemap]
 owners = ["jeffparsons"]
-downloads = 53784050
+downloads = 55683087
 
 [crates.rayon]
 owners = ["cuviper", "nikomatsakis"]
-downloads = 691185728
+downloads = 703368625
 
 [crates.rayon-core]
 owners = ["cuviper", "nikomatsakis"]
-downloads = 678318191
+downloads = 690305648
 
 [crates.redox_syscall]
 owners = ["jackpot51", "4lDO2"]
-downloads = 890248646
+downloads = 903582514
 
 [crates.ref-cast]
 owners = ["dtolnay"]
-downloads = 374944191
+downloads = 386557038
 
 [crates.ref-cast-impl]
 owners = ["dtolnay"]
-downloads = 374927750
+downloads = 386540717
 
 [crates.regex]
 owners = ["rust-lang-owner"]
-downloads = 1438345549
+downloads = 1463776488
 
 [crates.regex-automata]
 owners = ["rust-lang-owner"]
-downloads = 1557423349
+downloads = 1585467997
 
 [crates.regex-syntax]
 owners = ["rust-lang-owner"]
-downloads = 1758654152
+downloads = 1787779767
 
 [crates.regress]
 owners = ["ridiculousfish", "raskad"]
-downloads = 55111908
+downloads = 56254105
 
 [crates.reqwest]
 owners = ["seanmonstar"]
-downloads = 948825740
+downloads = 968497644
 
 [crates.ring]
 owners = ["briansmith"]
-downloads = 938403896
+downloads = 957008572
 
 [crates.rsqlite-vfs]
 owners = ["Spxg"]
-downloads = 18718357
+downloads = 19958678
 
 [crates.rusqlite]
 owners = ["thomcc", "gwenn"]
-downloads = 164595587
+downloads = 170038840
 
 [crates.rustc-hash]
 owners = ["rust-lang-owner"]
-downloads = 1064054145
+downloads = 1087877724
 
 [crates.rustc_version]
 owners = ["Kimundi", "djc"]
-downloads = 941547987
+downloads = 960028566
 
 [crates.rustix]
 owners = ["sunfishcode"]
-downloads = 1457243562
+downloads = 1485495805
 
 [crates.rustls]
 owners = ["ctz", "djc", "rustls"]
-downloads = 1161403548
+downloads = 1182574915
 
 [crates.rustls-native-certs]
 owners = ["ctz", "djc", "rustls"]
-downloads = 713358682
+downloads = 727582778
 
 [crates.rustls-pki-types]
 owners = ["djc", "rustls"]
-downloads = 716503112
+downloads = 735693298
 
 [crates.rustls-platform-verifier]
 owners = ["djc", "complexspaces", "rustls"]
-downloads = 243808611
+downloads = 252970385
 
 [crates.rustls-platform-verifier-android]
 owners = ["djc", "complexspaces", "rustls"]
-downloads = 113383352
+downloads = 117696350
 
 [crates.rustls-webpki]
 owners = ["ctz", "djc", "rustls"]
-downloads = 1017842986
+downloads = 1038923294
 
 [crates.rustversion]
 owners = ["dtolnay"]
-downloads = 1006041535
+downloads = 1028365016
 
 [crates.ryu]
 owners = ["dtolnay"]
-downloads = 1379988829
+downloads = 1401794439
 
 [crates.salsa20]
 owners = ["newpavlov", "rustcrypto"]
-downloads = 111957838
+downloads = 114689657
 
 [crates.same-file]
 owners = ["BurntSushi"]
-downloads = 781574535
+downloads = 796923012
 
 [crates.schannel]
 owners = ["sfackler", "steffengy"]
-downloads = 381241682
+downloads = 388126071
 
 [crates.schemars]
 owners = ["GREsau"]
-downloads = 685395161
+downloads = 704417560
 
 [crates.schemars_derive]
 owners = ["GREsau"]
-downloads = 313575323
+downloads = 322248513
 
 [crates.scopeguard]
 owners = ["bluss", "Amanieu"]
-downloads = 1180968129
+downloads = 1202346321
 
 [crates.scrypt]
 owners = ["newpavlov", "rustcrypto"]
-downloads = 92804427
+downloads = 95075509
 
 [crates.security-framework]
 owners = ["kornelski", "djc"]
-downloads = 466617271
+downloads = 474768669
 
 [crates.security-framework-sys]
 owners = ["kornelski", "djc"]
-downloads = 387974458
+downloads = 395008260
 
 [crates.semver]
 owners = ["dtolnay"]
-downloads = 1243653600
+downloads = 1266245473
 
 [crates.serde]
 owners = ["dtolnay", "serde-rs"]
-downloads = 1768183396
+downloads = 1801818853
 
 [crates.serde-tuple-vec-map]
 owners = ["daboross"]
-downloads = 2901252
+downloads = 3046683
 
 [crates.serde_core]
 owners = ["dtolnay", "serde-rs"]
-downloads = 915153315
+downloads = 946151892
 
 [crates.serde_derive]
 owners = ["dtolnay", "serde-rs"]
-downloads = 1681625923
+downloads = 1714333785
 
 [crates.serde_derive_internals]
 owners = ["dtolnay"]
-downloads = 315133865
+downloads = 323738232
 
 [crates.serde_ignored]
 owners = ["dtolnay"]
-downloads = 71550081
+downloads = 73356449
 
 [crates.serde_json]
 owners = ["dtolnay", "serde-rs"]
-downloads = 1675538246
+downloads = 1709451728
 
 [crates.serde_norway]
 owners = ["cafkafk"]
-downloads = 23274195
+downloads = 24377333
 
 [crates.serde_path_to_error]
 owners = ["dtolnay"]
-downloads = 391919921
+downloads = 402742136
 
 [crates.serde_spanned]
 owners = ["epage", "toml-rs"]
-downloads = 791370365
+downloads = 811090833
 
 [crates.serde_tokenstream]
 owners = ["ahl"]
-downloads = 44074345
+downloads = 44616019
 
 [crates.serde_urlencoded]
 owners = ["nox"]
-downloads = 724626690
+downloads = 739444026
 
 [crates.serde_with]
 owners = ["jonasbb"]
-downloads = 459535186
+downloads = 467533536
 
 [crates.serde_with_macros]
 owners = ["jonasbb"]
-downloads = 451491332
+downloads = 459250631
 
 [crates.sha1]
 owners = ["tarcieri", "newpavlov", "rustcrypto"]
-downloads = 716672130
+downloads = 735134316
 
 [crates.sha2]
 owners = ["tarcieri", "newpavlov", "rustcrypto"]
-downloads = 1286713427
+downloads = 1318714135
 
 [crates.sharded-slab]
 owners = ["hawkw"]
-downloads = 699888165
+downloads = 713589773
 
 [crates.shlex]
 owners = ["comex", "fenhl"]
-downloads = 1146748100
+downloads = 1176305501
 
 [crates.signal-hook-registry]
 owners = ["vorner", "rust-bus"]
-downloads = 936016305
+downloads = 954243547
 
 [crates.simd-adler32]
 owners = ["mcountryman"]
-downloads = 569748134
+downloads = 586542721
 
 [crates.simd_cesu8]
 owners = ["seancroach"]
-downloads = 83158588
+downloads = 87691418
 
 [crates.simdutf8]
 owners = ["hkratz"]
-downloads = 323622360
+downloads = 334351224
 
 [crates.siphasher]
 owners = ["jedisct1"]
-downloads = 726576434
+downloads = 742229929
 
 [crates.sketches-ddsketch]
 owners = ["mheffner"]
-downloads = 112160986
+downloads = 114335685
 
 [crates.slab]
 owners = ["carllerche", "tokio-rs"]
-downloads = 1179419044
+downloads = 1202661816
 
 [crates.smallvec]
 owners = ["SimonSapin", "Ms2ger", "alejandro-vaz", "servo"]
-downloads = 1516179942
+downloads = 1546453685
 
 [crates.socket2]
-owners = ["sfackler", "Thomasdezeeuw", "rust-lang-owner", "tokio-rs"]
-downloads = 1541787212
+owners = ["rust-lang-owner"]
+downloads = 1569633227
 
 [crates.sqlite-wasm-rs]
 owners = ["Spxg"]
-downloads = 19453959
+downloads = 20702562
 
 [crates.stable_deref_trait]
 owners = ["Kimundi", "jpernst", "Storyyeller"]
-downloads = 885158767
+downloads = 906580370
 
 [crates.static_assertions]
 owners = ["nvzqz"]
-downloads = 628924172
+downloads = 640568038
 
 [crates.string_cache]
 owners = ["SimonSapin", "larsbergstrom", "Manishearth", "metajack", "pcwalton", "jdm", "asajeffrey", "bholley", "servo"]
-downloads = 226576275
+downloads = 232044241
 
 [crates.string_cache_codegen]
 owners = ["SimonSapin", "servo"]
-downloads = 154989552
+downloads = 159527403
 
 [crates.stringprep]
 owners = ["sfackler"]
-downloads = 283181290
+downloads = 289755439
 
 [crates.strsim]
 owners = ["dguo", "maxbachmann"]
-downloads = 1313679701
+downloads = 1333949425
 
 [crates.strum]
 owners = ["Peternator7"]
-downloads = 799414330
+downloads = 813555112
 
 [crates.strum_macros]
 owners = ["Peternator7"]
-downloads = 808403176
+downloads = 822710964
 
 [crates.subtle]
 owners = ["isislovecruft", "dalek-cryptography"]
-downloads = 909719920
+downloads = 929430775
 
 [crates.syn]
 owners = ["dtolnay"]
-downloads = 3173078037
+downloads = 3244819663
 
 [crates.sync_wrapper]
 owners = ["rkuhn", "actyx"]
-downloads = 836845702
+downloads = 854533103
 
 [crates.synstructure]
 owners = ["mystor"]
-downloads = 955449219
+downloads = 980655472
 
 [crates.tantivy]
 owners = ["fulmicoton", "PSeitz"]
-downloads = 22934457
+downloads = 23328120
 
 [crates.tantivy-bitpacker]
 owners = ["fulmicoton", "PSeitz"]
-downloads = 22574022
+downloads = 22966293
 
 [crates.tantivy-columnar]
 owners = ["fulmicoton", "PSeitz"]
-downloads = 21114160
+downloads = 21502213
 
 [crates.tantivy-common]
 owners = ["fulmicoton", "PSeitz"]
-downloads = 22637326
+downloads = 23029554
 
 [crates.tantivy-fst]
 owners = ["fulmicoton", "PSeitz"]
-downloads = 25738659
+downloads = 26155970
 
 [crates.tantivy-query-grammar]
 owners = ["fulmicoton", "PSeitz"]
-downloads = 22813534
+downloads = 23208711
 
 [crates.tantivy-sstable]
 owners = ["fulmicoton", "PSeitz"]
-downloads = 21104945
+downloads = 21492252
 
 [crates.tantivy-stacker]
 owners = ["fulmicoton", "PSeitz"]
-downloads = 21118318
+downloads = 21506415
 
 [crates.tantivy-tokenizer-api]
 owners = ["fulmicoton", "PSeitz"]
-downloads = 21227850
+downloads = 21618093
 
 [crates.tar]
 owners = ["cgwalters"]
-downloads = 300938365
+downloads = 307240183
 
 [crates.tempfile]
 owners = ["Stebalien"]
-downloads = 1032210515
+downloads = 1051572761
 
 [crates.tendril]
 owners = ["SimonSapin", "servo"]
-downloads = 142538224
+downloads = 146771492
 
 [crates.thiserror]
 owners = ["dtolnay"]
-downloads = 1927912312
+downloads = 1969512518
 
 [crates.thiserror-impl]
 owners = ["dtolnay"]
-downloads = 1928066026
+downloads = 1969663441
 
 [crates.thread_local]
 owners = ["Amanieu"]
-downloads = 868403526
+downloads = 883787297
 
 [crates.time]
 owners = ["jhpratt"]
-downloads = 1112005355
+downloads = 1130813582
 
 [crates.time-core]
 owners = ["jhpratt"]
-downloads = 844746820
+downloads = 862250296
 
 [crates.time-macros]
 owners = ["jhpratt"]
-downloads = 876735106
+downloads = 893542512
 
 [crates.tinystr]
 owners = ["Manishearth", "raphlinus", "zbraniecki", "unicode-org"]
-downloads = 822409619
+downloads = 844548777
 
 [crates.tinyvec]
 owners = ["Lokathor", "rust-bus"]
-downloads = 937931158
+downloads = 957420572
 
 [crates.tokio]
 owners = ["carllerche", "Darksonn", "tokio-rs"]
-downloads = 1235005841
+downloads = 1258624355
 
 [crates.tokio-macros]
 owners = ["carllerche", "tokio-rs"]
-downloads = 1014522138
+downloads = 1034437330
 
 [crates.tokio-rustls]
 owners = ["quininer", "djc", "rustls"]
-downloads = 977872457
+downloads = 995819883
 
 [crates.tokio-tungstenite]
 owners = ["agalakhov", "daniel-abramov"]
-downloads = 377104950
+downloads = 385598998
 
 [crates.tokio-util]
 owners = ["carllerche", "Darksonn", "tokio-rs"]
-downloads = 988021141
+downloads = 1006784724
 
 [crates.toml]
 owners = ["epage", "toml-rs"]
-downloads = 1183967503
+downloads = 1207852979
 
 [crates.toml_datetime]
 owners = ["epage", "toml-rs"]
-downloads = 1089464156
+downloads = 1116072648
 
 [crates.toml_edit]
 owners = ["epage", "ordian", "toml-rs"]
-downloads = 1066842984
+downloads = 1088684790
 
 [crates.toml_parser]
 owners = ["epage", "toml-rs"]
-downloads = 461418415
+downloads = 477774105
 
 [crates.toml_writer]
 owners = ["epage", "toml-rs"]
-downloads = 314333668
+downloads = 325767169
 
 [crates.tower]
 owners = ["carllerche", "seanmonstar", "tower-rs"]
-downloads = 874596389
+downloads = 893427763
 
 [crates.tower-http]
 owners = ["carllerche", "tower-rs"]
-downloads = 651936731
+downloads = 669103363
 
 [crates.tower-layer]
 owners = ["carllerche", "tower-rs"]
-downloads = 693065817
+downloads = 709830821
 
 [crates.tower-service]
 owners = ["carllerche", "seanmonstar", "tower-rs"]
-downloads = 825657028
+downloads = 843141294
 
 [crates.tracing]
 owners = ["carllerche", "hawkw", "tokio-rs"]
-downloads = 1088425860
+downloads = 1110534285
 
 [crates.tracing-attributes]
 owners = ["hawkw", "tokio-rs"]
-downloads = 952684706
+downloads = 971616030
 
 [crates.tracing-core]
 owners = ["hawkw", "tokio-rs"]
-downloads = 1098663125
+downloads = 1120745638
 
 [crates.tracing-log]
 owners = ["hawkw", "tokio-rs"]
-downloads = 692946669
+downloads = 705560752
 
 [crates.tracing-subscriber]
 owners = ["hawkw", "davidbarsky", "tokio-rs"]
-downloads = 774903251
+downloads = 789492934
 
 [crates.try-lock]
 owners = ["seanmonstar"]
-downloads = 809957475
+downloads = 826349929
 
 [crates.tungstenite]
 owners = ["agalakhov", "daniel-abramov"]
-downloads = 420050311
+downloads = 429467146
 
 [crates.typed-path]
 owners = ["chipsenkbeil"]
-downloads = 83608096
+downloads = 88863299
 
 [crates.typeid]
 owners = ["dtolnay"]
-downloads = 199216060
+downloads = 204218248
 
 [crates.typenum]
 owners = ["paholg"]
-downloads = 1165805174
+downloads = 1190641985
 
 [crates.typetag]
 owners = ["dtolnay"]
-downloads = 61555146
+downloads = 62538279
 
 [crates.typetag-impl]
 owners = ["dtolnay"]
-downloads = 61558628
+downloads = 62541640
 
 [crates.typify]
 owners = ["ahl"]
-downloads = 35863110
+downloads = 36321581
 
 [crates.typify-impl]
 owners = ["ahl"]
-downloads = 35886851
+downloads = 36352902
 
 [crates.typify-macro]
 owners = ["ahl"]
-downloads = 34730654
+downloads = 35141106
 
 [crates.unarray]
 owners = ["cameron1024"]
-downloads = 236241803
+downloads = 242088971
 
 [crates.unicase]
 owners = ["seanmonstar"]
-downloads = 509971998
+downloads = 520359946
 
 [crates.unicode-bidi]
 owners = ["SimonSapin", "larsbergstrom", "metajack", "mbrubeck", "behnam", "servo"]
-downloads = 599361957
+downloads = 608252798
 
 [crates.unicode-ident]
 owners = ["dtolnay"]
-downloads = 1774288589
+downloads = 1811031521
 
 [crates.unicode-normalization]
 owners = ["huonw", "SimonSapin", "Manishearth", "kwantam", "sujayakar"]
-downloads = 703948946
+downloads = 716328835
 
 [crates.unicode-properties]
 owners = ["Manishearth"]
-downloads = 265467562
+downloads = 273269931
 
 [crates.unicode-segmentation]
 owners = ["huonw", "SimonSapin", "Manishearth", "kwantam", "sujayakar"]
-downloads = 709748413
+downloads = 723718101
 
 [crates.unicode-xid]
 owners = ["alexcrichton", "huonw", "SimonSapin", "Manishearth", "kwantam", "sujayakar"]
-downloads = 725261582
+downloads = 735129729
 
 [crates.universal-hash]
 owners = ["tarcieri", "newpavlov", "rustcrypto"]
-downloads = 286516471
+downloads = 294582664
 
 [crates.unsafe-libyaml-norway]
 owners = ["cafkafk"]
-downloads = 23724431
+downloads = 24837931
 
 [crates.untrusted]
 owners = ["briansmith"]
-downloads = 1005490271
+downloads = 1027534195
 
 [crates.unwrap-infallible]
 owners = ["mzabaluev"]
-downloads = 3690988
+downloads = 3864082
 
 [crates.url]
 owners = ["SimonSapin", "Hoverbear", "seanmonstar", "servo", "servo"]
-downloads = 1104745772
+downloads = 1126615748
 
 [crates.utf8-ranges]
 owners = ["BurntSushi"]
-downloads = 62407490
+downloads = 63088665
 
 [crates.utf8_iter]
 owners = ["hsivonen"]
-downloads = 718374636
+downloads = 738717430
 
 [crates.utf8parse]
 owners = ["jwilm", "chrisduerr", "alacritty"]
-downloads = 795653588
+downloads = 810370744
 
 [crates.uuid]
 owners = ["KodrAus"]
-downloads = 1027929675
+downloads = 1047844276
 
 [crates.valuable]
 owners = ["carllerche", "hawkw", "tokio-rs"]
-downloads = 358982819
+downloads = 365643474
 
 [crates.vcpkg]
 owners = ["kornelski", "pkgw", "mcgoo", "waych", "rust-bus"]
-downloads = 614864082
+downloads = 627703937
 
 [crates.version_check]
 owners = ["SergioBenitez"]
-downloads = 1282648270
+downloads = 1306490938
 
 [crates.walkdir]
 owners = ["BurntSushi"]
-downloads = 803178584
+downloads = 819197393
 
 [crates.want]
 owners = ["seanmonstar"]
-downloads = 815718470
+downloads = 832694559
 
 [crates.wasi]
 owners = ["alexcrichton", "sunfishcode"]
-downloads = 922094412
+downloads = 935474802
 
 [crates.wasip2]
 owners = ["alexcrichton", "wasmtime-publish"]
-downloads = 288550833
+downloads = 297178961
 
 [crates.wasm-bindgen]
 owners = ["RReverser", "daxpedda", "guybedford", "wasm-bindgen"]
-downloads = 684762487
+downloads = 698313607
 
 [crates.wasm-bindgen-futures]
 owners = ["daxpedda", "guybedford", "wasm-bindgen"]
-downloads = 426022889
+downloads = 434646502
 
 [crates.wasm-bindgen-macro]
 owners = ["RReverser", "daxpedda", "guybedford", "wasm-bindgen"]
-downloads = 683861064
+downloads = 697390166
 
 [crates.wasm-bindgen-macro-support]
 owners = ["RReverser", "daxpedda", "guybedford", "wasm-bindgen"]
-downloads = 683966887
+downloads = 697512892
 
 [crates.wasm-bindgen-shared]
 owners = ["RReverser", "daxpedda", "guybedford", "wasm-bindgen"]
-downloads = 683349961
+downloads = 696875745
 
 [crates.wasm-streams]
 owners = ["MattiasBuelens"]
-downloads = 221318005
+downloads = 226855468
 
 [crates.web-sys]
 owners = ["RReverser", "daxpedda", "guybedford", "wasm-bindgen"]
-downloads = 490710092
+downloads = 500192885
 
 [crates.web_atoms]
 owners = ["jdm", "servo"]
-downloads = 76404415
+downloads = 80081512
 
 [crates.webpki-root-certs]
 owners = ["ctz", "djc", "cpu", "rustls"]
-downloads = 154719962
+downloads = 160328710
 
 [crates.webpki-roots]
 owners = ["ctz", "djc", "rustls"]
-downloads = 963755504
+downloads = 983258195
 
 [crates.weezl]
 owners = ["197g", "image-rs"]
-downloads = 199803437
+downloads = 205443083
 
 [crates.winapi]
 owners = ["retep998"]
-downloads = 596056859
+downloads = 604455178
 
 [crates.winapi-i686-pc-windows-gnu]
 owners = ["retep998"]
-downloads = 493127648
+downloads = 500411768
 
 [crates.winapi-util]
 owners = ["BurntSushi"]
-downloads = 510563999
+downloads = 520220964
 
 [crates.winapi-x86_64-pc-windows-gnu]
 owners = ["retep998"]
-downloads = 495837326
+downloads = 503171526
 
 [crates.windows-core]
 owners = ["kennykerr"]
-downloads = 568210411
+downloads = 580457916
 
 [crates.windows-implement]
 owners = ["kennykerr"]
-downloads = 406550325
+downloads = 416954882
 
 [crates.windows-interface]
 owners = ["kennykerr"]
-downloads = 398971834
+downloads = 409279081
 
 [crates.windows-link]
 owners = ["kennykerr"]
-downloads = 594739166
+downloads = 609352723
 
 [crates.windows-result]
 owners = ["kennykerr"]
-downloads = 495461634
+downloads = 507619632
 
 [crates.windows-strings]
 owners = ["kennykerr"]
-downloads = 450256156
+downloads = 461779477
 
 [crates.windows-sys]
 owners = ["kennykerr"]
-downloads = 1995764056
+downloads = 2030815406
 
 [crates.windows-targets]
 owners = ["kennykerr"]
-downloads = 1280443932
+downloads = 1299274291
 
 [crates.windows_aarch64_gnullvm]
 owners = ["kennykerr"]
-downloads = 1224077114
+downloads = 1241895363
 
 [crates.windows_aarch64_msvc]
 owners = ["kennykerr"]
-downloads = 1279959990
+downloads = 1298123297
 
 [crates.windows_i686_gnu]
 owners = ["kennykerr"]
-downloads = 1275194417
+downloads = 1293261276
 
 [crates.windows_i686_gnullvm]
 owners = ["kennykerr"]
-downloads = 721269518
+downloads = 733871512
 
 [crates.windows_i686_msvc]
 owners = ["kennykerr"]
-downloads = 1277306895
+downloads = 1295379551
 
 [crates.windows_x86_64_gnu]
 owners = ["kennykerr"]
-downloads = 1288398708
+downloads = 1306711048
 
 [crates.windows_x86_64_gnullvm]
 owners = ["kennykerr"]
-downloads = 1223949891
+downloads = 1241768301
 
 [crates.windows_x86_64_msvc]
 owners = ["kennykerr"]
-downloads = 1337138631
+downloads = 1356213874
 
 [crates.winnow]
 owners = ["epage"]
-downloads = 1227813825
+downloads = 1256589350
 
 [crates.wit-bindgen]
 owners = ["wasmtime-publish"]
-downloads = 369118434
+downloads = 379659163
 
 [crates.writeable]
 owners = ["zbraniecki", "unicode-org"]
-downloads = 801537864
+downloads = 823029276
 
 [crates.x11rb]
 owners = ["psychon"]
-downloads = 95057218
+downloads = 97978121
 
 [crates.x11rb-protocol]
 owners = ["psychon"]
-downloads = 92925012
+downloads = 95840518
 
 [crates.x25519-dalek]
 owners = ["isislovecruft", "dalek-cryptography"]
-downloads = 105400845
+downloads = 108658876
 
 [crates.yoke]
 owners = ["Manishearth", "unicode-org"]
-downloads = 822080730
+downloads = 844053811
 
 [crates.yoke-derive]
 owners = ["Manishearth", "unicode-org"]
-downloads = 812054216
+downloads = 833935185
 
 [crates.zerocopy]
 owners = ["jswrenn", "joshlf"]
-downloads = 1193309732
+downloads = 1218461663
 
 [crates.zerocopy-derive]
 owners = ["joshlf"]
-downloads = 800837860
+downloads = 818230094
 
 [crates.zerofrom]
 owners = ["Manishearth", "unicode-org"]
-downloads = 788204795
+downloads = 809092641
 
 [crates.zerofrom-derive]
 owners = ["Manishearth", "unicode-org"]
-downloads = 782618572
+downloads = 803836962
 
 [crates.zeroize]
 owners = ["tarcieri", "rustcrypto"]
-downloads = 922622562
+downloads = 944608267
 
 [crates.zeroize_derive]
 owners = ["tarcieri", "rustcrypto"]
-downloads = 357104073
+downloads = 367433593
 
 [crates.zerotrie]
 owners = ["sffc", "unicode-org"]
-downloads = 617697609
+downloads = 637801630
 
 [crates.zerovec]
 owners = ["Manishearth", "unicode-org"]
-downloads = 810276022
+downloads = 832284994
 
 [crates.zerovec-derive]
 owners = ["Manishearth", "unicode-org"]
-downloads = 803758785
+downloads = 825655479
 
 [crates.zip]
 owners = ["Plecra", "Pr0methean"]
-downloads = 359656960
+downloads = 367315976
 
 [crates.zlib-rs]
 owners = ["rnijveld", "folkertdev"]
-downloads = 270065101
+downloads = 283590794
 
 [crates.zmij]
 owners = ["dtolnay"]
-downloads = 740102970
+downloads = 768426333
 
 [crates.zopfli]
 owners = ["carols10cents", "kornelski", "dfrankland", "AlexTMjugador"]
-downloads = 173314035
+downloads = 177902149
 
 [crates.zstd]
 owners = ["gyscos"]
-downloads = 498975742
+downloads = 509190295
 
 [crates.zstd-safe]
 owners = ["gyscos"]
-downloads = 510094437
+downloads = 520437378
 
 [crates.zstd-sys]
 owners = ["gyscos"]
-downloads = 457255612
+downloads = 466112771
 
 [npm."@alloc/quick-lru"]
 owners = ["@alloc", "aleclarson"]
-downloads = 102293712
+downloads = 92523937
 
 [npm."@babel/code-frame"]
 owners = ["@babel", "hzoo", "existentialism", "nicolo-ribaudo", "jlhwung"]
-downloads = 354703867
+downloads = 328771429
 
 [npm."@babel/compat-data"]
 owners = ["@babel", "hzoo", "existentialism", "nicolo-ribaudo", "jlhwung"]
-downloads = 255463421
+downloads = 236277600
 
 [npm."@babel/core"]
 owners = ["@babel", "hzoo", "existentialism", "nicolo-ribaudo", "jlhwung"]
-downloads = 270859571
+downloads = 251320395
 
 [npm."@babel/generator"]
 owners = ["@babel", "hzoo", "existentialism", "nicolo-ribaudo", "jlhwung"]
-downloads = 320841795
+downloads = 299235416
 
 [npm."@babel/helper-compilation-targets"]
 owners = ["@babel", "hzoo", "existentialism", "nicolo-ribaudo", "jlhwung"]
-downloads = 259757888
+downloads = 241020501
 
 [npm."@babel/helper-globals"]
 owners = ["@babel", "hzoo", "existentialism", "nicolo-ribaudo", "jlhwung"]
-downloads = 251420964
+downloads = 232263571
 
 [npm."@babel/helper-module-imports"]
 owners = ["@babel", "hzoo", "existentialism", "nicolo-ribaudo", "jlhwung"]
-downloads = 256088029
+downloads = 236470146
 
 [npm."@babel/helper-module-transforms"]
 owners = ["@babel", "hzoo", "existentialism", "nicolo-ribaudo", "jlhwung"]
-downloads = 254124306
+downloads = 235463740
 
 [npm."@babel/helper-string-parser"]
 owners = ["@babel", "hzoo", "existentialism", "nicolo-ribaudo", "jlhwung"]
-downloads = 339333832
+downloads = 319033379
 
 [npm."@babel/helper-validator-identifier"]
 owners = ["@babel", "hzoo", "existentialism", "nicolo-ribaudo", "jlhwung"]
-downloads = 367360312
+downloads = 342383335
 
 [npm."@babel/helper-validator-option"]
 owners = ["@babel", "hzoo", "existentialism", "nicolo-ribaudo", "jlhwung"]
-downloads = 252858863
+downloads = 233769026
 
 [npm."@babel/helpers"]
 owners = ["@babel", "hzoo", "existentialism", "nicolo-ribaudo", "jlhwung"]
-downloads = 261401682
+downloads = 243774892
 
 [npm."@babel/parser"]
 owners = ["@babel", "hzoo", "existentialism", "nicolo-ribaudo", "jlhwung"]
-downloads = 393738243
+downloads = 369493606
 
 [npm."@babel/template"]
 owners = ["@babel", "hzoo", "existentialism", "nicolo-ribaudo", "jlhwung"]
-downloads = 284520399
+downloads = 263406272
 
 [npm."@babel/traverse"]
 owners = ["@babel", "hzoo", "existentialism", "nicolo-ribaudo", "jlhwung"]
-downloads = 315721163
+downloads = 294872801
 
 [npm."@babel/types"]
 owners = ["@babel", "hzoo", "existentialism", "nicolo-ribaudo", "jlhwung"]
-downloads = 398705465
+downloads = 373554207
 
 [npm."@emnapi/core"]
 owners = ["@emnapi", "toyobayashi"]
-downloads = 104189668
+downloads = 97827084
 
 [npm."@emnapi/runtime"]
 owners = ["@emnapi", "toyobayashi"]
-downloads = 146969574
+downloads = 138591103
 
 [npm."@emnapi/wasi-threads"]
 owners = ["@emnapi", "toyobayashi"]
-downloads = 99152085
+downloads = 92961488
 
 [npm."@esbuild/aix-ppc64"]
 owners = ["@esbuild", "esbuild"]
-downloads = 10724788
+downloads = 9654772
 
 [npm."@esbuild/android-arm"]
 owners = ["@esbuild", "esbuild"]
-downloads = 11996035
+downloads = 10870407
 
 [npm."@esbuild/android-arm64"]
 owners = ["@esbuild", "esbuild"]
-downloads = 11957556
+downloads = 10830806
 
 [npm."@esbuild/android-x64"]
 owners = ["@esbuild", "esbuild"]
-downloads = 11909152
+downloads = 10777626
 
 [npm."@esbuild/darwin-arm64"]
 owners = ["@esbuild", "esbuild"]
-downloads = 20457066
+downloads = 18747792
 
 [npm."@esbuild/darwin-x64"]
 owners = ["@esbuild", "esbuild"]
-downloads = 15095028
+downloads = 13484645
 
 [npm."@esbuild/freebsd-arm64"]
 owners = ["@esbuild", "esbuild"]
-downloads = 11938866
+downloads = 10810622
 
 [npm."@esbuild/freebsd-x64"]
 owners = ["@esbuild", "esbuild"]
-downloads = 11945375
+downloads = 10814187
 
 [npm."@esbuild/linux-arm"]
 owners = ["@esbuild", "esbuild"]
-downloads = 11978512
+downloads = 10847538
 
 [npm."@esbuild/linux-arm64"]
 owners = ["@esbuild", "esbuild"]
-downloads = 45183327
+downloads = 39972232
 
 [npm."@esbuild/linux-ia32"]
 owners = ["@esbuild", "esbuild"]
-downloads = 11984625
+downloads = 10842837
 
 [npm."@esbuild/linux-loong64"]
 owners = ["@esbuild", "esbuild"]
-downloads = 12285288
+downloads = 11150051
 
 [npm."@esbuild/linux-mips64el"]
 owners = ["@esbuild", "esbuild"]
-downloads = 11878402
+downloads = 10751728
 
 [npm."@esbuild/linux-ppc64"]
 owners = ["@esbuild", "esbuild"]
-downloads = 11948627
+downloads = 10818895
 
 [npm."@esbuild/linux-riscv64"]
 owners = ["@esbuild", "esbuild"]
-downloads = 11876728
+downloads = 10752627
 
 [npm."@esbuild/linux-s390x"]
 owners = ["@esbuild", "esbuild"]
-downloads = 11947612
+downloads = 10818505
 
 [npm."@esbuild/linux-x64"]
 owners = ["@esbuild", "esbuild"]
-downloads = 394524445
+downloads = 366648321
 
 [npm."@esbuild/netbsd-arm64"]
 owners = ["@esbuild", "esbuild"]
-downloads = 8865934
+downloads = 7883808
 
 [npm."@esbuild/netbsd-x64"]
 owners = ["@esbuild", "esbuild"]
-downloads = 11877799
+downloads = 10751925
 
 [npm."@esbuild/openbsd-arm64"]
 owners = ["@esbuild", "esbuild"]
-downloads = 9188960
+downloads = 8193030
 
 [npm."@esbuild/openbsd-x64"]
 owners = ["@esbuild", "esbuild"]
-downloads = 11938403
+downloads = 10807561
 
 [npm."@esbuild/openharmony-arm64"]
 owners = ["@esbuild", "esbuild"]
-downloads = 8016820
+downloads = 7133123
 
 [npm."@esbuild/sunos-x64"]
 owners = ["@esbuild", "esbuild"]
-downloads = 11849263
+downloads = 10737358
 
 [npm."@esbuild/win32-arm64"]
 owners = ["@esbuild", "esbuild"]
-downloads = 12918661
+downloads = 11656076
 
 [npm."@esbuild/win32-ia32"]
 owners = ["@esbuild", "esbuild"]
-downloads = 11972045
+downloads = 10831328
 
 [npm."@esbuild/win32-x64"]
 owners = ["@esbuild", "esbuild"]
-downloads = 18913902
+downloads = 17444606
 
 [npm."@eslint-community/eslint-utils"]
 owners = ["@eslint-community", "eslint-community-bot", "michaeldeboey"]
-downloads = 216254544
+downloads = 196650945
 
 [npm."@eslint-community/regexpp"]
 owners = ["@eslint-community", "eslint-community-bot", "michaeldeboey"]
-downloads = 194456437
+downloads = 178710029
 
 [npm."@eslint/config-array"]
 owners = ["@eslint", "openjsfoundation", "eslintbot"]
-downloads = 164656387
+downloads = 150274878
 
 [npm."@eslint/config-helpers"]
 owners = ["@eslint", "openjsfoundation", "eslintbot"]
-downloads = 163059597
+downloads = 148527281
 
 [npm."@eslint/core"]
 owners = ["@eslint", "openjsfoundation", "eslintbot"]
-downloads = 178846310
+downloads = 162954446
 
 [npm."@eslint/eslintrc"]
 owners = ["@eslint", "openjsfoundation", "eslintbot"]
-downloads = 158166398
+downloads = 142745420
 
 [npm."@eslint/js"]
 owners = ["@eslint", "openjsfoundation", "eslintbot"]
-downloads = 186398195
+downloads = 168929466
 
 [npm."@eslint/object-schema"]
 owners = ["@eslint", "openjsfoundation", "eslintbot"]
-downloads = 161919630
+downloads = 147860280
 
 [npm."@eslint/plugin-kit"]
 owners = ["@eslint", "openjsfoundation", "eslintbot"]
-downloads = 166942611
+downloads = 152164292
 
 [npm."@humanfs/core"]
 owners = ["@humanfs", "nzakas"]
-downloads = 160859989
+downloads = 147129443
 
 [npm."@humanfs/node"]
 owners = ["@humanfs", "nzakas"]
-downloads = 161042225
+downloads = 147308644
 
 [npm."@humanfs/types"]
 owners = ["@humanfs", "nzakas"]
-downloads = 126031688
+downloads = 116418172
 
 [npm."@humanwhocodes/module-importer"]
 owners = ["@humanwhocodes", "nzakas"]
-downloads = 183109678
+downloads = 167820005
 
 [npm."@humanwhocodes/retry"]
 owners = ["@humanwhocodes", "nzakas"]
-downloads = 166168456
+downloads = 150847578
 
 [npm."@img/colour"]
 owners = ["@img", "lovell"]
-downloads = 144946539
+downloads = 133401060
 
 [npm."@img/sharp-darwin-arm64"]
 owners = ["@img", "lovell"]
-downloads = 7291318
+downloads = 6712024
 
 [npm."@img/sharp-darwin-x64"]
 owners = ["@img", "lovell"]
-downloads = 4932919
+downloads = 4336405
 
 [npm."@img/sharp-freebsd-wasm32"]
 owners = ["@img", "lovell"]
-downloads = 2112582
+downloads = 1924964
 
 [npm."@img/sharp-libvips-darwin-arm64"]
 owners = ["@img", "lovell"]
-downloads = 7357593
+downloads = 6774715
 
 [npm."@img/sharp-libvips-darwin-x64"]
 owners = ["@img", "lovell"]
-downloads = 4981438
+downloads = 4378963
 
 [npm."@img/sharp-libvips-linux-arm"]
 owners = ["@img", "lovell"]
-downloads = 3704228
+downloads = 3319554
 
 [npm."@img/sharp-libvips-linux-arm64"]
 owners = ["@img", "lovell"]
-downloads = 14811066
+downloads = 13175954
 
 [npm."@img/sharp-libvips-linux-ppc64"]
 owners = ["@img", "lovell"]
-downloads = 3291097
+downloads = 2955248
 
 [npm."@img/sharp-libvips-linux-riscv64"]
 owners = ["@img", "lovell"]
-downloads = 3115734
+downloads = 2793090
 
 [npm."@img/sharp-libvips-linux-s390x"]
 owners = ["@img", "lovell"]
-downloads = 3674536
+downloads = 3292729
 
 [npm."@img/sharp-libvips-linux-x64"]
 owners = ["@img", "lovell"]
-downloads = 149898532
+downloads = 137451187
 
 [npm."@img/sharp-libvips-linuxmusl-arm64"]
 owners = ["@img", "lovell"]
-downloads = 8675998
+downloads = 7765924
 
 [npm."@img/sharp-libvips-linuxmusl-x64"]
 owners = ["@img", "lovell"]
-downloads = 81659920
+downloads = 74998907
 
 [npm."@img/sharp-linux-arm"]
 owners = ["@img", "lovell"]
-downloads = 3666450
+downloads = 3281251
 
 [npm."@img/sharp-linux-arm64"]
 owners = ["@img", "lovell"]
-downloads = 14762776
+downloads = 13127399
 
 [npm."@img/sharp-linux-ppc64"]
 owners = ["@img", "lovell"]
-downloads = 3204940
+downloads = 2872699
 
 [npm."@img/sharp-linux-riscv64"]
 owners = ["@img", "lovell"]
-downloads = 3085502
+downloads = 2762815
 
 [npm."@img/sharp-linux-s390x"]
 owners = ["@img", "lovell"]
-downloads = 3637522
+downloads = 3254462
 
 [npm."@img/sharp-linux-x64"]
 owners = ["@img", "lovell"]
-downloads = 149649607
+downloads = 137179392
 
 [npm."@img/sharp-linuxmusl-arm64"]
 owners = ["@img", "lovell"]
-downloads = 8619184
+downloads = 7717826
 
 [npm."@img/sharp-linuxmusl-x64"]
 owners = ["@img", "lovell"]
-downloads = 81500471
+downloads = 74818155
 
 [npm."@img/sharp-wasm32"]
 owners = ["@img", "lovell"]
-downloads = 42489022
+downloads = 40349638
 
 [npm."@img/sharp-webcontainers-wasm32"]
 owners = ["@img", "lovell"]
-downloads = 2124377
+downloads = 1935251
 
 [npm."@img/sharp-win32-arm64"]
 owners = ["@img", "lovell"]
-downloads = 3728788
+downloads = 3358742
 
 [npm."@img/sharp-win32-ia32"]
 owners = ["@img", "lovell"]
-downloads = 3656434
+downloads = 3270449
 
 [npm."@img/sharp-win32-x64"]
 owners = ["@img", "lovell"]
-downloads = 6511831
+downloads = 6059847
+
+[npm."@isaacs/nonrecursive-glob-match"]
+owners = ["@isaacs", "isaacs"]
+downloads = 73212487
 
 [npm."@jridgewell/gen-mapping"]
 owners = ["@jridgewell", "jridgewell"]
-downloads = 297587043
+downloads = 277780497
 
 [npm."@jridgewell/remapping"]
 owners = ["@jridgewell", "jridgewell"]
-downloads = 226047030
+downloads = 209785968
 
 [npm."@jridgewell/resolve-uri"]
 owners = ["@jridgewell", "jridgewell"]
-downloads = 312992544
+downloads = 291716602
 
 [npm."@jridgewell/sourcemap-codec"]
 owners = ["@jridgewell", "jridgewell"]
-downloads = 358810258
+downloads = 333945251
 
 [npm."@jridgewell/trace-mapping"]
 owners = ["@jridgewell", "jridgewell"]
-downloads = 388559429
+downloads = 360806742
 
 [npm."@napi-rs/wasm-runtime"]
 owners = ["@napi-rs", "broooooklyn", "forehalo"]
-downloads = 91647222
+downloads = 86049020
 
 [npm."@next/env"]
 owners = ["@next", "vercel-release-bot", "matt.straka"]
-downloads = 105511261
+downloads = 91743799
 
 [npm."@next/eslint-plugin-next"]
 owners = ["@next", "vercel-release-bot", "matt.straka"]
-downloads = 56073026
+downloads = 48565567
 
 [npm."@next/swc-darwin-arm64"]
 owners = ["@next", "vercel-release-bot", "matt.straka"]
-downloads = 5028307
+downloads = 4464781
 
 [npm."@next/swc-darwin-x64"]
 owners = ["@next", "vercel-release-bot", "matt.straka"]
-downloads = 3639247
+downloads = 3239040
 
 [npm."@next/swc-linux-arm64-gnu"]
 owners = ["@next", "vercel-release-bot", "matt.straka"]
-downloads = 8520540
+downloads = 7690783
 
 [npm."@next/swc-linux-arm64-musl"]
 owners = ["@next", "vercel-release-bot", "matt.straka"]
-downloads = 5426065
+downloads = 4874529
 
 [npm."@next/swc-linux-x64-gnu"]
 owners = ["@next", "vercel-release-bot", "matt.straka"]
-downloads = 85038444
+downloads = 73785014
 
 [npm."@next/swc-linux-x64-musl"]
 owners = ["@next", "vercel-release-bot", "matt.straka"]
-downloads = 44365541
+downloads = 39041065
 
 [npm."@next/swc-win32-arm64-msvc"]
 owners = ["@next", "vercel-release-bot", "matt.straka"]
-downloads = 3168983
+downloads = 2922962
 
 [npm."@next/swc-win32-x64-msvc"]
 owners = ["@next", "vercel-release-bot", "matt.straka"]
-downloads = 4340720
+downloads = 3940883
 
 [npm."@nodelib/fs.scandir"]
 owners = ["@nodelib", "mrmlnc"]
-downloads = 176747049
+downloads = 159956607
 
 [npm."@nodelib/fs.stat"]
 owners = ["@nodelib", "mrmlnc"]
-downloads = 179585040
+downloads = 162822562
 
 [npm."@nodelib/fs.walk"]
 owners = ["@nodelib", "mrmlnc"]
-downloads = 176810528
+downloads = 160023708
 
 [npm."@nolyfill/is-core-module"]
 owners = ["@nolyfill", "sukkaw"]
-downloads = 51961897
+downloads = 45427393
 
 [npm."@rtsao/scc"]
 owners = ["@rtsao", "rtsao"]
-downloads = 73229582
+downloads = 64411909
 
 [npm."@swc/helpers"]
 owners = ["@swc", "kdy1"]
-downloads = 153225865
+downloads = 138152317
 
 [npm."@tailwindcss/node"]
 owners = ["@tailwindcss", "reinink", "adamwathan", "malfaitrobin"]
-downloads = 130131550
+downloads = 119445473
 
 [npm."@tailwindcss/oxide"]
 owners = ["@tailwindcss", "reinink", "adamwathan", "malfaitrobin"]
-downloads = 130013653
+downloads = 119309611
 
 [npm."@tailwindcss/oxide-android-arm64"]
 owners = ["@tailwindcss", "reinink", "adamwathan", "malfaitrobin"]
-downloads = 2445646
+downloads = 2238857
 
 [npm."@tailwindcss/oxide-darwin-arm64"]
 owners = ["@tailwindcss", "reinink", "adamwathan", "malfaitrobin"]
-downloads = 4995097
+downloads = 4609285
 
 [npm."@tailwindcss/oxide-darwin-x64"]
 owners = ["@tailwindcss", "reinink", "adamwathan", "malfaitrobin"]
-downloads = 3350363
+downloads = 3028895
 
 [npm."@tailwindcss/oxide-freebsd-x64"]
 owners = ["@tailwindcss", "reinink", "adamwathan", "malfaitrobin"]
-downloads = 2440372
+downloads = 2233829
 
 [npm."@tailwindcss/oxide-linux-arm-gnueabihf"]
 owners = ["@tailwindcss", "reinink", "adamwathan", "malfaitrobin"]
-downloads = 2446365
+downloads = 2238125
 
 [npm."@tailwindcss/oxide-linux-arm64-gnu"]
 owners = ["@tailwindcss", "reinink", "adamwathan", "malfaitrobin"]
-downloads = 11067557
+downloads = 10096882
 
 [npm."@tailwindcss/oxide-linux-arm64-musl"]
 owners = ["@tailwindcss", "reinink", "adamwathan", "malfaitrobin"]
-downloads = 6927694
+downloads = 6368576
 
 [npm."@tailwindcss/oxide-linux-x64-gnu"]
 owners = ["@tailwindcss", "reinink", "adamwathan", "malfaitrobin"]
-downloads = 115189618
+downloads = 105342996
 
 [npm."@tailwindcss/oxide-linux-x64-musl"]
 owners = ["@tailwindcss", "reinink", "adamwathan", "malfaitrobin"]
-downloads = 72558503
+downloads = 66485694
 
 [npm."@tailwindcss/oxide-wasm32-wasi"]
 owners = ["@tailwindcss", "reinink", "adamwathan", "malfaitrobin"]
-downloads = 33428109
+downloads = 34609850
 
 [npm."@tailwindcss/oxide-win32-arm64-msvc"]
 owners = ["@tailwindcss", "reinink", "adamwathan", "malfaitrobin"]
-downloads = 2707764
+downloads = 2466616
 
 [npm."@tailwindcss/oxide-win32-x64-msvc"]
 owners = ["@tailwindcss", "reinink", "adamwathan", "malfaitrobin"]
-downloads = 4429265
+downloads = 4100677
 
 [npm."@tailwindcss/postcss"]
 owners = ["@tailwindcss", "reinink", "adamwathan", "malfaitrobin"]
-downloads = 61799895
+downloads = 55776056
 
 [npm."@tailwindcss/typography"]
 owners = ["@tailwindcss", "reinink", "adamwathan", "malfaitrobin"]
-downloads = 26612562
+downloads = 24239255
 
 [npm."@turbo/darwin-64"]
 owners = ["@turbo"]
-downloads = 1223288
+downloads = 1035526
 
 [npm."@turbo/darwin-arm64"]
 owners = ["@turbo"]
-downloads = 1617941
+downloads = 1406443
 
 [npm."@turbo/linux-64"]
 owners = ["@turbo"]
-downloads = 38905159
+downloads = 35885854
 
 [npm."@turbo/linux-arm64"]
 owners = ["@turbo"]
-downloads = 5642492
+downloads = 5401853
 
 [npm."@turbo/windows-64"]
 owners = ["@turbo"]
-downloads = 1187723
+downloads = 1031420
 
 [npm."@turbo/windows-arm64"]
 owners = ["@turbo"]
-downloads = 920476
+downloads = 790080
 
 [npm."@tybys/wasm-util"]
 owners = ["@tybys", "toyobayashi"]
-downloads = 82153459
+downloads = 75913964
 
 [npm."@types/debug"]
 owners = ["@types", "types"]
-downloads = 113962815
+downloads = 105317128
 
 [npm."@types/estree"]
 owners = ["@types", "types"]
-downloads = 341571466
+downloads = 317249192
 
 [npm."@types/estree-jsx"]
 owners = ["@types", "types"]
-downloads = 74864480
+downloads = 68782590
 
 [npm."@types/hast"]
 owners = ["@types", "types"]
-downloads = 115656313
+downloads = 106442273
 
 [npm."@types/json-schema"]
 owners = ["@types", "types"]
-downloads = 214019567
+downloads = 197113126
 
 [npm."@types/json5"]
 owners = ["@types", "types"]
-downloads = 81169644
+downloads = 72220911
 
 [npm."@types/mdast"]
 owners = ["@types", "types"]
-downloads = 108170450
+downloads = 99408439
 
 [npm."@types/ms"]
 owners = ["@types", "types"]
-downloads = 130530059
+downloads = 120664647
 
 [npm."@types/node"]
 owners = ["@types", "types"]
-downloads = 671474376
+downloads = 632424854
 
 [npm."@types/react"]
 owners = ["@types", "types"]
-downloads = 248449831
+downloads = 231818902
 
 [npm."@types/react-dom"]
 owners = ["@types", "types"]
-downloads = 210841611
+downloads = 194713797
 
 [npm."@types/unist"]
 owners = ["@types", "types"]
-downloads = 199461261
+downloads = 182665738
 
 [npm."@typescript-eslint/eslint-plugin"]
 owners = ["@typescript-eslint", "jameshenry", "bradzacher"]
-downloads = 182968210
+downloads = 167689441
 
 [npm."@typescript-eslint/parser"]
 owners = ["@typescript-eslint", "jameshenry", "bradzacher"]
-downloads = 191242436
+downloads = 175845637
 
 [npm."@typescript-eslint/project-service"]
 owners = ["@typescript-eslint", "jameshenry", "bradzacher"]
-downloads = 184229093
+downloads = 167491342
 
 [npm."@typescript-eslint/scope-manager"]
 owners = ["@typescript-eslint", "jameshenry", "bradzacher"]
-downloads = 226738879
+downloads = 208219133
 
 [npm."@typescript-eslint/tsconfig-utils"]
 owners = ["@typescript-eslint", "jameshenry", "bradzacher"]
-downloads = 185771124
+downloads = 168876723
 
 [npm."@typescript-eslint/type-utils"]
 owners = ["@typescript-eslint", "jameshenry", "bradzacher"]
-downloads = 183465010
+downloads = 167703884
 
 [npm."@typescript-eslint/types"]
 owners = ["@typescript-eslint", "jameshenry", "bradzacher"]
-downloads = 248482689
+downloads = 228330417
 
 [npm."@typescript-eslint/typescript-estree"]
 owners = ["@typescript-eslint", "jameshenry", "bradzacher"]
-downloads = 235720556
+downloads = 216479987
 
 [npm."@typescript-eslint/utils"]
 owners = ["@typescript-eslint", "jameshenry", "bradzacher"]
-downloads = 213946895
+downloads = 195509918
 
 [npm."@typescript-eslint/visitor-keys"]
 owners = ["@typescript-eslint", "jameshenry", "bradzacher"]
-downloads = 234629671
+downloads = 215354705
 
 [npm."@ungap/structured-clone"]
 owners = ["@ungap", "webreflection"]
-downloads = 136526963
+downloads = 126854783
 
 [npm."@unrs/resolver-binding-android-arm-eabi"]
 owners = ["@unrs", "jounqin"]
-downloads = 3822006
+downloads = 3441068
 
 [npm."@unrs/resolver-binding-android-arm64"]
 owners = ["@unrs", "jounqin"]
-downloads = 3823718
+downloads = 3441928
 
 [npm."@unrs/resolver-binding-darwin-arm64"]
 owners = ["@unrs", "jounqin"]
-downloads = 5785635
+downloads = 5282047
 
 [npm."@unrs/resolver-binding-darwin-x64"]
 owners = ["@unrs", "jounqin"]
-downloads = 4546813
+downloads = 4099982
 
 [npm."@unrs/resolver-binding-freebsd-x64"]
 owners = ["@unrs", "jounqin"]
-downloads = 3968458
+downloads = 3580305
 
 [npm."@unrs/resolver-binding-linux-arm-gnueabihf"]
 owners = ["@unrs", "jounqin"]
-downloads = 3974985
+downloads = 3587650
 
 [npm."@unrs/resolver-binding-linux-arm-musleabihf"]
 owners = ["@unrs", "jounqin"]
-downloads = 3974906
+downloads = 3587679
 
 [npm."@unrs/resolver-binding-linux-arm64-gnu"]
 owners = ["@unrs", "jounqin"]
-downloads = 9480406
+downloads = 8564025
 
 [npm."@unrs/resolver-binding-linux-arm64-musl"]
 owners = ["@unrs", "jounqin"]
-downloads = 6468134
+downloads = 5868983
 
 [npm."@unrs/resolver-binding-linux-loong64-gnu"]
 owners = ["@unrs", "jounqin"]
-downloads = 2063913
+downloads = 1863826
 
 [npm."@unrs/resolver-binding-linux-loong64-musl"]
 owners = ["@unrs", "jounqin"]
-downloads = 2063896
+downloads = 1863814
 
 [npm."@unrs/resolver-binding-linux-ppc64-gnu"]
 owners = ["@unrs", "jounqin"]
-downloads = 3969227
+downloads = 3582458
 
 [npm."@unrs/resolver-binding-linux-riscv64-gnu"]
 owners = ["@unrs", "jounqin"]
-downloads = 3905214
+downloads = 3518785
 
 [npm."@unrs/resolver-binding-linux-riscv64-musl"]
 owners = ["@unrs", "jounqin"]
-downloads = 3890761
+downloads = 3503231
 
 [npm."@unrs/resolver-binding-linux-s390x-gnu"]
 owners = ["@unrs", "jounqin"]
-downloads = 3971180
+downloads = 3583160
 
 [npm."@unrs/resolver-binding-linux-x64-gnu"]
 owners = ["@unrs", "jounqin"]
-downloads = 76298484
+downloads = 67903394
 
 [npm."@unrs/resolver-binding-linux-x64-musl"]
 owners = ["@unrs", "jounqin"]
-downloads = 44728576
+downloads = 39917885
 
 [npm."@unrs/resolver-binding-openharmony-arm64"]
 owners = ["@unrs", "jounqin"]
-downloads = 2067332
+downloads = 1871737
 
 [npm."@unrs/resolver-binding-wasm32-wasi"]
 owners = ["@unrs", "jounqin"]
-downloads = 3469947
+downloads = 3060962
 
 [npm."@unrs/resolver-binding-win32-arm64-msvc"]
 owners = ["@unrs", "jounqin"]
-downloads = 4126371
+downloads = 3710203
 
 [npm."@unrs/resolver-binding-win32-ia32-msvc"]
 owners = ["@unrs", "jounqin"]
-downloads = 3977488
+downloads = 3584858
 
 [npm."@unrs/resolver-binding-win32-x64-msvc"]
 owners = ["@unrs", "jounqin"]
-downloads = 4970409
+downloads = 4494288
 
 [npm.acorn]
 owners = ["marijn", "adrianheine", "rreverser"]
-downloads = 354598598
+downloads = 327951616
 
 [npm.acorn-jsx]
 owners = ["marijn", "adrianheine", "rreverser"]
-downloads = 200081077
+downloads = 184317002
 
 [npm.ajv]
 owners = ["blakeembrey", "esp"]
-downloads = 546687013
+downloads = 507791354
 
 [npm.ansi-styles]
 owners = ["sindresorhus", "qix"]
-downloads = 949038713
+downloads = 884150632
 
 [npm.argparse]
 owners = ["vitaly"]
-downloads = 384858248
+downloads = 355814560
 
 [npm.aria-query]
 owners = ["ljharb", "jessebeach", "sundress", "evcohen", "marcysutton"]
-downloads = 244911056
+downloads = 224509546
 
 [npm.array-buffer-byte-length]
 owners = ["ljharb"]
-downloads = 129455238
+downloads = 116753493
 
 [npm.array-includes]
 owners = ["ljharb"]
-downloads = 102439594
+downloads = 92307312
 
 [npm."array.prototype.findlast"]
 owners = ["ljharb"]
-downloads = 77153383
+downloads = 68537837
 
 [npm."array.prototype.findlastindex"]
 owners = ["ljharb"]
-downloads = 77105588
+downloads = 68184646
 
 [npm."array.prototype.flat"]
 owners = ["ljharb"]
-downloads = 100108035
+downloads = 89619092
 
 [npm."array.prototype.flatmap"]
 owners = ["ljharb"]
-downloads = 99268765
+downloads = 89018221
 
 [npm."array.prototype.tosorted"]
 owners = ["ljharb"]
-downloads = 79290513
+downloads = 70673376
 
 [npm."arraybuffer.prototype.slice"]
 owners = ["ljharb"]
-downloads = 124156699
+downloads = 112004961
 
 [npm.ast-types-flow]
 owners = ["kyldvs"]
-downloads = 68396092
+downloads = 60411970
 
 [npm.async-function]
 owners = ["ljharb", "eduardorfs"]
-downloads = 114033868
+downloads = 103545238
 
 [npm.available-typed-arrays]
 owners = ["ljharb"]
-downloads = 150080795
+downloads = 136261068
 
 [npm.axe-core]
 owners = ["dylanb", "wilcofiers", "dqlabs", "npmdeque"]
-downloads = 121989024
+downloads = 111837191
 
 [npm.axobject-query]
 owners = ["ljharb", "jessebeach"]
-downloads = 91348265
+downloads = 82407232
 
 [npm.bail]
 owners = ["wooorm"]
-downloads = 90568164
+downloads = 83308772
 
 [npm.balanced-match]
 owners = ["juliangruber"]
-downloads = 594856396
+downloads = 548296713
 
 [npm.baseline-browser-mapping]
 owners = ["tonypconway"]
-downloads = 266182184
+downloads = 245599990
 
 [npm.brace-expansion]
 owners = ["juliangruber", "isaacs"]
-downloads = 871870287
+downloads = 804767724
 
 [npm.braces]
 owners = ["es128", "paulmillr", "jonschlinkert", "doowb"]
-downloads = 228702137
+downloads = 210522616
 
 [npm.browserslist]
 owners = ["ai"]
-downloads = 282034371
+downloads = 262834991
 
 [npm.call-bind]
 owners = ["ljharb"]
-downloads = 172712590
+downloads = 156832839
 
 [npm.call-bind-apply-helpers]
 owners = ["ljharb"]
-downloads = 283458204
+downloads = 269084995
 
 [npm.call-bound]
 owners = ["ljharb"]
-downloads = 245306103
+downloads = 229456322
 
 [npm.callsites]
 owners = ["sindresorhus"]
-downloads = 202610751
+downloads = 184033039
 
 [npm.caniuse-lite]
 owners = ["ai"]
-downloads = 301654449
+downloads = 279905356
 
 [npm.ccount]
 owners = ["wooorm"]
-downloads = 94634831
+downloads = 87608231
 
 [npm.chalk]
 owners = ["sindresorhus", "qix"]
-downloads = 660454594
+downloads = 618349193
 
 [npm.character-entities]
 owners = ["wooorm"]
-downloads = 101160183
+downloads = 92964187
 
 [npm.character-entities-html4]
 owners = ["wooorm"]
-downloads = 84788806
+downloads = 78592325
 
 [npm.character-entities-legacy]
 owners = ["wooorm"]
-downloads = 98697925
+downloads = 91430370
 
 [npm.character-reference-invalid]
 owners = ["wooorm"]
-downloads = 85457189
+downloads = 78355484
 
 [npm.client-only]
 owners = ["sebmarkbage"]
-downloads = 98333631
+downloads = 87241064
 
 [npm.color-convert]
 owners = ["qix"]
-downloads = 459624001
+downloads = 427420102
 
 [npm.color-name]
 owners = ["dfcreative"]
-downloads = 473200493
+downloads = 440655090
 
 [npm.comma-separated-tokens]
 owners = ["wooorm"]
-downloads = 91314653
+downloads = 84430570
 
 [npm.concat-map]
 owners = ["substack"]
-downloads = 202614180
+downloads = 184164228
 
 [npm.convert-source-map]
 owners = ["phated", "thlorenz"]
-downloads = 315695849
+downloads = 290582227
 
 [npm.cross-spawn]
 owners = ["satazor"]
-downloads = 361845549
+downloads = 343354892
 
 [npm.cssesc]
 owners = ["mathias"]
-downloads = 107956620
+downloads = 97141677
 
 [npm.csstype]
 owners = ["anders.ekdahl", "faddee"]
-downloads = 258527764
+downloads = 240940885
 
 [npm.damerau-levenshtein]
 owners = ["lazurski"]
-downloads = 68303209
+downloads = 60341513
 
 [npm.data-view-buffer]
 owners = ["ljharb"]
-downloads = 120995916
+downloads = 108994377
 
 [npm.data-view-byte-length]
 owners = ["ljharb"]
-downloads = 120996814
+downloads = 108999472
 
 [npm.data-view-byte-offset]
 owners = ["ljharb"]
-downloads = 120992295
+downloads = 108993982
 
 [npm.debug]
 owners = ["qix", "tootallnate"]
-downloads = 977218258
+downloads = 908341073
 
 [npm.decode-named-character-reference]
 owners = ["wooorm"]
-downloads = 92321690
+downloads = 84877401
 
 [npm.deep-is]
 owners = ["thlorenz"]
-downloads = 194593629
+downloads = 179055541
 
 [npm.define-data-property]
 owners = ["ljharb"]
-downloads = 166906616
+downloads = 151783294
 
 [npm.define-properties]
 owners = ["ljharb"]
-downloads = 153952203
+downloads = 140675029
 
 [npm.dequal]
 owners = ["lukeed"]
-downloads = 170531311
+downloads = 158239868
 
 [npm.detect-libc]
 owners = ["lovell"]
-downloads = 337802860
+downloads = 318994948
 
 [npm.devlop]
 owners = ["wooorm"]
-downloads = 96337232
+downloads = 89124835
 
 [npm.doctrine]
 owners = ["ivolodin", "eslint", "nzakas", "constellation"]
-downloads = 171446304
+downloads = 155910981
 
 [npm.dunder-proto]
 owners = ["ljharb"]
-downloads = 281624240
+downloads = 267743297
 
 [npm.electron-to-chromium]
 owners = ["kilianvalkhof"]
-downloads = 281933818
+downloads = 261957596
 
 [npm.emoji-regex]
 owners = ["mathias", "google-wombot"]
-downloads = 612019069
+downloads = 565713360
 
 [npm.enhanced-resolve]
 owners = ["15000621931", "ev1stensberg", "__hai", "sokra", "avivkeller", "evilebottnawi", "jhnns", "thelarkinn"]
-downloads = 206991753
+downloads = 191231883
 
 [npm.es-abstract]
 owners = ["ljharb"]
-downloads = 140527292
+downloads = 127810369
 
 [npm.es-abstract-get]
 owners = ["ljharb"]
-downloads = 64184265
+downloads = 58418189
 
 [npm.es-define-property]
 owners = ["ljharb"]
-downloads = 289146123
+downloads = 274580619
 
 [npm.es-errors]
 owners = ["ljharb"]
-downloads = 302944731
+downloads = 287753486
 
 [npm.es-iterator-helpers]
 owners = ["ljharb"]
-downloads = 80729734
+downloads = 72001591
 
 [npm.es-object-atoms]
 owners = ["ljharb"]
-downloads = 302415498
+downloads = 287130695
 
 [npm.es-set-tostringtag]
 owners = ["ljharb"]
-downloads = 221522854
+downloads = 209292719
 
 [npm.es-shim-unscopables]
 owners = ["ljharb"]
-downloads = 102169173
+downloads = 91370783
 
 [npm.es-to-primitive]
 owners = ["ljharb"]
-downloads = 132173794
+downloads = 119935563
 
 [npm.esbuild]
 owners = ["esbuild"]
-downloads = 443230940
+downloads = 410242151
 
 [npm.escalade]
 owners = ["lukeed"]
-downloads = 292268165
+downloads = 272193058
 
 [npm.escape-string-regexp]
 owners = ["sindresorhus"]
-downloads = 516514721
+downloads = 476099101
 
 [npm.eslint]
 owners = ["openjsfoundation", "eslintbot"]
-downloads = 216187244
+downloads = 198155205
 
 [npm.eslint-config-next]
 owners = ["timneutkens", "timer", "vercel-release-bot"]
-downloads = 49702132
+downloads = 42809254
 
 [npm.eslint-import-resolver-node]
 owners = ["jfmengels", "ljharb", "benmosher"]
-downloads = 86166956
+downloads = 77159316
 
 [npm.eslint-import-resolver-typescript]
 owners = ["jounqin", "alexgorbatchev", "bradzacher"]
-downloads = 67867883
+downloads = 60222545
 
 [npm.eslint-module-utils]
 owners = ["benmosher", "ljharb", "jfmengels"]
-downloads = 86111002
+downloads = 77131770
 
 [npm.eslint-plugin-import]
 owners = ["benmosher", "ljharb", "jfmengels"]
-downloads = 83932513
+downloads = 75029052
 
 [npm.eslint-plugin-jsx-a11y]
 owners = ["ljharb", "lencioni", "jessebeach", "evcohen"]
-downloads = 68282706
+downloads = 60318345
 
 [npm.eslint-plugin-react]
 owners = ["ljharb", "yannickcr"]
-downloads = 84545324
+downloads = 75784722
 
 [npm.eslint-plugin-react-hooks]
 owners = ["react-bot"]
-downloads = 123734780
+downloads = 111733025
 
 [npm.eslint-scope]
 owners = ["openjsfoundation", "eslintbot", "nzakas", "ivolodin"]
-downloads = 278091078
+downloads = 254966213
 
 [npm.eslint-visitor-keys]
 owners = ["openjsfoundation", "eslintbot"]
-downloads = 542137765
+downloads = 493456145
 
 [npm.espree]
 owners = ["openjsfoundation", "eslintbot"]
-downloads = 231599466
+downloads = 212387055
 
 [npm.esquery]
 owners = ["jrfeenst", "michaelficarra"]
-downloads = 199300505
+downloads = 182939518
 
 [npm.esrecurse]
 owners = ["constellation", "michaelficarra", "nzakas"]
-downloads = 200070927
+downloads = 184122350
 
 [npm.estraverse]
 owners = ["nzakas", "michaelficarra", "constellation"]
-downloads = 300477518
+downloads = 276373631
 
 [npm.estree-util-is-identifier-name]
 owners = ["wooorm", "kmck"]
-downloads = 70988425
+downloads = 64629380
 
 [npm.esutils]
 owners = ["constellation", "michaelficarra"]
-downloads = 220783561
+downloads = 203448715
 
 [npm.extend]
 owners = ["justmoon", "ljharb"]
-downloads = 157578645
+downloads = 148295178
 
 [npm.fast-deep-equal]
 owners = ["esp"]
-downloads = 315681584
+downloads = 293706233
 
 [npm.fast-glob]
 owners = ["mrmlnc"]
-downloads = 215281895
+downloads = 194307227
 
 [npm.fast-json-stable-stringify]
 owners = ["esp"]
-downloads = 219792735
+downloads = 202613279
 
 [npm.fast-levenshtein]
 owners = ["hiddentao"]
-downloads = 198917215
+downloads = 182647780
 
 [npm.fastq]
 owners = ["matteo.collina"]
-downloads = 198243452
+downloads = 180825382
 
 [npm.fault]
 owners = ["wooorm"]
-downloads = 22185043
+downloads = 20563362
 
 [npm.fdir]
 owners = ["thecodrr"]
-downloads = 307013788
+downloads = 283519958
 
 [npm.file-entry-cache]
 owners = ["jaredwray"]
-downloads = 211501956
+downloads = 194108221
 
 [npm.fill-range]
 owners = ["es128", "paulmillr", "jonschlinkert", "doowb"]
-downloads = 228165318
+downloads = 210141083
 
 [npm.find-up]
 owners = ["sindresorhus"]
-downloads = 441796738
+downloads = 408270061
 
 [npm.flat-cache]
 owners = ["jaredwray"]
-downloads = 214590314
+downloads = 196690862
 
 [npm.flatted]
 owners = ["webreflection"]
-downloads = 216449744
+downloads = 198783177
 
 [npm.for-each]
 owners = ["raynos", "ljharb"]
-downloads = 152631378
+downloads = 138149278
 
 [npm.format]
 owners = ["sjs"]
-downloads = 20267859
+downloads = 18711878
 
 [npm.fsevents]
 owners = ["pipobscure", "paulmillr"]
-downloads = 38944928
+downloads = 36225124
 
 [npm.function-bind]
 owners = ["raynos", "ljharb"]
-downloads = 317281748
+downloads = 300759336
 
 [npm."function.prototype.name"]
 owners = ["ljharb"]
-downloads = 129643745
+downloads = 117309216
 
 [npm.functions-have-names]
 owners = ["ljharb"]
-downloads = 130062873
+downloads = 117522257
 
 [npm.geist]
 owners = ["vercel-release-bot", "zeit-bot"]
-downloads = 4405980
+downloads = 3814499
 
 [npm.generator-function]
 owners = ["timothygu", "ljharb"]
-downloads = 115827623
+downloads = 105895446
 
 [npm.gensync]
 owners = ["loganfsmyth"]
-downloads = 215543186
+downloads = 198377619
 
 [npm.get-intrinsic]
 owners = ["ljharb"]
-downloads = 304150330
+downloads = 287035275
 
 [npm.get-proto]
 owners = ["ljharb"]
-downloads = 280637941
+downloads = 267015236
 
 [npm.get-symbol-description]
 owners = ["ljharb"]
-downloads = 127865200
+downloads = 115611694
 
 [npm.get-tsconfig]
 owners = ["hirokiosame"]
-downloads = 172515491
+downloads = 157618735
 
 [npm.github-slugger]
 owners = ["wooorm", "chrisdickinson", "ag_dubs", "flet", "revin"]
-downloads = 29173406
+downloads = 27468287
 
 [npm.glob-parent]
 owners = ["phated", "contra", "es128", "jonschlinkert", "doowb"]
-downloads = 443225648
+downloads = 406810397
 
 [npm.globals]
 owners = ["byk", "nzakas", "lo1tuma", "sindresorhus"]
-downloads = 332495733
+downloads = 301137641
 
 [npm.globalthis]
 owners = ["ljharb"]
-downloads = 136441436
+downloads = 123973787
 
 [npm.gopd]
 owners = ["ljharb"]
-downloads = 292907355
+downloads = 278235872
 
 [npm.graceful-fs]
 owners = ["isaacs"]
-downloads = 313642927
+downloads = 292320411
 
 [npm.has-bigints]
 owners = ["ljharb"]
-downloads = 131221410
+downloads = 118629838
 
 [npm.has-flag]
 owners = ["sindresorhus"]
-downloads = 418199976
+downloads = 387000910
 
 [npm.has-property-descriptors]
 owners = ["ljharb"]
-downloads = 169709054
+downloads = 154777266
 
 [npm.has-proto]
 owners = ["ljharb"]
-downloads = 129117943
+downloads = 116536416
 
 [npm.has-symbols]
 owners = ["ljharb"]
-downloads = 297373649
+downloads = 283130152
 
 [npm.has-tostringtag]
 owners = ["ljharb"]
-downloads = 235649165
+downloads = 222197931
 
 [npm.hasown]
 owners = ["ljharb", "radubrehar"]
-downloads = 344810360
+downloads = 326943426
 
 [npm.hast-util-heading-rank]
 owners = ["wooorm", "kmck"]
-downloads = 6411408
+downloads = 5981084
 
 [npm.hast-util-to-jsx-runtime]
 owners = ["wooorm", "kmck"]
-downloads = 66760710
+downloads = 61131796
 
 [npm.hast-util-to-string]
 owners = ["remcohaszing", "wooorm", "kmck"]
-downloads = 12025982
+downloads = 11333983
 
 [npm.hast-util-whitespace]
 owners = ["wooorm", "kmck"]
-downloads = 85661580
+downloads = 79182862
 
 [npm.hermes-estree]
 owners = ["hermes-team"]
-downloads = 122511003
+downloads = 111112864
 
 [npm.hermes-parser]
 owners = ["fb", "flowtype", "hermes-team"]
-downloads = 122665435
+downloads = 111265296
 
 [npm.ignore]
 owners = ["kael"]
-downloads = 456945018
+downloads = 419421405
 
 [npm.import-fresh]
 owners = ["sindresorhus"]
-downloads = 195993967
+downloads = 177896706
 
 [npm.imurmurhash]
 owners = ["jensyt"]
-downloads = 215401379
+downloads = 198255418
 
 [npm.inline-style-parser]
 owners = ["remarkablemark"]
-downloads = 80984587
+downloads = 74604063
 
 [npm.internal-slot]
 owners = ["ljharb"]
-downloads = 133268012
+downloads = 120578583
 
 [npm.is-alphabetical]
 owners = ["wooorm"]
-downloads = 93650977
+downloads = 87913543
 
 [npm.is-alphanumerical]
 owners = ["wooorm"]
-downloads = 93668231
+downloads = 87923159
 
 [npm.is-array-buffer]
 owners = ["ljharb", "chenfengyuan"]
-downloads = 130082816
+downloads = 117360577
 
 [npm.is-async-function]
 owners = ["ljharb", "tunnckocore"]
-downloads = 119128956
+downloads = 107355349
 
 [npm.is-bigint]
 owners = ["ljharb"]
-downloads = 132332140
+downloads = 119503843
 
 [npm.is-boolean-object]
 owners = ["ljharb"]
-downloads = 132867768
+downloads = 120042571
 
 [npm.is-bun-module]
 owners = ["sunset_techuila"]
-downloads = 62075047
+downloads = 54859475
 
 [npm.is-callable]
 owners = ["ljharb"]
-downloads = 152638731
+downloads = 139241851
 
 [npm.is-core-module]
 owners = ["ljharb"]
-downloads = 229844047
+downloads = 210912307
 
 [npm.is-data-view]
 owners = ["ljharb"]
-downloads = 120896233
+downloads = 108913347
 
 [npm.is-date-object]
 owners = ["ljharb"]
-downloads = 136246619
+downloads = 123411536
 
 [npm.is-decimal]
 owners = ["wooorm"]
-downloads = 93658298
+downloads = 87914714
 
 [npm."is-document.all"]
 owners = ["ljharb"]
-downloads = 64057662
+downloads = 58203575
 
 [npm.is-extglob]
 owners = ["jonschlinkert"]
-downloads = 255733332
+downloads = 236971011
 
 [npm.is-finalizationregistry]
 owners = ["ljharb"]
-downloads = 119165292
+downloads = 107427206
 
 [npm.is-generator-function]
 owners = ["ljharb"]
-downloads = 139160798
+downloads = 126039794
 
 [npm.is-glob]
 owners = ["phated", "jonschlinkert", "doowb"]
-downloads = 265319879
+downloads = 246493832
 
 [npm.is-hexadecimal]
 owners = ["wooorm"]
-downloads = 85465455
+downloads = 78366104
 
 [npm.is-map]
 owners = ["ljharb"]
-downloads = 125093469
+downloads = 112823588
 
 [npm.is-negative-zero]
 owners = ["ljharb"]
-downloads = 124435101
+downloads = 112816763
 
 [npm.is-number]
 owners = ["doowb", "jonschlinkert", "realityking"]
-downloads = 236132321
+downloads = 217468715
 
 [npm.is-number-object]
 owners = ["ljharb"]
-downloads = 132669992
+downloads = 119888599
 
 [npm.is-plain-obj]
 owners = ["sindresorhus"]
-downloads = 193276684
+downloads = 179152806
 
 [npm.is-regex]
 owners = ["ljharb"]
-downloads = 153986416
+downloads = 140531055
 
 [npm.is-set]
 owners = ["ljharb"]
-downloads = 124773670
+downloads = 112590359
 
 [npm.is-shared-array-buffer]
 owners = ["ljharb"]
-downloads = 132400447
+downloads = 119677731
 
 [npm.is-string]
 owners = ["ljharb"]
-downloads = 133239021
+downloads = 120627427
 
 [npm.is-symbol]
 owners = ["ljharb"]
-downloads = 134977302
+downloads = 122105692
 
 [npm.is-typed-array]
 owners = ["ljharb", "alexandergugel"]
-downloads = 149788546
+downloads = 135911318
 
 [npm.is-weakmap]
 owners = ["ljharb"]
-downloads = 124698779
+downloads = 112389647
 
 [npm.is-weakref]
 owners = ["ljharb"]
-downloads = 127851677
+downloads = 115566330
 
 [npm.is-weakset]
 owners = ["ljharb"]
-downloads = 125031328
+downloads = 112715447
 
 [npm.isarray]
 owners = ["juliangruber"]
-downloads = 372550350
+downloads = 346994663
 
 [npm.isexe]
 owners = ["isaacs"]
-downloads = 436987501
+downloads = 410039925
 
 [npm."iterator.prototype"]
 owners = ["ljharb"]
-downloads = 78644448
+downloads = 70001536
 
 [npm.jiti]
 owners = ["pi0"]
-downloads = 268628511
+downloads = 248873020
 
 [npm.js-tokens]
 owners = ["lydell"]
-downloads = 390130418
+downloads = 362009415
 
 [npm.js-yaml]
 owners = ["vitaly"]
-downloads = 409452192
+downloads = 377056260
 
 [npm.jsesc]
 owners = ["mathias"]
-downloads = 256380356
+downloads = 236437877
 
 [npm.json-buffer]
 owners = ["dominictarr"]
-downloads = 166251314
+downloads = 149966275
 
 [npm.json-schema-traverse]
 owners = ["esp"]
-downloads = 487527071
+downloads = 453512105
 
 [npm.json-stable-stringify-without-jsonify]
 owners = ["samn"]
-downloads = 188846877
+downloads = 173535263
 
 [npm.json5]
 owners = ["jordanbtucker", "aseemk"]
-downloads = 333867148
+downloads = 306408219
 
 [npm.jsx-ast-utils]
 owners = ["jessebeach", "ljharb", "evcohen"]
-downloads = 86812837
+downloads = 77653665
 
 [npm.keyv]
 owners = ["jaredwray", "lukechilds"]
-downloads = 234600951
+downloads = 214985408
 
 [npm.language-subtag-registry]
 owners = ["mcg"]
-downloads = 68098520
+downloads = 60039803
 
 [npm.language-tags]
 owners = ["mcg"]
-downloads = 68215992
+downloads = 60116025
 
 [npm.levn]
 owners = ["gkz"]
-downloads = 200510611
+downloads = 184648653
 
 [npm.lightningcss]
 owners = ["devongovett"]
-downloads = 260847791
+downloads = 240354951
 
 [npm.lightningcss-android-arm64]
 owners = ["devongovett"]
-downloads = 4998116
+downloads = 4522455
 
 [npm.lightningcss-darwin-arm64]
 owners = ["devongovett"]
-downloads = 11385800
+downloads = 10544309
 
 [npm.lightningcss-darwin-x64]
 owners = ["devongovett"]
-downloads = 7581946
+downloads = 6824903
 
 [npm.lightningcss-freebsd-x64]
 owners = ["devongovett"]
-downloads = 5608044
+downloads = 5097618
 
 [npm.lightningcss-linux-arm-gnueabihf]
 owners = ["devongovett"]
-downloads = 5665753
+downloads = 5148362
 
 [npm.lightningcss-linux-arm64-gnu]
 owners = ["devongovett"]
-downloads = 24348663
+downloads = 21882654
 
 [npm.lightningcss-linux-arm64-musl]
 owners = ["devongovett"]
-downloads = 15161899
+downloads = 13692884
 
 [npm.lightningcss-linux-x64-gnu]
 owners = ["devongovett"]
-downloads = 227157449
+downloads = 209060098
 
 [npm.lightningcss-linux-x64-musl]
 owners = ["devongovett"]
-downloads = 133079805
+downloads = 122401539
 
 [npm.lightningcss-win32-arm64-msvc]
 owners = ["devongovett"]
-downloads = 6195306
+downloads = 5619627
 
 [npm.lightningcss-win32-x64-msvc]
 owners = ["devongovett"]
-downloads = 9853101
+downloads = 9088591
 
 [npm.locate-path]
 owners = ["sindresorhus"]
-downloads = 434334121
+downloads = 401063043
 
 [npm."lodash.merge"]
 owners = ["jdalton", "mathias"]
-downloads = 158470012
+downloads = 142727373
 
 [npm.longest-streak]
 owners = ["wooorm"]
-downloads = 87933127
+downloads = 80614251
 
 [npm.loose-envify]
 owners = ["zertosh"]
-downloads = 167124587
+downloads = 152003629
 
 [npm.lru-cache]
 owners = ["isaacs", "othiym23"]
-downloads = 830690728
+downloads = 763919484
 
 [npm.magic-string]
 owners = ["mourner", "rich_harris", "alangpierce", "antfu"]
-downloads = 396470525
+downloads = 368944464
 
 [npm.markdown-table]
 owners = ["wooorm"]
-downloads = 83088689
+downloads = 76816647
 
 [npm.math-intrinsics]
 owners = ["ljharb"]
-downloads = 280824094
+downloads = 267259225
 
 [npm.mdast-util-directive]
 owners = ["wooorm", "kmck"]
-downloads = 9350623
+downloads = 9105294
 
 [npm.mdast-util-find-and-replace]
 owners = ["wooorm", "kmck"]
-downloads = 80293803
+downloads = 74037302
 
 [npm.mdast-util-from-markdown]
 owners = ["wooorm", "kmck"]
-downloads = 101246786
+downloads = 93003281
 
 [npm.mdast-util-frontmatter]
 owners = ["wooorm", "kmck"]
-downloads = 12409391
+downloads = 11419439
 
 [npm.mdast-util-gfm]
 owners = ["wooorm", "kmck"]
-downloads = 79087228
+downloads = 72805506
 
 [npm.mdast-util-gfm-autolink-literal]
 owners = ["wooorm", "kmck"]
-downloads = 79340131
+downloads = 73234939
 
 [npm.mdast-util-gfm-footnote]
 owners = ["wooorm", "kmck"]
-downloads = 76203907
+downloads = 70192251
 
 [npm.mdast-util-gfm-strikethrough]
 owners = ["wooorm", "kmck"]
-downloads = 80313672
+downloads = 74095139
 
 [npm.mdast-util-gfm-table]
 owners = ["wooorm", "kmck"]
-downloads = 80378107
+downloads = 74067094
 
 [npm.mdast-util-gfm-task-list-item]
 owners = ["wooorm", "kmck"]
-downloads = 79934043
+downloads = 73513590
 
 [npm.mdast-util-mdx-expression]
 owners = ["wooorm", "kmck"]
-downloads = 69115079
+downloads = 62923020
 
 [npm.mdast-util-mdx-jsx]
 owners = ["wooorm", "kmck"]
-downloads = 71616197
+downloads = 65463612
 
 [npm.mdast-util-mdxjs-esm]
 owners = ["wooorm", "kmck"]
-downloads = 68910014
+downloads = 62728297
 
 [npm.mdast-util-phrasing]
 owners = ["wooorm", "kmck"]
-downloads = 86252261
+downloads = 79096372
 
 [npm.mdast-util-to-hast]
 owners = ["wooorm", "kmck"]
-downloads = 89039765
+downloads = 82391410
 
 [npm.mdast-util-to-markdown]
 owners = ["wooorm", "kmck"]
-downloads = 93031636
+downloads = 85649792
 
 [npm.mdast-util-to-string]
 owners = ["wooorm", "kmck"]
-downloads = 98265978
+downloads = 89867513
 
 [npm.merge2]
 owners = ["zensh"]
-downloads = 171954727
+downloads = 155536385
 
 [npm.micromark]
 owners = ["wooorm"]
-downloads = 101615970
+downloads = 93069716
 
 [npm.micromark-core-commonmark]
 owners = ["wooorm"]
-downloads = 96533188
+downloads = 88492389
 
 [npm.micromark-extension-directive]
 owners = ["wooorm"]
-downloads = 13082113
+downloads = 12659559
 
 [npm.micromark-extension-frontmatter]
 owners = ["wooorm"]
-downloads = 12487721
+downloads = 11514120
 
 [npm.micromark-extension-gfm]
 owners = ["wooorm"]
-downloads = 78599036
+downloads = 72373085
 
 [npm.micromark-extension-gfm-autolink-literal]
 owners = ["wooorm"]
-downloads = 81911115
+downloads = 75665044
 
 [npm.micromark-extension-gfm-footnote]
 owners = ["wooorm"]
-downloads = 79379719
+downloads = 73353005
 
 [npm.micromark-extension-gfm-strikethrough]
 owners = ["wooorm"]
-downloads = 79512865
+downloads = 73279430
 
 [npm.micromark-extension-gfm-table]
 owners = ["wooorm"]
-downloads = 84477828
+downloads = 78126484
 
 [npm.micromark-extension-gfm-tagfilter]
 owners = ["wooorm"]
-downloads = 78541902
+downloads = 72318701
 
 [npm.micromark-extension-gfm-task-list-item]
 owners = ["wooorm"]
-downloads = 79427199
+downloads = 73092815
 
 [npm.micromark-factory-destination]
 owners = ["wooorm"]
-downloads = 94805758
+downloads = 86862711
 
 [npm.micromark-factory-label]
 owners = ["wooorm"]
-downloads = 94807347
+downloads = 86862783
 
 [npm.micromark-factory-space]
 owners = ["wooorm"]
-downloads = 102766031
+downloads = 94471215
 
 [npm.micromark-factory-title]
 owners = ["wooorm"]
-downloads = 94804493
+downloads = 86860313
 
 [npm.micromark-factory-whitespace]
 owners = ["wooorm"]
-downloads = 94851449
+downloads = 86907407
 
 [npm.micromark-util-character]
 owners = ["wooorm"]
-downloads = 114885769
+downloads = 106255369
 
 [npm.micromark-util-chunked]
 owners = ["wooorm"]
-downloads = 95276179
+downloads = 87256253
 
 [npm.micromark-util-classify-character]
 owners = ["wooorm"]
-downloads = 95361560
+downloads = 87319096
 
 [npm.micromark-util-combine-extensions]
 owners = ["wooorm"]
-downloads = 94814467
+downloads = 86873519
 
 [npm.micromark-util-decode-numeric-character-reference]
 owners = ["wooorm"]
-downloads = 95146308
+downloads = 87145388
 
 [npm.micromark-util-decode-string]
 owners = ["wooorm"]
-downloads = 91546948
+downloads = 83673042
 
 [npm.micromark-util-encode]
 owners = ["wooorm"]
-downloads = 103218329
+downloads = 95150020
 
 [npm.micromark-util-html-tag-name]
 owners = ["wooorm"]
-downloads = 94942709
+downloads = 86975454
 
 [npm.micromark-util-normalize-identifier]
 owners = ["wooorm"]
-downloads = 94885331
+downloads = 86940601
 
 [npm.micromark-util-resolve-all]
 owners = ["wooorm"]
-downloads = 95037991
+downloads = 87064455
 
 [npm.micromark-util-sanitize-uri]
 owners = ["wooorm"]
-downloads = 103256527
+downloads = 95194542
 
 [npm.micromark-util-subtokenize]
 owners = ["wooorm"]
-downloads = 94883492
+downloads = 86946062
 
 [npm.micromark-util-symbol]
 owners = ["wooorm"]
-downloads = 118222810
+downloads = 109458429
 
 [npm.micromark-util-types]
 owners = ["wooorm"]
-downloads = 110625383
+downloads = 101895354
 
 [npm.micromatch]
 owners = ["es128", "paulmillr", "jonschlinkert", "doowb", "danez"]
-downloads = 221691259
+downloads = 203129581
 
 [npm.minimatch]
 owners = ["isaacs"]
-downloads = 1018012295
+downloads = 938514720
 
 [npm.minimist]
 owners = ["shadowspawn", "ljharb", "emilbayes"]
-downloads = 241680962
+downloads = 224437475
 
 [npm.ms]
 owners = ["elsigh", "leerobinson", "hankvercel", "okbel", "samsisle", "cleishm", "nazarenooviedo", "chibicode", "gielcobben", "jaredpalmer", "jkrems", "prateekbh", "kikobeats", "gmonaco", "housseindjirdeh", "developit", "spanicker", "keanulee", "atcastle", "janicklas-ralph", "skllcrn", "paco", "guybedford", "ragojose", "williamli", "msweeneydev", "coetry", "rabaut", "lfades", "mfix22", "ijjk", "arzafran", "umegaya", "timer", "anatrajkovska", "paulogdm", "andybitz", "mglagola", "lucleray", "zeit-bot", "styfle", "juancampa", "dav-is", "quietshu", "joecohens", "codetheory", "matheuss", "igorklopov", "leo", "nkzawa", "tootallnate", "rauchg", "timneutkens", "javivelasco", "iamevilrabbit"]
-downloads = 769174631
+downloads = 727180637
 
 [npm.nanoid]
 owners = ["ai"]
-downloads = 398883652
+downloads = 370916597
 
 [npm.napi-postinstall]
 owners = ["jounqin"]
-downloads = 85274597
+downloads = 76200178
 
 [npm.natural-compare]
 owners = ["megawac"]
-downloads = 198760019
+downloads = 182681350
 
 [npm.next]
 owners = ["vercel-release-bot", "matt.straka", "matheuss", "zeit-bot"]
-downloads = 98003359
+downloads = 85150172
 
 [npm.node-exports-info]
 owners = ["ljharb"]
-downloads = 66596380
+downloads = 59143904
 
 [npm.node-releases]
 owners = ["chicoxyzzy"]
-downloads = 277210865
+downloads = 257283855
 
 [npm.object-assign]
 owners = ["gaearon", "sindresorhus", "spicyj"]
-downloads = 244124654
+downloads = 224965084
 
 [npm.object-inspect]
 owners = ["ljharb", "emilbayes"]
-downloads = 262360395
+downloads = 249212994
 
 [npm.object-keys]
 owners = ["ljharb"]
-downloads = 157625509
+downloads = 143691265
 
 [npm."object.assign"]
 owners = ["ljharb"]
-downloads = 142882010
+downloads = 129763780
 
 [npm."object.entries"]
 owners = ["ljharb"]
-downloads = 93058662
+downloads = 83321715
 
 [npm."object.fromentries"]
 owners = ["ljharb"]
-downloads = 96814730
+downloads = 86854546
 
 [npm."object.groupby"]
 owners = ["ljharb"]
-downloads = 76607609
+downloads = 67741544
 
 [npm."object.values"]
 owners = ["ljharb"]
-downloads = 101004826
+downloads = 90855109
 
 [npm.optionator]
 owners = ["gkz"]
-downloads = 201661215
+downloads = 185831839
 
 [npm.own-keys]
 owners = ["ljharb"]
-downloads = 118027350
+downloads = 106538423
 
 [npm.p-limit]
 owners = ["sindresorhus"]
-downloads = 469021115
+downloads = 434423209
 
 [npm.p-locate]
 owners = ["sindresorhus"]
-downloads = 432391358
+downloads = 399328567
 
 [npm.parent-module]
 owners = ["sindresorhus"]
-downloads = 185480098
+downloads = 167946909
 
 [npm.parse-entities]
 owners = ["wooorm"]
-downloads = 86070173
+downloads = 78930215
 
 [npm.path-exists]
 owners = ["sindresorhus"]
-downloads = 317639837
+downloads = 293663691
 
 [npm.path-key]
 owners = ["sindresorhus"]
-downloads = 432139579
+downloads = 407317719
 
 [npm.path-parse]
 owners = ["jbgutierrez"]
-downloads = 201126391
+downloads = 184709741
 
 [npm.picocolors]
 owners = ["alexeyraspopov"]
-downloads = 358023407
+downloads = 332497075
 
 [npm.picomatch]
 owners = ["mrmlnc", "jonschlinkert", "doowb", "danez"]
-downloads = 743236414
+downloads = 682526028
 
 [npm.possible-typed-array-names]
 owners = ["ljharb"]
-downloads = 145444818
+downloads = 131698052
 
 [npm.postcss]
 owners = ["ai"]
-downloads = 443127553
+downloads = 411324109
 
 [npm.postcss-selector-parser]
 owners = ["moox", "ai", "chriseppstein", "jonathantneal", "evilebottnawi"]
-downloads = 190191080
+downloads = 175543990
 
 [npm.prelude-ls]
 owners = ["gkz"]
-downloads = 200533821
+downloads = 184664037
 
 [npm.prop-types]
 owners = ["gaearon", "acdlite", "brianvaughn", "ljharb", "fb", "sophiebits"]
-downloads = 138430333
+downloads = 124335529
 
 [npm.property-information]
 owners = ["wooorm"]
-downloads = 103257332
+downloads = 95653902
 
 [npm.punycode]
 owners = ["mathias", "google-wombot"]
-downloads = 307228493
+downloads = 282946964
 
 [npm.queue-microtask]
 owners = ["feross"]
-downloads = 175840885
+downloads = 159141053
 
 [npm.react]
 owners = ["fb", "react-bot"]
-downloads = 275732766
+downloads = 255226541
 
 [npm.react-dom]
 owners = ["fb", "react-bot"]
-downloads = 260151728
+downloads = 240984461
 
 [npm.react-is]
 owners = ["acdlite", "brianvaughn", "fb", "gaearon", "lunaruan", "sebmarkbage", "sophiebits", "threepointone", "trueadm"]
-downloads = 500373276
+downloads = 458385123
 
 [npm."reflect.getprototypeof"]
 owners = ["ljharb"]
-downloads = 119368001
+downloads = 107627418
 
 [npm."regexp.prototype.flags"]
 owners = ["ljharb"]
-downloads = 135629241
+downloads = 122788449
 
 [npm.rehype-slug]
 owners = ["wooorm", "kmck"]
-downloads = 5967438
+downloads = 5593046
 
 [npm.remark-directive]
 owners = ["johno", "wooorm", "remcohaszing"]
-downloads = 7087223
+downloads = 6867209
 
 [npm.remark-frontmatter]
 owners = ["johno", "wooorm"]
-downloads = 9318402
+downloads = 8607130
 
 [npm.remark-gfm]
 owners = ["johno", "wooorm", "remcohaszing"]
-downloads = 76938145
+downloads = 70674105
 
 [npm.remark-parse]
 owners = ["johno", "wooorm"]
-downloads = 88116030
+downloads = 80727412
 
 [npm.remark-rehype]
 owners = ["johno", "wooorm", "remcohaszing"]
-downloads = 75353124
+downloads = 68903131
 
 [npm.remark-stringify]
 owners = ["johno", "wooorm"]
-downloads = 75641697
+downloads = 69597560
 
 [npm.resolve]
 owners = ["ljharb"]
-downloads = 324501090
+downloads = 298123708
 
 [npm.resolve-from]
 owners = ["sindresorhus"]
-downloads = 325296564
+downloads = 297924301
 
 [npm.resolve-pkg-maps]
 owners = ["hirokiosame"]
-downloads = 146005471
+downloads = 133339585
 
 [npm.reusify]
 owners = ["matteo.collina"]
-downloads = 191182261
+downloads = 174191391
 
 [npm.run-parallel]
 owners = ["feross"]
-downloads = 176474892
+downloads = 159669186
 
 [npm.safe-array-concat]
 owners = ["ljharb"]
-downloads = 126490081
+downloads = 114067013
 
 [npm.safe-push-apply]
 owners = ["ljharb"]
-downloads = 115932030
+downloads = 104437380
 
 [npm.safe-regex-test]
 owners = ["ljharb"]
-downloads = 145291304
+downloads = 131719235
 
 [npm.scheduler]
 owners = ["fb", "react-bot"]
-downloads = 286810890
+downloads = 265572364
 
 [npm.semver]
-owners = ["saquibkhan", "npm-cli-ops", "reggi", "owlstronaut"]
-downloads = 1231205652
+owners = ["saquibkhan", "npm-cli-ops", "reggi", "martinrrm"]
+downloads = 1136445200
 
 [npm.server-only]
 owners = ["sebmarkbage"]
-downloads = 36183134
+downloads = 32276886
 
 [npm.set-function-length]
 owners = ["ljharb"]
-downloads = 155981929
+downloads = 141479435
 
 [npm.set-function-name]
 owners = ["jfsiii", "ljharb"]
-downloads = 127901430
+downloads = 115343811
 
 [npm.set-proto]
 owners = ["ljharb"]
-downloads = 115867531
+downloads = 104361644
 
 [npm.sharp]
 owners = ["lovell"]
-downloads = 171932863
+downloads = 157823953
 
 [npm.shebang-command]
 owners = ["kevva"]
-downloads = 349115549
+downloads = 330857547
 
 [npm.shebang-regex]
 owners = ["sindresorhus"]
-downloads = 348658403
+downloads = 330315591
 
 [npm.side-channel]
 owners = ["ljharb"]
-downloads = 266708812
+downloads = 249187426
 
 [npm.side-channel-list]
 owners = ["ljharb"]
-downloads = 249177599
+downloads = 232673019
 
 [npm.side-channel-map]
 owners = ["ljharb"]
-downloads = 235520347
+downloads = 220421879
 
 [npm.side-channel-weakmap]
 owners = ["ljharb"]
-downloads = 235515144
+downloads = 220414740
 
 [npm.source-map-js]
 owners = ["7rulnik"]
-downloads = 318081785
+downloads = 299847920
 
 [npm.space-separated-tokens]
 owners = ["wooorm"]
-downloads = 91838927
+downloads = 84841702
 
 [npm.stable-hash]
 owners = ["quietshu"]
-downloads = 52201716
+downloads = 45609058
 
 [npm.stop-iteration-iterator]
 owners = ["ljharb"]
-downloads = 120731054
+downloads = 108784009
 
 [npm."string.prototype.includes"]
 owners = ["mathias", "nicolo-ribaudo"]
-downloads = 63519953
+downloads = 55615645
 
 [npm."string.prototype.matchall"]
 owners = ["ljharb"]
-downloads = 90171626
+downloads = 81414171
 
 [npm."string.prototype.repeat"]
 owners = ["mathias", "nicolo-ribaudo"]
-downloads = 76794483
+downloads = 68136594
 
 [npm."string.prototype.trim"]
 owners = ["ljharb"]
-downloads = 127945313
+downloads = 115616428
 
 [npm."string.prototype.trimend"]
 owners = ["khaledelansari", "ljharb"]
-downloads = 132128015
+downloads = 119824126
 
 [npm."string.prototype.trimstart"]
 owners = ["khaledelansari", "ljharb"]
-downloads = 128857316
+downloads = 116840867
 
 [npm.stringify-entities]
 owners = ["wooorm"]
-downloads = 85134272
+downloads = 79446198
 
 [npm.strip-bom]
 owners = ["sindresorhus"]
-downloads = 221993591
+downloads = 203317954
 
 [npm.strip-json-comments]
 owners = ["sindresorhus"]
-downloads = 292392164
-
-[npm.style-to-js]
-owners = ["remarkablemark"]
-downloads = 62916609
+downloads = 264152989
 
 [npm.style-to-object]
 owners = ["remarkablemark"]
-downloads = 81742305
+downloads = 75324048
 
 [npm.styled-jsx]
 owners = ["rauchg", "timneutkens", "vercel-release-bot"]
-downloads = 88904216
+downloads = 78369162
 
 [npm.supports-color]
 owners = ["qix", "sindresorhus"]
-downloads = 684940987
+downloads = 638160378
 
 [npm.supports-preserve-symlinks-flag]
 owners = ["ljharb"]
-downloads = 197964126
+downloads = 181380679
 
 [npm.tailwindcss]
 owners = ["malfaitrobin", "adamwathan", "reinink"]
-downloads = 190135318
+downloads = 174803994
 
 [npm.tapable]
 owners = ["15000621931", "ev1stensberg", "__hai", "sokra", "avivkeller", "evilebottnawi"]
-downloads = 199606187
+downloads = 184485654
 
 [npm.tinyglobby]
 owners = ["superchupu"]
-downloads = 317170004
+downloads = 293241683
 
 [npm.to-regex-range]
 owners = ["doowb", "jonschlinkert"]
-downloads = 222114589
+downloads = 204074145
 
 [npm.trim-lines]
 owners = ["wooorm"]
-downloads = 82306652
+downloads = 76243299
 
 [npm.trough]
 owners = ["wooorm"]
-downloads = 90605733
+downloads = 83368116
 
 [npm.ts-api-utils]
 owners = ["joshuakgoldberg"]
-downloads = 179024603
+downloads = 162894644
 
 [npm.tsconfig-paths]
 owners = ["zlafil", "johkah", "dividstefansvensson", "erieng", "johankristiansson", "adam.luotonen", "jonaskello", "jontem", "bjolind", "geon", "marsve", "henbr", "josef.dagson", "oskdah", "cspotcode"]
-downloads = 164542739
+downloads = 149062120
 
 [npm.tslib]
 owners = ["typescript-bot", "weswigham", "sanders_n", "andrewbranch", "minestarks", "rbuckton", "sheetalkamat", "typescript-deploys"]
-downloads = 682964001
+downloads = 638342247
 
 [npm.tsx]
 owners = ["hirokiosame"]
-downloads = 146175969
+downloads = 134833877
 
 [npm.turbo]
 owners = ["vercel-release-bot", "turbobot"]
-downloads = 48341240
+downloads = 44870500
 
 [npm.type-check]
 owners = ["gkz"]
-downloads = 200495528
+downloads = 184637347
 
 [npm.typed-array-buffer]
 owners = ["ljharb"]
-downloads = 134869039
+downloads = 121987374
 
 [npm.typed-array-byte-length]
 owners = ["ljharb"]
-downloads = 124131163
+downloads = 111978308
 
 [npm.typed-array-byte-offset]
 owners = ["ljharb"]
-downloads = 126858383
+downloads = 114741634
 
 [npm.typed-array-length]
 owners = ["ljharb"]
-downloads = 127667472
+downloads = 115238777
 
 [npm.typescript]
 owners = ["typescript-bot", "weswigham", "sanders_n", "andrewbranch", "sheetalkamat", "typescript-deploys", "jakebailey"]
-downloads = 450984480
+downloads = 419159481
 
 [npm.typescript-eslint]
 owners = ["jameshenry", "bradzacher"]
-downloads = 122761203
+downloads = 112433034
 
 [npm.unbox-primitive]
 owners = ["ljharb"]
-downloads = 127964963
+downloads = 115824523
 
 [npm.undici-types]
 owners = ["matteo.collina", "ethan_arrowood"]
-downloads = 526097755
+downloads = 495497158
 
 [npm.unified]
 owners = ["remcohaszing", "wooorm"]
-downloads = 96596617
+downloads = 88814183
 
 [npm.unist-util-is]
 owners = ["wooorm", "kmck"]
-downloads = 111063767
+downloads = 102707266
 
 [npm.unist-util-position]
 owners = ["wooorm", "kmck"]
-downloads = 88227799
+downloads = 81536052
 
 [npm.unist-util-stringify-position]
 owners = ["wooorm", "kmck"]
-downloads = 109966328
+downloads = 101241574
 
 [npm.unist-util-visit]
 owners = ["wooorm", "kmck"]
-downloads = 113171337
+downloads = 105193822
 
 [npm.unist-util-visit-parents]
 owners = ["wooorm", "kmck"]
-downloads = 113080796
+downloads = 105244982
 
 [npm.unrs-resolver]
 owners = ["jounqin"]
-downloads = 86980282
+downloads = 77768543
 
 [npm.update-browserslist-db]
 owners = ["ai"]
-downloads = 267708920
+downloads = 249084619
 
 [npm.uri-js]
 owners = ["garycourt"]
-downloads = 212608136
+downloads = 195482232
 
 [npm.util-deprecate]
 owners = ["tootallnate"]
-downloads = 225277306
+downloads = 210986509
 
 [npm.vfile]
 owners = ["wooorm"]
-downloads = 103143817
+downloads = 94975511
 
 [npm.vfile-message]
 owners = ["wooorm"]
-downloads = 104869679
+downloads = 96758756
 
 [npm.which]
 owners = ["isaacs"]
-downloads = 501924638
+downloads = 470165568
 
 [npm.which-boxed-primitive]
 owners = ["ljharb"]
-downloads = 132350788
+downloads = 119510051
 
 [npm.which-builtin-type]
 owners = ["ljharb"]
-downloads = 119252439
+downloads = 107513813
 
 [npm.which-collection]
 owners = ["ljharb"]
-downloads = 124689006
+downloads = 112385896
 
 [npm.which-typed-array]
 owners = ["ljharb"]
-downloads = 161302992
+downloads = 146359183
 
 [npm.word-wrap]
 owners = ["jonschlinkert", "doowb"]
-downloads = 187274665
+downloads = 172151015
 
 [npm.yallist]
 owners = ["isaacs"]
-downloads = 444918323
+downloads = 408832030
 
 [npm.yaml]
 owners = ["eemeli"]
-downloads = 330301968
+downloads = 312345905
 
 [npm.yocto-queue]
 owners = ["sindresorhus"]
-downloads = 279716274
+downloads = 257690603
 
 [npm.zod]
 owners = ["colinhacks"]
-downloads = 470598451
+downloads = 438523831
 
 [npm.zod-validation-error]
 owners = ["jmike", "dnlytras", "nikoskalogridis", "thanoskrg"]
-downloads = 81901789
+downloads = 73816438
 
 [npm.zwitch]
 owners = ["wooorm"]
-downloads = 96379648
-
-[advisories.GHSA-g3hv-75wg-m249]
-summary = "minimatch has potential denial of service via globparts amplification"
-affects = ["npm minimatch 10.2.6"]
+downloads = 89069444
 
 [advisories.RUSTSEC-2026-0543]
 summary = "chrono is unmaintained"

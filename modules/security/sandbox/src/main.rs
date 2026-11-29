@@ -322,15 +322,24 @@ developer_tools = true
         assert!(home.read_home && home.read.is_empty() && home.net == Net::Closed);
         assert_eq!(home.write, [PathBuf::from(w)]);
         assert!(home.hide.contains(&PathBuf::from(h)));
-        // The network as it is: its own mode, every localhost port with it.
-        let host = run_sandbox(&["--network.mode", "host", "--internet.hosts", "*"]);
-        assert!(matches!(
-            host.net,
-            Net::Host {
-                localhost: false,
-                ..
+        // The network as it is: its own mode, every localhost port with it,
+        // and refused on a cloud's machine, where it's the cloud's network.
+        let host = ["lnk", "sandbox", "run", "--network.mode", "host"];
+        let host = [&host[..], &["--internet.hosts", "*", "--", "sh"]].concat();
+        let (opening, _) = run_of(&host);
+        match link_sandbox_proxy::lan::on_cloud() {
+            false => assert!(matches!(
+                opening.opened("same").unwrap().sandbox.net,
+                Net::Host {
+                    localhost: false,
+                    ..
+                }
+            )),
+            true => {
+                let err = format!("{:#}", opening.opened("same").err().unwrap());
+                assert!(err.contains("isn't taken on a cloud's machine"), "{err}");
             }
-        ));
+        }
     }
 
     #[test]

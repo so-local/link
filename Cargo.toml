@@ -367,7 +367,6 @@ windows-sys = "ring 0.17 asks for 0.52, on Windows"
 # from outside Link.
 [workspace.metadata.advisories]
 RUSTSEC-2026-0543 = "chrono is unmaintained: serde_with (ACP's schema) locks it for a feature Link never builds, so Link never runs it; Link's times are jiff's"
-GHSA-g3hv-75wg-m249 = "minimatch 3.1.5 and 10.2.6, pinned to ^3 by eslint and to ^10 by typescript-estree, match only our own lint globs; the fix is in 11, which neither accepts"
 
 # The npm scopes and maintainers whose packages are first-party, and why.
 # The repository checks judge every other npm package by its downloads

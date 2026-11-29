@@ -380,9 +380,17 @@ impl Browser {
             "--".into(),
             "/bin/sh".into(),
             "-c".into(),
-            "exec \"$0\" --proxy-server=\"$HTTPS_PROXY\" \"$@\" 3<&0 4>&1 0</dev/null 1>/dev/null"
+            // Its crash reporter's folder, `$1`, in its profile: Google
+            // Chrome reads it from `BREAKPAD_DUMP_LOCATION` alone.
+            "BREAKPAD_DUMP_LOCATION=\"$1\"; export BREAKPAD_DUMP_LOCATION; shift; \
+             exec \"$0\" --proxy-server=\"$HTTPS_PROXY\" \"$@\" 3<&0 4>&1 0</dev/null 1>/dev/null"
                 .into(),
             real.display().to_string(),
+            self.config
+                .profile
+                .join(&crate::settings::get().crash_reports)
+                .display()
+                .to_string(),
             "--headless".into(),
             "--remote-debugging-pipe".into(),
             format!("--user-data-dir={}", self.config.profile.display()),

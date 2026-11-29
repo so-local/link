@@ -33,6 +33,12 @@ close_ms = 5000
 end_ms = 5000
 end_poll_ms = 50
 
+# The folder in the browser's profile where its crash reporter keeps
+# what it collects. Google Chrome starts its crash reporter whatever
+# `--user-data-dir` says, in a folder under your home by default, which
+# the sandbox doesn't let it write, so it stops before opening a page.
+crash_reports = "Crash Reports"
+
 # The window's size in pixels, which a screenshot is.
 width = 1280
 height = 800

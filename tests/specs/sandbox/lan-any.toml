@@ -9,6 +9,10 @@ hosts = ["*"]
 [spec.commands]
 toolchains = ["shell"]
 
+# A cloud's machine refuses `*` (invalid-lan-star-on-cloud.toml).
+[run]
+off_cloud = true
+
 [expect]
 reaches = ["10.255.255.1:80"]
 refused = [

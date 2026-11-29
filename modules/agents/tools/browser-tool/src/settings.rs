@@ -18,6 +18,8 @@ pub(crate) struct Settings {
     close_ms: u64,
     end_ms: u64,
     end_poll_ms: u64,
+    /// The folder in the profile where the crash reporter writes.
+    pub crash_reports: String,
     /// The window's size in pixels, which a screenshot is.
     pub width: u32,
     pub height: u32,

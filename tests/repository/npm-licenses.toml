@@ -43,4 +43,5 @@
 "lightningcss-win32-x64-msvc" = "MPL-2.0 CSS build tool, used unmodified at build time"
 "axe-core" = "MPL-2.0 accessibility checker, a development tool used unmodified"
 "minimatch" = "BlueOak-1.0.0, a permissive license, in a linter's dependencies"
+"@isaacs/nonrecursive-glob-match" = "BlueOak-1.0.0, a permissive license, minimatch's own dependency by its author, in a linter's dependencies"
 "argparse" = "Python-2.0, a permissive license, in a linter's dependencies"

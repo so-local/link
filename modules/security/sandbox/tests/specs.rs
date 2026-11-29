@@ -34,6 +34,11 @@ struct Run {
     /// Run as on a cloud's machine (`LNK_TEST_ON_CLOUD=1`).
     #[serde(default)]
     cloud: bool,
+    /// Needs a machine that isn't a cloud's, as nothing makes a cloud's
+    /// machine not one: skipped through its gate on one, where a case
+    /// with `cloud` holds what it's refused.
+    #[serde(default)]
+    off_cloud: bool,
     /// Folders in its home before it runs (`~/app`), as a stage before
     /// it, or a setup outside any sandbox, left them.
     #[serde(default)]
@@ -106,6 +111,16 @@ fn sandbox(dir: &Path, args: &[String], cloud: bool) -> std::process::Output {
 /// What's wrong with how `case` came out, if anything; None when it's
 /// skipped (it needs the sandbox, which can't run here).
 fn run(name: &str, case: &Case, sandboxed: bool) -> Option<String> {
+    if case.run.off_cloud
+        && link_sandbox_proxy::lan::on_cloud()
+        && !link_test_kit::gate::lacks(
+            "a machine that isn't a cloud's",
+            format_args!("{name} is a machine's own network, which a cloud's refuses"),
+            None,
+        )
+    {
+        return None;
+    }
     came_out(&folder(name), case, sandboxed)
 }
 

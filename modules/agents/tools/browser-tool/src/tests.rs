@@ -255,6 +255,22 @@ fn the_browser_runs_without_extensions_or_the_systems_keychain() {
     }
 }
 
+/// The browser's crash reporter writes in its profile, the one folder
+/// its sandbox lets it write, never the folder under the home Google
+/// Chrome picks by itself.
+#[test]
+fn the_crash_reporter_writes_in_the_profile() {
+    let args = browser(&[]).argv(Path::new("/opt/chromium/chrome"));
+    let at = args
+        .iter()
+        .rposition(|a| a == "/opt/chromium/chrome")
+        .unwrap();
+    let script = args[..at].last().unwrap();
+    assert!(script.contains("export BREAKPAD_DUMP_LOCATION"), "{script}");
+    assert_eq!(args[at + 1], "/nowhere/Browser/Crash Reports");
+    assert_eq!(args[at + 2], "--headless");
+}
+
 /// The browser reaches the internet hosts the agent does, and none when
 /// it reaches none: never every host.
 #[test]
