@@ -7,7 +7,6 @@ use.
 ```sh
 curl -fsSL https://local.link/install.sh | sh
 lnk up
-lnk upgrade
 ```
 
 ## What You Need
@@ -16,25 +15,33 @@ You need macOS on Apple Silicon or Intel, or Linux on x86_64 or arm64,
 and OpenSSH 8.1 or newer, which macOS and most Linux have already. It's
 free, and installing needs no account.
 
-## Install
+## Install `lnk`
 
-The installer puts `lnk` in `~/.lnk/exec/bin` after checking the release's
-signature with `ssh-keygen`. It leaves your shell's settings alone and
+**The installer puts `lnk` alone in `~/.lnk/exec/bin`.** It first checks
+Local Link's signature on the release with `ssh-keygen`, and it installs
+nothing that fails a check. It leaves your shell's settings alone and
 prints the line for your shell to add if that folder isn't on your
-`PATH`. To choose a version, set `LNK_VERSION` on the install line:
+`PATH`. Your first `lnk` command then records this
+[installation](../../../packages/machine/docs/config/installation.md),
+Local Link under your user, with an ID that every upgrade keeps.
+
+### Choose a Version or a Folder
+
+`LNK_VERSION` installs a version other than the latest, as in
 `curl -fsSL https://local.link/install.sh | LNK_VERSION=0.0.1 sh`.
-
-### Another Folder
-
 `LNK_INSTALL_DIR` chooses another folder, one you can write, since `lnk`
-installs its modules beside itself; the installer says so before it
-downloads anything if you can't. Installed over an older `lnk`, it says
-which modules are the older release's, and `lnk upgrade` brings them
-and your files up to date.
-[Files and Variables](../../../core/cli/docs/more/architecture/files.md#installsh) lists every
-variable, and [Install `lnk`](../developing/setup/install.md) covers
-installing from source, or switching between a release and a source
-build.
+installs its modules beside itself. The installer says so before it
+downloads anything if you can't. The installer runs before `lnk` exists,
+so [Files and Variables](../../../core/cli/docs/more/architecture/files.md#installsh)
+lists its variables, not [`lnk variable list`](../../../core/cli/docs/config/variables.md#list-a-commands-variables).
+
+### Over an Older `lnk`
+
+Installed over an older `lnk`, the installer says which modules are the
+older release's, and [`lnk upgrade`](guide.md#upgrade) brings them and
+your files up to date. [Install `lnk`](../developing/setup/install.md)
+covers installing from source, or switching between a release and a
+source build.
 
 ## Pick Your Modules
 
@@ -57,8 +64,8 @@ lnk mod add slack
 Link, is `lnk mod add`'s. Only `lnk up` asks when you name none.
 Run it again any time to add more. If you run a command whose module isn't
 installed, `lnk` offers to install it. The [Modules Guide](guide.md#what-each-choice-installs)
-lists which modules each choice installs, and how to add, update and
-remove them.
+goes on from here: which modules each choice installs, how to add and
+remove one, how to upgrade, and how to uninstall.
 
 ## More About It
 

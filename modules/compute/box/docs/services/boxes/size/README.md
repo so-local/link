@@ -11,7 +11,8 @@ the other matches. Pass the same flags or file you plan to use when you
 create the box, so the preview shows your real choice.
 
 ```sh
-lnk box size list aws|gcp --machine.cpus 4 --machine.memory.min "8 GB" --machine.memory.max "16 GB"
+lnk box size list aws --machine.cpus 4 --machine.memory.min "8 GB" --machine.memory.max "16 GB"
+lnk box size list gcp --machine.cpus 4 --machine.memory.min "8 GB" --machine.memory.max "16 GB"
 ```
 
 ## Preview a Saved Box Specification
@@ -22,5 +23,6 @@ you may set. A preview does not promise that the provider will still have
 capacity when you create the box.
 
 ```sh
-lnk box size list aws|gcp --spec web.toml
+lnk box size list aws --spec web.toml
+lnk box size list gcp --spec web.toml
 ```

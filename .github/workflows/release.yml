@@ -6,7 +6,7 @@
 # publishes it as v<version>, the latest release of the public
 # so-local/link-releases repo. Signed public releases run only in the
 # canonical source repository: QA mirrors and forks never enter the
-# signing flow. Link's agents, each folder of agents/ready-made/ packed into
+# signing flow. Link's agents, each folder of agents/readymade/ packed into
 # link-<agent>.tar.gz by the bundle before its seal, go on the same release.
 # Users install with
 #   curl -fsSL https://local.link/install.sh | sh

@@ -74,8 +74,8 @@ documentation says.
 ## Use it from your agent
 
 [`lnk agent start`](../../../../agent/docs/agents/README.md#start-your-agent) [offers the models running here](../../../../agent/docs/agents/models/agent/README.md), or the recommended one
-to install, so your agent needs no credential. An embedding model lets your
-agent's [memory](../../../../tools/memory-tool/docs/agents/tools/memory/guide.md#search-by-meaning)
+to install, so your agent needs no API key. An embedding model lets your
+agent's [memory](../../../../tools/memory-tool/docs/agents/tools/memory/README.md#search-by-meaning-later)
 find a note by what it means, not only its words.
 
 ```sh

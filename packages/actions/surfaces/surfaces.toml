@@ -71,6 +71,18 @@ hub-hook = "Every Module's Commands"
 domains = ["modules", "interop"]
 domain-hook = "Each Module of One Domain"
 variables = "docs/more/reference/variables.md"
+# A tool's functions page, in the folder of its section's page
+# (module.toml's [documentation]): every call its program offers a model.
+functions = "functions.md"
+# A section's page in its folder, which links the functions page.
+section = "README.md"
+# The module whose program serves every module's commands offered to an
+# agent as tools (`lnk mcp`), rather than calls of its own: its functions
+# page lists those commands as its server gives them.
+commands-server = "mcp"
+# The page saying what an MCP call answers, `core.mcp`, from the
+# workspace's root: every function links it rather than saying it again.
+mcp-answers = "packages/types/docs/more/developing/modules/catalog/shared-types.md#the-shapes"
 # A word of a name a heading writes out in full, as the docs' prose
 # does: the command line's `spec` is a heading's Specification.
 spelled-out = { spec = "Specification", specs = "Specifications" }

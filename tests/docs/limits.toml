@@ -31,6 +31,17 @@ exempt = [
     "duplicates", "depth", "item-length", "thin-section", "clicks", "average-clicks",
 ]
 
+# The tool functions pages link-actions-surfaces writes from the
+# declarations, beside each tool's section page: each call one heading,
+# its description exactly as the model receives it, however long, said
+# again in its JSON, and its facts and arguments beneath.
+[function-pages]
+folder = "docs/agents/tools"
+exempt = [
+    "markdown-lines", "headings", "heading-paragraph", "one-paragraph", "paragraph-length",
+    "history", "duplicates", "depth", "item-length", "thin-section", "clicks", "average-clicks",
+]
+
 # What lnk-docs-survey reports as near copies: paragraphs of at least
 # near_length characters sharing near_overlap of their near_run-word runs.
 [survey]

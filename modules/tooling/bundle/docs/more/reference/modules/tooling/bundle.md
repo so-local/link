@@ -44,7 +44,7 @@ It answers `bundle.contents`.
 
 ### `lnk bundle signer create`
 
-Make a signer of your own, kept in the Safe, to sign bundles by its name
+Make a signer of your own, kept in Link Safe, to sign bundles by its name
 
 ```usage
 lnk bundle signer create <name> [--json]
@@ -54,7 +54,7 @@ It takes `--json`, boolean: Print the answer as JSON for other programs. It take
 
 ### `lnk bundle signer show`
 
-Show a signer of your own: its folder in the Safe and the line a machine trusts it by
+Show a signer of your own: its folder in Link Safe and the line a machine trusts it by
 
 ```usage
 lnk bundle signer show <name> [--json]

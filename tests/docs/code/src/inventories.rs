@@ -9,6 +9,7 @@ use link_docs_check::{Finding, Tree, fail};
 mod command_names;
 mod contribute_here;
 mod credentials;
+mod tool_lists;
 
 /// An inventory's entries, each with the files that declare it.
 pub type Items = BTreeMap<String, BTreeSet<PathBuf>>;
@@ -179,9 +180,9 @@ fn catalogs(tree: &Tree) -> Result<Vec<Inventory>, String> {
         };
         let kind = format!("{:?}", location.kind()).to_lowercase();
         let owner = if owner == "link" {
-            "Link's own".to_owned()
+            "Local Link's own".to_owned()
         } else {
-            format!("{owner}'")
+            owner.to_owned()
         };
         entry(
             &mut layout,
@@ -191,7 +192,7 @@ fn catalogs(tree: &Tree) -> Result<Vec<Inventory>, String> {
     }
     entry(
         &mut layout,
-        "`~/.lnk/safe/map.toml`: control, Link's own, never mapped".to_owned(),
+        "`~/.lnk/safe/map.toml`: control, Local Link's own, never mapped".to_owned(),
         &layout_source,
     );
     Ok(vec![
@@ -220,6 +221,16 @@ fn catalogs(tree: &Tree) -> Result<Vec<Inventory>, String> {
             Some(contribute_here::PAGE),
             contribute_here::catalog(tree),
         ),
+        (
+            "toolchains",
+            Some(tool_lists::TOOLCHAINS_PAGE),
+            tool_lists::toolchains(tree)?,
+        ),
+        (
+            "code-servers",
+            Some(tool_lists::SERVERS_PAGE),
+            tool_lists::servers(tree)?,
+        ),
     ])
 }
 
@@ -242,7 +253,13 @@ fn render(kind: &str, page: &Path, items: &Items) -> String {
     for (name, sources) in items {
         let name = if matches!(
             kind,
-            "specs" | "spec-parts" | "credentials" | "layout" | "contribute-here"
+            "specs"
+                | "spec-parts"
+                | "credentials"
+                | "layout"
+                | "contribute-here"
+                | "toolchains"
+                | "code-servers"
         ) {
             name.clone()
         } else if kind == "command-aliases" {
@@ -256,8 +273,8 @@ fn render(kind: &str, page: &Path, items: &Items) -> String {
             block += &contribute_here::line(&name, page, source);
             continue;
         }
-        if kind == "layout" {
-            // One source, layout.toml, linked once above the list.
+        if matches!(kind, "layout" | "toolchains" | "code-servers") {
+            // One source, its declaration, linked once above the list.
             block += &format!("- {name}\n");
             continue;
         }
@@ -311,6 +328,21 @@ pub fn updates(tree: &Tree) -> Result<Vec<Update>, String> {
             .ok_or_else(|| format!("{}: inventory page missing", path.display()))?;
         let text = replace(old, kind, &render(kind, &path, &items))?;
         pages.insert(path, text);
+    }
+    for block in tool_lists::limits(tree)? {
+        let old = pages
+            .get(&block.page)
+            .map(String::as_str)
+            .or_else(|| tree.text(&block.page))
+            .ok_or_else(|| format!("{}: inventory page missing", block.page.display()))?;
+        let kind = &block.kind;
+        let framed = format!(
+            "<!-- inventory:{kind}:start -->\n\n{}\n\n<!-- inventory:{kind}:end -->",
+            block.body
+        );
+        let text =
+            replace(old, kind, &framed).map_err(|e| format!("{}: {e}", tree.shown(&block.page)))?;
+        pages.insert(block.page, text);
     }
     Ok(pages
         .into_iter()

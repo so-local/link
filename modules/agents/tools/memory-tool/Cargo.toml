@@ -1,7 +1,7 @@
 [package]
 authors.workspace = true
 name = "link-memory-tool"
-description = "Link Memory (`lnk-memory-tool`) runs locally and lets an agent search, read, and list its folder with no credential"
+description = "Link Memory (`lnk-memory-tool`) runs locally and lets an agent search, read, and list its folder with no API key"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -750,12 +750,12 @@ mod tests {
         for folder in [
             &dist,
             &programs,
-            &archives.join("coach"),
+            &archives.join("fitness-coach"),
             &archives.join("notes"),
         ] {
             std::fs::create_dir_all(folder).unwrap();
         }
-        std::fs::write(archives.join("coach/archive.toml"), "schema = 1\n").unwrap();
+        std::fs::write(archives.join("fitness-coach/archive.toml"), "schema = 1\n").unwrap();
         let host = "x86_64-unknown-linux-musl";
         // A stand-in lnk that writes what `archive export --to` names, if
         // the bundle's other program for this host is beside it.
@@ -781,8 +781,8 @@ mod tests {
             .unwrap();
         }
         let packed = pack_archives(&archives, &dist, host, root).unwrap();
-        assert_eq!(packed, ["link-coach.tar.gz"]);
-        assert!(dist.join("link-coach.tar.gz").is_file());
+        assert_eq!(packed, ["link-fitness-coach.tar.gz"]);
+        assert!(dist.join("link-fitness-coach.tar.gz").is_file());
         assert!(
             !dist.join("link-notes.tar.gz").exists(),
             "no archive.toml, no archive"

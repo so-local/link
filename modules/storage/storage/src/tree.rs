@@ -296,9 +296,9 @@ mod tests {
 
     #[test]
     fn draws_like_tree() {
-        let text = render(&rows(), &clouds(), "~/Link/Files", "", None, false);
+        let text = render(&rows(), &clouds(), "~/Link/Drive", "", None, false);
         let expected = "\
-[✗✗  15.0 KB]  ~/Link/Files  (1 offloaded, 1 not pushed)
+[✗✗  15.0 KB]  ~/Link/Drive  (1 offloaded, 1 not pushed)
 ├── [✗✗      2 B]  notes.txt  (not pushed)
 └── [✓?  15.0 KB]  photos/  (1 offloaded)
     ├── [✓✓   9.0 KB]  2019/  (1 offloaded)
@@ -315,7 +315,7 @@ One mark per cloud (aws, gcp): ✓ checked  A checked, archive tier  ? not check
 
     #[test]
     fn limits_the_depth() {
-        let text = render(&rows(), &clouds(), "~/Link/Files", "", Some(1), false);
+        let text = render(&rows(), &clouds(), "~/Link/Drive", "", Some(1), false);
         assert!(text.contains("└── [✓?  15.0 KB]  photos/  (1 offloaded)\n\n"));
         assert!(!text.contains("2019"));
         // The totals still count everything.

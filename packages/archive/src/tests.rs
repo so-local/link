@@ -102,8 +102,8 @@ fn write(path: &Path, text: &str) {
     std::fs::write(path, text).unwrap();
 }
 
-/// The folder of the thing named programmer, from its location's root.
-const PROGRAMMER: &str = "Agents/programmer";
+/// The folder of the thing named coder, from its location's root.
+const CODER: &str = "Agents/coder";
 /// Its memory notes, its home's notes, and its skill, in its folder.
 const NOTES: &str = "agent/memory/notes.md";
 const HOME_NOTES: &str = "home/notes.txt";
@@ -169,72 +169,61 @@ impl Ask for Script {
 
 #[test]
 fn a_selection_is_a_kind_and_a_name_split_one_way() {
-    let programmer = sel("agent.programmer");
-    assert_eq!(
-        (programmer.kind(), programmer.name()),
-        ("agent", "programmer")
-    );
-    assert_eq!(programmer.to_string(), "agent.programmer");
+    let coder = sel("agent.coder");
+    assert_eq!((coder.kind(), coder.name()), ("agent", "coder"));
+    assert_eq!(coder.to_string(), "agent.coder");
     for bad in [
-        "programmer",
+        "coder",
         "agent.co.der",
         "agent.",
-        ".programmer",
-        "agent.Programmer",
+        ".coder",
+        "agent.Coder",
         "agent.all",
-        "Agent.programmer",
+        "Agent.coder",
     ] {
         assert!(Selection::parse(bad).is_err(), "{bad}");
     }
-    let picks = parse_picks("agent.programmer=agent.my-programmer,agent.work").unwrap();
-    assert_eq!(picks[0].to.as_deref(), Some("my-programmer"));
+    let picks = parse_picks("agent.coder=agent.my-coder,agent.work").unwrap();
+    assert_eq!(picks[0].to.as_deref(), Some("my-coder"));
     assert_eq!(picks[1].to, None);
-    assert!(parse_picks("agent.programmer=box.programmer").is_err());
-    assert!(parse_picks("agent.programmer,agent.programmer").is_err());
-    assert!(parse_picks("agent.programmer=agent.work,agent.work").is_err());
+    assert!(parse_picks("agent.coder=box.coder").is_err());
+    assert!(parse_picks("agent.coder,agent.coder").is_err());
+    assert!(parse_picks("agent.coder=agent.work,agent.work").is_err());
 }
 
 #[test]
 fn an_agent_exported_and_imported_is_a_copy_named_as_chosen() {
     let dir = TempDir::new("archive-round");
     let (here, there) = (machine(&dir, "here"), machine(&dir, "there"));
-    agent(&here, "programmer");
+    agent(&here, "coder");
     let owner = Fake::default();
-    let out = default_name(&here, &[sel("agent.programmer")], "2026-11-10");
-    assert_eq!(out, here.link.join("Archive/programmer.tar.gz"));
-    let exported = export_one(&here, &owner, "programmer", &out).unwrap();
+    let out = default_name(&here, &[sel("agent.coder")], "2026-11-10");
+    assert_eq!(out, here.link.join("Archive/coder.tar.gz"));
+    let exported = export_one(&here, &owner, "coder", &out).unwrap();
     // notes.txt, SKILL.md and agent.toml.
-    assert_eq!(exported.things, [(sel("agent.programmer"), 30)]);
+    assert_eq!(exported.things, [(sel("agent.coder"), 30)]);
     let manifest = read_manifest(&out).unwrap();
     assert_eq!(manifest.map["link.agents"], "Agents");
     assert_eq!(manifest.map["link.agent-settings"], "Safe/Agents");
-    assert!(manifest.things.contains_key("agent.programmer"));
+    assert!(manifest.things.contains_key("agent.coder"));
     assert_eq!(manifest.deleted, None);
 
-    let picks = parse_picks("agent.programmer=agent.my-programmer").unwrap();
+    let picks = parse_picks("agent.coder=agent.my-coder").unwrap();
     let imported = import(&out, &there, Some(&picks), &owner, None).unwrap();
-    assert_eq!(imported.things[0].name, "my-programmer");
-    assert_eq!(
-        imported.things[0].next,
-        "lnk agent start --agent my-programmer"
-    );
-    let own = there.link.join("Agents/my-programmer");
+    assert_eq!(imported.things[0].name, "my-coder");
+    assert_eq!(imported.things[0].next, "lnk agent start --agent my-coder");
+    let own = there.link.join("Agents/my-coder");
     assert_eq!(
         std::fs::read_to_string(own.join("home/notes.txt")).unwrap(),
         "notes"
     );
     assert!(own.join("agent/memory").is_dir());
-    assert!(
-        there
-            .link
-            .join("Safe/Agents/my-programmer/agent.toml")
-            .is_file()
-    );
+    assert!(there.link.join("Safe/Agents/my-coder/agent.toml").is_file());
     assert!(
         owner
             .asked
             .borrow()
-            .contains(&"adopt my-programmer was programmer".to_string())
+            .contains(&"adopt my-coder was coder".to_string())
     );
     // Staged in ~/.lnk, and nothing left there.
     let staging = there.staging();
@@ -247,19 +236,19 @@ fn an_agent_exported_and_imported_is_a_copy_named_as_chosen() {
 fn the_same_state_writes_the_same_archive_anywhere() {
     let dir = TempDir::new("archive-same");
     let (one, two) = (machine(&dir, "one"), machine(&dir, "two"));
-    agent(&one, "programmer");
-    agent(&two, "programmer");
+    agent(&one, "coder");
+    agent(&two, "coder");
     // Another time on one machine's file, which no archive carries.
     std::fs::File::options()
         .write(true)
-        .open(two.link.join(PROGRAMMER).join(HOME_NOTES))
+        .open(two.link.join(CODER).join(HOME_NOTES))
         .unwrap()
         .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1000))
         .unwrap();
     let owner = Fake::default();
     let (a, b) = (dir.join("a.tar.gz"), dir.join("b.tar.gz"));
-    export_one(&one, &owner, "programmer", &a).unwrap();
-    export_one(&two, &owner, "programmer", &b).unwrap();
+    export_one(&one, &owner, "coder", &a).unwrap();
+    export_one(&two, &owner, "coder", &b).unwrap();
     assert_eq!(std::fs::read(a).unwrap(), std::fs::read(b).unwrap());
 }
 
@@ -292,17 +281,17 @@ fn files_in(path: &Path) -> std::collections::BTreeMap<String, String> {
 fn an_owner_carries_folders_in_place_of_its_own() {
     let dir = TempDir::new("archive-carry");
     let here = machine(&dir, "here");
-    agent(&here, "programmer");
-    let own = here.link.join(PROGRAMMER);
+    agent(&here, "coder");
+    let own = here.link.join(CODER);
     write(&own.join(NOTES), "here's");
-    let out = dir.join("programmer.tar.gz");
+    let out = dir.join("coder.tar.gz");
     let owner = Fake {
-        carries: vec![("programmer".into(), Carried::Given)],
+        carries: vec![("coder".into(), Carried::Given)],
         ..Fake::default()
     };
-    export_one(&here, &owner, "programmer", &out).unwrap();
+    export_one(&here, &owner, "coder", &out).unwrap();
     let files = files_in(&out);
-    let held = |file: &str| format!("{PROGRAMMER}/{file}");
+    let held = |file: &str| format!("{CODER}/{file}");
     assert_eq!(files[&held(NOTES)], "neutral");
     assert!(!files.contains_key(&held(HOME_NOTES)), "{files:?}");
     assert_eq!(files[&held(SKILL)], "# Review");
@@ -310,11 +299,11 @@ fn an_owner_carries_folders_in_place_of_its_own() {
     assert_eq!(std::fs::read_to_string(own.join(NOTES)).unwrap(), "here's");
     assert_eq!(std::fs::read_dir(here.staging()).unwrap().count(), 0);
     let outside = Fake {
-        carries: vec![("programmer".into(), Carried::Outside)],
+        carries: vec![("coder".into(), Carried::Outside)],
         ..Fake::default()
     };
     let refused = dir.join("refused.tar.gz");
-    let err = export_one(&here, &outside, "programmer", &refused).unwrap_err();
+    let err = export_one(&here, &outside, "coder", &refused).unwrap_err();
     assert!(
         format!("{err:#}").contains("isn't in the folder it was given"),
         "{err:#}"
@@ -327,46 +316,35 @@ fn an_owner_carries_folders_in_place_of_its_own() {
 fn export_refuses_what_isnt_whole_here() {
     let dir = TempDir::new("archive-refused");
     let here = machine(&dir, "here");
-    agent(&here, "programmer");
+    agent(&here, "coder");
     let out = dir.join("out.tar.gz");
     let running = Fake {
-        running: vec!["programmer".into()],
+        running: vec!["coder".into()],
         ..Fake::default()
     };
-    let err = export_one(&here, &running, "programmer", &out).unwrap_err();
+    let err = export_one(&here, &running, "coder", &out).unwrap_err();
     assert!(
-        format!("{err:#}").contains("lnk agent stop --agent programmer"),
+        format!("{err:#}").contains("lnk agent stop --agent coder"),
         "{err:#}"
     );
     let refused = Fake {
-        refuse: vec!["programmer".into()],
+        refuse: vec!["coder".into()],
         ..Fake::default()
     };
-    assert!(export_one(&here, &refused, "programmer", &out).is_err());
+    assert!(export_one(&here, &refused, "coder", &out).is_err());
     assert!(export_one(&here, &Fake::default(), "missing", &out).is_err());
-    let boxed = export(
-        &here,
-        &[sel("box.programmer")],
-        &Fake::default(),
-        &out,
-        "",
-        None,
-    );
+    let boxed = export(&here, &[sel("box.coder")], &Fake::default(), &out, "", None);
     assert!(format!("{:#}", boxed.unwrap_err()).contains("no module here exports boxs"));
     assert!(!out.exists());
     // A link in its folder, never followed.
-    std::os::unix::fs::symlink(
-        "/etc/passwd",
-        here.link.join(PROGRAMMER).join("home/passwd"),
-    )
-    .unwrap();
-    let err = export_one(&here, &Fake::default(), "programmer", &out).unwrap_err();
+    std::os::unix::fs::symlink("/etc/passwd", here.link.join(CODER).join("home/passwd")).unwrap();
+    let err = export_one(&here, &Fake::default(), "coder", &out).unwrap_err();
     assert!(format!("{err:#}").contains("link"), "{err:#}");
     assert!(!out.exists());
-    std::fs::remove_file(here.link.join(PROGRAMMER).join("home/passwd")).unwrap();
+    std::fs::remove_file(here.link.join(CODER).join("home/passwd")).unwrap();
     // A file already there is never overwritten.
     write(&out, "mine");
-    assert!(export_one(&here, &Fake::default(), "programmer", &out).is_err());
+    assert!(export_one(&here, &Fake::default(), "coder", &out).is_err());
     assert_eq!(std::fs::read_to_string(&out).unwrap(), "mine");
 }
 
@@ -374,41 +352,41 @@ fn export_refuses_what_isnt_whole_here() {
 fn a_name_taken_is_settled_in_the_same_question() {
     let dir = TempDir::new("archive-names");
     let (here, there) = (machine(&dir, "here"), machine(&dir, "there"));
-    agent(&here, "programmer");
-    agent(&there, "programmer");
+    agent(&here, "coder");
+    agent(&there, "coder");
     let owner = Fake::default();
-    let out = dir.join("programmer.tar.gz");
-    export_one(&here, &owner, "programmer", &out).unwrap();
+    let out = dir.join("coder.tar.gz");
+    export_one(&here, &owner, "coder", &out).unwrap();
     // Without a terminal, a name taken refuses it, naming the way out.
     let err = import(&out, &there, None, &owner, None).unwrap_err();
     assert!(
-        format!("{err:#}").contains("--select agent.programmer=agent."),
+        format!("{err:#}").contains("--select agent.coder=agent."),
         "{err:#}"
     );
     assert_eq!(
-        std::fs::read_to_string(there.link.join("Safe/Agents/programmer/agent.toml")).unwrap(),
+        std::fs::read_to_string(there.link.join("Safe/Agents/coder/agent.toml")).unwrap(),
         "harness = \"link\"\n"
     );
     // In a terminal: asked for another, a taken or bad one asked again.
-    let mut script = Script::new(&["programmer", "Bad Name", "mine"]);
+    let mut script = Script::new(&["coder", "Bad Name", "mine"]);
     let imported = import(&out, &there, None, &owner, Some(&mut script)).unwrap();
     assert_eq!(imported.things[0].name, "mine");
     assert_eq!(
         script.told[0],
-        "This agent is named programmer, which one of yours already is."
+        "This agent is named coder, which one of yours already is."
     );
     // Not taken: kept, or renamed when you say so.
     let other = machine(&dir, "other");
     let mut keep = Script::new(&["n"]);
     let kept = import(&out, &other, None, &owner, Some(&mut keep)).unwrap();
-    assert_eq!(kept.things[0].name, "programmer");
-    assert_eq!(keep.told, ["This agent is named programmer. Rename it?"]);
+    assert_eq!(kept.things[0].name, "coder");
+    assert_eq!(keep.told, ["This agent is named coder. Rename it?"]);
     let fresh = machine(&dir, "fresh");
-    let mut rename = Script::new(&["y", "my-programmer"]);
+    let mut rename = Script::new(&["y", "my-coder"]);
     let renamed = import(&out, &fresh, None, &owner, Some(&mut rename)).unwrap();
-    assert_eq!(renamed.things[0].name, "my-programmer");
+    assert_eq!(renamed.things[0].name, "my-coder");
     // A name given that's taken refuses it.
-    let picks = parse_picks("agent.programmer=agent.my-programmer").unwrap();
+    let picks = parse_picks("agent.coder=agent.my-coder").unwrap();
     assert!(import(&out, &fresh, Some(&picks), &owner, None).is_err());
 }
 
@@ -416,15 +394,15 @@ fn a_name_taken_is_settled_in_the_same_question() {
 fn an_import_checked_by_its_owner_moves_nothing_when_refused() {
     let dir = TempDir::new("archive-checked");
     let (here, there) = (machine(&dir, "here"), machine(&dir, "there"));
-    agent(&here, "programmer");
-    let out = dir.join("programmer.tar.gz");
-    export_one(&here, &Fake::default(), "programmer", &out).unwrap();
+    agent(&here, "coder");
+    let out = dir.join("coder.tar.gz");
+    export_one(&here, &Fake::default(), "coder", &out).unwrap();
     let refused = Fake {
-        refuse: vec!["programmer".into()],
+        refuse: vec!["coder".into()],
         ..Fake::default()
     };
     assert!(import(&out, &there, None, &refused, None).is_err());
-    assert!(!there.link.join(PROGRAMMER).exists());
+    assert!(!there.link.join(CODER).exists());
     assert!(
         !refused
             .asked
@@ -480,11 +458,11 @@ impl Raw {
     }
 }
 
-const MANIFEST: &str = "schema = 1\ndescription = \"x\"\n[map]\n\"link.agents\" = \"Agents\"\n\"link.agent-settings\" = \"Safe/Agents\"\n[\"agent.programmer\"]\n";
+const MANIFEST: &str = "schema = 1\ndescription = \"x\"\n[map]\n\"link.agents\" = \"Agents\"\n\"link.agent-settings\" = \"Safe/Agents\"\n[\"agent.coder\"]\n";
 
 fn whole(raw: Raw) -> Raw {
-    raw.file("Agents/programmer/home/a", "a")
-        .file("Safe/Agents/programmer/agent.toml", "harness = \"link\"\n")
+    raw.file("Agents/coder/home/a", "a")
+        .file("Safe/Agents/coder/agent.toml", "harness = \"link\"\n")
 }
 
 #[test]
@@ -497,7 +475,7 @@ fn an_archive_is_read_as_untrusted_data() {
         let path = raw.write(&at);
         let err = import(&path, &there, None, &owner, None).unwrap_err();
         assert!(format!("{err:#}").contains(says), "{says}: {err:#}");
-        assert!(!there.link.join("Agents/programmer").exists(), "{says}");
+        assert!(!there.link.join("Agents/coder").exists(), "{says}");
         assert_eq!(
             std::fs::read_dir(there.staging())
                 .map(|d| d.count())
@@ -515,13 +493,13 @@ fn an_archive_is_read_as_untrusted_data() {
         None,
     )
     .unwrap();
-    std::fs::remove_dir_all(there.link.join("Agents/programmer")).unwrap();
-    std::fs::remove_dir_all(there.link.join("Safe/Agents/programmer")).unwrap();
+    std::fs::remove_dir_all(there.link.join("Agents/coder")).unwrap();
+    std::fs::remove_dir_all(there.link.join("Safe/Agents/coder")).unwrap();
 
     refused(whole(Raw::new()).manifest(MANIFEST), "isn't an archive");
     refused(
         whole(Raw::new().manifest(MANIFEST)).entry(
-            "Agents/programmer/home/link",
+            "Agents/coder/home/link",
             tar::EntryType::Symlink,
             b"",
             Some("/etc/passwd"),
@@ -530,16 +508,16 @@ fn an_archive_is_read_as_untrusted_data() {
     );
     refused(
         whole(Raw::new().manifest(MANIFEST)).entry(
-            "Agents/programmer/home/hard",
+            "Agents/coder/home/hard",
             tar::EntryType::Link,
             b"",
-            Some("Agents/programmer/home/a"),
+            Some("Agents/coder/home/a"),
         ),
         "hard link",
     );
     refused(
         whole(Raw::new().manifest(MANIFEST)).entry(
-            "Agents/programmer/dev",
+            "Agents/coder/dev",
             tar::EntryType::Char,
             b"",
             None,
@@ -551,11 +529,11 @@ fn an_archive_is_read_as_untrusted_data() {
         "isn't a plain path",
     );
     refused(
-        whole(Raw::new().manifest(MANIFEST)).file("Agents/programmer/../../evil", "x"),
+        whole(Raw::new().manifest(MANIFEST)).file("Agents/coder/../../evil", "x"),
         "isn't a plain path",
     );
     refused(
-        whole(Raw::new().manifest(MANIFEST)).file("Agents/programmer/home/a", "again"),
+        whole(Raw::new().manifest(MANIFEST)).file("Agents/coder/home/a", "again"),
         "twice",
     );
     refused(
@@ -565,8 +543,8 @@ fn an_archive_is_read_as_untrusted_data() {
     refused(
         Raw::new()
             .manifest(MANIFEST)
-            .file("Agents/programmer/home/a", "a"),
-        "doesn't hold its folder Safe/Agents/programmer",
+            .file("Agents/coder/home/a", "a"),
+        "doesn't hold its folder Safe/Agents/coder",
     );
     refused(
         whole(Raw::new().manifest(&MANIFEST.replace("link.agents", "link.nowhere"))),
@@ -593,19 +571,15 @@ fn an_archives_map_is_refused_outside_or_overlapping() {
             "\"lnk.agents\"",
             "isn't in the Link folder",
         ),
+        ("[\"agent.coder\"]", "[\"box.coder\"]", "doesn't say where"),
         (
-            "[\"agent.programmer\"]",
-            "[\"box.programmer\"]",
-            "doesn't say where",
-        ),
-        (
-            "[\"agent.programmer\"]",
-            "[\"thing.programmer\"]",
+            "[\"agent.coder\"]",
+            "[\"thing.coder\"]",
             "which no kind here is",
         ),
         (
-            "[\"agent.programmer\"]",
-            "[\"agent.programmer\"]\nid = \"a1\"",
+            "[\"agent.coder\"]",
+            "[\"agent.coder\"]\nid = \"a1\"",
             "unknown field",
         ),
         ("description", "descripton", "descripton"),
@@ -620,15 +594,15 @@ fn an_archives_map_is_refused_outside_or_overlapping() {
 fn only_a_deletions_archive_expires() {
     let dir = TempDir::new("archive-expiry");
     let here = machine(&dir, "here");
-    agent(&here, "programmer");
+    agent(&here, "coder");
     let owner = Fake::default();
     let archive = here.archive();
-    let things = [sel("agent.programmer")];
+    let things = [sel("agent.coder")];
     export(
         &here,
         &things,
         &owner,
-        &archive.join("programmer-2026-10-01.tar.gz"),
+        &archive.join("coder-2026-10-01.tar.gz"),
         "",
         Some("2026-10-01"),
     )
@@ -637,7 +611,7 @@ fn only_a_deletions_archive_expires() {
         &here,
         &things,
         &owner,
-        &archive.join("programmer-2026-11-01.tar.gz"),
+        &archive.join("coder-2026-11-01.tar.gz"),
         "",
         Some("2026-11-01"),
     )
@@ -656,7 +630,7 @@ fn only_a_deletions_archive_expires() {
         &here,
         &things,
         &owner,
-        &archive.join("programmer-keep.tar.gz"),
+        &archive.join("coder-keep.tar.gz"),
         "",
         Some("2026-10-01"),
     )
@@ -664,7 +638,7 @@ fn only_a_deletions_archive_expires() {
     write(&archive.join("broken.tar.gz"), "not gzip");
     assert_eq!(
         expired(&archive, 30, "2026-11-10"),
-        [archive.join("programmer-2026-10-01.tar.gz")]
+        [archive.join("coder-2026-10-01.tar.gz")]
     );
     assert_eq!(day_number("1970-01-01"), Some(0));
     assert_eq!(day_number("2026-13-01"), None);
@@ -675,15 +649,15 @@ fn everything_here_is_each_owners_things() {
     let dir = TempDir::new("archive-all");
     let here = machine(&dir, "here");
     agent(&here, "work");
-    agent(&here, "programmer");
+    agent(&here, "coder");
     write(&here.link.join("Safe/Agents/defaults.toml"), "");
     assert_eq!(
         everything(&here, &Fake::default()).unwrap(),
-        [sel("agent.programmer"), sel("agent.work")]
+        [sel("agent.coder"), sel("agent.work")]
     );
     let several = default_name(
         &here,
-        &[sel("agent.programmer"), sel("agent.work")],
+        &[sel("agent.coder"), sel("agent.work")],
         "2026-11-10",
     );
     assert_eq!(several, here.link.join("Archive/2026-11-10.tar.gz"));
@@ -693,17 +667,14 @@ fn everything_here_is_each_owners_things() {
 fn a_long_path_goes_and_comes_back_and_a_header_past_its_limit_is_refused() {
     let dir = TempDir::new("archive-long");
     let (here, there) = (machine(&dir, "here"), machine(&dir, "there"));
-    agent(&here, "programmer");
+    agent(&here, "coder");
     let deep = "a-folder-with-a-long-name/".repeat(5) + "notes.txt";
-    write(
-        &here.link.join("Agents/programmer/home").join(&deep),
-        "deep",
-    );
-    let out = dir.join("programmer.tar.gz");
-    export_one(&here, &Fake::default(), "programmer", &out).unwrap();
+    write(&here.link.join("Agents/coder/home").join(&deep), "deep");
+    let out = dir.join("coder.tar.gz");
+    export_one(&here, &Fake::default(), "coder", &out).unwrap();
     import(&out, &there, None, &Fake::default(), None).unwrap();
     assert_eq!(
-        std::fs::read_to_string(there.link.join("Agents/programmer/home").join(&deep)).unwrap(),
+        std::fs::read_to_string(there.link.join("Agents/coder/home").join(&deep)).unwrap(),
         "deep"
     );
     let at = dir.join("x.tar.gz");
@@ -721,7 +692,7 @@ fn a_long_path_goes_and_comes_back_and_a_header_past_its_limit_is_refused() {
             whole(Raw::new().manifest(MANIFEST)).entry(
                 "PaxHeaders/a",
                 tar::EntryType::XHeader,
-                b"30 path=Agents/programmer/home/b\n",
+                b"30 path=Agents/coder/home/b\n",
                 None,
             ),
             "special entry",
@@ -736,15 +707,15 @@ fn a_long_path_goes_and_comes_back_and_a_header_past_its_limit_is_refused() {
 fn export_refuses_a_hard_link_and_leaves_no_part_written() {
     let dir = TempDir::new("archive-hard");
     let here = machine(&dir, "here");
-    agent(&here, "programmer");
+    agent(&here, "coder");
     write(&dir.join("secret"), "secret");
     std::fs::hard_link(
         dir.join("secret"),
-        here.link.join("Agents/programmer/home/secret"),
+        here.link.join("Agents/coder/home/secret"),
     )
     .unwrap();
-    let out = here.archive().join("programmer.tar.gz");
-    let err = export_one(&here, &Fake::default(), "programmer", &out).unwrap_err();
+    let out = here.archive().join("coder.tar.gz");
+    let err = export_one(&here, &Fake::default(), "coder", &out).unwrap_err();
     assert!(format!("{err:#}").contains("hard link"), "{err:#}");
     assert_eq!(std::fs::read_dir(here.archive()).unwrap().count(), 0);
 }
@@ -753,10 +724,10 @@ fn export_refuses_a_hard_link_and_leaves_no_part_written() {
 fn a_name_the_layout_keeps_is_never_taken() {
     let dir = TempDir::new("archive-reserved");
     let (here, there) = (machine(&dir, "here"), machine(&dir, "there"));
-    agent(&here, "programmer");
-    let out = dir.join("programmer.tar.gz");
-    export_one(&here, &Fake::default(), "programmer", &out).unwrap();
-    let picks = parse_picks("agent.programmer=agent.journal").unwrap();
+    agent(&here, "coder");
+    let out = dir.join("coder.tar.gz");
+    export_one(&here, &Fake::default(), "coder", &out).unwrap();
+    let picks = parse_picks("agent.coder=agent.journal").unwrap();
     assert!(import(&out, &there, Some(&picks), &Fake::default(), None).is_err());
     assert!(!there.link.join("Agents/journal").exists());
 }
@@ -764,25 +735,25 @@ fn a_name_the_layout_keeps_is_never_taken() {
 #[test]
 fn an_archive_folder_is_packed_whole_or_refused() {
     let dir = TempDir::new("archive-pack");
-    let folder = dir.join("programmer");
+    let folder = dir.join("coder");
     write(&folder.join("archive.toml"), MANIFEST);
-    write(&folder.join("README.md"), "# programmer");
-    write(&folder.join("Agents/programmer/home/a"), "a");
+    write(&folder.join("README.md"), "# coder");
+    write(&folder.join("Agents/coder/home/a"), "a");
     write(
-        &folder.join("Safe/Agents/programmer/agent.toml"),
+        &folder.join("Safe/Agents/coder/agent.toml"),
         "harness = \"link\"\n",
     );
-    let out = dir.join("out/programmer.tar.gz");
+    let out = dir.join("out/coder.tar.gz");
     pack(&folder, &out).unwrap();
     assert!(
         read_manifest(&out)
             .unwrap()
             .things
-            .contains_key("agent.programmer")
+            .contains_key("agent.coder")
     );
     let there = machine(&dir, "there");
     import(&out, &there, None, &Fake::default(), None).unwrap();
-    assert!(there.link.join("Agents/programmer/home/a").is_file());
+    assert!(there.link.join("Agents/coder/home/a").is_file());
     // A file in no thing's folder is refused, never left out unsaid.
     write(&folder.join("Agents/other/x"), "x");
     let err = pack(&folder, &dir.join("again.tar.gz")).unwrap_err();

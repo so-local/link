@@ -133,7 +133,7 @@ these reply styles stay the same whichever harness answers.
 
 ## Photos and Documents
 
-Link passes supported attachments to harnesses that accept them. Each app’s guide names its formats and how they are retrieved, including whether credentials accompany the download.
+Link passes supported attachments to harnesses that accept them. Each app’s guide names its formats and how they are retrieved, including whether a token accompanies the download.
 
 ### Unsupported Attachments
 

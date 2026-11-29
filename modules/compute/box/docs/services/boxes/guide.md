@@ -117,7 +117,7 @@ no build of your checkout.
 `lnk box run` runs `lnk` there, `lnk box copy` copies files to it, and
 `lnk box forward` sends its traffic out through this computer. All four
 use one SSH connection, with Local Link's own key and certificates, and
-[Reach a Box](ssh.md) explains each command, its credentials, what it
+[Reach a Box](ssh.md) explains each command, its secrets, what it
 needs and how it fails. Other people get logins of their own, each in a
 sandbox, with [Box Users](user/README.md).
 

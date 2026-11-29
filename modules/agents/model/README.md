@@ -8,12 +8,12 @@ The models module, `lnk model`, finds the model runtimes running on this machine
 
 ### Pages
 
-- [Models](docs/agents/models/README.md): Run a model on your computer for free, or use Anthropic, OpenAI or OpenRouter with your own credential
+- [Models](docs/agents/models/README.md): Run a model on your computer for free, or use Anthropic, OpenAI, or OpenRouter with your own API key
   - [Models Guide](docs/agents/models/guide.md): Install or discover a local model, choose a hosted provider, and inspect the model your agent uses
+  - [Model Providers](docs/agents/models/providers/README.md): Use Anthropic, OpenAI, OpenRouter, or a provider an installed module adds, with your own API key
   - [On Your Computer](docs/agents/models/local.md): Run a model through a runtime on your computer, without a Link inference fee
   - [Model Runtimes](docs/agents/models/runtime/README.md): `lnk model runtime` manages the local inference servers Local Link discovers
   - [Context Reporting](docs/agents/models/context.md): See what your agent's context is spent on, part by part, for every harness: its instructions, each tool, and the conversation down to each tool's calls and results
-  - [Model Provider](docs/agents/models/providers.md): Use Anthropic, OpenAI, OpenRouter, or a provider an installed module adds, with your own credential
 
 ### References
 

@@ -419,6 +419,11 @@ fn long(tree: &Tree, file: &Path, text: &str, id: &str) -> Vec<Finding> {
 }
 
 fn paragraph_length(tree: &Tree, file: &Path, text: &str) -> Vec<Finding> {
+    // A generated functions page says a call's description as its model
+    // receives it, as long as it is (`limits.toml`).
+    if tree.generated_exempt("paragraph-length", file, text) {
+        return Vec::new();
+    }
     long(tree, file, text, "paragraph-length")
 }
 

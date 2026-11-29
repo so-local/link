@@ -39,7 +39,7 @@ Telegram, Slack, Discord, Signal sender ──▶ Telegram, Slack, Discord, Sign
 
 The harness may be steered by a prompt injection, from a web page, a
 message, or a file it reads. Its sandbox grants determine which data,
-programs, and services it can reach. Protected Safe folders stay outside
+programs, and services it can reach. Link Safe's folders stay outside
 that sandbox even when the owner grants broad access to data. Named
 secret routes add credentials outside the sandbox rather than handing
 their values to the harness. The

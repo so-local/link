@@ -17,12 +17,12 @@ A sandbox's environment is cleared but for `PATH`, `HOME`, `TERM`,
 `COLORTERM`, `TZ`, the locale and who you are, so no token or
 `SSH_AUTH_SOCK` from your shell reaches it.
 
-### Link's Safes
+### Link Safe
 
-Link's settings, credentials, approvals and sandbox rules live in
-`~/.lnk/safe` and `~/Link/Safe`. Both stay closed to reading and writing,
+Local Link's settings, credentials, approvals and sandbox rules live in
+Link Safe, `~/.lnk/safe` and `~/Link/Safe`. Both stay closed to reading and writing,
 on macOS and Linux, even with `--files.read ~` or a read of their parent.
-Neither an explicit grant nor an internal sandbox write opens a Safe.
+Neither an explicit grant nor an internal sandbox write opens Link Safe.
 
 #### Installed programs
 
@@ -33,7 +33,7 @@ stay hidden except for those handed to the run.
 
 #### Grants in or over it
 
-A `--files.read` or `--files.write` inside a Safe is refused, as is a write inside
+A `--files.read` or `--files.write` inside Link Safe is refused, as is a write inside
 `programs` or of a parent of either (`--files.write ~`). Writing a parent
 would let a program move the protected folder aside and replace it.
 
@@ -138,7 +138,7 @@ meanwhile can't point them elsewhere.
 An agent's sandbox lasts as long as the agent, so a placeholder in its
 Home, team folder or chats would stay in sight. No person's project is
 in `~/Link/Agents` or `~/Link/Teams`, so on Linux nothing is made there.
-[The file tool](../../../../../../../agents/tools/file-tool/docs/agents/tools/file/guide.md#dot-files-a-persons-tools-run) never writes the names,
+[The file tool](../../../../../../../agents/tools/file-tool/docs/agents/tools/file/README.md#dot-files-a-persons-tools-run) never writes the names,
 and when each run ends, `lnk-sandbox` removes what a program made in
 their place, by name in its folder and never through a link. A run
 killed outright is swept by the next to end. One there before the run

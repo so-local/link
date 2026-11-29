@@ -259,7 +259,7 @@ The model's calls and the tools' replies become conversation events.
 
 Link Memory's `remember` changes `memory/notes.md`, which Link Harness
 reads into every conversation's prompt. The file is editable by you;
-its size limit and write permissions are documented with [Memory](../../../../../../tools/memory-tool/docs/agents/tools/memory/guide.md#let-it-take-notes).
+its size limit and write permissions are documented with [Memory](../../../../../../tools/memory-tool/docs/agents/tools/memory/README.md#remember).
 This gives every conversation the same current notes while its own
 message history stays separate.
 
@@ -327,7 +327,7 @@ explains context limits, summaries, forks and crash recovery in detail.
 
 Link Harness can use a hosted fallback for a turn its primary model
 cannot answer. Configure it through [Switch Models](../../../../../../agent/docs/agents/models/agent/README.md#a-hosted-model-to-fall-back-to),
-which owns model selection, credentials and provider restrictions.
+which owns model selection, API keys and provider restrictions.
 
 ```sh
 lnk agent start --model.default local/qwen3 --model.fallback_model openrouter/qwen/qwen3-32b

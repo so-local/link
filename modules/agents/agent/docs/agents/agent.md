@@ -50,7 +50,7 @@ act, and [Tools](../../../tools/docs/agents/tools/README.md) lists them all.
 
 ## Two Kinds of State
 
-An agent's state comes in two kinds: files the agent changes, and a Safe the agent only obeys.
+An agent's state comes in two kinds: files the agent changes, and a safe the agent only obeys.
 
 ### Files the Agent Changes
 
@@ -58,12 +58,12 @@ An agent's state comes in two kinds: files the agent changes, and a Safe the age
 memory, and the folders you give it are files the agent can change as it
 works.
 
-### [Safe](../../../../storage/safe/docs/config/safe/README.md) the Agent Can't Touch
+### Agent's [Safe](../../../../storage/safe/docs/config/safe/README.md), Which the Agent Can't Touch
 
-**An agent's Safe holds what steers the agent.** The
-[Safe](../../../../storage/safe/docs/config/safe/README.md) keeps the agent's
-settings, its sandbox rules, its secrets, and its credentials. The agent works
-under what the Safe says, but the agent can never read or change the Safe. So
+**An agent's safe holds what steers the agent.** The agent's safe, its
+folder in [Link Safe](../../../../storage/safe/docs/config/safe/README.md), keeps the agent's
+settings, its sandbox rules, and its secrets. The agent works
+under what its safe says, but the agent can never read or change its safe. So
 nothing an agent does can change what the agent is allowed to do.
 
 ## How a Harness Works
@@ -110,7 +110,7 @@ else, as [Migrate to Local Link](migrate/README.md) shows.
 
 **A team lets agents talk to one another.** Put three agents on a team, and
 each one gets tools to ask the others for help. A team is a group of agents,
-not part of any one agent. [Create an Agent Team](team/README.md) shows how.
+not part of any one agent. [Create a Team](team/README.md) shows how.
 
 ## [Sandbox](../../../../security/sandbox/docs/tooling/sandbox/README.md) Keeps Every Agent Safe
 

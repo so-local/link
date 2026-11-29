@@ -42,7 +42,7 @@ locations!(
     Agents,
     Teams,
     Boxes,
-    Files,
+    Drive,
     Archive,
     Logs,
     Safe,

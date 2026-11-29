@@ -1,9 +1,10 @@
-//! The docs' references: each module's command reference and each spec
-//! kind's reference page, in the module's own `docs/`, and one variable
-//! index for the workspace. Each is one page, however long: a reader
+//! The docs' references: each module's command reference, each spec
+//! kind's reference page and each tool's functions page, in the module's
+//! own `docs/`, and one variable index for the workspace. Each is one page, however long: a reader
 //! looks an entry up by its heading, so a reference is never split.
 
 mod commands;
+pub mod functions;
 mod page;
 mod specs;
 mod variables;
@@ -40,16 +41,22 @@ pub fn generate(catalog: &Catalog, root: &Path, least: usize) -> anyhow::Result<
     Ok(files)
 }
 
-/// One module's command reference and spec pages, by their paths from
-/// `root`.
+/// One module's command reference, spec pages and functions page, by
+/// their paths from `root`.
 pub fn module_pages(catalog: &Catalog, module: &Module, root: &Path) -> anyhow::Result<Files> {
     let mut files = commands::generate(catalog, module, root)?;
     files.extend(Path::new(""), specs::generate(catalog, module, root)?)?;
+    files.extend(Path::new(""), functions::generate(catalog, module, root)?)?;
     // Its folders are the generator's own, so a page nothing writes any
     // more, its kind renamed or its commands gone, is found and removed.
     let folder = folder(module, root)?;
     files.own(folder.join(&SETTINGS.reference.commands));
     files.own(folder.join(&SETTINGS.reference.specs));
+    if let Some(place) = functions::place(module, root)?
+        && let Some(section) = place.section.parent()
+    {
+        files.own(section);
+    }
     Ok(files)
 }
 

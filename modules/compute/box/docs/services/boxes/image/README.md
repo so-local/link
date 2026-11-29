@@ -8,9 +8,9 @@ Your provider bills you for the image's stored disk.
 
 ## Create an Image
 
-`lnk box image create` checks the box for credentials. Then it stops the
+`lnk box image create` checks the box for secrets. Then it stops the
 box, saves the disk, and starts the box again. Before you share an image,
-read [what the image copies and where credential detection stops](images.md).
+read [what the image copies and where secret detection stops](images.md).
 
 ```sh
 lnk box image create aws-1 work
@@ -48,7 +48,8 @@ An AWS image belongs to one region. A Google Cloud image works in every
 zone of the project.
 
 ```sh
-lnk box image list aws|gcp
+lnk box image list aws
+lnk box image list gcp
 ```
 
 ## Delete an Image
@@ -58,7 +59,8 @@ disk copy. It does not delete boxes you already made from that image. Keep
 an image while you still want to make boxes with the same installed files.
 
 ```sh
-lnk box image delete work aws|gcp
+lnk box image delete work aws
+lnk box image delete work gcp
 ```
 
 ## Choose an Image Source

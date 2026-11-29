@@ -43,7 +43,7 @@ or a network home linked in, is read where `HOME` names it. The strict
 read resolves only the root a path is under, the user's home as `HOME`
 names it or one of the system roots, once. It then walks the real path
 from `/`, checking every folder's ownership and write permissions as
-before. A link below the root, such as one in a Safe, is still refused.
+before. A link below the root, such as one in Link Safe, is still refused.
 
 ## System Aliases
 
@@ -59,4 +59,4 @@ Callers select control locations through the typed layout catalogue.
 Ordinary input documents may use `fs::read_trusted` with their own trust
 policy; that does not make input into trusted control. A pinned parent
 keeps subsequent operations relative to that directory if its path is
-renamed. Sandboxes separately close Safes and writes to installed programs.
+renamed. Sandboxes separately close Link Safe and writes to installed programs.

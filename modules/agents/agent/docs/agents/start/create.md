@@ -44,7 +44,7 @@ and agents on one harness share only what that harness needs.
 
 `lnk agent create work --on <account>` makes a blank agent directly on
 an account that hosts agents, using its harness and model defaults. It
-asks for no model provider credential and makes no local copy. The account bills the
+asks for no model provider API key and makes no local copy. The account bills the
 agent it runs, so `create` asks first. `--yes` answers yes, and with no
 terminal and no `--yes` it makes nothing. `lnk agent list` shows
 it there; `lnk agent connect telegram --agent work` connects it through

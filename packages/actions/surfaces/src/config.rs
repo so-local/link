@@ -87,6 +87,16 @@ pub(crate) struct Reference {
     pub domain_hook: String,
     pub synopsis: String,
     pub variables: String,
+    /// A tool's functions page, from its section's folder.
+    pub functions: String,
+    /// A section's page, in its folder.
+    pub section: String,
+    /// The module whose program serves the catalog's commands as tools,
+    /// rather than calls of its own: its functions page lists those.
+    pub commands_server: String,
+    /// The page saying what an MCP call answers, from the workspace's root,
+    /// with its anchor.
+    pub mcp_answers: String,
     /// A word of a name a heading writes out in full, by the word.
     pub spelled_out: std::collections::BTreeMap<String, String>,
     /// A word of a name that is an acronym, which a heading writes in

@@ -1,0 +1,54 @@
+# The plural pages: each page that describes the kinds of a thing, such
+# as Tools or Harnesses, and the pages of its kinds. A plural page links
+# every kind's page in a list right under its opening paragraph, so a
+# reader sees every kind before reading about any (`plural-lists`).
+#
+# `kinds` are patterns of paths from the workspace's root. A `*` stands
+# for part of one folder's or file's name, and the plural page itself
+# never counts. A pattern matches each kind's page, so a new tool or
+# adapter fails the check until its plural page lists it, and a pattern
+# that matches nothing fails too.
+
+[[plural]]
+page = "modules/agents/tools/docs/agents/tools/README.md"
+kinds = ["modules/agents/tools/*/docs/agents/tools/*/README.md"]
+
+[[plural]]
+page = "modules/agents/harnesses/docs/agents/harnesses/README.md"
+kinds = [
+    "modules/agents/harnesses/*/docs/agents/harnesses/*/README.md",
+    "modules/agents/harnesses/mini/docs/agents/harnesses/more/mini/README.md",
+    "interop/agents/harnesses/*/docs/agents/harnesses/*/README.md",
+]
+
+[[plural]]
+page = "interop/agents/harnesses/docs/agents/harnesses/adapters/README.md"
+kinds = ["interop/agents/harnesses/*/docs/agents/harnesses/*/README.md"]
+
+[[plural]]
+page = "modules/agents/connections/docs/agents/connections/README.md"
+kinds = [
+    "interop/agents/connections/*/docs/agents/connections/*/README.md",
+    "modules/agents/connections/*/docs/agents/connections/*/README.md",
+]
+
+[[plural]]
+page = "modules/agents/model/docs/agents/models/README.md"
+kinds = [
+    "modules/agents/model/docs/agents/models/providers/anthropic.md",
+    "modules/agents/model/docs/agents/models/providers/openai.md",
+    "modules/agents/model/docs/agents/models/providers/openrouter.md",
+    "modules/agents/model/docs/agents/models/local.md",
+]
+
+[[plural]]
+page = "modules/agents/model/docs/agents/models/providers/README.md"
+kinds = ["modules/agents/model/docs/agents/models/providers/*.md"]
+
+[[plural]]
+page = "modules/cloud/cloud/docs/services/cloud/README.md"
+kinds = ["interop/cloud/*/docs/services/cloud/*.md"]
+
+[[plural]]
+page = "agents/docs/agents/readymade/README.md"
+kinds = ["agents/docs/agents/readymade/*.md"]

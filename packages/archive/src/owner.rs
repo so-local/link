@@ -36,7 +36,7 @@ pub struct Adopted {
 /// A thing that's running, so its files may change while they're copied.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Running {
-    /// The command that stops it (`lnk agent stop --agent programmer`).
+    /// The command that stops it (`lnk agent stop --agent coder`).
     pub stop: String,
 }
 

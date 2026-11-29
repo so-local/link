@@ -96,7 +96,7 @@ lnk model list
 ```
 
 `status` names the model and its provider, and `model show` says what the model
-costs a million tokens, in and out. [A model Local Link doesn't know](../../../../../model/docs/agents/models/providers.md#what-link-knows-of-a-model) runs with
+costs a million tokens, in and out. [A model Local Link doesn't know](../../../../../model/docs/agents/models/providers/README.md#what-link-knows-of-a-model) runs with
 a window of 32,768 tokens until you describe it.
 
 ## Use a Model on Your Computer
@@ -163,7 +163,7 @@ lnk agent start --model.default local/qwen3 --model.fallback_model openrouter/qw
 ### Hosted Primary
 
 Use Anthropic for both the primary and the fallback, with the same
-provider credential.
+provider API key.
 
 ```sh
 lnk agent start --model.default anthropic/claude-opus-5-5 --model.fallback_model anthropic/claude-sonnet-5-5
@@ -237,7 +237,7 @@ whom to bill, so unset all but the one to use.
 ### Keep the Key Out of Reach
 
 Your agent never sees the key. Local Link's proxy, outside the sandbox, adds
-the key on the way to the [provider](../../../../../model/docs/agents/models/providers.md#keep-the-key-outside-the-harness).
+the key on the way to the [provider](../../../../../model/docs/agents/models/providers/README.md#keep-the-key-outside-the-harness).
 
 ## Set its model and how hard it thinks
 
@@ -282,7 +282,7 @@ says why the default is what it is.
 
 ## Understand Model Boundaries
 
-Provider credentials stay where [Security](security.md) says, and model requests reach only what it lists. [Decisions](decisions.md) explains selection and fallback. [Troubleshooting](troubleshooting.md) helps you diagnose unavailable or incompatible models.
+Provider API keys stay where [Security](security.md) says, and model requests reach only what it lists. [Decisions](decisions.md) explains selection and fallback. [Troubleshooting](troubleshooting.md) helps you diagnose unavailable or incompatible models.
 
 <!-- docs-tree:start -->
 

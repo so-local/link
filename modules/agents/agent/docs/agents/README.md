@@ -13,7 +13,7 @@ hosted model's API key or choose a local model when asked.
 
 ## Start Your Agent
 
-Your first start creates Onboarding, an agent that answers what Local
+Your first start creates Starter, an agent that answers what Local
 Link can do, and asks for its model. The agent keeps running in the
 background. [Start Your Agent](start/README.md#start-your-agent-in-the-background) explains
 the first-start choices and how to start another agent.
@@ -33,31 +33,34 @@ messaging app.
 
 ```sh
 lnk agent chat
-lnk agent connect telegram|slack|discord|signal
+lnk agent connect telegram
+lnk agent connect slack
+lnk agent connect discord
+lnk agent connect signal
 ```
 
-## Create a Shareable Agent
+## Share Your Agent
 
 Share an agent you made with your friends and your community, and start the
 agents they share, each as one archive file. Local Link's
-[Ready-Made Agents](../../../../../agents/docs/agents/ready-made/README.md), a programmer, a researcher, a
-coach, and a personal assistant, are where you start: import one and
-make it yours. [Create a Shareable Agent](share/README.md) covers making an agent worth
+[Readymade Agents](../../../../../agents/docs/agents/readymade/README.md), a coder, a researcher, a
+fitness coach, and a personal assistant, are where you start: import one and
+make it yours. [Share Your Agent](share/README.md) covers making an agent worth
 sharing, exporting it with
 [`lnk archive export`](../../../../tooling/archive/docs/tooling/archive/README.md#export),
 and importing someone else's.
 
 ```sh
-curl -fLO https://github.com/so-local/link-releases/releases/latest/download/link-coach.tar.gz
-lnk archive import link-coach.tar.gz
-lnk agent start --agent coach
+curl -fLO https://github.com/so-local/link-releases/releases/latest/download/link-fitness-coach.tar.gz
+lnk archive import link-fitness-coach.tar.gz
+lnk agent start --agent fitness-coach
 ```
 
-## Leverage Link Harness
+## Use Link Harness
 
 Link Harness is Local Link's own harness. You edit its instructions and skills
 as files, inspect the prompt it sends, and keep your conversations in an event
-log you control. [Leverage Link Harness](../../../harnesses/link/docs/agents/link.md)
+log you control. [Use Link Harness](../../../harnesses/link/docs/agents/link.md)
 shows how to get the most from it, and the
 [controlled benchmarks](../../../harnesses/link/docs/agents/harnesses/link/benchmarks.md)
 compare its startup and idle memory.
@@ -66,10 +69,10 @@ compare its startup and idle memory.
 lnk agent harness set link
 ```
 
-## Create an Agent Team
+## Create a Team
 
 Give several agents distinct purposes and a shared folder, then address the
-team or one member. [Create an Agent Team](team/README.md) covers creating the members,
+team or one member. [Create a Team](team/README.md) covers creating the members,
 choosing a lead, and keeping their work together when they move. A
 [Team Specification](../config/specs/team.md) describes a team as a TOML file.
 
@@ -84,8 +87,10 @@ this computer. [Move Your Agent](move/README.md) covers connecting the cloud,
 provider billing, and which files and conversations move with the agent.
 
 ```sh
-lnk cloud connect aws|gcp
-lnk agent move aws|gcp
+lnk cloud connect aws
+lnk cloud connect gcp
+lnk agent move aws
+lnk agent move gcp
 lnk agent move here
 ```
 
@@ -103,7 +108,7 @@ lnk agent migrate
 
 Each part of an agent has its own section, which says what the part is and
 every command it has.
-[Ready-Made Agents](../../../../../agents/docs/agents/ready-made/README.md) are the six agents Local Link made
+[Readymade Agents](../../../../../agents/docs/agents/readymade/README.md) are the six agents Local Link made
 to start from, [State](state/README.md) is what your agent knows and keeps,
 the [Connections](../../../connections/docs/agents/connections/README.md)
 catalogue lists every messaging app, and [More](more/README.md) covers the
@@ -118,14 +123,18 @@ to each harness's saved state, and the
 lists them all.
 
 ```sh
-lnk agent harness set mini|link|openclaw|hermes|deepseek
+lnk agent harness set mini
+lnk agent harness set link
+lnk agent harness set openclaw
+lnk agent harness set hermes
+lnk agent harness set deepseek
 ```
 
 ### Models
 
 Switch your agent to an available local model or to a hosted provider's model.
 [Switch Models](models/agent/README.md) shows how to install a local model, add
-provider credentials, and see what each harness supports. [Models](../../../model/docs/agents/models/README.md)
+provider API keys, and see what each harness supports. [Models](../../../model/docs/agents/models/README.md)
 covers the local runtimes and hosted providers that supply the models.
 
 ```sh
@@ -162,17 +171,17 @@ lnk agent tool remove web
 ### Pages
 
 - [What Are Agents](agent.md): An agent is an AI that gets things done for you
-- [Start Your Agent](start/README.md): Your first `lnk agent start` creates Onboarding, an agent that answers what Local Link can do
+- [Start Your Agent](start/README.md): Your first `lnk agent start` creates Starter, an agent that answers what Local Link can do
 - [Talk to Your Agent](chat/README.md): Talk to your running agent in a terminal, send a message from a script, or text your agent from your phone
-- [Create a Shareable Agent](share/README.md): People share agents the way they share open-source code: start from one someone made, make it your own, and pass it on to your friends or publish it for everyone
-- [Create an Agent Team](team/README.md): A team splits a job by purpose
+- [Share Your Agent](share/README.md): People share agents the way they share open-source code: start from one someone made, make it your own, and pass it on to your friends or publish it for everyone
+- [Create a Team](team/README.md): A team splits a job by purpose
 - [Move Your Agent](move/README.md): Move your agent to a box in your own cloud, and back
 - [Migrate to Local Link](migrate/README.md): Bring an agent you already run with OpenClaw, Hermes, or DeepSeek under Local Link
 - [State](state/README.md): An agent's state is the files and folders the agent has access to, and the ones that make its tools work
 - [Switch Harnesses](harnesses/use/README.md): Switch the harness that runs your agent with `lnk agent harness set <harness>`
 - [Switch Models](models/agent/README.md): Change what your agent thinks with, in one command
 - [Connect Messaging Apps](connections/connect/README.md): Connect your agent to a messaging app so you can text the agent from your phone or workspace
-- [Tools and Skills](tools/use/README.md): Choose the tools your agent can call, and add reusable instructions for recurring work
+- [Manage Tools](tools/use/README.md): Choose the tools your agent can call, and add reusable instructions for recurring work
 
 ### More
 

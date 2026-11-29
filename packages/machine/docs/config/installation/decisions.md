@@ -11,7 +11,8 @@ expanding the identity contract used by unrelated programs.
 
 ## Serialized identity creation
 
-A stable sidecar lock serializes first creation even when the document
-is atomically replaced. Trusted-file checks precede reads and writes.
+A lock file beside the installation file makes two programs that start
+at once agree on one ID, even though the file itself is replaced whole
+when written. Trusted-file checks precede reads and writes.
 An existing document must contain a valid ID and name, with no other
 fields, so a malformed identity cannot silently create a different one.

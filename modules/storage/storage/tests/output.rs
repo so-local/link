@@ -34,7 +34,7 @@ fn a_bucket_is_listed_by_its_id() {
     let home = TempDir::new("storage-bucket-id");
     let safe = home.join(".lnk/safe/storage");
     std::fs::create_dir_all(&safe).unwrap();
-    std::fs::create_dir_all(home.join("Link/Files")).unwrap();
+    std::fs::create_dir_all(home.join("Link/Drive")).unwrap();
     let disk = format!(
         "schema = 1\n[[cloud]]\nname = \"disk\"\nkind = \"drive\"\npath = \"{0}/disk\"\n\
          [cloud.buckets.personal]\nid = \"a1b2c3d4e5f6\"\nname = \"local-link/personal\"\n\n",
@@ -246,7 +246,7 @@ exit 3
 fn two_buckets(home: &TempDir) {
     let safe = home.join(".lnk/safe/storage");
     std::fs::create_dir_all(&safe).unwrap();
-    std::fs::create_dir_all(home.join("Link/Files")).unwrap();
+    std::fs::create_dir_all(home.join("Link/Drive")).unwrap();
     std::fs::write(
         safe.join("clouds.toml"),
         format!(
@@ -417,9 +417,9 @@ fn a_bucket_is_made_only_after_a_yes() {
     )
     .unwrap();
     std::fs::write(safe.join("rclone.conf"), "[b2]\ntype = b2\n").unwrap();
-    std::fs::create_dir_all(home.join("Link/Files")).unwrap();
-    std::fs::write(home.join("Link/Files/a.txt"), "a\n").unwrap();
-    let file = home.join("Link/Files/a.txt").display().to_string();
+    std::fs::create_dir_all(home.join("Link/Drive")).unwrap();
+    std::fs::write(home.join("Link/Drive/a.txt"), "a\n").unwrap();
+    let file = home.join("Link/Drive/a.txt").display().to_string();
     let refused = run(&["push", &file]);
     assert_eq!(refused.status.code(), Some(2), "{}", said(&refused.stderr));
     let says = said(&refused.stderr);

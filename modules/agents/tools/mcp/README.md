@@ -10,10 +10,11 @@ and the running agent's capabilities.
 
 ### Pages
 
-- [Link MCP](docs/agents/tools/mcp/README.md): Link MCP lets an agent read Local Link's documentation and call the Local Link commands you expose
+- [Link MCP](docs/agents/tools/mcp/README.md): Link MCP lets an agent read Local Link's documentation and call the Local Link commands that installed modules expose to agents
 
 ### References
 
+- [MCP Functions](docs/agents/tools/mcp/functions.md): Every function the `mcp` module's program offers a model once an agent's harness adds the tool: each command an installed module offers its agent as a tool, named by its words joined with `__`, with its description and input schema as the…
 - [MCP Commands](docs/more/reference/modules/agents/mcp.md): Every command the `mcp` module offers, from its declarations, in order of the resource each acts on
 
 ### More

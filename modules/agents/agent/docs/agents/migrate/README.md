@@ -51,7 +51,7 @@ takes none of them plain.
 
 #### Follow Each Secret's Destination
 
-A hosted model's key becomes the agent's model provider credential, kept as `lnk agent
+A hosted model's key becomes the agent's model provider API key, kept as `lnk agent
 start` keeps one, and the proxy adds it for the provider. A key for a service
 Local Link knows is given to the agent sealed for the API's one host. A
 bot's token goes to its channel. Any other secret is left in the
@@ -77,7 +77,7 @@ Every OpenClaw agent folder (`~/.openclaw/agents/<name>`, with its
 `workspace-<name>`) and every Hermes profile (`~/.hermes/profiles/<name>`)
 becomes a Local Link agent of the same name. The plan names each one and
 asks about it, so you can leave any out. Each gets its own copy, holding no
-other agent's folders, and each takes the install's model provider credential as its own.
+other agent's folders, and each takes the install's model provider API key as its own.
 
 ## Reconnect Chat Bots
 

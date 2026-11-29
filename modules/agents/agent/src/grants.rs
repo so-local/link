@@ -439,7 +439,7 @@ mod tests {
                 "{inside}: {error}"
             );
         }
-        grants("[files]\nread = [\"~\", \"~/Link/Files\"]\n")
+        grants("[files]\nread = [\"~\", \"~/Link/Drive\"]\n")
             .check()
             .unwrap();
     }

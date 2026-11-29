@@ -48,7 +48,7 @@ impl Drop for Staged {
 }
 
 /// A thing's folder in an archive: its part, its location and its path
-/// in the archive (`Agents/programmer`).
+/// in the archive (`Agents/coder`).
 type Planned = (Part, Home, String);
 
 /// Where each thing's folders are in an archive, as its map says.

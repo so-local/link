@@ -40,7 +40,7 @@ agent on Hermes instead uses [`lnk agent create`](../../../../../../../../module
 `use` hands Hermes your model and files folder, and Link's bridge carries
 your connections to it, the same Telegram bot, Slack app, Discord bot and
 Signal account, so it answers the same chats and Hermes itself holds no
-bot's credential. Messages sent during a stop follow the connection's
+bot's token. Messages sent during a stop follow the connection's
 recovery limits; once it runs, [`lnk agent chat send`](../../../../../../../../modules/agents/agent/docs/agents/chat/README.md#talk-to-it-here) reaches it too.
 
 ```sh

@@ -9,7 +9,11 @@ Link Web (`lnk-web-tool`) lets an agent fetch a page as Markdown and search the 
 ### Pages
 
 - [Web](docs/agents/tools/web/README.md): Your agent reads the web and searches it
-  - [Web Guide](docs/agents/tools/web/guide.md): Enable Web to fetch pages as text and optionally search with a Brave Search or Tavily account
+  - [Web Guide](docs/agents/tools/web/guide.md): Put Web to work answering questions from the live web, reading the pages you point to, and keeping an agent to the sites you trust
+
+### References
+
+- [Web Tool Functions](docs/agents/tools/web/functions.md): Every function the `web-tool` module's program offers a model once an agent's harness adds the tool, each with its name, description, and input schema as the model receives them
 
 ### Packages
 

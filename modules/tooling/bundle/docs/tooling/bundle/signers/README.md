@@ -3,7 +3,7 @@
 A signer is what signs a bundle. It has a secret that stays on the machine
 that signs, and a line that every machine installing the bundle trusts.
 Name a signer of your own, and the module makes it the first time. The
-module keeps the signer in the Safe, where no run reaches it.
+module keeps the signer in Link Safe, where no run reaches it.
 
 ```sh
 lnk bundle create devbox --signer dev

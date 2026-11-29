@@ -11,10 +11,13 @@ lnk agent connect telegram
 
 ## Choose an App
 
-Use a bot or app of your own on Telegram, Slack, Discord, or Signal. Each app's [connection guide](../../../../../connections/docs/agents/connections/README.md) explains the account, credentials, and pairing steps the app needs.
+Use a bot or app of your own on Telegram, Slack, Discord, or Signal. Each app's [connection guide](../../../../../connections/docs/agents/connections/README.md) explains the account, token, and pairing steps the app needs.
 
 ```sh
-lnk agent connect telegram|slack|discord|signal
+lnk agent connect telegram
+lnk agent connect slack
+lnk agent connect discord
+lnk agent connect signal
 ```
 
 ### Pair Your Agent

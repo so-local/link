@@ -33,7 +33,7 @@ your boxes, or between boxes.
 - **How:** one machine's `lnk agent state-send` pipes into the other's `lnk
   agent receive`, through your computer, over SSH with Link's key for a
   box, through [`lnk box run`](../../../../../compute/box/docs/services/boxes/ssh.md#run-lnk-on-a-box), or into a cloud account's adapter when it hosts
-  agents. Never through the relay, a bucket or a command line. A key
+  agents. Never through a bucket or a command line. A key
   given for the move (the provider's variable, or asked for) travels in
   the switch's first line.
 - **Sealed on the way:** the complete switch stream, including the

@@ -8,7 +8,7 @@
 
 ### Pages
 
-- [Installations](docs/config/installation.md): An installation is Link under one OS user; the machine it runs on is hardware
+- [Installations](docs/config/installation.md): An installation is Local Link under one OS user, and the machine it runs on is hardware
 
 ### More
 

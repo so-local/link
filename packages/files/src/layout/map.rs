@@ -195,7 +195,7 @@ impl Map {
             match key.kind() {
                 Kind::Control => ensure!(
                     in_safe || key == Entry::Home(Home::Safe),
-                    "{name} is control, which stays in a Safe: {} isn't",
+                    "{name} is control, which stays in Link Safe: {} isn't",
                     path.display()
                 ),
                 Kind::Exec => ensure!(
@@ -205,7 +205,7 @@ impl Map {
                 ),
                 Kind::Data => ensure!(
                     !in_safe && !path.starts_with(&exec),
-                    "{name} is data, which a run may reach: {} is in a Safe or exec",
+                    "{name} is data, which a run may reach: {} is in Link Safe or exec",
                     path.display()
                 ),
             }

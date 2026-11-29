@@ -44,7 +44,7 @@ json = { x-link-cli = { shared = "json" } }
 
 [actions."bundle.signer.create"]
 description = """
-Make a signer of your own, kept in the Safe, to sign bundles by its name
+Make a signer of your own, kept in Link Safe, to sign bundles by its name
 
 Its secret, which only you read, and its one allowed-signers line, in
 `~/.lnk/safe/bundles/signers/<name>/`. A signer kept already, and Link's
@@ -61,7 +61,7 @@ name = { type = "string", description = "Its name: lowercase letters, digits and
 json = { x-link-cli = { shared = "json" } }
 
 [actions."bundle.signer.show"]
-description = "Show a signer of your own: its folder in the Safe and the line a machine trusts it by"
+description = "Show a signer of your own: its folder in Link Safe and the line a machine trusts it by"
 docs = "/tooling/bundle/signers#where-signers-are-kept"
 role = "secondary"
 output = "signer"

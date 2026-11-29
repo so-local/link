@@ -4,6 +4,7 @@
 pub mod checks;
 pub mod cli;
 pub mod history;
+pub mod place;
 
 /// Current syntax, projected from the same declarations used for dispatch.
 pub fn surface() -> history::Surface {

@@ -3,7 +3,7 @@
 //!
 //! A thing's state is its folders under `~/Link`, which `layout.toml`'s
 //! `[owners]` names as its owner's `state` parts. An archive holds any
-//! number of things, each selected by kind and name (`agent.programmer`,
+//! number of things, each selected by kind and name (`agent.coder`,
 //! [`Selection`]), laid out as a new machine's `~/Link` is and recorded
 //! in `archive.toml` ([`Manifest`]). Export copies each thing's folders
 //! in ([`export()`]); import reads the whole archive as untrusted data into

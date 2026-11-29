@@ -127,7 +127,7 @@ A value the Keychain can't read, or won't keep, could be read as a
 secret that isn't there, or kept in a file instead. Either hides a
 locked Keychain behind a quiet change. So a Keychain error stops the
 command, and each computer has one backend, chosen once: the Keychain
-on a Mac and a file in the Safe elsewhere. The one exception is the old
+on a Mac and a file in Link Safe elsewhere. The one exception is the old
 item a secret made again leaves behind: the new secret is kept, so a
 Keychain that won't delete the old item gets a note naming it, never a
 failed create.

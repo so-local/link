@@ -180,7 +180,7 @@ Where an agent's memory runs, and what it reads and writes.
   in a folder only you can read (700), which no harness reaches. It
   also keeps the path and title of each document deleted from the
   folder, the latest 10,000, for `list {since}`; your agent can list
-  them, as it could the documents before. [`lnk agent memory stop`](../../../../../tools/memory-tool/docs/agents/tools/memory/guide.md#stop-memory) leaves
+  them, as it could the documents before. [`lnk agent memory stop`](../../../../../tools/memory-tool/docs/agents/tools/memory/README.md#stop-the-engine) leaves
   it; delete it by hand.
 
 ## Web
@@ -252,7 +252,7 @@ Where Link Browser runs, what its Chromium reaches, and what a page can
 do to the agent.
 
 - Link Browser (`lnk-browser-tool`, the `browser-tool` module) serves
-  outside the agent's sandbox, as a tool defined for that agent alone, `browser-<agent id>`, which [`lnk agent tool add browser`](../../../../../tools/browser-tool/docs/agents/tools/browser/guide.md#add-it) adds.
+  outside the agent's sandbox, as a tool defined for that agent alone, `browser-<agent id>`, which [`lnk agent tool add browser`](../../../../../tools/browser-tool/docs/agents/tools/browser/README.md) adds.
   Every session of the agent shares it (`--shared`), its twelve calls
   allowed, so they ask nothing.
 - It starts Chromium in a sandbox of its own, [`lnk sandbox run`](../../../../../../security/sandbox/docs/tooling/sandbox/guide.md#sandbox-guide), which

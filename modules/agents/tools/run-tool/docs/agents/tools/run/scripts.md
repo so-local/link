@@ -138,13 +138,13 @@ CSV file.
 A script runs in Run's sandbox, as every command does. It reads your
 agent's files folder, writes only the folders `[files]` lets it, starts
 only the programs `[commands]` names, and reaches only the hosts
-`[internet]` names. [Choose what it may run](guide.md#choose-what-it-may-run)
+`[internet]` names. [What Run Reaches](README.md#what-run-reaches)
 has the whole of it.
 
 ### Narrow your agent's internet
 
 A script reaches whatever your agent's internet does. The personal
-ready-made agent reaches every host, so a script it writes could send
+readymade agent reaches every host, so a script it writes could send
 your files anywhere. That's why it doesn't have Python or JavaScript
 until you add them. Before you add either, narrow `[internet] hosts` to
 the sites your agent needs, as the sandbox file above does.

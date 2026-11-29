@@ -140,11 +140,11 @@ properties.state = { type = "string", description = "`agent-list`: `running`, `p
 
 [create]
 type = "object"
-description = "A new agent's name, and the ready-made agent it starts from; its model, harness and credentials are the host's"
+description = "A new agent's name, and the readymade agent it starts from; its model, harness and credentials are the host's"
 required = ["name"]
 additionalProperties = false
 properties.name = { type = "string", description = "The agent's name." }
-properties.from = { type = "string", description = "The ready-made agent it starts from, one the host lists; left out for a blank agent." }
+properties.from = { type = "string", description = "The readymade agent it starts from, one the host lists; left out for a blank agent." }
 
 [connect]
 type = "object"

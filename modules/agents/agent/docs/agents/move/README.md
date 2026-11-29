@@ -13,8 +13,10 @@ supported conversations, memory, files, settings, and connections along.
 the agent back.
 
 ```sh
-lnk cloud connect aws|gcp
-lnk agent move aws|gcp
+lnk cloud connect aws
+lnk cloud connect gcp
+lnk agent move aws
+lnk agent move gcp
 ```
 
 ### Bring Your Agent Back
@@ -253,7 +255,7 @@ internet, see [Troubleshooting](troubleshooting.md).
 
 ## Understand Transfer Details
 
-Transferred credentials, sealed state, and the destination's authority are in [Security](security.md). The copy and switch phases are in [Decisions](decisions.md). An interrupted move is recovered with [Troubleshooting](troubleshooting.md).
+Transferred secrets, sealed state, and the destination's authority are in [Security](security.md). The copy and switch phases are in [Decisions](decisions.md). An interrupted move is recovered with [Troubleshooting](troubleshooting.md).
 
 <!-- docs-tree:start -->
 

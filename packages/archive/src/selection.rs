@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use anyhow::{Context, bail, ensure};
 
-/// A thing, by its kind and its name (`agent.programmer`).
+/// A thing, by its kind and its name (`agent.coder`).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Selection {
     kind: String,
@@ -29,7 +29,7 @@ impl Selection {
     pub fn parse(text: &str) -> anyhow::Result<Self> {
         let (kind, name) = text.split_once('.').with_context(|| {
             format!(
-                "{:?} isn't a thing: <kind>.<name>, as agent.programmer",
+                "{:?} isn't a thing: <kind>.<name>, as agent.coder",
                 link_format::clean(text)
             )
         })?;
@@ -62,7 +62,7 @@ impl std::fmt::Display for Selection {
 }
 
 /// One thing a command picks, and the name it's imported under, as
-/// `agent.programmer=agent.my-programmer` writes it.
+/// `agent.coder=agent.my-coder` writes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pick {
     pub thing: Selection,

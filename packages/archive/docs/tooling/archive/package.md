@@ -33,7 +33,7 @@ and an empty table per thing, keyed by its selection:
 ```toml
 # archive.toml
 schema = 1
-title = "Programmer"
+title = "Coder"
 description = "A coding agent that plans, reviews and commits its own changes"
 
 [map]

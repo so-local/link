@@ -597,7 +597,7 @@ From what's known of the model, which is data, not code: Link's file
 of models' facts, refreshed at every release, under yours
 (`~/.lnk/safe/models/facts.toml`), which wins field by field, so a
 model newer than your Link works without a release, as [`lnk model
-show`](../../../../../../model/docs/agents/models/providers.md#what-link-knows-of-a-model) prints it.
+show`](../../../../../../model/docs/agents/models/providers/README.md#what-link-knows-of-a-model) prints it.
 
 #### In what order
 

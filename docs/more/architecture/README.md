@@ -57,7 +57,7 @@ services it can reach. Installation is a separate responsibility. Local Link
 organizes the software it installs, including third-party harnesses,
 and provides removal with an explicit choice about saved data.
 The footprint and its protected boundaries are in
-[Where Link Keeps Things](../reference/locations.md). The core's
+[Where Local Link Keeps Things](../reference/locations.md). The core's
 [Files and Variables](../../../core/cli/docs/more/architecture/files.md)
 reference lists the files and environment variables Local Link's programs read.
 

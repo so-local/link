@@ -15,6 +15,7 @@ pub struct Limits {
     pub generated: Vec<String>,
     pub spec_pages: GeneratedPages,
     pub reference_pages: GeneratedPages,
+    pub function_pages: GeneratedPages,
     pub limit: BTreeMap<String, Limit>,
     pub survey: Survey,
     pub rust_names: RustNames,
@@ -34,8 +35,9 @@ pub struct RustNames {
     pub manifests: Vec<String>,
 }
 
-/// Pages `link-actions-surfaces` writes from the declarations, spec pages
-/// or command references, and the rules their layout keeps them from.
+/// Pages `link-actions-surfaces` writes from the declarations, spec pages,
+/// command references or tool functions pages, and the rules their layout
+/// keeps them from.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GeneratedPages {

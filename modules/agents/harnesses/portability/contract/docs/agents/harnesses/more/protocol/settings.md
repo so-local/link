@@ -104,7 +104,7 @@ The agent's tools, and what the harness may do beyond Link's defaults.
 ### `memory`
 
 The address of the agent's memory, an MCP server over HTTP through the
-harness's proxy, which [`lnk agent memory`](../../../../../../../../tools/memory-tool/docs/agents/tools/memory/guide.md#inspect-memory) inspects, there only while the agent has
+harness's proxy, which [`lnk agent memory`](../../../../../../../../tools/memory-tool/docs/agents/tools/memory/README.md#check-the-engine) inspects, there only while the agent has
 one and its harness runs behind its proxy.
 
 ### `tools`

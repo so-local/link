@@ -332,7 +332,7 @@ inside an agent's would open what the sandbox hides, so it's refused.
 
 They stay closed to every sandbox, specification or flags, to reading and
 writing: a grant inside them, or a write of a folder holding them, is
-refused. This includes both personal Safes, root's `/etc/lnk` and the system
+refused. This includes every folder of Link Safe, root's `/etc/lnk` and the system
 catalogue's control state. Installed programs in the user's and
 system's program roots can be granted for reading, and never writing.
 

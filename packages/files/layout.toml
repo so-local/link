@@ -87,7 +87,7 @@ bundles = { module = "bundle", parts = ["safe", "data"] }
 agents = { path = "Agents", kind = "data", owner = "agents" }
 teams = { path = "Teams", kind = "data", owner = "teams" }
 boxes = { path = "Boxes", kind = "data", owner = "boxes" }
-files = { path = "Files", kind = "data", owner = "link" }
+drive = { path = "Drive", kind = "data", owner = "link" }
 archive = { path = "Archive", kind = "data", owner = "link" }
 logs = { path = "Logs", kind = "data", owner = "link" }
 safe = { path = "Safe", kind = "control", owner = "link" }

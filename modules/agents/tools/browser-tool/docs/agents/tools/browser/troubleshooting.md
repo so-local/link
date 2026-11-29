@@ -14,13 +14,13 @@ was named.
 
 ### "no Chromium here"
 
-The tool found no browser it drives. Install Chromium or [Google Chrome](guide.md#on-a-box-or-ubuntu),
-or [name its program](guide.md#name-its-program) in the agent's specification.
+The tool found no browser it drives. Install Chromium or [Google Chrome](README.md#browser-on-ubuntu-and-boxes),
+or [name its program](README.md#name-the-program) in the agent's specification.
 
 ### "the browser starts Chromium 120 or newer"
 
 The Chromium found is older than the browser starts. Update it from
-your distribution or Google, or [name a newer one](guide.md#name-its-program) as `[tool.browser]
+your distribution or Google, or [name a newer one](README.md#name-the-program) as `[tool.browser]
 program`.
 
 ### `lnk sandbox: refused …: add it to [commands] allow`
@@ -28,7 +28,7 @@ program`.
 The browser's program is a launcher script, which runs inside the
 browser's sandbox and is refused each program it calls, such as
 `/usr/bin/id`. Find the program the script starts and [name it as
-`[tool.browser] program`](guide.md#name-its-program).
+`[tool.browser] program`](README.md#name-the-program).
 
 ### "[tool.browser] program … is a script"
 
@@ -57,7 +57,7 @@ is unnecessary.
 
 ## "wasn't opened: refused"
 
-The host is outside [the agent's internet hosts](guide.md#internet-hosts), which the browser
+The host is outside [the agent's internet hosts](README.md#internet-hosts), which the browser
 inherits. See them, then add
 the host, or `*` for any:
 
@@ -84,7 +84,7 @@ answer names it. The agent closes or scrolls past it, then clicks again.
 
 The page is local, on this computer or your network, which the browser
 reaches only where the agent's grants name its port or host, as
-[Open a page on your network](guide.md#open-a-page-on-your-network) shows:
+[Open a page on your network](README.md#open-a-page-on-your-network) shows:
 
 ```sh
 lnk agent permission add --localhost.ports 3000
@@ -99,4 +99,4 @@ read it again for its numbers.
 
 Each agent has its own profile, which keeps its cookies; give the same
 `--profile`. Only a conversation answering you uses it: a member's or a
-stranger's turn opens in [a context of its own](guide.md#each-conversations-page) that keeps nothing.
+stranger's turn opens in [a context of its own](README.md#each-conversations-page) that keeps nothing.

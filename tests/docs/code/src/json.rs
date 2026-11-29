@@ -224,6 +224,7 @@ fn validate(id: &str, text: &str) -> Result<(), String> {
         link_archive_contract::Thing,
         link_format::log::Line,
         link_agent_state_protocol::methods::Imported,
+        link_actions::tools::Offered,
     )
 }
 

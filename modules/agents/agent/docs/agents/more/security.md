@@ -151,8 +151,9 @@ settings (600, where no sandbox reaches) holding a sandbox's
 [specification](../../../../../security/sandbox/docs/config/specs/sandbox.md),
 and a harness runs with both joined:
 
-- **The agent's**, what you grant it: `lnk agent permission add|deny` with a
-  specification's flags (`--internet.hosts`, `--files.read`, `--network.mode`, ...), or a
+- **The agent's**, what you grant it: `lnk agent permission add` or
+  `lnk agent permission remove` with a specification's flags
+  (`--internet.hosts`, `--files.read`, ...), or a
   file with `lnk agent start --sandbox`, kept in
   `~/Link/Safe/Agents/<agent>/sandbox.toml`, for any harness and no
   other agent. A deny a harness's grant still holds fails, naming it.
@@ -489,8 +490,8 @@ command instead.
 A harness reaches only its own home, its agent's Home, and what the
 agent's sandbox file grants of the agent's own folder. Everything else
 Local Link keeps for an agent, its settings, grants, keys, logs,
-sockets and services, is out of every harness's reach, most of it in a
-[Safe](../../../../../../docs/more/reference/locations.md#safe-exec-and-data).
+sockets and services, is out of every harness's reach, most of it in
+[Link Safe](../../../../../../docs/more/reference/locations.md#safe-exec-and-data).
 [Agent Files](../state/files.md) lists each file and who writes it, and
 [Move Files](../state/moves.md) lists what a move or a delete leaves.
 

@@ -31,7 +31,7 @@ fn every_location_is_pinned_once_and_kept_when_a_default_changes() {
     pin(&at.user, &at.hidden).unwrap();
     let text = std::fs::read_to_string(Hidden::Map.at(&at.hidden)).unwrap();
     assert!(text.starts_with("schema = 1\nlink = \"Link\"\n"), "{text}");
-    assert!(text.contains("\"link.files\" = \"Files\""), "{text}");
+    assert!(text.contains("\"link.drive\" = \"Drive\""), "{text}");
     assert!(
         text.contains("\"lnk.agent-data\" = \"data/agents\""),
         "{text}"
@@ -39,14 +39,14 @@ fn every_location_is_pinned_once_and_kept_when_a_default_changes() {
     assert!(!text.contains("lnk.map"), "{text}");
     // A machine pinned under an older default keeps it.
     let older = text.replace(
-        "\"link.files\" = \"Files\"",
-        "\"link.files\" = \"Personal\"",
+        "\"link.drive\" = \"Drive\"",
+        "\"link.drive\" = \"Personal\"",
     );
     crate::write_private(&Hidden::Map.at(&at.hidden), older.as_bytes()).unwrap();
     pin(&at.user, &at.hidden).unwrap();
     let map = load(&at.user, &at.hidden).unwrap();
     assert_eq!(
-        map.path(Entry::Home(Home::Files), &roots(&at)),
+        map.path(Entry::Home(Home::Drive), &roots(&at)),
         at.user.join("Link/Personal")
     );
     assert_eq!(map.relative(Entry::Hidden(Hidden::Agents)), "safe/agents");
@@ -97,15 +97,15 @@ fn set_moves_a_location_its_files_and_what_is_inside_it() {
 #[test]
 fn set_points_at_files_already_moved_and_refuses_two_copies() {
     let at = machine();
-    std::fs::create_dir_all(at.user.join("Link/Files")).unwrap();
+    std::fs::create_dir_all(at.user.join("Link/Drive")).unwrap();
     std::fs::create_dir_all(at.user.join("Elsewhere")).unwrap();
     let to = at.user.join("Elsewhere");
-    let refused = set(&at.user, &at.hidden, Entry::Home(Home::Files), &to).unwrap_err();
+    let refused = set(&at.user, &at.hidden, Entry::Home(Home::Drive), &to).unwrap_err();
     assert!(refused.to_string().contains("both exist"), "{refused:#}");
-    std::fs::remove_dir(at.user.join("Link/Files")).unwrap();
-    set(&at.user, &at.hidden, Entry::Home(Home::Files), &to).unwrap();
+    std::fs::remove_dir(at.user.join("Link/Drive")).unwrap();
+    set(&at.user, &at.hidden, Entry::Home(Home::Drive), &to).unwrap();
     let map = load(&at.user, &at.hidden).unwrap();
-    assert_eq!(map.path(Entry::Home(Home::Files), &roots(&at)), to);
+    assert_eq!(map.path(Entry::Home(Home::Drive), &roots(&at)), to);
 }
 
 #[test]
@@ -125,14 +125,14 @@ fn reading_refuses_control_outside_a_safe_and_data_inside_one() {
     assert!(refused(&[("link.agent-settings", "Agents/Settings")]).contains("control"));
     assert!(refused(&[("lnk.agents", "/srv/agents")]).contains("control"));
     // Data into a Safe or exec, and programs out of exec.
-    assert!(refused(&[("link.files", "Safe/Files")]).contains("data"));
+    assert!(refused(&[("link.drive", "Safe/Drive")]).contains("data"));
     assert!(refused(&[("lnk.agent-data", "exec/agents/homes")]).contains("data"));
     assert!(refused(&[("lnk.claude-programs", "data/claude")]).contains("programs"));
     // Overlap the defaults don't have.
-    assert!(refused(&[("link.files", "Agents")]).contains("overlap"));
-    assert!(refused(&[("link.files", "Teams/Files")]).contains("overlap"));
+    assert!(refused(&[("link.drive", "Agents")]).contains("overlap"));
+    assert!(refused(&[("link.drive", "Teams/Drive")]).contains("overlap"));
     // Traversal, the map itself and unknown keys.
-    assert!(refused(&[("link.files", "../Files")]).contains("plain path"));
+    assert!(refused(&[("link.drive", "../Drive")]).contains("plain path"));
     assert!(refused(&[("lnk.map", "safe/other.toml")]).contains("never mapped"));
     assert!(refused(&[("link.personal", "Personal")]).contains("isn't a location"));
     let hidden_link = Map {
@@ -143,7 +143,7 @@ fn reading_refuses_control_outside_a_safe_and_data_inside_one() {
     // Data moved elsewhere whole is fine, and so are the defaults.
     let mut map = Map::default();
     map.locations
-        .insert("link.files".into(), "/mnt/disk/Files".into());
+        .insert("link.drive".into(), "/mnt/disk/Drive".into());
     map.check(&roots).unwrap();
     let mut pinned = Map::default();
     pinned.pin();
@@ -197,13 +197,13 @@ fn a_renamed_location_follows_by_the_maps_step() {
     let read = renamed.read_saved::<Map>(older).unwrap();
     read.spec.check(&roots(&at)).unwrap();
     assert_eq!(
-        read.spec.entry(Entry::Home(Home::Files)),
+        read.spec.entry(Entry::Home(Home::Drive)),
         Some("/srv/files")
     );
     assert!(!read.spec.locations.contains_key("link.documents"));
     assert!(
         read.text
-            .contains("# Kept apart, on the larger disk.\n\"link.files\" = \"/srv/files\""),
+            .contains("# Kept apart, on the larger disk.\n\"link.drive\" = \"/srv/files\""),
         "{}",
         read.text
     );

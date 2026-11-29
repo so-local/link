@@ -395,7 +395,7 @@ A command shows what a specification would do and does nothing, as [`lnk box siz
 
 ### Control and Publication
 
-Configuration and permissions are control files kept in Safes. No sandboxed run reaches a Safe through a direct path, alias or broad data grant. Sharing a specification grants neither access beyond machine policy nor permission to bypass an approval, and a field flag never takes a raw credential: a secret field names the secret or its source.
+Configuration and permissions are control files kept in Link Safe. No sandboxed run reaches Link Safe through a direct path, alias or broad data grant. Sharing a specification grants neither access beyond machine policy nor permission to bypass an approval, and a field flag never takes a raw credential: a secret field names the secret or its source.
 
 #### References and Availability
 

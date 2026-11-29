@@ -29,7 +29,7 @@ names, positions and flags are the same on both sides, and the flags
 
 The variables, the session lines and the bindings are typed in
 [`memory.rs`](https://github.com/so-local/link/blob/main/modules/agents/tools/memory-tool/contract/src/memory.rs).
-[`lnk agent memory start <engine>`](../../../../../../docs/agents/tools/memory/README.md#memory-start) runs `lnk-<module>` (`MEMORIES` in
+[`lnk agent memory start <engine>`](../../../../../../docs/agents/tools/memory/README.md#start-and-stop-memory) runs `lnk-<module>` (`MEMORIES` in
 the agent module maps `link` to `memory-tool`; any other name is its
 own module, from Link or not).
 

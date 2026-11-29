@@ -1,4 +1,4 @@
-# Create an Agent Team
+# Create a Team
 
 > Agent Teams Give Every Agent a Purpose
 

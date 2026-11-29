@@ -110,7 +110,9 @@ pub const RULES: &[Rule] = &[
 ];
 
 fn history(tree: &Tree, path: &Path, text: &str) -> Vec<Finding> {
-    if !tree.is_doc(path) {
+    // A generated functions page quotes its calls' declarations, whose
+    // words ("may" before a number) are no date.
+    if !tree.is_doc(path) || tree.generated_exempt("history", path, text) {
         return Vec::new();
     }
     let (prose, _) = split(text);

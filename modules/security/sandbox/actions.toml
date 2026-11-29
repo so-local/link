@@ -539,7 +539,7 @@ description = """
 Add a tool: an MCP server that runs outside the sandbox
 
 For what the sandbox keeps out: your logins, the desktop, `gh` or `aws`
-with your credentials. It runs in / with your captured PATH and HOME,
+signed in as you. It runs in / with your captured PATH and HOME,
 never in a sandbox. With --url, it's a server at a URL,
 reached from here with its headers (a token), which no sandbox sees. A
 sandbox reaches it only when named (`lnk sandbox run --commands.toolchains shell

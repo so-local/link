@@ -65,6 +65,15 @@ underscore, so each name a model calls is one argument's. Only a
 program's own calls are named so; an action offered as a tool without a
 `tool` table keeps its declared names.
 
+## Functions Page
+
+Each tool's functions page shows every call as the model receives it:
+its name, its description, its input schema, and what its annotations,
+asks, and fills mean. `link-actions-surfaces` writes it from the same
+template the program serves, beside the tool's section page, as
+[Functions Pages](../../../../../surfaces/docs/more/developing/modules/catalog/surfaces.md#functions-pages)
+says.
+
 ## Fills
 
 Braces in a tool action's description, or its arguments', name a fill

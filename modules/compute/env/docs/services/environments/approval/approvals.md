@@ -61,11 +61,11 @@ its environment's names is refused, approved or not.
 
 `lnk env create` and [`lnk box create`](../../../../../box/docs/services/boxes/guide.md#create-a-box) read the approved secrets on your
 computer and hand them to the box they make, at its making and at each
-start. The box never reads your Safe.
+start. The box never reads Link Safe.
 
-## Kept in Your Safe
+## Kept in Link Safe
 
-The approvals are in `~/.lnk/safe/envs/approvals.toml` (600), in your
+The approvals are in `~/.lnk/safe/envs/approvals.toml` (600), in Link
 Safe, which no sandbox reaches. Each records the file, its name, the
 secret's ID and the name the file asks it by:
 
@@ -90,6 +90,6 @@ and leaves out an approval whose secret is no longer kept.
 - [Your Yes](#your-yes): An environment you run acts as you, so it can be given the secrets you hold
 - [Say Yes](#say-yes): A run at a terminal asks you once for each secret its file names with no approval yet, and keeps your yes
 - [With No One There](#with-no-one-there): A run no one is there to answer, such as a script's, is refused a secret with no approval, naming the secret and the `lnk env approval add` command that gives it
-- [Kept in Your Safe](#kept-in-your-safe): The approvals are in `~/.lnk/safe/envs/approvals.toml` (600), in your Safe, which no sandbox reaches
+- [Kept in Link Safe](#kept-in-link-safe): The approvals are in `~/.lnk/safe/envs/approvals.toml` (600), in Link Safe, which no sandbox reaches
 
 <!-- docs-tree:end -->

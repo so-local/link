@@ -27,9 +27,9 @@ Start the agent first if it does not exist yet.
 lnk secret add STRIPE_KEY --to agent:main
 ```
 
-## Inspect Your Secrets
+## List Your Secrets
 
-List stored secrets or inspect one secret’s grants and host restrictions.
+List your secrets, or show one secret’s grants and host restrictions.
 These commands never print the secret value.
 
 ```sh
@@ -43,23 +43,22 @@ A secret is any value kept private, because whoever reads it could
 misuse it. Some secrets open something, such as a model provider's API
 key or a bot's token. Others open nothing and are private all the same,
 such as a bucket's encryption password, which encrypts your files, or
-the sealing key a machine opens a sealed transfer with. Local Link
+the sealing secret a machine opens a sealed transfer with. Local Link
 treats every one the same way, whatever it opens.
 
-### Credentials Are Secrets That Authorize
+### Credentials, for Developers
 
-A credential is a secret that authorizes: holding it lets someone do
-something, such as call a model provider, post as a bot or reach a box.
-A credential is named by whose it is, as a box's certificate is this
-computer's credential for that box. Every credential is a secret, so everything on this
-page holds for it. [Credentials](../../../../docs/config/credentials/README.md)
-builds on this page with what a credential adds: who holds it, what it
-opens, and how it's issued, rotated and revoked.
+The security reference calls a secret that authenticates, proving who is
+asking, a credential, such
+as a model provider's API key or this computer's certificate for a box.
+[Credentials](../../../../docs/config/credentials/README.md) lists every
+one Local Link mints, holds, or checks, for developers. Everything on
+this page holds for a credential too.
 
 ## Where a Secret Is Kept
 
-A secret Local Link keeps is control, kept in a
-[Safe](../../../../../storage/safe/docs/config/safe/README.md) that no
+A secret Local Link keeps is control, kept in
+[Link Safe](../../../../../storage/safe/docs/config/safe/README.md), which no
 run reaches by any path. The secret module keeps the secrets you add
 and those it's given for what you run. Another module keeps only its own secrets, such as a cloud account's
 keys, and names them for [`lnk secret list`](../../../contract/docs/config/secrets/more/contract.md#listed-for-lnk-secret-list).
@@ -399,7 +398,7 @@ a value, a file's path aside.
 
 A secret travels over SSH (a move's stream) or TLS (a service, a grant
 read once), and to a program on a pipe or standard input. It never
-travels on a command line, through the relay, in a bucket or in a log.
+travels on a command line, in a bucket or in a log.
 
 ### Sealed When It Crosses Machines
 
@@ -415,7 +414,7 @@ records.
 What must wait for a machine that isn't there yet, such as a
 connection's token you connect in the browser, is sealed instead to a
 key the machine keeps for it, its
-[sealing key](../../../../docs/config/credentials/installation.md#the-sealing-key).
+[sealing secret](../../../../docs/config/credentials/installation.md#sealing-secret).
 Short bearer tokens made to be shown, to one audience over TLS, are
 the one exception, by purpose.
 

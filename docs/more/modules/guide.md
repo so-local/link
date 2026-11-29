@@ -162,7 +162,9 @@ lnk upgrade --check
 Each release is checked against its signature first, and if anything
 fails, what you have stays as it was. Its signed version is read before
 anything else: a release of the version you have, every module
-included, downloads nothing.
+included, downloads nothing. An upgrade keeps this computer's
+[installation](../../../packages/machine/docs/config/installation.md#from-install-to-uninstall)
+and its ID.
 
 ### Checking Without Installing
 
@@ -265,8 +267,8 @@ lnk uninstall --yes --all
 Installed modules report the parts they keep before you confirm removal.
 Common examples are
 `agents`, your agents, their memory, settings and keys, and what agents
-that left kept (`~/.lnk/data/agents/move`); `personal`, your files in
-`~/Link/Files`; `buckets`, bucket settings and encrypted buckets'
+that left kept (`~/.lnk/data/agents/move`); `drive`, your files in
+Link Drive (`~/Link/Drive`); `buckets`, bucket settings and encrypted buckets'
 passwords; `clouds`, cloud keys and Link's SSH key and authority for your boxes;
 and `rest`, everything else in `~/.lnk` and
 `~/Link`. `--all` picks all of them.
@@ -274,7 +276,7 @@ and `rest`, everything else in `~/.lnk` and
 ### Before You Pick a Part
 
 Move an agent you want to keep to another machine first with [`lnk agent move`](../../../modules/agents/agent/docs/agents/move/README.md#move-your-agent-to-the-cloud), because `agents`
-deletes its memory and conversations. `personal` deletes files you
+deletes its memory and conversations. `drive` deletes files you
 never pushed to a cloud, and `buckets` deletes the only copy of
 encrypted buckets' passwords. `clouds` leaves your boxes running, and
 billing. `rest` takes folders you made in `~/Link` too. On a Mac, each
@@ -285,6 +287,16 @@ part's Keychain items go with it.
 Installed with Homebrew, it prints the command that removes the programs.
 Installed with cargo, it prints `cargo uninstall` with the crates cargo
 installed them from, and deletes any it doesn't track.
+
+### What Stays
+
+`lnk uninstall` removes what Local Link put in your home folder. The
+line you added to your shell's startup file stays, and you remove it
+yourself. On Linux, root's copies of `lnk-secret` and `lnk-sandbox` in
+`/usr/local/lib/lnk` stay too, with the services root runs from them.
+[Checking a Clean Removal](../reference/locations.md#checking-a-clean-removal)
+lists every place to look. Installing again picks up everything you
+kept, the same installation included, unless you picked `rest`.
 
 ## Get Help
 
@@ -303,11 +315,11 @@ turns the failure into a bug report with what's private scrubbed out.
 ## Where Things Live
 
 Local Link keeps what's yours in the Link folder, `~/Link`, and what this
-machine needs in `~/.lnk`. [`lnk location list`](../../../core/cli/docs/config/locations.md#list-the-locations)
+machine needs in `~/.lnk`. [`lnk loc list`](../../../core/cli/docs/config/locations.md#list-the-locations)
 lists each location on this machine, and
-[`lnk location set`](../../../core/cli/docs/config/locations.md#set-a-location)
+[`lnk loc set`](../../../core/cli/docs/config/locations.md#set-a-location)
 moves one, the Link folder included.
-[Where Link Keeps Things](../reference/locations.md) explains both
+[Where Local Link Keeps Things](../reference/locations.md) explains both
 folders, every location in them, and how to move one.
 
 ## More About It

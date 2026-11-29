@@ -50,9 +50,9 @@ Local Link finds the box in `~/.lnk/safe/boxes/boxes.toml`, refuses a
 stopped box or one with no address yet, and gets in for the first time
 when the box was made elsewhere or before certificates. It then signs a
 fresh certificate when the one it has is over half an hour old, and runs
-your `ssh` as `ubuntu@<address>` with these credentials and checks.
+your `ssh` as `ubuntu@<address>` with these secrets and checks.
 
-### Credentials for Each Connection
+### Secrets for Each Connection
 
 `~/.lnk/safe/boxes/id_ed25519` is Local Link's own SSH key, which
 `lnk box key show` prints, as [Box Key](user/key/README.md) explains. It opens a box
@@ -223,7 +223,7 @@ that open tunnels `ssm:StartSession` on `AWS-StartSSHSession` alone.
 It names the adapter, the account, the box's place and its id, each
 refused unless it's letters, digits, dots, dashes and underscores, none
 first a dash, and each quoted for the shell ssh runs it with. The
-account's credentials reach the cloud's CLI in its environment, never
+account's secrets reach the cloud's CLI in its environment, never
 on a command line; AWS's own short-lived session token is on
 `session-manager-plugin`'s, as `aws ssm start-session` runs it.
 

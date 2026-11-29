@@ -13,8 +13,10 @@ pub const RULES: &[Rule] = &[
         scope: Scope::Every,
         fix: "a terminal block holds lnk and curl commands alone, one a line, with no comment: \
               no other program, pipe, redirect, heredoc or continued line, but the install line \
-              `curl -fsSL https://local.link/install.sh | sh`; show a file as its own fenced \
-              block and say in prose where it lives",
+              `curl -fsSL https://local.link/install.sh | sh`; where the reader picks one of \
+              several values, write each command on its own line, one per value, never the \
+              values joined by a pipe; show a file as its own fenced block and say in prose \
+              where it lives",
         check: Check::Each(terminal_blocks),
     },
     Rule {
@@ -29,6 +31,10 @@ pub const RULES: &[Rule] = &[
 /// The one line a terminal block may hold with a pipe: the install, which
 /// runs before `lnk` exists.
 pub const INSTALL: &str = "curl -fsSL https://local.link/install.sh | sh";
+
+/// Why a word with a pipe inside it, `aws|gcp`, is refused, and what to
+/// write instead.
+const CHOICE: &str = "values joined by a pipe (write each command on its own line, one per value)";
 
 /// The fences a reader types into a terminal.
 const TERMINALS: [&str; 6] = ["sh", "bash", "shell", "zsh", "console", "terminal"];
@@ -130,13 +136,17 @@ pub fn not_lnk(line: &str) -> Option<&'static str> {
         if word.starts_with("<<") {
             return Some("a heredoc");
         }
-        // A choice is words joined by a pipe with no space, `aws|gcp`; a
-        // pipe standing alone runs another program.
+        // A pipe standing alone runs another program. One inside a word,
+        // `aws|gcp`, offers a choice no one can copy: each value is a
+        // command on its own line.
         if matches!(word, "|" | "||" | "&&" | "&" | ";")
             || word.ends_with(';')
             || word.starts_with('|')
         {
             return Some("another command after it");
+        }
+        if word.contains('|') {
+            return Some(CHOICE);
         }
         let redirect = word.trim_start_matches(|c: char| c.is_ascii_digit() || c == '&');
         if redirect.starts_with('>') || word == "<" {
@@ -225,7 +235,7 @@ mod tests {
     fn a_terminal_line_is_one_lnk_command_or_the_install() {
         for kept in [
             "lnk env check --spec env.toml",
-            "lnk box create aws|gcp",
+            "lnk box create aws",
             "lnk box start <box>",
             "lnk agent chat send main 'a; b | c > d # e'",
             "lnk",
@@ -242,6 +252,9 @@ mod tests {
             ("lnk box list  # every box", "a comment"),
             ("lnk box create aws \\", "a line continued with a backslash"),
             ("lnk box list | wc -l", "another command after it"),
+            ("lnk box list|wc", CHOICE),
+            ("lnk box create aws|gcp", CHOICE),
+            ("lnk box size list aws|gcp --spec web.toml", CHOICE),
             ("lnk box list && lnk box ssh", "another command after it"),
             ("lnk box list --json > boxes.json", "a redirect"),
             ("lnk box list 2>/dev/null", "a redirect"),

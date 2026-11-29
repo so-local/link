@@ -71,7 +71,7 @@ with `lnk model runtime add`.
   repository: a window or longest answer more than halved, a price
   moved more than tenfold, or a model listed under several ids, none
   its own, keeps the reviewed figures.
-- An agent, like the tunnel, takes an added runtime's models as it takes
+- An agent takes an added runtime's models as it takes
   Ollama's, so add only a server you trust with the agent's prompts.
 - The requests go through no proxy, and read at most 1 MiB back.
 - A local app on one of those ports that happens to answer with a model

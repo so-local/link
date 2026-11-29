@@ -24,7 +24,7 @@ fail = ["archive.archive.import"]
 [actions."archive.archive.export".args]
 all = { type = "boolean", description = "Every thing here of every kind that exports", x-link-cli = { conflicts = ["from"] } }
 from = { type = "string", x-link-path = true, description = "An archive kept as a folder, archive.toml at its top, to write as one .tar.gz [default name: the folder's]" }
-select = { type = "string", description = "The things to export, comma-separated, each as <kind>.<name>: agent.programmer,agent.work", x-link-cli = { conflicts = ["all", "from"] } }
+select = { type = "string", description = "The things to export, comma-separated, each as <kind>.<name>: agent.coder,agent.work", x-link-cli = { conflicts = ["all", "from"] } }
 to = { type = "string", x-link-path = true, description = "The archive to write, a new .tar.gz file [default: in `~/Link/Archive`]" }
 
 [actions."archive.archive.import"]

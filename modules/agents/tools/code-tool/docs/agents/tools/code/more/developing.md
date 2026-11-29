@@ -145,8 +145,8 @@ The standalone Code server publishes `diagnostics`, `definition`, and `reference
 
 ### `code__diagnostics`
 
-For an agent, use `file__diagnostics` as described in the [guide](../guide.md#diagnostics). The Code provider’s `diagnostics` implementation still owns language-server requests and their timeout.
+For an agent, use `file__diagnostics` as described in the [guide](../README.md#find-whats-wrong). The Code provider’s `diagnostics` implementation still owns language-server requests and their timeout.
 
 ### `code__definition` and `code__references`
 
-For an agent, use `file__definition` and `file__references` in the [guide](../guide.md#definitions-and-references). A direct MCP client chooses its server name and calls the provider’s `definition` or `references` operation.
+For an agent, use `file__definition` and `file__references` in the [guide](../README.md#find-a-name). A direct MCP client chooses its server name and calls the provider’s `definition` or `references` operation.

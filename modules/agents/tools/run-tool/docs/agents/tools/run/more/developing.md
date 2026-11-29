@@ -221,8 +221,8 @@ The Run server publishes `command` where the shell is granted and, when backgrou
 
 ### Direct Background Start
 
-A direct MCP client calls the provider’s `command` with `run_in_background`. Agents call `task__run` the same way, described in [Start a Background Command](../guide.md#start-a-background-command), with their existing command grants.
+A direct MCP client calls the provider’s `command` with `run_in_background`. Agents call `task__run` the same way, described in [Commands in the Background](../README.md#commands-in-the-background), with their existing command grants.
 
 ### Direct List, Read and Stop
 
-Direct clients call `list`, `read`, or `stop` on this provider. Agents select `kind = "run"` on the corresponding `task` action when scheduler jobs are also available, as the [guide](../guide.md#list-read-or-stop-background-commands) explains.
+Direct clients call `list`, `read`, or `stop` on this provider. Agents select `kind = "run"` on the corresponding `task` action when scheduler jobs are also available, as [Follow a Background Command](../README.md#follow-a-background-command) explains.

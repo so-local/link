@@ -208,7 +208,7 @@ fn known_parts() -> std::collections::BTreeSet<&'static str> {
         .collect()
 }
 
-/// The parts `words` name (`agents`, `personal`, ...), comma- or
+/// The parts `words` name (`agents`, `drive`, ...), comma- or
 /// space-separated, of `parts`.
 fn named(out: &mut Out, parts: &[Part], words: &[String]) -> Result<Vec<usize>, Report> {
     let mut chosen = Vec::new();
@@ -707,7 +707,7 @@ mod tests {
                 "first": "back up first"}], "stops": "Your agents stop: main."}),
             ),
             kept(serde_json::json!({"parts": [
-                {"name": "personal", "about": "your files", "paths": ["/f/Personal"]},
+                {"name": "drive", "about": "your files", "paths": ["/f/Drive"]},
                 {"name": "buckets", "about": "buckets", "paths": ["/s/bucket"], "keys": ["bucket/"]}]})),
             kept(
                 serde_json::json!({"parts": [{"name": "clouds", "about": "clouds",
@@ -726,7 +726,7 @@ mod tests {
         let (mut out, _) = Out::capture(false, &["lnk", "uninstall"]);
         let parts = parts_of(&keepers(), &[Path::new("/s"), Path::new("/f")]);
         let names: Vec<&str> = parts.iter().map(|p| p.name.as_str()).collect();
-        assert_eq!(names, ["agents", "personal", "buckets", "clouds", "rest"]);
+        assert_eq!(names, ["agents", "drive", "buckets", "clouds", "rest"]);
         // Merged, and never a path outside Link's folders, nor one of them,
         // nor one with `..`, nor a relative one.
         assert_eq!(parts[3].paths, [PathBuf::from("/s/cloud"), "/s/aws".into()]);
@@ -737,7 +737,7 @@ mod tests {
             [0, 2]
         );
         assert_eq!(
-            named(&mut out, &parts, &words(&["agents,personal"])).unwrap(),
+            named(&mut out, &parts, &words(&["agents,drive"])).unwrap(),
             [0, 1]
         );
         assert!(named(&mut out, &parts, &words(&["all"])).is_err());

@@ -18,10 +18,11 @@ read-chunk-bytes = 65536
 # bytes; a longer one is kept as it is.
 entity-name-max = 10
 
-# How much of a page a fetch returns at once when the agent's spec
-# doesn't say (`[tool.web] fetch`), in bytes: Link's spec's, which a test
-# holds it to. Whatever the spec says is kept from `fetch-least-bytes` to
-# `fetch-max-bytes`, the bounds the spec's own check holds it to.
+# How much of a page a fetch returns at once when the agent's
+# specification doesn't say (`[tool.web] fetch`), in bytes: Link's
+# specification's, which a test holds it to. Whatever the specification
+# says is kept from `fetch-least-bytes` to `fetch-max-bytes`, the bounds
+# the specification's own check holds it to.
 fetch-bytes = 24576
 fetch-least-bytes = 1024
 fetch-max-bytes = 1048576

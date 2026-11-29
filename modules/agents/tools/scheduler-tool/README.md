@@ -9,9 +9,13 @@ Link Scheduler (`lnk-scheduler-tool`) sends an agent messages from someone other
 ### Pages
 
 - [Scheduler](docs/agents/tools/scheduler/README.md): Your agent can start subagents, schedule messages to itself, and message the rest of its team
-  - [Scheduler Guide](docs/agents/tools/scheduler/guide.md): Enable Scheduler to delegate tasks, send team messages, and arrange future turns for your agent
+  - [Scheduler Guide](docs/agents/tools/scheduler/guide.md): Scheduler lets your agent check in on a schedule, hand work to subagents, and message its team
   - [Task Actions](docs/agents/tools/scheduler/task/README.md): Use `lnk agent task` to delegate work or run a command through an agent’s enabled providers
   - [Cron Actions](docs/agents/tools/scheduler/cron/README.md): Use `lnk agent cron` to schedule a prompt for an agent from your terminal, and to list or delete its schedules
+
+### References
+
+- [Scheduler Tool Functions](docs/agents/tools/scheduler/functions.md): Every function the `scheduler-tool` module's program offers a model once an agent's harness adds the tool, each with its name, description, and input schema as the model receives them
 
 ### Packages
 

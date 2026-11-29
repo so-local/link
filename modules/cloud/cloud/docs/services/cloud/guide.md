@@ -34,7 +34,7 @@ console under IAM, Service accounts, Keys.
 ### This Machine's Own Account
 
 On a cloud's own machine, `--machine` connects the account the machine
-itself runs as, and Link keeps no credential for it. `connect` hands the
+itself runs as, and Local Link keeps no secret for it. `connect` hands the
 flag to the cloud's adapter, and Google Cloud's is the one that takes
 it: it connects the service account attached to a Compute Engine
 machine, and refuses a machine with none, as [its
@@ -65,7 +65,7 @@ module that supplied it to remove that connection.
 
 ## Show an Account
 
-`lnk cloud show` shows one account's kind, place and the identity it signs in as, and never its credential.
+`lnk cloud show` shows one account's kind, place and the identity it signs in as, and never its secrets.
 
 ```sh
 lnk cloud show aws

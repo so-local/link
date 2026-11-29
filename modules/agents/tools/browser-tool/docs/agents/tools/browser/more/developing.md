@@ -115,7 +115,7 @@ test reaches the internet.
 
 ## Direct Tool Setup
 
-Manual Browser registration supplies its private profile, sandbox command, and permitted operations. The managed [Browser workflow](../guide.md) prepares those inputs for the agent.
+Manual Browser registration supplies its private profile, sandbox command, and permitted operations. The managed [Browser](../README.md) prepares those inputs for the agent.
 
 ### By hand
 

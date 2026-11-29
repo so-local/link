@@ -8,7 +8,7 @@ what's in them.
 
 ## Home and Hidden
 
-The code names Link's two roots Home, `~/Link`, and Hidden, `~/.lnk`. [Where Link Keeps Things](../../../../../../docs/more/reference/locations.md) explains what each holds, how each is split, and every location in them. The shared Rust API for both is `link_files::layout`.
+The code names Link's two roots Home, `~/Link`, and Hidden, `~/.lnk`. [Where Local Link Keeps Things](../../../../../../docs/more/reference/locations.md) explains what each holds, how each is split, and every location in them. The shared Rust API for both is `link_files::layout`.
 
 ### The path catalogue
 
@@ -28,7 +28,7 @@ Each location declares its kind as a typed `control`, `exec` or `data` boundary,
 ### Owner Files
 
 `seen_specs(owner)` names the specifications an owner (`sandboxes`) has observed,
-inside its own Safe. The filename is shared layout data, and each module
+inside its own safe. The filename is shared layout data, and each module
 supplies its owner's word rather than adding a global specifications folder.
 
 ### Harness homes
@@ -79,8 +79,8 @@ which none of its things may be named.
 Each location's path on a machine is [the map's](../../../../../../docs/more/reference/locations.md#moving-a-location), read by
 `layout::map`. It maps a location's stable key, or `link` for the Link
 folder, to its path. The map itself is at a fixed path, `Hidden::Map`,
-the one location never mapped. [`lnk location list`](../../../../../../core/cli/docs/config/locations.md#list-the-locations)
-and [`lnk location set`](../../../../../../core/cli/docs/config/locations.md#set-a-location) are its commands.
+the one location never mapped. [`lnk loc list`](../../../../../../core/cli/docs/config/locations.md#list-the-locations)
+and [`lnk loc set`](../../../../../../core/cli/docs/config/locations.md#set-a-location) are its commands.
 
 ### Reading It Once
 
@@ -98,10 +98,10 @@ already moved.
 
 Folders are created on first need. Reading a path or printing a specification
 creates no control roots or map. Before untrusted code starts,
-`layout::prepare()` protects Hidden's Safe and installed programs, and
-Home's Safe when Home exists. A missing Home stays absent until an
+`layout::prepare()` protects Link Safe's folder in `~/.lnk` and installed
+programs, and its folder in `~/Link` when that folder exists. A missing Home stays absent until an
 operation needs it, so moving the Link folder outside Link does not
-recreate its old path before [`lnk location set link`](../../../../../../core/cli/docs/config/locations.md#set-a-location) selects the moved folder.
+recreate its old path before [`lnk loc set link`](../../../../../../core/cli/docs/config/locations.md#set-a-location) selects the moved folder.
 
 ### Refusals
 
@@ -113,7 +113,7 @@ lists, and a schema newer than this release's.
 A location's key is stable, but a release may rename one: the new name
 in `layout.toml`, and a step in the map's schema,
 `src/layout/map/schema.toml`, renaming its entry, its key quoted since
-it holds a dot (`'locations."link.documents"' = 'locations."link.files"'`).
+it holds a dot (`'locations."link.documents"' = 'locations."link.drive"'`).
 An older map advances through the step as it's read, its path and
 comments kept, so `Key::parse` sees only current names and an old one
 is refused as no location. An archive's `[map]` names locations too and
@@ -165,7 +165,7 @@ owner's code, kept in [the owner's `migrations/` folder](files/migrations.md).
 
 ## The Two Trees
 
-[Where Link Keeps Things](../../../../../../docs/more/reference/locations.md#two-folders) draws the folders `Home` and
+[Where Local Link Keeps Things](../../../../../../docs/more/reference/locations.md#two-folders) draws the folders `Home` and
 `Hidden` resolve to, and says what each owner keeps there. Link starts
 fresh in this layout and reads no control from data. The rest of this
 section covers what the code adds below them.
@@ -305,19 +305,19 @@ Hidden.
 ### Abandoned Staging
 
 Before a run, Link removes regular `lnk-tmp-*` files older than seven days
-from this user's Safes, at most once per day. Both bounds are in
+from this user's folders of Link Safe, at most once per day. Both bounds are in
 `layout.toml`'s `[temporary]`. It never follows a linked directory or
 removes a staged file while its `write_private` transaction is active.
-Other users' folders and shared writable Safes are skipped. The sweep
+Other users' folders and shared writable folders of Link Safe are skipped. The sweep
 is best effort: a folder it can't read, or one deeper than 32 folders,
 is left as it is and named in a warning, and the sweep is still recorded,
 so it never stops the command that started it.
 
 ### Staging in Data
 
-Old staging in data is only listed by [`lnk location check`](../../../../../../core/cli/docs/config/locations.md#check-for-staging-files), with `--json` for an
+Old staging in data is only listed by [`lnk loc check`](../../../../../../core/cli/docs/config/locations.md#check-for-staging-files), with `--json` for an
 array of paths. It is never deleted. The scan covers the catalogue's data
-roots owned by this user and skips linked directories. The core's Safe
+roots owned by this user and skips linked directories. Link Safe
 keeps the last completed sweep in `maintenance.toml`; deleting it permits
 a new scan on the next start.
 

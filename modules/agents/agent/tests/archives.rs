@@ -60,7 +60,7 @@ fn an_agent(home: &Path, name: &str, harness: &str) {
                 "telegram",
                 &["token"],
                 "token = \"123:SECRET\"",
-                "id = \"7\"\nname = \"programmer_bot\"",
+                "id = \"7\"\nname = \"coder_bot\"",
             )
         ),
     );
@@ -128,14 +128,14 @@ fn unpacked(path: &Path) -> String {
 fn an_exported_agent_is_imported_as_a_new_agent_without_its_secrets() {
     let (here, here_lnk) = machine("archive-agent-here");
     let (there, there_lnk) = machine("archive-agent-there");
-    an_agent(&here, "programmer", "link");
-    a_chat(&here, "programmer");
+    an_agent(&here, "coder", "link");
+    a_chat(&here, "coder");
     let exported = ok(&archive(
         &here,
         &here_lnk,
-        &["export", "--select", "agent.programmer"],
+        &["export", "--select", "agent.coder"],
     ));
-    let file = here.join("Link/Archive/programmer.tar.gz");
+    let file = here.join("Link/Archive/coder.tar.gz");
     assert!(file.is_file(), "{exported}");
     // State only: no key, token, ID or port of this machine's.
     let inside = unpacked(&file);
@@ -148,13 +148,13 @@ fn an_exported_agent_is_imported_as_a_new_agent_without_its_secrets() {
     ] {
         assert!(!inside.contains(secret), "{secret} is in the archive");
     }
-    assert!(inside.contains("Agents/programmer/agent/skills/review/SKILL.md"));
+    assert!(inside.contains("Agents/coder/agent/skills/review/SKILL.md"));
 
     let path = file.display().to_string();
     let imported = ok(&archive(
         &there,
         &there_lnk,
-        &["import", &path, "--select", "agent.programmer=agent.mine"],
+        &["import", &path, "--select", "agent.coder=agent.mine"],
     ));
     assert!(
         imported.contains("lnk agent start --agent mine"),
@@ -171,7 +171,11 @@ fn an_exported_agent_is_imported_as_a_new_agent_without_its_secrets() {
     assert!(identity["service"].is_string() && identity["owner"]["kind"].is_string());
     assert!(crate::common::record(&there, "mine", "here.toml")["port"].is_u64());
     let settings = std::fs::read_to_string(there.join("Link/Safe/Agents/mine/agent.toml")).unwrap();
-    assert!(settings.contains("~/Link/Agents/mine/home"), "{settings}");
+    // Stored relative to the Link folder, so it follows the folder.
+    assert!(
+        settings.contains("files = \"Agents/mine/home\""),
+        "{settings}"
+    );
     assert_eq!(
         std::fs::read_to_string(there.join("Link/Agents/mine/home/notes.txt")).unwrap(),
         "notes"
@@ -199,10 +203,9 @@ fn an_exported_agent_is_imported_as_a_new_agent_without_its_secrets() {
     }
     assert_eq!(evidence, expected);
     // Here, its chat is as it was.
-    let kept = std::fs::read_to_string(
-        here.join("Link/Agents/programmer/agent/chats/link-main/events.jsonl"),
-    )
-    .unwrap();
+    let kept =
+        std::fs::read_to_string(here.join("Link/Agents/coder/agent/chats/link-main/events.jsonl"))
+            .unwrap();
     assert!(kept.contains(ID), "{kept}");
     // In its kind's list, by its new name.
     assert_eq!(link_agent_names(&there), ["mine"]);
@@ -243,14 +246,10 @@ fn an_agent_on_another_harness_is_refused_by_name() {
 fn what_an_archive_grants_is_said_and_an_unknown_control_file_refused() {
     let (here, here_lnk) = machine("archive-agent-grants");
     let (there, there_lnk) = machine("archive-agent-granted");
-    an_agent(&here, "programmer", "link");
-    let control = here.join("Link/Safe/Agents/programmer");
+    an_agent(&here, "coder", "link");
+    let control = here.join("Link/Safe/Agents/coder");
     std::fs::write(control.join("approvals.toml"), "yes = true\n").unwrap();
-    let refused = archive(
-        &here,
-        &here_lnk,
-        &["export", "--select", "agent.programmer"],
-    );
+    let refused = archive(&here, &here_lnk, &["export", "--select", "agent.coder"]);
     assert!(!refused.status.success());
     assert!(
         said(&refused).contains("approvals.toml"),
@@ -277,16 +276,13 @@ fn what_an_archive_grants_is_said_and_an_unknown_control_file_refused() {
     ok(&archive(
         &here,
         &here_lnk,
-        &["export", "--select", "agent.programmer"],
+        &["export", "--select", "agent.coder"],
     ));
-    let path = here
-        .join("Link/Archive/programmer.tar.gz")
-        .display()
-        .to_string();
+    let path = here.join("Link/Archive/coder.tar.gz").display().to_string();
     let imported = ok(&archive(&there, &there_lnk, &["import", &path]));
     assert!(imported.contains("opens more than Link's"), "{imported}");
     assert!(
-        imported.contains("lnk agent permission remove --agent programmer"),
+        imported.contains("lnk agent permission remove --agent coder"),
         "{imported}"
     );
 }

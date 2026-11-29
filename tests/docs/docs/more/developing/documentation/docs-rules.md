@@ -31,15 +31,19 @@ first: openings, sections, lists, tables, code and links.
   before any list, table, code block or the next heading. A generated
   Docs index begins directly with its links; it needs no repeated introduction.
 - A specification kind's reference page keeps its generator's layout, a heading
-  per field opening with its quoted line, and a command reference has a
-  heading per resource. Each is one page, however long:
-  `limits.toml`'s `[spec-pages]` and `[reference-pages]` name the rules,
-  such as `markdown-lines` and `headings`, that don't hold them.
-- A specification page or command reference generated from declarations says
-  each entry as its declaration's help does, as deep as they make it.
-  `[spec-pages]` and `[reference-pages]` name the rules that don't hold
-  it for that: `duplicates`, `depth`, `item-length`, `thin-section` and
-  the two click rules.
+  per field opening with its quoted line, a command reference has a
+  heading per resource, and a tool's functions page a heading per call.
+  Each is one page, however long: `limits.toml`'s `[spec-pages]`,
+  `[reference-pages]` and `[function-pages]` name the rules, such as
+  `markdown-lines` and `headings`, that don't hold them.
+- A specification page, command reference or functions page generated from
+  declarations says each entry as its declaration's help does, as deep as
+  they make it. `[spec-pages]`, `[reference-pages]` and `[function-pages]`
+  name the rules that don't hold it for that: `duplicates`, `depth`,
+  `item-length`, `thin-section` and the two click rules.
+- A functions page says each call's description as its model receives
+  it, so `[function-pages]` also names `paragraph-length`, `history` and
+  `one-paragraph`, which don't hold it.
   The `item-length`, `thin-section`, `duplicates` and `depth` rules
   don't hold it.
 - A generated page's kind has a doc comment on every field and an
@@ -97,6 +101,9 @@ first: openings, sections, lists, tables, code and links.
   install line, `curl -fsSL https://local.link/install.sh | sh`. Another
   program's command goes in prose, as inline code. It holds every page
   of both repositories.
+- A choice of values is one command per value, each on its own line
+  (`terminal-blocks`), never values joined by a pipe such as `aws|gcp`.
+  A shell reads a pipe as another program, and nobody can copy the line.
 - A file is its own fenced block, never written by a shell command
   (`file-blocks`), and the prose says where it lives. Its one comment is
   its path, as its first line, `# ~/Link/Safe/Agents/main/agent.toml`:
@@ -138,7 +145,7 @@ first: openings, sections, lists, tables, code and links.
   lists, from `AGENTS.md`'s Words, such as `signing key` for a signer,
   is never in a page's prose. Among them, "ships" never says what Link
   offers (`Link ships`, `ships with`, `the shipped`): Link comes with
-  harnesses, includes its model facts and provides ready-made agents,
+  harnesses, includes its model facts and provides readymade agents,
   while a release still ships.
 - IAM's pages never say a retired word (`retired-words`): in the folders
   `tests/docs/iam-pages.toml` lists, no phrase of `words.toml`'s
@@ -164,6 +171,10 @@ first: openings, sections, lists, tables, code and links.
   `navigation` rule holds the outline to it.
 - A guide, decisions, security or troubleshooting page holds no pages
   (`kind-leaves`): what it holds is one page's subject.
+- A guide puts a thing to work: its main page explains what the thing is,
+  why, how it works and its limits, and the guide holds use cases that
+  link back, so the two share almost no content and a reader can start
+  from either. The rule holds for every guide.
 - A module with commands of its own, so a generated command reference,
   has a `guide.md` and a `troubleshooting.md` in its `docs/`
   (`module-pages`): where a reader starts, and where they go when it breaks.
@@ -243,8 +254,30 @@ first: openings, sections, lists, tables, code and links.
 - The writing guide's table of limits is `limits.toml`'s (`limits`).
 - A specification kind's reference page is written whole from its module's
   `types.toml` by `link-actions-surfaces`, with the module's command
-  reference, and the references check refuses one absent, stale or
-  edited by hand (`references`).
+  reference and a tool's functions page, and the references check refuses
+  one absent, stale or edited by hand (`references`).
+- A tool's section page, the `README.md` its `module.toml`'s
+  `[documentation]` names, links its functions page in its opening, above
+  its first `##` heading (`functions`). The functions page shows each call
+  the tool's program offers a model, its name, description, and input
+  schema, so no page describes a tool before what its model receives.
+- A tool's section page, that of a module whose `module.toml` says
+  `kind = "tool"`, opens its quickstart with `lnk agent start` and then
+  [`lnk agent tool add`](../../../../../../modules/agents/agent/docs/agents/README.md#tools) with the tool's name, the module's id less
+  `-tool`, and never shows [`lnk agent tool list`](../../../../../../modules/agents/agent/docs/agents/README.md#tools), which Manage Tools
+  owns (`tool-quickstart`).
+- Below its quickstart, a tool's section page follows the outline in
+  `tests/docs/tool-outline.toml`: what the tool works on, its functions,
+  its reach, its asking, how it runs, its cost, settings, fixed values,
+  where it works, and what it keeps, each a `##` heading under its
+  `<!-- tool:<subject> -->` marker, in that order (`tool-quickstart`).
+- A tool's fixed values are generated (`tool-quickstart`): its limits
+  section holds the block `<!-- inventory:tool-limits:<tool>:start -->`
+  to its `:end -->`, under one short authored sentence. Run
+  `lnk-docs-inventories --write` after changing a `limits.toml`.
+- The block lists each key of the tool's crates' `limits.toml` files
+  with its comment as written, and a module the tool runs in its own
+  subsection. A tool with no such file gets one sentence saying so.
 - Source-backed inventories match their declared sets (`inventories`):
   regenerate with `cargo run -p link-docs-check-code --bin lnk-docs-inventories -- --write`
   after changing commands, declared variables, credentials, specification references or shared state locations.
@@ -295,6 +328,12 @@ Markdown and Rust lengths, layers, and what a `docs/` folder holds.
   ignoring backticks, and says anything more before the link, as
   "Agents:". Prose keeps its own words, as do links to a heading, code,
   a navigation outline, and a generated inventory's entries.
+- A plural page lists its kinds up front (`plural-lists`): a page that
+  describes the kinds of a thing, such as Tools or Harnesses, links
+  each kind's page in a list right under its opening paragraph.
+  `tests/docs/plurals.toml` names each plural page and the patterns its
+  kinds' pages match, so a new kind's page fails until the list links
+  it, and a pattern that matches nothing fails too.
 - A link is part of its sentence, never an aside (`asides`, 3 words):
   no parenthesis in prose holds a link and at most 3 other words, code
   aside, as "(see Boxes)" linked does. A link goes in the sentence or a

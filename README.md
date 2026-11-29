@@ -72,18 +72,21 @@ to reach your agent where you already talk.
 
 ```sh
 lnk agent chat
-lnk agent connect slack|discord|telegram|signal
+lnk agent connect slack
+lnk agent connect discord
+lnk agent connect telegram
+lnk agent connect signal
 ```
 
-### Create a Shareable Agent
+### Share Your Agent
 
 **Share the agents you make, and start the ones your friends make.**
 Anyone who runs Local Link can make an agent, and anyone who makes one
 can [share it](modules/agents/agent/docs/agents/share/README.md) as one
 [archive](modules/tooling/archive/docs/tooling/archive/README.md) file.
 Whoever imports it checks every file before it lands and gets an agent
-of their own, while your credentials stay with you. Start from one of
-the six [ready-made agents](agents/README.md), or from one your
+of their own, while your secrets stay with you. Start from one of
+the six [readymade agents](agents/README.md), or from one your
 community shared.
 
 To share an agent, stop it and export it as one file.
@@ -94,16 +97,16 @@ lnk archive export --select agent.main
 ```
 
 To start an agent someone shared with you, import its file and start it.
-A ready-made agent's file is on the
+A readymade agent's file is on the
 [latest release](https://github.com/so-local/link-releases/releases/latest)
 as `link-<name>.tar.gz`: run this where you saved it.
 
 ```sh
-lnk archive import link-coach.tar.gz
-lnk agent start --agent coach
+lnk archive import link-fitness-coach.tar.gz
+lnk agent start --agent fitness-coach
 ```
 
-### Leverage Link Harness
+### Use Link Harness
 
 **Local Link Harness is fast, and your agent's instructions and
 conversations are plain files.** Our
@@ -127,7 +130,8 @@ files, chats, memory, history, and connections, and bring it back here
 whenever you like.
 
 ```sh
-lnk agent move aws|gcp
+lnk agent move aws
+lnk agent move gcp
 lnk agent move here
 ```
 
@@ -135,7 +139,8 @@ Or create an agent on a cloud box from the start, so it never runs on
 your computer.
 
 ```sh
-lnk agent create work --on aws-1|gcp-1
+lnk agent create work --on aws-1
+lnk agent create work --on gcp-1
 ```
 
 ### Migrate to Local Link
@@ -163,7 +168,9 @@ or [DeepSeek](interop/agents/harnesses/deepseek/docs/agents/harnesses/deepseek/R
 and your agent keeps its state, model, and connections.
 
 ```sh
-lnk agent harness set openclaw|hermes|deepseek
+lnk agent harness set openclaw
+lnk agent harness set hermes
+lnk agent harness set deepseek
 ```
 
 ### Change Your Model
@@ -193,12 +200,13 @@ then use it for compute and storage.
 reuses your [AWS CLI](interop/cloud/aws/docs/services/cloud/aws.md) profile
 or your [gcloud](interop/cloud/gcp/docs/services/cloud/gcp.md) login. You
 can give it an AWS access key or a Google Cloud service account's key file
-instead. Every part of Local Link then uses that one credential, and
+instead. Every part of Local Link then uses that one sign-in, and
 connecting makes nothing in the account. When a box needs either command
 line and it's missing, Local Link installs it for you, for your user only.
 
 ```sh
-lnk cloud connect aws|gcp
+lnk cloud connect aws
+lnk cloud connect gcp
 ```
 
 ### Run Programs in Cloud Boxes
@@ -208,7 +216,8 @@ lnk cloud connect aws|gcp
 you connected to run programs there. Then open a shell on the box.
 
 ```sh
-lnk box create aws|gcp
+lnk box create aws
+lnk box create gcp
 lnk box ssh
 ```
 
@@ -221,7 +230,8 @@ Create a bucket, then push a folder to copy it up to your cloud. Pull it
 later to get the files back onto your computer, each one checked.
 
 ```sh
-lnk storage create aws|gcp
+lnk storage create aws
+lnk storage create gcp
 lnk storage push photos/2019
 lnk storage pull photos/2019
 ```
@@ -231,8 +241,8 @@ lnk storage pull photos/2019
 **Every program Local Link runs gets only the access you give it.** The
 [sandbox](modules/security/sandbox/docs/tooling/sandbox/README.md) lets a
 program change only the folders you hand it and reach only the hosts you
-allow. Your settings and credentials live in
-[Safe folders](docs/more/reference/locations.md#safe-exec-and-data) that
+allow. Your settings and secrets live in
+[Link Safe](docs/more/reference/locations.md#safe-exec-and-data) that
 nothing in a sandbox can read or change.
 
 ### Agents Run Sandboxed
@@ -321,7 +331,7 @@ Use Local Link under your choice of the [MIT](LICENSE-MIT) or
 - [Configuration](docs/config/README.md): Configuration is the TOML you write to tell Local Link what you want, and it comes in two kinds: specifications and settings
 - [Core](core/README.md): Local Link core supplies the machinery that every Local Link program shares
 - [Interoperability](interop/README.md): Local Link works with other projects' products through adapters
-- [Local Link's Agents](agents/README.md): Local Link's ready-made agents in `ready-made/` are where you start: import one, make it yours, and share what you make
+- [Local Link's Agents](agents/README.md): Local Link's readymade agents in `readymade/` are where you start: import one, make it yours, and share what you make
 - [Modules](modules/README.md): Modules are the programs Local Link installs and runs
 - [Packages](packages/README.md): Packages holds the shared libraries that Local Link's programs link
 - [Scripts](scripts/README.md): Scripts holds what a release reads from the workspace, the shell completion for `lnk`, and the index of the website's pages

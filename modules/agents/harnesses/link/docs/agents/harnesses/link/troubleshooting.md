@@ -43,7 +43,7 @@ the agent's phone (Settings > Linked Devices > Link New Device).
 
 Past the window it's sent, it has only its summary. A larger `[window]
 max` in its specification (`lnk agent spec show`) helps, at a higher price per
-message, up to the model's own. [`lnk agent memory start`](../../../../../../tools/memory-tool/docs/agents/tools/memory/README.md#memory-start) lets it search
+message, up to the model's own. [`lnk agent memory start`](../../../../../../tools/memory-tool/docs/agents/tools/memory/README.md#start-and-stop-memory) lets it search
 the conversation's files, which keep everything.
 
 ## "the model refused the prompt as longer than its window"
@@ -55,7 +55,7 @@ The window you set is more than the model takes. Set a smaller
 ## "the model answered 400 ... does not support tools"
 
 Pick a model that takes tools (`lnk agent start --model.default local/qwen3`), or
-[`lnk agent memory stop`](../../../../../../tools/memory-tool/docs/agents/tools/memory/guide.md#stop-memory).
+[`lnk agent memory stop`](../../../../../../tools/memory-tool/docs/agents/tools/memory/README.md#stop-the-engine).
 
 ## A model on your computer is slow, ignores its notes, or cuts a long answer
 

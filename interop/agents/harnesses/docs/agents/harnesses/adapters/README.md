@@ -4,20 +4,28 @@
 
 Run a third-party harness through Local Link's agent commands, with your model, files, tools, and messaging connections. Each adapter installs and controls its harness. Each adapter also declares which existing installations and state transfers it supports.
 
+- [DeepSeek Harness](../../../../deepseek/docs/agents/harnesses/deepseek/README.md) has native coding tools and persistent sessions with portable continuation.
+- [Hermes Agent](../../../../hermes/docs/agents/harnesses/hermes/README.md) has native sessions, skills, and memory, which its adapter translates.
+- [OpenClaw](../../../../openclaw/docs/agents/harnesses/openclaw/README.md) has personality and memory files with gateway-backed sessions.
+
 ## Create an Agent on Another Harness
 
 Create an agent on a chosen harness when you want its native tools and behavior under Local Link's management. DeepSeek, Hermes, and OpenClaw support this route. [Compare Harnesses](../compare.md) separates model choices, management, migration, and transfer capabilities so you can choose for your task.
 
 ```sh
-lnk agent create work --harness deepseek|hermes|openclaw
+lnk agent create work --harness deepseek
+lnk agent create work --harness hermes
+lnk agent create work --harness openclaw
 ```
 
 ## Migrate an Existing Installation
 
-An installation you already use has native history, configuration, credentials, and possibly background services. [Migrate to Local Link](../../../../../../../modules/agents/agent/docs/agents/migrate/README.md) brings supported OpenClaw, Hermes, and DeepSeek installations under Local Link.
+An installation you already use has native history, configuration, secrets, and possibly background services. [Migrate to Local Link](../../../../../../../modules/agents/agent/docs/agents/migrate/README.md) brings supported OpenClaw, Hermes, and DeepSeek installations under Local Link.
 
 ```sh
-lnk agent migrate --harness openclaw|hermes|deepseek
+lnk agent migrate --harness openclaw
+lnk agent migrate --harness hermes
+lnk agent migrate --harness deepseek
 ```
 
 ## Manage a Harness
@@ -31,10 +39,6 @@ Switching the harness, moving the machine, and adopting an installation have dif
 ## Choose an Adapter
 
 Each adapter's guide explains how to start, what Local Link configures, what transfers, and which native behavior stays with the harness. Each adapter's decisions page explains the work behind those choices. [Integration Decisions](decisions.md) explains why Local Link focuses on personal agents, and why the shared protocol and the individual adapters have different jobs.
-
-- [DeepSeek Harness](../../../../deepseek/docs/agents/harnesses/deepseek/README.md) has native coding tools and persistent sessions with portable continuation.
-- [Hermes Agent](../../../../hermes/docs/agents/harnesses/hermes/README.md) has native sessions, skills, and memory, which its adapter translates.
-- [OpenClaw](../../../../openclaw/docs/agents/harnesses/openclaw/README.md) has personality and memory files with gateway-backed sessions.
 
 ## Add Another Harness
 

@@ -1500,7 +1500,7 @@ properties.in_clouds = { type = "array", items = "life-agent-hosted-here", descr
 
 [life-agent-entry]
 type = "object"
-description = "One agent as list and show print it: its IDs, its folders' and its Safe's, harness, model, machine, files and grants."
+description = "One agent as list and show print it: its IDs, its folders' and its safe's, harness, model, machine, files and grants."
 required = ["name"]
 additionalProperties = false
 properties.workload = { type = "string", format = "link-id", description = "The agent's ID, written agent:<id>; left out when it has none yet." }
@@ -1508,7 +1508,7 @@ properties.principal = { type = "string", format = "link-id", description = "The
 properties.instructions = { type = "string", format = "link-id", x-link-kind = "folder", description = "Its instructions' storage folder, written folder:<id>; left out where it has none yet." }
 properties.skills = { type = "string", format = "link-id", x-link-kind = "folder", description = "Its skills' storage folder, written folder:<id>; left out where it has none yet." }
 properties.home = { type = "string", format = "link-id", x-link-kind = "folder", description = "Its Home's storage folder, written folder:<id>; left out where it has none yet." }
-properties.safe = { type = "string", format = "link-id", x-link-kind = "safe", description = "Its Safe, which holds its settings, written safe:<id>; left out where it has none yet." }
+properties.safe = { type = "string", format = "link-id", x-link-kind = "safe", description = "Its safe, which holds its settings, written safe:<id>; left out where it has none yet." }
 properties.owner = "life-agent-owner"
 properties.name = { type = "string", description = "The agent's name." }
 properties.harness = { type = "string", description = "The harness the agent runs; left out for an agent moved away or hosted." }
@@ -2663,9 +2663,9 @@ properties.secret = { type = "string", x-link-sensitive = true, description = "I
 
 # ---- forward
 
-[ready-made]
+[readymade]
 type = "object"
-description = "A ready-made agent a new agent may start from, as its archive names it"
+description = "A readymade agent a new agent may start from, as its archive names it"
 x-link-resource = { id = "name" }
 required = ["name", "title", "summary"]
 additionalProperties = false

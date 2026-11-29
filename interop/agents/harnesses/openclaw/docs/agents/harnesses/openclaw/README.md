@@ -11,7 +11,7 @@ agent's harness.
 
 ## Start an Agent on OpenClaw
 
-Start the agent that will run OpenClaw. The [guide](guide.md) explains the supported model providers and the credentials they need.
+Start the agent that will run OpenClaw. The [guide](guide.md) explains the supported model providers and the API keys they need.
 
 ```sh
 lnk agent start
@@ -30,7 +30,10 @@ lnk agent harness set openclaw
 Connect OpenClaw to a chat app through Local Link's bridge. The [guide](guide.md) explains how messages reach the harness and what state each chat keeps.
 
 ```sh
-lnk agent connect telegram|slack|discord|signal
+lnk agent connect telegram
+lnk agent connect slack
+lnk agent connect discord
+lnk agent connect signal
 ```
 
 ## Create an Agent on OpenClaw

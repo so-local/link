@@ -71,7 +71,7 @@ machine, it reports an explicit skip.
 
 ## Direct Tool Setup
 
-Manual Desktop registration supplies its display number and authorization cookie. The managed [Desktop workflow](../guide.md) chooses a free display and registers the tool for the agent.
+Manual Desktop registration supplies its display number and authorization cookie. The managed [Desktop](../README.md) chooses a free display and registers the tool for the agent.
 
 ### By hand
 

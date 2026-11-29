@@ -17,7 +17,8 @@ specification [change the wait](../README.md#asking-you).
 
 ```sh
 lnk sandbox question list
-lnk sandbox answer k7m2pq yes|no
+lnk sandbox answer k7m2pq yes
+lnk sandbox answer k7m2pq no
 ```
 
 `lnk sandbox question list` shows each question in a table of its `ID`,

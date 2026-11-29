@@ -2,7 +2,7 @@
 
 > **Module**: [a program](../../../docs/more/architecture/guide.md#kinds), `lnk-<name>`, that `lnk` runs and others reach only through its commands
 
-The storage module (`lnk-storage`) keeps your files (`~/Link/Files`) and
+The storage module (`lnk-storage`) keeps Link Drive (`~/Link/Drive`) and
 each owner's folder, one another module says is its own. The module backs
 up each to its own bucket in every cloud you connect and checks them,
 with rclone as the engine.

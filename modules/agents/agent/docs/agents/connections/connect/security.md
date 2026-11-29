@@ -175,8 +175,7 @@ Where a webhook's posts arrive, and how each is checked.
 
 - A webhook's posts reach the agent's bridge on 127.0.0.1 alone, at a
   port kept in its settings. It never listens on another address: a
-  public one is a tunnel's (a relay client), which you open
-  yourself. Each webhook's address ends in an id of 128 random bits;
+  public one is in front of it, and you open that yourself. Each webhook's address ends in an id of 128 random bits;
   an address with no webhook is answered `404`.
 - A body is capped at 1 MiB before anything else is read of it (`413`).
   Then the webhook's module checks its signature, handed nothing but the

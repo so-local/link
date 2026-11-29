@@ -6,7 +6,7 @@ rewrite inside the directories it opened.
 ## First Need
 
 Inspection creates no control roots. Before a run starts, execution
-preparation creates and protects the Safes and installed-code root,
+preparation creates and protects Link Safe and installed-code root,
 and the runtime socket root. The sandbox then derives its masks from
 those existing paths, including sockets a later command might create. A missing
 remembered Link folder is refused before creation, so a moved folder's
@@ -18,7 +18,7 @@ Direct rewrites, folder moves and arrived homes use the same
 component-by-component checked walk. User-controlled links in the root's
 path are refused; child links are skipped. Once a parent is open, reads,
 temporary files, renames and cleanup use that handle. Replacing its old
-path with a link to a Safe cannot redirect these operations.
+path with a link to Link Safe cannot redirect these operations.
 
 ## File Snapshots
 

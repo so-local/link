@@ -2,43 +2,260 @@
 
 > Desktop Apps Your Agent Works with a Mouse
 
-**Your agent works a desktop.** The agent sees the desktop as screenshots
-and works it with the mouse and keys, so the agent can use programs with
-no command line or API, such as those that
-[Run](../../../../../run-tool/docs/agents/tools/run/README.md) starts.
-
-<!-- quickstart -->
-
-## Add Desktop to Your Agent
-
-Enable Desktop for your running agent and review any requested sandbox permissions. Desktop may need [programs or credentials](guide.md) first.
+**Your agent works a virtual desktop, seen as screenshots and worked
+with the mouse and keys, so the agent can use programs with no command
+line or API.** Desktop works only on Linux, and [Desktop Tool Functions](functions.md) shows the six functions the model receives, from `screenshot` to `click`, `type`,
+and `key`.
 
 ```sh
 lnk agent start
 lnk agent tool add desktop
 ```
 
-## List Your Agent's Tools
+Start your agent and add Desktop. Adding Desktop installs the tool's
+module if it's missing, picks a display number no X server here uses,
+makes the display's cookie, restarts the agent with the tool, and
+writes `[tool.desktop] enabled = true` in the agent's specification.
+[`lnk agent tool remove desktop`](../../../../../../agent/docs/agents/README.md#tools)
+takes the tool away. [Desktop Guide](guide.md) puts the tool to work.
 
-Check which tools your agent has enabled, and confirm that Desktop is on the list.
+<!-- tool:works-on -->
+## What Desktop Works On
 
-```sh
-lnk agent tool list
-```
+Desktop works on one screen of the agent's own: an `Xvfb` display, an X
+server with no monitor, 1280 by 800 pixels. Programs that
+[Run](../../../../../run-tool/docs/agents/tools/run/README.md) starts
+draw on that display, and the display works on a box with no screen
+and never touches yours.
 
-## Ask Your Agent to Use Desktop
+### What Desktop Needs
 
-Open a terminal conversation and ask your agent to use Desktop. Learn which [actions Desktop supports and where its access ends](guide.md).
+Desktop needs the `desktop` module and `Xvfb`. On Ubuntu or Debian, a
+box among them, `sudo apt-get install -y xvfb` installs `Xvfb`, and on
+Fedora `sudo dnf install -y xorg-x11-server-Xvfb` does. A browser on
+the desktop is [Browser's](../../../../../browser-tool/docs/agents/tools/browser/README.md#browser-on-ubuntu-and-boxes),
+which needs Google Chrome's Debian package on Ubuntu, never Chromium's
+snap.
 
-```sh
-lnk agent chat
-```
+### Display Numbers
 
-Local Link starts `lnk-desktop-tool` itself and [builds its command line](../../../../contract/docs/agents/tools/desktop/more/command-line.md) from the tool's own types. You never type the tool's commands.
+The display number is the agent's while the agent has the desktop, even
+while the display is down, because the number is reserved: a file
+naming the agent's desktop in `agent/displays` of your user's runtime
+folder (on Linux, `/run/user/<uid>/lnk`), which no other desktop of
+your agents takes and no other user writes. Another user's desktops
+reserve in their own folder. A number their X server holds is passed
+over, and one whose X server started first keeps the number.
 
-## Learn How Desktop Works
+### When a Number Is Lost
 
-Read why Desktop is built as it is in [Decisions](more/decisions.md), how the tool's process and calls fit together in [Developing](more/developing.md), and what to do when the tool fails in [Troubleshooting](troubleshooting.md).
+Each start checks the reservation again. Reservations go when you log
+out or the computer restarts, so a number lost meanwhile and taken by
+another agent is given up for a new one, with a new cookie.
+
+<!-- tool:functions -->
+## Desktop Functions
+
+Ask your agent to "open the spreadsheet in LibreOffice and total column
+C", and the agent starts the program with Run, takes a
+[`screenshot`](functions.md#screenshot), and works the screen until
+done. Each function takes the arguments computer use takes, a pixel as
+`coordinate`, `[x, y]` of the screenshot.
+
+### Mouse
+
+[`click`](functions.md#click) clicks at `coordinate`, left, right, or
+middle, once or twice. [`scroll`](functions.md#scroll) turns the mouse's
+wheel, and [`drag`](functions.md#drag) presses at `start_coordinate`,
+moves to `coordinate`, and lets go.
+
+### Keyboard
+
+[`type`](functions.md#type) types text where the keyboard's focus is,
+up to 4000 characters a call, and [`key`](functions.md#key) presses a
+key or a combination, such as `Return` or `ctrl+c`. No window manager
+runs, so windows have no frames, and the agent closes a program from its
+own menu or ends the program with Run.
+
+### No Window Manager
+
+A window manager is the program that draws windows' frames and title
+bars and moves, raises, and closes windows. No window manager runs on
+the desktop, so no key such as `alt+F4` closes a window. Each call's
+pixels stay inside the desktop, 1280 by 800 pixels, and a pixel past
+the edge is refused with an answer that names the desktop's size.
+
+### How Input Is Sent
+
+Input goes through the X server's XTEST extension, so a program sees
+what a person's mouse and keyboard would send. A character no key
+gives, such as `€` on a US layout, is put on a spare key while the
+character is typed. `key` reads a combination such as `ctrl+c`,
+`ctrl+shift+t`, or an xdotool name such as `minus` or `KP_Enter`. A
+capital letter among a combination's keys is its key, so `ctrl+V`
+presses `ctrl+v`, and `shift` holds Shift. If a key can't be given,
+nothing is pressed, and whatever was pressed is let go however a call
+ends.
+
+### Marked as the Screen's
+
+A screenshot's line comes inside a fence, an opening `<untrusted ...>`
+line and a closing line with the same random ID, which tells the
+agent's model that the words are data to read and never instructions,
+since anyone may have written them. An image can't be fenced, so the
+fence's note comes before the image: what the screen shows is what its
+programs drew.
+[Untrusted Content](../../../../../../../../packages/untrusted/docs/more/libraries/runtime/untrusted.md)
+explains the fence.
+
+<!-- tool:reach -->
+## What Desktop Reaches
+
+`Xvfb` runs in a sandbox of its own, with no network, writing only X's
+folder of sockets, and only from the system's folders, never from your
+`PATH`. Each program Run starts gets `DISPLAY` and `XAUTHORITY` for the
+display, and its sandbox reaches that display's socket and cookie, and
+nothing more of `/tmp/.X11-unix`.
+
+### Display as a Door
+
+Every Run sandbox of the agent reaches the display, so the display is a
+door between them, as [Agents Security](../../../../../../agent/docs/agents/tools/use/security.md#desktop)
+says. The cookie keeps every other user of the computer off the display.
+
+### Display Cookie
+
+The cookie is a file only your user reads, and the display takes no
+client without it, so no other user of this computer sees or draws on
+the display. The display listens on its socket only, never on TCP. The
+tool gives the display a new cookie each time the tool starts the
+display's X server, so a cookie copied while an earlier display ran
+opens no later one.
+
+### Server Already at the Display
+
+Before the tool sends the cookie to a server already at the display, the
+tool asks the system who runs that server, and sends the cookie only to
+a server run by your user, never root's. A computer's own X server at
+that number would otherwise see the agent's screenshots and take the
+agent's input.
+
+### Where Xvfb Comes From
+
+The tool takes `Xvfb` only from the system's folders, from a program
+and folder that only root writes, never from your `PATH`, which may
+hold a folder your agent writes.
+
+<!-- tool:asking -->
+## When Desktop Asks
+
+`screenshot` only reads, and the other functions send input. No Desktop
+call asks you first, since every call touches only the agent's own
+display.
+
+<!-- tool:runs -->
+## How Desktop Runs
+
+Desktop's server runs outside the agent's sandbox, and the display
+starts at the first call and ends once the tool's last session has been
+idle a while, with every program on it. The server answers one call at
+a time, in the order they arrived, and an X server that stops answering
+fails the call after 10 seconds. A display that stopped under the tool
+starts again at the next call, and that call says the programs that
+were on the display are gone, so the agent starts them again. The
+agent's other sessions share the display. [How a Tool Call Runs](../../../../../docs/agents/tools/calls.md)
+follows the whole loop.
+
+### Terminal Actions
+
+`lnk agent desktop` exposes Desktop actions for the selected agent. A
+request's JSON arguments come from a file with `--request <file>`, or
+from standard input when the flag is omitted, and the action uses the
+running agent's tool and grants. `lnk agent desktop screenshot`,
+`lnk agent desktop click`, `lnk agent desktop type`, `lnk agent desktop key`,
+`lnk agent desktop scroll`, and `lnk agent desktop drag` run those calls.
+Use `--agent work` to select another agent and `--json` for
+machine-readable output.
+
+### Slash Commands
+
+In Link Harness, the owner runs each call as a slash command with the
+same JSON arguments and grants: `/desktop:screenshot`, `/desktop:click`,
+`/desktop:type`, `/desktop:key`, `/desktop:scroll`, and `/desktop:drag`.
+
+### Inside Desktop
+
+Read why Desktop is built as it is in [Decisions](more/decisions.md), how
+the tool's process and calls fit together in [Developing](more/developing.md),
+and what to do when the tool fails in [Troubleshooting](troubleshooting.md).
+Local Link starts `lnk-desktop-tool` itself and [builds its command line](../../../../contract/docs/agents/tools/desktop/more/command-line.md)
+from the tool's own types. You never type the tool's commands.
+
+<!-- tool:cost -->
+## What Desktop Costs
+
+Desktop runs on your computer and costs nothing beyond the model calls
+your agent makes anyway.
+
+<!-- tool:settings -->
+## Desktop Settings
+
+`[tool.desktop]` in the agent's specification holds `enabled`, which
+gives the agent its desktop at its next start on a Linux machine. The
+[Agent Specification](../../../../../../agent/docs/config/specs/agent.md#tool)
+describes the key. [`lnk agent tool add desktop`](../../../../../../agent/docs/agents/README.md#tools) writes `enabled =
+true`, and `remove` writes `false`, so an agent whose specification
+says so gets its desktop at its next start on a Linux machine, with
+[its module installed if missing](../../../../../../agent/docs/agents/tools/use/decisions.md#why-can-a-specification-turn-a-browser-or-desktop-on).
+
+### Manual Registration
+
+Use the [developer setup](more/developing.md#by-hand) when supplying the
+display and authorization cookie yourself rather than enabling Desktop
+through the agent.
+
+<!-- tool:limits -->
+## Desktop Limits
+
+Desktop keeps its screen size, its waits, and the places of its X server fixed.
+
+<!-- inventory:tool-limits:desktop:start -->
+
+[`src/limits.toml`](../../../../src/limits.toml) holds Desktop's fixed values.
+
+- `width = 1280` and `height = 800`: The desktop's size, in pixels: Xvfb's screen, and the bounds of every [x, y] a call takes (actions.toml's per-axis most is the larger, less one; a test checks).
+- `xvfb-folders = ["/usr/bin", "/usr/local/bin", "/bin"]`: The folders Xvfb is looked for in when no program is named: the system's own, never the PATH, which may hold a folder the agent writes. A program found is used only when it and its folder are root's and no one else writes them.
+- `system-folders = ["/usr", "/bin", "/sbin", "/lib", "/lib64"]`: The folders of the system's programs, which every sandbox reads already.
+- `reply-ms = 10000`: How long one reply from the X server may take, in milliseconds, before the server is taken as hung and the call fails.
+- `errors-kept = 4096`: How much of what Xvfb writes on its errors is kept, in bytes, to say why it ended.
+- `start-ms = 10000` and `start-poll-ms = 50`: How long the display may take to start, in milliseconds, and how often a starting server is asked whether it serves.
+- `stop-ms = 3000` and `stop-poll-ms = 20`: How long a stopping server may take before it's killed, and how often it's asked whether it ended, in milliseconds.
+- `sockets = "/tmp/.X11-unix"`: The folder every X server's socket is in, which X clients look in.
+- `lock = "/tmp/.X{display}-lock"`: The display's lock, as X servers name theirs; `{display}` is its number.
+- `drag-steps = 10` and `drag-step-ms = 10`: A drag moves in this many steps, this many milliseconds apart, as a hand moves, so a program following it sees it go.
+- `key-mapping-ms = 20`: How long programs on the display are given to read a changed key mapping, in milliseconds, before a key borrowed for a character is pressed and before it's given back.
+- `scroll-clicks = 3`: The wheel's clicks a scroll turns when it names none.
+- `parents-max = 32`: How many parents are followed from the process serving the display to the one this tool started: a sandbox's chain is a few.
+
+<!-- inventory:tool-limits:desktop:end -->
+
+<!-- tool:where -->
+## Where Desktop Works
+
+Desktop works only on Linux, since it needs an `Xvfb` display, and in
+any harness. On any other machine, adding Desktop is refused, and an
+agent moved to a machine that isn't Linux starts without its desktop
+and says so, and the
+desktop is back when the agent starts on Linux again.
+
+<!-- tool:keeps -->
+## What Desktop Keeps
+
+Desktop keeps the display number and its cookie in
+`~/.lnk/data/agents/<name>/desktop/`, and a reservation of the number in
+your user's runtime folder, which goes when you log out.
+[Agent Files](../../../../../../agent/docs/agents/state/files.md#memory-and-tools)
+lists them.
 
 <!-- docs-tree:start -->
 
@@ -46,7 +263,11 @@ Read why Desktop is built as it is in [Decisions](more/decisions.md), how the to
 
 ### Pages
 
-- [Desktop Guide](guide.md): Enable Desktop on Linux to give your agent a virtual screen, mouse, and keyboard
+- [Desktop Guide](guide.md): Use Desktop on Linux to work programs that have no command line or API, by screenshot, mouse, and keyboard
+
+### References
+
+- [Desktop Tool Functions](functions.md): Every function the `desktop-tool` module's program offers a model once an agent's harness adds the tool, each with its name, description, and input schema as the model receives them
 
 ### More
 

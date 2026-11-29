@@ -14,8 +14,8 @@ lnk storage pull 'photos/2019/**/*.jpg'
 
 ## Its paths
 
-Paths are in `~/Link/Files` or an [owner's folder](#back-up-an-owners-folder). A relative path starts from the current
-folder when you're in one of them, and from `~/Link/Files` otherwise.
+Paths are in Link Drive, `~/Link/Drive`, or an [owner's folder](#back-up-an-owners-folder). A relative path starts from the current
+folder when you're in one of them, and from Link Drive otherwise.
 `pull` and `remove` take globs, so quote them and use `**` to
 span folders.
 
@@ -366,7 +366,7 @@ itself, so you can free space with the same command.
 cloud back, and asks only when the cloud holds a file's only copy.
 `lnk storage delete` deletes the buckets `lnk storage create` made, your
 files' and owners', and on a drive cloud Link's folders in it, each
-after revoking any credential made to reach only it, so none outlives
+after revoking any key made to reach only it, so none outlives
 its bucket. It asks first, and refuses a path.
 
 ```sh

@@ -207,18 +207,45 @@ pub fn offer(template: &str, fills: &Fills) -> anyhow::Result<Value> {
                 }
             }
         }
-        let mut call = json!({
-            "name": &tool.name,
-            "description": text(&tool.description),
-            "inputSchema": input,
-            "annotations": &tool.annotations,
-        });
-        if !tool.summary.is_empty() {
-            call["_meta"] = json!({ super::SUMMARY_META: &tool.summary });
-        }
-        offered.push(call);
+        offered.push(serde_json::to_value(tool.offered(input, &text))?);
     }
     Ok(Value::Array(offered))
+}
+
+/// One call as MCP's `tools/list` gives it to a model: its name, its
+/// description, its arguments' JSON Schema, its annotations and, where
+/// its title shows arguments, their names under `_meta`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Offered {
+    pub name: String,
+    pub description: String,
+    pub input_schema: Value,
+    pub annotations: Value,
+    #[serde(rename = "_meta", default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Value>,
+}
+
+impl TemplateTool {
+    /// The call as offered, before its program fills it: each `{fill}`
+    /// still in its text and each filled argument with no choices, the
+    /// shape [`offer`] gives once it has them.
+    pub fn declared(&self) -> Offered {
+        self.offered(self.input_schema.clone(), &|text: &str| text.to_string())
+    }
+
+    /// The call as offered with `input` as its arguments' schema and its
+    /// description through `text`: [`offer`]'s and [`Self::declared`]'s
+    /// one shape.
+    fn offered(&self, input: Value, text: &dyn Fn(&str) -> String) -> Offered {
+        Offered {
+            name: self.name.clone(),
+            description: text(&self.description),
+            input_schema: input,
+            annotations: self.annotations.clone(),
+            meta: (!self.summary.is_empty()).then(|| json!({ super::SUMMARY_META: &self.summary })),
+        }
+    }
 }
 
 #[cfg(test)]

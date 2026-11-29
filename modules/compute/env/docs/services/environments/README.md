@@ -52,8 +52,10 @@ explain what an image holds, where it lands, and how Local Link finds it
 again.
 
 ```sh
-lnk cloud connect aws|gcp
-lnk env image create --spec env.toml aws|gcp
+lnk cloud connect aws
+lnk cloud connect gcp
+lnk env image create --spec env.toml aws
+lnk env image create --spec env.toml gcp
 ```
 
 ## Create a Box
@@ -66,7 +68,8 @@ ready. Your provider bills you for the box and the image. The
 Link captures and how a later start works.
 
 ```sh
-lnk env create --spec env.toml --cloud aws|gcp
+lnk env create --spec env.toml --cloud aws
+lnk env create --spec env.toml --cloud gcp
 ```
 
 ## More
