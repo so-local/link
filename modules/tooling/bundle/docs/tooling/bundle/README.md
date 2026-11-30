@@ -182,6 +182,14 @@ The secret is read only once every program is built, and the signature is
 checked against the signer before the command ends. A wrong secret fails
 here, not on the machines that install the bundle.
 
+#### Unreadable Secrets
+
+A secret `ssh-keygen` can't read is refused before signing, by what's
+wrong with it: empty, a public line, Windows line endings, spaces or a
+blank line before it, or line breaks lost in copying. Its contents are never printed. A passphrase-locked
+secret signs only where someone can type the passphrase, so a workflow's
+secret has none.
+
 #### Unsigned Builds
 
 Dev and production builds require a signer because their programs embed its
