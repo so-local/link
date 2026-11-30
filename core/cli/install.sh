@@ -53,7 +53,7 @@ MIN_VERSION=''
 
 # The public half of Local Link's signing secret, as ssh-keygen reads it.
 # Keep in sync with scripts/release/link-signers (a test checks).
-RELEASE_SIGNERS='link-release namespaces="link-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM3FwsOmJLMiqN+wwSasZuK5mkkjM0rpC5P/UxdQRjmV link-release'
+RELEASE_SIGNERS='link-release namespaces="link-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHp9FYhACN84gXoMD6Rk86T2o/IKuGIq2AFvFwyddCCA link-release'
 
 # Where Local Link's releases are, unless LNK_RELEASES_URL says otherwise.
 RELEASES='https://github.com/so-local/link-releases/releases'

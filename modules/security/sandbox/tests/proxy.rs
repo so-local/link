@@ -441,9 +441,9 @@ fn a_model_is_reached_for_inference_only() {
     if !link_test_kit::gate::bubblewrap() {
         return;
     }
-    // The models module's bridge serves this route, found beside
-    // lnk-sandbox: built there first, as a whole workspace's build would.
-    let _bridge = crate::module("models");
+    // The model module's bridge serves this route, from this
+    // workspace's build, which fails the test when it isn't built.
+    let _bridge = crate::module("model");
     // Discovery is typed; inference still answers with its request line.
     let runtime = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = runtime.local_addr().unwrap().port();
