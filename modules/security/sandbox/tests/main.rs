@@ -160,21 +160,15 @@ fn caller_here(home: &std::path::Path) -> link_sandbox_binding::Binding {
     keys.bind(&identity, &"k".repeat(32).into()).unwrap()
 }
 
-/// Module `name`'s program (`lnk-<name>`), built from its own folder
-/// beside this one: never the whole workspace, which would build this
-/// module's program again while its tests run it.
+/// Module `name`'s program (`lnk-<name>`), from this workspace's build
+/// (`target/<profile>`), failing the test when it isn't built: Cargo
+/// builds this package's programs for its tests, and no other module's.
 #[cfg(target_os = "linux")]
 fn module(name: &str) -> std::path::PathBuf {
-    let name = match name {
-        "models" => "model",
-        "accounts" => "auth",
-        "harness" => "agent",
-        other => other,
-    };
-    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join(name);
-    link_test_kit::programs_in(&folder).join(format!("lnk-{name}"))
+    let program = link_test_kit::programs_in(std::path::Path::new(env!("CARGO_MANIFEST_DIR")))
+        .join(format!("lnk-{name}"));
+    link_test_kit::programs::require(&program, link_test_kit::programs::BUILD);
+    program
 }
 
 mod lifetime;

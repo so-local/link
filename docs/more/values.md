@@ -34,3 +34,5 @@ that reaches only the folders and hosts you allow. No agent can touch your
 [settings and credentials](reference/locations.md#safe-exec-and-data).
 You always know [where Local Link keeps things](reference/locations.md)
 and [how to remove Local Link](modules/guide.md#uninstall). 
+
+[Join the Presale](https://cloud.local.link "button")

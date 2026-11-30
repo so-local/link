@@ -12,8 +12,8 @@ fn with_fd_gives_variables_and_keeps_a_secret_outside() {
     if !link_test_kit::gate::bubblewrap() {
         return;
     }
-    // The secret module's bridge serves this route, found beside
-    // lnk-sandbox: built there first, as a whole workspace's build would.
+    // The secret module's bridge serves this route, from this
+    // workspace's build, which fails the test when it isn't built.
     let _bridge = crate::module("secret");
     let world = World::for_specs("with-fd");
     let spec = world.root.join("run.toml");
@@ -199,8 +199,8 @@ fn a_run_stopped_leaves_no_secret_behind() {
     if !link_test_kit::gate::bubblewrap() {
         return;
     }
-    // The secret module's bridge serves this route, found beside
-    // lnk-sandbox: built there first, as a whole workspace's build would.
+    // The secret module's bridge serves this route, from this
+    // workspace's build, which fails the test when it isn't built.
     let _bridge = crate::module("secret");
     let world = World::for_specs("with-fd-stopped");
     let spec = world.root.join("run.toml");
@@ -428,8 +428,8 @@ fn a_sealed_token_clones_with_git_and_stays_outside() {
     if !link_test_kit::gate::bubblewrap() {
         return;
     }
-    // The secret module's bridge serves this route, found beside
-    // lnk-sandbox: built there first, as a whole workspace's build would.
+    // The secret module's bridge serves this route, from this
+    // workspace's build, which fails the test when it isn't built.
     let _bridge = crate::module("secret");
     const TOKEN: &str = "ghs_SEALEDgittoken123";
     let world = World::for_specs("git-clone");
