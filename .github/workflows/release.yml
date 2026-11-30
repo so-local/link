@@ -77,6 +77,9 @@ jobs:
     needs: [check, checks]
     if: needs.check.outputs.needed == 'true'
     uses: ./.github/workflows/bundle.yml
+    # A called workflow gets no secret unless it inherits them: without
+    # this, bundle.yml's SIGNING_SECRET is empty.
+    secrets: inherit
     with:
       bundle: link
       signer: link

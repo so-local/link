@@ -371,6 +371,47 @@ fn private(key: &Path) -> anyhow::Result<()> {
             key.display()
         );
     }
+    let text = std::fs::read_to_string(key)
+        .with_context(|| format!("reading the signing secret {}", key.display()))?;
+    shaped(&text).with_context(|| format!("the signing secret {}", key.display()))
+}
+
+/// Refuses a secret ssh-keygen can't read, by what's wrong with it, before
+/// ssh-keygen answers every such file with "No such file or directory".
+/// Nothing of the secret is said.
+fn shaped(text: &str) -> anyhow::Result<()> {
+    const BEGIN: &str = "-----BEGIN OPENSSH PRIVATE KEY-----";
+    const END: &str = "-----END OPENSSH PRIVATE KEY-----";
+    ensure!(
+        !text.trim().is_empty(),
+        "is empty: nothing reached it (in a workflow, the job's SIGNING_SECRET is empty or unset)"
+    );
+    ensure!(
+        !text.contains('\r'),
+        "has Windows line endings: copy it again from the file itself"
+    );
+    ensure!(
+        !text.trim_start().starts_with("ssh-"),
+        "is a public line: give the secret, the file without .pub"
+    );
+    ensure!(
+        text.contains(BEGIN),
+        "isn't an OpenSSH secret: it has no {BEGIN} line"
+    );
+    ensure!(
+        text.starts_with(BEGIN),
+        "has a blank line or spaces before its first line: it must start with {BEGIN}"
+    );
+    let lines: Vec<&str> = text.lines().collect();
+    let end = lines.iter().position(|l| l.trim() == END);
+    ensure!(
+        matches!(end, Some(e) if lines[0].trim() == BEGIN && e > 1),
+        "lost its line breaks, or its end: copy the whole file again, one line per line (gh secret set reads a file from standard input whole)"
+    );
+    ensure!(
+        lines.iter().all(|l| *l == l.trim()),
+        "has spaces around its lines: copy it again from the file itself"
+    );
     Ok(())
 }
 
@@ -439,6 +480,28 @@ mod tests {
             secret: None,
             made: false,
         }
+    }
+
+    /// A secret ssh-keygen can't read is refused by what's wrong with it,
+    /// and none of it is repeated.
+    #[test]
+    fn a_secret_ssh_keygen_cant_read_is_refused_by_what_is_wrong() {
+        let good =
+            "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\nBBBB\n-----END OPENSSH PRIVATE KEY-----\n";
+        shaped(good).unwrap();
+        shaped(good.trim_end()).unwrap();
+        let refused = |text: &str| shaped(text).unwrap_err().to_string();
+        assert!(refused("").contains("is empty"));
+        assert!(refused("\n").contains("is empty"));
+        assert!(refused(&good.replace('\n', "\r\n")).contains("Windows"));
+        assert!(refused(&good.replace('\n', " ")).contains("line breaks"));
+        assert!(refused("-----BEGIN OPENSSH PRIVATE KEY-----\n").contains("line breaks"));
+        assert!(refused("ssh-ed25519 AAAA link\n").contains("public line"));
+        assert!(refused("hello\n").contains("isn't an OpenSSH secret"));
+        assert!(refused(&format!("\n{good}")).contains("before its first line"));
+        assert!(refused(&format!("  {good}")).contains("before its first line"));
+        assert!(refused(&good.replace("\nAAAA", "\n  AAAA")).contains("spaces around"));
+        assert!(!refused(&good.replace('\n', " ")).contains("AAAA"));
     }
 
     /// A signer of your own is made once, then shown by its name: its

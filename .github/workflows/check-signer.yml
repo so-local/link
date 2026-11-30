@@ -1,0 +1,54 @@
+# Checks a signer's secret in a minute, without building a bundle: the
+# job reads SIGNING_SECRET from the bundle-<signer> environment as
+# bundle.yml's seal job does, cleans it the same way, signs a test file
+# and verifies it against the signer's committed line. It prints the
+# secret's length, line count and fingerprint, never the secret.
+#
+#   gh workflow run check-signer.yml --ref main -f signer=link
+name: check-signer
+
+on:
+  workflow_dispatch:
+    inputs:
+      signer:
+        description: "link or staging"
+        required: true
+        default: link
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    environment: bundle-${{ inputs.signer }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Sign and verify a test file
+        env:
+          SIGNER: ${{ inputs.signer }}
+          SIGNING_SECRET: ${{ secrets.SIGNING_SECRET }}
+        run: |
+          signers="scripts/release/$SIGNER-signers"
+          if [ -z "$SIGNING_SECRET" ]; then
+            echo "::error::SIGNING_SECRET is empty in this job (environment bundle-$SIGNER)"
+            exit 1
+          fi
+          lines=$(printf '%s\n' "$SIGNING_SECRET" | wc -l)
+          echo "SIGNING_SECRET reached this job: ${#SIGNING_SECRET} characters on $lines lines"
+          secret="$RUNNER_TEMP/signing-secret"
+          (umask 077 && printf '%s\n' "$SIGNING_SECRET" \
+            | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e '/^$/d' > "$secret")
+          unset SIGNING_SECRET
+          echo "The secret's public key:"
+          ssh-keygen -l -f "$secret"
+          echo "The key $signers trusts:"
+          grep -v '^#' "$signers" | awk '{print $3, $4}' | ssh-keygen -l -f -
+          echo test > "$RUNNER_TEMP/test" && rm -f "$RUNNER_TEMP/test.sig"
+          ssh-keygen -q -Y sign -n link-release -f "$secret" "$RUNNER_TEMP/test"
+          rm -f "$secret"
+          ssh-keygen -Y verify -f "$signers" -I link-release -n link-release \
+            -s "$RUNNER_TEMP/test.sig" < "$RUNNER_TEMP/test"
