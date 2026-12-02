@@ -2,6 +2,7 @@
 //! the proxy, sealed variables and placeholders, and its settings.
 
 use super::*;
+use anyhow::anyhow;
 use link_format::WithinExt;
 
 /// A secret its proxy adds, as its route names it, and its value, read for
@@ -280,12 +281,13 @@ impl Settings {
         }
         let opinions = spec.model_for(&fallback.provider);
         fallback.name = Self::model_name(&fallback, spec);
-        if let (Some(allow), Some(name)) = (&opinions.allow, &fallback.name) {
-            ensure!(
-                allow.contains(name),
+        if let (Some(allow), Some(name)) = (&opinions.allow, &fallback.name)
+            && !allow.contains(name)
+        {
+            return Err(link_format::refused(anyhow!(
                 "its spec allows only {}: not its fallback {name} (lnk agent spec show)",
                 allow.join(", ")
-            );
+            )));
         }
         speaking(&mut fallback);
         if address_of(&fallback).is_some() {
@@ -351,7 +353,7 @@ impl Settings {
                 continue;
             };
             let Some(sealing) = &given.sealed else {
-                bail!(
+                return Err(link_format::refused(anyhow!(
                     "{} is granted to {} plain, and an agent is given a secret sealed only: \
                      lnk secret create {} --internet-host <its host> seals it, then lnk secret add {} --to agent:{}",
                     name,
@@ -359,17 +361,18 @@ impl Settings {
                     name,
                     name,
                     self.name
-                );
+                )));
             };
             let proxy = link_secret_contract::proxy_name(&name);
             link_secret_contract::route::check_secret_name(&proxy)?;
-            ensure!(
-                !self.connections.contains_key(&proxy),
-                "{} is called {proxy} on {}'s proxy, which its {proxy} connection is: name it \
-                 another way (lnk secret create)",
-                name,
-                self.name
-            );
+            if self.connections.contains_key(&proxy) {
+                return Err(link_format::refused(anyhow!(
+                    "{} is called {proxy} on {}'s proxy, which its {proxy} connection is: name it \
+                     another way (lnk secret create)",
+                    name,
+                    self.name
+                )));
+            }
             let named = link_secret_contract::route::Named::new(
                 &placeholders,
                 &proxy,
@@ -442,7 +445,9 @@ impl Settings {
         rules: &Rules,
     ) -> anyhow::Result<link_harness_contract::harness::Settings> {
         let Some(mut model) = self.model.duplicate() else {
-            bail!("no model key yet: run lnk agent start");
+            return Err(link_format::refused(anyhow!(
+                "no model key yet: run lnk agent start"
+            )));
         };
         // Named for every harness: its spec's default, never the
         // harness's own, and one its spec allows.
@@ -450,12 +455,13 @@ impl Settings {
         let spec = self.spec()?;
         let opinions = spec.model_for(&model.provider);
         model.name = Self::model_name(&model, &spec);
-        if let (Some(allow), Some(name)) = (&opinions.allow, &model.name) {
-            ensure!(
-                allow.contains(name),
+        if let (Some(allow), Some(name)) = (&opinions.allow, &model.name)
+            && !allow.contains(name)
+        {
+            return Err(link_format::refused(anyhow!(
                 "its spec allows only {}: not {name} (lnk agent spec show)",
                 allow.join(", ")
-            );
+            )));
         }
         speaking(&mut model);
         // The key the proxy holds may be its fallback's, for a model here.
@@ -517,7 +523,9 @@ impl Settings {
         let mut handed: link_harness_contract::harness::Settings =
             sections.expose().read().within("a connection's settings")?;
         handed.memory = self.memory_url();
-        handed.agent = Some(self.folder().agent);
+        let folder = self.folder();
+        handed.agent = Some(folder.agent);
+        handed.data = Some(folder.data);
         // What Link and you know of the model, for any harness to read.
         if let Some(name) = &handed.model.name {
             handed.model_facts = link_model_contract::known(name)?;

@@ -23,6 +23,7 @@ fn explicit_team_folders_combine_with_the_agents_own_grants() {
     boxed.folder = link_agent_contract::folder::Folder {
         home: dir.join("own/home"),
         agent: dir.join("own/agent"),
+        data: dir.join("own/data"),
     };
     boxed = boxed.granted(text, "");
     boxed.folders = Some(sandbox.folders());

@@ -25,7 +25,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("lnk-layout-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("home")).unwrap();
-        let folder = Folder::new(&dir, None);
+        let folder = Folder::new(&dir, &dir.join("data"), None);
         (dir, folder)
     }
 

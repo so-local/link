@@ -18,7 +18,6 @@ impl Stores {
         let preferred = settings.spec()?.spec.storage.unwrap_or_default();
         let places = crate::machine_settings::storage()?.resolve(&preferred);
         let folder = settings.folder();
-        let root = &folder.agent;
         let agent = Agent {
             id: settings
                 .agent_id()
@@ -31,10 +30,12 @@ impl Stores {
             let place = places.of(collection);
             let store: Box<dyn Store> = if place == link_store_contract::storage::FILE {
                 Box::new(link_store_contract::store::file::Folder::at(
-                    root, &agent.id,
+                    &folder.agent,
+                    &folder.data,
+                    &agent.id,
                 )?)
             } else {
-                let dir = folder.of(Collection::Conversations);
+                let dir = folder.state(Collection::Conversations);
                 link_files::create_private_dir(&dir)?;
                 let program = link_core::modules::ensure(
                     link_store_contract::store::module_for(place),

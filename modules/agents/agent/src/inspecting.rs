@@ -313,7 +313,7 @@ pub(crate) fn link_files(settings: &Settings, name: &str) -> Vec<PathBuf> {
         format!("{profile}-check"),
     ]
     .iter()
-    .flat_map(|sandbox| link_sandbox_client::files(sandbox))
+    .map(|sandbox| link_sandbox_client::run_dir(sandbox))
     .chain([service::start_path(&log), log])
     .collect()
 }
@@ -362,8 +362,8 @@ mod tests {
     use super::*;
 
     /// What Link keeps for a harness is every file the sandbox keeps for
-    /// each of its sandboxes, the secrets its proxy is handed among them,
-    /// so removing the harness removes them too.
+    /// each of its sandboxes' folders, the secrets its proxy is handed
+    /// among them, so removing the harness removes them too.
     #[test]
     fn a_harness_files_are_every_file_its_sandboxes_keep() {
         // Its files are under HOME, which another test sets once a run.
@@ -372,18 +372,12 @@ mod tests {
         let kept = link_files(&agent, "claude");
         let profile = agent.profile("claude");
         for sandbox in [profile.clone(), format!("{profile}-setup")] {
+            let folder = link_sandbox_client::run_dir(&sandbox);
+            assert!(kept.contains(&folder), "{}", folder.display());
             for file in link_sandbox_client::files(&sandbox) {
-                assert!(kept.contains(&file), "{}", file.display());
+                assert!(file.starts_with(&folder), "{}", file.display());
             }
         }
-        let names: Vec<String> = kept
-            .iter()
-            .filter_map(|f| Some(f.file_name()?.to_str()?.to_string()))
-            .collect();
-        assert!(
-            names.iter().any(|n| n.ends_with(".url-secret")),
-            "{names:?}"
-        );
     }
 
     #[test]

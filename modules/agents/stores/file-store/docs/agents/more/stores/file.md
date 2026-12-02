@@ -2,7 +2,8 @@
 
 `lnk-file-store` is the `file` place's driver: an agent's collections
 in its folder on this machine (`LNK_STORE_DIR`), as a person reads and
-edits them (`link_store_contract::store::file`). It keeps every
+edits them, and what only programs read in its data (`LNK_STORE_DATA`,
+`link_store_contract::store::file`). It keeps every
 collection, [its contract](../../../../../contract/docs/agents/more/stores/protocol.md) saying `serve`, `jobs` and `files`, and the
 storage bridge runs it outside every sandbox.
 
@@ -10,7 +11,7 @@ storage bridge runs it outside every sandbox.
 
 A file by its path stays a plain file there
 (`instructions/instruction.md`). Its version is an opaque revision
-reserved from durable metadata in `.lnk/revisions/` beside the collections, independently
+reserved from durable metadata in `revisions/` in the agent's data, apart from the collections, independently
 of the file’s contents. A driver write uses the expected revision and
 renames the new bytes into place under the folder’s lock.
 
@@ -23,16 +24,18 @@ operations to the same implementation it uses for path confinement.
 
 ## Conversations
 
-A conversation is its folder, `chats/<thread>/`: its events a
-log only added to (`events.jsonl`, each line its `seq` first), its copy
-for people (`conversation.md`), its tools (`tools.json`) and its turn's
-lease (`turn.json`). A conversation kept `compact` goes on compact.
+A conversation is a folder, `chats/<thread>/`, in each of the two. In
+the agent's data are its events, a log only added to (`events.jsonl`,
+each line its `seq` first), its tools (`tools.json`) and its turn's
+lease (`turn.json`). In the agent's own folder is its copy for people
+(`conversation.md`), under a head saying it's generated. A conversation
+kept `compact` goes on compact. Jobs (`schedule/`) and a memory
+engine's files (`memory/<engine>/`) are in the agent's data too.
 
 ### Narrowed before its first event
 
-A conversation narrowed before its first event is its folder of
-`tools.json` and a `conversation.md` of its first line, which names its
-thread.
+A conversation narrowed before its first event is its `tools.json` and
+a `conversation.md` of its head alone, which names its thread.
 
 ## No link followed
 

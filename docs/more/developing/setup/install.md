@@ -154,12 +154,22 @@ it replaces the programs in `~/.cargo/bin` with a release's.
 ## No Install (`target/debug`)
 
 Run directly from build output when you do not want to install programs
-on your PATH. Run `cargo build -p link-cli -p link-manual`, `./target/debug/lnk --version`, then `./target/debug/lnk mod list`.
+on your PATH. Build the core and the manual, then run
+`./target/debug/lnk --version` and `./target/debug/lnk mod list`.
+
+```sh
+cargo build -p link-cli -p link-manual
+```
 
 ### Other Packages
 
-Build other desired packages with `cargo build -p <package>`, or select
-all workspace members with `cargo build --workspace --bins`.
+Build another package by its name, or every workspace member's programs.
+
+```sh
+cargo build -p <package>
+cargo build --workspace --bins
+```
+
 `./target/debug/lnk up --source .` builds every module supported on your
 host into `target/debug`, and `./target/debug/lnk mod add <module>`
 builds one there. A `lnk` built from source never installs a released module of Link's

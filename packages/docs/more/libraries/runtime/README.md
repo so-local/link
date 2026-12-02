@@ -16,6 +16,9 @@ HTTP behavior, and [API Client](../../../../api/docs/more/libraries/runtime/api-
 provides typed request and response helpers.
 [Format](../../../../format/docs/more/libraries/runtime/format.md) turns
 results, failures, and next steps into output for people and programs.
+[Markdown](../../../../markdown/docs/more/libraries/runtime/markdown.md)
+reads an agent's answer once, for the terminal and every chat service
+to draw.
 
 ## Text From Third Parties
 

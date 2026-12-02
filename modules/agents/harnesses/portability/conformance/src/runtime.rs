@@ -312,7 +312,7 @@ pub async fn run(bin: &Path, harness: &str, mode: Mode, count: usize) -> Value {
     }
     // Observe completed samples, rather than sleeping for a guessed
     // polling interval. The accelerated 1s setting is explicit in the record.
-    let now_path = home.join(".lnk/safe/measures/now.json");
+    let now_path = home.join(".lnk/data/measures/now.json");
     let latest = || {
         std::fs::read(&now_path)
             .ok()

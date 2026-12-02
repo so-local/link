@@ -63,6 +63,18 @@ fn a_scenario_adapter_answers_the_current_contract_and_keeps_its_dispatch() {
 }
 
 /// A fixture's display name never comes from the real machine's hostname.
+/// Where agent `name`'s run in a terminal is locked for a child whose
+/// home is `home`, in the runtime folder the testing kit gives it: a test
+/// holds it, its folder made, as `lnk agent start --foreground` does.
+pub fn foreground_lock(home: &Path, name: &str) -> std::path::PathBuf {
+    let runtime =
+        link_test_kit::env::runtime(home).join(&link_files::layout::LAYOUT.runtime_root.folder);
+    let agent = link_files::layout::Hidden::Agents.in_home(home).join(name);
+    let lock = link_files::lock_path_in(&runtime, &agent.join("foreground")).unwrap();
+    std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    lock
+}
+
 pub fn own_machine(home: &Path) {
     link_files::saved::write(
         &link_files::layout::Hidden::Installation.in_home(home),

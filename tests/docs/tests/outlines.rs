@@ -393,3 +393,121 @@ fn unregistered_group_folder_owner_is_an_error_too() {
         assert!(error.contains("not registered"), "{marker}: {error}");
     }
 }
+
+#[test]
+fn repository_addresses_keep_two_folders_guides_apart_and_nest_them_under_their_folder() {
+    let fixture = Fixture::new("repository-addresses");
+    fixture.write("a/docs/guide.md", "# A Guide\n\nUse A.\n");
+    fixture.write("b/docs/guide.md", "# B Guide\n\nUse B.\n");
+    let duplicate = Navigation::new(&fixture.tree()).updates().unwrap_err();
+    assert!(
+        duplicate.contains("duplicate documentation ownership"),
+        "{duplicate}"
+    );
+    fixture.write(
+        "scripts/documentation-index.json",
+        r#"{"sites":[{"name":"Docs","url":"https://docs.example","directory":"web","roots":true,"addresses":"repository"}],"roots":[{"directory":"a"},{"directory":"b"},{"directory":"."}]}"#,
+    );
+    let tree = fixture.tree();
+    for (address, file) in [
+        ("https://docs.example/a/guide", "a/docs/guide.md"),
+        ("https://docs.example/b/guide", "b/docs/guide.md"),
+        ("https://docs.example/a/a", "a/docs/a/README.md"),
+    ] {
+        assert_eq!(
+            tree.pages.get(address),
+            Some(&vec![fixture.root.join(file)]),
+            "{address}"
+        );
+    }
+    fixture.write(
+        "scripts/documentation-index.json",
+        r#"{"sites":[{"name":"Docs","url":"https://docs.example","directory":"web","roots":true,"addresses":"repository","movedPages":{"b":"group/b"}}],"roots":[{"directory":"a"},{"directory":"b"},{"directory":"."}]}"#,
+    );
+    let moved = fixture.tree();
+    assert_eq!(
+        moved.pages.get("https://docs.example/group/b/guide"),
+        Some(&vec![fixture.root.join("b/docs/guide.md")])
+    );
+    assert!(!moved.pages.contains_key("https://docs.example/b/guide"));
+    fixture.write(
+        "scripts/documentation-index.json",
+        r#"{"sites":[{"name":"Docs","url":"https://docs.example","directory":"web","roots":true,"addresses":"repository"}],"roots":[{"directory":"a","at":"placed"},{"directory":"b"},{"directory":"."}]}"#,
+    );
+    let placed = fixture.tree();
+    assert_eq!(
+        placed.pages.get("https://docs.example/placed/guide"),
+        Some(&vec![fixture.root.join("a/docs/guide.md")]),
+        "a root with at keeps its docs path under that address"
+    );
+    assert!(placed.pages.contains_key("https://docs.example/b/guide"));
+    assert_eq!(
+        moved.pages.get("https://docs.example/a/guide"),
+        Some(&vec![fixture.root.join("a/docs/guide.md")]),
+        "an address no move names stays"
+    );
+    fixture.write(
+        "scripts/documentation-index.json",
+        r#"{"sites":[{"name":"Docs","url":"https://docs.example","directory":"web","roots":true,"addresses":"repository"}],"roots":[{"directory":"a"},{"directory":"b"},{"directory":"."}]}"#,
+    );
+    fixture.write("a/docs/README.md", "# A Docs\n\nA's pages.\n");
+    fixture.generate();
+    let outline = fixture.read("web/docs/navigation.md");
+    for nested in [
+        "\n  - [A](../../a/docs/a/README.md)",
+        "\n  - [A Guide](../../a/docs/guide.md)",
+    ] {
+        assert!(
+            outline.contains(nested),
+            "{nested} under A Docs:\n{outline}"
+        );
+    }
+    assert!(
+        outline.contains("\n- [A Docs](../../a/docs/README.md)\n"),
+        "{outline}"
+    );
+}
+
+#[test]
+#[should_panic(expected = "valid documentation indexes")]
+fn a_sites_addresses_are_docs_or_repository() {
+    let fixture = Fixture::new("unknown-addresses");
+    fixture.write(
+        "scripts/documentation-index.json",
+        r#"{"sites":[{"name":"Docs","url":"https://docs.example","directory":"web","roots":true,"addresses":"folders"}],"roots":[{"directory":"a"}]}"#,
+    );
+    fixture.tree();
+}
+
+#[test]
+fn a_site_outline_is_never_held_to_the_markdown_line_limit() {
+    let fixture = Fixture::new("long-outline");
+    let long = format!(
+        "{}{}",
+        fixture.read("web/docs/navigation.md"),
+        "\n".repeat(600)
+    );
+    fixture.write("web/docs/navigation.md", &long);
+    fixture.write(
+        "a/docs/a/long.md",
+        &format!("# Long\n\nA long page.\n{}", "\nMore.\n".repeat(300)),
+    );
+    let rules: Vec<_> = link_docs_check::rules()
+        .into_iter()
+        .filter(|rule| rule.id == "markdown-lines")
+        .collect();
+    let report = link_docs_check::run(&fixture.tree(), &rules);
+    let found = report
+        .failures
+        .get("markdown-lines")
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        found.iter().any(|f| f.contains("a/docs/a/long.md")),
+        "{found:?}"
+    );
+    assert!(
+        !found.iter().any(|f| f.contains("navigation.md")),
+        "{found:?}"
+    );
+}

@@ -4,18 +4,21 @@ use super::*;
 use crate::event;
 
 impl Files {
-    /// Brings the copy for people up to `event`, just written after
-    /// `before`: the sections since the agent's last answer added to its
+    /// Brings the copy for people, in the agent's own folder, up to
+    /// `event`, just written after `before`: the sections since the agent's last answer added to its
     /// end when the copy ends with that answer, else the copy made anew
     /// from every event.
     pub(super) fn copy(
         &self,
         agent: &Agent,
         thread: &Thread,
-        folder: &Held,
         event: &Event,
         before: &[Event],
     ) -> anyhow::Result<()> {
+        // Beside the events no longer: in the agent's own folder.
+        let folder = &self
+            .copy_folder(agent, &thread.folder(), true)?
+            .within(format!("making {}'s copy's folder", thread.name()))?;
         let md = folder.at(MARKDOWN);
         // A link there isn't followed: the copy is made anew in its place.
         let exists = folder.kind(MARKDOWN) == Some(Kind::File);

@@ -22,7 +22,7 @@ fn a_stopped_agents_state_is_exported_through_its_declared_adapter() {
     );
     for control in [
         home.join("Link/Safe/Agents/main/agent.toml"),
-        home.join(".lnk/safe/map.toml"),
+        home.join(".lnk/safe/link/map.toml"),
     ] {
         if let Err(error) = link_files::settings::read::<toml::Table>(&control) {
             link_test_kit::gate::lacks("trusted state-export fixture control", error, None);

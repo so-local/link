@@ -59,14 +59,16 @@ fn a_refused_command_keeps_a_moved_folder_absent_until_it_is_selected() {
     let refused = run(&home, &["up"]);
     assert!(!refused.status.success());
     assert!(
-        std::fs::read_dir(moved.join("Logs")).unwrap().any(|entry| {
-            entry
-                .unwrap()
-                .path()
-                .extension()
-                .is_some_and(|ext| ext == "json")
-        }),
-        "an existing Link folder still keeps failure records"
+        std::fs::read_dir(link_files::layout::Hidden::Logs.in_home(&home))
+            .unwrap()
+            .any(|entry| {
+                entry
+                    .unwrap()
+                    .path()
+                    .extension()
+                    .is_some_and(|ext| ext == "json")
+            }),
+        "failure records are kept in the machine's folder, whatever the Link folder"
     );
 }
 

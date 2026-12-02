@@ -156,8 +156,15 @@ pub struct Paths {
     /// collections kept at `file`, the files its prompt is made of among
     /// them (`instructions/instruction.md`).
     pub own: PathBuf,
-    /// A folder per conversation (`<own>/chats`).
+    /// A folder per conversation's copy for people (`<own>/chats`), its
+    /// `conversation.md`.
     pub conversations: PathBuf,
+    /// Its data (`~/.lnk/data/agents/<agent>`): what it derives, adds to
+    /// or leases of its collections, which no person reads.
+    pub data: PathBuf,
+    /// A folder per conversation's events, lease, parts and the rest it
+    /// keeps (`<data>/chats`).
+    pub events: PathBuf,
     /// Its settings, read at each turn (`<home>/config.json`).
     pub config: PathBuf,
     /// Each tool's list of calls as the harness last listed it, derived
@@ -171,12 +178,13 @@ impl Paths {
         Folder {
             home: self.workspace.clone(),
             agent: self.own.clone(),
+            data: self.data.clone(),
         }
     }
 
-    /// Conversation `thread`'s folder.
+    /// Conversation `thread`'s folder, its events and the rest it keeps.
     pub fn conversation(&self, thread: &Thread) -> PathBuf {
-        self.conversations.join(thread.folder())
+        self.events.join(thread.folder())
     }
 }
 
@@ -237,6 +245,8 @@ impl Agents {
             workspace: folder.home.clone(),
             own: folder.agent.clone(),
             conversations: folder.of(link_store_contract::storage::Collection::Conversations),
+            data: folder.data.clone(),
+            events: folder.state(link_store_contract::storage::Collection::Conversations),
             config: home.join("config.json"),
             tool_lists: home.join("tool-lists.json"),
         })
@@ -273,12 +283,14 @@ mod tests {
         agents.add(
             main.clone(),
             "/h/main".into(),
-            Folder::new("/f/main".as_ref(), None),
+            Folder::new("/f/main".as_ref(), "/d/main".as_ref(), None),
         );
         let paths = agents.paths(&main).unwrap();
         assert_eq!(paths.workspace, PathBuf::from("/f/main/home"));
         assert_eq!(paths.own, PathBuf::from("/f/main/agent"));
         assert_eq!(paths.conversations, PathBuf::from("/f/main/agent/chats"));
+        assert_eq!(paths.data, PathBuf::from("/d/main"));
+        assert_eq!(paths.events, PathBuf::from("/d/main/chats"));
         assert_eq!(paths.config, PathBuf::from("/h/main/config.json"));
         assert_eq!(paths.tool_lists, PathBuf::from("/h/main/tool-lists.json"));
         assert!(agents.paths(&Agent::new("other").unwrap()).is_err());

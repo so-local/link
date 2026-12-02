@@ -64,7 +64,7 @@ pub fn run(out: &mut Out, settings: &Settings) -> Result<Done, Report> {
     let mut watch = Watch::new(
         settings
             .folder()
-            .of(link_store_contract::storage::Collection::Conversations),
+            .state(link_store_contract::storage::Collection::Conversations),
     );
     let mut chats: BTreeMap<String, Chat> = BTreeMap::new();
     let mut checked = Instant::now();

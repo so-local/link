@@ -25,9 +25,19 @@ a release.
 
 Tests run the workspace's programs from `target/debug`, so build them
 first. Local services and fakes need no paid account. `cargo test` tests
-the core. For every package, run `cargo build --workspace --bins`, then
-`cargo test --workspace`. `cargo test -p link-docs-check -p
-link-docs-check-code` runs the docs checks alone.
+the core. To test every package, build the workspace's programs and
+then test the workspace.
+
+```sh
+cargo build --workspace --bins
+cargo test --workspace
+```
+
+The docs checks run alone, too.
+
+```sh
+cargo test -p link-docs-check -p link-docs-check-code
+```
 
 ### Fast Checks
 
@@ -63,7 +73,11 @@ commands to a budget, the most programs each may start in a fresh home:
 [`spawns.toml`](../../../core/cli/src/spawns.toml). It runs each under
 `strace` (a Linux tracer of system calls), counts every `execve`, and
 names each program started when a budget is exceeded. A machine without
-a working `strace` skips it through the testing kit's `program` gate. Run `cargo build --workspace --bins`, then `cargo test -p link-cli spawns`.
+a working `strace` skips it through the testing kit's `program` gate. It runs once the workspace's programs are built.
+
+```sh
+cargo test -p link-cli spawns
+```
 
 #### Count Programs by Hand
 
@@ -126,10 +140,14 @@ reported explicitly; it does not establish sandbox coverage.
 
 ## Before you push
 
-Run `cargo session-check -p <package>`, naming each package the change
-touched: the docs and repository checks, formatting, Clippy, the
-workspace's programs and those packages' tests, as
+Run the session check, naming each package the change touched. It runs
+the docs and repository checks, formatting, Clippy, the workspace's
+programs and those packages' tests, as
 [Testing](testing/README.md#check-a-change) says.
+
+```sh
+cargo session-check -p <package>
+```
 
 ### The Full Checks
 

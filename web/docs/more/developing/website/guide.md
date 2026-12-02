@@ -1,6 +1,11 @@
 # Websites Guide
 
-Change the documentation website, add a page to it, or translate it. It is built from repository pages and a shared navigation outline, so each page says the same on GitHub and on the website. Run `cd web`, `npm install`, then `npm run dev`.
+Change the documentation website, add a page to it, or translate it. It is built from repository pages and a shared navigation outline, so each page says the same on GitHub and on the website. From `web/`, install its packages and start it.
+
+```sh
+npm install
+npm run dev
+```
 
 ## The website
 It is a Next.js app, `web/apps/docs`, over one package, `web/packages/site`: the reader, layout and look that any website can use, each choosing its own pages and landing layout.
@@ -76,7 +81,11 @@ folder's links and anchors, relative page links, and README hubs.
 
 ### Every fact is in a folder's `docs/`
 
-Every file there is a page of one of the websites. Nothing is said only in the repository or only on the website.
+Every Markdown file there is a page of one of the websites. Nothing is said only in the repository or only on the website.
+
+#### What Is No Page
+
+Instructions for coding agents (`AGENTS.md`, `CLAUDE.md` and `SKILL.md`) are never pages. Neither is a file in an `assets`, `src`, `fixtures` or hidden folder, which belongs to a program or a test. The website and the docs check skip the same files.
 
 ### A folder's pages are in that folder
 
@@ -86,6 +95,14 @@ They change in the pull request that changes its code. `interop/agents/harnesses
 
 A page's path in its folder's `docs/` is its URL on its website, whichever folder holds it, and the build fails if two folders of one
 website hold one path. The shared navigation outline determines where the page appears in the reading tree, independently of its URL.
+
+#### Repository Addresses
+
+A site whose index entry sets `"addresses": "repository"` puts each folder's path in the repository in front of its pages' paths. `services/queue/docs/security.md` is then at `/services/queue/security`, so folders that each hold a `security.md` never share an address. The app's own `docs/` stay at the top, and the default, `"docs"`, is the rule above.
+
+#### Moved Pages
+
+A site's `movedPages` shows an address's pages at another, the longest match first, without moving a file: `{ "services": "work" }` puts that page at `/work/queue/security`. The outline's writer nests every page under the nearest page above it by address, so moving folders under one address groups them in one tab. A root of the index with `at` puts its pages there, each at its path in its `docs/`, so a folder written for another site's addresses keeps them under one address of its own.
 
 ### A `README.md` outside `docs/` is a map of its folder
 
@@ -120,7 +137,7 @@ linked by their address.
 
 ## Develop
 
-`npm run dev` serves the site on port 3001, and `npm run lint && npm test && npm run build` checks it.
+The development server serves the site on port 3001, and the checks under [Before pushing](#before-pushing) check it.
 
 ### Another website
 
@@ -129,11 +146,18 @@ machine, its `local`, so they link to each other as they do when deployed.
 
 ### Show it to someone
 
-Run `npm run dev` in the web workspace and open the address printed by the documentation app. The development server reloads pages as you edit their owning Markdown files.
+Start the development server in the web workspace and open the address printed by the documentation app. The development server reloads pages as you edit their owning Markdown files.
 
 ### Before pushing
 
-Run `npm run lint`, `npm test` and `npm run build`, in that order.
+Run the lint, the tests and the build, in that order.
+
+```sh
+npm run lint
+npm test
+npm run build
+```
+
 `.github/workflows/website.yml` runs them in CI for matching public
 changes. A bare `tsc` before the first build fails on `LayoutProps`, a
 global type Next.js generates.

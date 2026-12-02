@@ -6,9 +6,19 @@ control how much the model sees on each turn.
 
 ## Read your conversations
 
-Each chat's folder is named by its connection and chat, and
-`conversation.md` in it is [a copy to read](../../../../../../tools/memory-tool/docs/agents/tools/memory/README.md#what-memory-finds), added to as the agent
-answers.
+Each chat's folder in `~/Link/Agents/<name>/agent/chats/` is named by
+its connection and chat, and `conversation.md` in it is
+[a copy to read](../../../../../../tools/memory-tool/docs/agents/tools/memory/README.md#what-memory-finds),
+added to as the agent answers. Its first line names the chat, and the
+line after says Link writes it, never to edit it, and that `lnk agent
+chat` goes on with the conversation.
+
+### Where Its Events Are
+
+A chat's events, and everything else of it a person never reads, are
+in a folder of the same name in the agent's data,
+`~/.lnk/data/agents/<name>/chats/`. Link Harness's sandbox writes both
+folders, and no other sandbox reaches the data's.
 
 ### `events.jsonl`
 
@@ -81,7 +91,8 @@ apply.
 ## Separate chats
 
 [`lnk agent chat`](../../../../../../agent/docs/agents/chat/README.md#manage-history) opens a new chat by default, with its own folder
-under `agent/chats/`. Follow-ups stay in that session. Select a named
+under `agent/chats/`, and its events under the data's `chats/`.
+Follow-ups stay in that session. Select a named
 chat with `--chat <name>` to continue it. Discord and Slack threads have
 distinct chats too; replies in one thread share its context.
 
@@ -104,16 +115,17 @@ conversations = "compact"
 
 ### `log`
 
-Link's. Each chat's folder holds `events.jsonl` and `conversation.md`,
-read with `cat`, `jq` or `lnk agent chat show`. A specification that names
+Link's. Each chat's folder in the agent's data holds `events.jsonl`,
+read with `jq` or `lnk agent chat show`, beside its `conversation.md`
+in the agent's own folder, read with `cat`. A specification that names
 `file`, the agent's own folder, as [`lnk agent spec show`](../../../../../../agent/docs/config/specs/agent.md#use-it) prints it, keeps
 each chat this way too.
 
 ### `compact`
 
-Each chat's folder holds `events.zst`, its messages in zstd frames, and
-`events.jsonl`, those since the last frame, read with `lnk agent
-chat show`. `compact` compresses the event log to reduce disk use.
+Each chat's folder in the agent's data holds `events.zst`, its messages
+in zstd frames, and `events.jsonl`, those since the last frame, read
+with `lnk agent chat show`, and it has no `conversation.md`. `compact` compresses the event log to reduce disk use.
 It reads the whole conversation for each turn, including requests for
 its latest messages, so a long compact conversation needs more read and
 decompression work than a log or store driver.
@@ -124,7 +136,7 @@ decompression work than a log or store driver.
 named here by its name: each chat's folder holds an empty `store.sqlite`,
 and the driver keeps its messages. Link's is SQLite: `lnk mod add
 sqlite-store`, then `conversations = "sqlite"`, and every chat of the agent is
-in one file, `agent/chats/events.sqlite`.
+in one file, `~/.lnk/data/agents/<name>/chats/events.sqlite`.
 
 #### Where the driver runs
 

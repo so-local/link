@@ -10,9 +10,11 @@ pub fn wire_dir() -> anyhow::Result<PathBuf> {
     link_files::layout::Hidden::Sandboxes.try_path()
 }
 
-/// The traffic snapshots the proxy publishes in `dir`.
-pub fn traffic_dir(dir: &Path) -> PathBuf {
-    dir.join("traffic")
+/// The traffic snapshots the proxies publish, one a running proxy, by
+/// its process: in the runtime folder, which a restart empties and no
+/// sandbox is granted.
+pub fn traffic_dir() -> anyhow::Result<PathBuf> {
+    link_files::layout::Runtime::SandboxTraffic.try_path()
 }
 
 pub fn stop_file(dir: &Path) -> PathBuf {

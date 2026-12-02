@@ -2,35 +2,17 @@
 
 An agent writes its answers in Markdown, and each connection shows
 them in its chat's own formatting: bold, code, links, lists, and
-tables as the chat draws them. The contract's `rich` module reads the Markdown
-once, cuts it into messages the chat takes, and leaves only the
+tables as the chat draws them. The contract's `rich` module takes the Markdown
+read once, cuts it into messages the chat takes, and leaves only the
 drawing to each connection.
 
 ## Markdown Read Once
 
-Markdown is the plain-text markup most agents answer in, and
-CommonMark is its common specification. `rich::Document::parse` reads
-an answer as CommonMark with tables, strikethrough, and task lists,
-through `pulldown-cmark`, a widely used Rust parser of it. The result
-is a `Document`: a list of blocks (a paragraph, a heading, a code block
-with its language, a list, a quote, a table, or a thematic break), each
-paragraph a list of spans.
-
-### Spans and Marks
-
-A span is text marked the same way throughout, with its marks
-outermost first: bold, italic, strikethrough, inline code, or a link to
-its URL. Raw HTML in the answer stays text, shown as written, and an
-image is a link to it. Space at the edge of emphasis is left outside
-it, since a chat that marks with characters, such as `*bold*`, draws
-nothing for `* bold *`.
-
-### An Answer Cut Short
-
-An answer being written is read the same way, so each edit shown while
-it's written is whole. An open code fence is code to the end, and
-stars not yet closed are text. A connection never truncates its own
-markup to fit.
+[Markdown](../../../../../../../../../packages/markdown/docs/more/libraries/runtime/markdown.md)
+reads an answer once into a `Document` of blocks and spans, through
+`link-markdown`, and `rich` re-exports its types. An answer being
+written reads the same way, so each edit shown while it's written is
+whole, and a connection never truncates its own markup to fit.
 
 ## Cut to Fit a Message
 

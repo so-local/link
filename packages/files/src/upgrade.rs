@@ -528,12 +528,13 @@ fn schema_of(format: &Format, encoding: Encoding, text: &str) -> anyhow::Result<
         format.oldest,
         format.current
     );
-    ensure!(
-        from <= format.current,
-        "{} schema {from} needs a newer lnk; run lnk upgrade (this lnk reads schema {})",
-        format.kind,
-        format.current
-    );
+    if from > format.current {
+        return Err(crate::refused(anyhow::anyhow!(
+            "{} schema {from} needs a newer lnk; run lnk upgrade (this lnk reads schema {})",
+            format.kind,
+            format.current
+        )));
+    }
     Ok(from)
 }
 
@@ -665,16 +666,18 @@ fn conversions(
                 to: format.current,
             };
             if apply {
-                ensure!(
-                    given.contains(&change),
-                    "{} isn't as it was when you agreed to the upgrade: run lnk upgrade again",
-                    file.display()
-                );
-                ensure!(
-                    text(&file)?.as_deref() == Some(original.as_str()),
-                    "{} changed while it was converted; run lnk upgrade again",
-                    file.display()
-                );
+                if !given.contains(&change) {
+                    return Err(crate::refused(anyhow::anyhow!(
+                        "{} isn't as it was when you agreed to the upgrade: run lnk upgrade again",
+                        file.display()
+                    )));
+                }
+                if text(&file)?.as_deref() != Some(original.as_str()) {
+                    return Err(crate::refused(anyhow::anyhow!(
+                        "{} changed while it was converted; run lnk upgrade again",
+                        file.display()
+                    )));
+                }
                 replace(&file, &converted)?;
             }
             changes.push(change);
@@ -743,12 +746,14 @@ fn take(
         }
         match crate::schema::lookup(destination.as_table(), new) {
             Some(held) if crate::schema::plain(held) == crate::schema::plain(&item.1) => {}
-            Some(_) => bail!(
-                "{} holds {new} already, which {} would give it from {old}: keep one and run \
+            Some(_) => {
+                return Err(crate::refused(anyhow::anyhow!(
+                    "{} holds {new} already, which {} would give it from {old}: keep one and run \
                  lnk upgrade again",
-                format.kind,
-                transfer.from
-            ),
+                    format.kind,
+                    transfer.from
+                )));
+            }
             None => crate::schema::put(destination.as_table_mut(), new, item)?,
         }
     }
@@ -819,7 +824,11 @@ fn add(
         }
         match table.get(key) {
             Some(held) if crate::schema::plain(held).as_ref() == Some(value) => {}
-            Some(_) => bail!("{kind} holds {path} already: keep one and run lnk upgrade again"),
+            Some(_) => {
+                return Err(crate::refused(anyhow::anyhow!(
+                    "{kind} holds {path} already: keep one and run lnk upgrade again"
+                )));
+            }
             None => {
                 table.insert(key, crate::schema::item(key, value)?);
             }

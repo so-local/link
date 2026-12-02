@@ -2,6 +2,7 @@
 //! and the measures folder, and whether it is fresh.
 
 use super::*;
+use anyhow::anyhow;
 use link_format::WithinExt;
 
 /// The variable holding the agent's name, in every adapter command's
@@ -64,10 +65,11 @@ pub(super) fn runtime_asked(
         terminal,
         "{name} downloads {what} the first time: run this in a terminal to be asked, or add --yes"
     );
-    ensure!(
-        ask()?,
-        "{name} isn't installed: lnk agent harness set {name} asks again"
-    );
+    if !ask()? {
+        return Err(link_format::refused(anyhow!(
+            "{name} isn't installed: lnk agent harness set {name} asks again"
+        )));
+    }
     Ok(())
 }
 

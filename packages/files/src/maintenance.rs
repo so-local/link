@@ -58,7 +58,7 @@ pub fn sweep(now: u64) -> anyhow::Result<Vec<Unswept>> {
 }
 
 fn sweep_in(safes: &[PathBuf], state: &Path, now: u64) -> anyhow::Result<Vec<Unswept>> {
-    let _lock = crate::lock_file(&state.with_extension("lock"))?;
+    let held = crate::saved::lock(state)?;
     let parent = Dir::open_unlinked(state.parent().expect("maintenance has a parent"))?;
     // A record that can't be read is a sweep never recorded: this one
     // writes it again.
@@ -83,7 +83,7 @@ fn sweep_in(safes: &[PathBuf], state: &Path, now: u64) -> anyhow::Result<Vec<Uns
     for safe in safes {
         visit_root(safe, &mut scan);
     }
-    crate::saved::write(state, &State { swept: now })?;
+    held.write(&State { swept: now })?;
     Ok(scan.unswept)
 }
 

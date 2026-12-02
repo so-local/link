@@ -1,7 +1,7 @@
 # Agent Way In
 
 For a harness whose contract says `from`, `lnk agent bridge` listens at
-`~/.lnk/safe/agents/<agent>/way-in.sock` (600, `link_connection_contract::way_in`)
+`<runtime>/lnk/agent/running/<agent>/way-in.sock` (600, `link_connection_contract::way_in`)
 for messages from others. Each is a bridge's call whose action is
 `link_connection_contract::Firing`, proved as the agent whose scheduler
 or `run` hands it (`link_connection_contract::fire`).

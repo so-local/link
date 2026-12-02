@@ -154,7 +154,7 @@ Keep a large top-level section in `docs/navigation/<section>.md` and include it 
 
 ### Check Section Files
 
-The writer preserves section includes, refreshes their labels and inserts discovered pages in the owning section file. Section files retain the same Markdown size limit. Missing, duplicate, unused, nested or escaping includes fail validation. Translations keep their own section files, with structure and targets checked like the root outline. Every real page still needs one position in the expanded reading tree.
+The writer preserves section includes, refreshes their labels and inserts discovered pages in the owning section file. No line limit holds an outline or its section files. Missing, duplicate, unused, nested or escaping includes fail validation. Translations keep their own section files, with structure and targets checked like the root outline. Every real page still needs one position in the expanded reading tree.
 
 ### Curate placement
 

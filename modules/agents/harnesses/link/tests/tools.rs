@@ -375,7 +375,7 @@ async fn ask(endpoint: &str, thread: &str, text: &str) -> String {
         settings: Value::Null.into(),
         ..Default::default()
     };
-    let (progress, _) = tokio::sync::watch::channel(String::new());
+    let (progress, _) = tokio::sync::watch::channel(link_connection_contract::Progress::default());
     link_connection_contract::ask(&bridge, thread, text, &progress)
         .await
         .unwrap()
@@ -396,7 +396,7 @@ async fn ask_with(
         key: "test-key".to_string().into(),
         ..Default::default()
     };
-    let (progress, _) = tokio::sync::watch::channel(String::new());
+    let (progress, _) = tokio::sync::watch::channel(link_connection_contract::Progress::default());
     let from = Some(link_connection_contract::Speaker {
         from,
         name: None,

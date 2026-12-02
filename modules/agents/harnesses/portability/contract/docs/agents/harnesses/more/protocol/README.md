@@ -265,10 +265,10 @@ lives in its own repository, and releases and signs itself.
 
 ### Releasing
 
-A GitHub release holds `lnk-<name>-<target>.tar.gz` for each target it
+A GitHub release holds `lnk-<name>-<target>.tar.zst` for each target it
 runs on (`aarch64-apple-darwin`, `x86_64-apple-darwin`,
 `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`), each with
-`lnk-<name>` alone. `lnk` on a machine whose target it lacks refuses it,
+`lnk-<name>` alone, as [Outside Module Releases](../../../../../../../../../../core/framework/docs/more/modules/installation/outside.md#what-a-release-holds) says. `lnk` on a machine whose target it lacks refuses it,
 and so does a box of that processor. `lnk-<name> --version` prints
 `lnk-<name> <version>`.
 

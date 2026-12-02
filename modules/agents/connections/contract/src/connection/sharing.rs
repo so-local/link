@@ -2,6 +2,7 @@
 //! by a share's code a paired user sends there.
 
 use super::Sharer;
+use anyhow::anyhow;
 use link_secretive::Duplicate;
 use serde::{Deserialize, Serialize};
 
@@ -70,10 +71,10 @@ pub(super) async fn take_share(
     let shared = tokio::time::timeout(wait, share(sharing))
         .await
         .map_err(|_| {
-            anyhow::anyhow!(
+            link_format::refused(anyhow!(
                 "no code came in {} minutes: run lnk agent share add {name} again",
                 wait.as_secs().div_ceil(60)
-            )
+            ))
         })??;
     match shared.chat.connection() == name {
         true => Ok(shared),

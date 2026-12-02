@@ -155,30 +155,32 @@ prompt.
 
 ### `agent/memory/` (700)
 
-The `memory` collection: `notes.md`, the agent's notes, written by
-`remember` up to `[tool.memory] notes` and read into its prompt; and
-`<engine>/`, its memory engine's index and what else it keeps, such as
-Link Memory's `index.sqlite`, its words in `index.sqlite.words` and its
-vectors in `index.sqlite.codes` and `index.sqlite.small`.
+The `memory` collection's notes, `notes.md`, written by `remember` up to
+`[tool.memory] notes` and read into its prompt. Its memory engine's
+index and what else it keeps, such as Link Memory's `index.sqlite`, its
+words in `index.sqlite.words` and its vectors in `index.sqlite.codes`
+and `index.sqlite.small`, are machine state, in
+`~/.lnk/data/agents/<name>/memory/<engine>/`.
 
-### `agent/chats/<thread>/`
+### `agent/chats/<thread>/conversation.md`
 
-The `conversations` collection: Link Harness's chats, each
-`events.jsonl`, a line per message, only added to, and
-`conversation.md`, a copy to read; beside them `tools.json`, and while a
-turn runs `turn.json`.
+The `conversations` collection's copy to read of each of Link Harness's
+chats, which says it's generated and names `lnk agent chat`. Each
+chat's `events.jsonl`, a line per message, only added to, `tools.json`,
+and while a turn runs `turn.json`, are machine state, in
+`~/.lnk/data/agents/<name>/chats/<thread>/`.
 
-### `agent/chats/events.sqlite` (600)
+### `~/.lnk/data/agents/<name>/chats/events.sqlite` (600)
 
-The collections the agent keeps on `sqlite` (`lnk-sqlite-store`), as rows,
-with their leases: in `chats/`, the one folder of `agent/` its
-harness writes, as a driver run in its sandbox writes it.
+The collections the agent keeps on `sqlite` (`lnk-sqlite-store`), as
+rows, with their leases: in its data's `chats/`, which its harness
+writes, as a driver run in its sandbox writes it.
 
-### `agent/schedule/` (700)
+### `~/.lnk/data/agents/<name>/schedule/` (700)
 
-The `schedule` collection, as `lnk-file-store` keeps it: its jobs
-(`jobs/`, `firing/`) written by its scheduler's tool and fired by its
-bridge.
+The `schedule` collection, as `lnk-file-store` keeps it in the agent's
+data: its jobs (`jobs/`, `firing/`) written by its scheduler's tool and
+fired by its bridge.
 
 ### Grant Write Access
 
@@ -186,7 +188,7 @@ bridge.
 
 ## Know What Home Keeps
 
-An agent is laid out as two folders wherever it is made, comes in a move or returns from a backup. Nothing is moved from Home into `agent/`: what Home holds, a repository's `skills/` or a folder the agent wrote there, stays Home's, and a move leaves such a folder behind, saying so.
+An agent is laid out as two folders, beside its data, wherever it is made, comes in a move or returns from a backup. Nothing is moved from Home into `agent/`: what Home holds, a repository's `skills/` or a folder the agent wrote there, stays Home's, and a move leaves such a folder behind, saying so.
 
 ## Saved Agent Specification
 

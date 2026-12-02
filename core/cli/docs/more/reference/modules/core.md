@@ -175,6 +175,42 @@ lnk module show <module> [--json]
 
 It takes `--json`, boolean: Print the answer as JSON for other programs. It takes `module`, position 1, string, required: The module, as `lnk module list` names it. It answers `core.module`.
 
+## Output
+
+### `lnk output get`
+
+Get one output setting's value, as it applies now
+
+```usage
+lnk output get <setting> [--json]
+```
+
+It takes `--json`, boolean: Print the answer as JSON for other programs. It takes `setting`, position 1, `core.output-key`, required: The setting: color, emphasis, links, symbols or width. It answers `core.output`.
+
+### `lnk output list`
+
+List how output looks: each output setting, its value, and where the value comes from: Link's default, the settings file, or a variable
+
+```usage
+lnk output list [--json]
+```
+
+It takes `--json`, boolean: Print the answer as JSON for other programs. It answers `core.output-settings`.
+
+### `lnk output set`
+
+Set one output setting in your settings file
+
+```usage
+lnk output set <setting> <value> [--json]
+```
+
+- `--json`, boolean: Print the answer as JSON for other programs
+- `setting`, position 1, `core.output-key`, required: The setting: color, emphasis, links, symbols or width
+- `value`, position 2, string, required: Its new value: auto, always or never; emoji, plain or none; or a number of columns or off
+
+It answers `core.report`.
+
 ## Variable
 
 ### `lnk variable list`

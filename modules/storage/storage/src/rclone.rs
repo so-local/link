@@ -23,7 +23,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 use crate::said;
-use anyhow::{bail, ensure};
+use anyhow::{anyhow, bail, ensure};
 use link_format::{Product, WithinExt, sentence};
 use link_secretive::Duplicate;
 use link_secretive::Secret;
@@ -217,10 +217,11 @@ impl Rclone {
     pub fn installed() -> anyhow::Result<Self> {
         let dir = crate::files::config_dir()?;
         let program = program_in(&dir.join("engine"));
-        ensure!(
-            program.exists(),
-            "lnk storage's engine isn't installed here: lnk storage create installs it"
-        );
+        if !program.exists() {
+            return Err(link_format::refused(anyhow!(
+                "lnk storage's engine isn't installed here: lnk storage create installs it"
+            )));
+        }
         Self::with(program, &dir)
     }
 

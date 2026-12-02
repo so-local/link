@@ -39,15 +39,16 @@ pub fn saved_now() -> link_files::upgrade::Saved {
     link_files::upgrade::Saved::shipped::<Value>(&NOW_FORMAT)
 }
 
-/// The lock a running watcher holds, in the same folder.
-pub const WATCH_LOCK: &str = "watch.lock";
+/// What a running watcher holds the lock of, named in the measures'
+/// folder: the lock itself is in the runtime folder ([`link_files::lock_path`]).
+pub const WATCH_LOCK: &str = "watch";
 
 /// The watcher's last look ([`NOW`]) in `dir`, when a watcher runs and,
 /// given `fresh`, looked within that many seconds of `now`.
 pub fn last_look(dir: &Path, fresh: Option<u64>, now: u64) -> Option<Value> {
     let lock = std::fs::OpenOptions::new()
         .write(true)
-        .open(dir.join(WATCH_LOCK))
+        .open(link_files::lock_path(&dir.join(WATCH_LOCK)).ok()?)
         .ok()?;
     if lock.try_lock().is_ok() {
         return None;
@@ -67,7 +68,11 @@ pub fn last_look(dir: &Path, fresh: Option<u64>, now: u64) -> Option<Value> {
 /// quick. Read by `lnk agent list`.
 pub fn last(out: &mut Out) -> Result<Done, Report> {
     let now = link_measure_contract::client::now() / 1_000_000_000;
-    let last = last_look(&settings::dir().map_err(settings::unusable)?, None, now);
+    let last = last_look(
+        &settings::data_dir().map_err(settings::unusable)?,
+        None,
+        now,
+    );
     out.reply(&last.unwrap_or(Value::Null));
     Ok(Done::shown())
 }
@@ -165,7 +170,7 @@ fn pick_of<'a>(units: &'a [Value], which: &Pick) -> Option<&'a Value> {
 pub fn gather(which: Option<&Pick>) -> Result<Value, Report> {
     let now = link_measure_contract::client::now() / 1_000_000_000;
     let since = day_start(now);
-    let dir = settings::dir().map_err(settings::unusable)?;
+    let dir = settings::data_dir().map_err(settings::unusable)?;
     let settings = settings::load().map_err(settings::unusable)?;
     let store = Store::new(dir.clone());
     // Each unit now: the watcher's last look, else one taken now.

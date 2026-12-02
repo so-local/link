@@ -1,0 +1,6 @@
+# The files whose errors still name an lnk command to run next without
+# being marked refused, and how many each has
+# (`link_repository_check::refusals`): each count may only go down, and a
+# file with none leaves the list.
+
+[files]

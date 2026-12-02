@@ -6,7 +6,7 @@ use link_format::{List, Note, Question};
 use super::*;
 
 /// What this machine refused of what goes with a module, and what it was
-/// told of without a terminal (`~/.lnk/safe/modules/offers.toml`): neither is
+/// told of without a terminal (`~/.lnk/safe/link/modules/offers.toml`): neither is
 /// offered again but by `lnk module add`.
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct Offered {
@@ -80,17 +80,21 @@ fn offering<'a>(left: &[&'a str], offered: &Offered, terminal: bool) -> Offering
 }
 
 /// Offers what goes with `module` ([`goes_with`]) and isn't installed,
-/// the first time a command of it is typed, a line each with what it is:
-/// one question in a terminal, a refusal remembered; without one, the
-/// command that adds them, once, which isn't a refusal. Never for a
-/// module's own `lnk` underneath.
-pub(super) fn offer_goes_with(out: &mut Out, module: &str) -> Result<(), Report> {
+/// the first time a command of it is typed, a numbered line each with
+/// what it is: in a terminal, you pick which (any, `all`, or `none`, what
+/// Enter answers), and what you leave out is remembered as refused;
+/// without one, the command that adds them, once, which isn't a refusal.
+/// What the command's own `args` name (`gcp` in `lnk cloud connect gcp`)
+/// isn't offered: the command installs it itself. Never for a module's
+/// own `lnk` underneath.
+pub(super) fn offer_goes_with(out: &mut Out, module: &str, args: &[String]) -> Result<(), Report> {
     if std::env::var_os(link_core::LNK_EXE).is_some() {
         return Ok(());
     }
     let left: Vec<&str> = goes_with(module)
         .iter()
         .map(|(p, _)| *p)
+        .filter(|p| !args.iter().any(|a| a == p))
         .filter(|p| !link_core::module_present(p))
         .collect();
     if left.is_empty() {
@@ -100,21 +104,42 @@ pub(super) fn offer_goes_with(out: &mut Out, module: &str) -> Result<(), Report>
     match offering(&left, &offered, out.can_ask()) {
         Offering::Ask(names) => {
             out.now(goes_with_section(module, &names));
-            let yes = out.ask(Question::confirm(
-                sentence!("Install {}?", it_or_them(names.len())),
-                true,
-            ))?;
-            if yes {
-                let done = wait(add(out, &names))?;
+            let numbers: Vec<String> = (1..=names.len()).map(|n| n.to_string()).collect();
+            let wanted = loop {
+                let answer = out.ask(
+                    Question::text(sentence!(
+                        "Install which ({}, all or none)?",
+                        numbers.join(", ")
+                    ))
+                    .default("none"),
+                )?;
+                match picked(&answer, &names) {
+                    Some(wanted) => break wanted,
+                    None => out.block(Note(sentence!(
+                        "Type the numbers or names of the ones to install, all, or none."
+                    ))),
+                }
+            };
+            if !wanted.is_empty() {
+                let done = wait(add(out, &wanted))?;
                 absorb(out, done);
+            }
+            let refused: Vec<&str> = names
+                .iter()
+                .copied()
+                .filter(|n| !wanted.contains(n))
+                .collect();
+            if refused.is_empty() {
                 return Ok(());
             }
-            offered.declined.extend(names.iter().map(|n| n.to_string()));
+            offered
+                .declined
+                .extend(refused.iter().map(|n| n.to_string()));
             offered.save()?;
             out.block(Note(sentence!(
                 "Not asked again: {} adds {} later.",
-                module_add(&names),
-                it_or_them(names.len())
+                module_add(&refused),
+                it_or_them(refused.len())
             )));
         }
         Offering::Say(names) => {
@@ -132,13 +157,41 @@ pub(super) fn offer_goes_with(out: &mut Out, module: &str) -> Result<(), Report>
     Ok(())
 }
 
+/// Which of `names` an `answer` picks: numbers from the list (from 1) or
+/// names, by spaces or commas, `all`, or nothing for `none` (or `no`) and
+/// an empty answer. None when a word is none of those.
+fn picked<'a>(answer: &str, names: &[&'a str]) -> Option<Vec<&'a str>> {
+    let words: Vec<&str> = answer.split([' ', ',']).filter(|w| !w.is_empty()).collect();
+    match words[..] {
+        [] | ["none" | "no" | "n"] => return Some(Vec::new()),
+        ["all"] => return Some(names.to_vec()),
+        _ => {}
+    }
+    let mut wanted = Vec::new();
+    for word in words {
+        let name = match word.parse::<usize>() {
+            Ok(n) if (1..=names.len()).contains(&n) => names[n - 1],
+            _ => *names.iter().find(|n| **n == word)?,
+        };
+        if !wanted.contains(&name) {
+            wanted.push(name);
+        }
+    }
+    Some(wanted)
+}
+
 /// Those of `names` that go with `module`, a bullet each with what it
 /// is, under a heading naming `module`.
 fn goes_with_section(module: &str, names: &[&str]) -> Section {
     let mut list = List::new(sentence!("Nothing goes with it."));
-    for (p, about) in goes_with(module).iter().filter(|(p, _)| names.contains(p)) {
+    for (i, p) in names.iter().enumerate() {
+        let about = goes_with(module)
+            .iter()
+            .find(|(q, _)| q == p)
+            .map_or("", |(_, about)| *about);
         list = list.item(prose!(
-            "{}: {}.",
+            "{}. {}: {}.",
+            Value::from(i + 1),
             module_name(p),
             Value::from(about.to_string())
         ));
@@ -164,43 +217,48 @@ pub(super) fn typed_unasked() -> bool {
     !terminal && std::env::var_os(link_core::LNK_EXE).is_none()
 }
 
-/// When `lnk <group>`'s module is missing: offers to install it, in a
-/// terminal. Whether it was installed.
+/// When `lnk <group>`'s module is missing: offers to install it, with
+/// only what it needs, in a terminal. What goes with it is picked one by
+/// one afterwards ([`offer_goes_with`]), never installed with this yes.
+/// Whether it was installed.
 pub(super) fn offer(out: &mut Out, group: &str, module: &str) -> Result<bool, Report> {
     if !out.can_ask() {
         return Ok(false);
     }
-    // The `lnk up` choice it's part of, with what goes with it.
-    let (prompt, modules) = match up_choice(module) {
-        Some((choice, modules)) => (
-            sentence!(
-                "{} is part of {}, which isn't installed. Install {}?",
-                lnk_command([group]),
-                lnk_command(["up", choice]),
-                modules_value(&missing(&with_goes_with(modules))?)
-            ),
-            with_goes_with(modules),
-        ),
-        None => (
-            sentence!(
-                "{} is part of the {} module, which isn't installed. Install {}?",
-                lnk_command([group]),
-                module_name(module),
-                modules_value(&missing(&[module])?)
-            ),
-            vec![module],
-        ),
-    };
+    let prompt = sentence!(
+        "{} is part of the {} module, which isn't installed. Install {}?",
+        lnk_command([group]),
+        module_name(module),
+        modules_value(&missing(&[module])?)
+    );
     if !out.ask(Question::confirm(prompt, true))? {
         return Ok(false);
     }
-    let done = wait(add(out, &modules))?;
+    let done = wait(add(out, &[module]))?;
     absorb(out, done);
     Ok(true)
 }
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn you_pick_what_goes_with_a_module_one_by_one() {
+        use super::picked;
+        let names = ["aws", "gcp", "box"];
+        // Enter, or none, installs nothing.
+        assert_eq!(picked("", &names), Some(vec![]));
+        assert_eq!(picked("none", &names), Some(vec![]));
+        assert_eq!(picked("all", &names), Some(names.to_vec()));
+        // By number or name, in any mix, without repeats.
+        assert_eq!(picked("2", &names), Some(vec!["gcp"]));
+        assert_eq!(picked("gcp, 3 2", &names), Some(vec!["gcp", "box"]));
+        // Anything else is asked again.
+        assert_eq!(picked("4", &names), None);
+        assert_eq!(picked("no", &names), Some(vec![]));
+        assert_eq!(picked("maybe", &names), None);
+        assert_eq!(picked("all 1", &names), None);
+    }
 
     #[test]
     fn what_goes_with_a_module_is_asked_once_and_said_once() {

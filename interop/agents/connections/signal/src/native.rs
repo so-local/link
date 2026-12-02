@@ -21,7 +21,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-use anyhow::{Context, bail};
+use anyhow::{Context, anyhow, bail};
 use link_format::{
     Done, Exit, Foreign, Name, Out, Report, Text, WithinExt, cmd, phrase, prose, sentence,
 };
@@ -171,8 +171,11 @@ pub fn linked_in(home: &Path) -> Option<String> {
 /// Whether it's linked: false when it isn't and there's no terminal to
 /// show the code on.
 pub fn link(home: &Path, again: bool, out: &mut Out) -> anyhow::Result<bool> {
-    let expected = std::fs::read_to_string(dir_in(home).join("account"))
-        .context("signal-cli isn't set up here: run lnk agent connect signal")?;
+    let expected = std::fs::read_to_string(dir_in(home).join("account")).map_err(|err| {
+        link_format::refused(anyhow!(
+            "signal-cli isn't set up here: run lnk agent connect signal: {err:#}"
+        ))
+    })?;
     let terminal = std::io::IsTerminal::is_terminal(&std::io::stdin());
     link_in(home, expected.trim(), again, terminal, out, || {
         Ok(link_secretive::process::command(program_in(home)))
@@ -225,7 +228,9 @@ pub fn link_in(
     }
     let status = child.wait()?;
     let Some(number) = number.filter(|_| status.success()) else {
-        bail!("Signal didn't link ({status}); lnk agent connect signal shows a new code");
+        return Err(link_format::refused(anyhow!(
+            "Signal didn't link ({status}); lnk agent connect signal shows a new code"
+        )));
     };
     if number != expected {
         let _ = std::fs::remove_dir_all(&data);

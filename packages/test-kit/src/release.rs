@@ -17,7 +17,7 @@ pub const INSTALL: &str = "#!/bin/sh\necho 'installing lnk from the test release
 /// module's for two processors: what's in them is never run.
 pub const ARCHIVES: &[&str] = &[
     "lnk-core-x86_64-unknown-linux-musl.tar.gz",
-    "lnk-agent-x86_64-unknown-linux-musl.tar.gz",
+    "lnk-agent-x86_64-unknown-linux-musl.tar.zst",
     "lnk-core-aarch64-unknown-linux-musl.tar.gz",
 ];
 

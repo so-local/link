@@ -41,9 +41,10 @@ own.
 
 ### What it writes
 
-Its rules to a unique profile under `~/.lnk/safe/sandboxes/` (macOS), its
-routes and their caller to `<name>.routes.json`, and `secret` to
-`<name>.url-secret` beside them.
+Its rules to a unique profile in the sandbox's own folder,
+`~/.lnk/safe/sandboxes/runs/<name>/` (macOS), its routes and their
+caller to `routes.json`, and `secret` to `url-secret` beside them.
+`forget` removes the folder once the sandbox has ended.
 
 ### Who reads it
 

@@ -1,33 +1,41 @@
 //! The `file` place's driver (`lnk-file-store`): an agent's collections in its
-//! folder on this machine, as a person reads and edits them. Run by the
-//! storage bridge outside every sandbox, it reaches the folder only
-//! through [`super::under`]: a link in it is never followed.
+//! folders on this machine, what a person reads and edits in its own, and
+//! what its programs derive, add to or lease in its data. Run by the
+//! storage bridge outside every sandbox, it reaches the folders only
+//! through [`super::under`]: a link in them is never followed.
 //!
-//! In the folder (`LNK_STORE_DIR`, the agent's own, `agent/`,
-//! [`crate::folder`]):
+//! In its own folder (`LNK_STORE_DIR`, `agent/`, [`crate::folder`]):
 //!
 //! ```text
-//! <collection>/<path>                       a file by its path, as written (instructions/instruction.md)
-//! chats/<folder>/events.jsonl       a conversation's events, a line each, only added to
-//! chats/<folder>/conversation.md    its copy for people, up to the agent's last answer
-//! chats/<folder>/tools.json         the tools it was narrowed to
-//! chats/<folder>/turn.json          its turn's lease
-//! schedule/jobs/<id>.json                   a job waiting for its time
-//! schedule/firing/<id>.json                 a job being fired
-//! schedule/firing/<id>.ending               a job whose firing ends
-//! schedule/day.json                         the day's count of its messages
-//! schedule/mark                             what changes with what waits
+//! <collection>/<path>                a file by its path, as written (instructions/instruction.md)
+//! chats/<folder>/conversation.md     a conversation's copy for people, up to the agent's last answer
+//! ```
+//!
+//! In its data (`LNK_STORE_DATA`, `~/.lnk/data/agents/<name>`):
+//!
+//! ```text
+//! chats/<folder>/events.jsonl        a conversation's events, a line each, only added to
+//! chats/<folder>/tools.json          the tools it was narrowed to
+//! chats/<folder>/turn.json           its turn's lease
+//! memory/<engine>/<path>             a memory engine's own files
+//! schedule/jobs/<id>.json            a job waiting for its time
+//! schedule/firing/<id>.json          a job being fired
+//! schedule/firing/<id>.ending        a job whose firing ends
+//! schedule/day.json                  the day's count of its messages
+//! schedule/mark                      what changes with what waits
+//! revisions/                         each file's revision, and the next
 //! ```
 //!
 //! A conversation's folder is its thread's name, each `:` a `-`
-//! ([`super::folder`]). One kept `compact` (frames in `events.zst`,
-//! [`super::compact`]) goes on compact. File revisions are reserved from
-//! a persistent counter under `.lnk/revisions/`, apart from the collections.
-//! Their records detect a person's edits too; a revision never returns
-//! when the same contents are written or a removed file is recreated.
-//! A job's file is the contract's [`Job`], as JSON.
-//! Memory's notes live at `memory/notes.md`; an engine keeps its own
-//! state at `memory/<engine>/`, with its index's copy alongside it.
+//! ([`super::folder`]), in both. One kept `compact` (frames in
+//! `events.zst`, [`super::compact`]) goes on compact, with no copy.
+//! File revisions are reserved from a persistent counter under
+//! `revisions/`, apart from the collections. Their records detect a
+//! person's edits too; a revision never returns when the same contents
+//! are written or a removed file is recreated. A job's file is the
+//! contract's [`Job`], as JSON. Memory's notes live at `memory/notes.md`
+//! in its own folder; an engine's own files at `memory/<engine>/` in its
+//! data.
 
 use std::io::{Read, Seek, Write};
 
@@ -84,21 +92,31 @@ const LEASE_MAX: u64 = 4 << 10;
 /// to date from; past them it's made anew from every event.
 const COPY_BACK: u64 = 64;
 
-/// Driver-owned data paths relative to its root, kept with the raw
+/// Driver-owned paths relative to its data, kept with the raw
 /// collections in a backup. Raw collection transfer into another backend
 /// does not transfer that backend's opaque version identity.
 pub fn state_paths() -> [std::path::PathBuf; 1] {
-    [link_files::layout::Root::Hidden
-        .default_in(std::path::Path::new(""))
-        .join(revisions::FOLDER)]
+    [std::path::PathBuf::from(revisions::FOLDER)]
 }
 
-/// The agent's folder on this machine.
+/// The agent's folders on this machine.
 pub struct Folder {
+    /// Its own folder, what a person reads and edits.
     root: Dir,
-    /// The agent whose folder it is: any other's call is refused.
+    /// Its data, what its programs derive, add to or lease.
+    data: Dir,
+    /// The agent whose folders they are: any other's call is refused.
     agent: String,
     schedule: String,
+}
+
+/// Whether file `path` is a memory engine's own (`memory/<engine>/...`),
+/// kept in the agent's data: of memory's files, only its notes are a
+/// person's.
+fn engines(path: &str) -> bool {
+    path.split_once('/').is_some_and(|(top, rest)| {
+        top == crate::storage::Collection::Memory.directory() && rest.contains('/')
+    })
 }
 
 /// The folder conversation `thread` is kept in: an error for a thread
@@ -143,18 +161,31 @@ impl super::Store for Folder {
 }
 
 impl Folder {
-    /// Agent `agent`'s (its ID) folder at `path`, made (700) if it isn't
-    /// there.
-    pub fn at(path: &std::path::Path, agent: &str) -> anyhow::Result<Self> {
-        anyhow::ensure!(path.is_absolute(), "{} isn't absolute", path.display());
-        link_files::create_private_dir(path)
-            .with_context(|| format!("making {}", path.display()))?;
-        let root = Dir::root(path)?.with_context(|| format!("{} isn't there", path.display()))?;
+    /// Agent `agent`'s (its ID) folders: its own at `path`, and its data
+    /// at `data`, each made (700) if it isn't there. One path for both
+    /// keeps them in one folder.
+    pub fn at(path: &std::path::Path, data: &std::path::Path, agent: &str) -> anyhow::Result<Self> {
+        let open = |path: &std::path::Path| -> anyhow::Result<Dir> {
+            anyhow::ensure!(path.is_absolute(), "{} isn't absolute", path.display());
+            link_files::create_private_dir(path)
+                .with_context(|| format!("making {}", path.display()))?;
+            Dir::root(path)?.with_context(|| format!("{} isn't there", path.display()))
+        };
         Ok(Self {
-            root,
+            root: open(path)?,
+            data: open(data)?,
             agent: agent.to_string(),
             schedule: SCHEDULE.to_string(),
         })
+    }
+
+    /// The folder file `path` is kept under: a memory engine's in its
+    /// data ([`engines`]), any other in its own folder.
+    fn root_of(&self, path: &str) -> &Dir {
+        match engines(path) {
+            true => &self.data,
+            false => &self.root,
+        }
     }
 
     /// One call, answered: an error to refuse it.
@@ -181,24 +212,39 @@ impl Folder {
             },
             Request::Remove { thread, .. } => {
                 let name = conversation(thread)?;
+                let mut narrowed = false;
                 if let Some(conversations) = self
-                    .root
+                    .data
                     .sub(link_harness_base::layout::CONVERSATIONS, false)?
                     && let Some(conv) = conversations.sub(&name, false)?
                 {
-                    // Its events, copy and lease; the tools it was
-                    // narrowed to stay, with its name, so it's never made
-                    // again with more.
-                    let narrowed = conv.kind(TOOLS)? == Some(Kind::File);
+                    // Its events and lease; the tools it was narrowed to
+                    // stay, so it's never made again with more.
+                    narrowed = conv.kind(TOOLS)? == Some(Kind::File);
                     for file in conv.names()? {
                         if file != TOOLS && conv.kind(&file)? != Some(Kind::Dir) {
                             conv.remove(&file)?;
                         }
                     }
+                    if !narrowed {
+                        conversations.remove_dir(&name)?;
+                    }
+                }
+                // Its copy, but for its name where it was narrowed.
+                if let Some(copies) = self
+                    .root
+                    .sub(link_harness_base::layout::CONVERSATIONS, false)?
+                    && let Some(copy) = copies.sub(&name, false)?
+                {
                     match narrowed {
-                        true => conv.write(MARKDOWN, copy::header(thread).as_bytes())?,
+                        true => copy.write(MARKDOWN, copy::header(thread).as_bytes())?,
                         false => {
-                            conversations.remove_dir(&name)?;
+                            for file in copy.names()? {
+                                if copy.kind(&file)? != Some(Kind::Dir) {
+                                    copy.remove(&file)?;
+                                }
+                            }
+                            copies.remove_dir(&name)?;
                         }
                     }
                 }
@@ -266,8 +312,9 @@ impl Folder {
                 conv.write(TOOLS, &folder::tools_file(&narrowed)?)?;
                 // Narrowed before its first event, its copy's first line
                 // names its thread: its folder's name can't.
-                if conv.kind(MARKDOWN)?.is_none() {
-                    conv.write(MARKDOWN, copy::header(thread).as_bytes())?;
+                let copy = self.copy_of(thread, true)?.context("no conversation")?;
+                if copy.kind(MARKDOWN)?.is_none() {
+                    copy.write(MARKDOWN, copy::header(thread).as_bytes())?;
                 }
                 Reply::Tools {
                     tools: Some(narrowed),
@@ -296,7 +343,13 @@ impl Folder {
                 check_file_path(folder, true)?;
                 let folder = folder.trim_end_matches('/');
                 let mut files = Vec::new();
-                if let Some(dir) = self.root.walk(folder, false)? {
+                if let Some(dir) = self.root_of(&format!("{folder}/")).walk(folder, false)? {
+                    listed(&dir, folder, &mut files)?;
+                }
+                // Memory's folder: its notes, and its engines' files.
+                if folder == crate::storage::Collection::Memory.directory()
+                    && let Some(dir) = self.data.walk(folder, false)?
+                {
                     listed(&dir, folder, &mut files)?;
                 }
                 files.sort();
@@ -391,7 +444,7 @@ impl Folder {
                 next: self.job_list(Place::Waiting)?.iter().map(|j| j.due).min(),
             },
             Request::JobDay { .. } => {
-                let day: Day = match self.root.walk(&self.schedule, false)? {
+                let day: Day = match self.data.walk(&self.schedule, false)? {
                     Some(schedule) => schedule
                         .read(DAY, LEASE_MAX)?
                         .map(|bytes| serde_json::from_slice(&bytes))
@@ -415,7 +468,7 @@ impl Folder {
                 Reply::Done
             }
             Request::JobMark { .. } => Reply::Mark {
-                mark: match self.root.walk(&self.schedule, false)? {
+                mark: match self.data.walk(&self.schedule, false)? {
                     Some(schedule) => mark_of(&schedule)?,
                     None => 0,
                 },
@@ -427,7 +480,7 @@ impl Folder {
     fn place_of(&self, path: &str, make: bool) -> anyhow::Result<(Dir, String)> {
         let (folder, name) = path.rsplit_once('/').context("a file needs a folder")?;
         let dir = self
-            .root
+            .root_of(path)
             .walk(folder, make)?
             .with_context(|| format!("{} isn't there", link_format::clean(folder)))?;
         Ok((dir, name.to_string()))
@@ -438,14 +491,15 @@ impl Folder {
     fn found(&self, path: &str) -> anyhow::Result<Option<(Dir, String)>> {
         let (folder, name) = path.rsplit_once('/').context("a file needs a folder")?;
         Ok(self
-            .root
+            .root_of(path)
             .walk(folder, false)?
             .map(|dir| (dir, name.to_string())))
     }
 
-    /// Version state stays outside every collection a caller can list.
+    /// Version state stays in its data, outside every collection a caller
+    /// can list.
     fn revisions(&self) -> anyhow::Result<Dir> {
-        let mut at = self.root.walk("", false)?.context("driver root")?;
+        let mut at = self.data.walk("", false)?.context("driver data")?;
         for component in state_paths()[0].components() {
             let std::path::Component::Normal(name) = component else {
                 bail!("driver state must be a child-relative path");
@@ -459,14 +513,22 @@ impl Folder {
         Ok(at)
     }
 
-    /// Conversation `thread`'s folder: made when `make`, else none when
-    /// it isn't there.
+    /// Conversation `thread`'s folder in its data, its events, tools and
+    /// lease: made when `make`, else none when it isn't there.
     fn conv(&self, thread: &str, make: bool) -> anyhow::Result<Option<Dir>> {
+        Self::conv_in(&self.data, thread, make)
+    }
+
+    /// Conversation `thread`'s folder in its own folder, its copy for
+    /// people: made when `make`, else none when it isn't there.
+    fn copy_of(&self, thread: &str, make: bool) -> anyhow::Result<Option<Dir>> {
+        Self::conv_in(&self.root, thread, make)
+    }
+
+    /// Conversation `thread`'s folder in `chats/` of `root`.
+    fn conv_in(root: &Dir, thread: &str, make: bool) -> anyhow::Result<Option<Dir>> {
         let name = conversation(thread)?;
-        let Some(conversations) = self
-            .root
-            .sub(link_harness_base::layout::CONVERSATIONS, make)?
-        else {
+        let Some(conversations) = root.sub(link_harness_base::layout::CONVERSATIONS, make)? else {
             return Ok(None);
         };
         Ok(conversations.sub(&name, make)?)
@@ -490,7 +552,8 @@ impl Folder {
         file.seek(std::io::SeekFrom::End(0))?;
         file.write_all(&line)?;
         drop(file);
-        self.copy(&conv, thread, event)?;
+        let copy = self.copy_of(thread, true)?.context("no conversation")?;
+        self.copy(&conv, &copy, thread, event)?;
         Ok(Reply::Done)
     }
 
@@ -503,7 +566,7 @@ impl Folder {
 
     fn threads(&self) -> anyhow::Result<Vec<Kept>> {
         let Some(conversations) = self
-            .root
+            .data
             .sub(link_harness_base::layout::CONVERSATIONS, false)?
         else {
             return Ok(Vec::new());
@@ -521,7 +584,7 @@ impl Folder {
                 continue;
             }
             kept.push(Kept {
-                thread: thread_in(&conv, &name),
+                thread: self.thread_in(&conv, &name),
                 last,
             });
         }
@@ -533,7 +596,7 @@ impl Folder {
     fn narrowed(&self) -> anyhow::Result<std::collections::BTreeMap<String, Vec<String>>> {
         let mut narrowed = std::collections::BTreeMap::new();
         let Some(conversations) = self
-            .root
+            .data
             .sub(link_harness_base::layout::CONVERSATIONS, false)?
         else {
             return Ok(narrowed);
@@ -546,7 +609,7 @@ impl Folder {
                 continue;
             };
             if let Some(bytes) = conv.read(TOOLS, folder::TOOLS_FILE_MAX)? {
-                narrowed.insert(thread_in(&conv, &name), folder::read_tools(&bytes)?);
+                narrowed.insert(self.thread_in(&conv, &name), folder::read_tools(&bytes)?);
             }
         }
         Ok(narrowed)
@@ -575,7 +638,7 @@ impl Folder {
 
     fn leases(&self, lapse_ms: u64) -> anyhow::Result<Vec<Lease>> {
         let Some(conversations) = self
-            .root
+            .data
             .sub(link_harness_base::layout::CONVERSATIONS, false)?
         else {
             return Ok(Vec::new());
@@ -606,12 +669,13 @@ impl Folder {
         Ok(leases)
     }
 
-    /// Brings the copy for people up to `event`, just written: the
-    /// sections since the agent's last answer added to its end when the
-    /// copy ends with that answer, else the copy made anew from every
-    /// event. Only an answer adds to it.
-    fn copy(&self, conv: &Dir, thread: &str, event: &Value) -> anyhow::Result<()> {
-        let exists = conv.kind(MARKDOWN)? == Some(Kind::File);
+    /// Brings the copy for people, in `people` (its folder in the agent's
+    /// own), up to `event`, just written in `conv`: the sections since the
+    /// agent's last answer added to its end when the copy ends with that
+    /// answer, else the copy made anew from every event. Only an answer
+    /// adds to it.
+    fn copy(&self, conv: &Dir, people: &Dir, thread: &str, event: &Value) -> anyhow::Result<()> {
+        let exists = people.kind(MARKDOWN)? == Some(Kind::File);
         if exists && !Said::of(event).is_answer() {
             return Ok(());
         }
@@ -629,14 +693,14 @@ impl Folder {
         };
         if exists
             && let Some(so_far) = so_far
-            && ends_with(conv, MARKDOWN, so_far.as_bytes(), last.is_none())?
+            && ends_with(people, MARKDOWN, so_far.as_bytes(), last.is_none())?
         {
             let from = last.map_or(0, |i| i + 1);
             let mut added = String::new();
             for one in said[from..].iter().chain([&Said::of(event)]) {
                 added += &copy::section(one).unwrap_or_default();
             }
-            let mut file = conv.open(MARKDOWN, libc::O_WRONLY | libc::O_APPEND, 0)?;
+            let mut file = people.open(MARKDOWN, libc::O_WRONLY | libc::O_APPEND, 0)?;
             file.write_all(added.as_bytes())?;
             return Ok(());
         }
@@ -645,7 +709,7 @@ impl Folder {
             false => read_conv(conv, 1)?,
         };
         let said: Vec<Said> = every.iter().map(Said::of).collect();
-        conv.write(MARKDOWN, copy::markdown(thread, &said).as_bytes())?;
+        people.write(MARKDOWN, copy::markdown(thread, &said).as_bytes())?;
         Ok(())
     }
 }
@@ -710,13 +774,30 @@ fn last_of(conv: &Dir) -> anyhow::Result<u64> {
     Ok(last.unwrap_or(0))
 }
 
-/// The thread the conversation in `conv`, folder `name`, is of: its copy's
-/// first line, or its compact frames' name, where that names this folder;
-/// else the folder's name.
-fn thread_in(conv: &Dir, name: &str) -> String {
-    let from_copy = conv
-        .open(MARKDOWN, libc::O_RDONLY, 0)
-        .ok()
+impl Folder {
+    /// The thread the conversation in `conv`, folder `name`, is of: its
+    /// copy's first line, or its compact frames' name, where that names
+    /// this folder; else the folder's name.
+    fn thread_in(&self, conv: &Dir, name: &str) -> String {
+        thread_in(conv, self.copy_of_folder(name).as_ref(), name)
+    }
+
+    /// The folder `name` of a conversation's copy, if it's there.
+    fn copy_of_folder(&self, name: &str) -> Option<Dir> {
+        self.root
+            .sub(link_harness_base::layout::CONVERSATIONS, false)
+            .ok()??
+            .sub(name, false)
+            .ok()?
+    }
+}
+
+/// The thread the conversation in `conv`, its copy in `copy`, folder
+/// `name`, is of: its copy's first line, or its compact frames' name,
+/// where that names this folder; else the folder's name.
+fn thread_in(conv: &Dir, copy: Option<&Dir>, name: &str) -> String {
+    let from_copy = copy
+        .and_then(|copy| copy.open(MARKDOWN, libc::O_RDONLY, 0).ok())
         .and_then(|file| {
             let mut head = Vec::new();
             file.take(8 << 10).read_to_end(&mut head).ok()?;

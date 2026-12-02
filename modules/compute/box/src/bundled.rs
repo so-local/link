@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 use std::process::Stdio;
 
-use anyhow::{Context, bail, ensure};
+use anyhow::{Context, ensure};
 use link_format::Done;
 
 /// The bundle's absolute folder, as `lnk bundle show --root` finds and
@@ -17,14 +17,16 @@ fn folder(named: &str) -> anyhow::Result<PathBuf> {
         .args(["bundle", "show", named, "--root"])
         .stdin(Stdio::null())
         .output()
+        // Not a refusal: lnk itself failed to run.
         .context("asking lnk bundle where the bundle is")?;
     if !output.status.success() {
-        bail!(
+        return Err(link_format::refused(anyhow::anyhow!(
             "lnk bundle show {named} failed: {}",
             String::from_utf8_lossy(&output.stderr).trim()
-        );
+        )));
     }
     let path = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+    // Not a refusal: lnk bundle show printed a folder that isn't one.
     ensure!(path.is_dir(), "lnk bundle named no folder for {named}");
     Ok(path)
 }

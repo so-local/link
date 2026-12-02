@@ -170,6 +170,90 @@ fn a_cloud_with_no_box_starts_one_and_moves_there() {
     assert!(said.contains("azure-1"), "{said}");
 }
 
+/// A box the move made for itself is deleted when the move fails, so it
+/// doesn't bill for nothing, and the agent answers here again.
+#[test]
+fn a_failed_move_deletes_the_box_it_made() {
+    let world = World::new("cloud-made-fails");
+    an_agent_here(&world);
+    link_files::write_private(&world.root.join("refuse-switch"), b"").unwrap();
+    let failed = world.lnk_agent(&["move", "--cloud", "azure", "--no-start"]);
+    let said = String::from_utf8_lossy(&failed.stdout);
+    assert!(!failed.status.success(), "{said}");
+    assert_eq!(
+        std::fs::read_to_string(world.root.join("deleted")).unwrap(),
+        "box delete azure-1 --yes\n"
+    );
+    let told = String::from_utf8_lossy(&failed.stderr);
+    assert!(told.contains("deleting azure-1, made for it"), "{told}");
+    assert!(world.here.join("Link/Safe/Agents/main/agent.toml").exists());
+}
+
+/// Ctrl-C while the box the move made is made ready ends the move as a
+/// failure does: the box is deleted, and the agent stays here.
+#[test]
+fn ctrl_c_as_a_made_box_is_readied_deletes_it() {
+    let world = World::new("cloud-made-stopped");
+    an_agent_here(&world);
+    link_files::write_private(&world.root.join("stop-at-ready"), b"").unwrap();
+    let stopped = world.lnk_agent(&["move", "--cloud", "azure", "--no-start"]);
+    let said = crate::moving::text(&stopped);
+    assert!(!stopped.status.success(), "{said}");
+    // Said at once: the move stops, where the agent stays, the box goes.
+    assert!(
+        said.contains("Ctrl-C: stopping the move of main."),
+        "{said}"
+    );
+    assert!(
+        said.contains("azure-1, made for the move, is deleted"),
+        "{said}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(world.root.join("deleted")).unwrap_or_default(),
+        "box delete azure-1 --yes\n",
+        "{said}"
+    );
+    assert!(world.here.join("Link/Safe/Agents/main/agent.toml").exists());
+}
+
+/// A second Ctrl-C quits at once, saying what's left undone: the box made
+/// for the move, and how to delete it.
+#[test]
+fn a_second_ctrl_c_quits_saying_what_is_left() {
+    let world = World::new("cloud-made-quit");
+    an_agent_here(&world);
+    link_files::write_private(&world.root.join("stop-at-ready"), b"").unwrap();
+    link_files::write_private(&world.root.join("stop-twice"), b"").unwrap();
+    let quit = world.lnk_agent(&["move", "--cloud", "azure", "--no-start"]);
+    let said = crate::moving::text(&quit);
+    assert_eq!(quit.status.code(), Some(130), "{said}");
+    assert!(
+        said.contains("Ctrl-C: stopping the move of main."),
+        "{said}"
+    );
+    assert!(
+        said.contains("Quit before the move of main was undone."),
+        "{said}"
+    );
+    assert!(said.contains("lnk box delete azure-1"), "{said}");
+}
+
+/// Ctrl-C before a move has anything to undo (readying a box of yours,
+/// nothing copied yet) stops it at once: no second Ctrl-C, nothing deleted.
+#[test]
+fn ctrl_c_with_nothing_to_undo_stops_at_once() {
+    let world = World::new("ready-stopped");
+    an_agent_here(&world);
+    link_files::write_private(&world.root.join("stop-at-ready"), b"").unwrap();
+    let stopped = world.lnk_agent(&["move", "--on", "b1", "--no-start"]);
+    let said = crate::moving::text(&stopped);
+    assert!(!stopped.status.success(), "{said}");
+    assert!(!said.contains("stopping the move"), "{said}");
+    assert!(!said.contains("Ctrl-C again"), "{said}");
+    assert!(!world.root.join("deleted").exists(), "{said}");
+    assert!(world.here.join("Link/Safe/Agents/main/agent.toml").exists());
+}
+
 /// `--image` always starts a new box, from the image, in a cloud account,
 /// even one with a box of yours already, and the agent moves there.
 #[test]
@@ -336,4 +420,26 @@ fn a_new_box_routes_its_agents_through_the_proxy_unless_routed_already() {
     ok(&world.lnk_agent(&["-a", "main", "route", "--direct"]));
     let text = std::fs::read_to_string(&settings).unwrap();
     assert!(text.contains("upstream = \"direct\""), "{text}");
+}
+
+/// A box an agent once moved away from still takes the machine's default
+/// route: `lnk agent route --default` is the machine's, never forwarded to
+/// where that agent went.
+#[test]
+fn a_box_an_agent_left_takes_the_default_route() {
+    let world = World::new("route-left");
+    link_files::write_private(&world.root.join("no-box-module"), b"").unwrap();
+    let moved = world.here.join(".lnk/safe/agents/transfers/moved");
+    link_files::create_private_dir(&moved).unwrap();
+    link_files::write_private(
+        &moved.join("main.toml"),
+        b"schema = 1\nname = \"main\"\nat = 1\n\n[to]\nname = \"mac-mini\"\n",
+    )
+    .unwrap();
+    ok(&world.lnk_agent(&["route", "--direct", "--default"]));
+    let defaults = std::fs::read_to_string(
+        link_files::layout::Home::AgentDefaults.at(&world.here.join("Link")),
+    )
+    .unwrap();
+    assert!(defaults.contains("upstream = \"direct\""), "{defaults}");
 }

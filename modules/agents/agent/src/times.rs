@@ -1,8 +1,8 @@
 //! How long an agent's starts and stops take, as the harness module
 //! times them. It starts and stops each harness, so it reports these as
 //! a harness reports its own measures: a line of OTLP each, appended to
-//! a file of the agent's settings (`link_measure_contract::client::TIMES`), where
-//! no harness writes, which the measure module reads.
+//! a file in the agent's logs' folder (`link_measure_contract::client::TIMES`),
+//! which no harness is given, and the measure module reads.
 //!
 //! A start is timed from its harness's service started until its health
 //! check first answers; it's from cold when nothing of the agent was
@@ -18,7 +18,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use link_measure_contract::client::{self as measure, Point, Report, Unit};
 
-use crate::settings::{self, Settings};
+use crate::settings::Settings;
 
 /// How long a stop is waited for once its service says it's stopped:
 /// past it, the stop isn't timed.
@@ -26,7 +26,9 @@ const STOP_WAIT: Duration = Duration::from_secs(10);
 
 /// Agent `name`'s file of times.
 pub fn path_of(name: &str) -> PathBuf {
-    settings::config_of(name).join(measure::TIMES)
+    link_files::layout::AgentData::Logs
+        .at(&link_files::installation_dir(), name)
+        .join(measure::TIMES)
 }
 
 /// Whether a start now is from cold, by the file of times at `path`:

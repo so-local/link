@@ -249,8 +249,8 @@ pub fn ask_with(
 ) -> anyhow::Result<Reviewed> {
     let store = store(dir)?;
     // Source-scoped serialization, independent of the engine transaction lock.
-    let _one = link_files::lock_file(&store.dir().join(format!(
-        "source-{}.lock",
+    let _one = link_files::lock_of(&store.dir().join(format!(
+        "source-{}",
         link_digest::sha256(proposal.sandbox.as_bytes())
     )))?;
     let review = proposal.review();
@@ -445,10 +445,11 @@ pub fn waiting(dir: &Path) -> anyhow::Result<Vec<DeliveryEnvelope>> {
         .collect()
 }
 pub fn answer(dir: &Path, code: &str, yes: bool) -> anyhow::Result<bool> {
-    anyhow::ensure!(
-        reply::is_code(code),
-        "not a response code (lnk sandbox question list lists them)"
-    );
+    if !reply::is_code(code) {
+        return Err(link_format::refused(anyhow::anyhow!(
+            "not a response code (lnk sandbox question list lists them)"
+        )));
+    }
     let store = store(dir)?;
     let Some(id) = store.find_code(code)? else {
         return Ok(false);

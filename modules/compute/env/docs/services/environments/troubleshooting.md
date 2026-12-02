@@ -37,7 +37,7 @@ a successful build does after saving its image.
 ## A service is not ready after 60 seconds
 
 Check the service and its `ready` command. Connect with
-[`lnk box ssh <box>`](../../../../box/docs/services/boxes/ssh.md#open-a-shell-on-a-box) and read `~/.lnk/safe/envs/logs/`, or increase the
+[`lnk box ssh <box>`](../../../../box/docs/services/boxes/ssh.md#open-a-shell-on-a-box) and read `~/.lnk/data/envs/logs/`, or increase the
 readiness timeout when the service needs more time to start.
 
 ## Setup fails at a stage

@@ -49,7 +49,7 @@ what it refuses.
   `--yes`. Whoever controls the repository on that first day is
   trusted: compare the fingerprint with one its maker publishes
   elsewhere.
-- `lnk` pins the repository and the key in `~/Link/Safe/settings.toml`
+- `lnk` pins the repository and the key in `~/Link/Safe/Link/settings.toml`
   (600). Every later `add` and [`lnk upgrade`](guide.md#upgrade) of it verifies against the
   pinned key alone: a release signed by another key is refused, and a
   key is only replaced by `remove`, then `add` again.

@@ -192,6 +192,13 @@ fn module_command(program: &Path, reads_control: bool) -> std::process::Command 
 /// The variable a module finds core's artifact cache in.
 const ARTIFACT_CACHE: &str = "LNK_ARTIFACT_CACHE";
 
+/// `args` as text, for matching against module names.
+fn words(args: &[OsString]) -> Vec<String> {
+    args.iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect()
+}
+
 /// Runs the module providing `group` with `args`, as if it were `lnk`:
 /// The descriptor supplies the program; its argument words are preserved.
 pub(super) fn run_module(out: &mut Out, group: &str, args: &[OsString]) -> Result<Done, Report> {
@@ -265,7 +272,7 @@ pub(super) fn run_module(out: &mut Out, group: &str, args: &[OsString]) -> Resul
     let reads_control = module_reads_control(module);
     if !asking_help
         && reads_control
-        && let Err(err) = offer_goes_with(out, module)
+        && let Err(err) = offer_goes_with(out, module, &words(args))
     {
         out.block(Report::warning(err.headline.clone()));
     }

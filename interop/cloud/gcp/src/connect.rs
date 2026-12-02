@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-use anyhow::{Context, bail, ensure};
+use anyhow::{Context, anyhow, bail, ensure};
 use link_cloud_contract::{Account, Reply};
 use link_format::{
     Exit, Foreign, Note, Out, Progress, Question, Report, WithinExt, cmd, phrase, prose, sentence,
@@ -122,15 +122,9 @@ pub fn connect(out: &mut Out, options: Connect) -> Result<Account, Report> {
         Who::Service { project, .. } | Who::Machine { project, .. } => project.clone(),
         Who::Person { .. } => None,
     };
-    let project = match options.project.clone().or(found).or_else(|| get("project")) {
+    let project = match options.project.clone().or(found) {
         Some(project) => project,
-        None => out
-            .ask(
-                Question::text(sentence!("What is the ID of your Google Cloud project?"))
-                    .flag("--project"),
-            )?
-            .trim()
-            .to_string(),
+        None => which_project(out, gcloud.as_deref(), get("project"))?,
     };
     if project.is_empty() {
         return Err(Report::error(sentence!("A project is needed."))
@@ -197,8 +191,21 @@ pub fn connect(out: &mut Out, options: Connect) -> Result<Account, Report> {
     match &gcloud {
         Some(_) => {
             let cli = crate::cli::Cli::new("gcloud", env.duplicate())?;
-            cli.run(&["projects", "describe", &project, "--format", "json"])
-                .within(format!("checking {project} with Google Cloud"))?;
+            if let Err(err) = cli.run(&["projects", "describe", &project, "--format", "json"]) {
+                return Err(Report::error(sentence!(
+                    "Google Cloud refused the project {} for this account.",
+                    Foreign::new(&project)
+                ))
+                .why(prose!(
+                    "It may not exist, or this account can't use it: {}",
+                    Foreign::new(&format!("{err:#}"))
+                ))
+                .next(
+                    cmd!("lnk cloud connect gcp --project <id>"),
+                    "connect with another project",
+                )
+                .exit(Exit::Usage));
+            }
         }
         None => out.block(Note(sentence!(
             "Boxes need gcloud, which isn't installed: lnk cloud connect gcp in a terminal \
@@ -222,6 +229,84 @@ pub fn connect(out: &mut Out, options: Connect) -> Result<Account, Report> {
         env: BTreeMap::new(),
         machine: None,
     })
+}
+
+/// The project new things go in, when neither `--project` nor the
+/// credentials name one. In a terminal, a choice of the projects your
+/// gcloud login can see, gcloud's own project first picked, else typed;
+/// without one, gcloud's project, said, so `--project` is seen to change
+/// it.
+fn which_project(
+    out: &mut Out,
+    gcloud: Option<&Path>,
+    gcloud_project: Option<String>,
+) -> Result<String, Report> {
+    if !out.can_ask()
+        && let Some(project) = gcloud_project
+    {
+        out.block(Note(sentence!(
+            "New things go in the project {}, gcloud's: --project picks another.",
+            Foreign::new(&project)
+        )));
+        return Ok(project);
+    }
+    let projects = gcloud.map(projects).unwrap_or_default();
+    if projects.is_empty() {
+        let mut question =
+            Question::text(sentence!("What is the ID of your Google Cloud project?"))
+                .flag("--project");
+        if let Some(project) = gcloud_project {
+            question = question.default(project);
+        }
+        return Ok(out.ask(question)?.trim().to_string());
+    }
+    let first = gcloud_project
+        .as_ref()
+        .and_then(|p| projects.iter().position(|q| q == p))
+        .unwrap_or(0);
+    let options = projects
+        .iter()
+        .map(|id| {
+            let about = match Some(id) == gcloud_project.as_ref() {
+                true => phrase!("gcloud's project"),
+                false => phrase!("a project you can use"),
+            };
+            (link_format::Value::from(id.clone()), about)
+        })
+        .collect();
+    let chosen = out.ask(
+        Question::choose(
+            sentence!("Which Google Cloud project should new things go in?"),
+            options,
+        )
+        .default(first)
+        .flag("--project"),
+    )?;
+    Ok(projects[chosen].clone())
+}
+
+/// The IDs of the projects your gcloud login can see, none when gcloud
+/// can't say.
+fn projects(gcloud: &Path) -> Vec<String> {
+    let output = link_secretive::process::command(gcloud)
+        .args([
+            "projects",
+            "list",
+            "--format=value(projectId)",
+            "--sort-by=projectId",
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    match output {
+        Ok(output) if output.status.success() => String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_string)
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// The settings naming a saved credential file, for Google's libraries
@@ -318,10 +403,10 @@ fn your_login(
     get: &dyn Fn(&str) -> Option<String>,
 ) -> anyhow::Result<Who> {
     let Some(gcloud) = gcloud else {
-        bail!(
+        return Err(link_format::refused(anyhow!(
             "signing in to Google Cloud needs gcloud (https://cloud.google.com/sdk/docs/install), \
              or a service account's key: lnk cloud connect gcp --credential-file key.json"
-        );
+        )));
     };
     let mut signed_in = get("account");
     if signed_in.is_none() {
@@ -330,20 +415,23 @@ fn your_login(
         signed_in = get("account");
     }
     let who = signed_in.within("gcloud has no account signed in")?;
-    ensure!(
-        !who.ends_with(".gserviceaccount.com"),
-        "gcloud is signed in as the service account {}: Link acts as a service account \
-         through its key, which gcloud doesn't hand out: lnk cloud connect gcp --credential-file key.json",
-        link_format::clean(&who)
-    );
+    if who.ends_with(".gserviceaccount.com") {
+        return Err(link_format::refused(anyhow!(
+            "gcloud is signed in as the service account {}: Link acts as a service account \
+             through its key, which gcloud doesn't hand out: lnk cloud connect gcp --credential-file key.json",
+            link_format::clean(&who)
+        )));
+    }
     out.block(Progress::new(phrase!(
         "Signing in {} once more, for your buckets (application default credentials)",
         Foreign::new(&who)
     )));
-    gcloud_shown(out, gcloud, &["auth", "application-default", "login"]).within(
-        "the sign-in for buckets didn't finish: in a terminal, lnk cloud connect gcp; or \
-         a service account's key: lnk cloud connect gcp --credential-file key.json",
-    )?;
+    gcloud_shown(out, gcloud, &["auth", "application-default", "login"]).map_err(|err| {
+        link_format::refused(anyhow!(
+            "the sign-in for buckets didn't finish: in a terminal, lnk cloud connect gcp; or \
+             a service account's key: lnk cloud connect gcp --credential-file key.json: {err:#}"
+        ))
+    })?;
     let dir = config_value(gcloud, "info").within("gcloud didn't say where its settings are")?;
     let adc = Path::new(&dir).join("application_default_credentials.json");
     let text = std::fs::read_to_string(&adc)

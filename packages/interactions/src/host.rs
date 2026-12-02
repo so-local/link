@@ -59,7 +59,7 @@ mod tests {
     /// unnamed, or named by a relative path, its own is its alone.
     #[test]
     fn a_harness_shares_only_the_store_it_is_handed() {
-        let own = || Ok(Store::at("/home/h/.lnk/safe/approvals"));
+        let own = || Ok(Store::at("/home/h/.lnk/safe/link/approvals"));
         let named = Host::named(Some("/m/state/interactions/v1".into()), own).unwrap();
         assert!(named.shared);
         assert_eq!(
@@ -71,7 +71,7 @@ mod tests {
             assert!(!host.shared);
             assert_eq!(
                 host.store.dir(),
-                std::path::Path::new("/home/h/.lnk/safe/approvals")
+                std::path::Path::new("/home/h/.lnk/safe/link/approvals")
             );
         }
     }

@@ -9,14 +9,16 @@
 //! and bound to its agent, the settings it was bound with, held in
 //! memory: [`Files::holding`]); the files the prompt is made of in the
 //! agent's own folder (`instructions/instruction.md`); and a folder per
-//! conversation there (`chats/`). A conversation's events are
+//! conversation in the agent's data (`~/.lnk/data/agents/<name>/chats/`),
+//! its copy for people alone in its own folder's (`chats/<thread>/
+//! conversation.md`). A conversation's events are
 //! kept one of three ways ([`Way`]), the one its agent's spec said when
 //! it started (`[storage] conversations`), and read where they are:
 //!
 //! - **the log** (`log`): one file, `events.jsonl`, a line of JSON each,
-//!   in order, only ever added to; and `conversation.md` beside it, a copy for people
-//!   and memory, added to as the agent answers, derived from the events
-//!   and rebuilt from them when it doesn't match.
+//!   in order, only ever added to; and `conversation.md` in the agent's own
+//!   folder, a copy for people and memory, added to as the agent answers,
+//!   derived from the events and rebuilt from them when it doesn't match.
 //! - **compact** (`compact`): the same events in zstd frames,
 //!   `events.zst`, and those since the last frame in `events.jsonl`
 //!   ([`frames`]). No copy: `lnk agent chat show` prints one.
@@ -479,8 +481,12 @@ pub const LOG: &str = link_store_contract::store::folder::EVENTS;
 /// The largest number of an event.
 const SEQ_MAX: u64 = 99_999_999;
 
-/// The markdown copy's name, in the conversation's folder.
+/// The markdown copy's name, in the conversation's folder of the agent's
+/// own: the one file of a conversation's that a person reads.
 pub const MARKDOWN: &str = link_store_contract::store::folder::MARKDOWN;
+
+/// The folder of the agent's conversations, in its data and in its own.
+const CHATS: &str = link_store_contract::storage::Collection::Conversations.directory();
 
 /// How many of the last events [`Store::mark`] reads for the window's
 /// [`Mark`].
@@ -637,23 +643,51 @@ impl Files {
         Ok(Held::unlinked(&self.agents.paths(agent)?.own, make)?)
     }
 
-    /// `agent`'s `chats/`, held open, as [`Files::own`] is.
+    /// `agent`'s data, held open, as [`Files::own`] is.
+    fn data(&self, agent: &Agent, make: bool) -> anyhow::Result<Option<Held>> {
+        Ok(Held::unlinked(&self.agents.paths(agent)?.data, make)?)
+    }
+
+    /// `agent`'s `chats/` in its data, held open, as [`Files::own`] is:
+    /// a folder per conversation's events and the rest it keeps.
     fn conversations(&self, agent: &Agent, make: bool) -> anyhow::Result<Option<Held>> {
+        let Some(data) = self.data(agent, make)? else {
+            return Ok(None);
+        };
+        Ok(data.folder(CHATS, make)?)
+    }
+
+    /// `agent`'s `chats/` in its own folder, held open: a folder per
+    /// conversation's copy for people.
+    fn copies(&self, agent: &Agent, make: bool) -> anyhow::Result<Option<Held>> {
         let Some(own) = self.own(agent, make)? else {
             return Ok(None);
         };
-        Ok(own.folder(
-            link_store_contract::storage::Collection::Conversations.directory(),
-            make,
-        )?)
+        Ok(own.folder(CHATS, make)?)
     }
 
-    /// `thread`'s folder, held open: the agent's own folder, its
-    /// `chats/` and the conversation's each opened from the one
-    /// before, never through a link (refused), so nothing is read or
-    /// written elsewhere however they change meanwhile. None when one
-    /// isn't there, unless `make`: then each is made, the conversation's
-    /// its own from the start (700), never another user's to read.
+    /// The folder named `named` of a conversation's copy for people, held
+    /// open as [`Files::folder`] is: none when it isn't there, unless
+    /// `make`.
+    fn copy_folder(&self, agent: &Agent, named: &str, make: bool) -> anyhow::Result<Option<Held>> {
+        let Some(copies) = self.copies(agent, make)? else {
+            return Ok(None);
+        };
+        let Some(folder) = copies.folder(named, make)? else {
+            return Ok(None);
+        };
+        if make {
+            folder.private()?;
+        }
+        Ok(Some(folder))
+    }
+
+    /// `thread`'s folder, held open: the agent's data, its `chats/` and
+    /// the conversation's each opened from the one before, never through
+    /// a link (refused), so nothing is read or written elsewhere however
+    /// they change meanwhile. None when one isn't there, unless `make`:
+    /// then each is made, the conversation's its own from the start
+    /// (700), never another user's to read.
     fn folder(&self, agent: &Agent, thread: &Thread, make: bool) -> anyhow::Result<Option<Held>> {
         let Some(conversations) = self.conversations(agent, make)? else {
             return Ok(None);

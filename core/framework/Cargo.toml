@@ -79,3 +79,14 @@ workspace = true
 
 [dependencies.link-keychain]
 workspace = true
+
+# Release archives, packed and unpacked in Rust (`release::archive`).
+[dependencies.flate2]
+version = "1"
+
+[dependencies.tar]
+version = "0.4"
+default-features = false
+
+[dependencies.zstd]
+workspace = true

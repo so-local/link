@@ -284,6 +284,10 @@ impl Out {
     /// shows at once.
     pub fn block(&mut self, block: impl Into<Block>) {
         let block = block.into();
+        // Stopped: the work's progress is over, only what undoing it says.
+        if crate::stop::stopping() && matches!(block, Block::Progress(_)) {
+            return;
+        }
         if self.is_json() {
             // A warning or a note still reaches a person on stderr, where
             // a program running this with --json passes it on.
@@ -428,6 +432,14 @@ impl Out {
     /// object a line.
     pub fn live(&mut self) -> Live<'_> {
         Live { out: self }
+    }
+
+    /// An agent's answer to show on stdout ([`Live::show`]), rendered on a terminal.
+    pub fn streamed(&self) -> crate::streamed::Answer {
+        match self.out_tty && !self.is_json() {
+            true => crate::streamed::Answer::terminal(self.out_ctx.clone()),
+            false => crate::streamed::Answer::plain(),
+        }
     }
 
     /// The terminal lent to another program (`ssh`, a harness's own
@@ -754,6 +766,9 @@ impl Activity {
             let start = std::time::Instant::now();
             while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = stopped.recv_timeout(every)
             {
+                if crate::stop::stopping() {
+                    return;
+                }
                 let took = crate::time::elapsed(start.elapsed());
                 let _ = err.lock().map(|mut e| {
                     writeln!(e, "{line}, still going after {took}").and_then(|_| e.flush())
@@ -773,6 +788,13 @@ impl Activity {
             let start = std::time::Instant::now();
             let mut i = 0;
             while !stopping.load(Ordering::Relaxed) {
+                // Ctrl-C stopped the work: its spinner says no more.
+                if crate::stop::stopping() {
+                    let _ = err
+                        .lock()
+                        .map(|mut e| write!(e, "\r\x1b[2K").and_then(|_| e.flush()));
+                    return;
+                }
                 let frame = look::SPINNER[i % look::SPINNER.len()];
                 let clock = crate::time::clock(start.elapsed());
                 let shown = activity_frame(&line, frame, &clock, terminal_width());
@@ -953,6 +975,12 @@ impl Live<'_> {
         let _ = self.out.out.lock().map(|mut o| o.flush());
     }
 
+    /// What an answer being shown ([`Out::streamed`]) writes, at once.
+    pub fn show(&mut self, shown: &crate::streamed::Shown) {
+        self.out.write_out(shown.as_str());
+        let _ = self.out.out.lock().map(|mut o| o.flush());
+    }
+
     /// A line another program wrote on its stderr, passed on as it came.
     pub fn relay_err(&mut self, line: &str) {
         let line = format!("{}\n", crate::clean(line));
@@ -964,6 +992,9 @@ impl Live<'_> {
 pub struct HandOver(());
 
 pub use crate::ask::{Answer, Question};
+
+mod stopping;
+pub use stopping::OnStop;
 
 #[cfg(test)]
 mod tests;

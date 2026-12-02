@@ -6,11 +6,11 @@
 //! or takes it back, so the agent answers in one place, never two and
 //! never none.
 
+use anyhow::anyhow;
 use link_format::WithinExt;
 use std::path::PathBuf;
 use std::process::Stdio;
 
-use anyhow::bail;
 use link_agent::moved;
 use link_format::{Foreign, Name, Note, Out, Report, cmd, sentence};
 use serde::{Deserialize, Serialize};
@@ -437,7 +437,9 @@ pub(crate) fn check_start(id: &str, name: &str, during_move: Option<&str>) -> an
     {
         return Ok(());
     }
-    bail!("{name} is being moved by another lnk agent move: start it once that move is over")
+    Err(link_format::refused(anyhow!(
+        "{name} is being moved by another lnk agent move: start it once that move is over"
+    )))
 }
 
 /// An earlier move of agent `id` from this computer that ended without a
@@ -531,11 +533,11 @@ fn recover_one(out: &mut Out, mut journal: Journal, starting: bool) -> anyhow::R
     };
     if let Some(machine) = answering {
         if !went(out, &journal, &source, &machine, false)? {
-            bail!(
+            return Err(link_format::refused(anyhow!(
                 "{name} answers on {to}, but its copy on {from} couldn't be removed: it stays \
                  stopped there, so it never answers in both, and the next lnk agent move or lnk \
                  agent start of it here tries again."
-            );
+            )));
         }
         out.block(Note(sentence!(
             "{} answers on {}; {} deleted its copy.",
@@ -547,14 +549,14 @@ fn recover_one(out: &mut Out, mut journal: Journal, starting: bool) -> anyhow::R
     }
     let undone = undo_there(out, &journal, &source);
     if let Undone::Held = undone {
-        bail!(
+        return Err(link_format::refused(anyhow!(
             "{name} may run on {}, which doesn't answer or couldn't stop it: it stays stopped on \
              {}, so it never answers in both. lnk agent move again once {} answers finishes the move or \
              takes it back.",
             to,
             from,
             to
-        );
+        )));
     }
     if journal.step != Step::Back {
         let resumed = match (&journal.from, starting) {
@@ -566,11 +568,11 @@ fn recover_one(out: &mut Out, mut journal: Journal, starting: bool) -> anyhow::R
         // An account that doesn't say it answers there again: kept, as
         // far as it got, to tell it again.
         if !resumed && matches!(journal.from, End::Hosted(_)) {
-            bail!(
+            return Err(link_format::refused(anyhow!(
                 "{} didn't say {name} answers there again: the next lnk agent move or lnk \
                  agent start of it here tells it again.",
                 from
-            );
+            )));
         }
         if !resumed {
             out.block(

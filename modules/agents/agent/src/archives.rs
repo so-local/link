@@ -8,11 +8,11 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, bail, ensure};
+use anyhow::{Context, anyhow, ensure};
 use link_archive_contract::{
     Adopt, Adopted, Carried, Carry, Checked, Missing, Need, Replaced, Running, Thing,
 };
-use link_files::layout::{Home, map::Entry};
+use link_files::layout::{Hidden, Home, map::Entry};
 use link_files::nofollow::{Dir, Kind};
 use link_store_contract::store::compact::FRAMES;
 use link_store_contract::store::folder::{Conversation, EVENTS};
@@ -84,14 +84,14 @@ pub fn check(thing: &Thing) -> anyhow::Result<Checked> {
     }
     let (settings, _) = settings_in(control, &thing.name)?;
     if settings.harness() != DEFAULT_HARNESS {
-        bail!(
+        return Err(link_format::refused(anyhow!(
             "{} runs on the {} harness, which keeps its own state in its home: an archive carries \
              only an agent on Link Harness, so lnk agent harness set link --agent {} brings its \
              chats and memory to Link Harness first",
             thing.name,
             settings.harness(),
             thing.name
-        );
+        )));
     }
     let sandbox = folder(thing, Home::AgentSettings)?.join("sandbox.toml");
     if let Some(read) =
@@ -100,8 +100,8 @@ pub fn check(thing: &Thing) -> anyhow::Result<Checked> {
         crate::sandbox_file::Sandbox::parse(&read.text)
             .with_context(|| format!("reading {}'s sandbox.toml", thing.name))?;
     }
-    let own = link_agent_contract::folder::Folder::new(folder(thing, Home::Agents)?, None);
-    crate::skills::list(&own.agent).with_context(|| format!("reading {}'s skills", thing.name))?;
+    let own = folder(thing, Home::Agents)?.join(link_agent_contract::folder::AGENT);
+    crate::skills::list(&own).with_context(|| format!("reading {}'s skills", thing.name))?;
     Ok(Checked {})
 }
 
@@ -115,22 +115,40 @@ pub fn running(thing: &Thing) -> anyhow::Result<Running> {
     })
 }
 
-/// `archive.carry`: its conversations without this machine's identity
-/// of the work each model request and proposed call was part of (an
-/// evidence record's `work`, naming the agent's ID, its session and its
-/// attempt here), which nothing reading a conversation needs. Each
-/// conversation holding one goes as a log of its events, each record's
-/// `work` none, and a compact one's frames stay behind, its events in
-/// that log. The rest of its files go as they are.
+/// `thing`'s data, the folder of its machine state, where it has one: an
+/// agent that never ran has none.
+fn data_of(thing: &Thing) -> Option<&PathBuf> {
+    thing.folders.get(&Entry::Hidden(Hidden::AgentData).name())
+}
+
+/// `archive.carry`: its data without what isn't its state (its harnesses'
+/// homes, its browser's sign-ins, its caches and logs,
+/// [`link_files::layout::agent_runtime_folders`]); and its conversations
+/// without this machine's identity of the work each model request and
+/// proposed call was part of (an evidence record's `work`, naming the
+/// agent's ID, its session and its attempt here), which nothing reading a
+/// conversation needs. Each conversation holding one goes as a log of
+/// its events, each record's `work` none, and a compact one's frames stay
+/// behind, its events in that log. The rest of its files go as they are.
 pub fn carry(asked: &Carry) -> anyhow::Result<Carried> {
-    let own = link_agent_contract::folder::Folder::new(folder(&asked.thing, Home::Agents)?, None);
-    let chats = own.agent.join(link_harness_base::layout::CONVERSATIONS);
+    folder(&asked.thing, Home::Agents)?;
+    let Some(data) = data_of(&asked.thing) else {
+        return Ok(Carried::default());
+    };
+    let mut replaced: Vec<Replaced> = link_files::layout::agent_runtime_folders()
+        .into_iter()
+        .map(|name| data.join(name))
+        .filter(|path| path.symlink_metadata().is_ok())
+        .map(|file| Replaced { file, with: None })
+        .collect();
+    let chats = data.join(link_harness_base::layout::CONVERSATIONS);
     let dir = match Dir::open_unlinked(&chats) {
         Ok(dir) => dir,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Carried::default()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Carried { replaced });
+        }
         Err(err) => return Err(err).with_context(|| format!("reading {}", chats.display())),
     };
-    let mut replaced = Vec::new();
     for name in dir
         .names()
         .with_context(|| format!("reading {}", chats.display()))?

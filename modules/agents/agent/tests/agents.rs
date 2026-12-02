@@ -453,7 +453,7 @@ fn two_agents_on_one_machine_stay_apart() {
         agents[1]["times"]
             .as_str()
             .unwrap()
-            .ends_with(".lnk/safe/agents/moltbot-2/times.jsonl"),
+            .ends_with(".lnk/data/agents/moltbot-2/logs/times.jsonl"),
         "{}",
         agents[1]["times"]
     );

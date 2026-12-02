@@ -140,7 +140,7 @@ holds the sandbox specification a stage runs in, private to the runner.
 
 ### Service Logs and Names
 
-`~/.lnk/safe/envs/logs/<name>-<service>.log` holds a started service's
+`~/.lnk/data/envs/logs/<name>-<service>.log` holds a started service's
 output, so read it when a service fails or never becomes ready. A
 service runs as `lnk-env-<name>-<service>.service` under systemd, Linux's
 service manager, or as `link.env.<name>.<service>` under launchd on a

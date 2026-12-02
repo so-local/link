@@ -16,6 +16,9 @@ struct Fake {
     /// where: inside the folder it's given, or not. It leaves out their
     /// home's notes.
     carries: Vec<(String, Carried)>,
+    /// The folders of a thing's data it leaves out, as an agent's owner
+    /// leaves its harnesses' homes.
+    leaves: Vec<&'static str>,
     asked: RefCell<Vec<String>>,
 }
 
@@ -46,15 +49,26 @@ impl Owner for Fake {
         }))
     }
     fn carry(&self, thing: &ThingFolders, staging: &Path) -> anyhow::Result<Vec<Replaced>> {
+        let data = link_files::layout::map::Entry::Hidden(link_files::layout::Hidden::AgentData);
+        let left: Vec<Replaced> = thing
+            .folder(data)
+            .into_iter()
+            .flat_map(|data| self.leaves.iter().map(|name| data.join(name)))
+            .map(|file| Replaced { file, with: None })
+            .collect();
         let Some((_, at)) = self.carries.iter().find(|(name, _)| *name == thing.name) else {
-            return Ok(Vec::new());
+            return Ok(left);
         };
         let with = match at {
             Carried::Given => staging.join("notes.md"),
             Carried::Outside => staging.parent().unwrap().join("notes.md"),
         };
         write(&with, "neutral");
-        let own = thing.folder(link_files::layout::Home::Agents).unwrap();
+        let own = thing
+            .folder(link_files::layout::map::Entry::Home(
+                link_files::layout::Home::Agents,
+            ))
+            .unwrap();
         Ok(vec![
             Replaced {
                 file: own.join(NOTES),
@@ -230,6 +244,54 @@ fn an_agent_exported_and_imported_is_a_copy_named_as_chosen() {
     assert_eq!(std::fs::read_dir(&staging).unwrap().count(), 0);
     // The archive stays where it was.
     assert!(out.is_file());
+}
+
+/// A thing's data in `~/.lnk/data` goes with it where it has one, at
+/// `.lnk/data/...` in the archive, without what its owner leaves out; one
+/// with none goes without it.
+#[test]
+fn a_things_data_goes_with_it_where_it_has_one() {
+    let dir = TempDir::new("archive-data");
+    let (here, there) = (machine(&dir, "here"), machine(&dir, "there"));
+    agent(&here, "coder");
+    agent(&here, "plain");
+    let data = here.hidden.join("data/agents/coder");
+    write(&data.join("chats/t/events.jsonl"), "{\"seq\":1}\n");
+    write(
+        &data.join("harnesses/link/config.json"),
+        "{\"key\":\"theirs\"}",
+    );
+    let owner = Fake {
+        leaves: vec!["harnesses"],
+        ..Fake::default()
+    };
+    let out = dir.join("coder.tar.gz");
+    export_one(&here, &owner, "coder", &out).unwrap();
+    let manifest = read_manifest(&out).unwrap();
+    assert_eq!(
+        manifest.map.get("lnk.agent-data").map(String::as_str),
+        Some(".lnk/data/agents")
+    );
+    import(&out, &there, None, &owner, None).unwrap();
+    let arrived = there.hidden.join("data/agents/coder");
+    assert_eq!(
+        std::fs::read_to_string(arrived.join("chats/t/events.jsonl")).unwrap(),
+        "{\"seq\":1}\n"
+    );
+    assert!(!arrived.join("harnesses").exists());
+    // None: the archive says nothing of a data folder, and it arrives
+    // with none.
+    let plain = dir.join("plain.tar.gz");
+    export_one(&here, &owner, "plain", &plain).unwrap();
+    assert!(
+        !read_manifest(&plain)
+            .unwrap()
+            .map
+            .contains_key("lnk.agent-data")
+    );
+    import(&plain, &there, None, &owner, None).unwrap();
+    assert!(there.link.join("Agents/plain").is_dir());
+    assert!(!there.hidden.join("data/agents/plain").exists());
 }
 
 #[test]
@@ -569,7 +631,7 @@ fn an_archives_map_is_refused_outside_or_overlapping() {
         (
             "\"link.agents\"",
             "\"lnk.agents\"",
-            "isn't in the Link folder",
+            "holds no thing's state",
         ),
         ("[\"agent.coder\"]", "[\"box.coder\"]", "doesn't say where"),
         (

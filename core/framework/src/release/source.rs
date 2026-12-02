@@ -263,7 +263,7 @@ impl Source {
         Ok(Followed::here()?.map(Followed::into_source))
     }
 
-    /// `copies` (the machine's `~/.lnk/safe/releases`), when it holds a
+    /// `copies` (the machine's `~/.lnk/safe/link/releases`), when it holds a
     /// copy of release `version`, signed sums and all, at
     /// `download/v<version>` as a release's address has it. A machine
     /// given a copy of the release it was installed from, as a box made
@@ -278,7 +278,7 @@ impl Source {
             .then(|| copies.to_path_buf())
     }
 
-    /// The copies of releases (`~/.lnk/safe/releases`) kept by the install
+    /// The copies of releases (`~/.lnk/safe/link/releases`) kept by the install
     /// `program` is in: the installation folder whose programs' folder
     /// (`~/.lnk/exec/bin`, where its map puts it) holds it. A module is
     /// found beside the `lnk` that runs it, so its release is found there

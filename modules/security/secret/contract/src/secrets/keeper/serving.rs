@@ -324,6 +324,9 @@ pub(super) fn answer(mut call: Call, root: &Path, routes: &Routes) -> anyhow::Re
             Ok(Reply::Done)
         }
         Ok(Request::RemoveUser { uid: whose }) => remove_asked(uid, root, whose),
+        // Your own secrets cleared: your whole store goes, the note of
+        // whose it was with it, so nothing of yours stays in the keeper.
+        Ok(Request::Clear) => remove_user_store(root, uid).map(|()| Reply::Done),
         Ok(request) => user_store(root, uid)
             .and_then(|store| store.answer(request, &Holder::Keeper(PathBuf::new()).kept_by())),
         Err(err) => Err(err),

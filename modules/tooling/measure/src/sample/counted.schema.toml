@@ -5,6 +5,6 @@ current = 1
 command = "lnk measure"
 
 [[files]]
-location = "lnk.measures"
+location = "lnk.measure-data"
 path = "counted.json"
 encoding = "json"

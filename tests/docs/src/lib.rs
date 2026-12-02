@@ -383,11 +383,14 @@ impl Tree {
                 {
                     continue;
                 }
-                let rel = path
-                    .strip_prefix(&docs)
-                    .unwrap()
-                    .to_string_lossy()
-                    .replace('\\', "/");
+                let rel = website.page_path(
+                    folder,
+                    &path
+                        .strip_prefix(&docs)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/"),
+                );
                 let url = rel.trim_end_matches(".md");
                 let url = url
                     .strip_suffix("README")
@@ -438,6 +441,65 @@ pub struct Website {
     pub url: String,
     pub app: PathBuf,
     pub folders: Vec<PathBuf>,
+    /// Where a page's address comes from, the index's `addresses`.
+    pub addresses: Addresses,
+    /// The addresses whose pages show at another, the index's
+    /// `movedPages`: `("business", "company")`.
+    pub moved: Vec<(String, String)>,
+    /// The roots whose pages sit under an address of their own, the
+    /// index's `at`: `(source/public, "public")`.
+    pub placed: Vec<(PathBuf, String)>,
+}
+
+/// Where a website's page addresses come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Addresses {
+    /// A page's path in its folder's `docs/`: the default.
+    Docs,
+    /// The folder's path in its repository, then the page's path in its
+    /// `docs/`, so folders that each hold a `guide.md` don't share one.
+    Repository,
+}
+
+impl Website {
+    /// A page's path on this website, from its path `rel` in `folder`'s
+    /// `docs/`. The app's own `docs/` stay at the top.
+    pub fn page_path(&self, folder: &Path, rel: &str) -> String {
+        if self.addresses == Addresses::Docs || folder == self.app {
+            return self.moved_to(rel);
+        }
+        if let Some((_, place)) = self.placed.iter().find(|(root, _)| root == folder) {
+            return self.moved_to(&format!("{place}/{rel}"));
+        }
+        let owner = folder
+            .strip_prefix(&self.workspace)
+            .unwrap_or(folder)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if owner.is_empty() {
+            self.moved_to(rel)
+        } else {
+            self.moved_to(&format!("{owner}/{rel}"))
+        }
+    }
+
+    /// `path` where `movedPages` shows it, by the longest address it
+    /// starts with: `business/plan.md` moved from `business` to `company`
+    /// is `company/plan.md`.
+    fn moved_to(&self, path: &str) -> String {
+        self.moved
+            .iter()
+            .filter(|(from, _)| {
+                path == from
+                    || path.strip_suffix(".md") == Some(from.as_str())
+                    || path.starts_with(&format!("{from}/"))
+            })
+            .max_by_key(|(from, _)| from.len())
+            .map_or_else(
+                || path.to_owned(),
+                |(from, to)| format!("{to}{}", &path[from.len()..]),
+            )
+    }
 }
 
 #[derive(Default)]

@@ -16,10 +16,14 @@ declares them.
 
 ## A proxied policy's files
 
-What `~/.lnk/safe/sandboxes/` (700) holds for each policy: its rules, one
-Seatbelt profile per policy, and these.
+What `~/.lnk/safe/sandboxes/runs/<name>/` (700) holds for each policy:
+its rules, `rules.sb`, a Seatbelt profile on macOS, and these. Each
+launch on macOS writes its own profile and launch file beside them, and
+the whole folder is removed when the sandbox ends, so none piles up. It
+stays in the safe, never the runtime folder, so an agent's service that
+the system starts again at boot still finds it.
 
-### `~/.lnk/safe/sandboxes/<name>.routes.json` (600)
+### `routes.json` (600)
 
 A proxied policy's routes (its tools, models, secrets, pages it opens)
 and who calls them, which its proxy hands each call's route to its
@@ -32,7 +36,7 @@ A hosted model's key and the secrets are named, each read by its bridge
 from your secrets at each call; one holding a value is refused, written
 or read.
 
-### `~/.lnk/safe/sandboxes/<name>.url-secret` (600)
+### `url-secret` (600)
 
 The secret the URLs of a proxied policy's routes carry, which its proxy
 requires on each of them.
@@ -81,11 +85,13 @@ What the proxies log, count and wait on.
 per proxied call. `~/.lnk/safe/sandboxes/asks/<id>.json` (600) is a question a
 proxy is waiting on (`lnk sandbox question list`).
 
-### `~/.lnk/safe/sandboxes/traffic/<pid>.json` (600)
+### `<runtime>/lnk/sandbox/traffic/<pid>.json` (600)
 
 `lnk sandbox show`: the bytes a running proxy has carried each way,
 written every 5 seconds while it changes, with when its proxy started.
-Read only by `lnk sandbox show`, whose `--json` other modules read.
+Read only by `lnk sandbox show`, whose `--json` other modules read. It
+lives only as long as its proxy, so it's in the runtime folder, which no
+sandbox is granted.
 
 #### When it goes
 

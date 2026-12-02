@@ -85,7 +85,7 @@ fn a_conversation_reads_only_its_own_files() {
     let main = Agent::new("main").unwrap();
     let thread = Thread::new("telegram:42").unwrap();
     store.append(&main, &thread, &said(1, "Hi"), &[]).unwrap();
-    let folder = root.join("main/own/chats/telegram-42");
+    let folder = root.join("main/data/chats/telegram-42");
     let elsewhere = root.join("elsewhere.json");
     std::fs::write(&elsewhere, serde_json::to_vec(&said(1, "Hi")).unwrap()).unwrap();
     let log = folder.join(LOG);
@@ -126,7 +126,9 @@ fn a_conversation_reads_only_its_own_files() {
     let line = link_files::saved::line(&said(1, "Hi")).unwrap();
     std::fs::write(&log, line).unwrap();
 
-    // A link for the copy is replaced, not written through.
+    // A link for the copy, in the agent's own folder, is replaced, not
+    // written through.
+    let folder = root.join("main/own/chats/telegram-42");
     std::fs::remove_file(folder.join(MARKDOWN)).unwrap();
     std::os::unix::fs::symlink(&elsewhere, folder.join(MARKDOWN)).unwrap();
     let answer = Event {
@@ -163,7 +165,7 @@ fn a_linked_conversation_is_refused() {
     let target = root.join("target");
     std::fs::create_dir_all(&target).unwrap();
     std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let conversations = root.join("main/own/chats");
+    let conversations = root.join("main/data/chats");
     std::fs::create_dir_all(&conversations).unwrap();
     std::os::unix::fs::symlink(&target, conversations.join("telegram-42")).unwrap();
     let err = store
@@ -180,15 +182,23 @@ fn a_linked_conversation_is_refused() {
     std::os::unix::fs::symlink(&target, &conversations).unwrap();
     assert!(store.append(&main, &thread, &said(1, "Hi"), &[]).is_err());
     assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
-    // And the agent's own folder, opened by its path alone (the folder
-    // it's in may be one a sandbox doesn't give): its last part a link.
-    let own = root.join("main/own");
-    std::fs::remove_dir_all(&own).unwrap();
-    std::os::unix::fs::symlink(&target, &own).unwrap();
+    // And the agent's data, opened by its path alone (the folder it's in
+    // may be one a sandbox doesn't give): its last part a link.
+    let data = root.join("main/data");
+    std::fs::remove_dir_all(&data).unwrap();
+    std::os::unix::fs::symlink(&target, &data).unwrap();
     let err = store
         .append(&main, &thread, &said(1, "Hi"), &[])
         .unwrap_err();
     assert!(err.to_string().contains("is a link"), "{err}");
+    assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
+    // Its own folder a link: the event is kept, and its copy never
+    // written through it.
+    std::fs::remove_file(&data).unwrap();
+    let own = root.join("main/own");
+    let _ = std::fs::remove_dir_all(&own);
+    std::os::unix::fs::symlink(&target, &own).unwrap();
+    store.append(&main, &thread, &said(1, "Hi"), &[]).unwrap();
     assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -205,7 +215,7 @@ fn a_folder_swapped_for_a_link_is_never_followed() {
     let thread = Thread::new("telegram:42").unwrap();
     let target = root.join("target");
     let empty = |target: &Path| std::fs::read_dir(target).unwrap().count() == 0;
-    let conversations = root.join("main/own/chats");
+    let conversations = root.join("main/data/chats");
     for swapped in [conversations.join("telegram-42"), conversations.clone()] {
         let _ = std::fs::remove_dir_all(&conversations);
         std::fs::create_dir_all(&target).unwrap();

@@ -4,7 +4,7 @@
 use std::io::{Read, Write};
 use std::process::Stdio;
 
-use anyhow::ensure;
+use anyhow::{anyhow, ensure};
 use link_agent::adapter::Adapter;
 use link_agent::bridge;
 use link_agent::hosted;
@@ -102,16 +102,18 @@ impl Source {
         let sent = sender.wait()?;
         let output = output_within(receiver, link_agent_contract::moving::MAX_HAVE)?;
         drop(copying);
-        ensure!(
-            sent.success(),
-            "copying your agent from {} failed (above)",
-            self.place()
-        );
-        ensure!(
-            output.status.success(),
-            "copying your agent to {} failed (above)",
-            to.place()
-        );
+        if !sent.success() {
+            return Err(link_format::child_failed(
+                sent,
+                anyhow::anyhow!("copying your agent from {} failed (above)", self.place()),
+            ));
+        }
+        if !output.status.success() {
+            return Err(link_format::child_failed(
+                output.status,
+                anyhow::anyhow!("copying your agent to {} failed (above)", to.place()),
+            ));
+        }
         let count = copied.within("copying your agent")?;
         out.block(Note(sentence!(
             "{}, while {} answered.",
@@ -287,16 +289,18 @@ impl Source {
         if let Ok(said) = shown.join() {
             out.data(&said);
         }
-        ensure!(
-            sent.success(),
-            "sending your agent from {} failed (above)",
-            self.place()
-        );
-        ensure!(
-            received.success(),
-            "receiving your agent on {} failed (above)",
-            to.place()
-        );
+        if !sent.success() {
+            return Err(link_format::child_failed(
+                sent,
+                anyhow::anyhow!("sending your agent from {} failed (above)", self.place()),
+            ));
+        }
+        if !received.success() {
+            return Err(link_format::child_failed(
+                received,
+                anyhow::anyhow!("receiving your agent on {} failed (above)", to.place()),
+            ));
+        }
         carried.within("carrying your agent")?;
         Ok(None)
     }
@@ -696,11 +700,12 @@ pub fn check_send(
         phase != Phase::Files,
         "a move sends a copy, then a switch: not files alone"
     );
-    ensure!(
-        !switch || !service::running_anywhere(&settings.name),
-        "{} is running: lnk agent pause first, so its files don't change under the switch",
-        settings.name
-    );
+    if switch && service::running_anywhere(&settings.name) {
+        return Err(link_format::refused(anyhow!(
+            "{} is running: lnk agent pause first, so its files don't change under the switch",
+            settings.name
+        )));
+    }
     Ok(())
 }
 

@@ -46,6 +46,18 @@ pub(crate) fn sites(
             .iter()
             .map(at)
             .collect::<Result<_, _>>()?;
+        // Where a root's pages sit on a site whose addresses are the
+        // repository's, each at its path in its docs/ (`at`).
+        let placed: Vec<(PathBuf, String)> = index["roots"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| Some((entry, entry.get("at")?)))
+            .map(|(entry, place)| {
+                let place = place.as_str().ok_or("a root's at is text")?;
+                Ok((at(entry)?, place.to_owned()))
+            })
+            .collect::<Result<_, String>>()?;
         let entries = index["sites"].as_array().cloned().unwrap_or_default();
         let apps: Vec<_> = entries.iter().map(at).collect::<Result<_, _>>()?;
         folders.extend(owners.iter().cloned());
@@ -90,7 +102,32 @@ pub(crate) fn sites(
                     Ok((address.to_owned(), normal(&base.join(source))))
                 })
                 .collect::<Result<Vec<_>, &str>>()?;
+            let addresses = match entry.get("addresses").map(|a| a.as_str()) {
+                None | Some(Some("docs")) => crate::Addresses::Docs,
+                Some(Some("repository")) => crate::Addresses::Repository,
+                _ => return Err("a site's addresses are \"docs\" or \"repository\"".into()),
+            };
+            let moved = match entry.get("movedPages") {
+                None => Vec::new(),
+                Some(serde_json::Value::Object(pairs)) => pairs
+                    .iter()
+                    .map(|(from, to)| {
+                        to.as_str()
+                            .map(|to| (from.clone(), to.to_owned()))
+                            .ok_or("a moved page's address is text")
+                    })
+                    .collect::<Result<_, _>>()?,
+                Some(_) => return Err("movedPages maps an address to another".into()),
+            };
+            let placed = if addresses == crate::Addresses::Repository {
+                placed.clone()
+            } else {
+                Vec::new()
+            };
             websites.push(Website {
+                addresses,
+                moved,
+                placed,
                 shared_pages,
                 workspace: base.to_path_buf(),
                 shared: entry["roots"].as_bool() == Some(true),

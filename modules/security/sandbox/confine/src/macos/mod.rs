@@ -63,7 +63,9 @@ impl Backend for MacOs {
         )]
         {
             let _ = (argv, env);
-            anyhow::bail!("lnk sandbox learn on macOS reads its log, here on macOS only")
+            Err(link_format::refused(anyhow::anyhow!(
+                "lnk sandbox learn on macOS reads its log, here on macOS only"
+            )))
         }
     }
 

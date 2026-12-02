@@ -7,9 +7,7 @@
 "schema" = 1
 # What leads into the module from `lnk up`.
 next = ["env.env.create", "env.image.create", "env.env.reset", "env.env.setup"]
-"recommends" = [{ "dependency" = "agent" }, { "dependency" = "sandbox" }, { "dependency" = "cloud" }, {dependency = "secret"}]
-
-
+recommends = [{ dependency = "cloud" }]
 ["module"]
 id = "env"
 "kind" = "module"

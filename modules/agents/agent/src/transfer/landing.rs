@@ -139,8 +139,7 @@ pub(super) fn seed_files(
             },
         )?;
     }
-    let root = &kept.agent;
-    let store = link_store_contract::store::file::Folder::at(root, "seed")?;
+    let store = link_store_contract::store::file::Folder::at(&kept.agent, &kept.data, "seed")?;
     let agent = link_store_contract::store::Agent {
         id: "seed".into(),
         owner: String::new(),

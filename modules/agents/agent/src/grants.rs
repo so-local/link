@@ -12,6 +12,7 @@
 //! harness's own you allowed, and what you answered beside it: `answered`,
 //! its risks, and `[asked]`, every need's spec.
 
+use anyhow::anyhow;
 use link_format::WithinExt;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -146,9 +147,9 @@ pub fn check_name(name: &str) -> anyhow::Result<()> {
         "{name:?} is not a harness name"
     );
     if let Some(harness) = harness_of_module(name) {
-        anyhow::bail!(
+        return Err(link_format::refused(anyhow!(
             "{name} is the module of harness {harness}: lnk agent harness ... --harness {harness}"
-        );
+        )));
     }
     Ok(())
 }
@@ -230,11 +231,12 @@ impl Grants {
             spec.on(Os::here())?;
             spec.check_any_alone()?;
             for os in [Os::Linux, Os::MacOs] {
-                anyhow::ensure!(
-                    spec.on(os)?.internet.is_none_or(|i| i.per_minute.is_none()),
-                    "a harness's grants hold no limit of calls: it's the agent's own, lnk agent \
-                     allow --internet.per_minute"
-                );
+                if !spec.on(os)?.internet.is_none_or(|i| i.per_minute.is_none()) {
+                    return Err(link_format::refused(anyhow!(
+                        "a harness's grants hold no limit of calls: it's the agent's own, lnk agent \
+                         allow --internet.per_minute"
+                    )));
+                }
             }
             if let Some(path) = spec.relative_path() {
                 anyhow::bail!(

@@ -26,11 +26,38 @@ call updates its owner's declaration rather than a core table.
 ### Where Is What Goes With a Module Declared?
 
 Beside what it needs, as `recommends` in its `module.toml`, which the
-core's `goes_with()` reads: a box goes with `sandbox`, for example.
+core's `goes_with()` reads: a box goes with `agent`, for example. A
+companion is one nearly everyone using the module wants. A module a
+command needs, such as a cloud's adapter or a store, installs when the
+command first needs it, so it isn't a companion.
 [`lnk up`](../../../../../../docs/more/modules/install.md#pick-your-modules) takes a use's modules and what they need, never what goes with
-them, so a choice installs only what it names. The first command of a
-module whose companions aren't here offers them once, each on its own
-line with what it is.
+them, so a choice installs only what it names.
+
+### How Are a Module's Companions Offered?
+
+The first command of a module whose companions aren't here offers them
+once, each numbered on its own line with what it is. You pick any of them by number or name,
+`all`, or `none`, which Enter answers, and what you leave out isn't
+offered again. A companion the command itself names, as `gcp` in `lnk
+cloud connect gcp`, isn't offered, because that command installs it.
+When a command's own module is missing, the offer installs that module
+and what it needs, never its companions.
+
+### What Does Starting an Agent Install?
+
+[`lnk agent start`](../../../../../../modules/agents/agent/docs/agents/README.md#start-your-agent) installs
+the harness and the tools the agent's specification turns on. [`lnk agent connect slack`](../../../../../../modules/agents/agent/docs/agents/connections/connect/README.md#choose-an-app) installs
+Slack, and [`lnk agent move gcp`](../../../../../../modules/agents/agent/docs/agents/move/README.md#move-your-agent-to-the-cloud) installs the cloud modules.
+[`lnk agent tool add memory`](../../../../../../modules/agents/agent/docs/agents/README.md#tools) installs Link Memory, and `lnk agent tool add
+web` installs Link Web. So the agent module has no companions. A person
+who never connects Slack never installs it.
+
+### Why Are a Command's Modules Installed Together?
+
+`link_core::modules::add_all` installs every missing module a command
+needs in one [`lnk module add`](../../../../../../docs/more/modules/guide.md#add-or-remove-a-module), so the release is opened and verified
+once and the person reads one line. `lnk agent start` installs its
+harness and its tools this way, before it needs each one alone.
 
 ## What an Uninstall Asks
 
@@ -53,6 +80,34 @@ cloud adapters each keep some of `clouds`), and `rest` is what no
 installed module claims, which the core deletes itself: a module
 removed before keeps its files there. [`lnk mod remove`](../../../../../../docs/more/modules/guide.md#add-or-remove-a-module) takes what
 needs a module with it, the reverse of what [`lnk mod add`](../../../../../../docs/more/modules/guide.md#add-or-remove-a-module) brings.
+
+## Why Are Modules zstd and `lnk` gzip?
+
+Each archive is compressed with the format that serves its reader best.
+
+### Why Modules Are zstd
+
+Modules are compressed with zstd because installs are measured in
+megabytes. A first agent installs nine programs, about 190 MB on disk.
+As gzip they download as 75 MB on Linux x86_64. As zstd at level 19
+they download as 52 MB and unpack in about half the time. xz would be a
+few megabytes smaller and unpack more than twice as slowly as gzip.
+Link's released programs use the `zstd` crate for other work too, so
+zstd adds no dependency.
+
+### Why `lnk` Is gzip
+
+`lnk` itself stays gzip. `install.sh` runs before Link is installed and
+unpacks `lnk` with the machine's `tar`, and plain `tar` on Linux reads
+no zstd without another program. One gzip archive keeps the installer
+working on every machine.
+
+### Why the Window Is 128 MiB
+
+Encoding uses a 128 MiB window (`window_log` 27 in
+`core/framework/src/release/zstd.toml`) so a match is found across a
+whole program. That is the largest window a zstd decoder reads without
+a setting, so any zstd reader unpacks a module's archive.
 
 ## Why Does a Published Installer Carry a Version Floor?
 

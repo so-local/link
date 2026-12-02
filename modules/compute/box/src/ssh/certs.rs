@@ -100,7 +100,7 @@ pub fn authority() -> anyhow::Result<String> {
     let dir = dir()?;
     let public = dir.join("ssh-ca.pub");
     // Another `lnk box` may be making it right now.
-    let _lock = crate::state::lock(&dir.join("ssh-ca.lock"))?;
+    let _lock = crate::state::lock(&public)?;
     let kept = kept(&dir);
     match kept.load()? {
         Some(_) if public.exists() => {}

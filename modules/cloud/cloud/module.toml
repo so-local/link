@@ -7,8 +7,7 @@
 "schema" = 1
 # What leads into the module from `lnk up`.
 next = ["cloud.cloud.connect", "cloud.cloud.list"]
-recommends = [{dependency = "agent"}, {dependency = "aws"}, {dependency = "box"}, {dependency = "storage"}, {dependency = "gcp"}, {dependency = "secret"}]
-
+recommends = [{ dependency = "box" }, { dependency = "storage" }]
 ["module"]
 id = "cloud"
 "kind" = "module"

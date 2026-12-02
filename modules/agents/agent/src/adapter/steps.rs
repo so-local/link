@@ -249,6 +249,7 @@ mod tests {
             folder: link_agent_contract::folder::Folder {
                 home: "/nonexistent/files".into(),
                 agent: "/nonexistent/agent".into(),
+                data: "/nonexistent/data".into(),
             },
             sandbox: true,
             ports: BTreeSet::new(),

@@ -804,7 +804,7 @@ esac
     let on_stderr = String::from_utf8_lossy(&out.stderr);
     assert!(on_stderr.contains("LNK_SERVICES=off"), "{on_stderr}");
     assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
-    let logs = home.join(".lnk/safe/agents/main/logs");
+    let logs = home.join(".lnk/data/agents/main/logs");
     std::fs::create_dir_all(&logs).unwrap();
     std::fs::write(logs.join("fake.log"), "").unwrap();
     let out = lnk(&["log", "show"]);

@@ -600,6 +600,7 @@ mod tests {
             actions: Default::default(),
             files: "/Users/me/Link".into(),
             agent: None,
+            data: None,
             model: harness::Model {
                 provider: "anthropic".into(),
                 api_key: "sk-ant-secret".to_string().into(),

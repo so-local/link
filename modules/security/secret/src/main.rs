@@ -57,6 +57,7 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
         Command::SecretList(args) => list(out, args.to),
         Command::SecretShow(args) => show(out, &args.secret),
         Command::KeeperCreate(_) => keeper::make(out),
+        Command::KeeperDelete(_) => keeper::unmake(out),
         // Offered on REST alone, served by a cloud: no command reads them
         // here.
         Command::SecretPass(_) | Command::SecretRead(_) | Command::SecretWrite(_) => {

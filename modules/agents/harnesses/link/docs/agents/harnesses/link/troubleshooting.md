@@ -17,7 +17,7 @@ each child stays subject to the sandbox's grants.
 ## It doesn't answer on a connection
 
 Run [`lnk agent log show --follow`](../../../../../../agent/docs/agents/start/log/README.md#read-the-log). The connection modules' log is
-`~/.lnk/safe/agents/<agent>/bridge.log`.
+`~/.lnk/data/agents/<agent>/logs/bridge.log`.
 
 ## Model setup
 

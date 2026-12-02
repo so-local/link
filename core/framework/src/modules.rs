@@ -4,6 +4,7 @@
 //! lists their harnesses, and adds one on a box from the same place.
 //! And how a module gets another it needs ([`ensure`], [`add`]).
 
+use anyhow::anyhow;
 use serde::{Deserialize, Serialize};
 
 pub use link_component::Kind;
@@ -205,7 +206,7 @@ fn get(module: &str, why: &str, asked: Asked) -> anyhow::Result<std::path::PathB
         &|| offered(module).then(|| wanted(module)),
         (asked == Asked::IfTerminal && terminal).then_some(&ask),
         &say,
-        &|| install(module),
+        &|| install(&[module]),
         &|| crate::find_module(module),
     )
 }
@@ -308,12 +309,69 @@ fn getting(
     })
 }
 
-/// `lnk module add <module>`, what it prints on stderr: stdout is often
+/// [`add`] for several modules one command needs (`modules`), for
+/// `why`: those missing installed together, in one `lnk module add` that
+/// opens and verifies the release once, and said once. One this release
+/// doesn't have is left out, for its own [`add`] to name.
+pub fn add_all(modules: &[&str], why: &str) -> anyhow::Result<()> {
+    let say =
+        |line: &str| link_format::aside(link_format::Note(link_format::Sentence::adopt(line)));
+    adding_all(
+        modules,
+        why,
+        &|module| crate::find_module(module).is_none() && offered(module),
+        &say,
+        &install,
+    )
+}
+
+/// [`add_all`], with whether a module is missing, how it says and how it
+/// installs given.
+fn adding_all(
+    modules: &[&str],
+    why: &str,
+    missing: &dyn Fn(&str) -> bool,
+    say: &dyn Fn(&str),
+    install: &dyn Fn(&[&str]) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let mut left: Vec<&str> = Vec::new();
+    for module in modules {
+        if !left.contains(module) && missing(module) {
+            left.push(module);
+        }
+    }
+    if left.is_empty() {
+        return Ok(());
+    }
+    let named: Vec<String> = left.iter().map(|m| format!("lnk-{m}")).collect();
+    let pronoun = match left.len() {
+        1 => "it",
+        _ => "them",
+    };
+    say(&format!(
+        "{why} needs {}: installing {pronoun} from Link's release.",
+        joined(&named)
+    ));
+    install(&left)
+}
+
+/// `names` as prose: "a", "a and b", "a, b, and c".
+fn joined(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first, second] => format!("{first} and {second}"),
+        [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
+    }
+}
+
+/// `lnk module add <modules>`, what it prints on stderr: stdout is often
 /// the answer the command asking prints (`--json`).
-fn install(module: &str) -> anyhow::Result<()> {
+fn install(modules: &[&str]) -> anyhow::Result<()> {
     use link_format::WithinExt;
     let mut add = crate::lnk();
-    add.args(["module", "add", module])
+    add.args(["module", "add"])
+        .args(modules)
         .stdin(std::process::Stdio::null());
     #[cfg(unix)]
     {
@@ -324,10 +382,13 @@ fn install(module: &str) -> anyhow::Result<()> {
     let status = add.status().within("running lnk module add");
     forget();
     let status = status?;
-    anyhow::ensure!(
-        status.success(),
-        "couldn't install the {module} module (lnk module add {module}, above)"
-    );
+    if !status.success() {
+        return Err(link_format::refused(anyhow!(
+            "couldn't install {} (lnk module add {}, above)",
+            modules.join(", "),
+            modules.join(" ")
+        )));
+    }
     Ok(())
 }
 
@@ -380,6 +441,55 @@ mod tests {
                 },
             )
         }
+    }
+
+    #[test]
+    fn several_missing_modules_are_installed_in_one_add_and_said_once() {
+        let said = RefCell::new(Vec::new());
+        let installs = RefCell::new(Vec::new());
+        adding_all(
+            &["harness", "file-tool", "harness", "mcp", "scheduler-tool"],
+            "Starting your agent",
+            &|module| module != "file-tool",
+            &|line| said.borrow_mut().push(line.to_string()),
+            &|modules| {
+                installs
+                    .borrow_mut()
+                    .push(modules.iter().map(|m| m.to_string()).collect::<Vec<_>>());
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            installs.borrow()[..],
+            [vec![
+                "harness".to_string(),
+                "mcp".to_string(),
+                "scheduler-tool".to_string()
+            ]]
+        );
+        assert_eq!(
+            said.borrow()[..],
+            [
+                "Starting your agent needs lnk-harness, lnk-mcp, and lnk-scheduler-tool: \
+              installing them from Link's release."
+                    .to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn nothing_missing_installs_and_says_nothing() {
+        let said = RefCell::new(Vec::new());
+        adding_all(
+            &["harness"],
+            "Starting your agent",
+            &|_| false,
+            &|line| said.borrow_mut().push(line.to_string()),
+            &|_| panic!("nothing to install"),
+        )
+        .unwrap();
+        assert!(said.borrow().is_empty());
     }
 
     #[test]

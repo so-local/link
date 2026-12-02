@@ -124,7 +124,7 @@ fn a_link_on_the_way_to_the_state_is_never_followed() {
 #[test]
 fn a_home_folder_named_as_its_own_is_said_when_left_out() {
     let dir = temp("left-out");
-    let folder = link_agent_contract::folder::Folder::new(&dir, None);
+    let folder = link_agent_contract::folder::Folder::new(&dir, &dir.join("data"), None);
     std::fs::create_dir_all(folder.home.join("skills/x")).unwrap();
     std::fs::create_dir_all(folder.agent.join("skills/y")).unwrap();
     assert_eq!(left_out(&folder), ["skills"]);

@@ -2,6 +2,8 @@ use super::*;
 
 mod lines;
 
+pub use lines::shown;
+
 /// Sends `text`, the owner's new message on `thread`, to the harness's
 /// endpoint, streamed: `progress` holds the answer so far while it's
 /// written (a connection shows it), and the whole answer is returned. Only
@@ -12,7 +14,7 @@ pub async fn ask(
     bridge: &Bridge,
     thread: &str,
     text: &str,
-    progress: &tokio::sync::watch::Sender<String>,
+    progress: &tokio::sync::watch::Sender<Progress>,
 ) -> anyhow::Result<String> {
     match ask_for(bridge, thread, text, progress).await? {
         Asked::Answer(answer) => Ok(answer),
@@ -240,10 +242,11 @@ pub fn teams_thread(team: &str) -> String {
 }
 
 /// Where agent `agent`'s bridge listens for messages from others: a
-/// Unix socket with its settings (`~/.lnk/safe/agents/<agent>/way-in.sock`),
-/// which only the user reaches.
+/// Unix socket in its folder of the runtime folder
+/// (`<runtime>/lnk/agent/running/<agent>/way-in.sock`), which no sandbox
+/// is granted and only the user reaches.
 pub fn way_in(agent: &str) -> std::path::PathBuf {
-    link_files::layout::Hidden::Agents
+    link_files::layout::Runtime::AgentRunning
         .path()
         .join(agent)
         .join("way-in.sock")
@@ -302,7 +305,7 @@ pub async fn ask_for(
     bridge: &Bridge,
     thread: &str,
     text: &str,
-    progress: &tokio::sync::watch::Sender<String>,
+    progress: &tokio::sync::watch::Sender<Progress>,
 ) -> anyhow::Result<Asked> {
     ask_from(bridge, thread, text, None, progress).await
 }
@@ -314,7 +317,7 @@ pub async fn ask_from(
     thread: &str,
     text: &str,
     from: Option<Speaker<'_>>,
-    progress: &tokio::sync::watch::Sender<String>,
+    progress: &tokio::sync::watch::Sender<Progress>,
 ) -> anyhow::Result<Asked> {
     ask_with(bridge, thread, text, from, None, progress).await
 }
@@ -328,7 +331,7 @@ pub async fn ask_with(
     text: &str,
     from: Option<Speaker<'_>>,
     tools: Option<&[String]>,
-    progress: &tokio::sync::watch::Sender<String>,
+    progress: &tokio::sync::watch::Sender<Progress>,
 ) -> anyhow::Result<Asked> {
     ask_accepted(bridge, thread, text, from, tools, None)
         .await?
@@ -470,7 +473,7 @@ impl Accepted {
     /// comes: whole, or that it joined a turn already running.
     pub async fn answer(
         self,
-        progress: &tokio::sync::watch::Sender<String>,
+        progress: &tokio::sync::watch::Sender<Progress>,
     ) -> anyhow::Result<Asked> {
         self.answer_received(progress)
             .await
@@ -480,7 +483,7 @@ impl Accepted {
     /// A host-kept response is acknowledged only after its destination accepted delivery.
     pub async fn answer_received(
         self,
-        progress: &tokio::sync::watch::Sender<String>,
+        progress: &tokio::sync::watch::Sender<Progress>,
     ) -> anyhow::Result<(Asked, Option<String>)> {
         match self.taken {
             Taken::Taking(taking, _turn) => answered(taking, progress).await,
@@ -493,7 +496,7 @@ impl Accepted {
 /// at most [`endpoint::ANSWER_TIMEOUT`] between anything of its turn.
 async fn answered(
     mut taking: acp::client::Taking,
-    progress: &tokio::sync::watch::Sender<String>,
+    progress: &tokio::sync::watch::Sender<Progress>,
 ) -> anyhow::Result<(Asked, Option<String>)> {
     let (mut answer, mut called) = (String::new(), Vec::new());
     let look = taking.look.clone();
@@ -505,8 +508,9 @@ async fn answered(
             None => break,
             Some(acp::client::Streamed::Moved) => {}
             Some(acp::client::Streamed::Called(tool)) => {
+                let line = lines::line(&tool, &look);
                 called.push(tool);
-                progress.send_replace(lines::activity(&called, &answer, &look));
+                progress.send_modify(|so_far| so_far.calls.push(line));
             }
             Some(acp::client::Streamed::Piece(piece)) => {
                 anyhow::ensure!(
@@ -514,15 +518,8 @@ async fn answered(
                     "the agent's answer is over {} MB",
                     MAX_WHOLE >> 20
                 );
-                // Below its calls, if it made any.
-                let first = answer.is_empty() && !called.is_empty();
                 answer.push_str(&piece);
-                progress.send_modify(|so_far| {
-                    if first {
-                        so_far.push_str("\n\n");
-                    }
-                    so_far.push_str(&piece);
-                });
+                progress.send_modify(|so_far| so_far.text.push_str(&piece));
             }
         }
     }
@@ -846,12 +843,12 @@ mod tests {
         .expect("accepted with its answer held back")
         .unwrap();
         release.send(()).unwrap();
-        let (progress, _) = tokio::sync::watch::channel(String::new());
+        let (progress, _) = tokio::sync::watch::channel(Progress::default());
         assert_eq!(
             accepted.answer(&progress).await.unwrap(),
             Asked::Answer("taken".into())
         );
-        assert_eq!(*progress.borrow(), "taken");
+        assert_eq!(progress.borrow().text, "taken");
     }
 
     /// A refusal is no acceptance: an error, before anything is taken.
@@ -897,7 +894,7 @@ mod tests {
         )
         .await;
         let lines = "› file read: notes/plan.md\n› run command: cargo test";
-        for (activity, answer, shown) in [
+        for (activity, answer, shown_now) in [
             (
                 Activity::Keep,
                 format!("{lines}\n\nDone."),
@@ -921,7 +918,7 @@ mod tests {
                 }),
                 ..Default::default()
             };
-            let (progress, _) = tokio::sync::watch::channel(String::new());
+            let (progress, _) = tokio::sync::watch::channel(Progress::default());
             let asked = ask_accepted(&bridge, "telegram:42", "hello", None, None, None)
                 .await
                 .unwrap()
@@ -929,7 +926,7 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(asked, Asked::Answer(answer), "{activity:?}");
-            assert_eq!(*progress.borrow(), shown, "{activity:?}");
+            assert_eq!(shown(&progress.borrow()), shown_now, "{activity:?}");
         }
     }
 }

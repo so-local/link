@@ -8,7 +8,7 @@
 use link_format::WithinExt;
 use std::process::Stdio;
 
-use anyhow::bail;
+use anyhow::{anyhow, bail};
 use link_agent_place::{self as cloud, Account, HostedAgent, Refused, Reply, Request};
 use link_secretive::Duplicate;
 use serde::{Deserialize, Serialize};
@@ -377,9 +377,11 @@ fn local(at: u64) -> (String, String) {
 pub fn backup(note: &crate::moved::Note, restore: bool) -> anyhow::Result<link_format::Done> {
     let name = &note.name;
     let place = note.place();
-    let account = cloud::account(&note.to.name).within(format!(
-        "{name} runs on {place}, which isn't a cloud account here: lnk cloud list"
-    ))?;
+    let account = cloud::account(&note.to.name).ok_or_else(|| {
+        link_format::refused(anyhow!(
+            "{name} runs on {place}, which isn't a cloud account here: lnk cloud list"
+        ))
+    })?;
     let id = note
         .id
         .clone()
@@ -396,10 +398,10 @@ pub fn backup(note: &crate::moved::Note, restore: bool) -> anyhow::Result<link_f
         });
     })
     .map_err(|err| match err.is::<cloud::NoCommand>() {
-        true => anyhow::anyhow!(
+        true => link_format::refused(anyhow!(
             "{place} keeps no backups of the agents it hosts: lnk agent move here --agent \
              {name} brings {name} back here"
-        ),
+        )),
         false => err,
     })?;
     let when = reply

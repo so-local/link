@@ -123,11 +123,11 @@ lnk agent harness set link
 
 ### Move Your Agent
 
-**Move your agent to your cloud and back again.**
-[Move your agent](modules/agents/agent/docs/agents/move/README.md) to a
-[cloud account you've connected](#connect-your-cloud-accounts), keeping its
-files, chats, memory, history, and connections, and bring it back here
-whenever you like.
+**Move your agent to your cloud and back again.** First
+[connect your cloud account](#connect-your-cloud-accounts). Then
+[move your agent](modules/agents/agent/docs/agents/move/README.md) there,
+keeping its files, chats, memory, history, and connections, and bring it
+back here whenever you like.
 
 ```sh
 lnk agent move aws
@@ -136,7 +136,8 @@ lnk agent move here
 ```
 
 Or create an agent on a cloud box from the start, so it never runs on
-your computer.
+your computer. Make the box first, as
+[Run Programs in Cloud Boxes](#run-programs-in-cloud-boxes) shows.
 
 ```sh
 lnk agent create work --on aws-1
@@ -183,7 +184,7 @@ OpenAI, or any maker through OpenRouter, or use a
 ```sh
 lnk agent model set anthropic/claude-sonnet-5-5
 lnk agent model set openai/gpt-6.1-sol
-lnk agent model set openrouter/anthropic/claude-sonnet-5-5
+lnk agent model set openrouter/anthropic/claude-sonnet-5.5
 ```
 
 ## Cloud

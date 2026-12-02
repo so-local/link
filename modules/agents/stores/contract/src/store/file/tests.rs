@@ -22,7 +22,7 @@ fn agent() -> super::super::Agent {
 
 fn here(name: &str) -> (link_test_kit::TempDir, Here) {
     let dir = link_test_kit::TempDir::new(name);
-    let folder = Folder::at(&dir.join("agent"), "aaaaaaaaaaaa").unwrap();
+    let folder = Folder::at(&dir.join("agent"), &dir.join("data"), "aaaaaaaaaaaa").unwrap();
     (dir, Here(folder))
 }
 
@@ -68,6 +68,8 @@ fn narrowing_holds_in_the_agents_folder() {
     super::super::check_narrowing(&here, &agent());
 }
 
+/// A conversation's log is in the agent's data, and only its copy for
+/// people, under its generated head, in the agent's own folder.
 #[test]
 fn a_conversation_is_a_log_and_its_copy_as_a_person_reads_them() {
     use super::super::Store as _;
@@ -78,13 +80,21 @@ fn a_conversation_is_a_log_and_its_copy_as_a_person_reads_them() {
         .unwrap();
     here.append(&a, "telegram:42", &said(2, "assistant", "Hello."))
         .unwrap();
-    let folder = dir.join("agent/chats/telegram-42");
-    let log = std::fs::read_to_string(folder.join(EVENTS)).unwrap();
+    let data = dir.join("data/chats/telegram-42");
+    let log = std::fs::read_to_string(data.join(EVENTS)).unwrap();
     // Its number first, so a reader finds it at the line's head.
     assert!(log.lines().all(|l| l.starts_with("{\"seq\":")), "{log}");
     assert_eq!(log.lines().count(), 2);
+    assert!(!data.join(MARKDOWN).exists());
+    let folder = dir.join("agent/chats/telegram-42");
+    assert_eq!(
+        std::fs::read_dir(&folder).unwrap().count(),
+        1,
+        "only its copy is a person's"
+    );
     let md = std::fs::read_to_string(folder.join(MARKDOWN)).unwrap();
     assert!(md.starts_with("# telegram:42\n"), "{md}");
+    assert!(md.contains(super::super::copy::GENERATED), "{md}");
     assert!(md.contains("Hi") && md.contains("Hello."), "{md}");
     assert_eq!(
         here.threads(&a).unwrap(),
@@ -120,9 +130,16 @@ fn nothing_outside_the_agents_folder_is_reached_through_a_link() {
             .is_err()
     );
     assert!(here.file_list(&a, "instructions/").is_err());
+    // A conversation's folder in its data that's a link, then its
+    // copy's in its own folder.
+    std::fs::create_dir_all(dir.join("data/chats")).unwrap();
+    std::os::unix::fs::symlink(&outside, dir.join("data/chats/telegram-42")).unwrap();
+    let event = serde_json::json!({"seq": 1, "role": "user", "text": "x"});
+    assert!(here.append(&a, "telegram:42", &event).is_err());
+    assert!(here.tools_narrow(&a, "telegram:42", &[]).is_err());
+    std::fs::remove_file(dir.join("data/chats/telegram-42")).unwrap();
     std::fs::create_dir_all(dir.join("agent/chats")).unwrap();
     std::os::unix::fs::symlink(&outside, dir.join("agent/chats/telegram-42")).unwrap();
-    let event = serde_json::json!({"seq": 1, "role": "user", "text": "x"});
     assert!(here.append(&a, "telegram:42", &event).is_err());
     assert!(here.tools_narrow(&a, "telegram:42", &[]).is_err());
     std::fs::create_dir_all(dir.join("agent/skills/s")).unwrap();
@@ -155,9 +172,11 @@ fn a_hard_link_is_never_written_through() {
     let a = agent();
     let theirs = dir.join("theirs.txt");
     std::fs::write(&theirs, "theirs\n").unwrap();
-    let conv = dir.join("agent/chats/telegram-42");
-    std::fs::create_dir_all(&conv).unwrap();
-    for name in [EVENTS, MARKDOWN] {
+    let events = dir.join("data/chats/telegram-42");
+    let copy = dir.join("agent/chats/telegram-42");
+    std::fs::create_dir_all(&events).unwrap();
+    std::fs::create_dir_all(&copy).unwrap();
+    for (conv, name) in [(&events, EVENTS), (&copy, MARKDOWN)] {
         let _ = std::fs::remove_file(conv.join(name));
         std::fs::hard_link(&theirs, conv.join(name)).unwrap();
         let event = serde_json::json!({"seq": 1, "role": "assistant", "text": "x"});
@@ -181,7 +200,7 @@ fn file_revisions_survive_reopening_and_observed_manual_edits() {
     let Written::Version(first) = here.file_write(&a, path, b"A", 0).unwrap() else {
         panic!("the new file was not written");
     };
-    let reopened = Here(Folder::at(&dir.join("agent"), &a.id).unwrap());
+    let reopened = Here(Folder::at(&dir.join("agent"), &dir.join("data"), &a.id).unwrap());
     assert_eq!(reopened.file_read(&a, path).unwrap().unwrap().1, first);
     let mut seen = std::collections::BTreeSet::from([first]);
     for bytes in [b"B", b"A"] {
@@ -228,7 +247,7 @@ fn a_reserved_revision_is_not_reused_after_an_interrupted_write() {
         folder.write(&name, b"B").unwrap();
         reserved
     };
-    let reopened = Here(Folder::at(&dir.join("agent"), &a.id).unwrap());
+    let reopened = Here(Folder::at(&dir.join("agent"), &dir.join("data"), &a.id).unwrap());
     let (body, recovered) = reopened.file_read(&a, path).unwrap().unwrap();
     assert_eq!(body, b"B");
     assert!(recovered > reserved && reserved > first);
@@ -251,7 +270,7 @@ fn exhausted_or_missing_revision_state_refuses_before_mutating_bytes() {
     let Written::Version(first) = here.file_write(&a, path, b"A", 0).unwrap() else {
         panic!("the new file was not written");
     };
-    let counter = dir.join("agent").join(state_paths()[0].join("next"));
+    let counter = dir.join("data").join(state_paths()[0].join("next"));
     let mut clock: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&counter).unwrap()).unwrap();
     clock["reserved"] = u64::MAX.into();
@@ -272,7 +291,7 @@ fn linked_revision_state_is_refused_before_writing_data() {
     let (dir, here) = here("file-revision-link");
     let outside = dir.join("outside");
     std::fs::create_dir(&outside).unwrap();
-    let revision_state = dir.join("agent").join(&state_paths()[0]);
+    let revision_state = dir.join("data").join(&state_paths()[0]);
     std::fs::create_dir_all(revision_state.parent().unwrap()).unwrap();
     std::os::unix::fs::symlink(&outside, revision_state).unwrap();
     assert!(
@@ -292,7 +311,7 @@ fn newer_revision_metadata_is_refused_without_mutating_data_or_history() {
     let Written::Version(first) = here.file_write(&a, path, b"A", 0).unwrap() else {
         panic!("the new file was not written");
     };
-    let state = dir.join("agent").join(&state_paths()[0]);
+    let state = dir.join("data").join(&state_paths()[0]);
     for target in [state.join("next"), state.join("files").join(path)] {
         let original = std::fs::read(&target).unwrap();
         let mut future: serde_json::Value = serde_json::from_slice(&original).unwrap();

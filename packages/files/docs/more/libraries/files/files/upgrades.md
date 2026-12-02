@@ -84,9 +84,10 @@ nothing changed.
 
 ### Writer Locks
 
-Each file is read and written under the lock its writers hold,
-`<name>.lock` beside it (`link_files::saved::lock`), which `link_files::saved::write` and
-`link_files::saved::append` take for every write, so a writer waits
+Each file is read and written under the lock its writers hold
+(`link_files::saved::lock`), in the runtime folder's `locks/`, never
+beside the file (`link_files::lock_path`). `link_files::saved::write` and
+`link_files::saved::append` take it for every write, so a writer waits
 for the conversion and the conversion for the writer. A folder an upgrade can't read fails it,
 since a file it holds would otherwise outlive the upgrade unconverted.
 
@@ -166,7 +167,7 @@ steers Link. Its declaration is refused otherwise.
 ### Journal
 
 `link_files::upgrade` runs a transfer under the locks of the source,
-the destination and the journal, `~/.lnk/safe/upgrades/transfers.toml`.
+the destination and the journal, `~/.lnk/safe/link/upgrades/transfers.toml`.
 The transfer is recorded with the destination's whole new text before
 anything is written. The destination is committed first and the source
 second, and the entry is removed once both are done. An entry names

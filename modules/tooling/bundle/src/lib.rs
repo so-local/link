@@ -50,14 +50,37 @@ pub fn absolute(path: &Path, dir: &Path) -> PathBuf {
     }
 }
 
-/// The archive one program is released in: `lnk` as `core`, a module by its
+/// The ID one program is released under: `lnk` as `core`, a module by its
 /// name without `lnk-`, any other program by its own name.
-pub fn asset(program: &str, target: &str) -> String {
-    let id = match program {
-        "lnk" => "core",
+pub fn id(program: &str) -> &str {
+    match program {
+        "lnk" => link_core::release::archive::CORE,
         other => other.strip_prefix("lnk-").unwrap_or(other),
-    };
-    format!("lnk-{id}-{target}.tar.gz")
+    }
+}
+
+/// The archive one program is released in, named by its [`id`]:
+/// `lnk-core-<target>.tar.gz` for `lnk`, `lnk-<id>-<target>.tar.zst` for
+/// every other program.
+pub fn asset(program: &str, target: &str) -> String {
+    link_core::release::archive::asset(id(program), target)
+}
+
+/// Of a release archive's name, `lnk-<id>-<target>` before its suffix,
+/// and how it's packed; nothing for any other file.
+pub fn archive_stem(name: &str) -> Option<(&str, link_core::release::archive::Packing)> {
+    let packing = link_core::release::archive::Packing::of_asset(name).ok()?;
+    let stem = name.strip_suffix(packing.suffix())?;
+    stem.starts_with("lnk-").then_some((stem, packing))
+}
+
+/// Unpacks the release archive `name` in `dist` into `bin`.
+pub fn unpack(dist: &Path, name: &str, bin: &Path) -> anyhow::Result<()> {
+    let (_, packing) =
+        archive_stem(name).with_context(|| format!("{name} is not a release archive"))?;
+    let bytes = std::fs::read(dist.join(name)).with_context(|| format!("reading {name}"))?;
+    link_core::release::archive::unpack(&bytes, packing, bin)
+        .with_context(|| format!("unpacking {name}"))
 }
 
 /// The workspace version a source's `Cargo.toml` names.
@@ -210,12 +233,21 @@ mod tests {
         assert_eq!(asset("lnk", t), "lnk-core-x86_64-unknown-linux-musl.tar.gz");
         assert_eq!(
             asset("lnk-measure", t),
-            "lnk-measure-x86_64-unknown-linux-musl.tar.gz"
+            "lnk-measure-x86_64-unknown-linux-musl.tar.zst"
         );
         assert_eq!(
             asset("my-server", t),
-            "lnk-my-server-x86_64-unknown-linux-musl.tar.gz"
+            "lnk-my-server-x86_64-unknown-linux-musl.tar.zst"
         );
+        let measure = asset("lnk-measure", t);
+        let (stem, _) = archive_stem(&measure).unwrap();
+        assert_eq!(stem, "lnk-measure-x86_64-unknown-linux-musl");
+        assert_eq!(
+            archive_stem("link-coder.tar.gz"),
+            None,
+            "an agent's archive"
+        );
+        assert_eq!(archive_stem("SHA256SUMS"), None);
     }
 
     #[test]

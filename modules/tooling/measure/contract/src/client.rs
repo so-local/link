@@ -35,8 +35,8 @@ pub const LINE_MAX: usize = 64 * 1024;
 
 /// The file the harness module appends an agent's start and stop times
 /// to, a line of OTLP JSON each, as a harness appends its own to
-/// [`ENV`]'s: in the agent's settings (`~/.lnk/safe/agents/<name>/`),
-/// which no harness writes. `lnk agent list --json` names it (`times`).
+/// [`ENV`]'s: in the agent's logs' folder (`~/.lnk/data/agents/<name>/logs/`),
+/// which no harness is given. `lnk agent list --json` names it (`times`).
 pub const TIMES: &str = "times.jsonl";
 
 /// When this machine started, in nanoseconds since 1970.

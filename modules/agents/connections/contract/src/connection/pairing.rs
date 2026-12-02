@@ -63,7 +63,7 @@ pub fn couldnt_answer(agent: &str, err: &anyhow::Error) -> String {
     warn(&format!("{agent}: {err:#}"));
     format!(
         "Your agent couldn't answer. Its log on its computer says why: \
-         ~/.lnk/safe/agents/{}/bridge.log",
+         ~/.lnk/data/agents/{}/logs/bridge.log",
         link_format::clean(agent)
     )
 }
@@ -224,7 +224,7 @@ mod tests {
             !said.contains("127.0.0.1") && !said.contains("18800"),
             "{said}"
         );
-        assert!(said.contains("agents/main/bridge.log"), "{said}");
+        assert!(said.contains("agents/main/logs/bridge.log"), "{said}");
     }
 
     #[test]

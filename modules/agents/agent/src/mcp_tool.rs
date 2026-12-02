@@ -1,7 +1,9 @@
 //! Link MCP, the tool `[tool.mcp]` gives an agent, served by `lnk-mcp`
 //! behind the ordinary sandbox MCP approval boundary.
 use link_agent::settings::Settings;
-use link_format::WithinExt;
+
+/// The Link MCP module, `lnk-mcp`, which serves the tool.
+pub(crate) const MODULE: &str = "mcp";
 
 pub(crate) fn handed(agent: &Settings) -> Option<(String, String)> {
     (agent.spec().ok()?.tool("mcp").enabled == Some(true))
@@ -13,7 +15,7 @@ pub(crate) fn handed(agent: &Settings) -> Option<(String, String)> {
 /// grant opens, the rest asking first.
 pub(crate) fn reads(agent: &Settings) -> anyhow::Result<Vec<String>> {
     let selector = link_agent::settings::ids::written(&agent.key());
-    let program = link_core::find_module("mcp").within("the Link MCP module is not installed")?;
+    let program = crate::run_file::program(MODULE)?;
     let output = link_secretive::process::command(&program)
         .args(read_calls(&selector))
         .output()?;
@@ -34,7 +36,7 @@ pub(crate) fn define(agent: &Settings) -> anyhow::Result<()> {
         return Ok(());
     };
     let selector = link_agent::settings::ids::written(&agent.key());
-    let program = link_core::find_module("mcp").within("the Link MCP module is not installed")?;
+    let program = crate::run_file::program(MODULE)?;
     let reads = reads(agent)?;
     let mut command = link_core::lnk();
     command

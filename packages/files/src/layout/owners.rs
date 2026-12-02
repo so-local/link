@@ -24,8 +24,6 @@ pub enum Part {
     LinkSafe,
     /// `~/Link/Archive`: what's kept of what's gone.
     Archive,
-    /// `~/Link/Logs`.
-    Logs,
     /// `~/.lnk/safe`: what Link keeps that steers it.
     Safe,
     /// `~/.lnk/data`: what Link keeps that a run may be granted.
@@ -38,10 +36,7 @@ impl Part {
     /// Whether an owner's folder in it is directly in `~/Link` or in
     /// `~/Link/Safe`, which mirrors it: the folders in Title Case.
     fn top(self) -> bool {
-        matches!(
-            self,
-            Part::Link | Part::LinkSafe | Part::Archive | Part::Logs
-        )
+        matches!(self, Part::Link | Part::LinkSafe | Part::Archive)
     }
 }
 
@@ -58,8 +53,8 @@ pub struct Owner {
     #[serde(default)]
     pub kind: Option<String>,
     /// The parts whose folder of a thing is its state, which an archive
-    /// carries whole: only parts under `~/Link`, where everything a
-    /// thing keeps is state.
+    /// carries: those under `~/Link`, whole, and `~/.lnk/data`, what Link
+    /// derives, adds to or leases for it, where it's there.
     #[serde(default)]
     pub state: BTreeSet<Part>,
 }
@@ -68,6 +63,12 @@ impl Part {
     /// Whether it's under `~/Link`, where only state is kept.
     pub fn in_link(self) -> bool {
         matches!(self, Part::Link | Part::LinkSafe)
+    }
+
+    /// Whether a thing's folder in it may be its state: under `~/Link`,
+    /// or in `~/.lnk/data`, never a safe or `exec`.
+    pub fn holds_state(self) -> bool {
+        self.in_link() || self == Part::Data
     }
 }
 
@@ -82,18 +83,31 @@ pub fn owner_of_kind(kind: &str) -> Option<(&'static str, &'static Owner)> {
 
 /// The locations that are owner `word`'s folders in its state parts, a
 /// thing's folder in each being `<location>/<name>`: what an archive
-/// carries of each of its things.
-pub fn state_locations(word: &str) -> Vec<(Part, super::Home)> {
+/// carries of each of its things, those under `~/Link` first.
+pub fn state_locations(word: &str) -> Vec<(Part, super::map::Entry)> {
+    use super::map::Entry;
     let Some(owner) = LAYOUT.owners.get(word) else {
         return Vec::new();
     };
-    super::Home::ALL
+    let homes = super::Home::ALL
         .iter()
         .filter(|home| home.owner() == word)
-        .filter_map(|home| {
-            let (part, rest) = split(&LAYOUT, &Located::Home(home.relative().into()));
+        .map(|home| (Located::Home(home.relative().into()), Entry::Home(*home)));
+    let hidden = super::Hidden::ALL
+        .iter()
+        .filter(|hidden| hidden.owner() == word)
+        .map(|hidden| {
+            (
+                Located::Hidden(hidden.relative().into()),
+                Entry::Hidden(*hidden),
+            )
+        });
+    homes
+        .chain(hidden)
+        .filter_map(|(located, entry)| {
+            let (part, rest) = split(&LAYOUT, &located);
             let part = part?;
-            (rest.len() == 1 && owner.state.contains(&part)).then_some((part, *home))
+            (rest.len() == 1 && owner.state.contains(&part)).then_some((part, entry))
         })
         .collect()
 }
@@ -106,7 +120,6 @@ pub fn part_root(part: Part, link: &Path, hidden: &Path) -> std::path::PathBuf {
         Part::Link => link.into(),
         Part::LinkSafe => link.join(&b.home_safe),
         Part::Archive => link.join("Archive"),
-        Part::Logs => link.join("Logs"),
         Part::Safe => hidden.join(&b.hidden_safe),
         Part::Data => hidden.join(&b.data),
         Part::Exec => hidden.join(&b.exec),
@@ -161,6 +174,12 @@ fn folder_in(layout: &Layout, owner: &str, part: Part) -> anyhow::Result<String>
     })
 }
 
+/// Link's own folder in safe part `part`: its own files never sit loose
+/// at a safe's root, only in this folder, as an owner's are in theirs.
+fn core_folder(core: &str, part: Part) -> String {
+    if part.top() { title(core) } else { core.into() }
+}
+
 fn title(word: &str) -> String {
     let mut chars = word.chars();
     chars
@@ -190,8 +209,9 @@ pub fn reserved(owner: &str) -> BTreeSet<String> {
 fn paths(layout: &Layout) -> Vec<(Located, &str)> {
     layout
         .home
-        .values()
-        .map(|location| {
+        .iter()
+        .filter(|(home, _)| **home != super::Home::Marker)
+        .map(|(_, location)| {
             (
                 Located::Home(location.path.clone()),
                 location.owner.as_str(),
@@ -228,7 +248,6 @@ fn split(layout: &Layout, located: &Located) -> (Option<Part>, Vec<String>) {
     let (part, rest) = match (home, parts.first().map(String::as_str)) {
         (true, Some(first)) if first == b.home_safe => (Part::LinkSafe, 1),
         (true, Some("Archive")) => (Part::Archive, 1),
-        (true, Some("Logs")) => (Part::Logs, 1),
         (true, _) => (Part::Link, 0),
         (false, Some(first)) if first == b.hidden_safe => (Part::Safe, 1),
         (false, Some(first)) if first == b.data => (Part::Data, 1),
@@ -262,8 +281,8 @@ impl Layout {
                 "{word}'s state is in parts it has folders in"
             );
             ensure!(
-                owner.state.iter().all(|part| part.in_link()),
-                "{word}'s state is only under ~/Link, never in ~/.lnk"
+                owner.state.iter().all(|part| part.holds_state()),
+                "{word}'s state is under ~/Link or in ~/.lnk/data, never in a safe or exec"
             );
             if let Some(kind) = &owner.kind {
                 super::check_owner_name(kind, core)?;
@@ -289,11 +308,20 @@ impl Layout {
                 Located::Hidden(path) => format!("~/.lnk/{path}"),
             };
             if owner == core {
-                ensure!(
-                    rest.first()
-                        .is_none_or(|first| !owner_words.contains(first)),
-                    "{shown} is Link's own, so it's not in an owner's folder"
-                );
+                match part {
+                    Some(part @ (Part::Safe | Part::LinkSafe)) => {
+                        let folder = core_folder(core, part);
+                        ensure!(
+                            rest.first() == Some(&folder),
+                            "{shown} is Link's own, so it's in Link's folder {folder}"
+                        );
+                    }
+                    _ => ensure!(
+                        rest.first()
+                            .is_none_or(|first| !owner_words.contains(first)),
+                        "{shown} is Link's own, so it's not in an owner's folder"
+                    ),
+                }
                 continue;
             }
             let Some(part) = part else {

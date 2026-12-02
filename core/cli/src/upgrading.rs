@@ -343,9 +343,10 @@ async fn fetch(
     work: &Path,
 ) -> anyhow::Result<Fetched> {
     let wait = out.activity(phrase!("Downloading the new lnk"));
-    let archive = release.get(&release::program_asset("core")?).await?;
+    let asset = release::program_asset("core")?;
+    let archive = release.get(&asset).await?;
     drop(wait);
-    release::unpack(&archive, work)?;
+    release::unpack(&archive, &asset, work)?;
     let new = work.join("lnk");
     let new_version = version_of(&new)?;
     ensure!(
@@ -382,8 +383,9 @@ async fn fetch(
             &mut steps,
             phrase!("Downloading the {} module", module_name(module)),
         );
-        let archive = release.get(&release::program_asset(module)?).await?;
-        release::unpack(&archive, work)?;
+        let asset = release::program_asset(module)?;
+        let archive = release.get(&asset).await?;
+        release::unpack(&archive, &asset, work)?;
         let program = &incoming[*module].component.program;
         ensure!(
             work.join(program).is_file(),

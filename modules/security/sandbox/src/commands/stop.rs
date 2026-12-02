@@ -17,7 +17,9 @@ fn pause(name: String) -> Result<Done, Report> {
     let dir = wire::dir()?;
     // A sandbox running now, or one that has run: never a name no
     // sandbox has, which would be paused for nothing.
-    let known = wire::traffic(&dir).iter().any(|t| t.sandbox == name)
+    let known = wire::traffic(&wire::traffic_dir()?)
+        .iter()
+        .any(|t| t.sandbox == name)
         || wire::read(&dir).iter().any(|e| e.sandbox == name);
     if !known {
         return Err(Report::error(sentence!(
@@ -51,7 +53,10 @@ pub(crate) fn list(
 ) -> Result<Done, Report> {
     let dir = wire::dir()?;
     let state = link_sandbox_client::Wires::read(&dir).within("reading the wires")?;
-    let running: BTreeSet<String> = wire::traffic(&dir).into_iter().map(|t| t.sandbox).collect();
+    let running: BTreeSet<String> = wire::traffic(&wire::traffic_dir()?)
+        .into_iter()
+        .map(|t| t.sandbox)
+        .collect();
     let why: BTreeMap<&str, &str> = state
         .paused
         .iter()

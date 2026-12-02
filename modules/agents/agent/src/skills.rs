@@ -16,7 +16,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-use anyhow::{bail, ensure};
+use anyhow::{anyhow, bail, ensure};
 use link_harness_contract::harness::layout;
 use link_harness_wire::skill::{self, Skill};
 
@@ -171,8 +171,9 @@ pub fn list(own: &Path) -> anyhow::Result<Vec<Skill>> {
 pub fn remove(own: &Path, name: &str) -> anyhow::Result<PathBuf> {
     skill::check_name(name)?;
     let at = own.join(layout::SKILLS).join(name);
-    let meta = std::fs::symlink_metadata(&at)
-        .map_err(|_| anyhow::anyhow!("no skill {name}: lnk agent skill list lists them"))?;
+    let meta = std::fs::symlink_metadata(&at).map_err(|_| {
+        link_format::refused(anyhow!("no skill {name}: lnk agent skill list lists them"))
+    })?;
     ensure!(
         meta.is_dir(),
         "{} isn't a skill's folder: not removing it",
@@ -225,7 +226,7 @@ pub fn add(own: &Path, source: &Source, replace: bool) -> anyhow::Result<Added> 
             if !into.join(folder).join(skill::FILE).is_file() {
                 let found = skills_in(&into);
                 if !found.is_empty() {
-                    bail!(
+                    return Err(link_format::refused(anyhow!(
                         "{url} holds no {} at {}; it holds skills in {}: name one, as \
                          lnk agent skill add <url>/tree/<branch>/<folder> on GitHub",
                         skill::FILE,
@@ -234,7 +235,7 @@ pub fn add(own: &Path, source: &Source, replace: bool) -> anyhow::Result<Added> 
                             false => folder,
                         },
                         found.join(", ")
-                    );
+                    )));
                 }
             }
             // Each folder on the way opened without following a link: a

@@ -17,6 +17,8 @@ anstyle.workspace = true
 anyhow.workspace = true
 libc.workspace = true
 link-files.workspace = true
+# An agent's answer, read as Markdown to show in a terminal.
+link-markdown.workspace = true
 link-secretive.workspace = true
 serde.workspace = true
 serde_json.workspace = true

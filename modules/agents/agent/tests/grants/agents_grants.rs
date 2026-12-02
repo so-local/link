@@ -95,8 +95,7 @@ fn an_agents_grants_are_its_own_and_follow_it() {
     assert!(command.contains("is an lnk agent command"), "{command}");
 
     // An agent running in a terminal isn't restarted: said.
-    let terminal = world.home.join(".lnk/safe/agents/a");
-    let lock = std::fs::File::create(terminal.join("foreground.lock")).unwrap();
+    let lock = std::fs::File::create(crate::common::foreground_lock(&world.home, "a")).unwrap();
     lock.lock().unwrap();
     let denied = ok(&world.lnk(&["-a", "a", "permission", "remove", "--files.read", "~"]));
     drop(lock);

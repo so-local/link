@@ -89,12 +89,12 @@ impl Settings {
         })
     }
 
-    /// The log of harness `harness`, with Link's settings: outside its
-    /// home, so the harness can't swap it for a link to a file of the
-    /// user's, which launchd or systemd would then write its output into.
+    /// The log of harness `harness`, in its logs' folder: outside its
+    /// home and given to no sandbox, so the harness can't swap it for a
+    /// link to a file of the user's, which launchd or systemd would then
+    /// write its output into.
     pub fn log_path(&self, harness: &str) -> PathBuf {
-        config_of(&self.name)
-            .join("logs")
+        self.data(link_files::layout::AgentData::Logs)
             .join(format!("{harness}.log"))
     }
 
@@ -140,16 +140,22 @@ impl Settings {
     }
 
     /// Where memory engine `engine` keeps what it keeps for this agent
-    /// (`~/Link/Agents/<name>/agent/memory/<engine>`): in its own folder,
-    /// which no harness's sandbox reaches.
+    /// (`~/.lnk/data/agents/<name>/memory/<engine>`): in its data, which
+    /// no harness's sandbox reaches.
     pub fn memory_state(&self, engine: &str) -> PathBuf {
         self.folder().index(engine)
     }
 
-    /// Its two folders here: Home, its files folder, and its own
-    /// (`~/Link/Agents/<name>/agent`), its collections kept at `file`.
+    /// Its folders here: Home, its files folder; its own
+    /// (`~/Link/Agents/<name>/agent`), its collections kept at `file`; and
+    /// its data (`~/.lnk/data/agents/<name>`), what its programs keep of
+    /// them.
     pub fn folder(&self) -> link_agent_contract::folder::Folder {
-        link_agent_contract::folder::Folder::new(&self.dir(), Some(&self.files()))
+        link_agent_contract::folder::Folder::new(
+            &self.dir(),
+            &link_agent_contract::agent_data_dir(&self.name),
+            Some(&self.files()),
+        )
     }
 
     /// The upstream of harness `name`'s proxy, when it has one: sandboxed

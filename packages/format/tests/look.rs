@@ -58,22 +58,22 @@ states! {
 #[test]
 fn success_leads_with_its_mark() {
     let agent = Name::new("agent", "main");
-    let (pipe, term, json) = shown(
-        Success::new(sentence!("Started {}.", &agent))
-            .changed("settings", Path::new("/home/me/Link/Safe/settings.toml")),
-    );
+    let (pipe, term, json) = shown(Success::new(sentence!("Started {}.", &agent)).changed(
+        "settings",
+        Path::new("/home/me/Link/Safe/Link/settings.toml"),
+    ));
     assert_eq!(
         pipe,
-        "\u{2713} Started main.\n  settings: ~/Link/Safe/settings.toml\n"
+        "\u{2713} Started main.\n  settings: ~/Link/Safe/Link/settings.toml\n"
     );
     assert_eq!(
         term,
-        "\u{2705} Started main.\n  settings: ~/Link/Safe/settings.toml\n"
+        "\u{2705} Started main.\n  settings: ~/Link/Safe/Link/settings.toml\n"
     );
     assert_eq!(json["success"]["done"], "Started main.");
     assert_eq!(
         json["success"]["changed"][0]["kept"]["path"],
-        "/home/me/Link/Safe/settings.toml"
+        "/home/me/Link/Safe/Link/settings.toml"
     );
 }
 
@@ -182,13 +182,16 @@ fn a_table_wider_than_its_terminal_keeps_every_value_as_fields() {
     let shown = render::block(&t.clone().into(), &ctx);
     assert_eq!(
         shown,
-        "  Name   web\n  About  Reads pages on the open web, and follows the links it finds there\n"
+        "  Name   web\n  About  Reads pages on the open web, and follows the links\n         it finds there\n"
     );
     assert!(render::block(&t.into(), &plain()).ends_with("the links it finds there\n"));
 }
 
+/// A table is as wide as `[output] width` allows, 80 columns unless it's
+/// `off`, when the terminal's whole width is its; a table wider shows
+/// its rows as fields, hiding no step.
 #[test]
-fn tables_use_the_full_terminal_width_and_never_hide_long_steps() {
+fn tables_fill_the_width_allowed_and_never_hide_long_steps() {
     let step = "BigQuery billing export for the development project";
     let why = "BigQuery error: Access Denied: billing dataset requires permission";
     let mut table = Table::new(
@@ -196,13 +199,21 @@ fn tables_use_the_full_terminal_width_and_never_hide_long_steps() {
         sentence!("No steps."),
     );
     table.row(["project", "configuration", step, "unread", why]);
-    let wide = Ctx::terminal(&Settings::default(), 180);
+    let off = Settings {
+        width: link_format::look::Width::Off,
+        ..Settings::default()
+    };
+    let wide = Ctx::terminal(&off, 180);
     let shown = render::block(&table.clone().into(), &wide);
     assert!(shown.contains("STEP"), "{shown}");
     assert!(shown.contains(step) && shown.contains(why), "{shown}");
     assert!(shown.lines().all(|line| line.chars().count() <= 180));
-    let narrow = Ctx::terminal(&Settings::default(), 80);
-    let shown = render::block(&table.into(), &narrow);
+    let capped = Ctx::terminal(&Settings::default(), 180);
+    let shown = render::block(&table.into(), &capped);
+    assert!(
+        shown.lines().all(|line| line.chars().count() <= 80),
+        "{shown}"
+    );
     assert!(shown.contains("Step "), "{shown}");
     assert!(shown.contains(step) && shown.contains(why), "{shown}");
 }
@@ -297,7 +308,7 @@ fn a_report_has_its_why_tail_next_and_context() {
         version: "lnk 0.0.2".into(),
         platform: "linux x86_64".into(),
         command: "lnk agent start".into(),
-        record: Some("/home/me/Link/Logs/r.txt".into()),
+        record: Some("/home/me/.lnk/data/logs/r.txt".into()),
     };
     let pipe = render::report(&r, Some(&footer), &plain());
     assert_eq!(
@@ -306,7 +317,7 @@ fn a_report_has_its_why_tail_next_and_context() {
          Error: could not connect to ollama\n\n  Next\n    lnk model show   see whether \
          Ollama is up\n\n  lnk 0.0.2 \u{b7} linux x86_64 \u{b7} lnk agent start \u{b7} \
          agent/src/launching.rs:88\n  Report it: lnk issue create \u{b7} everything is in \
-         ~/Link/Logs/r.txt\n"
+         ~/.lnk/data/logs/r.txt\n"
     );
     let term = render::report(&r, Some(&footer), &terminal());
     assert!(term.starts_with(&format!("\u{274c} {}\n", bold("Couldn't start main."))));

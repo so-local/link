@@ -453,13 +453,11 @@ fn a_removed_agent_leaves_its_teams_and_its_teammates_are_told() {
         "team", "create", "research", "--with", "scout", "--with", "writer",
     ]));
     // The writer runs in a terminal: its lock held, as a start holds it.
-    let dir = world.home.join(".lnk/safe/agents/writer");
-    std::fs::create_dir_all(&dir).unwrap();
     let lock = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(dir.join("foreground.lock"))
+        .open(crate::common::foreground_lock(&world.home, "writer"))
         .unwrap();
     lock.try_lock().unwrap();
 

@@ -119,7 +119,9 @@ impl Backend for Linux {
         )]
         {
             let _ = (argv, env);
-            anyhow::bail!("lnk sandbox learn runs on macOS, and Linux on x86_64 and arm64")
+            Err(link_format::refused(anyhow::anyhow!(
+                "lnk sandbox learn runs on macOS, and Linux on x86_64 and arm64"
+            )))
         }
     }
 

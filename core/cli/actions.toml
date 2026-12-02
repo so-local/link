@@ -212,10 +212,58 @@ fail = ["core.module.list", "core.module.add"]
 [actions."core.module.show".args]
 module = { type = "string", description = "The module, as `lnk module list` names it", required = true, x-link-cli = { position = 1 } }
 
+[actions."core.output.get"]
+description = """
+Get one output setting's value, as it applies now
+
+`lnk output get width` prints the line width: a number of columns, or
+off. A variable that's set wins over the settings file.
+"""
+role = "secondary"
+docs = "/config/output#get-one-setting"
+output = "output"
+next = ["core.output.list", "core.output.set"]
+fail = ["core.output.list"]
+
+[actions."core.output.get".args]
+setting = { shape = "output-key", description = "The setting: color, emphasis, links, symbols or width", required = true, x-link-cli = { position = 1 } }
+
+[actions."core.output.list"]
+description = """
+List how output looks: each output setting, its value, and where the
+value comes from: Link's default, the settings file, or a variable
+"""
+role = "primary"
+docs = "/config/output#list-the-settings"
+default = true
+output = "output-settings"
+next = ["core.output.set", "core.output.get"]
+fail = ["core.location.list"]
+
+[actions."core.output.set"]
+description = """
+Set one output setting in your settings file
+
+`lnk output set width 100` stops output at 100 columns, and `lnk output
+set width off` at the terminal's edge. `color`, `emphasis` and `links`
+take auto, always or never, and `symbols` takes emoji, plain or none.
+"""
+role = "secondary"
+docs = "/config/output#set-a-setting"
+output = "core.report"
+next = ["core.output.list"]
+fail = ["core.output.list", "core.location.list"]
+
+[actions."core.output.set".args]
+setting = { shape = "output-key", description = "The setting: color, emphasis, links, symbols or width", required = true, x-link-cli = { position = 1 } }
+value = { type = "string", description = "Its new value: auto, always or never; emoji, plain or none; or a number of columns or off", required = true, x-link-cli = { position = 2 } }
+
 [actions."core.variable.list"]
 description = "List command environment variable names and descriptions, optionally for one command, without reading their values"
 role = "primary"
 docs = "/config/variables#list-a-commands-variables"
+next = ["core.output.list"]
+fail = ["core.module.list"]
 
 [actions."core.variable.list".args]
 command = { type = "array", items = { type = "string" }, description = "Command words to inspect, such as agent start; omit to list all command declarations", x-link-cli = { position = 1 } }

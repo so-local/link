@@ -138,7 +138,7 @@ fn an_agent_in_a_terminal_is_seen_and_stopped() {
     );
     // Each line in the file is a record with its time and the agent's
     // ID; Link's own as the harness wrote it.
-    let log = read(&home.join(".lnk/safe/agents/main/logs/fake.log"));
+    let log = read(&home.join(".lnk/data/agents/main/logs/fake.log"));
     let records: Vec<serde_json::Value> = log
         .lines()
         .map(|line| serde_json::from_str(line).unwrap_or_else(|_| panic!("{line}")))
@@ -178,7 +178,7 @@ fn an_agent_in_a_terminal_is_seen_and_stopped() {
     // Its start timed until its health check answered, as a service's is,
     // and its stop until its terminal's process was gone (X4).
     let times = home
-        .join(".lnk/safe/agents/main")
+        .join(".lnk/data/agents/main/logs")
         .join(link_measure_contract::client::TIMES);
     link_test_kit::wait::eventually(
         "its start's time",

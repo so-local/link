@@ -646,7 +646,8 @@ fn store_bridge(dir: &Path, binding: &Binding) -> link_store_contract::store::Br
             &link_store_contract::store::BRIDGE_LIMITS,
             &AtomicBool::new(false),
             move |who: &Identity, request: link_store_contract::store::Request| {
-                link_store_contract::store::file::Folder::at(&kept, &who.agent)?.answer(&request)
+                link_store_contract::store::file::Folder::at(&kept, &kept, &who.agent)?
+                    .answer(&request)
             },
         )
     });

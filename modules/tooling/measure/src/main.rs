@@ -64,7 +64,10 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
                 about: "what your agents and this machine used, as the watcher kept it, and its \
                         settings"
                     .into(),
-                paths: vec![settings::dir().map_err(settings::unusable)?],
+                paths: vec![
+                    settings::dir().map_err(settings::unusable)?,
+                    settings::data_dir().map_err(settings::unusable)?,
+                ],
                 keys: vec![],
                 first: String::new(),
                 // Numbers, but for an export's header (a key) in its settings.
@@ -208,7 +211,7 @@ fn job() -> Result<Job, Report> {
             ("PATH".into(), "/usr/bin:/bin:/usr/sbin:/sbin".into()),
         ]),
         workdir: home,
-        log: settings::dir()
+        log: settings::data_dir()
             .map_err(settings::unusable)?
             .join("watch.log"),
     })

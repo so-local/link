@@ -56,7 +56,7 @@ fn two_writers_of_one_process_never_swap() {
         }
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
     });
-    let folder = root.join("main/own/chats/telegram-43");
+    let folder = root.join("main/data/chats/telegram-43");
     assert_eq!(
         store
             .lease(&Held::root(&folder, false).unwrap().unwrap())
@@ -75,7 +75,7 @@ fn a_lapsed_lease_is_taken_once() {
     let store = Files::new(agents);
     let main = Agent::new("main").unwrap();
     let thread = Thread::new("telegram:42").unwrap();
-    let folder = root.join("main/own/chats/telegram-42");
+    let folder = root.join("main/data/chats/telegram-42");
     for round in 0..100 {
         std::fs::create_dir_all(&folder).unwrap();
         let crashed = Lease {

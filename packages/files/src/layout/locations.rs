@@ -44,7 +44,6 @@ locations!(
     Boxes,
     Drive,
     Archive,
-    Logs,
     Safe,
     Marker,
     Settings,
@@ -107,6 +106,7 @@ locations!(
     Installations,
     SharedBridges,
     Jobs,
+    EnvLogs,
     MeasureLog,
     Boxes,
     BoxMachines,
@@ -122,6 +122,7 @@ locations!(
     Approvals,
     Sandboxes,
     SandboxGrants,
+    SandboxRuns,
     Secrets,
     Update,
     StoreScratch,
@@ -132,6 +133,8 @@ locations!(
     Releases,
     Artifacts,
     HarnessMeasureLog,
+    Logs,
+    MeasureData,
     CoreProgram,
     Modules,
     Services,
@@ -220,6 +223,9 @@ locations!(
     Bridges,
     Checks,
     Sandbox,
+    SandboxTraffic,
     MemorySockets,
-    Displays
+    Displays,
+    AgentRunning,
+    Locks
 );

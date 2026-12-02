@@ -101,6 +101,7 @@ pub async fn deliver(lnk: std::process::Command, address: &Address) -> anyhow::R
 /// "held"}`).
 fn answered(out: &[u8]) -> anyhow::Result<String> {
     let said: serde_json::Value =
+        // Not a refusal: the output of Link's own command that Link can't read.
         serde_json::from_slice(out).context("reading lnk agent chat send --team --json")?;
     said["answer"]
         .as_str()

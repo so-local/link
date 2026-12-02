@@ -90,7 +90,7 @@ A claimed operation remains tracked until its source confirms Applied or Failed.
 
 ### Protected Transactions
 
-The machine store is `~/.lnk/safe/approvals/`, outside runtime mounts. Request creation, responses, expiry, claims and event commits use an exclusive directory lock. Work, input, receipt and cursor observations use a shared lock without rewriting state. Writes sync a private temporary file, atomically rename it and sync the directory, so every write is a new file. Unknown versions, malformed data and linked state fail closed. The library reads no legacy question files or approval callbacks.
+The machine store is `~/.lnk/safe/link/approvals/`, outside runtime mounts. Request creation, responses, expiry, claims and event commits use an exclusive directory lock. Work, input, receipt and cursor observations use a shared lock without rewriting state. Writes sync a private temporary file, atomically rename it and sync the directory, so every write is a new file. Unknown versions, malformed data and linked state fail closed. The library reads no legacy question files or approval callbacks.
 
 ### Idempotency and Limits
 

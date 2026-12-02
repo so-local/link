@@ -41,7 +41,10 @@ pub fn call_as<Q: Serialize, A: DeserializeOwned>(
 ) -> anyhow::Result<A> {
     let output = run(kind, command, request, Stdio::inherit())?;
     if !output.status.success() {
-        bail!("lnk-{kind} {command} failed (above)");
+        return Err(link_format::child_failed(
+            output.status,
+            anyhow::anyhow!("lnk-{kind} {command} failed (above)"),
+        ));
     }
     serde_json::from_slice(&output.stdout)
         .within(format!("reading what lnk-{kind} {command} printed"))
@@ -136,7 +139,10 @@ fn shown<A: DeserializeOwned>(
         if lacks_command(&said) {
             return Err(NoCommand.into());
         }
-        bail!("lnk-{kind} {command} failed (above)");
+        return Err(link_format::child_failed(
+            output.status,
+            anyhow::anyhow!("lnk-{kind} {command} failed (above)"),
+        ));
     }
     serde_json::from_slice(&output.stdout)
         .within(format!("reading what lnk-{kind} {command} printed"))

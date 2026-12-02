@@ -241,16 +241,16 @@ fn a_linked_folder_of_the_prompt_is_left_out() {
     std::os::unix::fs::symlink(root.join("own-moved"), &own).unwrap();
     assert!(store.instruction(&main, standing).is_err());
     assert!(store.skills(&main).is_err());
-    assert!(
-        store
-            .append(
-                &main,
-                &Thread::new("telegram:42").unwrap(),
-                &said(1, "Hi"),
-                &[]
-            )
-            .is_err()
-    );
+    // A conversation's events are in its data, kept; its copy is never
+    // written through the link.
+    store
+        .append(
+            &main,
+            &Thread::new("telegram:42").unwrap(),
+            &said(1, "Hi"),
+            &[],
+        )
+        .unwrap();
     assert!(!root.join("own-moved/chats").exists());
     let _ = std::fs::remove_dir_all(&root);
 }

@@ -4,11 +4,11 @@
 
 An installation is Local Link under one OS user, and the machine it runs
 on is hardware. Local Link writes the installation's stable ID and name
-in `~/.lnk/safe/installation.toml` the first time it needs them, readable
+in `~/.lnk/safe/link/installation.toml` the first time it needs them, readable
 only by you (600).
 
 ```toml
-# ~/.lnk/safe/installation.toml
+# ~/.lnk/safe/link/installation.toml
 id = "a1b2c3d4e5f6"
 name = "mac"
 ```

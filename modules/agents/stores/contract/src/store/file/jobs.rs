@@ -56,7 +56,7 @@ pub(super) fn mark_of(schedule: &Dir) -> anyhow::Result<u64> {
 impl Folder {
     /// The agent's `schedule/`, made if it isn't there.
     pub(super) fn schedule(&self) -> anyhow::Result<Dir> {
-        self.root
+        self.data
             .walk(&self.schedule, true)?
             .context("the agent's schedule folder")
     }
@@ -72,7 +72,7 @@ impl Folder {
         let (folder, name) = job_file(place, id.unwrap_or_default())?;
         let schedule = match make {
             true => self.schedule()?,
-            false => match self.root.walk(&self.schedule, false)? {
+            false => match self.data.walk(&self.schedule, false)? {
                 Some(schedule) => schedule,
                 None => return Ok(None),
             },

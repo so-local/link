@@ -230,6 +230,7 @@ fn try_main(out: &mut Out) -> anyhow::Result<Done> {
             folder,
             state,
             agent: own,
+            data,
         }) => {
             let me = std::env::current_exe().context("finding this program")?;
             // The agent's opinions, from its spec, when Link gives them.
@@ -241,6 +242,7 @@ fn try_main(out: &mut Out) -> anyhow::Result<Done> {
                 folder: folder.clone(),
                 index: Some(state.join(INDEX)),
                 agent_folder: own.clone(),
+                agent_data: data.clone(),
                 embed: model.clone(),
                 tokens: spec.tokens.and_then(|n| u16::try_from(n).ok()),
                 embed_url: None,

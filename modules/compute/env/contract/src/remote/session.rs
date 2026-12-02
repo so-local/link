@@ -224,6 +224,7 @@ impl Session {
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
         let mut child = command.spawn().within("running lnk box run")?;
+        // Not a refusal: the pipe was requested a line above, so it's there.
         let mut input = child.stdin.take().within("no input to lnk box run")?;
         // What it's given is sealed to the key that run of `lnk env here`
         // made and said, so the stream carries none of it readable.
@@ -241,6 +242,7 @@ impl Session {
                 }
                 let _ = child.wait();
                 let said = clean(said.trim());
+                // Not a refusal: the program Link started failed to announce itself.
                 bail!(
                     "lnk env here: {err:#}{}",
                     match said.is_empty() {

@@ -98,13 +98,13 @@ fn proposed_here() -> link_harness_wire::evidence::Evidence {
     }))
 }
 
-/// Its `link:main` chat: a message, then the evidence of a call
-/// proposed in work this machine names.
+/// Its `link:main` chat, in its data: a message, then the evidence of a
+/// call proposed in work this machine names.
 fn a_chat(home: &Path, name: &str) {
     let chat = home
-        .join("Link/Agents")
+        .join(".lnk/data/agents")
         .join(name)
-        .join("agent/chats/link-main");
+        .join("chats/link-main");
     std::fs::create_dir_all(&chat).unwrap();
     let said =
         serde_json::json!({"seq": 1, "role": "user", "text": "Hi", "at": "2026-11-20T09:00:00Z"});
@@ -183,7 +183,7 @@ fn an_exported_agent_is_imported_as_a_new_agent_without_its_secrets() {
     // Its chat whole, each event read as it was written, the work it was
     // proposed in none: what named this machine's stayed here.
     let log =
-        std::fs::read_to_string(there.join("Link/Agents/mine/agent/chats/link-main/events.jsonl"))
+        std::fs::read_to_string(there.join(".lnk/data/agents/mine/chats/link-main/events.jsonl"))
             .unwrap();
     let events: Vec<serde_json::Value> = log
         .lines()
@@ -204,7 +204,7 @@ fn an_exported_agent_is_imported_as_a_new_agent_without_its_secrets() {
     assert_eq!(evidence, expected);
     // Here, its chat is as it was.
     let kept =
-        std::fs::read_to_string(here.join("Link/Agents/coder/agent/chats/link-main/events.jsonl"))
+        std::fs::read_to_string(here.join(".lnk/data/agents/coder/chats/link-main/events.jsonl"))
             .unwrap();
     assert!(kept.contains(ID), "{kept}");
     // In its kind's list, by its new name.

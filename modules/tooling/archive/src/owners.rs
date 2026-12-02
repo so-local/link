@@ -10,7 +10,6 @@ use anyhow::Context;
 use link_archive::{Adopted, Missing, Owner, Owners, Replaced, Running, ThingFolders};
 use link_archive_contract as contract;
 use link_core::answers::Answerer;
-use link_files::layout::map::Entry;
 
 /// A kind's owner, by its module's answers.
 pub struct Asked {
@@ -43,7 +42,7 @@ fn thing(folders: &ThingFolders) -> contract::Thing {
         folders: folders
             .folders
             .iter()
-            .map(|(home, path)| (Entry::Home(*home).name(), path.clone()))
+            .map(|(entry, path)| (entry.name(), path.clone()))
             .collect(),
     }
 }

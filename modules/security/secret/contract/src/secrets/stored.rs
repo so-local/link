@@ -205,11 +205,12 @@ impl Store {
         // A value is written by the serializer, so it can't add a line.
         let text = Secret::new(link_files::saved::print(secrets).context("writing the secrets")?);
         let bytes = text.expose().as_bytes();
-        ensure!(
-            bytes.len() <= STORE_MAX,
-            "the secrets kept would be over {} MB: delete some with lnk secret delete first",
-            STORE_MAX >> 20
-        );
+        if bytes.len() > STORE_MAX {
+            return Err(link_format::refused(anyhow::anyhow!(
+                "the secrets kept would be over {} MB: delete some with lnk secret delete first",
+                STORE_MAX >> 20
+            )));
+        }
         (if keeper::running_as_keeper() {
             at_rest::write(&self.file, bytes)
         } else {
@@ -221,7 +222,7 @@ impl Store {
     /// Its lock, held while it's read, changed and written back, so two
     /// at once never lose one's secret: let go when it's dropped.
     pub(super) fn lock(&self) -> anyhow::Result<std::fs::File> {
-        link_files::lock_file(&self.file.with_extension("toml.lock"))
+        link_files::lock_of(&self.file)
     }
 }
 
@@ -474,18 +475,19 @@ pub(super) fn parse(text: &str) -> anyhow::Result<Secrets> {
                     .filter(|k| !["retired", "entry", "left", "schema"].contains(k))
                     .collect();
                 if !named.is_empty() {
-                    bail!(
+                    return Err(link_format::refused(anyhow::anyhow!(
                         "it keeps secrets by their names, as an earlier lnk did, which this one \
                          doesn't read: remove it, then add your secrets again with lnk secret \
                          create, and start what keeps its own again{}",
                         left_by_names(&named)
-                    );
+                    )));
                 }
             }
             let line = err
                 .span()
                 .map(|span| format!("line {}: ", text[..span.start].matches('\n').count() + 1))
                 .unwrap_or_default();
+            // Not a refusal: a file Link wrote that it can no longer read.
             bail!("{line}not as lnk secret create writes it");
         }
     };

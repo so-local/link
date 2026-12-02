@@ -76,11 +76,12 @@ impl<'a> Opened<'a> {
         let meta = input
             .metadata()
             .within(format!("reading {}", file.display()))?;
-        ensure!(
-            meta.is_file(),
-            "{} isn't a file: lnk box copy copies files (a folder: tar it first, and copy that)",
-            file.display()
-        );
+        if !meta.is_file() {
+            return Err(link_format::refused(anyhow::anyhow!(
+                "{} isn't a file: lnk box copy copies files (a folder: tar it first, and copy that)",
+                file.display()
+            )));
+        }
         #[cfg(unix)]
         let mode = std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o777;
         #[cfg(not(unix))]
@@ -252,12 +253,14 @@ pub fn open_unlinked(
         };
         folder = match opened {
             Ok(next) => next,
-            Err(err) if matches!(err.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)) => bail!(
-                "{} is a link, or no folder, on the way to {}: lnk box copy never follows one \
-                 (copy the file by its own path)",
-                on_the_way.display(),
-                file.display()
-            ),
+            Err(err) if matches!(err.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)) => {
+                return Err(link_format::refused(anyhow::anyhow!(
+                    "{} is a link, or no folder, on the way to {}: lnk box copy never follows one \
+                     (copy the file by its own path)",
+                    on_the_way.display(),
+                    file.display()
+                )));
+            }
             Err(err) => return Err(err).within(reading()),
         };
     }
@@ -271,19 +274,21 @@ pub fn open_unlinked(
             // else on the disk, as a link would be.
             let meta = opened.metadata().within(reading())?;
             if meta.is_file() && std::os::unix::fs::MetadataExt::nlink(&meta) > 1 {
-                bail!(
+                return Err(link_format::refused(anyhow::anyhow!(
                     "{} has another name (a hard link): lnk box copy copies only a file with \
                      one (copy it to a new file first, and copy that)",
                     file.display()
-                );
+                )));
             }
             Ok(opened)
         }
-        Err(err) if err.raw_os_error() == Some(libc::ELOOP) => bail!(
-            "{} is a link: lnk box copy copies files, never a link's target (copy the file it \
+        Err(err) if err.raw_os_error() == Some(libc::ELOOP) => {
+            Err(link_format::refused(anyhow::anyhow!(
+                "{} is a link: lnk box copy copies files, never a link's target (copy the file it \
              points to by its own path)",
-            file.display()
-        ),
+                file.display()
+            )))
+        }
         Err(err) => Err(err).within(reading()),
     }
 }

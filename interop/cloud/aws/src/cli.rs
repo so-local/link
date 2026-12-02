@@ -19,7 +19,7 @@ impl Cli {
     /// `program` (`aws`, `gcloud`) as found by [`find`], acting with `env`.
     pub fn new(program: &str, env: BTreeMap<String, Secret>) -> anyhow::Result<Self> {
         let Some(path) = find(program) else {
-            bail!(
+            return Err(link_format::refused(anyhow::anyhow!(
                 "Link on {} needs its CLI, {program}, which isn't installed: \
                  lnk cloud connect {} installs it, or {}",
                 if program == "aws" {
@@ -33,7 +33,7 @@ impl Cli {
                     _ =>
                         "https://cloud.google.com/sdk/docs/install (or brew install --cask google-cloud-sdk)",
                 }
-            );
+            )));
         };
         Ok(Self { program: path, env })
     }

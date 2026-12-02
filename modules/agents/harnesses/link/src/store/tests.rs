@@ -23,6 +23,7 @@ fn world(name: &str) -> (PathBuf, Agents) {
             Folder {
                 home: root.join(agent).join("files"),
                 agent: root.join(agent).join("own"),
+                data: root.join(agent).join("data"),
             },
         );
     }

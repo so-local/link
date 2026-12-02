@@ -77,11 +77,13 @@ pub fn list_boxes(here: bool) -> anyhow::Result<Vec<link_box_contract::Listed>> 
         .stdin(std::process::Stdio::null())
         .output()
         .within("running lnk box list")?;
+    // Not a refusal: a program Link ran failed, and its own words follow.
     ensure!(
         output.status.success(),
         "lnk box list failed: {}",
         clean(String::from_utf8_lossy(&output.stderr).trim())
     );
+    // Not a refusal: the output of a program Link ran is unreadable.
     serde_json::from_slice(&output.stdout).within("reading lnk box list --json")
 }
 

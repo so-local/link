@@ -4,20 +4,14 @@
 /// The most of a turn's calls shown at once, its latest.
 const CALLS_SHOWN: usize = 8;
 
-/// What an answer being written shows: the tools it called so far, a
-/// line each (`› file read: notes/plan.md`), its latest [`CALLS_SHOWN`],
-/// then its answer so far. The whole answer, once done, shows the answer
-/// alone, or below every call where they're kept ([`kept`]).
-pub(super) fn activity(
-    called: &[crate::connection::acp::client::Call],
-    answer: &str,
-    look: &crate::connection::acp::client::Look,
-) -> String {
-    above(
-        &called[called.len().saturating_sub(CALLS_SHOWN)..],
-        answer,
-        look,
-    )
+/// What an answer being written shows on a chat service: the tools it
+/// called so far, a line each (`› file read: notes/plan.md`), its latest
+/// [`CALLS_SHOWN`], then its text so far. The whole answer, once done,
+/// shows the text alone, or below every call where they're kept
+/// ([`kept`]).
+pub fn shown(progress: &crate::Progress) -> String {
+    let calls = &progress.calls[progress.calls.len().saturating_sub(CALLS_SHOWN)..];
+    joined(calls, &progress.text)
 }
 
 /// A finished answer whose calls are kept: every one, a line each, above it.
@@ -35,13 +29,16 @@ fn above(
     answer: &str,
     look: &crate::connection::acp::client::Look,
 ) -> String {
-    if called.is_empty() {
-        return answer.to_string();
-    }
     let lines: Vec<String> = called.iter().map(|call| line(call, look)).collect();
-    match answer.is_empty() {
-        true => lines.join("\n"),
-        false => format!("{}\n\n{answer}", lines.join("\n")),
+    joined(&lines, answer)
+}
+
+/// Call `lines`, one a line, above `text`.
+fn joined(lines: &[String], text: &str) -> String {
+    match (lines.is_empty(), text.is_empty()) {
+        (true, _) => text.to_string(),
+        (false, true) => lines.join("\n"),
+        (false, false) => format!("{}\n\n{text}", lines.join("\n")),
     }
 }
 
@@ -49,7 +46,7 @@ fn above(
 /// works on where it said, on one line, at most
 /// [`crate::constants::CALL_LINE_MAX`] characters after its mark, cut
 /// with `…`.
-fn line(
+pub(super) fn line(
     call: &crate::connection::acp::client::Call,
     look: &crate::connection::acp::client::Look,
 ) -> String {
@@ -97,7 +94,11 @@ mod tests {
     fn calls_show_above_the_answer() {
         let paths: Vec<String> = (0..10).map(|n| format!("notes/{n}.md")).collect();
         let called: Vec<Call> = paths.iter().map(|p| call("file read", Some(p))).collect();
-        let shown = activity(&called, "Done.", &links());
+        let progress = |calls: &[Call], text: &str| crate::Progress {
+            calls: calls.iter().map(|c| line(c, &links())).collect(),
+            text: text.into(),
+        };
+        let shown = shown(&progress(&called, "Done."));
         assert!(shown.starts_with("› file read: notes/2.md\n"), "{shown}");
         assert!(
             shown.ends_with("› file read: notes/9.md\n\nDone."),
@@ -107,9 +108,9 @@ mod tests {
         let kept = kept(&called, "Done.", &links());
         assert!(kept.starts_with("› file read: notes/0.md\n"), "{kept}");
         assert_eq!(kept.matches("› ").count(), called.len());
-        assert_eq!(activity(&[], "Done.", &links()), "Done.");
+        assert_eq!(super::shown(&progress(&[], "Done.")), "Done.");
         assert_eq!(
-            activity(&called[..1], "", &links()),
+            super::shown(&progress(&called[..1], "")),
             "› file read: notes/0.md"
         );
     }

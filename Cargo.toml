@@ -106,6 +106,7 @@ members = [
     "packages/interactions/contract",
     "packages/keychain",
     "packages/machine",
+    "packages/markdown",
     "packages/policy",
     "packages/principal",
     "packages/runtime",
@@ -230,6 +231,7 @@ link-interactions-contract = { path = "packages/interactions/contract" }
 link-keychain = { path = "packages/keychain" }
 link-machine = { path = "packages/machine" }
 link-manual = { path = "modules/tooling/manual" }
+link-markdown = { path = "packages/markdown" }
 link-mcp = { path = "modules/agents/tools/mcp" }
 link-measure = { path = "modules/tooling/measure" }
 link-measure-contract = { path = "modules/tooling/measure/contract" }

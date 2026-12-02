@@ -392,9 +392,10 @@ scheduler so no job fires twice.
 <!-- tool:keeps -->
 ## What Scheduler Keeps
 
-Scheduler keeps its jobs in the agent's own folder,
-`~/Link/Agents/<agent>/agent/schedule`, so a restart or a move of the
-agent loses nothing. [Agent Files](../../../../../../agent/docs/agents/state/files.md#memory-and-tools)
+Scheduler keeps its jobs in the agent's data,
+`~/.lnk/data/agents/<agent>/schedule`, with its locks, so a restart or a
+move of the agent loses nothing. No person reads them: the agent's
+specification sets each schedule, and [`lnk agent`](../../../../../../agent/docs/agents/README.md#agents) commands show them. [Agent Files](../../../../../../agent/docs/agents/state/files.md#memory-and-tools)
 lists what else it keeps.
 
 <!-- docs-tree:start -->

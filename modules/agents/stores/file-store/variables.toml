@@ -6,6 +6,14 @@ access = ["read"]
 context = "runtime"
 
 [[uses]]
+name = "LNK_STORE_DATA"
+access = ["read"]
+context = "runtime"
+
+[[uses]]
 name = "LNK_STORE_AGENT"
 access = ["read"]
 context = "runtime"
+
+[readers]
+"dir" = "The agent's own folder and its data, by `LNK_STORE_DIR` and `LNK_STORE_DATA`."

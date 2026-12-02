@@ -169,8 +169,8 @@ fn aside_in(root: &Path, name: &str) -> anyhow::Result<PathBuf> {
 
 /// Puts aside `folder`'s own folder, and its Home where `home` (it's the
 /// agent's, not one you chose), each as it's named in an agent's folder
-/// (`home`, `agent`), in one folder ([`aside`]); returns where, or none
-/// when neither is there.
+/// (`home`, `agent`), and its data's state as `data`, in one folder
+/// ([`aside`]); returns where, or none when none is there.
 fn keep_folder(
     name: &str,
     folder: &link_agent_contract::folder::Folder,
@@ -192,7 +192,8 @@ fn keep_folder(
     .filter(|(path, _, keep)| *keep && path.exists())
     .map(|(path, as_named, _)| (path, as_named))
     .collect();
-    if parts.is_empty() {
+    let state = data_state(&folder.data)?;
+    if parts.is_empty() && state.is_empty() {
         return Ok(None);
     }
     let to = aside(name)?;
@@ -204,12 +205,47 @@ fn keep_folder(
             to.display()
         ))?;
     }
+    if !state.is_empty() {
+        let data = to.join(link_agent_contract::folder::DATA);
+        link_files::create_private_dir(&data)?;
+        for path in state {
+            let named = path.file_name().within("a folder of its data")?;
+            std::fs::rename(&path, data.join(named)).within(format!(
+                "moving {} to {}",
+                path.display(),
+                data.display()
+            ))?;
+        }
+    }
     Ok(Some(to))
 }
 
+/// What of an agent's data `data` is its state: each entry but its
+/// harnesses' homes and the rest it keeps only while it runs
+/// ([`link_files::layout::agent_runtime_folders`]), which keep
+/// credentials and sign-ins.
+fn data_state(data: &Path) -> anyhow::Result<Vec<PathBuf>> {
+    let runtime = link_files::layout::agent_runtime_folders();
+    let entries = match std::fs::read_dir(data) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err).within(format!("reading {}", data.display())),
+    };
+    let mut state = Vec::new();
+    for entry in entries {
+        let entry = entry.within(format!("reading {}", data.display()))?;
+        let name = entry.file_name();
+        if !runtime.iter().any(|r| name == std::ffi::OsStr::new(r)) {
+            state.push(entry.path());
+        }
+    }
+    state.sort();
+    Ok(state)
+}
+
 /// The folder agent `note` left here, if it's kept: as [`clear`] put it
-/// aside the day it left (the latest of that day's), its Home and its
-/// own folder in it.
+/// aside the day it left (the latest of that day's), its Home, its own
+/// folder and its data's state in it.
 pub fn kept_files(note: &Note) -> Option<link_agent_contract::folder::Folder> {
     let base = format!("{}-{}", note.name, date(note.at));
     let kept = std::fs::read_dir(files_dir())
@@ -225,7 +261,11 @@ pub fn kept_files(note: &Note) -> Option<link_agent_contract::folder::Folder> {
         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
         .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok())?
         .path();
-    Some(link_agent_contract::folder::Folder::new(&kept, None))
+    Some(link_agent_contract::folder::Folder::new(
+        &kept,
+        &kept.join(link_agent_contract::folder::DATA),
+        None,
+    ))
 }
 
 /// What of an agent's own files folder [`clear`] keeps: never its
@@ -509,7 +549,8 @@ fn clear(agent: &Settings, kept: Kept) -> anyhow::Result<Cleared> {
         _ => {}
     }
     let _ = std::fs::remove_dir_all(agent.wires());
-    // Its harness homes: memory, conversations, settings and keys.
+    // Its data, but for its state set aside: its harnesses' homes, with
+    // their settings and keys, and the rest it kept while it ran.
     match remove_owned(&[link_files::layout::Hidden::AgentData.path()], &agent.name) {
         Ok(homes) => left.extend(homes),
         Err(err) => left.push(format!("{err:#}")),

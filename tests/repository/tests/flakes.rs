@@ -30,3 +30,17 @@ fn every_flake_written_down_names_a_test_here() {
     let problems = link_repository_check::flakes::problems(&text, &packages);
     assert!(problems.is_empty(), "flakes.toml:\n{}", problems.join("\n"));
 }
+
+/// The release runs these tests, so a flaky one blocks it: a flake met
+/// here is fixed at its cause, never listed.
+#[test]
+fn the_public_workspace_keeps_no_flakes() {
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let text = std::fs::read_to_string(here.join("flakes.toml")).unwrap();
+    let listed: link_repository_check::flakes::Flakes = toml::from_str(&text).unwrap();
+    let tests: Vec<&str> = listed.flakes.iter().map(|f| f.test.as_str()).collect();
+    assert!(
+        tests.is_empty(),
+        "flakes.toml lists {tests:?}: fix each at its cause and take it out"
+    );
+}

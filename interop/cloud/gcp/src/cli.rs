@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-use anyhow::bail;
+use anyhow::{anyhow, bail};
 use link_cloud_contract::Account;
 
 /// A cloud CLI, acting as one account.
@@ -33,7 +33,7 @@ impl Cli {
             env.insert(crate::connect::OVERRIDE.into(), file);
         }
         let Some(path) = find(program) else {
-            bail!(
+            return Err(link_format::refused(anyhow!(
                 "Link on {} needs its CLI, {program}, which isn't installed: \
                  lnk cloud connect {} installs it, or {}",
                 if program == "aws" {
@@ -47,7 +47,7 @@ impl Cli {
                     _ =>
                         "https://cloud.google.com/sdk/docs/install (or brew install --cask google-cloud-sdk)",
                 }
-            );
+            )));
         };
         // A saved SDK token-file or impersonation setting takes precedence
         // over credential_file_override, and a signed-in login over this
@@ -263,10 +263,11 @@ pub struct Gcp {
 
 impl Gcp {
     pub fn new(account: &Account, zone: Option<&str>) -> anyhow::Result<Self> {
-        let project = account
-            .project
-            .clone()
-            .within("the gcp account has no project: lnk cloud connect gcp --project <id>")?;
+        let project = account.project.clone().ok_or_else(|| {
+            link_format::refused(anyhow!(
+                "the gcp account has no project: lnk cloud connect gcp --project <id>"
+            ))
+        })?;
         let zone = zone
             .map(str::to_string)
             .or_else(|| Some(account.place.clone()).filter(|p| !p.is_empty()))

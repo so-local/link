@@ -1,5 +1,6 @@
 //! The reserved discovery request runs before a module's operational startup.
 
+use anyhow::anyhow;
 use link_format::WithinExt;
 
 pub use link_component::{Component, Dependency, Kind, Resolved, Value};
@@ -210,10 +211,13 @@ pub fn check_requirements(
             continue;
         };
         match target {
-            Dependency::Module { id, .. } => anyhow::ensure!(
-                crate::find_module(id).is_some(),
-                "{command} requires the {id} module; run lnk module add {id}"
-            ),
+            Dependency::Module { id, .. } => {
+                if crate::find_module(id).is_none() {
+                    return Err(link_format::refused(anyhow!(
+                        "{command} requires the {id} module; run lnk module add {id}"
+                    )));
+                }
+            }
             Dependency::Capability { id, min_abi } => probe_capability(id, min_abi.unwrap_or(1))
                 .map_err(|e| anyhow::anyhow!("{command}: {e:#}"))?,
             Dependency::External { id, .. } if id == "bubblewrap" => anyhow::ensure!(

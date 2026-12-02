@@ -235,7 +235,7 @@ A qualifying answer is returned in full to the requester and requires clarificat
 
 ### Shared Decisions
 
-The owner's protected store is `~/.lnk/safe/approvals/`. Every surface, including a native dialog shown alone, submits through the same engine. A request has a permanent ID and a separate expiring response code. `lnk sandbox question list` displays full review and the code for `lnk sandbox answer`. The [interaction store](../../../../../../../packages/interactions/docs/more/libraries/interactions/interactions.md) serializes the first valid response, single-use dispatch claim and source outcome.
+The owner's protected store is `~/.lnk/safe/link/approvals/`. Every surface, including a native dialog shown alone, submits through the same engine. A request has a permanent ID and a separate expiring response code. `lnk sandbox question list` displays full review and the code for `lnk sandbox answer`. The [interaction store](../../../../../../../packages/interactions/docs/more/libraries/interactions/interactions.md) serializes the first valid response, single-use dispatch claim and source outcome.
 
 ### Owner's Chats
 

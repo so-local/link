@@ -16,7 +16,8 @@ description = """
 Print how to serve the folder, the agent's Home or a team's shared
 folder, as JSON: an MCP server over stdio, keeping what it keeps (its
 index, its database) in <state>, and reading the agent's conversations
-and skills in its own folder <agent> where it's given. Its opinions are
+and skills in its own folder <agent> where it's given, with what it keeps
+of its conversations (their events) in its data, --data. Its opinions are
 the agent's specification's, from LNK_MEMORY_SPEC; where LNK_MEMORY_NOTES names
 the agent's notes, it may serve remember too, writing them.
 """
@@ -25,6 +26,7 @@ output = "launch"
 
 [actions."memory.launch.show".args]
 agent = { type = "string", x-link-path = true, description = "The agent's own folder, its conversations and skills there", x-link-cli = { position = 3 } }
+data = { type = "string", x-link-path = true, description = "The agent's data, its conversations' events there [default: its own folder]" }
 folder = { type = "string", x-link-path = true, description = "The folder it serves: the agent's Home", required = true, x-link-cli = { position = 1 } }
 state = { type = "string", x-link-path = true, description = "The folder its index is kept in", required = true, x-link-cli = { position = 2 } }
 

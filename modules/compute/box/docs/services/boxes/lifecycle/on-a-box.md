@@ -10,7 +10,7 @@ What says a machine is a box, and what it holds once it's made.
 
 ### A box's ID and name
 
-They're in the box's `~/.lnk/safe/installation.toml`, written by `lnk box create`
+They're in the box's `~/.lnk/safe/link/installation.toml`, written by `lnk box create`
 over SSH before `lnk` first runs there, never in the first boot's
 metadata, and in its tags.
 

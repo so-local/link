@@ -14,7 +14,7 @@
 
 use std::{collections::VecDeque, time::Duration};
 
-use anyhow::Context;
+use anyhow::{Context, anyhow};
 use link_connection_contract::{self as connection, Bridge};
 use serde_json::Value;
 use tokio::sync::mpsc;
@@ -65,7 +65,9 @@ pub async fn share(sharing: connection::Sharing) -> anyhow::Result<connection::S
     };
     tokio::select! {
         result = tokio::time::timeout(Duration::from_secs(sharing.wait_secs), accepting) =>
-            result.context("the code expired; run lnk agent share add slack again")?,
+            result.map_err(|err| link_format::refused(anyhow!(
+                "the code expired; run lnk agent share add slack again: {err:#}"
+            )))?,
         () = listen(&settings, &[], queue) => anyhow::bail!("Slack stopped listening"),
     }
 }
@@ -470,7 +472,7 @@ impl Message {
         if let Some(working) = &working {
             bot.react("reactions.add", self, working).await;
         }
-        let (progress, mut seen) = tokio::sync::watch::channel(String::new());
+        let (progress, mut seen) = tokio::sync::watch::channel(connection::Progress::default());
         let thread = self.conversation();
         let name = match &self.from {
             Some(person) => Some(
@@ -496,7 +498,7 @@ impl Message {
                 _ = tick.tick() => {
                     // Told to wait: no edit until then, and the next
                     // one shows what's new by then.
-                    let so_far = seen.borrow_and_update().clone();
+                    let so_far = connection::shown(&seen.borrow_and_update());
                     if !so_far.is_empty() && every.is_some() && !bot.held() {
                         // On the way: what wasn't posted goes with the whole.
                         let _ = shown.show(bot, self, &so_far, false).await;

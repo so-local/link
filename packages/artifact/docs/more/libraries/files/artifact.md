@@ -13,7 +13,7 @@ and downloaded again; an integrity failure never publishes new bytes.
 ## Cache settings
 
 `LNK_ARTIFACT_CACHE` chooses the directory. Without it, the cache is in
-the mapped artifacts location, `~/.lnk/safe/artifacts` by default.
+the mapped artifacts location, `~/.lnk/safe/link/artifacts` by default.
 `LNK_ARTIFACT_BUDGET` is a positive byte count, defaulting to 2 GiB.
 Writers share a lock, publish whole files and evict older downloads
 within that budget. Mutable resources and build output do not belong here.

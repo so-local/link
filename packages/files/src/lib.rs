@@ -6,6 +6,8 @@ pub mod layout;
 pub mod maintenance;
 pub mod nofollow;
 pub mod reading;
+pub mod refusal;
+pub use refusal::{Refused, refused};
 pub mod saved;
 pub mod schema;
 pub mod settings;
@@ -147,6 +149,46 @@ pub fn lock_file(path: &std::path::Path) -> anyhow::Result<std::fs::File> {
         .with_context(|| format!("opening {}", path.display()))?;
     fs::lock(&file).with_context(|| format!("locking {}", path.display()))?;
     Ok(file)
+}
+
+/// Holds the lock of the file `file` until the returned file is dropped:
+/// the next to ask for it waits. The lock is [`lock_path`]'s, in the
+/// runtime folder, never beside `file`.
+pub fn lock_of(file: &std::path::Path) -> anyhow::Result<std::fs::File> {
+    lock_file(&lock_path(file)?)
+}
+
+/// Where the lock of the file `file` is: in the runtime folder's `locks`,
+/// named by the digest of `file`'s real path and then its name, so no
+/// lock is kept in a safe and every spelling of `file` finds one lock.
+/// Asking makes nothing beside `file`: a folder not made yet is named as
+/// it's spelled, made absolute.
+pub fn lock_path(file: &std::path::Path) -> anyhow::Result<PathBuf> {
+    lock_path_in(&layout::Root::Runtime.try_path()?, file)
+}
+
+/// [`lock_path`] in the runtime folder `runtime`: a test's, to hold the
+/// lock its child, given that runtime folder, asks for.
+pub fn lock_path_in(runtime: &std::path::Path, file: &std::path::Path) -> anyhow::Result<PathBuf> {
+    use anyhow::Context;
+    let name = file
+        .file_name()
+        .with_context(|| format!("{} names no file", file.display()))?;
+    let folder = file
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(std::path::Path::new("."));
+    let real = match std::fs::canonicalize(folder) {
+        Ok(real) => real,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => std::path::absolute(folder)?,
+        Err(err) => return Err(err).with_context(|| format!("finding {}", folder.display())),
+    }
+    .join(name);
+    let digest = link_digest::sha256(real.as_os_str().as_encoded_bytes());
+    let mut lock = std::ffi::OsString::from(format!("{}-", &digest[..layout::LAYOUT.locks.digest]));
+    lock.push(name);
+    lock.push(".lock");
+    Ok(layout::Runtime::Locks.at(runtime).join(lock))
 }
 
 /// A new folder in the system's temporary folder, `lnk-<name>-` and a
@@ -299,6 +341,27 @@ mod lock_tests {
         std::os::unix::fs::symlink(dir.join("elsewhere"), &link).unwrap();
         assert!(lock_file(&link).is_err());
         assert!(!dir.join("elsewhere").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A file's lock is in the runtime folder, named by the file, never
+    /// beside it, and two spellings of one file share it.
+    #[test]
+    fn a_files_lock_is_in_the_runtime_folder_whatever_its_spelling() {
+        let dir = private_temp_dir("lock-of").unwrap();
+        std::fs::create_dir(dir.join("a")).unwrap();
+        let file = dir.join("a").join("kept.toml");
+        let lock = lock_path(&file).unwrap();
+        assert!(
+            lock.starts_with(layout::Runtime::Locks.path()),
+            "{}",
+            lock.display()
+        );
+        assert!(lock.to_string_lossy().ends_with("-kept.toml.lock"));
+        assert_eq!(lock_path(&dir.join("a/../a/kept.toml")).unwrap(), lock);
+        assert_ne!(lock_path(&dir.join("kept.toml")).unwrap(), lock);
+        drop(lock_of(&file).unwrap());
+        assert_eq!(std::fs::read_dir(dir.join("a")).unwrap().count(), 0);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

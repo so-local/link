@@ -147,6 +147,14 @@ why says the cause in a sentence or two. A refusal's headline names who
 refused. A warning is a fact and its cost. A name a person typed is in
 double quotes in a report so an empty or spaced one shows.
 
+### Why does an agent's answer show only bold?
+
+An agent writes Markdown with every emphasis it knows, and the terminal
+shows it in the look. Bold stays, and inline code is bold, as a command
+is. Italic and strikethrough show as plain text, for the reasons bold is
+the only emphasis. A link's address follows its text, so a person sees
+where it goes before following it.
+
 ## Layout
 
 The same layout in every command, so a reader knows where to look.
@@ -185,12 +193,22 @@ What is about the run goes to stderr, so a pipe gets only the result:
 [`lnk box list | wc -l`](../../../../../../../modules/compute/box/docs/services/boxes/guide.md#list-your-boxes) counts boxes, not suggestions. The result is held
 to the end on stdout so the success line leads it.
 
-### Why wrap prose?
+### Why cap output at 80 columns?
 
-Prose wraps at the terminal's width or 80, whichever is less, under its own
-indent, so a paragraph reads on a narrow screen. A pipe gets it unwrapped,
-while tables use the full terminal width. A table too wide for that
-terminal shows each row as fields, keeping names and diagnostics readable.
+A line longer than about 80 characters is hard to read, and a wide
+terminal makes every line that long. Output therefore stops at
+`[output] width`, 80 columns unless a person changes it or turns it
+`off`. Every block keeps to it, tables included, so a screen reads as
+one column. A table too wide shows each row as fields, keeping names
+and diagnostics readable. A pipe gets every line whole, since a program
+reads it.
+
+### Why wrap under the value?
+
+A terminal wraps a long line at its edge, back to the first column,
+where the label or the mark is. A field's value then reads as if it
+were the next field. Link wraps a value itself, under where the value
+starts, so the labels stay a clear column of their own.
 
 ## Values
 
@@ -226,7 +244,7 @@ person tunes in `[output]`.
 
 ### Why is every setting a variable?
 
-A person chooses a setting in `~/Link/Safe/settings.toml` or in an
+A person chooses a setting in `~/Link/Safe/Link/settings.toml` or in an
 environment, so every setting is also a variable whose name is derived
 from its table and key: `[output] color` is `LNK_OUTPUT_COLOR`. The
 names come from the `Settings` type, so they never drift. Not every
@@ -274,7 +292,7 @@ issue the person pastes.
 
 ### Why does the record keep everything?
 
-The record, in `~/Link/Logs` on the person's machine, keeps the whole
+The record, in `~/.lnk/data/logs` on the person's machine, keeps the whole
 report with its paths and its causes. It is theirs, and nothing in it
 leaves unless they send it. What is made to leave is `lnk issue create`.
 

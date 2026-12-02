@@ -16,13 +16,13 @@ For a module, put output flags after its command, as in
 [`lnk agent list --json`](../../../../../modules/agents/agent/docs/agents/start/show.md#list-your-agents); the core refuses a leading `--json` instead of
 silently dropping it when it hands the invocation to the module.
 
-### `~/.lnk/safe/releases/update.json` (600)
+### `~/.lnk/safe/link/releases/update.json` (600)
 
 The latest release's version as [`lnk upgrade --check`](../../../../../docs/more/modules/guide.md#upgrade) last found it, when it
 checked, advisories affecting this version, and when each notice last
 appeared. Deleted, the next interactive command schedules a fresh check.
 
-### `~/.lnk/safe/modules/offers.toml` (600)
+### `~/.lnk/safe/link/modules/offers.toml` (600)
 
 What goes with a module that you refused (`refused`) or were told of without a
 terminal (`said`): neither is offered again. Deleted, each is offered again.
@@ -31,21 +31,21 @@ terminal (`said`): neither is offered again. Deleted, each is offered again.
 
 The core separates the machine's Home locator from the settings a person edits. Both files are readable only by you; a moved Home keeps its settings and marker together.
 
-### `~/.lnk/safe/settings.toml` (600)
+### `~/.lnk/safe/link/settings.toml` (600)
 
 This machine's settings: `id`, the identity in the Link folder's marker,
 and `noted`, programs beside `lnk` that `lnk upgrade` has said once how to
 keep updated. The folder's location is held in the shared path map,
-`~/.lnk/safe/map.toml`, rather than in this settings document.
+`~/.lnk/safe/link/map.toml`, rather than in this settings document.
 
-### `~/Link/Safe/settings.toml` (600)
+### `~/Link/Safe/Link/settings.toml` (600)
 
 Your output settings and the modules you add from outside Link live in Home. The machine's locator and installation notes remain in Hidden; editing a setting never changes Home's identity.
 
 
 ### `[modules.<name>]`
 
-Each module added from outside Link, with [`lnk mod add --url <url>`](../../../../../docs/more/modules/guide.md#add-or-remove-a-module), in Home's `Safe/settings.toml`: its `source`, the repository, and the `signer` its releases must be signed with (`ssh-ed25519 <base64>`).
+Each module added from outside Link, with [`lnk mod add --url <url>`](../../../../../docs/more/modules/guide.md#add-or-remove-a-module), in Home's `Safe/Link/settings.toml`: its `source`, the repository, and the `signer` its releases must be signed with (`ssh-ed25519 <base64>`).
 
 ## `install.sh`
 

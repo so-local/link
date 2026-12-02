@@ -11,7 +11,7 @@ use link_format::WithinExt;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
-use anyhow::{bail, ensure};
+use anyhow::{anyhow, bail, ensure};
 use link_agent_contract::moving;
 use link_agent_contract::moving::Have;
 use link_agent_contract::moving::Phase;
@@ -65,9 +65,11 @@ fn request(account: &cloud::Account, folder: &Folder) -> anyhow::Result<Request>
 
 /// The cloud account `name`, with its sign-in (`lnk cloud env`).
 fn account(name: &str) -> anyhow::Result<cloud::Account> {
-    cloud::account(name).within(format!(
-        "no cloud account named {name:?} here: lnk cloud list lists yours"
-    ))
+    cloud::account(name).ok_or_else(|| {
+        link_format::refused(anyhow!(
+            "no cloud account named {name:?} here: lnk cloud list lists yours"
+        ))
+    })
 }
 
 /// Where a large file is copied aside to be hashed, and a pull is
@@ -149,11 +151,12 @@ pub fn push(folder: &Folder, paths: &[String]) -> anyhow::Result<Moved> {
     })();
     let status = child.wait()?;
     let moved = pushed?;
-    ensure!(
-        status.success(),
-        "lnk-{} agent-receive failed (above)",
-        account.kind
-    );
+    if !status.success() {
+        return Err(link_format::child_failed(
+            status,
+            anyhow::anyhow!("lnk-{} agent-receive failed (above)", account.kind),
+        ));
+    }
     Ok(moved)
 }
 
@@ -242,11 +245,12 @@ pub fn pull(folder: &Folder, patterns: &[String]) -> anyhow::Result<Moved> {
     });
     let status = child.wait()?;
     let placed = unpacked.and_then(|_| {
-        ensure!(
-            status.success(),
-            "lnk-{} agent-send failed (above)",
-            account.kind
-        );
+        if !status.success() {
+            return Err(link_format::child_failed(
+                status,
+                anyhow::anyhow!("lnk-{} agent-send failed (above)", account.kind),
+            ));
+        }
         place(&aside.join("files"), &folder.root, patterns)
     });
     let _ = std::fs::remove_dir_all(&aside);

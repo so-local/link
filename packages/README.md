@@ -30,6 +30,7 @@ Packages holds the shared libraries that Local Link's programs link. They cover 
 - [Interactions](interactions/README.md): Interactions coordinates questions, approvals, and work controls, and keeps them in one protected store
 - [Keychain](keychain/README.md): `link-keychain` gives programs shared access to the macOS Keychain, and it stores secrets in private files on other machines
 - [Machine](machine/README.md): `link-machine` knows this installation, the machine it runs on, and whose it is
+- [Markdown](markdown/README.md): `link-markdown` reads the Markdown an agent writes into typed blocks and spans, once, for every place that shows it
 - [Policy](policy/README.md): `link-policy` decides who may do what
 - [Principal](principal/README.md): `link-principal` names who acts, or may act, as one type, `user:<id>` or `service:<id>`
 - [Runtime](runtime/README.md): Runtime gives synchronous callers one reusable Tokio runtime

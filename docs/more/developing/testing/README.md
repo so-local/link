@@ -168,6 +168,13 @@ A flake is a test that fails and then passes on one build, with nothing
 changed. Each one goes through the same life, so nobody has to remember
 what to do with it, and the check says which step a failure is at.
 
+### Keep the List Empty
+
+This workspace keeps no flakes. The release runs these tests, so a flaky
+one blocks it: a flake met here is fixed at its cause in the change that
+meets it, and `tests/repository/flakes.toml` stays empty, which the
+repository check holds.
+
 ### Sort Each Failure
 
 `cargo session-check` and `cargo full-check` sort every failing test,

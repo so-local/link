@@ -223,7 +223,7 @@ mod tests {
         assert_eq!(
             alone.files().unwrap(),
             [
-                (MARKDOWN, b"# task-b\n".to_vec()),
+                (MARKDOWN, super::super::copy::header("task-b").into_bytes()),
                 (TOOLS, br#"["a__b"]"#.to_vec())
             ]
         );

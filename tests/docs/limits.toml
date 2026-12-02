@@ -169,3 +169,10 @@ why = "A hook says more than its page's name."
 [rust-names]
 within-docs = ["more"]
 manifests = ["Cargo.toml", "package.json"]
+
+# The programs a terminal block's commands may run (`terminal-blocks`):
+# Link's own, the tools a contributor builds, tests and fetches with, the
+# clouds' own command lines, and the shell's two that set where and with
+# what the next command runs. A module's program runs as `lnk <module>`.
+[terminal-blocks]
+programs = ["lnk", "curl", "cargo", "npm", "git", "gh", "gcloud", "aws", "cd", "export"]

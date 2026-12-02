@@ -484,6 +484,7 @@ fn settings_round_trip() {
     let settings = Settings {
         files: "/Users/me/Link".into(),
         agent: None,
+        data: None,
         model: Model {
             provider: "openrouter".into(),
             api_key: "sk-or-1".to_string().into(),

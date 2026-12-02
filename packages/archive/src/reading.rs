@@ -10,7 +10,7 @@ use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, bail, ensure};
-use link_files::layout::{Home, Part, map::Entry};
+use link_files::layout::{Part, map::Entry};
 
 use crate::{Manifest, Selection, limits};
 
@@ -19,7 +19,7 @@ use crate::{Manifest, Selection, limits};
 pub struct Folder {
     pub part: Part,
     /// The location whose folder of a thing this is.
-    pub home: Home,
+    pub entry: Entry,
     /// Where it's staged.
     pub staged: PathBuf,
 }
@@ -48,8 +48,8 @@ impl Drop for Staged {
 }
 
 /// A thing's folder in an archive: its part, its location and its path
-/// in the archive (`Agents/coder`).
-type Planned = (Part, Home, String);
+/// in the archive (`Agents/coder`, `.lnk/data/agents/coder`).
+type Planned = (Part, Entry, String);
 
 /// Where each thing's folders are in an archive, as its map says.
 pub(crate) struct Plan {
@@ -63,12 +63,23 @@ impl Plan {
     /// the others.
     pub(crate) fn of(manifest: &Manifest) -> anyhow::Result<Self> {
         let limits = limits();
-        let mut paths: BTreeMap<String, Home> = BTreeMap::new();
+        let mut paths: BTreeMap<String, Entry> = BTreeMap::new();
         let mut homes = BTreeMap::new();
+        // The locations an archive may carry a thing's folders of: each
+        // owner's state.
+        let carried: Vec<Entry> = link_files::layout::owners()
+            .keys()
+            .flat_map(|word| link_files::layout::state_locations(word))
+            .map(|(_, entry)| entry)
+            .collect();
         for (key, path) in &manifest.map {
             let home = match Entry::parse(key) {
-                Ok(Entry::Home(home)) => home,
-                Ok(_) => bail!("archive.toml maps {key}, which isn't in the Link folder"),
+                Ok(Entry::Home(home)) => Entry::Home(home),
+                Ok(entry @ Entry::Hidden(_)) if carried.contains(&entry) => entry,
+                Ok(_) => bail!(
+                    "archive.toml maps {key}, which holds no thing's state: neither in the Link \
+                     folder nor its data"
+                ),
                 Err(err) => bail!("archive.toml maps {key:?}, which this Link doesn't know: {err}"),
             };
             check_path(path).with_context(|| format!("archive.toml maps {key} to {path:?}"))?;
@@ -96,14 +107,18 @@ impl Plan {
                 );
             };
             let mut folders = Vec::new();
-            for (part, home) in link_files::layout::state_locations(owner) {
-                let Some(at) = homes.get(&home) else {
+            for (part, entry) in link_files::layout::state_locations(owner) {
+                let Some(at) = homes.get(&entry) else {
+                    // Its data, which a thing that never ran has none of.
+                    if !part.in_link() {
+                        continue;
+                    }
                     bail!(
                         "archive.toml's map doesn't say where {} is, which holds {selection}",
-                        Entry::Home(home).name()
+                        entry.name()
                     );
                 };
-                folders.push((part, home, format!("{at}/{}", selection.name())));
+                folders.push((part, entry, format!("{at}/{}", selection.name())));
             }
             things.push((selection, owner.to_string(), folders));
         }
@@ -359,8 +374,11 @@ pub fn stage(archive: &Path, staging: &Path) -> anyhow::Result<Staged> {
     }
     for (selection, owner, folders) in plan.things {
         let mut staged_folders = Vec::new();
-        for (part, home, at) in folders {
+        for (part, entry, at) in folders {
             let folder = root.join(&at);
+            if !folder.is_dir() && !part.in_link() {
+                continue;
+            }
             ensure!(
                 folder.is_dir(),
                 "{} names {selection}, but doesn't hold its folder {at}",
@@ -368,7 +386,7 @@ pub fn stage(archive: &Path, staging: &Path) -> anyhow::Result<Staged> {
             );
             staged_folders.push(Folder {
                 part,
-                home,
+                entry,
                 staged: folder,
             });
         }

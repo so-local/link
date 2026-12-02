@@ -46,7 +46,7 @@ pub struct Success {
     pub waiting: bool,
 }
 
-/// What changed and where it's kept: `settings`, `~/Link/Safe/settings.toml`.
+/// What changed and where it's kept: `settings`, `~/Link/Safe/Link/settings.toml`.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[non_exhaustive]
 pub struct Change {

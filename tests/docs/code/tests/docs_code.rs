@@ -311,7 +311,7 @@ fn specs(tree: &Tree, path: &Path, text: &str) -> Vec<Finding> {
             _ if first == "# history.toml" => {
                 link_spec::history::History::parse(&block).map(|_| ())
             }
-            _ if first == "# ~/.lnk/safe/installation.toml" => {
+            _ if first == "# ~/.lnk/safe/link/installation.toml" => {
                 toml::from_str::<link_machine::installation::Installation>(&block)
                     .map(|_| ())
                     .map_err(anyhow::Error::from)

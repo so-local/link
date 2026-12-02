@@ -5,22 +5,37 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use anyhow::bail;
+use anyhow::anyhow;
 use link_aws::flags::AwsConnectArgs as Connect;
 use link_cloud_contract::Account;
-use link_format::{Exit, Note, Out, Question, Report, WithinExt, cmd, prose, sentence};
+use link_format::{
+    Exit, Foreign, Note, Out, Question, Report, WithinExt, cmd, phrase, prose, refused, sentence,
+};
+
+/// The region new things go in when nothing names one.
+const DEFAULT_REGION: &str = "us-east-1";
 
 pub fn connect(out: &mut Out, options: Connect) -> Result<Account, Report> {
     let home = link_files::try_home_dir()?;
     let login = options.key_id.is_none() && has_aws_login(&home, options.profile.as_deref());
-    let profile = login.then(|| options.profile.clone().unwrap_or_else(|| "default".into()));
-    let region = options
+    let given = options
+        .profile
+        .clone()
+        .or_else(|| std::env::var("AWS_PROFILE").ok());
+    let profile = match (login, given) {
+        (false, _) => None,
+        (true, Some(profile)) => Some(profile),
+        (true, None) => Some(which_profile(out, &profiles(&home))?),
+    };
+    let region = match options
         .region
         .clone()
         .or_else(|| std::env::var("AWS_REGION").ok())
         .or_else(|| std::env::var("AWS_DEFAULT_REGION").ok())
-        .or_else(|| aws_region(&home, profile.as_deref()))
-        .unwrap_or_else(|| "us-east-1".into());
+    {
+        Some(region) => region,
+        None => which_region(out, aws_region(&home, profile.as_deref()))?,
+    };
     // Held as secrets from the start: the access key among them.
     let mut env: BTreeMap<String, link_secretive::Secret> =
         BTreeMap::from([("AWS_REGION".to_string(), region.clone().into())]);
@@ -142,16 +157,109 @@ pub fn storage(account: &Account) -> anyhow::Result<link_cloud_contract::Reply> 
                 settings.insert("session_token".into(), token.duplicate());
             }
         }
-        _ => bail!(
-            "{} has no aws login or access key: lnk cloud connect aws --name {} again",
-            link_format::clean(&account.name),
-            link_format::clean(&account.name)
-        ),
+        _ => {
+            return Err(refused(anyhow!(
+                "{} has no aws login or access key: lnk cloud connect aws --name {} again",
+                link_format::clean(&account.name),
+                link_format::clean(&account.name)
+            )));
+        }
     }
     Ok(link_cloud_contract::Reply {
         credential: settings,
         ..Default::default()
     })
+}
+
+/// The profile of your aws login new things are made as, when neither
+/// `--profile` nor `AWS_PROFILE` names one. In a terminal, a choice of
+/// `profiles`, `default` first picked, when there are several; else the
+/// only one, said, so `--profile` is seen to change it.
+fn which_profile(out: &mut Out, profiles: &[String]) -> Result<String, Report> {
+    let first = profiles.iter().position(|p| p == "default").unwrap_or(0);
+    if profiles.len() > 1 && out.can_ask() {
+        let options = profiles
+            .iter()
+            .map(|p| {
+                let about = match p == "default" {
+                    true => phrase!("your aws login's default"),
+                    false => phrase!("a profile of your aws login"),
+                };
+                (link_format::Value::from(p.clone()), about)
+            })
+            .collect();
+        let chosen = out.ask(
+            Question::choose(
+                sentence!("Which profile of your aws login should Link use?"),
+                options,
+            )
+            .default(first)
+            .flag("--profile"),
+        )?;
+        return Ok(profiles[chosen].clone());
+    }
+    let profile = profiles
+        .get(first)
+        .cloned()
+        .unwrap_or_else(|| "default".into());
+    out.block(Note(sentence!(
+        "Link uses your aws login's profile {}: --profile picks another.",
+        Foreign::new(&profile)
+    )));
+    Ok(profile)
+}
+
+/// The region new things go in, when neither `--region` nor the AWS
+/// variables name one: the profile's own, said; else asked in a terminal,
+/// `us-east-1` first; else `us-east-1`, said.
+fn which_region(out: &mut Out, profiles_region: Option<String>) -> Result<String, Report> {
+    let region = match profiles_region {
+        Some(region) => region,
+        None if out.can_ask() => {
+            return Ok(out
+                .ask(
+                    Question::text(sentence!("Which AWS region should new things go in?"))
+                        .default(DEFAULT_REGION)
+                        .flag("--region"),
+                )?
+                .trim()
+                .to_string());
+        }
+        None => DEFAULT_REGION.to_string(),
+    };
+    out.block(Note(sentence!(
+        "New things go in the region {}: --region picks another.",
+        Foreign::new(&region)
+    )));
+    Ok(region)
+}
+
+/// The profiles of your aws login, `~/.aws/config`'s and
+/// `~/.aws/credentials`'s, sorted, each once.
+fn profiles(home: &Path) -> Vec<String> {
+    let mut found = std::collections::BTreeSet::new();
+    for (file, prefixed) in [(".aws/config", true), (".aws/credentials", false)] {
+        let Ok(text) = std::fs::read_to_string(home.join(file)) else {
+            continue;
+        };
+        for line in text.lines().map(str::trim) {
+            let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) else {
+                continue;
+            };
+            let name = name.trim();
+            let name = match (prefixed, name.strip_prefix("profile ")) {
+                (true, Some(named)) => named.trim(),
+                (true, None) if name == "default" => name,
+                // `[sso-session x]` and the like aren't profiles.
+                (true, None) => continue,
+                (false, _) => name,
+            };
+            if !name.is_empty() {
+                found.insert(name.to_string());
+            }
+        }
+    }
+    found.into_iter().collect()
 }
 
 /// `AKIA…WXYZ`: enough to recognize a key, not to use it.
@@ -207,5 +315,21 @@ mod tests {
         assert_eq!(aws_region(&dir, None).as_deref(), Some("us-east-1"));
         assert_eq!(aws_region(&dir, Some("other")), None);
         assert_eq!(masked("AKIAABCDEFGHWXYZ"), "AKIA…WXYZ");
+    }
+
+    /// Profiles are the config's `[default]` and `[profile x]` and the
+    /// credentials' `[x]`, each once; an SSO session isn't one.
+    #[test]
+    fn profiles_come_from_both_files() {
+        let dir = link_test_kit::TempDir::new("aws-profiles");
+        std::fs::create_dir_all(dir.join(".aws")).unwrap();
+        std::fs::write(
+            dir.join(".aws/config"),
+            "[default]\nregion = us-east-1\n[profile work]\n[sso-session corp]\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join(".aws/credentials"), "[default]\n[ci]\n").unwrap();
+        assert_eq!(profiles(&dir), ["ci", "default", "work"]);
+        assert!(profiles(&dir.join("nowhere")).is_empty());
     }
 }

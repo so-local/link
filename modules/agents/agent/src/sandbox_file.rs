@@ -79,12 +79,12 @@ pub fn load_or_warn(agent: &str) -> Sandbox {
 /// Where a write of agent `agent`'s file is locked: this machine's
 /// records of it, never its settings' folder, which holds only its state.
 fn lock(agent: &str) -> PathBuf {
-    crate::settings::config_of(agent).join("sandbox.lock")
+    crate::settings::config_of(agent).join("sandbox")
 }
 
 /// Writes `sandbox` as agent `agent`'s, only the user's.
 pub fn save(agent: &str, sandbox: &Sandbox) -> anyhow::Result<()> {
-    let _lock = link_files::lock_file(&lock(agent))?;
+    let _lock = link_files::lock_of(&lock(agent))?;
     save_unlocked(agent, sandbox)
 }
 
@@ -95,7 +95,7 @@ pub fn save_if(
     replacement: &Sandbox,
     before: impl FnOnce() -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
-    let _lock = link_files::lock_file(&lock(agent))?;
+    let _lock = link_files::lock_of(&lock(agent))?;
     anyhow::ensure!(
         load(agent)? == *expected,
         "the sandbox permissions changed while asking; review the new proposal"

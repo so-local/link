@@ -2,6 +2,7 @@
 //! command runs, and what an agent reaches of their shared folders.
 
 use super::*;
+use anyhow::anyhow;
 use link_format::WithinExt;
 
 /// `~/Link/Safe/Teams`: a file per team (`<team>.toml`).
@@ -79,10 +80,11 @@ pub fn team_dir(name: &str) -> PathBuf {
 pub fn team(name: &str) -> anyhow::Result<link_agent_spec::Team> {
     link_machine::machine::check_name(name)?;
     let path = team_path(name);
-    anyhow::ensure!(
-        path.exists(),
-        "there's no team {name}: lnk agent team create {name} makes it"
-    );
+    if !path.exists() {
+        return Err(link_format::refused(anyhow!(
+            "there's no team {name}: lnk agent team create {name} makes it"
+        )));
+    }
     let text = read_spec_text(&path)?;
     let mut team = link_agent_spec::parse_team(&text).within(format!("in {}", path.display()))?;
     with_services(std::slice::from_mut(&mut team), &services_here());

@@ -165,13 +165,14 @@ opened without following a final link, at most 64 MiB with lines at most
 jobs and measurements outside the numeric schema cannot be shown or
 exported. Export sends a selected profile only on an explicit request.
 
-### `~/.lnk/safe/measures/`
+### `~/.lnk/data/measures/`
 
 Only yours (`700`, files `600`): the watcher's looks, a day of them, and
-a summary of each minute, 30 days; old files deleted whole. Each agent's
-processes are shown and sent, not kept, unless your settings keep them
-(`lnk measure set --processes`). `lnk uninstall --delete
-measures` deletes the folder.
+a summary of each minute, 30 days; old files deleted whole. No sandbox
+is given the folder. Each agent's processes are shown and sent, not
+kept, unless your settings keep them (`lnk measure set --processes`).
+Your settings and the token counts stay in `~/.lnk/safe/measures/`.
+[`lnk uninstall --delete measures`](../../../../../../docs/more/modules/guide.md#uninstall) deletes both folders.
 
 ### `counted.json`
 

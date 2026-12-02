@@ -42,7 +42,14 @@ fn asked(dir: &TempDir) -> Carry {
         thing: Thing {
             kind: KIND.into(),
             name: "main".into(),
-            folders: [(Entry::Home(Home::Agents).name(), dir.join("Agents/main"))].into(),
+            folders: [
+                (Entry::Home(Home::Agents).name(), dir.join("Agents/main")),
+                (
+                    Entry::Hidden(Hidden::AgentData).name(),
+                    dir.join("data/main"),
+                ),
+            ]
+            .into(),
         },
         staging,
     }
@@ -51,11 +58,14 @@ fn asked(dir: &TempDir) -> Carry {
 /// A conversation naming this machine's work goes as a log of its
 /// events, each record's `work` none, a compact one's frames left
 /// behind; one naming none goes as it is, and the agent's own files
-/// are never changed.
+/// are never changed. What its data keeps only while it runs stays.
 #[test]
 fn conversations_go_without_this_machines_work() {
     let dir = TempDir::new("archive-carry-chats");
-    let chats = dir.join("Agents/main/agent/chats");
+    let data = dir.join("data/main");
+    std::fs::create_dir_all(data.join("harnesses/link")).unwrap();
+    std::fs::create_dir_all(data.join("logs")).unwrap();
+    let chats = data.join("chats");
     let (log, compacted, plain) = (
         chats.join("telegram-42"),
         chats.join("slack-D1"),
@@ -83,6 +93,8 @@ fn conversations_go_without_this_machines_work() {
             (compacted.join(EVENTS), true),
             (compacted.join(FRAMES), false),
             (log.join(EVENTS), true),
+            (data.join("harnesses"), false),
+            (data.join("logs"), false),
         ]
     );
     for r in replaced.iter().filter_map(|r| r.with.as_ref()) {

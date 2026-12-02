@@ -83,14 +83,15 @@ pub struct Stored {
 }
 
 impl Stored {
-    /// The file driver's scheduler folder: the jobs live under its
+    /// The file driver's scheduler folder, holding all it keeps (the
+    /// scheduler's own, in the agent's data): the jobs live under its
     /// `schedule/`.
     pub fn file(dir: &Path) -> anyhow::Result<Self> {
         let agent = link_store_contract::store::Agent {
             id: "scheduler".into(),
             owner: "scheduler@local".into(),
         };
-        let store = link_store_contract::store::file::Folder::at(dir, &agent.id)?;
+        let store = link_store_contract::store::file::Folder::at(dir, dir, &agent.id)?;
         Ok(Self {
             store: std::sync::Arc::new(store),
             agent,

@@ -1,6 +1,7 @@
 //! A tool's module is installed and its missing grants are proposed and
 //! confirmed before it is enabled, so the agent restarts with it whole.
 use super::*;
+use anyhow::anyhow;
 use link_actions::value::Words;
 use link_format::{Phrase, phrase};
 use link_sandbox_client::{
@@ -262,10 +263,11 @@ fn minimum(
                 .filter(|program| present(program))
                 .cloned()
                 .collect();
-            anyhow::ensure!(
-                !available.is_empty(),
-                "No configured language server is installed. Install a server listed by lnk agent spec show, then add code again."
-            );
+            if available.is_empty() {
+                return Err(link_format::refused(anyhow!(
+                    "No configured language server is installed. Install a server listed by lnk agent spec show, then add code again."
+                )));
+            }
             available
                 .into_iter()
                 .filter(|program| !allowed.contains(program))

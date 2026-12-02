@@ -287,7 +287,11 @@ pub const STARTING: Duration = Duration::from_secs(600);
 /// start has ended. A test's deadline for an answer starts here, never at
 /// the start's spawn, however long a busy machine took to start it.
 pub async fn answering(home: &Path, name: &str, mut ended: impl FnMut() -> Option<String>) {
-    let ports = home.join(format!(".lnk/safe/agents/{name}/ports.json"));
+    let ports = link_files::layout::Runtime::AgentRunning
+        .at(&link_test_kit::env::runtime(home)
+            .join(&link_files::layout::LAYOUT.runtime_root.folder))
+        .join(name)
+        .join("ports.json");
     link_test_kit::wait::eventually_async(
         &format!("agent {name} answers its health check"),
         STARTING,
@@ -318,9 +322,6 @@ pub struct Agent {
     /// Its ports, given back once it stopped.
     pub block: Block,
     pub root: TempDir,
-    /// Its runtime folder (`XDG_RUNTIME_DIR`), its own, never this user's,
-    /// short enough for the sockets Link makes in it.
-    runtime: TempDir,
     pub home: PathBuf,
     /// The agent's files.
     pub files: PathBuf,
@@ -393,7 +394,10 @@ async fn start_with(
         .chain(["/usr/bin".into(), "/bin".into()])
         .collect::<Vec<_>>()
         .join(":");
-    let root = TempDir::new(&format!("agent-{name}"));
+    // A short root, named by the test's first letters: the agent's sockets
+    // are in its home's runtime folder (`.run`), several folders deep, and
+    // a socket's path has 107 bytes.
+    let root = TempDir::short(name.get(..8).unwrap_or(name));
     let home = root.join("home");
     let files = home.join("Link/Agents/main/home");
     std::fs::create_dir_all(home.join(".lnk/safe/agents")).unwrap();
@@ -420,14 +424,11 @@ async fn start_with(
     block.let_go();
 
     let log = root.join("agent.log");
-    // The kit's environment: its home, an isolated Keychain and its own
-    // runtime folder, where its bridges listen, never one another test's
-    // agent of this ID left.
-    let runtime = TempDir::short("rt");
-    runtime.set_mode(0o700).unwrap();
+    // The kit's environment: its home, an isolated Keychain and the home's
+    // own runtime folder (`.run`), where its bridges listen and its locks
+    // are, as every command a test runs as its owner finds them.
     let mut command = link_test_kit::env::command(bin.join("lnk-agent"), &home);
     command
-        .env("XDG_RUNTIME_DIR", runtime.path())
         .args(["start", "--foreground", "--run.files"])
         .arg(&files)
         .env("PATH", path)
@@ -449,7 +450,6 @@ async fn start_with(
         running,
         block,
         root,
-        runtime,
         home,
         files,
         log,
@@ -599,7 +599,6 @@ impl Agent {
             .find(|p| p.is_file())
             .unwrap_or_else(|| panic!("no lnk-{connection} in {:?}", self.programs));
         let mut child = link_test_kit::env::command(program, &self.home)
-            .env("XDG_RUNTIME_DIR", self.runtime.path())
             .arg("send")
             .envs(env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::piped())

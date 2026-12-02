@@ -7,6 +7,7 @@
 //! [`name_of`] goes back: the agent an ID names, by the name this
 //! machine's commands keep its files under.
 
+use anyhow::anyhow;
 use link_agent::moved;
 use link_agent::settings::{self, Settings, ids};
 
@@ -39,10 +40,10 @@ fn id_of(named: &str) -> anyhow::Result<String> {
             // Settings that don't read say why first; an agent made by
             // `lnk agent create` has its ID from then on.
             let settings = Settings::load_without_keys(name)?;
-            anyhow::bail!(
+            return Err(link_format::refused(anyhow!(
                 "agent {} has no ID: its settings were never saved by Link; lnk agent create makes an agent with one",
                 settings.name
-            );
+            )));
         }
     }
     // One that moved from here, by its note, which keeps its ID while

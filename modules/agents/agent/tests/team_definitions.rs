@@ -32,9 +32,9 @@ impl Fixture {
             gate::lacks("trusted spec filesystem", err, None);
             return None;
         }
-        if let Err(err) =
-            link_files::settings::read::<toml::Table>(&home.join(".lnk/safe/installation.toml"))
-        {
+        if let Err(err) = link_files::settings::read::<toml::Table>(
+            &home.join(".lnk/safe/link/installation.toml"),
+        ) {
             gate::lacks("trusted settings filesystem", err, None);
             return None;
         }

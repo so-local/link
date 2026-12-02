@@ -257,13 +257,17 @@ impl Watcher {
 /// again at each look. Returns at once when another watcher runs.
 #[expect(clippy::disallowed_methods, reason = "the watch's own period")]
 pub fn watch(out: &mut Out) -> Result<Done, Failed> {
-    let dir = settings::dir()?;
+    let dir = settings::data_dir()?;
     link_files::create_private_dir(&dir).within("making its folder")?;
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(dir.join(crate::view::WATCH_LOCK))
+    let lock = link_files::lock_path(&dir.join(crate::view::WATCH_LOCK))
+        .and_then(|lock| {
+            link_files::create_private_dir(lock.parent().expect("a lock has a folder"))?;
+            Ok(std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(lock)?)
+        })
         .within("opening the watcher's lock")?;
     if lock.try_lock().is_err() {
         out.block(Note(sentence!("Another watcher runs here already.")));

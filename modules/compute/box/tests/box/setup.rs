@@ -426,7 +426,7 @@ cat "{root}/$path""#,
     // the archives for its processor, as they are in the bucket.
     let given = world
         .there()
-        .join(format!(".lnk/safe/releases/download/v{version}"));
+        .join(format!(".lnk/safe/link/releases/download/v{version}"));
     let from = world.releases.root.join(format!("download/v{version}"));
     let mut names: Vec<String> = std::fs::read_dir(&given)
         .unwrap()
@@ -440,7 +440,7 @@ cat "{root}/$path""#,
             "SHA256SUMS.sig",
             "VERSION",
             "install.sh",
-            "lnk-agent-x86_64-unknown-linux-musl.tar.gz",
+            "lnk-agent-x86_64-unknown-linux-musl.tar.zst",
             "lnk-core-x86_64-unknown-linux-musl.tar.gz",
         ]
     );
@@ -452,7 +452,7 @@ cat "{root}/$path""#,
         );
     }
     // It installs from that copy, and every lnk run there reads it.
-    let staged = "LNK_RELEASES_URL=\"file://$HOME/.lnk/safe/releases\" ";
+    let staged = "LNK_RELEASES_URL=\"file://$HOME/.lnk/safe/link/releases\" ";
     let installed = world.read("scripts.log");
     assert!(
         installed.contains(&format!(
@@ -482,7 +482,7 @@ cat "{root}/$path""#,
     // An archive that isn't what was signed: no box.
     let launches = || world.read("adapter.log").matches("launch ").count();
     let before = launches();
-    let archive = from.join("lnk-agent-x86_64-unknown-linux-musl.tar.gz");
+    let archive = from.join("lnk-agent-x86_64-unknown-linux-musl.tar.zst");
     let kept = std::fs::read(&archive).unwrap();
     std::fs::write(&archive, b"tampered").unwrap();
     let tampered = create("web-3");

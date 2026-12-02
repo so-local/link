@@ -80,10 +80,11 @@ fn proxying(
     // before anything else runs, so nothing this starts holds it.
     let handed = link_sandbox_proxy::listen::handed(listen)?;
     // Held alone, or running its program: one or the other.
-    ensure!(
-        hold == argv.is_empty(),
-        "lnk sandbox proxy runs a program after --, or none with --hold"
-    );
+    if hold != argv.is_empty() {
+        return Err(link_format::refused(anyhow::anyhow!(
+            "lnk sandbox proxy runs a program after --, or none with --hold"
+        )));
+    }
     // Run as a user other than its agent's, sharing its folder by a group.
     let sharing = link_sandbox_proxy::listen::Sharing::of(agent_user, group)?;
     // Nobody's until it's bound, on its control socket.

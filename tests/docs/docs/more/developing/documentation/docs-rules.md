@@ -95,12 +95,12 @@ first: openings, sections, lists, tables, code and links.
 - A quickstart sets no environment variable (`quickstart-env`): each
   command runs alone and asks for what it needs, as `lnk agent start`
   asks for a model's key.
-- A terminal block holds `lnk` and `curl` commands alone, one a line
-  (`terminal-blocks`): no other program, comment, pipe, redirect,
-  heredoc or line continued with a backslash. The one pipe is the
-  install line, `curl -fsSL https://local.link/install.sh | sh`. Another
-  program's command goes in prose, as inline code. It holds every page
-  of both repositories.
+- A terminal block holds commands of the programs `limits.toml` lists
+  alone, one a line (`terminal-blocks`), such as `lnk`, `cargo` and
+  `git`: no other program, comment, pipe, redirect, heredoc or continued
+  line. A script is never a terminal block. The one
+  pipe is the install line, `curl -fsSL https://local.link/install.sh | sh`.
+  Another program's command goes in prose, as inline code.
 - A choice of values is one command per value, each on its own line
   (`terminal-blocks`), never values joined by a pipe such as `aws|gcp`.
   A shell reads a pipe as another program, and nobody can copy the line.
@@ -366,7 +366,9 @@ Markdown and Rust lengths, layers, and what a `docs/` folder holds.
 - At most 500 lines in a Markdown file (`markdown-lines`): split it by
   subject before it grows past them. Generated files and validated
   generated index blocks are exempt from the authored line budget;
-  their links and prose still pass the other checks.
+  their links and prose still pass the other checks. A site's outline,
+  its `navigation.md` and its `navigation/` sections, is exempt too: it
+  lists every page, so its length is the site's.
 - A library's existing doc examples run (`doc-tests`): adding the first Rust
   example to a library's docs (a fence that is plain, `rust`, `no_run`,
   `compile_fail` or `should_panic`) takes `doctest = false` out of its

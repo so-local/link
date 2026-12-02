@@ -1,6 +1,7 @@
 //! Export: the things you select written to one archive, each thing's
-//! folders under `~/Link` copied whole, laid out at the default paths a
-//! new machine has, whatever this machine's map says. A file its owner
+//! folders under `~/Link` copied whole, and its folder in `~/.lnk/data`
+//! where it has one, laid out at the default paths a new machine has,
+//! whatever this machine's map says. A file its owner
 //! carries in place of its own ([`crate::Owner::carry`]) goes instead,
 //! and one it leaves out stays out, so the archive holds nothing of this
 //! machine's.
@@ -9,7 +10,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail, ensure};
-use link_files::layout::{Home, map::Entry};
+use link_files::layout::map::Entry;
 
 use crate::{Manifest, Owners, Replaced, Roots, Selection, Thing, ThingFolders, Writer};
 
@@ -40,7 +41,9 @@ pub fn everything(roots: &Roots, owners: &dyn Owners) -> anyhow::Result<Vec<Sele
             continue;
         }
         let mut names = std::collections::BTreeSet::new();
-        for (_, home) in link_files::layout::state_locations(word) {
+        // A thing is here while its folders under `~/Link` are.
+        for (_, entry) in link_files::layout::state_locations(word) {
+            let Entry::Home(home) = entry else { continue };
             let dir = home.at(&roots.link);
             let Ok(entries) = std::fs::read_dir(&dir) else {
                 continue;
@@ -62,8 +65,9 @@ pub fn everything(roots: &Roots, owners: &dyn Owners) -> anyhow::Result<Vec<Sele
     Ok(found)
 }
 
-/// Thing `selection`'s folders here, each there as a folder.
-fn here(roots: &Roots, selection: &Selection) -> anyhow::Result<(ThingFolders, Vec<Home>)> {
+/// Thing `selection`'s folders here, each under `~/Link` there as a
+/// folder, its data where it has one.
+fn here(roots: &Roots, selection: &Selection) -> anyhow::Result<(ThingFolders, Vec<Entry>)> {
     let Some((word, _)) = link_files::layout::owner_of_kind(selection.kind()) else {
         bail!(
             "{selection} is a {}, which no kind here is",
@@ -72,16 +76,20 @@ fn here(roots: &Roots, selection: &Selection) -> anyhow::Result<(ThingFolders, V
     };
     let mut folders = Vec::new();
     let mut homes = Vec::new();
-    for (_, home) in link_files::layout::state_locations(word) {
-        let folder = roots.folder(home, selection.name());
+    for (part, entry) in link_files::layout::state_locations(word) {
+        let folder = roots.folder(entry, selection.name());
         let is_dir = folder.symlink_metadata().is_ok_and(|m| m.is_dir());
+        if !is_dir && !part.in_link() {
+            // No data yet, as a thing that never ran has none.
+            continue;
+        }
         ensure!(
             is_dir,
             "{selection} isn't here: {} isn't a folder",
             folder.display()
         );
-        folders.push((home, folder));
-        homes.push(home);
+        folders.push((entry, folder));
+        homes.push(entry);
     }
     Ok((
         ThingFolders {
@@ -134,10 +142,8 @@ pub fn export(
             );
         }
         let replaced = staging.ask(owner, &thing, selection)?;
-        for home in &homes {
-            manifest
-                .map
-                .insert(Entry::Home(*home).name(), home.relative().to_string());
+        for entry in &homes {
+            manifest.map.insert(entry.name(), crate::archived(*entry));
         }
         manifest.things.insert(selection.to_string(), Thing {});
         found.push((selection.clone(), thing, homes, replaced));
@@ -165,8 +171,8 @@ pub fn export(
         let mut sizes = Vec::new();
         for (selection, thing, homes, replaced) in &found {
             let mut bytes = 0;
-            for ((_, folder), home) in thing.folders.iter().zip(homes) {
-                let at = format!("{}/{}", home.relative(), selection.name());
+            for ((_, folder), entry) in thing.folders.iter().zip(homes) {
+                let at = format!("{}/{}", crate::archived(*entry), selection.name());
                 bytes += writer.tree_replacing(&at, folder, replaced)?;
             }
             sizes.push((selection.clone(), bytes));

@@ -187,8 +187,15 @@ pub fn agents_config() -> PathBuf {
     link_files::layout::Hidden::Agents.path()
 }
 
-/// `~/.lnk/safe/agents/<name>`: what this machine keeps for agent `name`
-/// while it runs (its log, its proxy's sockets), where no harness reaches.
+/// `~/.lnk/safe/agents/<name>`: what steers agent `name` on this machine
+/// (its plan, its tools' grants, its schedules), where no harness reaches.
 pub fn config_of(name: &str) -> PathBuf {
     agents_config().join(name)
+}
+
+/// `<runtime>/lnk/agent/running/<name>`: what agent `name` holds only
+/// while it runs (its way in, its harness's ports), in the runtime folder,
+/// which no sandbox is granted and a restart empties.
+pub fn running_of(name: &str) -> PathBuf {
+    link_files::layout::Runtime::AgentRunning.path().join(name)
 }

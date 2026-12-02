@@ -111,12 +111,13 @@ impl BoxSpec {
             ("region", machine.region.is_some()),
             ("size", machine.size.is_some()),
         ] {
-            ensure!(
-                !given,
-                "{}[machine] {key} names one cloud's: put it in that cloud's own table, \
-                 [machine.<cloud>], <cloud> as lnk cloud list says its kind",
-                at("machine", key)
-            );
+            if given {
+                return Err(link_format::refused(anyhow::anyhow!(
+                    "{}[machine] {key} names one cloud's: put it in that cloud's own table, \
+                     [machine.<cloud>], <cloud> as lnk cloud list says its kind",
+                    at("machine", key)
+                )));
+            }
         }
         ensure!(
             machine.tags.len() <= MAX_TAGS,

@@ -144,13 +144,14 @@ async fn it_answers_and_remembers_the_thread() {
         settings: Value::Null.into(),
         ..Default::default()
     };
-    let (progress, seen) = tokio::sync::watch::channel(String::new());
+    let (progress, seen) =
+        tokio::sync::watch::channel(link_connection_contract::Progress::default());
     let answer =
         link_connection_contract::ask(&bridge("the-key"), "telegram:42", "Hello", &progress)
             .await
             .unwrap();
     assert_eq!(answer, "Answer 1");
-    assert_eq!(*seen.borrow(), "Answer 1");
+    assert_eq!(seen.borrow().text, "Answer 1");
     let answer =
         link_connection_contract::ask(&bridge("the-key"), "telegram:42", "And?", &progress)
             .await
@@ -305,7 +306,8 @@ async fn one_turn_at_a_time_per_conversation() {
     let asks = (0..4).map(|n| {
         let bridge = bridge.duplicate();
         tokio::spawn(async move {
-            let (progress, _) = tokio::sync::watch::channel(String::new());
+            let (progress, _) =
+                tokio::sync::watch::channel(link_connection_contract::Progress::default());
             // Two names of one conversation (its folder): one lock.
             let thread = ["telegram:42", "telegram-42"][n % 2];
             link_connection_contract::ask(&bridge, thread, &format!("m{n}"), &progress).await
@@ -694,7 +696,7 @@ async fn each_request_is_the_agent_it_names() {
         settings: Value::Null.into(),
         ..Default::default()
     };
-    let (progress, _) = tokio::sync::watch::channel(String::new());
+    let (progress, _) = tokio::sync::watch::channel(link_connection_contract::Progress::default());
     let ask = |agent: &str, key: &str| {
         let bridge = bridge(agent, key);
         let progress = progress.clone();
@@ -819,7 +821,7 @@ async fn a_message_from_others_says_who() {
         settings: Value::Null.into(),
         ..Default::default()
     };
-    let (progress, _) = tokio::sync::watch::channel(String::new());
+    let (progress, _) = tokio::sync::watch::channel(link_connection_contract::Progress::default());
     let asked = link_connection_contract::ask_from(
         &bridge,
         "telegram:42",
@@ -882,7 +884,7 @@ async fn a_message_from_a_person_in_a_shared_chat_says_who() {
         settings: Value::Null.into(),
         ..Default::default()
     };
-    let (progress, _) = tokio::sync::watch::channel(String::new());
+    let (progress, _) = tokio::sync::watch::channel(link_connection_contract::Progress::default());
     let asked = link_connection_contract::ask_from(
         &bridge,
         "slack:C0TEAM",

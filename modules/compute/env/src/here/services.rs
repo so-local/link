@@ -126,9 +126,8 @@ impl Here<'_> {
             argv,
             env: BTreeMap::new(),
             workdir: self.workdir()?,
-            log: link_files::layout::Hidden::Envs
+            log: link_files::layout::Hidden::EnvLogs
                 .path()
-                .join("logs")
                 .join(format!("{}-{}.log", self.file.name, service.name)),
         };
         link_service::start(&label, &unit, &job)?;

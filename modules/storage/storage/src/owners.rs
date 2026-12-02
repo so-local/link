@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 
 use crate::said;
-use anyhow::bail;
+use anyhow::{anyhow, bail};
 use link_format::{WithinExt, sentence};
 use serde::{Deserialize, Serialize};
 
@@ -693,14 +693,14 @@ pub fn one_per_cloud(found: Vec<Found>) -> anyhow::Result<Vec<Found>> {
             .iter()
             .find(|b| b.cloud == a.cloud && b.owner == a.owner)
         {
-            bail!(
+            return Err(link_format::refused(anyhow!(
                 "{} has two buckets labelled as {}'s, {} and {}: one isn't. Delete \
                  the one Link didn't make (lnk cloud shows the account), then try again.",
                 a.cloud,
                 a.owner,
                 link_format::clean(&a.bucket),
                 link_format::clean(&b.bucket)
-            );
+            )));
         }
     }
     Ok(found)

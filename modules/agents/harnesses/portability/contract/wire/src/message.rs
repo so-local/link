@@ -53,6 +53,23 @@ pub fn check_link_thread(thread: &str) -> anyhow::Result<()> {
     link_thread(name).map(drop)
 }
 
+/// An answer as it's being written, each part the whole so far: the
+/// tools its turn called, a line each (`› file read: notes/plan.md`),
+/// and its text, Markdown. Kept apart, so each place that shows it lays
+/// them out its own way.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Progress {
+    pub calls: Vec<String>,
+    pub text: String,
+}
+
+impl Progress {
+    /// Whether nothing of the answer has come yet.
+    pub fn is_empty(&self) -> bool {
+        self.calls.is_empty() && self.text.is_empty()
+    }
+}
+
 /// What came of a message sent to the harness.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Asked {

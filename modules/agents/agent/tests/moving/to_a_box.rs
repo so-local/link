@@ -315,6 +315,8 @@ fn a_move_notes_where_its_keys_go_before_it_sends_them() {
     let said = String::from_utf8_lossy(&failed.stdout);
     assert!(!failed.status.success(), "{said}");
     assert!(world.here.join("Link/Safe/Agents/main/agent.toml").exists());
+    // A box of yours the move didn't make stays.
+    assert!(!world.root.join("deleted").exists());
     let store = std::fs::read_to_string(world.here.join(".lnk/safe/secrets/secrets.toml")).unwrap();
     let kept = crate::common::own_secrets(
         &world.here,
@@ -350,8 +352,7 @@ fn an_agent_running_in_a_terminal_moves_and_stops_there() {
     }
     // Its terminal's process, holding its foreground lock as a start
     // does, its number in it; the default SIGTERM ends it.
-    let lock = world.here.join(".lnk/safe/agents/main/foreground.lock");
-    std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    let lock = world.lock_here(&world.here.join(".lnk/safe/agents/main/foreground"));
     let mut holder = link_test_kit::env::command("python3", &world.root);
     holder
         .args([
@@ -392,7 +393,7 @@ fn left_is_refused_while_its_keys_stay() {
     let store = world.here.join(".lnk/safe/secrets/secrets.toml");
     // A store no `forget` can change, its lock a folder: the agent's
     // keys stay in it, still readable.
-    let lock = world.here.join(".lnk/safe/secrets/secrets.toml.lock");
+    let lock = world.lock_here(&store);
     let _ = std::fs::remove_file(&lock);
     std::fs::create_dir(&lock).unwrap();
     let refused = world.lnk_agent(&["left", "--on", "b1"]);
@@ -425,7 +426,7 @@ fn a_move_keeps_its_journal_while_its_copy_stays() {
     let world = World::new("copy-stays");
     an_agent_with_files(&world);
     let store = world.here.join(".lnk/safe/secrets/secrets.toml");
-    let lock = world.here.join(".lnk/safe/secrets/secrets.toml.lock");
+    let lock = world.lock_here(&store);
     // Its keys noted at the box and sent, its secrets here become a store
     // no `forget` can change, its lock a folder.
     write(
@@ -726,11 +727,16 @@ fn a_move_of_a_harness_that_needs_no_sandbox_lands_refused() {
     );
     let moved = move_here_answering(&world, b"y\n");
     assert!(!moved.status.success());
+    // The terminal's lines wrap at the output width, so the words are
+    // compared with each run of spaces and line breaks as one space.
     let said = format!(
         "{}{}",
         String::from_utf8_lossy(&moved.stdout),
         String::from_utf8_lossy(&moved.stderr)
-    );
+    )
+    .split_whitespace()
+    .collect::<Vec<_>>()
+    .join(" ");
     assert!(
         said.contains("needy runs only with no sandbox.")
             && said.contains("It says: it runs ps")

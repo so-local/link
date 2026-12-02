@@ -14,6 +14,7 @@ fn fixture(name: &str) -> (TempDir, Files, Agent, Thread) {
         Folder {
             home: root.join("home"),
             agent: root.join("own"),
+            data: root.join("data"),
         },
     );
     (root, Files::new(agents), agent, thread)
@@ -24,7 +25,7 @@ fn a_log_names_its_schema_and_refuses_a_newer_one() {
     let (root, store, agent, thread) = fixture("event-schema-log");
     let event = said(1, "retained");
     store.append(&agent, &thread, &event, &[]).unwrap();
-    let path = root.join("own/chats/link-schemas/events.jsonl");
+    let path = root.join("data/chats/link-schemas/events.jsonl");
     let line = std::fs::read(&path).unwrap();
     assert!(line.ends_with(b",\"schema\":1}\n"));
     assert_eq!(
@@ -72,7 +73,7 @@ fn moving_between_log_and_compact_keeps_schema_and_event_fields() {
         store.read(&agent, &thread).unwrap().as_slice(),
         std::slice::from_ref(&event)
     );
-    let folder = Held::root(&root.join("own/chats/link-schemas"), false)
+    let folder = Held::root(&root.join("data/chats/link-schemas"), false)
         .unwrap()
         .unwrap();
     let kept = std::fs::read(folder.at(LOG)).unwrap();
@@ -88,7 +89,7 @@ fn moving_between_log_and_compact_keeps_schema_and_event_fields() {
     store.move_conversations(&agent, &Way::Log).unwrap();
     assert_eq!(store.read(&agent, &thread).unwrap(), [event]);
     assert!(
-        std::fs::read(root.join("own/chats/link-schemas/events.jsonl"))
+        std::fs::read(root.join("data/chats/link-schemas/events.jsonl"))
             .unwrap()
             .ends_with(b",\"schema\":1}\n")
     );

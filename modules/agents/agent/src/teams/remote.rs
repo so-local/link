@@ -1,5 +1,5 @@
 //! Team control through a hosting cloud's optional typed contract.
-use anyhow::ensure;
+use anyhow::{anyhow, ensure};
 use link_agent::{cli, hosted, settings};
 use link_agent_place::{
     Account,
@@ -48,9 +48,11 @@ pub(super) fn find(named: &str) -> anyhow::Result<(Account, HostedTeam)> {
         found.len() <= 1,
         "more than one cloud has this team: name team@account"
     );
-    found
-        .pop()
-        .within("no team of that name here or in a cloud (lnk agent team list shows them)")
+    found.pop().ok_or_else(|| {
+        link_format::refused(anyhow!(
+            "no team of that name here or in a cloud (lnk agent team list shows them)"
+        ))
+    })
 }
 use link_secretive::Duplicate;
 

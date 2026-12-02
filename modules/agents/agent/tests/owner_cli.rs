@@ -10,10 +10,7 @@ fn uninstall_stops_the_process_holding_an_agents_foreground_lock() {
     }
     let home = TempDir::new("uninstall-foreground");
     link_agent_contract::testing::write_agent(&home, "main", "harness = \"link\"\n");
-    let lock = link_files::layout::Hidden::Agents
-        .in_home(&home)
-        .join("main/foreground.lock");
-    std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    let lock = crate::common::foreground_lock(&home, "main");
     let mut fixture = env::command("python3", &home);
     fixture
         .args([

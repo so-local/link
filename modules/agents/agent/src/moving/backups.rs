@@ -3,7 +3,7 @@
 
 use std::process::Stdio;
 
-use anyhow::{bail, ensure};
+use anyhow::{anyhow, bail, ensure};
 use link_agent::adapter::Adapter;
 use link_agent::layout;
 use link_agent::moved;
@@ -77,16 +77,21 @@ pub fn restore(
         .stderr(Stdio::inherit())
         .output()
         .within("running lnk storage restore")?;
-    ensure!(
-        output.status.success(),
-        "{name} couldn't be restored from its buckets (above)"
-    );
+    if !output.status.success() {
+        return Err(link_format::child_failed(
+            output.status,
+            anyhow::anyhow!("{name} couldn't be restored from its buckets (above)"),
+        ));
+    }
     let restored: serde_json::Value =
+        // Not a refusal: lnk storage restore's own output is unreadable.
         serde_json::from_slice(&output.stdout).within("reading lnk storage restore")?;
     let owner: link_storage_contract::Owner = restored["owner"]
         .as_str()
+        // Not a refusal: lnk storage restore's own output lacks its owner.
         .within("lnk storage restore named no owner")?
         .parse()?;
+    // Not a refusal: lnk storage restore restored a kind this move never asked for.
     ensure!(
         owner.kind().as_str() == link_agent::owners::AGENT,
         "lnk storage restore restored {owner}, not an agent's buckets"
@@ -168,12 +173,14 @@ pub(crate) fn unpack_backup(settings: &Settings) -> anyhow::Result<String> {
         .iter()
         .filter_map(|n| n.to_str()?.strip_suffix(".tar"))
         .find(|h| harnesses.iter().any(|k| k == h))
-        .within(format!(
-            "{}: restoring takes the backup of a harness there is here ({}); one from \
+        .ok_or_else(|| {
+            link_format::refused(anyhow!(
+                "{}: restoring takes the backup of a harness there is here ({}); one from \
                  outside Link is added first, with lnk module add --url <its URL>",
-            none(),
-            harnesses.join(", ")
-        ))?
+                none(),
+                harnesses.join(", ")
+            ))
+        })?
         .to_string();
     let name = format!("{harness}.tar");
     let archive = folder.join(&name);
@@ -181,12 +188,7 @@ pub(crate) fn unpack_backup(settings: &Settings) -> anyhow::Result<String> {
     let state = state_of(&Adapter::find_or_add(&harness)?, settings)?;
     transfer::replace_state(file, &settings.box_of(&harness), &state, Links::Keep)
         .within(format!("unpacking {}", archive.display()))?;
-    if names.iter().any(|n| n == OWN_ARCHIVE) {
-        let archive = folder.join(OWN_ARCHIVE);
-        let file = open_archive(&dir, OWN_ARCHIVE, &archive)?;
-        transfer::replace_state(file, &settings.folder().agent, &own_state(), Links::Refuse)
-            .within(format!("unpacking {}", archive.display()))?;
-    }
+    unpack_own(&dir, &folder, settings)?;
     Ok(harness)
 }
 
@@ -198,25 +200,60 @@ pub(crate) const BACKUP: &str = "Backups";
 /// state: named as no harness is (a harness's name is lowercase).
 pub(crate) const OWN_ARCHIVE: &str = "Agent.tar";
 
+/// The agent's data (`~/.lnk/data/agents/<name>`) in [`BACKUP`], beside
+/// its own folder's: named as no harness is.
+pub(crate) const DATA_ARCHIVE: &str = "Data.tar";
+
 /// What of the agent's own folder a backup carries, as a harness's state
-/// is said: its instructions, skills and conversations, which were in its
-/// files before, plus the file driver's declared revision history.
-/// Memory's index is made again, and its jobs aren't
-/// restored: a backup sits where the agent writes, so nothing restored
-/// from it acts by itself.
+/// is said: its instructions, skills and conversations' copies, which were
+/// in its files before.
 pub(crate) fn own_state() -> link_harness_contract::harness::State {
     link_harness_contract::harness::State {
         include: link_agent_contract::folder::SEEN
             .iter()
             .map(|c| format!("~/{}", c.directory()))
-            .chain(
-                link_store_contract::store::file::state_paths()
-                    .into_iter()
-                    .map(|path| format!("~/{}", path.display())),
-            )
             .collect(),
         exclude: Vec::new(),
     }
+}
+
+/// What of the agent's data a backup carries: its conversations' events,
+/// and the file driver's declared revision history. Memory's index is
+/// made again, and its jobs aren't restored: a backup sits where the
+/// agent writes, so nothing restored from it acts by itself.
+pub(crate) fn data_state() -> link_harness_contract::harness::State {
+    link_harness_contract::harness::State {
+        include: std::iter::once(format!(
+            "~/{}",
+            link_store_contract::storage::Collection::Conversations.directory()
+        ))
+        .chain(
+            link_store_contract::store::file::state_paths()
+                .into_iter()
+                .map(|path| format!("~/{}", path.display())),
+        )
+        .collect(),
+        exclude: Vec::new(),
+    }
+}
+
+/// Puts back what a backup in `dir` (at `folder`) holds of the agent's
+/// own folder and its data, each where the backup holds one.
+fn unpack_own(dir: &Dir, folder: &std::path::Path, settings: &Settings) -> anyhow::Result<()> {
+    let names = dir.names()?;
+    let own = settings.folder();
+    for (name, to, state) in [
+        (OWN_ARCHIVE, &own.agent, own_state()),
+        (DATA_ARCHIVE, &own.data, data_state()),
+    ] {
+        if names.iter().any(|n| n == name) {
+            let archive = folder.join(name);
+            let file = open_archive(dir, name, &archive)?;
+            transfer::replace_state(file, to, &state, Links::Refuse)
+                .within(format!("unpacking {}", archive.display()))?;
+        }
+    }
+    Ok(())
 }
 
 /// Writes archive `name` in the backup folder `open` (at `folder`) with
@@ -330,11 +367,14 @@ pub fn backup(out: &mut Out, settings: &Settings, yes: bool) -> Result<Done, Rep
         let archive = write_archive(&open, &folder, &format!("{name}.tar"), |file| {
             transfer::archive_state(file, &settings.box_of(name), &state)
         })?;
-        // Its own folder's instructions, skills and conversations, beside
-        // it.
-        let own = settings.folder().agent;
+        // Its own folder's instructions, skills and conversations, and
+        // its data's conversations' events, beside it.
+        let own = settings.folder();
         let own_archive = write_archive(&open, &folder, OWN_ARCHIVE, |file| {
-            transfer::archive_state(file, &own, &own_state())
+            transfer::archive_state(file, &own.agent, &own_state())
+        })?;
+        let data_archive = write_archive(&open, &folder, DATA_ARCHIVE, |file| {
+            transfer::archive_state(file, &own.data, &data_state())
         })?;
         // A backup is this machine's copy, the latest: what changed since
         // the last one (the state, a conversation that grew) replaces it.
@@ -344,23 +384,27 @@ pub fn backup(out: &mut Out, settings: &Settings, yes: bool) -> Result<Done, Rep
             .args(yes.then_some("--yes"))
             .arg(&archive)
             .arg(&own_archive)
+            .arg(&data_archive)
             .status()
             .within("running lnk storage push")?;
-        ensure!(
-            state_pushed.success(),
-            "backing up {name}'s state failed (above)"
-        );
+        if !state_pushed.success() {
+            return Err(link_format::child_failed(
+                state_pushed,
+                anyhow::anyhow!("backing up {name}'s state failed (above)"),
+            ));
+        }
         let files_pushed = link_core::lnk()
             .args(["storage", "push", "--replace"])
             .args(yes.then_some("--yes"))
             .arg(&files)
             .status()
             .within("running lnk storage push")?;
-        ensure!(
-            files_pushed.success(),
-            "backing up {} failed (above)",
-            files.display()
-        );
+        if !files_pushed.success() {
+            return Err(link_format::child_failed(
+                files_pushed,
+                anyhow::anyhow!("backing up {} failed (above)", files.display()),
+            ));
+        }
         Ok(archive)
     })();
     if running {
@@ -442,6 +486,7 @@ pub fn restore_state(
     let name = format!("{harness}.tar");
     let archive = settings.files().join(BACKUP).join(&name);
     let own_archive = settings.files().join(BACKUP).join(OWN_ARCHIVE);
+    let data_archive = settings.files().join(BACKUP).join(DATA_ARCHIVE);
     // Stopped first: its owner running, storage pulls nothing into its
     // folder, which the agent could change meanwhile.
     let running = service::running(&settings.name);
@@ -457,6 +502,7 @@ pub fn restore_state(
         .args(["storage", "pull", "--replace"])
         .arg(&archive)
         .arg(&own_archive)
+        .arg(&data_archive)
         .stdin(Stdio::inherit())
         .status()
         .within("running lnk storage pull");
@@ -485,17 +531,7 @@ pub fn restore_state(
         .and_then(|folder| {
             let file = open_archive(&folder, &name, &archive)?;
             transfer::replace_state(file, &settings.box_of(harness), &state, Links::Keep)?;
-            if folder.names()?.iter().any(|n| n == OWN_ARCHIVE) {
-                let file = open_archive(&folder, OWN_ARCHIVE, &own_archive)?;
-                transfer::replace_state(
-                    file,
-                    &settings.folder().agent,
-                    &own_state(),
-                    Links::Refuse,
-                )
-                .within(format!("unpacking {}", own_archive.display()))?;
-            }
-            Ok(())
+            unpack_own(&folder, &settings.files().join(BACKUP), settings)
         });
     if running && !no_start {
         start_again(out, settings);
@@ -525,14 +561,15 @@ mod tests {
             id: "aaaaaaaaaaaa".into(),
             owner: "me@box".into(),
         };
-        let driver = file::Folder::at(&source, &agent.id).unwrap();
+        let data = root.join("data");
+        let driver = file::Folder::at(&source, &data, &agent.id).unwrap();
         let path = "instructions/instruction.md";
         let Written::Version(first) = driver.file_write(&agent, path, b"A", 0).unwrap() else {
             panic!("the first version was not written");
         };
         let last = driver.file_append(&agent, path, b"B").unwrap();
         let mut bytes = Vec::new();
-        transfer::archive_state(&mut bytes, &source, &own_state()).unwrap();
+        transfer::archive_state(&mut bytes, &data, &data_state()).unwrap();
         let mut archive = tar::Archive::new(std::io::Cursor::new(&bytes));
         let archived: Vec<_> = archive
             .entries()
@@ -545,13 +582,19 @@ mod tests {
                 "missing declared revision state: {archived:?}"
             );
         }
-        // The actual owner archive, expanded in another fresh driver root,
-        // preserves its high-water mark; inode changes receive new versions.
-        let copied = root.join("copied");
-        tar::Archive::new(std::io::Cursor::new(bytes))
-            .unpack(&copied)
+        let mut own = Vec::new();
+        transfer::archive_state(&mut own, &source, &own_state()).unwrap();
+        // The actual owner archives, expanded in another fresh driver's
+        // folders, preserve its high-water mark; inode changes receive new
+        // versions.
+        let (copied_own, copied_data) = (root.join("copied"), root.join("copied-data"));
+        tar::Archive::new(std::io::Cursor::new(own))
+            .unpack(&copied_own)
             .unwrap();
-        let copied = file::Folder::at(&copied, &agent.id).unwrap();
+        tar::Archive::new(std::io::Cursor::new(bytes))
+            .unpack(&copied_data)
+            .unwrap();
+        let copied = file::Folder::at(&copied_own, &copied_data, &agent.id).unwrap();
         let (body, version) = copied.file_read(&agent, path).unwrap().unwrap();
         assert_eq!(body, b"AB");
         assert!(version > last && last > first);

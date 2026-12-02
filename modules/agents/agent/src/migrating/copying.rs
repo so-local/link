@@ -3,6 +3,7 @@
 //! it lands, then every path in them naming where it was rewritten to
 //! where it is.
 
+use anyhow::anyhow;
 use link_format::WithinExt;
 use link_settings::folders::is_database;
 
@@ -125,10 +126,10 @@ fn check(from: &Path, to: &Path, leaving: &[PathBuf]) -> anyhow::Result<()> {
             Ok(link_digest::sha256_of(std::fs::File::open(p)?)?)
         };
         if hash(from)? != hash(to)? {
-            bail!(
+            return Err(link_format::refused(anyhow!(
                 "{} changed as it was copied: run lnk agent migrate again",
                 from.display()
-            );
+            )));
         }
     }
     Ok(())

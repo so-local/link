@@ -203,7 +203,7 @@ fn discovery_honors_a_moved_home_without_creating_an_unused_root() {
     );
     assert_eq!(
         Hidden::Installation.at(&hidden),
-        hidden.join("safe/installation.toml")
+        hidden.join("safe/link/installation.toml")
     );
     assert_eq!(
         Hidden::OpenclawDoctorRelease.in_home(&user.join("isolated")),
@@ -231,7 +231,7 @@ fn every_home_location_is_visible_and_every_hidden_location_is_relative() {
 fn locations_cannot_put_control_or_programs_in_granted_data() {
     let shipped = include_str!("../../layout.toml");
     for (from, to) in [
-        ("safe/installation.toml", "data/installation.toml"),
+        ("safe/link/installation.toml", "data/installation.toml"),
         ("exec/bin/lnk", "data/lnk"),
         ("Safe/Agents/defaults.toml", "Agents/defaults.toml"),
         ("\"data/agents\"", "\"safe/agents/homes\""),
@@ -324,8 +324,15 @@ fn every_owner_has_one_folder_in_each_part_it_declares() {
         ),
         // Link's own in an owner's folder.
         (
-            "path = \"safe/releases/update.json\"",
+            "path = \"safe/link/releases/update.json\"",
             "path = \"safe/agents/update.json\"",
+        ),
+        // Link's own loose at a safe's root, not in its folder...
+        ("path = \"safe/link/map.toml\"", "path = \"safe/map.toml\""),
+        // ...in either safe.
+        (
+            "path = \"Safe/Link/settings.toml\"",
+            "path = \"Safe/settings.toml\"",
         ),
         // A folder directly in ~/Link is Title Case...
         (
@@ -384,9 +391,9 @@ const STATE_IN_HIDDEN: &[(&str, &str)] = &[
     ("boxes", "safe/boxes"),
 ];
 
-/// Every catalogued location is either state, under `~/Link`, or what a
-/// thing needs to run, in `~/.lnk`: each owner's folders under `~/Link`
-/// are its state, no catalogued location there holds programs or is named
+/// Every catalogued location is either state, under `~/Link` or in
+/// `~/.lnk/data`, or what a thing needs to run, in `~/.lnk`: each owner's
+/// folders under `~/Link` are its state, no catalogued location there holds programs or is named
 /// for credentials, and the secret module has no folder there. What's
 /// inside a thing's folder is its owner's to keep to the rule, as an
 /// agent's `archive.check` refuses an unknown control file. Each
@@ -448,13 +455,17 @@ fn only_state_is_under_link() {
 }
 
 #[test]
-fn an_owners_state_is_only_under_link_and_its_kind_is_its_own() {
+fn an_owners_state_is_never_in_a_safe_or_exec_and_its_kind_is_its_own() {
     let shipped = include_str!("../../layout.toml");
     for (from, to) in [
-        // State in ~/.lnk.
+        // State in a safe, or among what runs.
         (
-            "state = [\"link\", \"link-safe\"] }",
-            "state = [\"link\", \"safe\"] }",
+            "state = [\"link\", \"link-safe\", \"data\"] }",
+            "state = [\"link\", \"link-safe\", \"safe\"] }",
+        ),
+        (
+            "state = [\"link\", \"link-safe\", \"data\"] }",
+            "state = [\"link\", \"link-safe\", \"exec\"] }",
         ),
         // State in a part it has no folder in.
         ("state = [\"link-safe\"] }", "state = [\"link\"] }"),
@@ -477,15 +488,20 @@ fn an_owners_state_is_only_under_link_and_its_kind_is_its_own() {
 }
 
 #[test]
-fn an_agents_state_is_its_two_folders_under_link() {
+fn an_agents_state_is_its_two_folders_under_link_and_its_data() {
+    use super::map::Entry;
     assert_eq!(
         state_locations("agents"),
         [
-            (Part::Link, Home::Agents),
-            (Part::LinkSafe, Home::AgentSettings)
+            (Part::Link, Entry::Home(Home::Agents)),
+            (Part::LinkSafe, Entry::Home(Home::AgentSettings)),
+            (Part::Data, Entry::Hidden(Hidden::AgentData)),
         ]
     );
-    assert_eq!(state_locations("boxes"), [(Part::Link, Home::Boxes)]);
+    assert_eq!(
+        state_locations("boxes"),
+        [(Part::Link, Entry::Home(Home::Boxes))]
+    );
     assert!(state_locations("secrets").is_empty());
 }
 

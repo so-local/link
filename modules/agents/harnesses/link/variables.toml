@@ -31,6 +31,11 @@ access = ["read"]
 context = "runtime"
 
 [[uses]]
+name = "LNK_AGENT_DATA"
+access = ["read"]
+context = "runtime"
+
+[[uses]]
 name = "LNK_MEMORY"
 access = ["read"]
 context = "runtime"

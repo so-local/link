@@ -5,8 +5,7 @@
 # Reference: ../../../../docs/more/reference/files.md#component
 # Header maintained by lnk-docs-inventories; the declaration below is authored here.
 "schema" = 1
-"recommends" = [{ "dependency" = "agent" }, {dependency = "sandbox"}]
-
+recommends = [{ dependency = "agent" }]
 ["module"]
 id = "desktop-tool"
 "kind" = "tool"

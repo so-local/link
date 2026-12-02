@@ -11,7 +11,7 @@
 
 use std::{io::Read, path::PathBuf, sync::Arc};
 
-use anyhow::bail;
+use anyhow::{anyhow, bail};
 use link_agent_spec as agent_spec;
 use link_format::{Address, Done, Out, Report, WithinExt, cmd, sentence};
 use link_harness::cli::{
@@ -343,7 +343,8 @@ fn launch(program: PathBuf, drivers: Vec<PathBuf>) -> Launch {
 /// service in `LNK_AGENT_ID`, `LNK_OWNER` and `LNK_AGENT_SERVICE` when
 /// Link gives them), with its
 /// home and its folder: its Home (`LNK_FILES`) and its own
-/// (`LNK_AGENT_FOLDER`; unset, its Home holds everything).
+/// (`LNK_AGENT_FOLDER`; unset, its Home holds everything), and its data
+/// (`LNK_AGENT_DATA`; unset, its own folder holds it).
 fn agents(files: Option<PathBuf>) -> anyhow::Result<(Agent, Agents)> {
     let name = std::env::var("LNK_AGENT").unwrap_or_else(|_| "main".into());
     let id = std::env::var(link_agent_contract::identity::AGENT_ID_ENV);
@@ -359,10 +360,15 @@ fn agents(files: Option<PathBuf>) -> anyhow::Result<(Agent, Agents)> {
     let files = std::env::var_os("LNK_FILES")
         .map(PathBuf::from)
         .or(files)
-        .within("LNK_FILES isn't set: lnk agent start runs it")?;
+        .ok_or_else(|| {
+            link_format::refused(anyhow!("LNK_FILES isn't set: lnk agent start runs it"))
+        })?;
     let own = std::env::var_os(link_harness_contract::harness::AGENT_FOLDER_ENV)
         .map(PathBuf::from)
         .unwrap_or_else(|| files.clone());
+    let data = std::env::var_os(link_harness_contract::harness::AGENT_DATA_ENV)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| own.clone());
     let mut agents = Agents::default();
     agents.add(
         agent.clone(),
@@ -370,6 +376,7 @@ fn agents(files: Option<PathBuf>) -> anyhow::Result<(Agent, Agents)> {
         Folder {
             home: files,
             agent: own,
+            data,
         },
     );
     Ok((agent, agents))
@@ -412,7 +419,7 @@ fn ask(out: &mut Out, given: HarnessAskArgs) -> Result<Done, Report> {
             name: None,
             hops: 0,
         });
-    let (progress, _) = tokio::sync::watch::channel(String::new());
+    let (progress, _) = tokio::sync::watch::channel(link_connection_contract::Progress::default());
     let asked =
         runtime()
             .within("starting its runtime")?
@@ -802,17 +809,17 @@ fn bound(bind: harness::Bind) -> anyhow::Result<(Arc<Harness>, Agent, u16)> {
         _ => None,
     };
     let mut agents = Agents::default();
-    agents.add(
-        agent.clone(),
-        link_files::home_dir(),
+    agents.add(agent.clone(), link_files::home_dir(), {
+        let agent = settings
+            .agent
+            .clone()
+            .unwrap_or_else(|| settings.files.clone());
         Folder {
             home: settings.files.clone(),
-            agent: settings
-                .agent
-                .clone()
-                .unwrap_or_else(|| settings.files.clone()),
-        },
-    );
+            data: settings.data.clone().unwrap_or_else(|| agent.clone()),
+            agent,
+        }
+    });
     let servers = tools::from_env(tool_env(settings));
     for server in &servers {
         link_harness::note!("Tool {}", server.name);
@@ -877,6 +884,7 @@ fn shared(file: &std::path::Path) -> anyhow::Result<(Agents, Vec<(Agent, u16)>)>
             one.home,
             Folder {
                 home: one.files,
+                data: one.data.unwrap_or_else(|| own.clone()),
                 agent: own,
             },
         );

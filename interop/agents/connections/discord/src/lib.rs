@@ -15,7 +15,7 @@
 
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, bail};
+use anyhow::{Context, anyhow, bail};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
@@ -389,10 +389,10 @@ pub async fn share(
             Ok(Err(Closed::Again)) => tokio::time::sleep(Duration::from_secs(2)).await,
         }
     }
-    bail!(
+    Err(link_format::refused(anyhow!(
         "the code didn't reach the bot in {} minutes; run lnk agent share add discord again",
         limit.as_secs().div_ceil(60)
-    )
+    )))
 }
 
 /// Discord's channel types that are threads (announcement, public and

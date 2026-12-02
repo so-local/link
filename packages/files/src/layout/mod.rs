@@ -86,6 +86,7 @@ pub struct Layout {
     pub roots: Roots,
     pub boundaries: Boundaries,
     pub temporary: Temporary,
+    pub(crate) locks: Locks,
     agents: Agents,
     #[serde(rename = "runtime-root")]
     pub runtime_root: RuntimeSettings,
@@ -124,6 +125,13 @@ pub struct Temporary {
     pub sweep_period_seconds: u64,
 }
 
+/// How a file's lock in the runtime folder is named (`[locks]`).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub(crate) struct Locks {
+    pub(crate) digest: usize,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct OwnerFiles {
@@ -144,6 +152,7 @@ struct Agents {
     desktop: String,
     background: String,
     caches: String,
+    logs: String,
 }
 
 /// One of an agent's own folders in `Hidden::AgentData`, beside its
@@ -159,9 +168,21 @@ pub enum AgentData {
     /// Its programs' package caches (cargo's, npm's, pip's, go's): its
     /// own, so nothing it downloads reaches what you build.
     Caches,
+    /// Its services' logs and the times of its starts and stops, which no
+    /// sandbox is given, so no harness swaps or rewrites them.
+    Logs,
 }
 
 impl AgentData {
+    /// Every one.
+    pub const ALL: [AgentData; 5] = [
+        Self::Browser,
+        Self::Desktop,
+        Self::Background,
+        Self::Caches,
+        Self::Logs,
+    ];
+
     /// Its folder's name.
     pub fn folder(self) -> &'static str {
         match self {
@@ -169,6 +190,7 @@ impl AgentData {
             Self::Desktop => &LAYOUT.agents.desktop,
             Self::Background => &LAYOUT.agents.background,
             Self::Caches => &LAYOUT.agents.caches,
+            Self::Logs => &LAYOUT.agents.logs,
         }
     }
 
@@ -182,6 +204,15 @@ impl AgentData {
 /// The folder of an agent's harness homes in `Hidden::AgentData`.
 pub fn harness_homes_folder() -> &'static str {
     &LAYOUT.agents.harness_homes
+}
+
+/// The folders in an agent's of `Hidden::AgentData` that aren't its
+/// state, which an archive or a move leaves behind: its harnesses' homes
+/// and each of [`AgentData`]. Everything else there is its machine state.
+pub fn agent_runtime_folders() -> Vec<&'static str> {
+    std::iter::once(harness_homes_folder())
+        .chain(AgentData::ALL.iter().map(|which| which.folder()))
+        .collect()
 }
 
 /// `<hidden>/data/agents/<agent>/harnesses`, Hidden at `hidden`: the
@@ -294,6 +325,10 @@ impl Layout {
                 "a system alias contains no traversal"
             );
         }
+        ensure!(
+            (8..=64).contains(&self.locks.digest),
+            "a lock's digest is 8 to 64 hex characters"
+        );
         ensure!(
             self.temporary.max_age_seconds > 0 && self.temporary.sweep_period_seconds > 0,
             "temporary-file age and sweep period are positive"

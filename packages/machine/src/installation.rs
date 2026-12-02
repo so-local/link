@@ -1,5 +1,5 @@
 //! This installation: Link under one OS user, its ID and name
-//! (`~/.lnk/safe/installation.toml`, yours). The machine it runs on is
+//! (`~/.lnk/safe/link/installation.toml`, yours). The machine it runs on is
 //! hardware ([`crate::machine`]).
 
 use std::path::Path;
@@ -35,7 +35,7 @@ impl Installation {
     }
 }
 
-/// This installation's ID and name, from `~/.lnk/safe/installation.toml`, written
+/// This installation's ID and name, from `~/.lnk/safe/link/installation.toml`, written
 /// the first time anything asks: a new ID, and the host name made to fit
 /// ([`name_from_host`]).
 pub fn installation() -> anyhow::Result<Installation> {

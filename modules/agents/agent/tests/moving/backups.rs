@@ -21,18 +21,25 @@ fn a_backup_pushes_the_harness_state_with_the_files() {
     write(&world.files(here).join("notes.txt"), "mine");
     let own = here.join("Link/Agents/main/agent");
     write(&own.join("instructions/instruction.md"), "Be brief.");
-    write(&own.join("chats/link-main/events.jsonl"), "{}\n");
+    write(
+        &own.join("chats/link-main/conversation.md"),
+        "# link:main\n",
+    );
+    let data = here.join(".lnk/data/agents/main");
+    write(&data.join("chats/link-main/events.jsonl"), "{}\n");
 
     ok(&world.lnk_agent(&["backup"]));
     let archive = world.files(here).join("Backups/fake.tar");
     let own_archive = world.files(here).join("Backups/Agent.tar");
+    let data_archive = world.files(here).join("Backups/Data.tar");
     let pushed = std::fs::read_to_string(world.root.join("pushed")).unwrap();
     assert_eq!(
         pushed,
         format!(
-            "storage push --replace {} {}\nstorage push --replace {}\n",
+            "storage push --replace {} {} {}\nstorage push --replace {}\n",
             archive.display(),
             own_archive.display(),
+            data_archive.display(),
             world.files(here).display()
         )
     );
@@ -44,27 +51,39 @@ fn a_backup_pushes_the_harness_state_with_the_files() {
     assert_eq!(
         pushed,
         format!(
-            "storage push --replace --yes {} {}\nstorage push --replace --yes {}\n",
+            "storage push --replace --yes {} {} {}\nstorage push --replace --yes {}\n",
             archive.display(),
             own_archive.display(),
+            data_archive.display(),
             world.files(here).display()
         )
     );
-    // Its own folder, beside Home, carried whole.
-    let own_names: Vec<String> = tar::Archive::new(std::fs::File::open(&own_archive).unwrap())
-        .entries()
-        .unwrap()
-        .map(|e| e.unwrap().path().unwrap().display().to_string())
-        .collect();
+    // Its own folder, beside Home, carried whole, and its data's
+    // conversations beside it.
+    let names_in = |archive: &std::path::Path| -> Vec<String> {
+        tar::Archive::new(std::fs::File::open(archive).unwrap())
+            .entries()
+            .unwrap()
+            .map(|e| e.unwrap().path().unwrap().display().to_string())
+            .collect()
+    };
+    let own_names = names_in(&own_archive);
     for name in [
         "instructions/instruction.md",
-        "chats/link-main/events.jsonl",
+        "chats/link-main/conversation.md",
     ] {
         assert!(
             own_names.iter().any(|n| n == name),
             "{name} in {own_names:?}"
         );
     }
+    let data_names = names_in(&data_archive);
+    assert!(
+        data_names
+            .iter()
+            .any(|n| n == "chats/link-main/events.jsonl"),
+        "{data_names:?}"
+    );
     let mut names: Vec<String> = tar::Archive::new(std::fs::File::open(&archive).unwrap())
         .entries()
         .unwrap()
@@ -172,16 +191,13 @@ esac
         tar.finish().unwrap();
     }
     std::fs::write(world.root.join("backup.tar"), archive).unwrap();
-    // And its own folder, as a backup made since it's beside Home carries
-    // it, with a file out of its collections the harness put there.
-    let mut own = Vec::new();
-    {
-        let mut tar = tar::Builder::new(&mut own);
-        for (path, data) in [
-            ("instructions/instruction.md", "Be brief."),
-            ("chats/link-main/events.jsonl", "{}\n"),
-            (".profile", "planted"),
-        ] {
+    // And its own folder and its data, as a backup made since it's
+    // beside Home carries them, each with a file out of its collections
+    // the harness put there.
+    let tar_of = |entries: &[(&str, &str)]| -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut tar = tar::Builder::new(&mut bytes);
+        for (path, data) in entries {
             let mut header = tar::Header::new_gnu();
             header.set_size(data.len() as u64);
             header.set_mode(0o600);
@@ -189,8 +205,20 @@ esac
             tar.append_data(&mut header, path, data.as_bytes()).unwrap();
         }
         tar.finish().unwrap();
-    }
+        drop(tar);
+        bytes
+    };
+    let own = tar_of(&[
+        ("instructions/instruction.md", "Be brief."),
+        ("chats/link-main/conversation.md", "# link:main\n"),
+        (".profile", "planted"),
+    ]);
     std::fs::write(world.root.join("own.tar"), own).unwrap();
+    let data = tar_of(&[
+        ("chats/link-main/events.jsonl", "{}\n"),
+        (".profile", "planted"),
+    ]);
+    std::fs::write(world.root.join("data.tar"), data).unwrap();
 
     let mut restore = Command::new(env!("CARGO_BIN_EXE_lnk-agent"))
         .args(["restore", "main", "--no-start"])
@@ -238,8 +266,12 @@ esac
         std::fs::read_to_string(own.join("instructions/instruction.md")).unwrap(),
         "Be brief."
     );
-    assert!(own.join("chats/link-main/events.jsonl").is_file());
+    assert!(own.join("chats/link-main/conversation.md").is_file());
     assert!(!own.join(".profile").exists());
+    // Its data back, its conversations' events alone.
+    let data = here.join(".lnk/data/agents/main");
+    assert!(data.join("chats/link-main/events.jsonl").is_file());
+    assert!(!data.join(".profile").exists());
     // One bucket command did the bucket's part: finding, asking the
     // password (on the terminal it inherits), adopting, pulling.
     assert_eq!(
@@ -281,13 +313,15 @@ fn an_agent_here_goes_back_to_its_backup() {
     write(&world.agent(here).join("bin/fake"), "a Mac program");
     write(&world.agent(here).join(".env"), "KEY=here");
     write(&world.files(here).join("notes.txt"), "mine");
-    let own = here.join("Link/Agents/main/agent");
+    let own = here.join(".lnk/data/agents/main");
     write(&own.join("chats/link-main/events.jsonl"), "before\n");
     ok(&world.lnk_agent(&["backup"]));
     let archive = world.files(here).join("Backups/fake.tar");
     let own_archive = world.files(here).join("Backups/Agent.tar");
+    let data_archive = world.files(here).join("Backups/Data.tar");
     std::fs::copy(&archive, world.root.join("backup.tar")).unwrap();
     std::fs::copy(&own_archive, world.root.join("own.tar")).unwrap();
+    std::fs::copy(&data_archive, world.root.join("data.tar")).unwrap();
     // Since then: a memory changed, one learned, a conversation went on
     // and one began, and the backup here lost.
     write(&world.agent(here).join("memory/first"), "garbled");
@@ -299,6 +333,7 @@ fn an_agent_here_goes_back_to_its_backup() {
     write(&own.join("chats/link-later/events.jsonl"), "said since\n");
     std::fs::remove_file(&archive).unwrap();
     std::fs::remove_file(&own_archive).unwrap();
+    std::fs::remove_file(&data_archive).unwrap();
 
     // A restore that starts nothing reads no spec, so it's refused one
     // before anything is pulled.
@@ -313,9 +348,10 @@ fn an_agent_here_goes_back_to_its_backup() {
     assert_eq!(
         std::fs::read_to_string(world.root.join("pulled")).unwrap(),
         format!(
-            "storage pull --replace {} {}\n",
+            "storage pull --replace {} {} {}\n",
             archive.display(),
-            own_archive.display()
+            own_archive.display(),
+            data_archive.display()
         )
     );
     // Its conversations went back too: what was said since is gone.

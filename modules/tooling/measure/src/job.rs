@@ -156,7 +156,11 @@ pub fn export(id: &str) -> Result<Done, Report> {
     let export = crate::settings::yours()
         .map_err(crate::settings::unusable)?
         .export
-        .context("configure an endpoint with lnk measure export set --url <url> first")?;
+        .ok_or_else(|| {
+            link_format::refused(anyhow::anyhow!(
+                "configure an endpoint with lnk measure export set --url <url> first"
+            ))
+        })?;
     let samples = profile(id).within("reading the job's retained profile")?;
     crate::export::once(&export, &otlp(&samples, "lnk-job")).within("sending the job profile")?;
     Ok(Done::success(sentence!("The job profile was sent.")))

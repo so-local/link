@@ -11,7 +11,7 @@ pub fn key() -> anyhow::Result<PathBuf> {
     let dir = dir()?;
     let key = dir.join("id_ed25519");
     // Another `lnk box create` may be making it right now.
-    let _lock = crate::state::lock(&dir.join("id_ed25519.lock"))?;
+    let _lock = crate::state::lock(&key)?;
     if !key.exists() {
         let keygen = find("ssh-keygen").ok_or_else(|| missing("ssh-keygen"))?;
         let comment = match link_machine::installation::installation() {
@@ -115,7 +115,7 @@ pub(super) fn checking(host: &str) -> anyhow::Result<(PathBuf, &'static str)> {
 /// [`checking`], with Link's known hosts at `file`.
 fn checking_in(file: &std::path::Path, host: &str) -> anyhow::Result<(PathBuf, &'static str)> {
     let first = first_file(file, host);
-    let _lock = crate::state::lock(&file.with_extension("lock"))?;
+    let _lock = crate::state::lock(file)?;
     if keys_for(file, host).is_empty() {
         let keys = keys_for(&first, host);
         if keys.is_empty() {
@@ -143,7 +143,7 @@ pub(super) fn adopt(ip: &str, alias: &str) -> anyhow::Result<()> {
 
 /// [`adopt`], in the known hosts file `file`.
 fn adopt_in(file: &std::path::Path, ip: &str, alias: &str) -> anyhow::Result<()> {
-    let _lock = crate::state::lock(&file.with_extension("lock"))?;
+    let _lock = crate::state::lock(file)?;
     if !file.exists() || !keys_for(file, alias).is_empty() {
         return Ok(());
     }
@@ -182,7 +182,7 @@ fn pin_in(file: &std::path::Path, ip: &str, keys: &[String]) -> anyhow::Result<(
     // Under the box's alias when Link knows the box there, so they hold
     // at any address it moves to.
     let host = at(ip).as_ref().and_then(alias).unwrap_or(ip.to_string());
-    let _lock = crate::state::lock(&file.with_extension("lock"))?;
+    let _lock = crate::state::lock(file)?;
     forget_in(file, ip);
     let mut text = std::fs::read_to_string(file).unwrap_or_default();
     if !text.is_empty() && !text.ends_with('\n') {
@@ -200,7 +200,7 @@ pub fn forget(ip: &str) {
     let Ok(file) = known_hosts() else {
         return;
     };
-    if let Ok(_lock) = crate::state::lock(&file.with_extension("lock")) {
+    if let Ok(_lock) = crate::state::lock(&file) {
         forget_in(&file, ip);
     }
 }

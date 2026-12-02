@@ -1,0 +1,11 @@
+# How a module's release archive is compressed with zstd: `lnk bundle`
+# packs with these, and `lnk` reads what they make.
+
+# zstd's level, 1 to 22: 19 is about as small as zstd gets before its
+# slowest levels, at the same speed to unpack.
+level = 19
+
+# The longest distance back zstd looks for a match, as a power of two.
+# 27 (128 MiB) finds what repeats across a whole program, and is the
+# largest window a zstd decoder reads without being told to.
+window_log = 27

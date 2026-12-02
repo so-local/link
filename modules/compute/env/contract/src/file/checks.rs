@@ -74,10 +74,10 @@ pub fn check_where(
         (Some(_), Some(user)) if user.is_root() => bail!(
             "{line}{what} has a sandbox and user = \"root\": as root it runs outside any sandbox"
         ),
-        (Some(_), Some(name)) => bail!(
+        (Some(_), Some(name)) => Err(link_format::refused(anyhow!(
             "{line}{what} has a sandbox and user = \"{name}\": a user of the box runs in their \
              own sandbox (lnk box user add)"
-        ),
+        ))),
         (None, Some(_)) | (Some(_), None) => Ok(()),
         (None, None) => {
             bail!("{line}{what} has no sandbox: give it the sandbox spec it runs in, or a user")
@@ -97,12 +97,14 @@ pub fn check_values(
     for (name, value) in variables {
         let line = at(text, &[name]);
         check_variable(name).within(line.clone())?;
-        ensure!(
-            !link_spec::named_like_a_secret(&name.to_ascii_lowercase()),
-            "{line}{name} is named like a secret, and a variable is written in the file for \
-             anyone to read: a private value is a secret, named under [secrets] and granted to \
-             the file with lnk secret create {name} and lnk env approval add {name} --spec <file>"
-        );
+        if link_spec::named_like_a_secret(&name.to_ascii_lowercase()) {
+            return Err(link_format::refused(anyhow!(
+                "{line}{name} is named like a secret, and a variable is written in the file for \
+                 anyone to read: a private value is a secret, named under [secrets] and granted \
+                 to the file with lnk secret create {name} and lnk env approval add {name} \
+                 --spec <file>"
+            )));
+        }
         ensure!(!value.contains('\0'), "{line}{name} has a NUL in it");
         values.insert(name.clone());
     }
@@ -174,12 +176,13 @@ fn check_with(
     exists: &dyn Fn(&PathBuf, &str) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
     check_name(&file.name).within(at(text, &["name", &file.name]))?;
-    ensure!(
-        file.version == VERSION,
-        "{}version {} isn't one this lnk reads ({VERSION}): lnk upgrade",
-        at(text, &["version"]),
-        file.version
-    );
+    if file.version != VERSION {
+        return Err(link_format::refused(anyhow!(
+            "{}version {} isn't one this lnk reads ({VERSION}): lnk upgrade",
+            at(text, &["version"]),
+            file.version
+        )));
+    }
     if let Some(workdir) = file.workdir() {
         check_path(text, workdir, "workdir").map_err(|_| {
             anyhow::anyhow!(

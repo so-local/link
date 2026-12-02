@@ -1,0 +1,25 @@
+[package]
+authors.workspace = true
+name = "link-markdown"
+description = "`link-markdown` reads the Markdown an agent writes into typed blocks and spans, once, for every place that shows it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[package.metadata.link]
+schema = 1
+role = "library"
+owner = "packages/markdown"
+
+[dependencies]
+# CommonMark's events, read into a `Document`.
+pulldown-cmark.workspace = true
+
+[dev-dependencies]
+link-test-kit.workspace = true
+
+[lib]
+doctest = false
+
+[lints]
+workspace = true

@@ -249,7 +249,7 @@ async fn carry(bridge: Bridge) -> anyhow::Result<()> {
 /// Asks the harness `message`, and sends its answer back whole.
 async fn answer(bridge: &Bridge, token: &link_secretive::Secret, message: Message) {
     let thread = format!("{NAME}:{}", message.from);
-    let (progress, _) = tokio::sync::watch::channel(String::new());
+    let (progress, _) = tokio::sync::watch::channel(link_connection_contract::Progress::default());
     let answer = match connection::ask_for(bridge, &thread, &message.text, &progress).await {
         // Joined a turn already running: its answer answers this too.
         Ok(connection::Asked::Steered) => return,

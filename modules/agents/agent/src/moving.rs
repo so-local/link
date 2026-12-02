@@ -21,7 +21,7 @@
 
 use std::process::Command;
 
-use anyhow::bail;
+use anyhow::{anyhow, bail};
 use link_agent::adapter::Adapter;
 use link_agent::grants::Grants;
 use link_agent::sandbox_file::Sandbox;
@@ -288,13 +288,17 @@ pub fn find(named: Option<&str>) -> anyhow::Result<Found> {
         }
         [] => match name {
             Some(name) => match crate::moved::of_name(name)? {
-                Some(note) => bail!(
+                Some(note) => Err(link_format::refused(anyhow!(
                     "{name} runs on {}, which didn't answer: lnk box list shows whether it's up",
                     note.place()
-                ),
-                None => bail!("no agent named {name} here or on your boxes: lnk agent list"),
+                ))),
+                None => Err(link_format::refused(anyhow!(
+                    "no agent named {name} here or on your boxes: lnk agent list"
+                ))),
             },
-            None => bail!("no agent here or on your boxes: lnk agent start makes one"),
+            None => Err(link_format::refused(anyhow!(
+                "no agent here or on your boxes: lnk agent start makes one"
+            ))),
         },
         many => {
             let names: Vec<String> = many

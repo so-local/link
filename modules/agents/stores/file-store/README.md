@@ -6,7 +6,7 @@
 
 ## Docs
 
-- [File Store](docs/agents/more/stores/file.md): `lnk-file-store` is the `file` place's driver: an agent's collections in its folder on this machine (`LNK_STORE_DIR`), as a person reads and edits them (`link_store_contract::store::file`)
+- [File Store](docs/agents/more/stores/file.md): `lnk-file-store` is the `file` place's driver: an agent's collections in its folder on this machine (`LNK_STORE_DIR`), as a person reads and edits them, and what only programs read in its data (`LNK_STORE_DATA`,…
 
 <!-- docs-tree:end -->
 

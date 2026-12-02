@@ -108,7 +108,7 @@ which nothing reads, for you to delete with Keychain Access.
 ### Nowhere Else on the Disk
 
 Secrets are kept nowhere else on the disk. An agent's proxy's routes,
-`~/.lnk/safe/sandboxes/<agent>-<harness>.routes.json` (600), name its
+`~/.lnk/safe/sandboxes/runs/<agent>-<harness>/routes.json` (600), name its
 sealed secrets, its connections' tokens and its model's key, and hold
 none: at each call, its bridge reads the one it adds from the store,
 only while it's granted the agent, so a secret or grant removed stops

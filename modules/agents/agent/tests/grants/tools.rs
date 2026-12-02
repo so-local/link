@@ -84,7 +84,7 @@ fn run_and_file_are_made_from_the_agents_sandbox_file() {
     assert!(
         serve
             .windows(2)
-            .any(|w| w[0] == "--way-in" && w[1].ends_with("/agents/main/way-in.sock")),
+            .any(|w| w[0] == "--way-in" && w[1].ends_with("/agent/running/main/way-in.sock")),
         "{run:?}"
     );
     let file = defined(&world, "file-").expect("file is defined");

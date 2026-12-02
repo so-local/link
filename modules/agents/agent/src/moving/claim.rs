@@ -12,7 +12,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use anyhow::bail;
+use anyhow::anyhow;
 use link_format::WithinExt;
 
 /// Where agent `id`'s hold is kept.
@@ -44,10 +44,10 @@ pub(crate) fn check(id: &str, name: &str, move_id: Option<&str>) -> anyhow::Resu
 
 fn check_at(path: &Path, name: &str, move_id: Option<&str>) -> anyhow::Result<()> {
     match held(path)? {
-        Some(holder) if Some(holder.as_str()) != move_id => bail!(
+        Some(holder) if Some(holder.as_str()) != move_id => Err(link_format::refused(anyhow!(
             "{name} is held here by another move ({holder}), from another lnk agent move: \
-             that move finishes or takes it back, or a start of {name} here ends it"
-        ),
+                 that move finishes or takes it back, or a start of {name} here ends it"
+        ))),
         _ => Ok(()),
     }
 }

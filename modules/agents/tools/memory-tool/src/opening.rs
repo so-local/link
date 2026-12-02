@@ -27,13 +27,12 @@ impl Index {
             id: "main".into(),
             owner: String::new(),
         };
+        // Not made yet, it holds nothing: found when it is.
+        let found = |path: &PathBuf| path.canonicalize().unwrap_or_else(|_| path.clone());
         let folder = link_agent_contract::folder::Folder {
             home,
-            // Not made yet, it holds nothing: found when it is.
-            agent: folder
-                .agent
-                .canonicalize()
-                .unwrap_or_else(|_| folder.agent.clone()),
+            agent: found(&folder.agent),
+            data: found(&folder.data),
         };
         Self::open_tree(Box::new(tree::Folder::new(folder, whose)), file)
     }

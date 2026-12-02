@@ -86,6 +86,7 @@ Each variable with its type, its default, and the crate defining it.
 - `ANTHROPIC_API_KEY`, string, from `agent`: The provider's own key variable, read by `lnk agent start`, `create`, `move` and `model set`: no flag takes a key. With no model yet, the one that is set (several set: refused, to unset all but one); with a hosted model, its provider's, to renew the key; with `--model`, the provider its name says; with a model on this computer, one that is set is asked about in a terminal (switch to that provider?), else said. Never passed to a harness or to a box.
 - `CURL_CA_BUNDLE`, string, from `agent`: Certificates curl trusts, which a harness's installer is given.
 - `LNK_AGENT`, string, from `agent`: The agent's name, for harness programs.
+- `LNK_AGENT_DATA`, string, from `agent`: The agent's data (`~/.lnk/data/agents/<name>`), beside `LNK_AGENT_FOLDER`, for a harness that keeps Link's collections (Link Harness): what it derives, adds to or leases of them, such as each conversation's events.
 - `LNK_AGENT_FOLDER`, string, from `agent`: The agent's own folder (`~/Link/Agents/<name>/agent`), for a harness that keeps Link's collections (Link Harness): each one kept at `file` a folder of it.
 - `LNK_AGENT_ID`, string, from `agent`: The agent's ID, for harness programs.
 - `LNK_AGENT_SERVICE`, string, from `agent`: The service the agent acts as, its bare ID, for harness programs: what its bridge calls prove beside its ID.
@@ -107,6 +108,7 @@ Each variable with its type, its default, and the crate defining it.
 - `LNK_MODEL_URL`, string, from `model`: The calling agent's granted model namespace, which the typed model commands call when it's set
 - `LNK_FALLBACK_MODEL_URL`, string, from `link-model-contract`: The fallback model's namespace, handed to a sandbox whose grant has one, beside `LNK_MODEL_URL`
 - `LNK_STORE_AGENT`, string, from `store`: Storage driver protocol: the agent the storage bridge selected for the request being served
+- `LNK_STORE_DATA`, string, from `store`: Storage driver protocol: for the file store, the agent's absolute data folder (`~/.lnk/data/agents/<name>`), beside `LNK_STORE_DIR`, where it keeps each conversation's events, tools and lease, its schedule and its files' revisions
 - `LNK_STORE_DIR`, string, from `store`: Storage driver protocol: the absolute folder holding the agent collections the storage bridge asks the driver to serve
 - `CHROMIUM`, string, from `browser-tool`: The Chromium the browser's tests drive, ahead of one on PATH or Playwright's
 - `LNK_TEST_NOTES_PARENT`, string, from `memory-tool`: A folder the notes test, on a Mac, saves beneath where memory's sandbox can't read it; the test runs only when it's set
@@ -178,6 +180,7 @@ Each variable with its type, its default, and the crate defining it.
 - `LNK_OUTPUT_EMPHASIS`, string, from `link-format`: Output emphasis setting: always, never or auto; aliases on/off and boolean spellings are accepted.
 - `LNK_OUTPUT_LINKS`, string, from `link-format`: Output link setting: always, never or auto; aliases on/off and boolean spellings are accepted.
 - `LNK_OUTPUT_SYMBOLS`, string, from `link-format`: Output symbols: emoji, plain or none; defaults to emoji.
+- `LNK_OUTPUT_WIDTH`, string, from `link-format`: How wide a terminal's output grows: a number of columns, at least 20, or off for the terminal's own width; defaults to 80.
 - `RUST_LOG`, string, from `link-format`: What a service Link runs logs, as a Rust tracing filter such as `debug` [default: info]. The HTTP crates it calls through stay at warnings, as they log credentials below that.
 - `LNK_INTERACTIONS`, string, from `link-interactions`: The machine's interaction store, an absolute folder, for a harness whose HOME is its own: lnk-agent names it where the harness reaches Link's settings, and the harness's tool calls then carry their work's binding.
 - `LNK_SECURITY`, string, from `link-keychain`: Debug builds only: a Keychain tool stand-in for tests, which enables Keychain access on the test host; release builds always run `/usr/bin/security`.

@@ -370,7 +370,8 @@ impl WayIn {
     {
         Box::pin(async move {
             use link_connection_contract::Asked;
-            let (progress, _) = tokio::sync::watch::channel(String::new());
+            let (progress, _) =
+                tokio::sync::watch::channel(link_connection_contract::Progress::default());
             let Taken {
                 thread,
                 owed,

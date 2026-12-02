@@ -3,23 +3,24 @@
 
 use std::path::{Path, PathBuf};
 
-use link_files::layout::Home;
+use link_files::layout::map::Entry;
 
 /// A thing and its folders, by the location each is a folder of
-/// (`Home::AgentSettings`): where it is here, or where it's staged.
+/// (`Home::AgentSettings`, `Hidden::AgentData`): where it is here, or
+/// where it's staged.
 #[derive(Clone, Debug)]
 pub struct ThingFolders {
     pub kind: String,
     pub name: String,
-    pub folders: Vec<(Home, PathBuf)>,
+    pub folders: Vec<(Entry, PathBuf)>,
 }
 
 impl ThingFolders {
-    /// Its folder of location `home`.
-    pub fn folder(&self, home: Home) -> Option<&PathBuf> {
+    /// Its folder of location `entry`.
+    pub fn folder(&self, entry: Entry) -> Option<&PathBuf> {
         self.folders
             .iter()
-            .find(|(h, _)| *h == home)
+            .find(|(e, _)| *e == entry)
             .map(|(_, f)| f)
     }
 }
@@ -48,11 +49,11 @@ pub struct Missing {
     pub setup: String,
 }
 
-/// A file of a thing's that an export carries in place of its own, or
-/// leaves out.
+/// A file of a thing's that an export carries in place of its own, or a
+/// file or folder it leaves out.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Replaced {
-    /// The thing's file, inside one of its folders.
+    /// The thing's file or folder, inside one of its folders.
     pub file: PathBuf,
     /// What goes in its place, inside the staging folder: none to leave
     /// it out.

@@ -1,6 +1,7 @@
 //! A conversation as a person reads it, and memory searches it, made from
-//! its events: what was said, up to the agent's last answer. A harness
-//! that keeps a copy beside its events (`conversation.md`) writes this;
+//! its events: what was said, up to the agent's last answer, under a head
+//! that says Link writes it ([`header`]). A harness that keeps a copy of
+//! its events in the agent's own folder (`conversation.md`) writes this;
 //! where none is kept, `lnk agent chat show` prints it and memory
 //! reads it, from the events wherever they're kept.
 //!
@@ -69,9 +70,17 @@ pub fn markdown(thread: &str, events: &[Said]) -> String {
     text
 }
 
-/// The copy's first line.
+/// What the copy says under its first line: that Link writes it from the
+/// conversation's events, kept in the agent's data, so an edit changes
+/// nothing, and the command that goes on with the conversation.
+pub const GENERATED: &str = "> Link writes this copy from the conversation's events, so don't edit \
+                             it: an edit changes nothing and is lost when the agent next answers. \
+                             lnk agent chat goes on with the conversation.";
+
+/// The copy's head: its first line, naming its thread, then
+/// [`GENERATED`].
 pub fn header(thread: &str) -> String {
-    format!("# {thread}\n")
+    format!("# {thread}\n\n{GENERATED}\n")
 }
 
 /// `event` in the copy: none for a tool's, a summary (what it stands for
@@ -218,5 +227,21 @@ mod tests {
             assert!(!md.contains(left_out), "{left_out}: {md}");
         }
         assert_eq!(md.matches("## ").count(), 2, "{md}");
+    }
+
+    /// The copy opens with its thread, then says Link writes it, never to
+    /// edit it, and the command that goes on with the conversation.
+    #[test]
+    fn the_copy_says_its_generated_and_how_to_go_on() {
+        let md = markdown("telegram:42", &[]);
+        let mut lines = md.lines();
+        assert_eq!(lines.next(), Some("# telegram:42"));
+        assert_eq!(lines.next(), Some(""));
+        let notice = lines.next().unwrap();
+        assert!(
+            notice.starts_with("> ") && notice.contains("don't edit"),
+            "{notice}"
+        );
+        assert!(notice.contains("lnk agent chat"), "{notice}");
     }
 }

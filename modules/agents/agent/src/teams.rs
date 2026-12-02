@@ -790,9 +790,9 @@ fn team_now(team: &str) -> anyhow::Result<Team> {
 }
 
 /// Every team CLI writer, including removal during agent deletion,
-/// serializes on this stable sidecar rather than a replaceable document.
+/// serializes on this one lock rather than a replaceable document.
 fn control() -> anyhow::Result<std::fs::File> {
-    link_files::lock_file(&settings::teams_dir().join(constants::CONTROL_LOCK))
+    link_files::lock_of(&settings::teams_dir().join(constants::CONTROL_LOCK))
 }
 
 /// Team `team`'s file as a table, to change.

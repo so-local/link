@@ -91,7 +91,7 @@ such client, a database's for one, names it to
 
 ### An agent's log
 
-An agent's log, `~/.lnk/safe/agents/<agent>/logs/<harness>.log`, is JSON
+An agent's log, `~/.lnk/data/agents/<agent>/logs/<harness>.log`, is JSON
 Lines (one JSON object a line), each a `link_format::log::Line`
 record. A record has its time in UTC (RFC 3339, to the millisecond),
 its level (`info`, `warning` or `error`), the IDs that place it where it
@@ -272,7 +272,8 @@ Output a person keeps open, such as a log followed live or a chat,
 shows each line at once, and `--json` writes one object a line. A
 streamed piece of a line, such as a model's answer as it arrives, shows
 and flushes at once, cleaned of control characters but its newlines and
-tabs.
+tabs. An agent's answer shows as rendered Markdown in a terminal, as
+[Agent Answers](format/answers.md) says.
 
 ### Aside
 
@@ -331,7 +332,7 @@ steps to the inner one's.
 
 A module that runs another through `link_core::lnk()` needs nothing
 more for its report to hold the other's steps. The inner run, failing,
-leaves its trace in a private folder under `~/Link/Logs` that
+leaves its trace in a private folder under `~/.lnk/data/logs` that
 `LNK_INNER` names, and the outer report, if it fails too, takes the
 latest one under its own steps, each marked with the command it came
 from.
@@ -349,7 +350,7 @@ user error do not prepare that destination.
 
 #### Recorded Failure
 
-A failure writes its record to `~/Link/Logs`: which `lnk`, the
+A failure writes its record to `~/.lnk/data/logs`: which `lnk`, the
 platform, the command as typed, when, and the report with its trace, as
 private JSON. Only a report that is Link's own fault
 writes one: a panic, a report made a bug, or an error no command wrote
@@ -467,12 +468,19 @@ ends a silent command can tell a long wait from a hung one.
 
 Ctrl-C during a counted flow ends the step it stopped at, never the person's terminal alone. The command prints `Stopped at step 2 of 3: Pulling qwen3:8b.` with a Next to start again, writes no record, and exits 130. Each step arms this, a finished command disarms it, and outside a flow Ctrl-C is the system's own.
 
+#### Work That Undoes Itself
+
+Work that undoes itself when stopped holds `Out::on_stop`, and only once there's something to undo. The first Ctrl-C then clears the line and says what stops, what's undone and that a second Ctrl-C quits. Progress and spinners stop, and a question reads no. The work sees `link_format::stopping()` and undoes itself. A second Ctrl-C says what's left, with the command that finishes it, and exits 130. Before there's anything to undo, one Ctrl-C stops the command.
+
 ## Settings
 
-Output has four settings, kept under `[output]` in
-`~/Link/Safe/settings.toml`. `color`, `emphasis` and `links` take `auto`,
+Output has five settings, kept under `[output]` in
+`~/Link/Safe/Link/settings.toml`. `color`, `emphasis` and `links` take `auto`,
 `always` or `never`, and default to `auto`. `symbols` takes `emoji`,
-`plain` or `none`, and defaults to `emoji`.
+`plain` or `none`, and defaults to `emoji`. [`lnk output`](../../../../../../core/cli/docs/config/output.md#get-one-setting)
+lists and sets them. `width` takes a number of
+columns, at least 20, or `"off"`, and defaults to `80`, as
+[Line Width](format/width.md) says.
 
 ### Each a variable
 
@@ -486,5 +494,5 @@ print blocks reads only the variables.
 
 `LNK_OUTPUT_EMPHASIS` and `LNK_OUTPUT_LINKS` override their respective settings
 with `auto`, `always`, or `never`. `LNK_OUTPUT_SYMBOLS` selects `emoji`, `plain`,
-or `none`. These inputs affect presentation alone, so a pipe still receives the
+or `none`, and `LNK_OUTPUT_WIDTH` a number of columns or `off`. These inputs affect presentation alone, so a pipe still receives the
 command's selected output format rather than an interactive terminal screen.

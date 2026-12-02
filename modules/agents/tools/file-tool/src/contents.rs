@@ -331,10 +331,10 @@ mod tests {
         let dir = link_test_kit::TempDir::new("file-read-scans");
         std::fs::create_dir_all(dir.join("work")).unwrap();
         let files = Files {
-            folder: link_agent_contract::folder::Folder {
-                home: dir.to_path_buf(),
-                agent: dir.join("agent"),
-            },
+            folder: link_agent_contract::folder::Folder::without_data(
+                dir.to_path_buf(),
+                dir.join("agent"),
+            ),
             write: vec![],
             teams: vec![],
         };

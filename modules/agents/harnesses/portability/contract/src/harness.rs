@@ -128,6 +128,12 @@ pub static PROTOCOL: std::sync::LazyLock<link_version::Protocol> = std::sync::La
 /// finds each one kept at `file`.
 pub const AGENT_FOLDER_ENV: &str = "LNK_AGENT_FOLDER";
 
+/// The variable holding the agent's data (`~/.lnk/data/agents/<name>`,
+/// [`crate::folder`]) beside [`AGENT_FOLDER_ENV`]: where a harness that
+/// keeps Link's collections keeps what it derives, adds to or leases of
+/// them, such as each conversation's events, which no person reads.
+pub const AGENT_DATA_ENV: &str = "LNK_AGENT_DATA";
+
 /// The variable holding the address of the agent's `run` tool (Link
 /// run, its commands each in a sandbox of its own), beside
 /// [`crate::memory::MEMORY_ENV`], for a harness that keeps to the agent's folder's
@@ -344,7 +350,7 @@ pub fn saved_shared_agents() -> link_files::upgrade::Saved {
 }
 
 /// One agent of a [`SharedAgents`]: who it is, its harness's home, its
-/// Home (`files`) and its own folder (`agent`), the port
+/// Home (`files`), its own folder (`agent`) and its data (`data`), the port
 /// its endpoint answers on, and the environment it would have had on its
 /// own (`LNK_MEMORY`, `LNK_TOOL_<NAME>`, ...), which its tools come from.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -356,6 +362,8 @@ pub struct SharedAgent {
     pub files: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<PathBuf>,
     pub port: u16,
     #[serde(default)]
     pub env: std::collections::BTreeMap<String, String>,

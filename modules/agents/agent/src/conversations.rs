@@ -6,7 +6,7 @@ use std::{
     path::PathBuf,
 };
 
-use anyhow::ensure;
+use anyhow::anyhow;
 use link_agent::cli::{self};
 use link_agent::{
     adapter::{Adapter, Boxed},
@@ -233,9 +233,11 @@ pub(crate) async fn hosted_chat(
     let thread = args.thread()?;
     let name = &note.name;
     let place = note.place();
-    let account = link_agent_place::account(&note.to.name).within(format!(
-        "{name} runs on {place}, which isn't a cloud account here: lnk cloud list"
-    ))?;
+    let account = link_agent_place::account(&note.to.name).ok_or_else(|| {
+        link_format::refused(anyhow!(
+            "{name} runs on {place}, which isn't a cloud account here: lnk cloud list"
+        ))
+    })?;
     let id = note
         .id
         .clone()
@@ -254,6 +256,26 @@ pub(crate) async fn hosted_chat(
 struct Pieces<'a> {
     out: &'a mut Out,
     stream: bool,
+}
+
+impl link_agent::chat::Screen for Pieces<'_> {
+    fn answer(&self) -> link_format::streamed::Answer {
+        match self.stream {
+            true => link_format::streamed::Answer::plain(),
+            false => self.out.streamed(),
+        }
+    }
+
+    fn show(&mut self, shown: &link_format::streamed::Shown) -> std::io::Result<()> {
+        match self.stream {
+            true if shown.as_str().is_empty() => {}
+            true => self
+                .out
+                .reply_line(&serde_json::json!({"kind": "text", "text": shown.as_str()})),
+            false => self.out.live().show(shown),
+        }
+        Ok(())
+    }
 }
 
 impl Write for Pieces<'_> {
@@ -377,7 +399,7 @@ pub(crate) async fn talk_or_later(
         out,
         stream: args.stream_json,
     };
-    let shown: Option<&mut (dyn Write + Send)> = match args.json {
+    let shown: Option<&mut dyn link_agent::chat::Screen> = match args.json {
         true => None,
         false => Some(&mut pieces),
     };
@@ -442,10 +464,11 @@ pub(crate) fn conversations_move(
 pub(crate) fn conversations_harness(settings: &Settings) -> anyhow::Result<(Adapter, Boxed)> {
     let name = settings.harness();
     let adapter = Adapter::find(name)?;
-    ensure!(
-        adapter.contract()?.conversations,
-        "{name} can't print or move its conversations; Link Harness can (lnk agent harness set link)"
-    );
+    if !adapter.contract()?.conversations {
+        return Err(link_format::refused(anyhow!(
+            "{name} can't print or move its conversations; Link Harness can (lnk agent harness set link)"
+        )));
+    }
     let boxed = Boxed::new(settings, name)?;
     Ok((adapter, boxed))
 }
@@ -458,9 +481,11 @@ pub(crate) fn store_drivers(settings: &Settings) -> anyhow::Result<Vec<PathBuf>>
         .iter()
         .map(|name| {
             let module = link_store_contract::store::module_for(name);
-            let program = link_core::find_module(module).within(format!(
-                "the store driver {name} (lnk-{module}) isn't installed: lnk module add {module}"
-            ))?;
+            let program = link_core::find_module(module).ok_or_else(|| {
+                link_format::refused(anyhow!(
+                    "the store driver {name} (lnk-{module}) isn't installed: lnk module add {module}"
+                ))
+            })?;
             Ok(program.canonicalize().unwrap_or(program))
         })
         .collect()

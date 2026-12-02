@@ -513,6 +513,9 @@ pub fn uninstall(out: &mut Out, yes: bool, delete: &[String], all: bool) -> Resu
             );
         }
     }
+    // Root's copies of module programs, while their modules are still
+    // here to remove them: the keeper goes once your secrets went.
+    let root_left = crate::root_programs::leave(out, &exe, yes)?;
     // What the modules didn't take: what's left of a picked part, and
     // `rest`, which no module claims.
     for &i in &chosen {
@@ -604,7 +607,9 @@ pub fn uninstall(out: &mut Out, yes: bool, delete: &[String], all: bool) -> Resu
     if let Some(stays) = notices(&keepers, |kept| &kept.stays) {
         out.now(stays);
     }
-    Ok(done)
+    Ok(root_left.into_iter().fold(done, |done, command| {
+        done.next(command, phrase!("remove root's copy and its service"))
+    }))
 }
 
 /// Each distinct module notice once, in discovery order, as a list.

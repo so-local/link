@@ -276,6 +276,16 @@ and `--yes` to the move answers it. With one box there that this
 computer made, that's the box. With several, `move` can't know which,
 so it lists them and asks for a name.
 
+### Why does a failed move delete the box it made?
+
+A box `move` made has one purpose, the agent, and it bills while it
+runs. When the move fails, the agent answers where it was, so the box
+serves nothing. Leaving it would bill for nothing and turn into the
+"only box" the next move picks. So `move` deletes it with
+[`lnk box delete --yes`](../../../../../compute/box/docs/services/boxes/lifecycle/delete.md#what-deletion-does), and says so. A box you made is yours, so a
+failed move never deletes it. A box where the agent may run stays, so
+the agent's only running copy is never deleted.
+
 ### Why does a move with `--image` always start a new box?
 
 An image is where a new box's disk starts, so `lnk agent move aws

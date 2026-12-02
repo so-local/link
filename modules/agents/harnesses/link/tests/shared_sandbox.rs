@@ -148,7 +148,8 @@ fn ask(home: &Path, name: &str, text: &str) -> (u16, String) {
     };
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(async {
-        let (progress, _) = tokio::sync::watch::channel(String::new());
+        let (progress, _) =
+            tokio::sync::watch::channel(link_connection_contract::Progress::default());
         let asked = tokio::time::timeout(
             Duration::from_secs(30),
             link_connection_contract::ask(&bridge, "telegram:42", text, &progress),

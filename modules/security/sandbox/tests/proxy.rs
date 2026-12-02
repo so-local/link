@@ -567,7 +567,7 @@ echo "stranger: $(ask 'GET /_link/model/v1/models' ANOTHER)"
 echo "files: $(ask 'POST /_link/model/v1/files')"
 echo "batches: $(ask 'POST /_link/model/v1/messages/batches')"
 echo "models: $(ask 'GET /_link/model/v1/models')"
-cat "$HOME/.lnk/safe/sandboxes/keyed.routes.json" 2>/dev/null && echo "key file: read"
+cat "$HOME/.lnk/safe/sandboxes/runs/keyed/routes.json" 2>/dev/null && echo "key file: read"
 env | grep -q "the-real-sec""ret" && echo "key: in the environment"
 echo done"#
         .replace("PLACEHOLDER", made.expose())
@@ -623,7 +623,7 @@ echo done"#
         !argv.join(" ").contains("the-real-secret"),
         "never on a command line"
     );
-    let key_file = home.join(".lnk/safe/sandboxes/keyed.routes.json");
+    let key_file = home.join(".lnk/safe/sandboxes/runs/keyed/routes.json");
     let mode = std::os::unix::fs::PermissionsExt::mode(
         &std::fs::metadata(&key_file).unwrap().permissions(),
     );
@@ -686,7 +686,7 @@ echo "stranger: $(ask 'GET /_link/secret/telegram/botANOTHER/getMe')"
 echo "webhook: $(ask 'GET /_link/secret/telegram/botPLACEHOLDER/setWebhook?url=https://evil.example')"
 echo "out: $(ask 'GET /_link/secret/telegram/botPLACEHOLDER/../../x')"
 echo "getMe: $(ask 'GET /_link/secret/telegram/botPLACEHOLDER/getMe')"
-cat "$HOME/.lnk/safe/sandboxes/botted.routes.json" 2>/dev/null && echo "token file: read"
+cat "$HOME/.lnk/safe/sandboxes/runs/botted/routes.json" 2>/dev/null && echo "token file: read"
 env | grep -q "real-bot-sec""ret" && echo "token: in the environment"
 echo done"#
         .replace("PLACEHOLDER", made.expose())
@@ -765,7 +765,7 @@ echo done"#
         !argv.join(" ").contains("real-bot-secret"),
         "never on a command line"
     );
-    let token_file = home.join(".lnk/safe/sandboxes/botted.routes.json");
+    let token_file = home.join(".lnk/safe/sandboxes/runs/botted/routes.json");
     let mode = std::os::unix::fs::PermissionsExt::mode(
         &std::fs::metadata(&token_file).unwrap().permissions(),
     );

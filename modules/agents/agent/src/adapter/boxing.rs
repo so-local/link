@@ -84,6 +84,7 @@ impl Boxed {
             folder: link_agent_contract::folder::Folder {
                 home: "/nonexistent/files".into(),
                 agent: "/nonexistent/agent".into(),
+                data: "/nonexistent/data".into(),
             },
             sandbox: true,
             ports: BTreeSet::new(),
@@ -196,6 +197,10 @@ impl Boxed {
             (
                 link_harness_contract::harness::AGENT_FOLDER_ENV.into(),
                 self.folder.agent.display().to_string(),
+            ),
+            (
+                link_harness_contract::harness::AGENT_DATA_ENV.into(),
+                self.folder.data.display().to_string(),
             ),
             (AGENT_ENV.into(), self.agent.clone()),
         ]);
@@ -472,7 +477,8 @@ impl Boxed {
     /// Of its files folder, what the harness itself writes and reads: the
     /// whole of it, or for a harness that keeps to the agent's folder's
     /// layout, Home and its own folder's instructions and skills read, and
-    /// only its conversations and what the agent may write written
+    /// only its conversations (their copies, and their events in its data)
+    /// and what the agent may write written
     /// ([`link_agent_contract::agent_sandbox::files`]): side by side, so a folder
     /// it only reads is never inside one it writes. Its notes' folder
     /// read too, `memory/`: its prompt holds the notes, which memory
@@ -504,6 +510,12 @@ impl Boxed {
         if !write.contains(&conversations) {
             write.push(conversations);
         }
+        write.push(
+            self.folder
+                .state(link_store_contract::storage::Collection::Conversations)
+                .display()
+                .to_string(),
+        );
         (write, read)
     }
 }
@@ -612,6 +624,7 @@ mod tests {
             folder: link_agent_contract::folder::Folder {
                 home: "/nonexistent/files".into(),
                 agent: "/nonexistent/agent".into(),
+                data: "/nonexistent/data".into(),
             },
             sandbox: true,
             ports: BTreeSet::new(),
@@ -655,7 +668,15 @@ mod tests {
                 own.join("memory")
             ]
         );
-        assert_eq!(kept.write[1..], [files.join("work"), own.join("chats")]);
+        // Its conversations: their copies, and their events in its data.
+        assert_eq!(
+            kept.write[1..],
+            [
+                files.join("work"),
+                own.join("chats"),
+                PathBuf::from("/nonexistent/data/chats")
+            ]
+        );
         // Its instructions, granted by name beside the whole of Home.
         boxed.folders = Some(link_harness_contract::harness::Folders {
             write: vec![".".into(), "instructions".into()],
@@ -666,7 +687,12 @@ mod tests {
         assert_eq!(both.read, [own.join("skills"), own.join("memory")]);
         assert_eq!(
             both.write[1..],
-            [files.clone(), own.join("instructions"), own.join("chats")]
+            [
+                files.clone(),
+                own.join("instructions"),
+                own.join("chats"),
+                PathBuf::from("/nonexistent/data/chats")
+            ]
         );
         // A step that isn't the harness touches none of it.
         let step = confined(&boxed, false);
@@ -815,6 +841,7 @@ mod tests {
             folder: link_agent_contract::folder::Folder {
                 home: files.clone(),
                 agent: "/nonexistent/agent".into(),
+                data: "/nonexistent/data".into(),
             },
             sandbox: true,
             ports: BTreeSet::new(),

@@ -2,6 +2,7 @@
 //! the keychain, saved readable only by the user, and peeked at without keys.
 
 use super::*;
+use anyhow::anyhow;
 use link_agent_identity::own::OwnSecret;
 use link_format::WithinExt;
 
@@ -35,22 +36,22 @@ impl Settings {
         if !Self::path_of(name).exists() && !agent_dir(name).is_dir() {
             if let Some(note) = crate::moved::of_name(name)? {
                 if note.to.cloud {
-                    bail!(
+                    return Err(link_format::refused(anyhow!(
                         "{name} runs on {}: lnk agent move here --agent {name} brings it back",
                         note.place()
-                    );
+                    )));
                 }
-                bail!(
+                return Err(link_format::refused(anyhow!(
                     "{name} runs on {}: lnk agent move here --agent {name} brings it back, \
                      lnk box run {} -- agent -a {name} ... acts on it there",
                     note.place(),
                     note.to.name
-                );
+                )));
             }
-            bail!(
+            return Err(link_format::refused(anyhow!(
                 "no agent named {name} here: lnk agent list lists them, \
                  lnk agent create {name} makes it"
-            );
+            )));
         }
         Self::load_with(name, keys)
     }
@@ -67,10 +68,12 @@ impl Settings {
         {
             return Ok(name);
         }
-        let note = crate::moved::of_id(&id)?.within(format!(
-            "no agent here has the ID {}, and none moved from here: lnk agent list lists them",
-            super::ids::written(&id)
-        ))?;
+        let note = crate::moved::of_id(&id)?.ok_or_else(|| {
+            link_format::refused(anyhow!(
+                "no agent here has the ID {}, and none moved from here: lnk agent list lists them",
+                super::ids::written(&id)
+            ))
+        })?;
         // Its name reaches it only while nothing else answers to that name:
         // no agent here has it now, and no later move of another agent
         // took it. Else the name is another agent's, never this one's.
@@ -98,7 +101,9 @@ impl Settings {
             // None here: one that moved away is still the agent meant,
             // and its moved note, read next, says where it went.
             [] => match away()?.as_slice() {
-                [] => bail!("no agent here yet: lnk agent start creates your first"),
+                [] => Err(link_format::refused(anyhow!(
+                    "no agent here yet: lnk agent start creates your first"
+                ))),
                 [one] => Ok(Self::new(one)),
                 many => bail!(
                     "this machine's {} agents moved away ({}): name one with --agent <name>",
@@ -153,12 +158,13 @@ impl Settings {
         // this machine's records: never one made up now, which another
         // agent may have had.
         super::records::apply(&mut settings)?;
-        ensure!(
-            settings.id.is_some(),
-            "{} has no identity here ({} is missing): lnk agent create makes an agent",
-            path.display(),
-            super::records::identity_path(name).display()
-        );
+        if settings.id.is_none() {
+            return Err(link_format::refused(anyhow!(
+                "{} has no identity here ({} is missing): lnk agent create makes an agent",
+                path.display(),
+                super::records::identity_path(name).display()
+            )));
+        }
         // A known agent's deleted sandbox file is recreated closed.
         if crate::sandbox_file::recreate(name)? {
             link_format::aside(link_format::Report::warning(link_format::sentence!(
@@ -350,12 +356,13 @@ impl Settings {
         if !known {
             // Its ID was reserved when it was created (`lnk agent create`),
             // imported or migrated.
-            ensure!(
-                self.id.is_some(),
-                "agent {} has no ID: lnk agent create {} makes it",
-                self.name,
-                self.name
-            );
+            if self.id.is_none() {
+                return Err(link_format::refused(anyhow!(
+                    "agent {} has no ID: lnk agent create {} makes it",
+                    self.name,
+                    self.name
+                )));
+            }
             // Every first save holds its ID in the ledger, however it came
             // (created, defined in a team, migrated, moved, restored):
             // refused when it's retired here or another agent's.

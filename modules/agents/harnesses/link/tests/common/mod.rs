@@ -228,14 +228,10 @@ pub fn delta(delta: Value) -> Value {
     json!({"id": "gen-1", "model": "fake", "choices": [{"delta": delta}]})
 }
 
-/// An agent's folder as a Link before Home and its own folder were two
-/// laid it out: everything in `files`.
+/// An agent's folder as a Link before Home, its own folder and its data
+/// were three laid it out: everything in `files`.
 pub fn flat(files: impl Into<PathBuf>) -> link_harness::agent::Folder {
-    let files = files.into();
-    link_harness::agent::Folder {
-        home: files.clone(),
-        agent: files,
-    }
+    link_harness::agent::Folder::flat(&files.into())
 }
 
 /// The first `turns` lines of a harness's measures at `path`, once
@@ -310,7 +306,7 @@ pub async fn ask_at(
         name: None,
         hops: 0,
     });
-    let (progress, _) = tokio::sync::watch::channel(String::new());
+    let (progress, _) = tokio::sync::watch::channel(link_connection_contract::Progress::default());
     let asked = link_connection_contract::ask_accepted(
         &bridge,
         thread,

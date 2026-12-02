@@ -130,6 +130,7 @@ mod tests {
                     crate::agent::Folder {
                         home: root.join("home"),
                         agent: root.join("own"),
+                        data: root.join("data"),
                     },
                 );
                 let store = Arc::new(crate::store::Files::new(agents.clone()));

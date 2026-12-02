@@ -5,7 +5,7 @@ use link_format::WithinExt;
 use link_format::{Foreign, Name, Report, aside, cmd, prose, sentence};
 use std::time::{Duration, Instant};
 
-use anyhow::{bail, ensure};
+use anyhow::{anyhow, bail, ensure};
 use link_agent::{
     adapter::{Adapter, Boxed},
     bridge, bridges,
@@ -187,11 +187,11 @@ pub(crate) fn sealed_env(
 pub(crate) fn sealed_need_proxy(settings: &Settings, why: &str) -> anyhow::Result<()> {
     let sealed = settings.sealed_variables()?;
     if let Some((name, _)) = sealed.first() {
-        bail!(
+        return Err(link_format::refused(anyhow!(
             "{name} is granted to {} sealed, which its own proxy adds, and {why}: lnk secret \
              remove {name}, or run it in its own sandbox",
             settings.name
-        );
+        )));
     }
     Ok(())
 }
@@ -225,11 +225,12 @@ pub(crate) fn connection_rules(settings: &Settings) -> anyhow::Result<settings::
             .stderr(std::process::Stdio::inherit())
             .output()
             .within(format!("running {}", program.display()))?;
-        ensure!(
-            output.status.success(),
-            "lnk-{connection} doesn't say how its secret stays out of the sandbox \
-             (rule --json): lnk upgrade"
-        );
+        if !output.status.success() {
+            return Err(link_format::refused(anyhow!(
+                "lnk-{connection} doesn't say how its secret stays out of the sandbox \
+                 (rule --json): lnk upgrade"
+            )));
+        }
         let rule = link_connection_contract::read::<link_connection_contract::Ruled>(
             &format!("lnk-{connection}"),
             &output.stdout,
@@ -696,7 +697,7 @@ pub(crate) fn sleep_of(
         run: link_agent::background::state(settings),
         conversations: settings
             .folder()
-            .of(link_store_contract::storage::Collection::Conversations),
+            .state(link_store_contract::storage::Collection::Conversations),
         job,
         handoff: !inside,
         shared,

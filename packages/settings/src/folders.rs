@@ -6,6 +6,7 @@
 //! defaults; this module finds the Link folder through it, marks it, and
 //! keeps the settings that travel with it.
 
+use anyhow::anyhow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -261,44 +262,6 @@ fn inspect_in(home: &Path, machine: &Path) -> anyhow::Result<Found> {
     })
 }
 
-/// Failure logging can use a selected, marked Home even when its locator
-/// contents cannot be parsed. Trust failures and known identity mismatches
-/// still refuse it, and damaged settings never authorize creating a Home.
-pub(super) enum RecordHome {
-    DamagedLocator(PathBuf),
-    Need(PathBuf),
-}
-
-pub(super) fn record_home_in(home: &Path, machine: &Path) -> anyhow::Result<RecordHome> {
-    let locations = map::load_cached(home, machine)?;
-    let dir = locations.link_folder(home);
-    let marker = link_files::layout::read_marker(&dir)?;
-    let text = link_files::settings::text_optional(&Settings::path_in(machine))?;
-    let locator = text
-        .as_deref()
-        .map(link_files::saved::parse::<MachineSettings>)
-        .transpose();
-    match locator {
-        Ok(locator) => {
-            if let Some(known) = locator.and_then(|locator| locator.id) {
-                anyhow::ensure!(
-                    marker.as_ref().is_some_and(|marker| marker.id == known),
-                    "the recorded Link folder is missing at {}",
-                    dir.display()
-                );
-            }
-            Ok(RecordHome::Need(dir))
-        }
-        Err(error) => {
-            anyhow::ensure!(
-                locations.link.is_some() && dir.is_dir() && marker.is_some(),
-                "cannot select a failure record folder with damaged locator settings: {error}"
-            );
-            Ok(RecordHome::DamagedLocator(dir))
-        }
-    }
-}
-
 /// Need the Link folder for state or a run: create and protect it, then
 /// remember its identity. A moved folder must be selected first.
 pub fn need() -> anyhow::Result<PathBuf> {
@@ -308,10 +271,12 @@ pub fn need() -> anyhow::Result<PathBuf> {
 pub(super) fn need_in(home: &Path, machine: &Path) -> anyhow::Result<PathBuf> {
     let dir = match inspect_in(home, machine)? {
         Found::Here(dir) => dir,
-        Found::Lost(dir) => anyhow::bail!(
-            "the Link folder is missing at {}: use lnk location set link <path>",
-            dir.display()
-        ),
+        Found::Lost(dir) => {
+            return Err(link_format::refused(anyhow!(
+                "the Link folder is missing at {}: use lnk location set link <path>",
+                dir.display()
+            )));
+        }
     };
     link_files::create_private_dir(&dir)?;
     map::pin(home, machine)?;
@@ -404,12 +369,13 @@ pub fn make_new() -> anyhow::Result<PathBuf> {
 
 fn make_new_in(home: &Path, machine: &Path) -> anyhow::Result<PathBuf> {
     let dir = Folder::Home.default_in(home);
-    anyhow::ensure!(
-        !dir.exists() || only_empty_safe(&dir)?,
-        "{} is there already: point Link at it with lnk location set link {}",
-        dir.display(),
-        dir.display()
-    );
+    if dir.exists() && !only_empty_safe(&dir)? {
+        return Err(link_format::refused(anyhow!(
+            "{} is there already: point Link at it with lnk location set link {}",
+            dir.display(),
+            dir.display()
+        )));
+    }
     link_files::create_private_dir(&dir)?;
     let id = mark(&dir)?;
     let mut settings = Settings::load_in(home, machine)?;

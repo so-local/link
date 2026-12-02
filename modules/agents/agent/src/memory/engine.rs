@@ -161,24 +161,27 @@ impl Engine {
         self.run(serving, state, &[], None, MemoryInstallArgs {}.argv())
     }
 
-    /// How it serves `folder`, with the agent's own folder `own` (its
-    /// conversations and skills), keeping its state in `state`, writing
-    /// the agent's notes at `notes` when it may.
+    /// How it serves `folder`, with the agent's own folder and its data
+    /// `own` (its conversations and skills), keeping its state in `state`,
+    /// writing the agent's notes at `notes` when it may.
     pub(super) fn serve(
         &self,
         serving: &Serving,
         folder: &Path,
-        own: Option<&Path>,
+        own: Option<(&Path, &Path)>,
         state: &Path,
         notes: Option<&Path>,
     ) -> anyhow::Result<Launch> {
         let args = LaunchShowArgs {
             folder: folder.to_path_buf(),
             state: state.to_path_buf(),
-            agent: own.map(Path::to_path_buf),
+            agent: own.map(|(own, _)| own.to_path_buf()),
+            data: own.map(|(_, data)| data.to_path_buf()),
         }
         .argv();
-        let own_reads = own.map(own_reads).unwrap_or_default();
+        let own_reads = own
+            .map(|(own, data)| own_reads(own, data))
+            .unwrap_or_default();
         let mut read: Vec<&Path> = vec![folder];
         read.extend(own_reads.iter().map(PathBuf::as_path));
         let output = self
