@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 const PENDING: &str = "schedule-handoff.json";
-const LOCK: &str = "schedule-handoff.lock";
+const LOCK: &str = "schedule-handoff";
 pub const DEFINITIONS: &str = "portable.json";
 /// The agent's saved record of its schedules' identities, beside its
 /// settings: what its spec never says.
@@ -182,7 +182,7 @@ pub fn import(
     root: &Path,
     schedules: &Schedules,
 ) -> anyhow::Result<()> {
-    let _lock = link_files::lock_file(&settings::config_of(&agent.name).join(LOCK))?;
+    let _lock = link_files::lock_of(&settings::config_of(&agent.name).join(LOCK))?;
     recover_locked(agent)?;
     if schedules.source_revision.is_none()
         || (schedules.carried.is_empty() && schedules.not_carried.is_empty())
@@ -218,7 +218,7 @@ fn save(agent: &Settings, handoff: &Handoff) -> anyhow::Result<()> {
 }
 
 pub fn recover(agent: &Settings) -> anyhow::Result<()> {
-    let _lock = link_files::lock_file(&settings::config_of(&agent.name).join(LOCK))?;
+    let _lock = link_files::lock_of(&settings::config_of(&agent.name).join(LOCK))?;
     recover_locked(agent)
 }
 

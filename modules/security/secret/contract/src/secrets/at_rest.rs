@@ -152,7 +152,7 @@ impl Drop for Operation {
 /// Open a private file. A keeper upgrade migrates plaintext while its
 /// store lock is held; bootstrap's root launcher also requests migration.
 pub fn read(path: &Path, migrate: bool) -> anyhow::Result<Option<Secret<Vec<u8>>>> {
-    let _lock = link_files::lock_file(&path.with_extension("tpm-lock"))?;
+    let _lock = link_files::lock_of(&path.with_extension("tpm"))?;
     let bytes = match std::fs::read(path) {
         Ok(bytes) => Secret::new(bytes),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -200,7 +200,7 @@ pub fn read(path: &Path, migrate: bool) -> anyhow::Result<Option<Secret<Vec<u8>>
 /// before acknowledging a first-boot handoff. Without a TPM the file is
 /// the keeper's private fallback, never the working user's.
 pub fn write(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
-    let _lock = link_files::lock_file(&path.with_extension("tpm-lock"))?;
+    let _lock = link_files::lock_of(&path.with_extension("tpm"))?;
     write_locked(path, bytes, Sealing::here())
 }
 

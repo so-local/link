@@ -1,4 +1,4 @@
-//! The map: `~/.lnk/safe/map.toml`, each location's ID in `layout.toml`
+//! The map: `~/.lnk/safe/link/map.toml`, each location's ID in `layout.toml`
 //! mapped to where it is on this machine, pinned the first time it's used,
 //! so a later release changing a default leaves an existing machine as it is.
 //!
@@ -62,7 +62,11 @@ impl Entry {
         if found.is_none() && name == Entry::Hidden(Hidden::Map).name() {
             bail!("{name} is the map itself, which is never mapped");
         }
-        found.with_context(|| format!("{name:?} isn't a location: lnk location list shows them"))
+        found.ok_or_else(|| {
+            crate::refused(anyhow::anyhow!(
+                "{name:?} isn't a location: lnk location list shows them"
+            ))
+        })
     }
 
     pub fn kind(self) -> Kind {

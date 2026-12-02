@@ -335,7 +335,7 @@ impl Store for Files {
             .within(When(&writing))?;
         file.write_all(&line).within(When(&writing))?;
         drop(file);
-        if self.copy(agent, thread, &folder, event, before).is_err() {
+        if self.copy(agent, thread, event, before).is_err() {
             crate::warn!(
                 "event {} committed; its conversation copy could not be updated",
                 event.seq
@@ -422,13 +422,17 @@ impl Store for Files {
         // Narrowed before its first event: its copy names its thread, which
         // its folder's name can't (`:` is `-` there), so a move reads it
         // back as itself.
-        if kept_in(&folder)?.is_none() && folder.kind(MARKDOWN).is_none() {
-            folder
-                .write(
+        if kept_in(&folder)?.is_none() {
+            let copy = self
+                .copy_folder(agent, &thread.folder(), true)?
+                .within(format!("making {}'s copy's folder", thread.name()))?;
+            if copy.kind(MARKDOWN).is_none() {
+                copy.write(
                     MARKDOWN,
                     link_store_contract::store::copy::header(thread.name()).as_bytes(),
                 )
-                .within(format!("writing {}", folder.at(MARKDOWN).display()))?;
+                .within(format!("writing {}", copy.at(MARKDOWN).display()))?;
+            }
         }
         Ok(())
     }

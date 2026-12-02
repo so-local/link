@@ -353,8 +353,9 @@ Where the files that set the sandbox live, out of every harness's reach.
 Who writes a harness's log, and where.
 
 - launchd and systemd, or `lnk` for an agent in a terminal, append the
-  harness's output, from outside the sandbox, to a log in Link's settings
-  folder (`~/.lnk/safe/agents/<agent>/logs`). Were it in the harness's home,
+  harness's output, from outside the sandbox, to a log in the agent's
+  logs folder (`~/.lnk/data/agents/<agent>/logs`), which no sandbox is
+  given. Were it in the harness's home,
   the harness could replace it with a link to `~/.zshrc` and have its
   output written there.
 - `lnk` refuses a log that isn't a regular file.

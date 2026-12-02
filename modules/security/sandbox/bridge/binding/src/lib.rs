@@ -178,11 +178,12 @@ impl Keyring {
     /// `identity` bound with `secret`, checked: its ID, owner and key.
     fn binding(identity: &Identity, secret: &Secret) -> anyhow::Result<Binding> {
         check_agent(&identity.agent)?;
-        anyhow::ensure!(
-            !identity.owner.is_empty(),
-            "agent {} has no owner, so it can't be bound: lnk agent start settles one",
-            identity.agent
-        );
+        if identity.owner.is_empty() {
+            return Err(link_format::refused(anyhow::anyhow!(
+                "agent {} has no owner, so it can't be bound: lnk agent start settles one",
+                identity.agent
+            )));
+        }
         link_sandbox_bridge::check_owner(&identity.owner)?;
         anyhow::ensure!(
             secret.expose().len() >= 32,

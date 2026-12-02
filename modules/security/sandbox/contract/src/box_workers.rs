@@ -65,10 +65,11 @@ pub fn controller() -> anyhow::Result<Option<Controller>> {
     let read = match link_files::fs::read_trusted(&path, trust, 4096, "the worker launcher") {
         Ok(read) => read,
         Err(err) if link_files::fs::missing(&err) => {
-            ensure!(
-                !link_machine::machine::kind()?.is_box(),
-                "this box has no worker launcher: lnk sandbox workers --install installs one"
-            );
+            if link_machine::machine::kind()?.is_box() {
+                return Err(link_format::refused(anyhow::anyhow!(
+                    "this box has no worker launcher: lnk sandbox workers --install installs one"
+                )));
+            }
             return Ok(None);
         }
         Err(err) => return Err(err),

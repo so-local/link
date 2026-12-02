@@ -524,6 +524,7 @@ pub(crate) async fn try_main(
                 {
                     stdin
                         .write_all(message.as_bytes())
+                        // Not a refusal: writing to a program Link just started failed.
                         .within("handing the message to lnk box run")?;
                 }
                 let status = child.wait().within("running lnk box run")?;

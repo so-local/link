@@ -14,6 +14,12 @@ pub(crate) fn workers(given: Workers) -> anyhow::Result<()> {
     if given.reap {
         return link_sandbox_confine::linux::workers::reap();
     }
+    if given.uninstall {
+        return uninstall();
+    }
+    if given.deconfigure {
+        return deconfigure();
+    }
     ensure!(
         link_machine::machine::kind()?.is_box(),
         "only a made box installs worker identities"
@@ -46,7 +52,11 @@ pub(crate) fn workers(given: Workers) -> anyhow::Result<()> {
         );
         return Ok(());
     }
-    ensure!(given.configure, "use lnk sandbox workers --install");
+    if !given.configure {
+        return Err(link_format::refused(anyhow::anyhow!(
+            "use lnk sandbox workers --install"
+        )));
+    }
     // SAFETY: geteuid has no failure.
     ensure!(
         unsafe { libc::geteuid() } == 0,
@@ -107,7 +117,7 @@ pub(crate) fn workers(given: Workers) -> anyhow::Result<()> {
         std::fs::Permissions::from_mode(0o644),
     )?;
     // This changes descriptor handling only. It grants no additional sudo access.
-    let sudoers = Path::new("/etc/sudoers.d/lnk-worker-descriptors");
+    let sudoers = Path::new(SUDOERS);
     link_files::write_private(
         sudoers,
         format!(
@@ -121,15 +131,101 @@ pub(crate) fn workers(given: Workers) -> anyhow::Result<()> {
         "[Unit]\nDescription=Remove interrupted Link worker identities\nAfter=local-fs.target\nBefore=multi-user.target\n\n[Service]\nType=oneshot\nExecStart={} sandbox workers --reap\n\n[Install]\nWantedBy=multi-user.target\n",
         box_workers::program().display()
     );
-    link_files::write_private(
-        Path::new("/etc/systemd/system/lnk-workers-reap.service"),
-        unit.as_bytes(),
-    )?;
+    link_files::write_private(Path::new(REAP_UNIT), unit.as_bytes())?;
     let status = link_secretive::process::command("/usr/bin/systemctl")
-        .args(["enable", "lnk-workers-reap.service"])
+        .args(["enable", REAP_SERVICE])
         .env_clear()
         .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
         .status()?;
     ensure!(status.success(), "enabling interrupted-worker cleanup");
     Ok(())
+}
+
+/// The boot service that reaps interrupted workers.
+const REAP_SERVICE: &str = "lnk-workers-reap.service";
+
+/// Its unit.
+const REAP_UNIT: &str = "/etc/systemd/system/lnk-workers-reap.service";
+
+/// The sudoers rule the launcher's descriptors need.
+const SUDOERS: &str = "/etc/sudoers.d/lnk-worker-descriptors";
+
+/// `--uninstall`: root removes the launcher (`--deconfigure`), with sudo
+/// as `--install` asks it. Nothing installed is nothing to do.
+fn uninstall() -> anyhow::Result<()> {
+    let installed = [box_workers::program(), box_workers::settings_path()]
+        .iter()
+        .any(|p| p.exists())
+        || Path::new(REAP_UNIT).exists()
+        || Path::new(SUDOERS).exists();
+    if !installed {
+        return Ok(());
+    }
+    let exe = std::env::current_exe()?;
+    let mut command = if unsafe { libc::geteuid() } == 0 {
+        link_secretive::process::command(exe)
+    } else {
+        let mut command = link_secretive::process::command("/usr/bin/sudo");
+        command.args(["-E", "--"]).arg(exe);
+        command
+    };
+    ensure!(
+        command
+            .args(["workers", "--deconfigure"])
+            .status()?
+            .success(),
+        "removing the worker launcher failed"
+    );
+    Ok(())
+}
+
+/// `--deconfigure`, as root: interrupted workers reaped first, then the
+/// boot service, the sudoers rule, the settings and the program. The
+/// worker ID counter stays, so an ID is never given twice, even after a
+/// new install.
+fn deconfigure() -> anyhow::Result<()> {
+    // SAFETY: geteuid has no failure.
+    ensure!(
+        unsafe { libc::geteuid() } == 0,
+        "removing the worker launcher requires root"
+    );
+    if box_workers::settings_path().exists() {
+        link_sandbox_confine::linux::workers::reap()?;
+    }
+    if Path::new(REAP_UNIT).exists() {
+        let systemctl = |args: &[&str]| {
+            link_secretive::process::command("/usr/bin/systemctl")
+                .args(args)
+                .env_clear()
+                .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+                .status()
+        };
+        ensure!(
+            systemctl(&["disable", REAP_SERVICE])?.success(),
+            "disabling interrupted-worker cleanup"
+        );
+        remove(Path::new(REAP_UNIT))?;
+        ensure!(
+            systemctl(&["daemon-reload"])?.success(),
+            "reloading systemd after removing interrupted-worker cleanup"
+        );
+    }
+    for path in [
+        Path::new(SUDOERS),
+        box_workers::settings_path(),
+        box_workers::program(),
+    ] {
+        remove(path)?;
+    }
+    Ok(())
+}
+
+/// `path` removed; one already gone is no error.
+fn remove(path: &Path) -> anyhow::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+            Err(err).within(format!("removing {}", path.display()))
+        }
+        _ => Ok(()),
+    }
 }

@@ -8,7 +8,7 @@ explains every location.
 
 ## List the Locations
 
-`lnk loc list` lists the map, `~/.lnk/safe/map.toml`: each location
+`lnk loc list` lists the map, `~/.lnk/safe/link/map.toml`: each location
 by its ID, such as `link` for the Link folder, and where it is, starting
 with the Link folder. `lnk loc` alone does the same.
 

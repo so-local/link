@@ -19,7 +19,7 @@ pub const POLL: std::time::Duration = std::time::Duration::from_millis(100);
 pub const POLICY_REVISION: &str = "source-wait";
 pub const CONFIRM_ITEM: &str = "confirmation";
 pub const DOMAINS: &str = include_str!("../domains.toml");
-pub(crate) const DISPATCH_LOCK: &str = "dispatch.lock";
+pub(crate) const DISPATCH_LOCK: &str = "dispatch";
 pub(crate) const DESKTOP_ENV: &[&str] = &[
     "DISPLAY",
     "WAYLAND_DISPLAY",

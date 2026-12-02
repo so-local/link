@@ -1,6 +1,7 @@
 //! Where a conversation is kept off this machine, and the driver keeping it.
 
 use super::*;
+use anyhow::anyhow;
 
 impl Files {
     /// The place `agent`'s `collection` is kept at, when its machine keeps
@@ -146,9 +147,11 @@ impl Files {
         if let Some(config) = config
             && let Some(at) = config.store.filter(|at| at.driver == name)
         {
-            let key = config
-                .endpoint_key
-                .within("no key to prove its store calls with: lnk agent start gives one")?;
+            let key = config.endpoint_key.ok_or_else(|| {
+                link_format::refused(anyhow!(
+                    "no key to prove its store calls with: lnk agent start gives one"
+                ))
+            })?;
             let binding = link_sandbox_binding::Binding {
                 identity: link_sandbox_binding::Identity {
                     agent: whose.id.clone(),
@@ -165,7 +168,7 @@ impl Files {
             return Ok((Box::new(bridged), whose));
         }
         let paths = self.agents.paths(agent)?;
-        let driver = link_store_contract::store::Driver::find(name, &paths.conversations)?;
+        let driver = link_store_contract::store::Driver::find(name, &paths.events)?;
         Ok((Box::new(driver), whose))
     }
 }

@@ -26,7 +26,8 @@ Serve the folder's search as an MCP server over stdio, its index in
 --index, its embedding model --embed, and at most --tokens in a search
 or a read unless asked for another (6000 if left out). With --agent-folder,
 the agent's own folder, its conversations and skills are read there,
-not in the folder. With --notes, a markdown file in the agent's own
+not in the folder, and with --agent-data, its conversations' events in
+its data. With --notes, a markdown file in the agent's own
 folder (else in the folder), it offers remember too, which writes the
 agent's notes there, at most --notes-most bytes (4096 if left out).
 """
@@ -36,6 +37,7 @@ checks = ["embed"]
 
 [actions."memory-tool.memory-tool.serve".args]
 agent-folder = { type = "string", x-link-path = true, description = "The agent's own folder, its conversations and skills there" }
+agent-data = { type = "string", x-link-path = true, description = "The agent's data, its conversations' events there [default: its own folder]" }
 embed = { type = "string", description = "The embedding model it searches by meaning with" }
 embed-url = { type = "string", description = "An embeddings server already running, for the model; empty, served for it but by no runtime here, so it searches by words", x-link-cli = { env = "LNK_MEMORY_MODEL" } }
 folder = { type = "string", x-link-path = true, description = "The folder it searches: the agent's Home", required = true, x-link-cli = { position = 1 } }

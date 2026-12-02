@@ -14,6 +14,18 @@ each archive checked against it. Link's keys never vouch for it. The
 key a release offers is its `release-key.pub`, which the first `add`
 shows by its fingerprint before it trusts it.
 
+## What a Release Holds
+
+A release holds one archive for each target the module runs on, named
+`lnk-<name>-<target>.tar.zst`, where `<target>` is one of
+`aarch64-apple-darwin`, `x86_64-apple-darwin`,
+`x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`. Each
+archive is a tar file compressed with zstd, the format Link's own modules
+use, and holds the program `lnk-<name>` alone at its top. `lnk` takes the
+one archive for this machine's target and refuses a release with none
+or with several. [Archives](releases.md#archives) says how `lnk` reads
+an archive and what it refuses inside one.
+
 ## What an Outside Module Must Answer
 
 A module from outside Link must describe itself as a module

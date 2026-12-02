@@ -23,14 +23,51 @@ folder.
 
 ### `~/Link/Agents/<name>/agent` (700)
 
-The agent's own folder, each of its collections kept at `file` a folder
-of it: `instructions/`, `skills/`, `chats/`, `memory/` (its memory's
-index, 700) and `schedule/` (its scheduler's jobs, 700). Link Harness's
-sandbox reads its instructions, skills and `memory/` (for its notes),
-writes its conversations, and writes its instructions or skills only
-where `[files] write` names them. It never writes `memory/` or reaches
-`schedule/`, which its memory and scheduler, outside it, write. A
-harness from outside Link never reaches this folder.
+The agent's own folder, holding only what a person reads or edits:
+`instructions/`, `skills/`, `memory/notes.md` (its notes, in a folder
+of 700) and `chats/<chat>/conversation.md`, each chat's copy for people.
+Link Harness's sandbox reads its instructions, skills and `memory/` (for
+its notes), writes its conversations' copies, and writes its
+instructions or skills only where `[files] write` names them. It never
+writes `memory/`, which its memory, outside it, writes. A harness from
+outside Link never reaches this folder.
+
+#### Each Chat's Copy
+
+A chat's `conversation.md` is the one readable form of its conversation,
+made from its events and brought up to date as the agent answers. Its
+first line names its chat (`# telegram:42`). The line after it says
+Link writes the file, never to edit it, since an edit changes nothing,
+and that `lnk agent chat` goes on with the conversation. A conversation
+kept compact, or by a store driver, has no copy, and `lnk agent chat
+show` prints one.
+
+### `~/.lnk/data/agents/<name>` (700)
+
+The agent's machine state: what its programs derive, add to or lease of
+its collections, which no person reads. An archive, a backup and a move
+carry it, but for its [runtime folders](#its-runtime-folders).
+
+#### Conversations' Events
+
+`chats/<chat>/` holds each conversation's events (`events.jsonl`, or
+`events.zst` kept compact), the tools it was narrowed to
+(`tools.json`), its turn's lease (`turn.json`), its images and
+documents (`parts/`) and a store driver's files (`events.sqlite`).
+
+#### Memory, Schedule and Revisions
+
+`memory/<engine>/` holds each memory engine's index. `schedule/` holds
+its scheduler's jobs, firings, day's count and mark, with the
+scheduler's `definitions.lock` and its jobs' lock. `revisions/` holds
+each file's revision, which the `file` driver reserves.
+
+#### Who Reaches It
+
+Link Harness's sandbox writes `chats/`. The memory tool's sandbox reads
+`chats/` and writes its engine's folder, and the scheduler's tool writes
+`schedule/`. Each is granted that folder alone, from inside its own
+sandbox. Every other sandbox finds the whole folder closed.
 
 ### `~/.lnk/data/agents/<name>/harnesses/<harness>` (700)
 
@@ -42,11 +79,13 @@ its `.lnk/exec/bin` holds Link's `mktemp`, first on the harness's
 
 What runs the agent in the background, and what records it.
 
-### `~/.lnk/safe/agents/<name>/logs/<harness>.log`
+### `~/.lnk/data/agents/<name>/logs/<harness>.log`
 
 The log of each harness the agent runs, out of every sandbox's reach.
-It sits outside the harness's home, so the harness can't swap it for a
-link to a file of yours that launchd or systemd would then write into.
+It sits outside the harness's home, in a folder no sandbox is given, so
+the harness can't swap it for a link to a file of yours that launchd or
+systemd would then write into. `times.jsonl` beside it holds how long
+each start and stop took, which the measure module reads.
 
 ### Background Services
 
@@ -58,10 +97,12 @@ connections and stops with the agent. For Link Harness, what links
 Signal, `signal-cli` and its account, is kept in
 `~/.lnk/safe/agents/<name>/connections/<connection>` (700).
 
-### `~/.lnk/safe/sandboxes/<name>-<harness>*.sb`
+### `~/.lnk/safe/sandboxes/runs/<name>-<harness>/` (700)
 
-The agent's macOS sandbox rules. `<name>-<harness>.routes.json` (600)
-beside them names its sealed secrets and holds none, as
+What the agent's sandbox needs to run, kept where its service finds it
+when the system starts it again, and removed when the sandbox ends: its
+macOS sandbox rules (`rules.sb`), and `routes.json` (600), which names
+its sealed secrets and holds none, as
 [Secrets](../../../../../security/secret/docs/config/secrets/README.md#nowhere-else-on-the-disk)
 says.
 
@@ -69,7 +110,8 @@ says.
 
 What you chose for the agent, what you granted it and its harness, and
 what a start remembers of the last one. `~/.lnk/safe/agents/<name>/` (700)
-holds its log, its foreground lock and its proxy's sockets.
+holds what steers it on this machine: its bridge's plan, its tools'
+grants and its schedules.
 
 ### `~/Link/Safe/Agents/<name>/agent.toml` (600)
 
@@ -171,10 +213,11 @@ machine running the move read them. A machine with no account to ask,
 such as a box, reaches the team through them. An account here that
 lists the team says it instead.
 
-### `~/.lnk/safe/agents/<name>/ports.json`
+### `<runtime>/lnk/agent/running/<name>/ports.json`
 
-The harness's ports at its last start, which `lnk agent show` shows
-for the agent.
+The harness's ports while it runs, which `lnk agent show` shows for the
+agent. A restart of the machine empties the runtime folder, and the
+next start writes them again.
 
 ### `<harness home>/.lnk/data/harnesses/configured` and the rest
 
@@ -188,10 +231,11 @@ repository's README says.
 How the agent's bridge reaches it and proves who calls, and what a
 shared bridge or harness keeps.
 
-### `~/.lnk/safe/agents/<name>/way-in.sock` (600)
+### `<runtime>/lnk/agent/running/<name>/way-in.sock` (600)
 
 The bridge's way in: messages for the agent from its schedules and
-subagents, each proved as the agent that hands it.
+subagents, each proved as the agent that hands it. The runtime folder
+is hidden from every sandbox.
 
 ### `~/.lnk/safe/agents/credentials/<id>.json` (600)
 
@@ -214,12 +258,12 @@ For a harness with an endpoint: its endpoint, key, `proof`, connections
 and storage plan. Made at each start and used by the agent bridge to
 carry the connections the harness delegates to Link.
 
-### `~/.lnk/safe/agents/<name>/bridge.log`
+### `~/.lnk/data/agents/<name>/logs/bridge.log`
 
 The log of the connections Link carries, written by the agent's bridge
 as it carries them.
 
-### `~/.lnk/safe/agents/<name>/sleep.sock` (600)
+### `<runtime>/lnk/agent/network/<id>/sleep.sock` (600)
 
 Where the bridge tells an agent started in a terminal to stop its
 program for being idle, or start it again (`[run] idle_after`).

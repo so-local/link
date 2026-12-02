@@ -95,6 +95,7 @@ pub fn define_team(out: &mut Out, team: &link_agent_spec::Team) -> Result<Option
     let defining = Defining {
         folder: folder.clone(),
         own: None,
+        data: None,
         state: settings::team_dir(&team.name)
             .join("memory")
             .join(&engine.name),

@@ -16,7 +16,7 @@ fn run(home: &std::path::Path, args: &[&str]) -> std::process::Output {
 fn drafts_wait_for_explicit_submission_and_stale_revisions_cannot_answer() {
     let home = TempDir::new("owner-question-cli");
     link_agent_contract::testing::write_agent(&home, "main", "harness = 'link'\n");
-    let store = Store::at(home.join(".lnk/safe/approvals"));
+    let store = Store::at(home.join(".lnk/safe/link/approvals"));
     let mut requester = sources::requester("agent", "service:m1a2i3n4s5v6", "main").unwrap();
     requester.routing_agent = Some("main".into());
     let draft:QuestionDraft = serde_json::from_value(json!({"title":"Report", "caller_idempotency_key":"cli", "questions":[

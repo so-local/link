@@ -377,9 +377,9 @@ pub fn remove(dir: &Path, name: &str) -> anyhow::Result<bool> {
     }
 }
 
-const POLICY_FENCE: &str = "tool-policy.lock";
+const POLICY_FENCE: &str = "tool-policy";
 pub(super) fn policy_fence(dir: &Path) -> anyhow::Result<std::fs::File> {
-    link_files::lock_file(&dir.join(POLICY_FENCE))
+    link_files::lock_of(&dir.join(POLICY_FENCE))
 }
 
 #[cfg(test)]

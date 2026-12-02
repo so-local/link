@@ -66,7 +66,7 @@ agents).
 
 `measures` is the file its harness appends its own measures to
 (`LNK_MEASURES`); `times` the file the harness module appends each of
-its starts' and stops' times to (`~/.lnk/safe/agents/<name>/times.jsonl`,
+its starts' and stops' times to (`~/.lnk/data/agents/<name>/logs/times.jsonl`,
 `link_measure_contract::client::TIMES`: a line of OTLP JSON each,
 `link.time.start_cold.own`, `link.time.start_warm.own` or
 `link.time.stop.own`); and `teams` the teams whose files list it, each

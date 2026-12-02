@@ -60,8 +60,11 @@ fn own_read_hiding_chats(agent: &str) -> Vec<String> {
 /// its server holding each call to its own conversation.
 #[test]
 fn run_and_code_reach_no_conversation_s_folder() {
-    let folder =
-        link_agent_contract::folder::Folder::new(Path::new("/home/u/Link/Agents/main"), None);
+    let folder = link_agent_contract::folder::Folder::new(
+        Path::new("/home/u/Link/Agents/main"),
+        std::path::Path::new("/nonexistent/data"),
+        None,
+    );
     let teams = settings::TeamReach::default();
     let chats = "/home/u/Link/Agents/main/agent/chats";
     for text in ["schema = 1\n", "schema = 1\n[files]\nwrite = [\".\"]\n"] {
@@ -104,6 +107,7 @@ fn an_agent_in_a_repository_is_each_calls_sandbox() {
     let agent = "/home/u/Link/Agents/main/agent";
     let folder = link_agent_contract::folder::Folder::new(
         Path::new("/home/u/Link/Agents/main"),
+        std::path::Path::new("/nonexistent/data"),
         Some(files),
     );
     let file = sandbox_flags(&sandbox, &folder, &teams, Reach::Files);
@@ -147,6 +151,7 @@ fn an_agent_in_a_repository_is_each_calls_sandbox() {
 fn dot_files_granted_reach_each_call() {
     let folder = link_agent_contract::folder::Folder::new(
         Path::new("/home/u/Link/Agents/coder"),
+        std::path::Path::new("/nonexistent/data"),
         Some(Path::new("/home/u/repo")),
     );
     let teams = settings::TeamReach::default();
@@ -180,6 +185,7 @@ fn dot_files_granted_reach_each_call() {
 fn the_file_tool_writes_no_dot_files() {
     let folder = link_agent_contract::folder::Folder::new(
         Path::new("/home/u/Link/Agents/coder"),
+        std::path::Path::new("/nonexistent/data"),
         Some(Path::new("/home/u/repo")),
     );
     let teams = settings::TeamReach::default();
@@ -271,8 +277,11 @@ fn a_servers_absolute_path_is_the_program_its_commands_name() {
 /// (`direct`), as its file says.
 #[test]
 fn a_routed_agents_run_reaches_only_what_its_route_carries() {
-    let folder =
-        link_agent_contract::folder::Folder::new(Path::new("/home/me/Link/Agents/main"), None);
+    let folder = link_agent_contract::folder::Folder::new(
+        Path::new("/home/me/Link/Agents/main"),
+        std::path::Path::new("/nonexistent/data"),
+        None,
+    );
     let teams = settings::TeamReach::default();
     let sandbox = Sandbox::parse(
         "schema = 1\n[internet]\nhosts = [\"pypi.org\"]\n[lan]\nhosts = [\"nas.local\"]\n",
@@ -337,8 +346,11 @@ fn a_routed_agents_run_reaches_only_what_its_route_carries() {
 
 #[test]
 fn each_call_is_sandboxed_as_the_file_says() {
-    let folder =
-        link_agent_contract::folder::Folder::new(Path::new("/home/me/Link/Agents/main"), None);
+    let folder = link_agent_contract::folder::Folder::new(
+        Path::new("/home/me/Link/Agents/main"),
+        std::path::Path::new("/nonexistent/data"),
+        None,
+    );
     let files = &folder;
     let agent = "/home/me/Link/Agents/main/agent";
     let none_of_teams = settings::TeamReach::default();
@@ -488,8 +500,11 @@ fn a_tool_timeout_above_every_calls_is_refused() {
 /// instructions say to the model.
 #[test]
 fn file_s_server_says_the_grants_its_apply_holds() {
-    let folder =
-        link_agent_contract::folder::Folder::new(Path::new("/home/u/Link/Agents/main"), None);
+    let folder = link_agent_contract::folder::Folder::new(
+        Path::new("/home/u/Link/Agents/main"),
+        std::path::Path::new("/nonexistent/data"),
+        None,
+    );
     let teams = settings::TeamReach {
         teams: vec![(
             "crew".into(),

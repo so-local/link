@@ -147,7 +147,7 @@ not with every storage module.
 ### How Is a Refusal Remembered?
 
 Where it was made: the tools an agent is offered, in that agent's
-settings; anything else, on this machine, in `~/.lnk/safe/modules/offers.toml`.
+settings; anything else, on this machine, in `~/.lnk/safe/link/modules/offers.toml`.
 Neither is asked again; only the command that adds it (`lnk agent tool
 add`, `lnk mod add`) does. A line said without a terminal isn't a
 refusal: a later start in a terminal still asks. Memory's embedding

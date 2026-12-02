@@ -640,7 +640,7 @@ mod tests {
     async fn a_stand_in_that_cant_prove_gets_neither_the_key_nor_the_message() {
         for answer in [Answer::Anything, Answer::OtherKey] {
             let (port, carried) = stand_in(answer).await;
-            let (progress, _) = tokio::sync::watch::channel(String::new());
+            let (progress, _) = tokio::sync::watch::channel(Progress::default());
             let err = ask(
                 &bridge_to(port, true),
                 "telegram:42",
@@ -711,7 +711,7 @@ mod tests {
     #[tokio::test]
     async fn an_endpoint_on_a_unix_socket_is_asked_after_its_proof() {
         let dir = link_test_kit::TempDir::new("unix-endpoint");
-        let (progress, _) = tokio::sync::watch::channel(String::new());
+        let (progress, _) = tokio::sync::watch::channel(Progress::default());
         for (name, port) in [("harness.sock", None), ("in.sock", Some(18800))] {
             let path = dir.join(name);
             let carried = stand_in_socket(Answer::Harness, &path, port).await;

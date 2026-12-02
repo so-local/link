@@ -125,6 +125,7 @@ fn args(serve: &crate::cli::MemoryToolServeArgs) -> Result<Args> {
             Some(agent) => link_agent_contract::folder::Folder {
                 home: serve.folder.clone(),
                 agent: agent.clone(),
+                data: serve.agent_data.clone().unwrap_or_else(|| agent.clone()),
             },
             None => link_agent_contract::folder::Folder::flat(&serve.folder),
         },

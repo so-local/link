@@ -60,7 +60,7 @@ pub fn of_at(kind: &str, ids: &Path, spec: &Path) -> anyhow::Result<Workload> {
     if let Some(parent) = ids.parent() {
         link_files::create_private_dir(parent).within(format!("making {}", parent.display()))?;
     }
-    let _lock = link_files::lock_file(&ids.with_extension("lock"))?;
+    let _lock = link_files::lock_of(ids)?;
     let mut kept: Kept = match std::fs::read_to_string(ids) {
         Ok(text) => link_files::saved::parse(&text).within(format!("reading {}", ids.display()))?,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Kept::default(),

@@ -869,6 +869,7 @@ fn add_with_env(
         .within("running lnk sandbox tool add")?;
     crate::confine::forget_defined_tools();
     if !output.status.success() {
+        // Not a refusal: the program Link runs to add its tool failed.
         bail!(
             "lnk sandbox tool add {tool} failed: {}",
             link_format::clean(String::from_utf8_lossy(&output.stderr).trim())

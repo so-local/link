@@ -1,6 +1,6 @@
 //! The look: every role, symbol and spacing in one place, so tuning how
 //! `lnk` looks is this file, and no command moves. And output's
-//! settings, the formatter's axes: `[output]` in `~/Link/Safe/settings.toml`,
+//! settings, the formatter's axes: `[output]` in `~/Link/Safe/Link/settings.toml`,
 //! each also a variable of its key's name (`LNK_OUTPUT_COLOR`).
 
 use anstyle::{AnsiColor, Style};
@@ -11,8 +11,12 @@ use crate::Tone;
 pub const INDENT: &str = "  ";
 /// A list item's bullet, shared by terminal and plain output.
 pub const BULLET: &str = "- ";
-/// Prose wraps here, or at the terminal's width if it's less.
+/// How wide a terminal's output grows unless `[output] width` says
+/// otherwise, and a terminal's width when it can't be told.
 pub const WIDTH: usize = 80;
+/// The narrowest `[output] width` takes: below it, a field's label
+/// leaves its value no room.
+pub const NARROWEST: usize = 20;
 /// Next's heading.
 pub const NEXT: &str = "Next";
 /// At most this many suggestions show.
@@ -125,7 +129,72 @@ pub enum Symbols {
     None,
 }
 
-/// Output's settings, `[output]` in `~/Link/Safe/settings.toml`, each key
+/// How wide output on a terminal grows: at most `columns`, or, `off`,
+/// as wide as the terminal. Written as a number of columns (`80`) or
+/// `"off"`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Width {
+    Columns(usize),
+    Off,
+}
+
+impl Width {
+    /// The word for no limit.
+    const OFF: &str = "off";
+
+    /// How wide output grows on a terminal `terminal` columns wide.
+    pub fn on(self, terminal: usize) -> usize {
+        match self {
+            Width::Columns(columns) => terminal.min(columns),
+            Width::Off => terminal,
+        }
+    }
+
+    /// `text` as a width: `off`, or a number of columns no fewer than
+    /// [`NARROWEST`].
+    fn parse(text: &str) -> Option<Self> {
+        match text.trim() {
+            Self::OFF => Some(Width::Off),
+            columns => columns
+                .parse()
+                .ok()
+                .filter(|n| *n >= NARROWEST)
+                .map(Width::Columns),
+        }
+    }
+}
+
+impl serde::Serialize for Width {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Width::Columns(columns) => serializer.serialize_u64(*columns as u64),
+            Width::Off => serializer.serialize_str(Self::OFF),
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Width {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(untagged)]
+        enum Written {
+            Columns(u64),
+            Word(String),
+        }
+        let expected = || {
+            serde::de::Error::custom(format!(
+                "a width is a number of columns, at least {NARROWEST}, or \"{}\"",
+                Width::OFF
+            ))
+        };
+        match Written::deserialize(deserializer)? {
+            Written::Columns(n) => Width::parse(&n.to_string()).ok_or_else(expected),
+            Written::Word(word) => Width::parse(&word).ok_or_else(expected),
+        }
+    }
+}
+
+/// Output's settings, `[output]` in `~/Link/Safe/Link/settings.toml`, each key
 /// also a variable ([`variable`]): a variable wins over the file, and
 /// the file over the default.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -135,6 +204,7 @@ pub struct Settings {
     pub emphasis: Choice,
     pub symbols: Symbols,
     pub links: Choice,
+    pub width: Width,
 }
 
 impl Default for Settings {
@@ -144,6 +214,7 @@ impl Default for Settings {
             emphasis: Choice::Auto,
             symbols: Symbols::Emoji,
             links: Choice::Auto,
+            width: Width::Columns(WIDTH),
         }
     }
 }
@@ -177,32 +248,140 @@ impl Settings {
     }
 
     /// These under the variables `var` gives: each key's, then
-    /// `NO_COLOR` and `CLICOLOR_FORCE`.
+    /// `NO_COLOR` and `CLICOLOR_FORCE`. A variable whose value its key
+    /// doesn't take is passed over.
     pub fn under(self, var: impl Fn(&str) -> Option<String>) -> Self {
         let mut s = self;
-        let key = |key: &str| var(&variable(TABLE, key));
-        let choice = |v: Option<String>| match v.as_deref().map(str::trim) {
-            Some("always" | "on" | "1" | "true" | "yes") => Some(Choice::Always),
-            Some("never" | "off" | "0" | "false" | "no") => Some(Choice::Never),
-            Some("auto") => Some(Choice::Auto),
-            _ => None,
-        };
-        s.color = choice(key("color")).unwrap_or(s.color);
-        s.emphasis = choice(key("emphasis")).unwrap_or(s.emphasis);
-        s.links = choice(key("links")).unwrap_or(s.links);
+        for key in KEYS {
+            if let Some(value) = var(&variable(TABLE, key))
+                && let Ok(set) = s.set(key, &value)
+            {
+                s = set;
+            }
+        }
         if var("NO_COLOR").is_some_and(|v| !v.is_empty()) {
             s.color = Choice::Never;
         } else if var("CLICOLOR_FORCE").is_some_and(|v| !v.is_empty() && v != "0") {
             s.color = Choice::Always;
         }
-        s.symbols = match key("symbols").as_deref().map(str::trim) {
-            Some("emoji") => Symbols::Emoji,
-            Some("plain") => Symbols::Plain,
-            Some("none") => Symbols::None,
-            _ => s.symbols,
-        };
         s
     }
+
+    /// `key`'s value, as the settings file writes it: none for a key
+    /// that isn't one of [`KEYS`].
+    pub fn get(&self, key: &str) -> Option<String> {
+        let choice = |c: Choice| {
+            match c {
+                Choice::Auto => "auto",
+                Choice::Always => "always",
+                Choice::Never => "never",
+            }
+            .to_string()
+        };
+        Some(match key {
+            "color" => choice(self.color),
+            "emphasis" => choice(self.emphasis),
+            "links" => choice(self.links),
+            "symbols" => match self.symbols {
+                Symbols::Emoji => "emoji",
+                Symbols::Plain => "plain",
+                Symbols::None => "none",
+            }
+            .to_string(),
+            "width" => match self.width {
+                Width::Columns(columns) => columns.to_string(),
+                Width::Off => Width::OFF.to_string(),
+            },
+            _ => return None,
+        })
+    }
+
+    /// These with `key` set to `value`, or what `key` takes, to say why
+    /// it can't be.
+    pub fn set(self, key: &str, value: &str) -> Result<Self, Takes> {
+        let mut s = self;
+        let value = value.trim();
+        let choice = || match value {
+            "always" | "on" | "1" | "true" | "yes" => Ok(Choice::Always),
+            "never" | "off" | "0" | "false" | "no" => Ok(Choice::Never),
+            "auto" => Ok(Choice::Auto),
+            _ => Err(Takes::Choice),
+        };
+        match key {
+            "color" => s.color = choice()?,
+            "emphasis" => s.emphasis = choice()?,
+            "links" => s.links = choice()?,
+            "symbols" => {
+                s.symbols = match value {
+                    "emoji" => Symbols::Emoji,
+                    "plain" => Symbols::Plain,
+                    "none" => Symbols::None,
+                    _ => return Err(Takes::Symbols),
+                }
+            }
+            "width" => s.width = Width::parse(value).ok_or(Takes::Width)?,
+            _ => return Err(Takes::Key),
+        }
+        Ok(s)
+    }
+
+    /// Where `key`'s value comes from, these being the settings file's,
+    /// under the variables `var` gives.
+    pub fn source(&self, key: &str, var: impl Fn(&str) -> Option<String>) -> Source {
+        let set = |name: &str| var(name).is_some_and(|v| !v.is_empty());
+        if key == "color" && set("NO_COLOR") {
+            return Source::Variable("NO_COLOR".into());
+        }
+        if key == "color" && var("CLICOLOR_FORCE").is_some_and(|v| !v.is_empty() && v != "0") {
+            return Source::Variable("CLICOLOR_FORCE".into());
+        }
+        let name = variable(TABLE, key);
+        if var(&name).is_some_and(|value| Settings::default().set(key, &value).is_ok()) {
+            return Source::Variable(name);
+        }
+        match self.get(key) == Settings::default().get(key) {
+            true => Source::Default,
+            false => Source::File,
+        }
+    }
+}
+
+/// Each of output's settings, by its key, in the order they're listed.
+pub const KEYS: [&str; 5] = ["color", "emphasis", "links", "symbols", "width"];
+
+/// What a setting takes, when it's given something else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Takes {
+    /// `auto`, `always` or `never`.
+    Choice,
+    /// `emoji`, `plain` or `none`.
+    Symbols,
+    /// A number of columns, at least [`NARROWEST`], or `off`.
+    Width,
+    /// One of [`KEYS`]: the key isn't a setting.
+    Key,
+}
+
+impl std::fmt::Display for Takes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Takes::Choice => write!(f, "auto, always or never"),
+            Takes::Symbols => write!(f, "emoji, plain or none"),
+            Takes::Width => write!(f, "a number of columns, at least {NARROWEST}, or off"),
+            Takes::Key => write!(f, "one of {}", KEYS.join(", ")),
+        }
+    }
+}
+
+/// Where a setting's value comes from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// Link's default: neither the file nor a variable sets it.
+    Default,
+    /// The settings file.
+    File,
+    /// This variable, which wins over the file while it's set.
+    Variable(String),
 }
 
 #[cfg(test)]
@@ -229,6 +408,63 @@ mod tests {
 
     fn from_json(json: &str) -> Settings {
         serde_json::from_str(json).unwrap()
+    }
+
+    /// Each key reads back as it was set, a value its key doesn't take
+    /// says what it takes, and a value's source is the variable that sets
+    /// it, else the file, else the default.
+    #[test]
+    fn a_setting_is_set_read_and_traced_to_its_source() {
+        let file = Settings::default().set("width", "100").unwrap();
+        assert_eq!(file.get("width").as_deref(), Some("100"));
+        let file = file.set("color", "on").unwrap();
+        assert_eq!(file.get("color").as_deref(), Some("always"));
+        for key in KEYS {
+            let value = Settings::default().get(key).unwrap();
+            assert_eq!(
+                Settings::default().set(key, &value),
+                Ok(Settings::default())
+            );
+        }
+        assert_eq!(file.set("symbols", "fancy"), Err(Takes::Symbols));
+        assert_eq!(file.set("width", "10"), Err(Takes::Width));
+        assert_eq!(file.set("colour", "never"), Err(Takes::Key));
+        assert_eq!(file.get("colour"), None);
+        let none = |_: &str| None;
+        assert_eq!(file.source("width", none), Source::File);
+        assert_eq!(file.source("links", none), Source::Default);
+        let width = |n: &str| (n == "LNK_OUTPUT_WIDTH").then(|| "off".to_string());
+        assert_eq!(
+            file.source("width", width),
+            Source::Variable("LNK_OUTPUT_WIDTH".into())
+        );
+        let unread = |n: &str| (n == "LNK_OUTPUT_WIDTH").then(|| "wide".to_string());
+        assert_eq!(file.source("width", unread), Source::File);
+        let no_color = |n: &str| (n == "NO_COLOR").then(|| "1".to_string());
+        assert_eq!(
+            file.source("color", no_color),
+            Source::Variable("NO_COLOR".into())
+        );
+    }
+
+    /// A width is a number of columns, or `off` for the terminal's own;
+    /// one too narrow to read is refused in the file and passed over in a
+    /// variable.
+    #[test]
+    fn a_width_caps_a_terminal_or_is_off() {
+        assert_eq!(Settings::default().width.on(200), WIDTH);
+        assert_eq!(Settings::default().width.on(60), 60);
+        assert_eq!(from_json(r#"{"width": 100}"#).width, Width::Columns(100));
+        assert_eq!(from_json(r#"{"width": "off"}"#).width.on(200), 200);
+        assert!(serde_json::from_str::<Settings>(r#"{"width": 5}"#).is_err());
+        assert!(serde_json::from_str::<Settings>(r#"{"width": "wide"}"#).is_err());
+        assert_eq!(with(&[("LNK_OUTPUT_WIDTH", "off")]).width, Width::Off);
+        assert_eq!(
+            with(&[("LNK_OUTPUT_WIDTH", "5")]).width,
+            Width::Columns(WIDTH)
+        );
+        let written = serde_json::to_string(&Settings::default()).unwrap();
+        assert!(written.contains(r#""width":80"#), "{written}");
     }
 
     #[test]

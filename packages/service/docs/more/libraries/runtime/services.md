@@ -158,7 +158,7 @@ PID, and refuses replacement when an old group may still be live.
 
 ### Durable intent
 
-Private state under `.lnk/safe/services/<unit>/` records the job, desired
+Private state under `.lnk/safe/link/services/<unit>/` records the job, desired
 state, revision, controller generation, process identities and start
 count. Short metadata transactions precede external work. Stop records
 its intent before waiting for confirmed cleanup, while stop from within

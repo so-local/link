@@ -4,10 +4,12 @@
 use link_format::WithinExt;
 use std::process::Stdio;
 
-use anyhow::{bail, ensure};
+use anyhow::{anyhow, ensure};
 use link_agent::hosted;
 use link_box_contract::Listed;
-use link_format::{Exit, Foreign, Name, Note, Out, Question, Report, cmd, prose, sentence};
+use link_format::{
+    Exit, Foreign, Name, Note, Out, Question, Report, cmd, prose, refused, sentence,
+};
 use link_workplace::Target;
 use serde::Deserialize;
 
@@ -69,17 +71,23 @@ pub fn ready_box(name: &str, bucket: bool, harness: Option<&str>) -> anyhow::Res
         },
     );
     for args in steps {
+        // Ctrl-C stopped the move: no step after it.
+        ensure!(!link_format::stopping(), "stopped (Ctrl-C)");
         let status = link_core::lnk()
             .args(["box", "run", name, "--"])
             .args(&args)
             .stdin(Stdio::null())
             .status()
             .within("running lnk box run")?;
-        ensure!(
-            status.success(),
-            "couldn't get your box {name} ready for an agent: lnk {} failed there (above)",
-            args.join(" ")
-        );
+        if !status.success() {
+            return Err(link_format::child_failed(
+                status,
+                anyhow::anyhow!(
+                    "couldn't get your box {name} ready for an agent: lnk {} failed there (above)",
+                    args.join(" ")
+                ),
+            ));
+        }
     }
     Ok(())
 }
@@ -91,10 +99,11 @@ pub fn reach(name: &str) -> anyhow::Result<()> {
         .stdin(Stdio::null())
         .output()
         .within("running lnk box run")?;
-    ensure!(
-        output.status.success(),
-        "couldn't reach your box {name} (above): lnk box start {name} if it's stopped"
-    );
+    if !output.status.success() {
+        return Err(link_format::refused(anyhow!(
+            "couldn't reach your box {name} (above): lnk box start {name} if it's stopped"
+        )));
+    }
     Ok(())
 }
 
@@ -208,7 +217,10 @@ pub(crate) fn destination(out: &mut Out, to: &Target, agent: &str) -> Result<Des
             cloud.as_str()
         }
     };
-    let clouds = clouds();
+    let clouds = match to {
+        Target::Cloud { .. } => connected(out, name)?,
+        Target::Here | Target::On(_) => clouds(),
+    };
     // An account that hosts agents has no box: the agent goes to it.
     if matches!(to, Target::Cloud { .. })
         && clouds.iter().any(|c| c == name)
@@ -271,6 +283,57 @@ pub(crate) fn destination(out: &mut Out, to: &Target, agent: &str) -> Result<Des
     Ok(Dest::Box(found))
 }
 
+/// Your cloud accounts' names, with `name` among them: when it isn't
+/// connected, in a terminal, `lnk cloud connect <name>` runs here once you
+/// say yes; without one, or with a no, a usage error naming that command.
+fn connected(out: &mut Out, name: &str) -> Result<Vec<String>, Report> {
+    let known = clouds();
+    if known.iter().any(|c| c == name) {
+        return Ok(known);
+    }
+    let connect = cmd!("lnk cloud connect {}", Name::new("cloud", name));
+    let unconnected = || {
+        Report::error(sentence!(
+            "No cloud account is named {}, so nothing moved.",
+            Name::new("cloud", name)
+        ))
+        .next(connect.clone(), "connect it, then move again")
+        .next(cmd!("lnk cloud list"), "list the accounts you connected")
+        .exit(Exit::Usage)
+    };
+    if !out.can_ask() {
+        return Err(unconnected());
+    }
+    let yes = out.ask(Question::confirm(
+        sentence!(
+            "No cloud account is named {}. Connect it now with {}?",
+            Name::new("cloud", name),
+            connect.clone()
+        ),
+        true,
+    ))?;
+    if !yes {
+        return Err(unconnected());
+    }
+    // `lnk cloud connect` asks its own questions on this terminal.
+    out.hand_over();
+    let status = link_core::lnk()
+        .args(["cloud", "connect", name])
+        .status()
+        .within("running lnk cloud connect")?;
+    let clouds = clouds();
+    match status.success() && clouds.iter().any(|c| c == name) {
+        true => Ok(clouds),
+        false => Err(Report::error(sentence!(
+            "{} isn't connected, so nothing moved.",
+            Name::new("cloud", name)
+        ))
+        .why(prose!("The reason is above."))
+        .next(connect, "try connecting again")
+        .exit(Exit::Usage)),
+    }
+}
+
 /// [`destination`], given your boxes and your cloud accounts' names: for
 /// `--on`, the box named so; for `--cloud`, the only box in that account,
 /// else a new one there when it has none. A box this computer didn't
@@ -278,19 +341,22 @@ pub(crate) fn destination(out: &mut Out, to: &Target, agent: &str) -> Result<Des
 pub(crate) fn choose(to: &Target, boxes: &[Listed], clouds: &[String]) -> anyhow::Result<Chosen> {
     let to = match to {
         Target::On(name) => {
-            ensure!(
-                boxes.iter().any(|b| b.name == *name),
-                "no box named {name:?}: lnk box list lists your boxes"
-            );
+            if !boxes.iter().any(|b| b.name == *name) {
+                return Err(refused(anyhow!(
+                    "no box named {name:?}: lnk box list lists your boxes"
+                )));
+            }
             return Ok(Chosen::Is(Dest::Box(name.clone())));
         }
         Target::Cloud { cloud, .. } => cloud.as_str(),
         Target::Here => return Ok(Chosen::Is(Dest::Here)),
     };
-    ensure!(
-        clouds.iter().any(|c| c == to),
-        "no cloud account named {to:?}: lnk cloud list lists your cloud accounts"
-    );
+    if !clouds.iter().any(|c| c == to) {
+        return Err(refused(anyhow!(
+            "no cloud account named {to:?}: lnk cloud connect {to} connects one, and lnk \
+             cloud list lists yours"
+        )));
+    }
     let mut in_cloud: Vec<&Listed> = boxes.iter().filter(|b| b.account == to).collect();
     in_cloud.sort_unstable_by(|a, b| a.name.cmp(&b.name));
     match in_cloud[..] {
@@ -299,12 +365,12 @@ pub(crate) fn choose(to: &Target, boxes: &[Listed], clouds: &[String]) -> anyhow
         [] => Ok(Chosen::Is(Dest::New(to.to_string()))),
         _ => {
             let names: Vec<&str> = in_cloud.iter().map(|b| b.name.as_str()).collect();
-            bail!(
+            Err(refused(anyhow!(
                 "you have {} boxes in {to}: {}. Move to one by its name: lnk agent move --on {}",
                 names.len(),
                 names.join(", "),
                 names[0]
-            )
+            )))
         }
     }
 }
@@ -319,11 +385,13 @@ pub(crate) fn boxes(here: bool) -> anyhow::Result<Vec<Listed>> {
         .stdin(Stdio::null())
         .output()
         .within("running lnk box list")?;
+    // Not a refusal: lnk box list itself failed to run.
     ensure!(
         output.status.success(),
         "lnk box list failed: {}",
         link_format::clean(String::from_utf8_lossy(&output.stderr).trim())
     );
+    // Not a refusal: lnk box list's own output is unreadable.
     serde_json::from_slice(&output.stdout).within("reading lnk box list --json")
 }
 
@@ -379,16 +447,19 @@ pub(crate) fn start_box(
         .args(yes.then_some("--yes"))
         .status()
         .within("running lnk box create")?;
-    ensure!(
-        started.success(),
-        "no box made in {account}, so the agent stayed where it was (lnk agent move --yes makes one without asking)"
-    );
+    if !started.success() {
+        return Err(refused(anyhow!(
+            "no box made in {account}, so the agent stayed where it was (lnk agent move --yes \
+             makes one without asking)"
+        )));
+    }
     // The newest there: the one just made.
     boxes(true)?
         .into_iter()
         .filter(|b| b.account == account)
         .max_by_key(|b| b.created)
         .map(|b| b.name)
+        // Not a refusal: lnk box create succeeded yet left no box to find.
         .within(format!("lnk box create {account} made no box there"))
 }
 
@@ -437,10 +508,20 @@ mod tests {
         );
         let none = choose(&cloud("aws"), &listed(&[("gcp-1", "gcp")], &[]), &clouds).unwrap();
         assert_eq!(none, Chosen::Is(Dest::New("aws".into())));
-        let unknown = pick(&cloud("azure")).unwrap_err().to_string();
+        // What you named and isn't there is your usage, never a bug of
+        // Link's to report: an issue isn't offered.
+        let refusal = |err: anyhow::Error| {
+            let report = Report::from(err);
+            assert!(!report.is_bug(), "{}", report.headline);
+            assert_eq!(report.exit, Exit::Usage);
+            report.headline.to_string()
+        };
+        let unknown = refusal(pick(&cloud("azure")).unwrap_err());
         assert!(unknown.contains("no cloud account"), "{unknown}");
-        let no_box = pick(&Target::On("azure".into())).unwrap_err().to_string();
+        assert!(unknown.contains("lnk cloud connect azure"), "{unknown}");
+        let no_box = refusal(pick(&Target::On("azure".into())).unwrap_err());
         assert!(no_box.contains("no box named"), "{no_box}");
+        refusal(pick(&cloud("gcp")).unwrap_err());
         // A box named like a cloud is that box under --on, and the cloud's
         // own box under --cloud.
         let named = listed(&[("aws", "work"), ("aws-1", "aws")], &[]);

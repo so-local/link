@@ -204,9 +204,10 @@ as everything Link Memory adds does.
 
 ### Where is memory's index kept?
 
-The index lives in the agent's `memory` collection at
-`agent/memory/<engine>`, outside the harness's reach. It follows the
-agent's folder and is included when [`lnk uninstall`](../../../../../../../../../docs/more/modules/guide.md#uninstall) removes agents.
+The index lives in the agent's data at
+`~/.lnk/data/agents/<name>/memory/<engine>`, outside the harness's
+reach, since no person reads an index. It follows the agent and is
+included when [`lnk uninstall`](../../../../../../../../../docs/more/modules/guide.md#uninstall) removes agents.
 
 ### How is an index kept in a bucket?
 

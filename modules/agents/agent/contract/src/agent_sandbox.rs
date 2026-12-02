@@ -16,7 +16,7 @@ use link_format::WithinExt;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use anyhow::{bail, ensure};
+use anyhow::{anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::folder::Folder;
@@ -175,10 +175,11 @@ impl AgentSandbox {
                 link_sandbox_contract::net::check_lan(host)?;
             }
             if let Some(localhost) = &spec.localhost {
-                ensure!(
-                    localhost.models.as_ref().is_none_or(Vec::is_empty),
-                    "[localhost] models: an agent's model is its own, set by lnk agent start"
-                );
+                if !localhost.models.as_ref().is_none_or(Vec::is_empty) {
+                    return Err(link_format::refused(anyhow!(
+                        "[localhost] models: an agent's model is its own, set by lnk agent start"
+                    )));
+                }
                 let host = spec.network.as_ref().and_then(|n| n.mode) == Some(NetworkMode::Host);
                 for port in localhost.ports.iter().flatten() {
                     match port {
@@ -493,7 +494,11 @@ mod tests {
     /// agent behind its proxy whatever it says.
     #[test]
     fn its_spec_resolves_on_a_machine() {
-        let folder = Folder::new(Path::new("/a/main"), None);
+        let folder = Folder::new(
+            Path::new("/a/main"),
+            std::path::Path::new("/nonexistent/data"),
+            None,
+        );
         let sandbox = read(
             "[files]\nwrite = [\"work\"]\nread = [\"~\"]\n[network]\nmode = \"host\"\n\
              [internet]\nhosts = [\"*\"]\n[localhost]\nports = [\"*\"]\n",
@@ -539,7 +544,11 @@ mod tests {
     /// without the grant.
     #[test]
     fn dot_files_granted_are_written_where_its_folder_is() {
-        let folder = Folder::new(Path::new("/a/coder"), Some(Path::new("/code/app")));
+        let folder = Folder::new(
+            Path::new("/a/coder"),
+            std::path::Path::new("/nonexistent/data"),
+            Some(Path::new("/code/app")),
+        );
         let granted = read("[files]\nwrite = [\".\"]\nwrite_dot_files = [\".\"]\n");
         assert_eq!(read(&granted.text("coder").unwrap()), granted);
         let spec = granted.resolve(&Spec::default(), &folder, Route::Direct);
@@ -565,7 +574,11 @@ mod tests {
                 ..Default::default()
             })
         };
-        let folder = Folder::new(Path::new("/a/main"), None);
+        let folder = Folder::new(
+            Path::new("/a/main"),
+            std::path::Path::new("/nonexistent/data"),
+            None,
+        );
         let host = "[network]\nmode = \"host\"\n[internet]\nhosts = [\"*\"]\n";
         let agents = [
             String::new(),
@@ -629,7 +642,11 @@ mod tests {
     /// (`lnk agent route`), whatever its harness asks for but a host.
     #[test]
     fn a_host_taken_away_is_reached_on_no_route() {
-        let folder = Folder::new(Path::new("/a/main"), None);
+        let folder = Folder::new(
+            Path::new("/a/main"),
+            std::path::Path::new("/nonexistent/data"),
+            None,
+        );
         let mut sandbox = AgentSandbox::link();
         let every: Spec = link_spec::parse("[internet]\nhosts = [\"*\"]\n").unwrap();
         sandbox.spec = sandbox.spec.without(&every);
@@ -660,6 +677,7 @@ mod tests {
         let folder = Folder {
             home: "/u/files".into(),
             agent: "/u/agent".into(),
+            data: "/u/data".into(),
         };
         let layout = |write: &[&str], read: &[&str]| {
             let laid = files(

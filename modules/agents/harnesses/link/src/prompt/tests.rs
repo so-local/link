@@ -325,7 +325,11 @@ fn the_environment_names_a_whole_team_folder_as_file_takes_it() {
 
 /// An agent's folder, its Home and its own beside it.
 fn main_folder() -> Folder {
-    Folder::new("/f/main".as_ref(), None)
+    Folder::new(
+        "/f/main".as_ref(),
+        std::path::Path::new("/nonexistent/data"),
+        None,
+    )
 }
 
 /// An agent in an environment writes its whole Home, the repository;
@@ -342,7 +346,11 @@ fn the_environment_says_a_repository_is_written() {
     };
     let text = super::environment(
         Some(&environment),
-        &Folder::new("/f/main".as_ref(), Some("/home/me/app".as_ref())),
+        &Folder::new(
+            "/f/main".as_ref(),
+            std::path::Path::new("/nonexistent/data"),
+            Some("/home/me/app".as_ref()),
+        ),
     );
     for said in [
         "- work/: anything else you make; you may change it",

@@ -55,6 +55,7 @@ pub fn account(name: &str) -> anyhow::Result<Account> {
             .exit(Exit::Usage),
         ));
     }
+    // Not a refusal: lnk cloud env printed what Link can't read.
     serde_json::from_slice(&output.stdout).within("reading lnk cloud env")
 }
 

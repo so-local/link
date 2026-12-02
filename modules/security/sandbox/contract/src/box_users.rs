@@ -144,7 +144,9 @@ link_files::specification!(BoxUser, include_str!("box_user.schema.toml"));
 /// ([`User`]), not root's.
 pub fn check_name(name: &str) -> anyhow::Result<()> {
     match User::try_from(name.to_string()) {
-        Ok(user) if user.is_root() => bail!("root is the box's own, not a user lnk box user adds"),
+        Ok(user) if user.is_root() => Err(link_format::refused(anyhow::anyhow!(
+            "root is the box's own, not a user lnk box user adds"
+        ))),
         Ok(_) => Ok(()),
         Err(why) => bail!("{why}"),
     }

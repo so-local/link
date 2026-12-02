@@ -6,8 +6,8 @@ and the secret route's types. [`lnk-secret`](../../../../../docs/config/secrets/
 
 ## The store
 
-A user's secrets are kept as files, `secrets.toml` (mode 600) and its
-lock beside it: yours in Link's settings (`~/.lnk/safe/secrets/secrets.toml`,
+A user's secrets are kept in a file, `secrets.toml` (mode 600), its
+lock in the runtime folder: yours in Link's settings (`~/.lnk/safe/secrets/secrets.toml`,
 `path`), or one the keeper keeps for a user (`Store`). Each secret is
 kept under its ID (`[entry.<id>]`), written `secret:<id>` (`SECRET_KIND`,
 `resource`), minted under the store's lock and retired when it's

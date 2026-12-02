@@ -183,6 +183,7 @@ async fn one_process_answers_each_agent_as_itself() {
             home,
             files,
             agent: None,
+            data: None,
             port: port.number() as u16,
             env: [("LNK_MEMORY".to_string(), tool)].into_iter().collect(),
         });
@@ -351,6 +352,7 @@ async fn a_connection_open_as_it_stops_is_answered() {
         home,
         files,
         agent: None,
+        data: None,
         port,
         env: Default::default(),
     }];

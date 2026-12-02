@@ -424,6 +424,7 @@ mod tests {
         let settings = Settings {
             files: "/Users/me/Link".into(),
             agent: None,
+            data: None,
             model: harness::Model {
                 provider: "openrouter".into(),
                 api_key: "sk-or-secret".to_string().into(),

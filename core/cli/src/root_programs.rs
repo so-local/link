@@ -1,6 +1,6 @@
 //! Root's copies of module programs (`root_programs.toml`), which `lnk
-//! upgrade` brings to the new build: a new client calling an old keeper
-//! breaks every call it makes.
+//! upgrade` brings to the new build, since a new client calling an old
+//! keeper breaks every call it makes, and `lnk uninstall` removes.
 
 use std::io::Read;
 
@@ -17,6 +17,8 @@ use super::*;
 struct RootProgram {
     location: System,
     command: Vec<String>,
+    /// The command that removes it, its service and what it made.
+    remove: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -46,6 +48,86 @@ impl RootProgram {
     fn typed(&self) -> Command {
         lnk_command(&self.command)
     }
+
+    /// The command that removes it, run by root's copy itself, which
+    /// stays once lnk is gone: its module's own words, without the
+    /// group's (`/usr/local/lib/lnk/lnk-secret keeper delete`).
+    fn removed_by_its_copy(&self) -> Command {
+        Command::typed(
+            std::iter::once(self.location.path().display().to_string())
+                .chain(self.remove.iter().skip(1).cloned()),
+        )
+    }
+}
+
+/// Removes root's copies there are, by each one's `remove` run with `lnk`
+/// at `exe`, as `lnk uninstall` goes and while its modules are still
+/// here: asked first in a terminal, and run without asking with `yes`.
+/// What's left is returned as commands root's own copies run, which
+/// stay once lnk is gone, for the uninstall to name as its next steps.
+pub(super) fn leave(out: &mut Out, exe: &Path, yes: bool) -> Result<Vec<Command>, Report> {
+    let there: Vec<RootProgram> = root_programs()
+        .into_iter()
+        .filter(|p| p.location.path().exists())
+        .collect();
+    if there.is_empty() {
+        return Ok(Vec::new());
+    }
+    let names = Value::List(
+        there
+            .iter()
+            .map(|p| Product::new(p.name()).into())
+            .collect(),
+    );
+    out.block(Note(sentence!(
+        "Root's copies of {} in {} stay unless they're removed with sudo.",
+        names,
+        Shown::new(link_files::layout::SystemRoot::Exec.path())
+    )));
+    if !yes && !out.can_ask() {
+        return Ok(there.iter().map(RootProgram::removed_by_its_copy).collect());
+    }
+    let agreed = out.ask(
+        Question::confirm(sentence!("Remove them too?"), true)
+            .why(prose!(
+                "Each goes with its service, by {}.",
+                Value::List(
+                    there
+                        .iter()
+                        .map(|p| lnk_command(&p.remove).into())
+                        .collect()
+                )
+            ))
+            .yes(yes),
+    )?;
+    if !agreed {
+        return Ok(there.iter().map(RootProgram::removed_by_its_copy).collect());
+    }
+    let mut left = Vec::new();
+    for program in there {
+        // sudo asks for a password on the terminal, and its lines are its own.
+        let _ = out.hand_over();
+        let ran = link_secretive::process::command(exe)
+            .args(&program.remove)
+            .status()
+            .within(format!("running lnk {}", program.remove.join(" ")));
+        match ran {
+            Ok(status) if status.success() && !program.location.path().exists() => {
+                out.block(Note(sentence!(
+                    "Root's {} is removed.",
+                    Product::new(program.name())
+                )));
+            }
+            _ => {
+                out.block(Note(sentence!(
+                    "Root's {} stays.",
+                    Product::new(program.name())
+                )));
+                left.push(program.removed_by_its_copy());
+            }
+        }
+    }
+    Ok(left)
 }
 
 /// Whether root's copy at `root` is another build than yours at `yours`:
@@ -166,7 +248,28 @@ mod tests {
                 "{name} is a module's program"
             );
             assert!(!program.command.is_empty());
+            // Removed by its own module, the one that copied it.
+            assert_eq!(program.remove.first(), program.command.first());
+            assert!(program.remove.len() > 1);
         }
+    }
+
+    /// Once lnk is gone, root's own copy removes itself: its path, and its
+    /// module's words without the group's.
+    #[test]
+    fn a_copy_is_removed_by_itself_once_lnk_is_gone() {
+        let typed: Vec<String> = root_programs()
+            .iter()
+            .map(|p| p.removed_by_its_copy().text())
+            .collect();
+        assert!(
+            typed.contains(&"/usr/local/lib/lnk/lnk-secret keeper delete".to_string()),
+            "{typed:?}"
+        );
+        assert!(
+            typed.contains(&"/usr/local/lib/lnk/lnk-sandbox workers --uninstall".to_string()),
+            "{typed:?}"
+        );
     }
 
     #[test]

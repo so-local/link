@@ -360,11 +360,11 @@ pub fn yours_held() -> anyhow::Result<()> {
         Err(_) => true,
     };
     if held {
-        bail!(
+        return Err(link_format::refused(anyhow::anyhow!(
             "{} keeps secrets of yours, which the keeper, {KEEPER_USER}, never takes: remove \
              the file, then add them again with lnk secret create",
             yours.file().display()
-        );
+        )));
     }
     Ok(())
 }
@@ -606,8 +606,13 @@ mod tests {
             listed.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(),
             [id.as_str()]
         );
-        // Cleared, as `lnk uninstall` asks: nothing kept.
+        // SAFETY: getuid has no failure and touches no memory.
+        let yours = dir.join("lib").join(unsafe { libc::getuid() }.to_string());
+        assert!(yours.is_dir());
+        // Cleared, as `lnk uninstall` asks: nothing kept, and your whole
+        // store gone, the note of whose it was with it.
         holder.ask(Request::Clear).unwrap().done().unwrap();
+        assert!(!yours.exists());
         assert!(
             holder
                 .ask(Request::List)

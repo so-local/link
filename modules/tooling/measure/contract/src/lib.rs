@@ -64,7 +64,7 @@ pub enum By {
     /// only it counts (a turn's tokens, cost and times).
     Harness,
     /// The harness module, of the starts and stops it makes, in a file
-    /// of the agent's settings (`times.jsonl`), where no harness writes.
+    /// in the agent's logs' folder (`times.jsonl`), which no harness is given.
     Module,
     /// A relay, of what it carried, sent to the OTLP endpoint its
     /// `--measures` names: what only it sees (a webhook it couldn't

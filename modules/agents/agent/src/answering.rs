@@ -9,7 +9,7 @@
 use link_format::WithinExt;
 use std::path::PathBuf;
 
-use anyhow::bail;
+use anyhow::{anyhow, bail};
 use link_agent::{home, owners};
 use link_archive_contract as archive;
 use link_measure_contract::client::asked::{self as measure, Agent};
@@ -61,11 +61,11 @@ pub(crate) fn answer(question: &str) -> anyhow::Result<()> {
             if q == measure::AGENTS.name {
                 return measure::AGENTS.answer(&agents);
             }
-            let traffic = link_sandbox_client::wire_dir()
+            let traffic = link_sandbox_client::traffic_dir()
                 .ok()
-                .map(|dir| link_measure_contract::client::traffic::Source {
+                .map(|directory| link_measure_contract::client::traffic::Source {
                     provider: "sandbox".into(),
-                    directory: link_sandbox_client::traffic_dir(&dir),
+                    directory,
                 })
                 .into_iter()
                 .collect();
@@ -270,10 +270,10 @@ fn reach(boxes: &Boxes, place: &Place, owner: &secrets::Owner) -> anyhow::Result
         return Ok(Reached::Removed);
     }
     if link_core::modules::not_installed(&out.status) {
-        bail!(
+        return Err(link_format::refused(anyhow!(
             "it has no secret module: lnk box run {} -- module add secret",
             place.name
-        );
+        )));
     }
     let said = String::from_utf8_lossy(&out.stderr);
     let why = said
@@ -352,6 +352,7 @@ fn grantee_at(named: &str) -> anyhow::Result<GranteeAt> {
         return Ok(GranteeAt::None);
     }
     let listed: serde_json::Value =
+        // Not a refusal: lnk agent list printed what its own contract can't read.
         serde_json::from_slice(&out.stdout).within("reading lnk agent list --json")?;
     let Some(status) = listed["agents"]
         .as_array()

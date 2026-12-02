@@ -8,8 +8,6 @@
 # What leads into the module from `lnk up`.
 next = ["sandbox.sandbox.run", "sandbox.sandbox.check"]
 answers = ["measure.traffic"]
-"recommends" = [{dependency = "agent"}, {dependency = "box"}, {dependency = "storage"}, {dependency = "cloud"}, {dependency = "measure"}, {dependency = "model"}, {dependency = "secret"}, {dependency = "telegram"}]
-
 ["module"]
 id = "sandbox"
 "kind" = "module"

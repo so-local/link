@@ -36,7 +36,7 @@ fn with_at<T>(
     if let Some(parent) = file.parent() {
         link_files::create_private_dir(parent).within(format!("making {}", parent.display()))?;
     }
-    let _lock = link_files::lock_file(&file.with_extension("lock"))?;
+    let _lock = link_files::lock_of(file)?;
     let mut kept: Kept = match std::fs::read_to_string(file) {
         Ok(text) => {
             link_files::saved::parse(&text).within(format!("reading {}", file.display()))?

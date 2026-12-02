@@ -19,6 +19,16 @@ pub struct Limits {
     pub limit: BTreeMap<String, Limit>,
     pub survey: Survey,
     pub rust_names: RustNames,
+    pub terminal_blocks: TerminalBlocks,
+}
+
+/// What a terminal block's commands may run (`terminal-blocks`).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TerminalBlocks {
+    /// The programs a command may start with: `lnk`, `curl`, `cargo`,
+    /// `npm` and the rest `limits.toml` lists.
+    pub programs: Vec<String>,
 }
 
 /// Where a page may name Rust source in every workspace (`rust-names`),

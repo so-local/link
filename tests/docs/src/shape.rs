@@ -261,6 +261,9 @@ fn markdown_lines(tree: &Tree, path: &Path, text: &str) -> Vec<Finding> {
         .file_name()
         .is_some_and(|n| REFERENCE.iter().any(|r| n == *r))
         || tree.generated_exempt("markdown-lines", path, text)
+        // A site's outline lists every page, so its length is the site's:
+        // an outline can't be split into pages by subject.
+        || crate::outlines::metadata(tree, path)
     {
         return Vec::new();
     }

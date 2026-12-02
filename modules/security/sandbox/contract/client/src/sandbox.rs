@@ -516,27 +516,31 @@ pub struct Wrapped {
     pub env: BTreeMap<String, String>,
 }
 
-/// Where the rules for sandbox `name` are kept (macOS: a Seatbelt profile),
-/// in Link's settings folder.
+/// The folder of what sandbox `name` needs to run, in Link's settings,
+/// which no sandbox reaches: kept there, never in the runtime folder, so
+/// a service the system starts again at boot finds it. Each launch's own
+/// files sit in it beside the rules, and [`forget`] removes it whole once
+/// the sandbox has ended.
+pub fn run_dir(name: &str) -> PathBuf {
+    link_files::layout::Hidden::SandboxRuns.path().join(name)
+}
+
+/// Where the rules for sandbox `name` are kept (macOS: a Seatbelt
+/// profile), in its [`run_dir`].
 pub fn rules_file(name: &str) -> PathBuf {
-    link_files::layout::Hidden::Sandboxes
-        .path()
-        .join(format!("{name}.sb"))
+    run_dir(name).join("rules.sb")
 }
 
-/// What sandbox `name`'s proxy is handed through Link's settings, beside
-/// its [`rules_file`]: its routes, which may hold credentials, and the
-/// secret its URLs carry. Needed only while it runs.
+/// What sandbox `name`'s proxy is handed beside its [`rules_file`]: its
+/// routes, which may hold credentials, and the secret its URLs carry.
+/// Needed only while it runs.
 pub fn secret_files(name: &str) -> [PathBuf; 2] {
-    let rules = rules_file(name);
-    [
-        rules.with_extension("routes.json"),
-        rules.with_extension("url-secret"),
-    ]
+    let dir = run_dir(name);
+    [dir.join("routes.json"), dir.join("url-secret")]
 }
 
-/// Every file `wrap` keeps for sandbox `name` in Link's settings: its
-/// [`rules_file`] and its [`secret_files`].
+/// Every file `wrap` names for sandbox `name`: its [`rules_file`] and its
+/// [`secret_files`], all in its [`run_dir`].
 pub fn files(name: &str) -> [PathBuf; 3] {
     let [routes, url_secret] = secret_files(name);
     [rules_file(name), routes, url_secret]
@@ -549,10 +553,13 @@ pub fn forget_secrets(name: &str) {
     }
 }
 
-/// Removes every file of sandbox `name`'s ([`files`]), once it has ended.
+/// Removes sandbox `name`'s [`run_dir`] whole, every launch's files with
+/// it, once it has ended, and the folder of runs once none is left in it.
 pub fn forget(name: &str) {
-    for file in files(name) {
-        let _ = std::fs::remove_file(file);
+    let dir = run_dir(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    if let Some(runs) = dir.parent() {
+        let _ = std::fs::remove_dir(runs);
     }
 }
 
@@ -619,11 +626,15 @@ fn wrap_as(
         &request,
     )?;
     if !output.status.success() {
-        bail!("lnk sandbox wrap failed (above)");
+        return Err(link_format::child_failed(
+            output.status,
+            anyhow::anyhow!("lnk sandbox wrap failed (above)"),
+        ));
     }
     let handing: Handing =
         serde_json::from_slice(&output.stdout).context("reading what lnk sandbox wrap printed")?;
     if handing.wrapped.argv.is_empty() {
+        // Not a refusal: lnk sandbox wrap printed what it never should.
         bail!("lnk sandbox wrap printed no command");
     }
     Ok(handing)
@@ -672,7 +683,10 @@ pub fn check_reading(
     match output.status.code() {
         Some(0) => Ok(true),
         Some(1) => Ok(false),
-        _ => bail!("lnk sandbox check failed (above)"),
+        _ => Err(link_format::child_failed(
+            output.status,
+            anyhow::anyhow!("lnk sandbox check failed (above)"),
+        )),
     }
 }
 

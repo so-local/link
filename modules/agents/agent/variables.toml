@@ -16,6 +16,10 @@ description = "The agent's name, for harness programs."
 type = "string"
 description = "The agent's own folder (`~/Link/Agents/<name>/agent`), for a harness that keeps Link's collections (Link Harness): each one kept at `file` a folder of it."
 
+[defines.LNK_AGENT_DATA]
+type = "string"
+description = "The agent's data (`~/.lnk/data/agents/<name>`), beside `LNK_AGENT_FOLDER`, for a harness that keeps Link's collections (Link Harness): what it derives, adds to or leases of them, such as each conversation's events."
+
 [defines.LNK_AGENT_ID]
 type = "string"
 description = "The agent's ID, for harness programs."

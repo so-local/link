@@ -39,16 +39,16 @@ impl Installing {
             "lnk-core-x86_64-unknown-linux-musl.tar.gz",
             "lnk-core-x86_64-apple-darwin.tar.gz",
         ];
+        // Packed as `lnk bundle` packs it, which `install.sh` unpacks with
+        // the machine's tar.
         for asset in assets {
-            let packed = link_test_kit::env::command("tar", &home)
-                .arg("-czf")
-                .arg(release.join(asset))
-                .arg("-C")
-                .arg(&program)
-                .arg("lnk")
-                .status()
-                .unwrap();
-            assert!(packed.success());
+            use link_core::release::archive;
+            archive::pack(
+                &program.join("lnk"),
+                archive::Packing::of(archive::CORE),
+                &release.join(asset),
+            )
+            .unwrap();
         }
         std::fs::write(release.join("VERSION"), format!("{VERSION}\n")).unwrap();
         let sums: String = ["VERSION", assets[0], assets[1]]

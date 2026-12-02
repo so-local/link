@@ -72,9 +72,11 @@ impl Files {
             }
             Way::Compact => frames::thread(folder).into_iter().collect(),
             // Its copy's first line: `# telegram:42`.
-            Way::Log => folder
-                .open(MARKDOWN, libc::O_RDONLY, 0)
+            Way::Log => self
+                .copy_folder(agent, named, false)
                 .ok()
+                .flatten()
+                .and_then(|copies| copies.open(MARKDOWN, libc::O_RDONLY, 0).ok())
                 .and_then(|copy| {
                     let mut head = Vec::new();
                     copy.take(256).read_to_end(&mut head).ok()?;
@@ -135,7 +137,6 @@ impl Files {
                     log.extend(link_files::saved::line(event)?);
                 }
                 made.write(LOG, &log)?;
-                made.write(MARKDOWN, markdown(thread, &events).as_bytes())?;
             }
             Way::Compact => {
                 frames::start(&made, thread.name())?;
@@ -168,7 +169,7 @@ impl Files {
             .folder(&aside, false)?
             .within(format!("reading {}", conversations.at(&aside).display()))?;
         for file in old.names()? {
-            let events = [LOG, MARKDOWN, link_store_contract::store::compact::FRAMES];
+            let events = [LOG, link_store_contract::store::compact::FRAMES];
             if events.contains(&file.as_str()) || file.starts_with(DRIVER_MARK) {
                 continue;
             }
@@ -183,6 +184,21 @@ impl Files {
         conversations
             .dir
             .remove_all(OsStr::new(&aside))
-            .within(format!("removing {}", conversations.at(&aside).display()))
+            .within(format!("removing {}", conversations.at(&aside).display()))?;
+        // Its copy for people: made anew from its events where it's kept
+        // as a log, and gone where it's kept any other way, which has none.
+        let copy = self.copy_folder(agent, &name, matches!(to, Way::Log))?;
+        match (to, copy) {
+            (Way::Log, Some(copy)) => copy
+                .write(MARKDOWN, markdown(thread, &events).as_bytes())
+                .within(format!("writing {}", copy.at(MARKDOWN).display())),
+            (_, Some(copy)) => match copy.remove(MARKDOWN) {
+                Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+                    Err(err).within(format!("removing {}", copy.at(MARKDOWN).display()))
+                }
+                _ => Ok(()),
+            },
+            (_, None) => Ok(()),
+        }
     }
 }

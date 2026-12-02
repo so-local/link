@@ -144,7 +144,7 @@ impl Store {
     /// Shared with control admission. Hold only through dispatch, never an owner wait.
     pub fn dispatch_fence(&self) -> anyhow::Result<std::fs::File> {
         link_files::create_private_dir(self.dir())?;
-        link_files::lock_file(&self.dir().join(super::constants::DISPATCH_LOCK))
+        link_files::lock_of(&self.dir().join(super::constants::DISPATCH_LOCK))
     }
 
     pub fn register_work(&self, admission: WorkAdmission) -> anyhow::Result<Binding> {

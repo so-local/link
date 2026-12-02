@@ -272,7 +272,7 @@ fn a_box_is_saved_and_a_box_made_from_it_is_its_own() {
     let id = launch["spec"]["id"].as_str().unwrap();
     let ssh = world.read("ssh.log");
     let forget = ssh
-        .rfind("rm -f \"$HOME/.lnk/safe/installation.toml\"")
+        .rfind("rm -f \"$HOME/.lnk/safe/link/installation.toml\"")
         .unwrap();
     let written = ssh.rfind(&format!("|| id={id}\n")).unwrap();
     assert!(forget < written, "{ssh}");

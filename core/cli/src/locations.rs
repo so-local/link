@@ -1,7 +1,7 @@
 //! `lnk location list`, `set` and `create`, and the question asked once when
 //! the Link folder isn't where it was: where it went, or whether to make a
 //! new one. Link never searches the disk for it. Where each location is on
-//! this machine is the map's, `~/.lnk/safe/map.toml`.
+//! this machine is the map's, `~/.lnk/safe/link/map.toml`.
 
 use std::path::{Path, PathBuf};
 

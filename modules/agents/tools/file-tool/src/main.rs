@@ -60,10 +60,7 @@ fn files_of(given: cli::FileToolApplyArgs) -> anyhow::Result<Files> {
         }
     }
     Ok(Files {
-        folder: link_agent_contract::folder::Folder {
-            home: given.files,
-            agent: given.agent_folder,
-        },
+        folder: link_agent_contract::folder::Folder::without_data(given.files, given.agent_folder),
         // The whole files folder comes as `--whole`: a bare `.` reads as a
         // path, which `lnk sandbox tool add` refuses in a server's command.
         write: given

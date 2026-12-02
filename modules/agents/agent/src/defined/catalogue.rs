@@ -32,6 +32,7 @@ pub(crate) fn list_tools() -> anyhow::Result<Vec<DefinedTool>> {
         .stderr(std::process::Stdio::inherit())
         .output()
         .within("running lnk sandbox tool list")?;
+    // Not a refusal: the program Link runs for its own list failed.
     anyhow::ensure!(output.status.success(), "lnk sandbox tool list failed");
     String::from_utf8(output.stdout)?
         .lines()

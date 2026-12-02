@@ -135,6 +135,33 @@ its tables in the order `manifest-order.toml` gives, and every
 `package.json` opens with its name and the workspace's version
 (`manifest_order::`).
 
+### Expected Errors Are Refusals
+
+An error a command doesn't write a report for reaches the command line
+as Link's own fault, which offers [`lnk issue create`](../../../../../../core/cli/docs/tooling/issue.md#report-a-bug). An error whose
+message names the `lnk` command to run next is one a person can act on,
+so the check refuses it unless it is marked with `link_format::refused`
+(`refusals::`). It reads each `bail!`, `ensure!`, `anyhow!`,
+`.within(`, `.context(` and `.with_context(` outside tests. A command's
+first word counts when an `actions.toml` declares it, so a message
+about the program itself, such as `finding the lnk binary`, names no
+command.
+
+#### A Child's Refusal
+
+A command that runs another `lnk` program and fails with it marks its
+error with `link_format::child_failed`, which makes it a refusal only
+when the child's own exit code says it refused. The check counts that
+as marked.
+
+#### A Fault That Names a Command
+
+A real fault can still name a command, such as an invariant broken
+just after a check that ran it. It says so on the line above it, with
+`// Not a refusal:` and why. `refusals.toml` lists the files still
+unmarked and how many sites each has: a count only goes down, and a
+file with none leaves the list.
+
 ### Code for Older Versions
 
 Function code reads and writes only the current shape, and support for

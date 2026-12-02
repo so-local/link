@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::said;
-use anyhow::{bail, ensure};
+use anyhow::{anyhow, bail, ensure};
 use link_format::{Foreign, WithinExt, sentence};
 use ring::rand::SecureRandom;
 
@@ -116,9 +116,9 @@ pub fn connect(
         } else {
             "--name"
         };
-        bail!(
+        return Err(link_format::refused(anyhow!(
             "{name} is already connected: lnk storage disconnect {name} first, or pick another {other}"
-        );
+        )));
     }
     let mut account = Account {
         name: name.clone(),
@@ -326,9 +326,11 @@ pub fn call_cloud(
     command: &str,
     request: &serde_json::Value,
 ) -> anyhow::Result<link_cloud_contract::Reply> {
-    let account = cloud_env(cloud)?.within(format!(
-        "no cloud account named {cloud:?}: lnk cloud connect aws (or gcp)"
-    ))?;
+    let account = cloud_env(cloud)?.ok_or_else(|| {
+        link_format::refused(anyhow!(
+            "no cloud account named {cloud:?}: lnk cloud connect aws (or gcp)"
+        ))
+    })?;
     let kind = account.kind.clone();
     let request = link_cloud_contract::Request {
         account,
@@ -442,11 +444,12 @@ pub fn add_bucket(
             None
         };
         if reconnecting {
-            ensure!(
-                rclone.exists(&cloud)?,
-                "there's no {name} in {}: lnk storage create makes new buckets",
-                cloud.name
-            );
+            if !rclone.exists(&cloud)? {
+                return Err(link_format::refused(anyhow!(
+                    "there's no {name} in {}: lnk storage create makes new buckets",
+                    cloud.name
+                )));
+            }
         } else {
             rclone
                 .make_bucket(&cloud)
@@ -505,11 +508,12 @@ fn cloud_account(
                 "the cloud account {name} is {}, not {kind}",
                 link_format::clean(&found.kind)
             );
-            ensure!(
-                options.profile.is_none() && options.key_id.is_none(),
-                "the cloud account {name} is connected already, with its own sign-in: \
-                 lnk cloud connect {kind} --name {name} changes it"
-            );
+            if !(options.profile.is_none() && options.key_id.is_none()) {
+                return Err(link_format::refused(anyhow!(
+                    "the cloud account {name} is connected already, with its own sign-in: \
+                     lnk cloud connect {kind} --name {name} changes it"
+                )));
+            }
             found
         }
         None => {
@@ -530,10 +534,13 @@ fn cloud_account(
                 }
             }
             let status = connect.status().within("running lnk cloud connect")?;
-            ensure!(
-                status.success(),
-                "connecting the {kind} account {name} didn't finish (above)"
-            );
+            if !status.success() {
+                return Err(link_format::child_failed(
+                    status,
+                    anyhow::anyhow!("connecting the {kind} account {name} didn't finish (above)"),
+                ));
+            }
+            // Not a refusal: the connect command said it finished, yet the account isn't there.
             cloud_env(&name)?.within(format!("lnk cloud connect {kind} didn't connect {name}"))?
         }
     };
@@ -553,12 +560,14 @@ pub fn cloud_env(name: &str) -> anyhow::Result<Option<link_cloud_contract::Accou
     if output.status.success() {
         return serde_json::from_slice(&output.stdout)
             .map(Some)
+            // Not a refusal: the output of a program Link ran is unreadable.
             .within("reading lnk cloud env");
     }
     let said = String::from_utf8_lossy(&output.stderr);
     if said.contains("no cloud account named") {
         return Ok(None);
     }
+    // Not a refusal: a program Link ran failed, and its own words follow.
     bail!(
         "couldn't ask lnk cloud for the account {name}: {}",
         link_format::clean(said.trim().trim_start_matches("Error: "))
@@ -578,10 +587,11 @@ fn sign_in(
     let section = section.as_str();
     match cloud.kind {
         Kind::Drive => {
-            let path = options
-                .path
-                .as_deref()
-                .within("which folder? lnk storage create drive --path /Volumes/MyDrive")?;
+            let path = options.path.as_deref().ok_or_else(|| {
+                link_format::refused(anyhow!(
+                    "which folder? lnk storage create drive --path /Volumes/MyDrive"
+                ))
+            })?;
             let path = path
                 .canonicalize()
                 .within(format!("{} isn't there", path.display()))?;
@@ -674,12 +684,11 @@ fn sign_in(
             Ok("the access key you gave".into())
         }
         Kind::Rclone => {
-            let backend = options
-                .backend
-                .as_deref()
-                .within("which rclone type? e.g. lnk storage create b2")?;
+            let backend = options.backend.as_deref().ok_or_else(|| {
+                link_format::refused(anyhow!("which rclone type? e.g. lnk storage create b2"))
+            })?;
             if NOT_STORAGE.contains(&backend) {
-                bail!(
+                return Err(link_format::refused(anyhow!(
                     "{backend} isn't storage lnk storage can connect on its own{}",
                     if backend == "local" {
                         ": for a drive, lnk storage create drive --path <folder>"
@@ -688,13 +697,13 @@ fn sign_in(
                     } else {
                         ""
                     }
-                );
+                )));
             }
             let providers = rclone.providers()?;
             let Some((_, secret)) = providers.iter().find(|(name, _)| name == backend) else {
-                bail!(
+                return Err(link_format::refused(anyhow!(
                     "rclone has no storage type {backend:?}; lnk storage rclone help backends lists them"
-                );
+                )));
             };
             check_settings(&options.settings, secret)?;
             let ask = std::io::IsTerminal::is_terminal(&std::io::stdin());

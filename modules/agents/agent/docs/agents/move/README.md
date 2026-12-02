@@ -19,6 +19,11 @@ lnk agent move aws
 lnk agent move gcp
 ```
 
+Naming a cloud account you haven't connected yet is fine. In a terminal,
+`lnk agent move` offers to run [`lnk cloud connect`](../../../../../cloud/cloud/docs/services/cloud/guide.md#connect-a-cloud-account) for it there and
+carries on. Without a terminal, or when you say no, nothing moves, and
+the answer names the connect command.
+
 ### Bring Your Agent Back
 
 Return your agent to this computer when you want to run here again. The files, conversations, and connections come along.
@@ -159,10 +164,13 @@ so the agent answers once, seconds later, wherever the agent ran.
 
 ### Recover from a Failed Move
 
-A move can fail, be stopped (Ctrl-C, or the terminal
-closed), or end with the agent not answering where it went. Each leaves the agent
-answering where it was, leaves nothing of the agent where it was going, and says the move
-failed. One move of an agent runs at a time.
+A move can fail, be stopped (Ctrl-C, or the terminal closed), or end
+with the agent not answering where it went. Each leaves the agent
+answering where it was and nothing of it where it was going, and a box
+`move` made for the agent is deleted with its disk. A box you made
+stays. Once there's something to undo, Ctrl-C says at once where the
+agent stays and which box goes. A second Ctrl-C quits and names what's
+left, such as [`lnk box delete gcp-1`](../../../../../compute/box/docs/services/boxes/lifecycle/delete.md#what-deletion-does). One move runs at a time.
 
 ### Recover from a Move Cut Off
 

@@ -131,11 +131,12 @@ pub fn kept(name: &str) -> anyhow::Result<Kept> {
     own_name(name)?;
     let folder = signer_dir(name)?;
     let signers = folder.join("signers");
-    ensure!(
-        signers.is_file(),
-        "no signer {name} is kept in {}: lnk bundle signer create {name} makes it",
-        folder.display()
-    );
+    if !signers.is_file() {
+        return Err(link_format::refused(anyhow::anyhow!(
+            "no signer {name} is kept in {}: lnk bundle signer create {name} makes it",
+            folder.display()
+        )));
+    }
     let signer = Signer::read(name, Path::new("."))?;
     let line = signer.own_line()?.to_string();
     Ok(Kept {
@@ -150,11 +151,12 @@ pub fn kept(name: &str) -> anyhow::Result<Kept> {
 pub fn create(name: &str) -> anyhow::Result<Kept> {
     own_name(name)?;
     let folder = signer_dir(name)?;
-    ensure!(
-        !folder.join("signers").exists(),
-        "a signer {name} is kept already, in {}: lnk bundle signer show {name}",
-        folder.display()
-    );
+    if folder.join("signers").exists() {
+        return Err(link_format::refused(anyhow::anyhow!(
+            "a signer {name} is kept already, in {}: lnk bundle signer show {name}",
+            folder.display()
+        )));
+    }
     make(name, &folder)?;
     kept(name)
 }

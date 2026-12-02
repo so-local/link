@@ -35,7 +35,7 @@ minute's summary kept `30d`, processes not kept.
 
 ## What the watcher keeps
 
-Each look and each minute's summary, in `~/.lnk/safe/measures/`, each file
+Each look and each minute's summary, in `~/.lnk/data/measures/`, each file
 600.
 
 ### `fine/<yyyy-mm-dd-hh>.jsonl`
@@ -60,9 +60,9 @@ above when they're missing.
 ## What it counts across restarts
 
 The files that keep the watcher from losing or counting twice what it
-read, in `~/.lnk/safe/measures/`, each 600.
+read, each 600.
 
-### `tokens/<agent ID>.json`
+### `~/.lnk/safe/measures/credentials/<agent ID>.json`
 
 The tokens of the agent's model answers, as its model route counted
 them in the measure contract's shape, running since it was
@@ -70,17 +70,18 @@ first written, added to under a lock; the watcher reads what it grew by.
 For an agent from before IDs, it's named by its name, as the keyring
 names it.
 
-### `counted.json`
+### `~/.lnk/data/measures/counted.json`
 
 What each running proxy had counted of its model's tokens at the
 watcher's last look, and which agents their proxy counts, so a
 restarted watcher counts none of it twice.
 
-### `offsets.json`, `watch.log` and `watch.lock`
+### `offsets.json` and `watch.log`
 
-`offsets.json` is where the watcher stopped reading each harness's
-file; `watch.log` is the watcher's log, and `watch.lock` the lock that
-keeps it to one.
+In `~/.lnk/data/measures/`, `offsets.json` is where the watcher stopped
+reading each harness's file, and `watch.log` is the watcher's log. The
+lock that keeps the watcher to one is in the runtime folder, never
+beside them.
 
 ## In a harness's home
 

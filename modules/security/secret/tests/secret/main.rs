@@ -802,7 +802,7 @@ fn the_keeper_takes_your_secrets_and_keeps_them_out_of_your_files() {
             .unwrap()
             .contains(VALUE)
     );
-    let machine = world.dir.join("home/.lnk/safe/installation.toml");
+    let machine = world.dir.join("home/.lnk/safe/link/installation.toml");
     assert!(
         !std::fs::read_to_string(&machine)
             .unwrap_or_default()

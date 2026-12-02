@@ -15,6 +15,7 @@ fn fixture(name: &str) -> (TempDir, Files, Agent, Thread) {
         Folder {
             home: root.join("home"),
             agent: root.join("own"),
+            data: root.join("data"),
         },
     );
     (root, Files::new(agents), agent, thread)
@@ -29,7 +30,7 @@ fn a_log_snapshot_reports_a_partial_tail_and_refuses_a_malformed_whole_line() {
         store.snapshot(&agent, &thread).unwrap().read,
         ReadState::Complete
     );
-    let path = root.join("own/chats/link-snapshot/events.jsonl");
+    let path = root.join("data/chats/link-snapshot/events.jsonl");
     let mut log = std::fs::OpenOptions::new()
         .append(true)
         .open(&path)
@@ -58,7 +59,7 @@ fn a_compact_snapshot_reports_both_incomplete_frame_and_tail() {
         store.snapshot(&agent, &thread).unwrap().read,
         ReadState::Complete
     );
-    let folder = root.join("own/chats/link-snapshot");
+    let folder = root.join("data/chats/link-snapshot");
     std::fs::OpenOptions::new()
         .append(true)
         .open(folder.join("events.zst"))
@@ -90,7 +91,7 @@ fn a_retained_suffix_is_not_a_complete_conversation_snapshot() {
     store.append(&agent, &thread, &said(1, "one"), &[]).unwrap();
     let suffix = said(5, "suffix");
     std::fs::write(
-        root.join("own/chats/link-snapshot/events.jsonl"),
+        root.join("data/chats/link-snapshot/events.jsonl"),
         link_files::saved::line(&suffix).unwrap(),
     )
     .unwrap();

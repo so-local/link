@@ -327,10 +327,11 @@ Hermes or DeepSeek, installed here outside Link
 
 It says what it found and where each part goes before anything happens,
 then each step as it ends: its home copied into the agent's and checked,
-its secrets added to Link's, its own service stopped (never deleted).
-The original keeps working. Stopped partway, running it again resumes;
-`lnk agent delete <name>` clears it. --agent names the agent [default:
-main, else the harness's name]
+its secrets added to Link's, and the original's service turned off. The
+original's files stay as they were, and `lnk agent delete <name>` turns
+its service back on. Only --clean deletes the original. Stopped partway,
+running it again resumes. --agent names the agent [default: main, else
+the harness's name]
 """
 resource = "agent"
 role = "primary"

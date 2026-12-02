@@ -57,7 +57,8 @@ pub struct Sleep {
     /// Its background commands' records (`run/`): one whose lock is held
     /// is running.
     pub run: PathBuf,
-    /// Its conversations: one holding `turn.json` has a turn running.
+    /// Its conversations' folders in its data: one holding `turn.json`
+    /// has a turn running.
     pub conversations: PathBuf,
     /// How its job is stopped and started.
     pub job: Job,

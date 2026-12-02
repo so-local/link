@@ -237,7 +237,7 @@ fn with_at<T>(
     present: impl FnOnce() -> anyhow::Result<BTreeSet<String>>,
     change: impl FnOnce(&mut Here) -> anyhow::Result<T>,
 ) -> anyhow::Result<T> {
-    let _lock = link_files::lock_file(&path.with_extension("lock"))?;
+    let held = link_files::saved::lock(path)?;
     let kept = match std::fs::read_to_string(path) {
         Ok(text) => {
             link_files::saved::parse::<Kept>(&text)
@@ -254,7 +254,7 @@ fn with_at<T>(
     let before = here.kept.clone();
     let answer = change(&mut here)?;
     if here.kept != before {
-        link_files::saved::write(path, &Kept(here.kept.clone()))
+        held.write(&Kept(here.kept.clone()))
             .within(format!("writing {}", path.display()))?;
     }
     Ok(answer)

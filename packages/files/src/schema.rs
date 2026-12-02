@@ -710,12 +710,13 @@ impl Format {
             self.oldest,
             self.current
         );
-        ensure!(
-            from <= self.current,
-            "{} schema {from} needs a newer lnk; run lnk upgrade (this lnk reads schema {})",
-            self.kind,
-            self.current
-        );
+        if from > self.current {
+            return Err(crate::refused(anyhow::anyhow!(
+                "{} schema {from} needs a newer lnk; run lnk upgrade (this lnk reads schema {})",
+                self.kind,
+                self.current
+            )));
+        }
         Ok(())
     }
 

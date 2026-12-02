@@ -18,7 +18,7 @@ fn memory_changes_only_its_own_besides_what_the_agent_writes() {
         notes_most: None,
         places: machine.resolve(&Default::default()),
         socket: PathBuf::from("/s"),
-        own: PathBuf::from("/f"),
+        data: PathBuf::from("/f"),
         write: vec!["work".into()],
         memory: vec!["memory".into(), NOTES.into()],
     };
@@ -345,7 +345,7 @@ fn a_storage_bridge_only_for_a_harness_keeping_the_layout() {
     let machine: link_store_contract::storage::Supported =
         toml::from_str("conversations = [\"sqlite\"]").unwrap();
     let plan = StoragePlan::with(machine.resolve(&Default::default()), &boxed);
-    assert_eq!(plan.own, PathBuf::from("/nonexistent/agent"));
+    assert_eq!(plan.data, PathBuf::from("/nonexistent/data"));
     assert_eq!(
         plan.socket,
         PathBuf::from("/nonexistent/home/h").join(STORE_SOCKET)

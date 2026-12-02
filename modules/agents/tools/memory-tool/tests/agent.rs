@@ -358,17 +358,19 @@ fn an_agent_searches_its_memory_through_its_proxy() {
     let record: serde_json::Value =
         serde_json::from_slice(&std::fs::read(service.join("agents/m4i9n2x7k1ab.json")).unwrap())
             .unwrap();
-    // Its state and its notes in its own folder, beside Home; of that
-    // folder it reads its conversations and skills alone.
-    let state = own.join("memory/link");
-    // Its notes beside its memory's state: `memory/notes.md`.
+    // Its state in its data, its notes in its own folder, beside Home;
+    // of those it reads its conversations' copies and skills, and their
+    // events, alone.
+    let data = home.join(".lnk/data/agents/main");
+    let state = data.join("memory/link");
+    // Its notes in its own folder's `memory/notes.md`.
     let notes = own.join("memory");
     assert_eq!(Path::new(record["folder"].as_str().unwrap()), files);
     assert_eq!(Path::new(record["state"].as_str().unwrap()), state);
     assert_eq!(Path::new(record["notes"].as_str().unwrap()), notes);
     assert_eq!(
         record["reads"],
-        serde_json::json!([own.join("chats"), own.join("skills")])
+        serde_json::json!([own.join("chats"), own.join("skills"), data.join("chats")])
     );
     // Link Document Converter, which it runs, read where it's installed: beside
     // the workspace's programs.
@@ -643,8 +645,10 @@ fn an_agent_searches_its_memory_through_its_proxy() {
     assert!(!record.contains("--notes"), "{record}");
     let kept: serde_json::Value = serde_json::from_str(&record).unwrap();
     assert!(kept["notes"].is_null(), "{record}");
-    // Its index is kept in the agent's own folder, outside Home.
-    assert!(own.join("memory/link/index.sqlite").is_file(), "{text}");
+    // Its index is kept in the agent's data, outside Home and its own
+    // folder.
+    assert!(data.join("memory/link/index.sqlite").is_file(), "{text}");
+    assert!(!own.join("memory/link").exists(), "{text}");
 
     let (ok, text) = lnk(&home, &bin, &core, &["-a", "main", "memory", "stop"]);
     assert!(ok, "{text}");

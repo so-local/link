@@ -109,11 +109,12 @@ pub fn show(folder: &Path, signer: Option<&str>, here: &Path) -> anyhow::Result<
         true => {
             let named = folder.to_string_lossy();
             let kept = crate::make::kept(&named)?;
-            anyhow::ensure!(
-                kept.is_some(),
-                "no bundle {named} is kept here: lnk bundle create {named} makes it \
-                 (lnk bundle list), and a folder of that name is ./{named}"
-            );
+            if kept.is_none() {
+                return Err(link_format::refused(anyhow::anyhow!(
+                    "no bundle {named} is kept here: lnk bundle create {named} makes it \
+                     (lnk bundle list), and a folder of that name is ./{named}"
+                )));
+            }
             kept
         }
     };
@@ -185,18 +186,19 @@ pub fn show(folder: &Path, signer: Option<&str>, here: &Path) -> anyhow::Result<
     })
 }
 
-/// An asset's target: `lnk-measure-x86_64-unknown-linux-musl.tar.gz` is for
+/// An asset's target: `lnk-measure-x86_64-unknown-linux-musl.tar.zst` is for
 /// that target. Its program is the one file inside it ([`inside`]).
 pub(crate) fn target_of(name: &str) -> Option<Target> {
-    let rest = name.strip_prefix("lnk-")?.strip_suffix(".tar.gz")?;
-    Target::released().find(|t| rest.ends_with(&format!("-{}", t.word())))
+    let (stem, _) = crate::archive_stem(name)?;
+    Target::released().find(|t| stem.ends_with(&format!("-{}", t.word())))
 }
 
 /// The one program an archive holds, by its name inside.
 fn inside(archive: &Path) -> anyhow::Result<String> {
-    let dir = archive.parent().unwrap_or(Path::new("."));
-    let listed = crate::run("tar", &["-tzf", &archive.to_string_lossy()], dir)?;
-    let names: Vec<&str> = listed.lines().filter(|l| !l.is_empty()).collect();
+    let name = archive.file_name().unwrap_or_default().to_string_lossy();
+    let (_, packing) = crate::archive_stem(&name).context("not a release archive")?;
+    let bytes = std::fs::read(archive)?;
+    let names = link_core::release::archive::list(&bytes, packing)?;
     match names.as_slice() {
         [one] => Ok(one.trim_start_matches("./").to_string()),
         _ => bail!("{} holds more than one file", archive.display()),
@@ -261,7 +263,7 @@ mod tests {
             Some(Target::X8664UnknownLinuxMusl)
         );
         assert_eq!(
-            target_of("lnk-my-server-aarch64-apple-darwin.tar.gz"),
+            target_of("lnk-my-server-aarch64-apple-darwin.tar.zst"),
             Some(Target::Aarch64AppleDarwin)
         );
         assert_eq!(target_of("SHA256SUMS"), None);
@@ -299,20 +301,15 @@ mod tests {
         let dist = dir.path().join("mine/download/v0.0.4-dev.1");
         std::fs::create_dir_all(&dist).unwrap();
         std::fs::write(dist.join("VERSION"), "0.0.4-dev.1\n").unwrap();
-        // A program's archive, which tar reads from a folder of its own.
+        // A program's archive, as the bundle packs it.
         let inside = dir.path().join("lnk-core");
         std::fs::create_dir_all(&inside).unwrap();
         std::fs::write(inside.join("lnk"), "a program").unwrap();
-        crate::run(
-            "tar",
-            &[
-                "-czf",
-                &dist
-                    .join("lnk-core-x86_64-unknown-linux-musl.tar.gz")
-                    .to_string_lossy(),
-                "lnk",
-            ],
-            &inside,
+        crate::compile::pack(
+            &inside.join("lnk"),
+            "lnk",
+            "x86_64-unknown-linux-musl",
+            &dist,
         )
         .unwrap();
         let relative = pathdiff(&dir.path().join("mine"));

@@ -21,7 +21,7 @@ in a terminal instead.
 
 ## Nothing reaches your endpoint
 
-Read `~/.lnk/safe/measures/watch.log`, and check that `<url>/v1/metrics`
+Read `~/.lnk/data/measures/watch.log`, and check that `<url>/v1/metrics`
 takes OTLP JSON.
 
 ## An agent's memory is `-` in `lnk agent list`

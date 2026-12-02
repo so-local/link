@@ -6,7 +6,7 @@ use super::*;
 /// A move copies the agent's files while it answers, then switches in
 /// seconds, saying how long the switch took; moving back within 30 days,
 /// what it left here starts the copy, so only what changed is sent. Its
-/// conversation lands in its own folder, beside Home.
+/// conversation's events land in its data.
 #[test]
 fn a_move_copies_then_switches_and_back_sends_only_what_changed() {
     let world = World::new("two-phases");
@@ -35,7 +35,7 @@ fn a_move_copies_then_switches_and_back_sends_only_what_changed() {
     assert_eq!(files["notes.txt"], "edited on the box");
     assert_eq!(files["taxes/2025.txt"], "a tax report");
     assert!(!files.contains_key("chats/telegram-42/events.jsonl"));
-    let own = every_file(&world.here.join("Link/Agents/main/agent"));
+    let own = every_file(&world.here.join(".lnk/data/agents/main"));
     assert_eq!(
         own["chats/telegram-42/events.jsonl"],
         "{\"seq\":1,\"event\":1}\n"
@@ -366,6 +366,12 @@ fn ctrl_c_during_the_switch_leaves_the_agent_where_it_was() {
     let failed = world.lnk_agent(&["move", "--on", "b1"]);
     let said = crate::moving::text(&failed);
     assert!(!failed.status.success(), "{said}");
+    // Said at once: the move stops, and where the agent stays.
+    assert!(
+        said.contains("Ctrl-C: stopping the move of main.")
+            && said.contains("main stays on this computer"),
+        "{said}"
+    );
     assert!(
         said.contains("main answers on this computer again"),
         "{said}"

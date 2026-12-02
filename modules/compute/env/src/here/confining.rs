@@ -1,6 +1,7 @@
 //! How a run is confined: its sandbox, as root, or as another user.
 
 use super::*;
+use anyhow::anyhow;
 
 impl Here<'_> {
     /// Where the work starts: `workdir`, from the home folder, or the
@@ -217,7 +218,9 @@ fn run_as(
     values: &BTreeMap<String, link_secretive::Secret>,
 ) -> anyhow::Result<Command> {
     let Some(user) = box_users::load(places, name)? else {
-        bail!("{name} isn't a user of this box: lnk box user add {name} adds one");
+        return Err(link_format::refused(anyhow!(
+            "{name} isn't a user of this box: lnk box user add {name} adds one"
+        )));
     };
     let mut run = link_secretive::process::command(sudo);
     run.args(["-n", "-H", "-u", name]);

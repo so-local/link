@@ -36,6 +36,10 @@
       "directory": "packages/untrusted"
     },
     {
+      "owner": "packages/markdown",
+      "directory": "packages/markdown"
+    },
+    {
       "owner": "packages/keychain",
       "directory": "packages/keychain"
     },

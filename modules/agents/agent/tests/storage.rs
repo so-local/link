@@ -78,7 +78,7 @@ fn plan(dir: &Path, write: &[&str]) -> StoragePlan {
         notes_most: None,
         places,
         socket: dir.join("storage.sock"),
-        own: files,
+        data: files,
         write: write.iter().map(|w| w.to_string()).collect(),
         memory: Vec::new(),
     }
@@ -90,7 +90,7 @@ fn each_collection_is_answered_by_its_places_driver() {
     link_test_kit::programs();
     let dir = TempDir::new("storage-places");
     let plan = plan(&dir, &["instructions", "work"]);
-    let files = plan.own.clone();
+    let files = plan.data.clone();
     assert_eq!(
         plan.at().socket.as_deref(),
         Some(dir.join("storage.sock").as_path())

@@ -70,9 +70,16 @@ pub struct Settings {
     pub yours: Vec<&'static str>,
 }
 
-/// The measure module's folder: `~/.lnk/safe/measures`.
+/// The measure module's folder of settings and credentials:
+/// `~/.lnk/safe/measures`.
 pub fn dir() -> anyhow::Result<PathBuf> {
     link_files::layout::Hidden::Measures.try_path()
+}
+
+/// What the watcher keeps, never control: its looks, their sums, how far
+/// it read each file and its log, in `~/.lnk/data/measures`.
+pub fn data_dir() -> anyhow::Result<PathBuf> {
+    link_files::layout::Hidden::MeasureData.try_path()
 }
 
 pub fn path() -> anyhow::Result<PathBuf> {

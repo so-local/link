@@ -178,7 +178,7 @@ fn wrap_as(
     }
     let profile = rules_file(&confinement.name)?;
     let profile = match cfg!(target_os = "macos") {
-        true => profile.with_extension(format!("{}.sb", link_files::random_token()?)),
+        true => profile.with_file_name(format!("rules-{}.sb", link_files::random_token()?)),
         false => profile,
     };
     let (proxied, ports) = match &confinement.net {

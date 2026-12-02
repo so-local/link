@@ -18,31 +18,34 @@ in your shell's startup file add a few more, listed under
 ### `~/Link`: What's Yours
 
 `~/Link` is what you see and work in. It holds your files, your
-agents' files and your teams' shared folders. Its `Safe/` holds the
+agents' files and your teams' shared folders. It holds only what a
+person reads, or edits as the source Local Link reads again. Its `Safe/` holds the
 choices that steer Local Link, such as each agent's settings and
 grants. Local Link's commands write them, and you can read them there. Anyone can find, read and manage this folder, programmer or
-not. Three of its folders are Local Link's own, in no module's folder:
+not, so Local Link keeps no lock, log or record for programs here.
 
-- **Link Drive, `~/Link/Drive`,** holds your own files. [Storage](../../../modules/storage/storage/docs/services/storage/README.md)
-  backs it up to the clouds you connect, and no agent sees it unless you
-  grant it.
-- **`~/Link/Logs`** keeps the record of each command you run.
-- **`~/Link/Archive`** keeps what's gone, in a folder for each module.
+#### Local Link's Own Folders
+
+Two of its folders are Local Link's own, in no module's folder. Link Drive,
+`~/Link/Drive`, holds your own files, which
+[Storage](../../../modules/storage/storage/docs/services/storage/README.md)
+backs up to the clouds you connect, and no agent sees it unless you
+grant it. `~/Link/Archive` keeps what's gone, in a folder for each module.
 
 #### Inside `~/Link`
 
 Each agent's specification and grants live in `Safe/Agents/<name>`, its
-work in `Agents/<name>/home`, and its collections in `agent`. A box on
+work in `Agents/<name>/home`, and its instructions, skills, notes and
+conversations' copies in `agent`. A box on
 this machine with no VM works in its own `Boxes/<name>/home`. Local
-Link's own files sit at the root of `Safe`, `Logs` and `Archive`. Local
-Link keeps no hidden file or folder in `~/Link`, so even a binary index
+Link's own files sit in `Safe/Link` and at the root of `Archive`. Local Link keeps no hidden file or folder in `~/Link`, so even a binary index
 stays visible beside the data it describes.
 
 ```text
 Link/
 ├── Safe/
 │   ├── folder.toml
-│   ├── settings.toml
+│   ├── Link/settings.toml
 │   ├── Agents/main/
 │   ├── Agents/defaults.toml
 │   ├── Teams/
@@ -56,23 +59,43 @@ Link/
 ├── Boxes/here-1/
 │   └── home/
 ├── Drive/
-├── Logs/
 └── Archive/
 ```
+
+#### What a Person Reads
+
+A file's format decides most of where it goes. Markdown is written for
+a person, so an instruction, a skill, memory's notes and each chat's
+`conversation.md` stay in `~/Link`. Binary is machine state, such as a
+memory engine's index. JSON is a person's only when it's simple and
+drives Local Link. JSON that Local Link derives, adds to or leases is
+machine state, such as a conversation's events, its lease and the
+scheduler's jobs. Machine state goes to each agent's folder in
+`~/.lnk/data/agents/<name>`.
+
+#### Generated Files
+
+A file in `~/Link` drives Local Link, or it's the one readable form of
+state kept elsewhere. A chat's `conversation.md` is the only such
+file. Its first line names its chat, and the line after says Local Link
+writes it, never to edit it, and that [`lnk agent chat`](../../../modules/agents/agent/docs/agents/chat/README.md#manage-history) goes on with the
+conversation.
 
 ### `~/.lnk`: What Local Link Keeps
 
 `~/.lnk` is what Local Link keeps for itself. Its `safe/` holds what
 Local Link records that steers it, such as credentials, approvals and
 journals. Its `exec/` holds the programs Local Link installs, and its
-`data/` holds the rest, such as the homes of your agents' harnesses.
+`data/` holds the rest, such as each agent's machine state, the homes of
+your agents' harnesses and `data/logs`, the record of each command that failed through Local
+Link's own fault, which [`lnk issue create`](../../../core/cli/docs/tooling/issue.md#report-a-bug) reads.
 Developers and administrators can inspect it. It holds important records
 and credentials, so it is never a disposable cache.
 
 #### Inside `~/.lnk`
 
-Each module has its own folder in `safe`, `exec` and `data`, and the files
-directly in `safe` are Local Link's own. `exec/bin` holds Local Link's
+Each module has its own folder in `safe`, `exec` and `data`, and
+`safe/link` is Local Link's own, so `safe` holds only folders. `exec/bin` holds Local Link's
 own programs, `lnk` and its modules, while harness installations and
 shims sit in their modules' folders in `exec`. Harness homes, portable continuation and memory live under
 `data`, where a caller may grant them. Installed programs are writable
@@ -81,7 +104,7 @@ only outside a run, and a run reads only the programs its grants name.
 ```text
 .lnk/
 ├── safe/
-│   ├── map.toml
+│   ├── link/map.toml
 │   └── agents/
 ├── exec/
 │   ├── bin/
@@ -95,10 +118,17 @@ The split follows one question: what would someone else need to have
 the same thing? A thing's state is its configuration and files, which
 you'd lose with the machine. What it needs to run, such as an installed
 harness, a credential or an approval, is a prerequisite, which each
-machine sets up for itself. State is kept under `~/Link`, and
-prerequisites in `~/.lnk`. So an
+machine sets up for itself. State is kept under `~/Link`, and the part
+of it only programs read in the thing's folder in `~/.lnk/data`.
+Prerequisites stay in `~/.lnk`.
+
+#### What an Archive Carries
+
+An
 [archive](../../../modules/tooling/archive/docs/tooling/archive/README.md)
-carries a thing by copying its folders under `~/Link` and nothing else.
+carries a thing by copying its folders under `~/Link`, and its folder
+in `~/.lnk/data` where it has one, leaving out what the thing keeps only
+while it runs.
 
 ## Safe, Exec and Data
 
@@ -134,6 +164,19 @@ folder.** Each folder serves different readers:
 - **`/etc/lnk`**, root's, holds the machine's own settings, which only an
   administrator changes.
 
+#### What Link Safe Keeps
+
+Link Safe keeps only what steers Local Link. A file's lock steers
+nothing, so no lock is kept beside its file: each is in the
+[runtime folder](#runtime-folder). What lives only while something runs,
+such as a socket, a harness's ports or a proxy's traffic, is there too.
+A log or a measurement is data, kept in its module's `~/.lnk/data`
+folder that no sandbox is given. What a service needs when the system
+starts it again at boot, such as a sandbox's rules, stays in Link Safe,
+since a restart empties the runtime folder.
+
+#### A Thing's Safe
+
 A thing's folder in Link Safe is its safe, written in lowercase. An agent `main` has its safe in `~/Link/Safe/Agents/main` and
 `~/.lnk/safe/agents/main`. Link Safe is always capitalized.
 
@@ -168,8 +211,11 @@ stay singular, as in [`lnk agent`](../../../modules/agents/agent/docs/agents/REA
 
 ### Names Kept for Local Link
 
-Local Link's own files sit at each part's root, such as
-`~/Link/Safe/settings.toml` and `~/.lnk/safe/installation.toml`. A name
+Local Link's own files sit in its own folder in each safe,
+`~/Link/Safe/Link` and `~/.lnk/safe/link`, as a module's sit in its
+folder, and at the root of every other part, such as `~/.lnk/exec/bin`.
+Only `~/Link/Safe/folder.toml`, which marks the folder as Local Link's,
+sits loose at a safe's root. A name
 a module keeps in its folder for itself can't name one of its things:
 an agent can't be named `journal`, since `~/.lnk/safe/agents/journal` is
 the agent module's.
@@ -182,10 +228,11 @@ is state:
 
 ```toml
 # layout.toml
-agents = { module = "agent", kind = "agent", parts = ["link", "link-safe", "safe", "data", "exec", "archive"], state = ["link", "link-safe"] }
+agents = { module = "agent", kind = "agent", parts = ["link", "link-safe", "safe", "data", "exec"], state = ["link", "link-safe", "data"] }
 ```
 
-The layout refuses state in `~/.lnk`, and a kind two folders share. A
+The layout refuses state in a safe or `exec`, and a kind two folders
+share. A
 test holds the rest: every module's folder under `~/Link` is its state,
 and no program or credential is kept there. The test names the
 exceptions still left. A team's settings file sits in `Safe/Teams`, and a
@@ -195,7 +242,7 @@ those kinds keep one folder per thing.
 ## Moving a Location
 
 Every location has a stable ID, such as `link.drive` or
-`lnk.agent-data`. The map, `~/.lnk/safe/map.toml`, records where each
+`lnk.agent-data`. The map, `~/.lnk/safe/link/map.toml`, records where each
 location is on this machine, as a path relative to its root, or an
 absolute path for data kept elsewhere. Local Link writes every ID the first time
 it starts, so a later release that changes a default leaves your machine
@@ -256,6 +303,8 @@ control information apart from the folders in your home folder.
 System-installed executables, including the secret keeper and sandbox
 worker's programs, live here. The system layout in
 [`layout.toml`](../../../packages/files/layout.toml) names the programs and their locations.
+`lnk uninstall` offers to remove both with their services, and once it
+has, this folder is empty.
 
 ### macOS
 
@@ -315,12 +364,15 @@ state a run may be granted, in a folder for each module, named by the
 plural of what it keeps, as in `~/.lnk/data`. Also check `/var/lib/private/lnk/`, the
 private state alias used by systemd-managed services.
 
-### Runtime Sockets
+### Runtime Folder
 
 With `XDG_RUNTIME_DIR` set, sockets live under its `lnk/` directory.
 Otherwise Linux uses `/run/user/<uid>/lnk/` when available. The fallback
 on either operating system is `/tmp/lnk-run-<uid>/`. These are runtime
-locations. Stop the processes using them before verifying their removal.
+locations, which no sandbox is granted and a restart empties. Its
+`locks/` holds the lock of each file Local Link writes, named by the
+digest of the file's real path and then the file's name. Stop the
+processes using them before verifying their removal.
 
 ### Shell and Package-Manager Records
 
@@ -348,11 +400,14 @@ machine's.
 - `~/.lnk/data/agents`: data, agents, location `lnk.agent-data`
 - `~/.lnk/data/archives`: data, Local Link's own, location `lnk.archive-staging`
 - `~/.lnk/data/bundles`: data, bundles, location `lnk.bundles`
+- `~/.lnk/data/envs/logs`: data, envs, location `lnk.env-logs`
 - `~/.lnk/data/harnesses/claude`: data, harnesses, location `lnk.claude`
 - `~/.lnk/data/harnesses/codex`: data, harnesses, location `lnk.codex`
 - `~/.lnk/data/harnesses/configured`: data, harnesses, location `lnk.harness-configured`
 - `~/.lnk/data/harnesses/openclaw/doctor-release`: data, harnesses, location `lnk.openclaw-doctor-release`
+- `~/.lnk/data/logs`: data, Local Link's own, location `lnk.logs`
 - `~/.lnk/data/measures/measures.jsonl`: data, measures, location `lnk.harness-measure-log`
+- `~/.lnk/data/measures`: data, measures, location `lnk.measure-data`
 - `~/.lnk/data/models/context`: data, models, location `lnk.model-context`
 - `~/.lnk/data/teams`: data, teams, location `lnk.team-memory`
 - `~/.lnk/exec/agents/shims/mktemp`: exec, agents, location `lnk.mktemp`
@@ -387,8 +442,6 @@ machine's.
 - `~/.lnk/safe/agents/transfers/sending`: control, agents, location `lnk.sending`
 - `~/.lnk/safe/agents/transfers/teams`: control, agents, location `lnk.team-moving`
 - `~/.lnk/safe/agents`: control, agents, location `lnk.agents`
-- `~/.lnk/safe/approvals`: control, Local Link's own, location `lnk.approvals`
-- `~/.lnk/safe/artifacts`: control, Local Link's own, location `lnk.artifacts`
 - `~/.lnk/safe/aws`: control, aws, location `lnk.aws`
 - `~/.lnk/safe/boxes/machines`: control, boxes, location `lnk.box-machines`
 - `~/.lnk/safe/boxes`: control, boxes, location `lnk.boxes`
@@ -398,38 +451,40 @@ machine's.
 - `~/.lnk/safe/envs/jobs`: control, envs, location `lnk.jobs`
 - `~/.lnk/safe/envs`: control, envs, location `lnk.envs`
 - `~/.lnk/safe/gcp`: control, gcp, location `lnk.gcp`
-- `~/.lnk/safe/installation.toml`: control, Local Link's own, location `lnk.installation`
-- `~/.lnk/safe/maintenance.toml`: control, Local Link's own, location `lnk.maintenance`
-- `~/.lnk/safe/map.toml`: control, Local Link's own, never mapped
+- `~/.lnk/safe/link/approvals`: control, Local Link's own, location `lnk.approvals`
+- `~/.lnk/safe/link/artifacts`: control, Local Link's own, location `lnk.artifacts`
+- `~/.lnk/safe/link/installation.toml`: control, Local Link's own, location `lnk.installation`
+- `~/.lnk/safe/link/maintenance.toml`: control, Local Link's own, location `lnk.maintenance`
+- `~/.lnk/safe/link/map.toml`: control, Local Link's own, never mapped
+- `~/.lnk/safe/link/modules/offers.toml`: control, Local Link's own, location `lnk.module-offers`
+- `~/.lnk/safe/link/modules`: control, Local Link's own, location `lnk.modules`
+- `~/.lnk/safe/link/releases/update.json`: control, Local Link's own, location `lnk.update`
+- `~/.lnk/safe/link/releases`: control, Local Link's own, location `lnk.releases`
+- `~/.lnk/safe/link/services`: control, Local Link's own, location `lnk.services`
+- `~/.lnk/safe/link/settings.toml`: control, Local Link's own, location `lnk.settings`
+- `~/.lnk/safe/link/upgrades`: control, Local Link's own, location `lnk.upgrades`
 - `~/.lnk/safe/measures/credentials`: control, measures, location `lnk.measure-credentials`
 - `~/.lnk/safe/measures/measures.jsonl`: control, measures, location `lnk.measure-log`
 - `~/.lnk/safe/measures`: control, measures, location `lnk.measures`
 - `~/.lnk/safe/models/facts.toml`: control, models, location `lnk.model-facts`
-- `~/.lnk/safe/modules/offers.toml`: control, Local Link's own, location `lnk.module-offers`
-- `~/.lnk/safe/modules`: control, Local Link's own, location `lnk.modules`
-- `~/.lnk/safe/releases/update.json`: control, Local Link's own, location `lnk.update`
-- `~/.lnk/safe/releases`: control, Local Link's own, location `lnk.releases`
 - `~/.lnk/safe/sandboxes/grants`: control, sandboxes, location `lnk.sandbox-grants`
+- `~/.lnk/safe/sandboxes/runs`: control, sandboxes, location `lnk.sandbox-runs`
 - `~/.lnk/safe/sandboxes`: control, sandboxes, location `lnk.sandboxes`
 - `~/.lnk/safe/secrets/secrets.toml`: control, secrets, location `lnk.secrets`
 - `~/.lnk/safe/secrets/settings.toml`: control, secrets, location `lnk.secret-settings`
-- `~/.lnk/safe/services`: control, Local Link's own, location `lnk.services`
-- `~/.lnk/safe/settings.toml`: control, Local Link's own, location `lnk.settings`
 - `~/.lnk/safe/storage`: control, storage, location `lnk.storage`
 - `~/.lnk/safe/teams`: control, teams, location `lnk.teams`
-- `~/.lnk/safe/upgrades`: control, Local Link's own, location `lnk.upgrades`
 - `~/Link/Agents`: data, agents, location `link.agents`
 - `~/Link/Archive`: data, Local Link's own, location `link.archive`
 - `~/Link/Boxes`: data, boxes, location `link.boxes`
 - `~/Link/Drive`: data, Local Link's own, location `link.drive`
-- `~/Link/Logs`: data, Local Link's own, location `link.logs`
 - `~/Link/Safe/Agents/defaults.toml`: control, agents, location `link.agent-defaults`
 - `~/Link/Safe/Agents`: control, agents, location `link.agent-settings`
+- `~/Link/Safe/Link/settings.toml`: control, Local Link's own, location `link.settings`
 - `~/Link/Safe/Models/models.toml`: control, models, location `link.models`
 - `~/Link/Safe/Sandboxes/presets`: control, sandboxes, location `link.sandbox-presets`
 - `~/Link/Safe/Teams`: control, teams, location `link.team-specs`
 - `~/Link/Safe/folder.toml`: control, Local Link's own, location `link.marker`
-- `~/Link/Safe/settings.toml`: control, Local Link's own, location `link.settings`
 - `~/Link/Safe`: control, Local Link's own, location `link.safe`
 - `~/Link/Teams`: data, teams, location `link.teams`
 - `~/Link`: data, Local Link's own, location `link`

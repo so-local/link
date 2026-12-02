@@ -5,7 +5,7 @@
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
-use anyhow::ensure;
+use anyhow::{anyhow, ensure};
 use link_format::WithinExt;
 
 use crate::environment::{self, Packed, Prepared};
@@ -156,12 +156,14 @@ pub fn import(input: impl std::io::Read) -> anyhow::Result<Prepared> {
     let kept = here::files_dir(&read.file.name).join(&packed.file);
     if !link_machine::machine::kind()?.is_box() {
         let reviewed = file::read(&kept).and_then(|kept| export(&kept));
-        ensure!(
-            reviewed.is_ok_and(|known| known == packed),
-            "environment {} came from another machine and has no matching reviewed copy here: \
-             set up your reviewed file with lnk env prepare --spec <file> before moving it here",
-            read.file.name
-        );
+        if !reviewed.is_ok_and(|known| known == packed) {
+            return Err(link_format::refused(anyhow!(
+                "environment {} came from another machine and has no matching reviewed copy \
+                 here: set up your reviewed file with lnk env prepare --spec <file> before \
+                 moving it here",
+                read.file.name
+            )));
+        }
     }
     remote::copy_here(&read)?;
     prepare(&file::read(&kept)?)

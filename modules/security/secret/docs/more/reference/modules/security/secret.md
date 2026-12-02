@@ -15,6 +15,16 @@ lnk secret keeper create [--yes]
 
 It takes `--yes`, boolean: Say yes to what it would ask. It answers `secret.ended`.
 
+### `lnk secret keeper delete`
+
+Remove the keeper of your secrets (lnk-secrets) from this machine, with sudo, once it keeps no one's secrets
+
+```usage
+lnk secret keeper delete
+```
+
+It answers `secret.ended`.
+
 ## Secret
 
 ### `lnk secret add`

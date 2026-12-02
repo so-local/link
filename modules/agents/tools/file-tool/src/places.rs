@@ -302,10 +302,10 @@ mod tests {
         std::fs::write(home.join("work/deep/notes.md"), "mine\n").unwrap();
         std::fs::write(elsewhere.join("deep/notes.md"), "not mine\n").unwrap();
         let files = Files {
-            folder: link_agent_contract::folder::Folder {
-                home: home.clone(),
-                agent: dir.join("agent"),
-            },
+            folder: link_agent_contract::folder::Folder::without_data(
+                home.clone(),
+                dir.join("agent"),
+            ),
             write: vec!["work".into()],
             teams: vec![],
         };
@@ -377,10 +377,10 @@ mod tests {
         std::fs::create_dir_all(home.join("work")).unwrap();
         std::fs::write(home.join("work/.gitignore"), "target\n").unwrap();
         let files = Files {
-            folder: link_agent_contract::folder::Folder {
-                home: home.clone(),
-                agent: dir.join("agent"),
-            },
+            folder: link_agent_contract::folder::Folder::without_data(
+                home.clone(),
+                dir.join("agent"),
+            ),
             write: vec![".".into()],
             teams: vec![],
         };
@@ -434,10 +434,7 @@ mod tests {
         std::fs::write(own.join("instructions/instruction.md"), "Be brief.\n").unwrap();
         std::fs::write(own.join("chats/a/conversation.md"), "# a\n").unwrap();
         let files = |write: &[&str]| Files {
-            folder: link_agent_contract::folder::Folder {
-                home: home.clone(),
-                agent: own.clone(),
-            },
+            folder: link_agent_contract::folder::Folder::without_data(home.clone(), own.clone()),
             write: write.iter().map(|w| w.to_string()).collect(),
             teams: vec![],
         };

@@ -37,14 +37,17 @@ struct Reader {
     marks: Vec<Mark>,
 }
 
+/// What's read besides CommonMark: tables, strikethrough and task lists.
+pub(crate) fn options() -> Options {
+    Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS
+}
+
 pub(super) fn blocks(markdown: &str) -> Vec<Block> {
-    let options =
-        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let mut reader = Reader {
         open: vec![Open::Blocks(Vec::new())],
         marks: Vec::new(),
     };
-    for event in Parser::new_ext(markdown, options) {
+    for event in Parser::new_ext(markdown, options()) {
         reader.read(event);
     }
     // An answer cut short closes what it opened.

@@ -59,7 +59,7 @@ impl Launch {
             dir: PathBuf::new(),
         };
         let path = crate::rules_file(name)?
-            .with_extension(format!("launch-{}.json", link_files::random_token()?));
+            .with_file_name(format!("launch-{}.json", link_files::random_token()?));
         link_files::write_private(&path, &link_files::saved::print_json(&launch)?)?;
         Ok(path)
     }

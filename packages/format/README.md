@@ -10,6 +10,8 @@
 
 - [Exit Codes](docs/more/modules/exit-codes.md): What each code `lnk` and its modules exit with means, so a script can tell a refusal from a failure
 - [Format](docs/more/libraries/runtime/format.md): `link-format` is everything `lnk` prints, as typed blocks one formatter renders: styled to a terminal, plain to a pipe or a file, and as `--json`
+  - [Agent Answers](docs/more/libraries/runtime/format/answers.md): An agent answers in Markdown, and `Out::streamed` shows the answer on stdout as it's written: the tools its turn calls, a line each, then its text
+  - [Line Width](docs/more/libraries/runtime/format/width.md): Output on a terminal stops at a line width, 80 columns unless `[output] width` says otherwise, and every line that continues wraps under where it started
 
 ### More
 

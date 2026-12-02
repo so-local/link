@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
-use anyhow::{Context, bail, ensure};
+use anyhow::{Context, anyhow, bail, ensure};
 use link_digest as digest;
 use link_format::WithinExt;
 use link_machine::machine::{Arch, Os};
@@ -377,7 +377,7 @@ pub fn read_with(path: &Path, flags: &link_spec::FieldFlags) -> anyhow::Result<R
                 .with_context(|| format!("in {}", read.path.display()))?;
         }
     }
-    let file = link_spec::read_text_at::<Env>(&read.text, &read.dir, flags).with_context(|| {
+    let file = link_spec::read_text_at::<Env>(&read.text, &read.dir, flags).map_err(|err| {
         let guidance = if read.spec.contains_key("box") {
             ": [box] belongs to a box spec, used with lnk box create --spec <file>"
         } else if read.spec.contains_key("repository") {
@@ -385,7 +385,7 @@ pub fn read_with(path: &Path, flags: &link_spec::FieldFlags) -> anyhow::Result<R
         } else {
             ""
         };
-        format!("in {}{guidance}", read.path.display())
+        link_format::refused(anyhow!("in {}{guidance}: {err:#}", read.path.display()))
     })?;
     let text = if flags.is_empty() {
         read.text

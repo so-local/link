@@ -45,8 +45,7 @@ fn manifest_for(phase: Phase) -> Manifest {
 }
 
 /// An agent on this machine, in `dir`: its harness's home, Signal's
-/// folder, its Home, a conversation in its own folder, and memory's
-/// index.
+/// folder, its Home, a conversation in its data, and memory's index.
 fn an_agent(dir: &Path) -> Parts {
     let write = |path: PathBuf, text: &str| {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -62,7 +61,7 @@ fn an_agent(dir: &Path) -> Parts {
     write(files.join("b.txt"), "UNCHANGED-B");
     let own = dir.join("agent");
     write(
-        own.join("chats/c1/events.jsonl"),
+        dir.join("data/chats/c1/events.jsonl"),
         "{\"seq\":1,\"event\":1}\n",
     );
     std::os::unix::fs::symlink("b.txt", files.join("link")).unwrap();
@@ -86,6 +85,7 @@ fn an_agent(dir: &Path) -> Parts {
         folder: link_agent_contract::folder::Folder {
             home: files,
             agent: own,
+            data: dir.join("data"),
         },
         index,
         spool: dir.join("spool"),
@@ -226,7 +226,7 @@ fn a_copy_then_a_switch_round_trips_an_agent() {
     std::fs::remove_file(files.join("notes/a.md")).unwrap();
     std::fs::write(files.join("new.txt"), "NEW-FILE").unwrap();
     std::fs::write(
-        parts.folder.agent.join("chats/c1/events.jsonl"),
+        parts.folder.data.join("chats/c1/events.jsonl"),
         "{\"seq\":1,\"event\":1}\n{\"seq\":2,\"event\":2}\n",
     )
     .unwrap();
@@ -402,7 +402,14 @@ fn what_an_agent_left_seeds_its_staging() {
     // aside together; one file changed since.
     let kept = dir.join("kept");
     std::fs::create_dir_all(&kept).unwrap();
-    for (from, to) in [(&parts.folder.home, "home"), (&parts.folder.agent, "agent")] {
+    for (from, to) in [
+        (&parts.folder.home, "home"),
+        (&parts.folder.agent, "agent"),
+        (&parts.folder.data, "data"),
+    ] {
+        if !from.exists() {
+            continue;
+        }
         let copied = std::process::Command::new("cp")
             .arg("-R")
             .arg(from)
@@ -413,12 +420,12 @@ fn what_an_agent_left_seeds_its_staging() {
     }
     std::fs::write(parts.folder.home.join("b.txt"), "CHANGED-B").unwrap();
     let staging = dir.join("moving/a1b2c3d4e5f6");
-    let left = link_agent_contract::folder::Folder::new(&kept, None);
+    let left = link_agent_contract::folder::Folder::new(&kept, &kept.join("data"), None);
     seed_files(&left, &staging.join("files")).unwrap();
     // A file of its own: a write to staging's never reaches what it
     // left.
     let event = "chats/c1/events.jsonl";
-    let before = std::fs::read(left.seen(event)).unwrap();
+    let before = std::fs::read(left.data.join(event)).unwrap();
     let seeded = std::fs::read(staging.join("files").join(event)).unwrap();
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&seeded).unwrap(),
@@ -429,7 +436,7 @@ fn what_an_agent_left_seeds_its_staging() {
         .open(staging.join("files").join(event))
         .unwrap();
     std::io::Write::write_all(&mut appended, b"later\n").unwrap();
-    assert_eq!(std::fs::read(left.seen(event)).unwrap(), before);
+    assert_eq!(std::fs::read(left.data.join(event)).unwrap(), before);
     std::fs::write(staging.join("files").join(event), &seeded).unwrap();
     let have = held(&staging).unwrap();
     assert!(have.contains_key("files/chats/c1/events.jsonl"));

@@ -4,7 +4,7 @@
 use link_format::WithinExt;
 use std::path::Path;
 
-use anyhow::{bail, ensure};
+use anyhow::anyhow;
 use link_agent::cli::{self};
 use link_agent::{
     service::{self, Job},
@@ -34,10 +34,10 @@ pub(crate) fn unsandboxed(guard: &cli::AgentUnsandboxedArgs) -> anyhow::Result<(
         Err(err) => format!("{err:#}"),
     };
     link_service::stop_from_within(&guard.service_file);
-    bail!(
+    Err(link_format::refused(anyhow!(
         "your agent didn't start with no sandbox: {why}. Its service is removed; lnk agent \
          start starts it in its sandbox, and lnk agent start --no-sandbox without."
-    )
+    )))
 }
 
 /// An error unless the agent's settings at `settings` say `sandbox =
@@ -47,10 +47,11 @@ pub(crate) fn sandbox_off(settings: &Path) -> anyhow::Result<()> {
         std::fs::read_to_string(settings).within(format!("reading {}", settings.display()))?;
     let agent: Settings =
         link_files::saved::parse(&text).within(format!("reading {}", settings.display()))?;
-    ensure!(
-        !agent.sandbox,
-        "its settings don't turn its sandbox off (lnk agent start --no-sandbox)"
-    );
+    if agent.sandbox {
+        return Err(link_format::refused(anyhow!(
+            "its settings don't turn its sandbox off (lnk agent start --no-sandbox)"
+        )));
+    }
     Ok(())
 }
 
@@ -201,7 +202,9 @@ pub(crate) fn bridge_job(agent: &str) -> anyhow::Result<Job> {
         ],
         env,
         workdir: dir.clone(),
-        log: dir.join("bridge.log"),
+        log: link_files::layout::AgentData::Logs
+            .at(&link_files::installation_dir(), agent)
+            .join("bridge.log"),
     })
 }
 

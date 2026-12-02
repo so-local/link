@@ -177,10 +177,11 @@ impl Boxes {
     }
 
     pub fn update_at<T>(path: &Path, change: impl FnOnce(&mut Boxes) -> T) -> anyhow::Result<T> {
-        let _lock = lock(&path.with_extension("lock"))?;
+        let held = link_files::saved::lock(path)?;
         let mut boxes = Self::load_from(path)?;
         let changed = change(&mut boxes);
-        link_files::saved::write(path, &boxes).within(format!("writing {}", path.display()))?;
+        held.write(&boxes)
+            .within(format!("writing {}", path.display()))?;
         Ok(changed)
     }
 
@@ -281,10 +282,10 @@ impl Boxes {
     }
 }
 
-/// Holds `path`, a lock file, until the returned file is dropped: the
-/// next `lnk box` command to ask waits.
+/// Holds the lock of `path`, the file it guards, until the returned file
+/// is dropped: the next `lnk box` command to ask waits.
 pub fn lock(path: &Path) -> anyhow::Result<std::fs::File> {
-    link_files::lock_file(path)
+    link_files::lock_of(path)
 }
 
 /// A box's name: lowercase letters, digits and dashes, starting with a

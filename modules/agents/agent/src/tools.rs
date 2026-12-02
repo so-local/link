@@ -104,6 +104,26 @@ pub(crate) fn offered(name: &str) -> bool {
     OFFERED.iter().any(|offered| offered.name == name)
 }
 
+/// The modules of the tools agent `settings`'s spec turns on (`scheduler`,
+/// `run`, `file`, `code` and `mcp`), which its start serves: what a start
+/// installs together, before it needs them one at a time.
+pub(crate) fn spec_modules(settings: &Settings) -> Vec<&'static str> {
+    let Ok(spec) = settings.spec() else {
+        return Vec::new();
+    };
+    [
+        ("scheduler", crate::scheduler::MODULE),
+        ("run", run_file::RUN),
+        ("file", run_file::FILE),
+        ("code", run_file::CODE),
+        ("mcp", crate::mcp_tool::MODULE),
+    ]
+    .into_iter()
+    .filter(|(tool, _)| spec.tool(tool).enabled == Some(true))
+    .map(|(_, module)| module)
+    .collect()
+}
+
 /// Whether agent `settings` has tool `name` now.
 pub(crate) fn has(settings: &Settings, name: &str) -> bool {
     match name {

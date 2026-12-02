@@ -4,6 +4,10 @@ schema = 1
 type = "string"
 description = "Storage driver protocol: the absolute folder holding the agent collections the storage bridge asks the driver to serve"
 
+[defines.LNK_STORE_DATA]
+type = "string"
+description = "Storage driver protocol: for the file store, the agent's absolute data folder (`~/.lnk/data/agents/<name>`), beside `LNK_STORE_DIR`, where it keeps each conversation's events, tools and lease, its schedule and its files' revisions"
+
 [defines.LNK_STORE_AGENT]
 type = "string"
 description = "Storage driver protocol: the agent the storage bridge selected for the request being served"

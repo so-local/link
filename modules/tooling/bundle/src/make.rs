@@ -237,9 +237,11 @@ fn make(spec: Merged, here: &Path, note: &dyn Fn(String)) -> anyhow::Result<Made
             programs.join(", ")
         ));
         let built = compile::build(&programs, &built_found, target, &how)?;
-        for program in &programs {
-            assets.push(compile::pack(&built[program], program, target, &dist)?);
-        }
+        let packing: Vec<(&Path, &str)> = programs
+            .iter()
+            .map(|program| (built[program].as_path(), program.as_str()))
+            .collect();
+        assets.extend(compile::pack_all(&packing, target, &dist)?);
         if !outside.is_empty() {
             let work = out.join("outside");
             for program in &outside {
@@ -364,18 +366,10 @@ pub fn kept(named: &str) -> anyhow::Result<Option<PathBuf>> {
 /// Every archive for `target` in `dist`, unpacked into `bin`.
 fn unpack(dist: &Path, target: &str, bin: &Path) -> anyhow::Result<PathBuf> {
     std::fs::create_dir_all(bin)?;
+    let ending = format!("-{target}");
     for name in crate::files(dist)? {
-        if name.ends_with(&format!("-{target}.tar.gz")) {
-            run(
-                "tar",
-                &[
-                    "-xzf",
-                    &dist.join(&name).to_string_lossy(),
-                    "-C",
-                    &bin.to_string_lossy(),
-                ],
-                dist,
-            )?;
+        if crate::archive_stem(&name).is_some_and(|(stem, _)| stem.ends_with(&ending)) {
+            crate::unpack(dist, &name, bin)?;
         }
     }
     Ok(bin.to_path_buf())
@@ -401,23 +395,16 @@ fn pack_archives(
             dist.join(&core).is_file(),
             "the bundle has no {core}, so this computer can't pack its archives"
         );
-        let ending = format!("-{host}.tar.gz");
+        let ending = format!("-{host}");
         let mut programs: Vec<_> = std::fs::read_dir(dist)?
             .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
             .collect::<std::io::Result<_>>()?;
-        programs.retain(|name| name.starts_with("lnk-") && name.ends_with(&ending));
+        programs.retain(|name| {
+            crate::archive_stem(name).is_some_and(|(stem, _)| stem.ends_with(&ending))
+        });
         programs.sort();
         for asset in programs {
-            run(
-                "tar",
-                &[
-                    "-xzf",
-                    &dist.join(&asset).to_string_lossy(),
-                    "-C",
-                    &bin.to_string_lossy(),
-                ],
-                dist,
-            )?;
+            crate::unpack(dist, &asset, &bin)?;
         }
         let mut names = Vec::new();
         for entry in std::fs::read_dir(folder)
@@ -484,7 +471,7 @@ fn parts(
             None => version = Some(said),
         }
         for name in crate::files(&dir)? {
-            if name.ends_with(".tar.gz") {
+            if crate::archive_stem(&name).is_some() {
                 ensure!(
                     !found.iter().any(|(n, _)| *n == name),
                     "two parts hold {name}"
@@ -569,8 +556,8 @@ fn same_programs<'a>(names: impl Iterator<Item = &'a str>) -> anyhow::Result<()>
         let target = crate::show::target_of(name)
             .map(|t| link_actions::value::Words::word(t).to_string())
             .with_context(|| format!("{name} names no target a bundle builds"))?;
-        let program = name
-            .strip_suffix(&format!("-{target}.tar.gz"))
+        let program = crate::archive_stem(name)
+            .and_then(|(stem, _)| stem.strip_suffix(&format!("-{target}")))
             .unwrap_or(name)
             .to_string();
         by_target.entry(target).or_default().push(program);
@@ -767,18 +754,7 @@ mod tests {
         .unwrap();
         std::fs::write(programs.join("lnk-archive"), "").unwrap();
         for program in ["lnk", "lnk-archive"] {
-            run(
-                "tar",
-                &[
-                    "-czf",
-                    &dist.join(crate::asset(program, host)).to_string_lossy(),
-                    "-C",
-                    &programs.to_string_lossy(),
-                    program,
-                ],
-                root,
-            )
-            .unwrap();
+            crate::compile::pack(&programs.join(program), program, host, &dist).unwrap();
         }
         let packed = pack_archives(&archives, &dist, host, root).unwrap();
         assert_eq!(packed, ["link-fitness-coach.tar.gz"]);

@@ -64,6 +64,12 @@ async fn bot(
     let body = body.map(|Json(b)| b).unwrap_or(Value::Null);
     if method == "getUpdates" {
         let offset = body["offset"].as_i64().unwrap_or(0);
+        // As Telegram does, an update below the offset asked is forgotten.
+        telegram
+            .lock()
+            .unwrap()
+            .updates
+            .retain(|u| u["update_id"].as_i64().unwrap() >= offset);
         let start = Instant::now();
         // A long poll, shortened.
         loop {

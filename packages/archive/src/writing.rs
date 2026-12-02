@@ -99,7 +99,7 @@ impl<W: Write> Writer<W> {
             };
             let kind = dir.kind(&name)?;
             let swap = replaced.iter().find(|r| r.file == path);
-            if kind == Kind::File && swap.is_some_and(|r| r.with.is_none()) {
+            if matches!(kind, Kind::File | Kind::Folder) && swap.is_some_and(|r| r.with.is_none()) {
                 continue;
             }
             let child = format!("{at}/{text}");

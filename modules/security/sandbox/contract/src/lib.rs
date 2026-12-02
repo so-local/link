@@ -107,6 +107,14 @@ pub fn agents_dir() -> PathBuf {
     link_files::layout::Home::Agents.path()
 }
 
+/// `~/.lnk/data/agents/<name>`: what agent `name`'s programs derive, add
+/// to or lease, which no person reads (its conversations' events, its
+/// memory's index, its schedule), closed to every sandbox but for what
+/// a grant names in it.
+pub fn agent_data_dir(name: &str) -> PathBuf {
+    link_files::layout::Hidden::AgentData.path().join(name)
+}
+
 /// `~/Link/Teams`: a folder per team, its shared
 /// folder and what its tools keep, which every sandbox hides but for what
 /// a member is granted of it.

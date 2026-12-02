@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use anyhow::bail;
+use anyhow::{anyhow, bail};
 pub use link_secret_contract::Sealing;
 use link_secretive::Duplicate;
 use link_secretive::Secret;
@@ -218,7 +218,9 @@ impl Asked<'_> {
                 continue;
             }
             let Some(secret) = yours.iter().find(|y| y.name == *asks) else {
-                bail!("{asks}: no secret of that name is kept here: lnk secret create {asks}");
+                return Err(link_format::refused(anyhow!(
+                    "{asks}: no secret of that name is kept here: lnk secret create {asks}"
+                )));
             };
             let ask = Ask {
                 asks: asks.clone(),
@@ -284,7 +286,9 @@ impl Asked<'_> {
                 .find(|(asks, _)| asks == name)
                 .and_then(|(_, id)| yours.iter().find(|y| y.id == *id));
             let Some(found) = found else {
-                bail!("{name}: the secret approved for it is no longer kept: lnk secret list");
+                return Err(link_format::refused(anyhow!(
+                    "{name}: the secret approved for it is no longer kept: lnk secret list"
+                )));
             };
             match (sealed, &found.sealed) {
                 (false, None) => {

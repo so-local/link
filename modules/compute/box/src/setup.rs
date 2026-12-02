@@ -236,8 +236,9 @@ impl Releases {
         let files = runtime()?.block_on(async {
             let found = release::Release::open(&base, &self.signers).await?;
             let assets = staged_assets(found.assets(), target);
+            let core = release::archive::asset(release::archive::CORE, target);
             ensure!(
-                assets.iter().any(|a| a.ends_with(".tar.gz")),
+                assets.contains(&core.as_str()),
                 "lnk {version} has no build for {target} there"
             );
             found.save(&dir.0, &assets).await
@@ -257,11 +258,13 @@ impl Releases {
 /// Of a release's `assets`, those a box of `target` is given: `VERSION`,
 /// `install.sh` and each program's archive for it.
 fn staged_assets<'a>(assets: impl Iterator<Item = &'a str>, target: &str) -> Vec<&'a str> {
-    let suffix = format!("-{target}.tar.gz");
+    let for_target = |a: &str| {
+        release::archive::Packing::of_asset(a)
+            .is_ok_and(|p| a.ends_with(&format!("-{target}{}", p.suffix())))
+    };
     assets
         .filter(|a| {
-            matches!(*a, "VERSION" | "install.sh")
-                || (a.starts_with("lnk-") && a.ends_with(&suffix))
+            matches!(*a, "VERSION" | "install.sh") || (a.starts_with("lnk-") && for_target(a))
         })
         .collect()
 }
@@ -404,25 +407,27 @@ pub fn install_script(
 const PROFILE_PATH: &str = "line='PATH=\"$HOME/.lnk/exec/bin:$PATH\"'\n\
      grep -qxF \"$line\" \"$HOME/.profile\" 2>/dev/null || printf '%s\\n' \"$line\" >> \"$HOME/.profile\"\n";
 
-/// Shell lines writing the box's `~/.lnk/safe/installation.toml` (700 folder,
-/// 600 file): `installation`'s ID and name, keeping an ID it already has (a
-/// box made before IDs, whose `lnk` made one), and printing the ID.
+/// Shell lines writing the box's `~/.lnk/safe/link/installation.toml` (700
+/// folder, 600 file) as Link's own writer prints it, its schema named:
+/// `installation`'s ID and name, keeping an ID it already has (a box made
+/// before IDs, whose `lnk` made one), and printing the ID.
 pub fn installation_script(installation: &Installation) -> anyhow::Result<String> {
     link_machine::machine::check_id(&installation.id)?;
     link_machine::machine::check_name(&installation.name)?;
     let file = link_files::layout::Hidden::Installation.relative_to_home();
+    let printed = link_files::saved::print(installation)?;
     Ok(format!(
         "umask 077\n\
          mkdir -p \"$HOME/{folder}\"\n\
          f=\"$HOME/{file}\"\n\
          id=$(sed -n 's/^id = \"\\([a-z0-9]*\\)\"$/\\1/p' \"$f\" 2>/dev/null || true)\n\
          [ ${{#id}} -eq 12 ] || id={id}\n\
-         printf 'id = \"%s\"\\nname = \"%s\"\\n' \"$id\" {name} > \"$f\"\n\
+         printf '%s' {printed} | sed \"s/^id = \\\"{id}\\\"$/id = \\\"$id\\\"/\" > \"$f\"\n\
          echo \"lnk-installation $id\"\n",
         folder = file.parent().unwrap().display(),
         file = file.display(),
         id = installation.id,
-        name = quote(&installation.name),
+        printed = quote(&printed),
     ))
 }
 
@@ -606,18 +611,26 @@ mod tests {
             run("k3v9q2x7m1ab", "gcp-1"),
             "lnk-installation k3v9q2x7m1ab\n"
         );
+        // Read as Link reads it there: its schema named, or refused.
         assert_eq!(
-            std::fs::read_to_string(&file).unwrap(),
-            "id = \"k3v9q2x7m1ab\"\nname = \"gcp-1\"\n"
+            link_files::saved::read_optional::<Installation>(&file).unwrap(),
+            Some(Installation {
+                id: "k3v9q2x7m1ab".into(),
+                name: "gcp-1".into(),
+            })
         );
         // Renamed later: the ID it has stays, and is what it says.
         assert_eq!(
             run("p8r2c4n6w0zt", "aws-1"),
             "lnk-installation k3v9q2x7m1ab\n"
         );
+        // Read as Link reads it there: its schema named, or refused.
         assert_eq!(
-            std::fs::read_to_string(&file).unwrap(),
-            "id = \"k3v9q2x7m1ab\"\nname = \"aws-1\"\n"
+            link_files::saved::read_optional::<Installation>(&file).unwrap(),
+            Some(Installation {
+                id: "k3v9q2x7m1ab".into(),
+                name: "aws-1".into(),
+            })
         );
         let mode = std::os::unix::fs::PermissionsExt::mode(&file.metadata().unwrap().permissions());
         assert_eq!(mode & 0o077, 0);
@@ -752,7 +765,8 @@ mod tests {
             "VERSION",
             "install.sh",
             "lnk-core-x86_64-unknown-linux-musl.tar.gz",
-            "lnk-sandbox-x86_64-unknown-linux-musl.tar.gz",
+            "lnk-sandbox-x86_64-unknown-linux-musl.tar.zst",
+            "lnk-sandbox-aarch64-unknown-linux-musl.tar.zst",
             "lnk-core-aarch64-unknown-linux-musl.tar.gz",
         ];
         assert_eq!(
@@ -761,7 +775,7 @@ mod tests {
                 "VERSION",
                 "install.sh",
                 "lnk-core-x86_64-unknown-linux-musl.tar.gz",
-                "lnk-sandbox-x86_64-unknown-linux-musl.tar.gz",
+                "lnk-sandbox-x86_64-unknown-linux-musl.tar.zst",
             ]
         );
     }

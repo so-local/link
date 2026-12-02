@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::Context;
+use anyhow::{Context, anyhow};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -80,10 +80,10 @@ impl Where {
                 root: above.to_path_buf(),
             });
         }
-        anyhow::bail!(
+        Err(link_format::refused(anyhow!(
             "this lnk is at {}, neither in a Cargo target folder nor a Cargo installation, so its modules have nowhere to go beside it. Run the lnk your checkout builds (cargo build -p link-cli, then target/debug/lnk up --source .), or install it with sh core/cli/install.sh --source",
             exe.display()
-        )
+        )))
     }
 
     /// The folder its modules land in, beside `lnk`.

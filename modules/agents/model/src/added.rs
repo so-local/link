@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::bail;
+use anyhow::{anyhow, bail};
 use link_format::WithinExt;
 use serde::{Deserialize, Serialize};
 
@@ -192,7 +192,9 @@ fn forget_from(path: &Path, which: &str) -> anyhow::Result<Vec<Added>> {
     let runtimes = load_from(path)?;
     let (gone, kept): (Vec<_>, Vec<_>) = runtimes.into_iter().partition(|r| r.name == which.trim());
     if gone.is_empty() {
-        bail!("no runtime added as {which:?}; lnk model runtime list shows the ones that are");
+        return Err(link_format::refused(anyhow!(
+            "no runtime added as {which:?}; lnk model runtime list shows the ones that are"
+        )));
     }
     save_to(path, kept)?;
     Ok(gone)

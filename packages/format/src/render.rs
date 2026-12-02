@@ -12,6 +12,8 @@ use crate::look::{self, Mark, Symbols};
 use crate::report::{Kind, Report};
 use crate::{Span, Value};
 
+pub mod markdown;
+
 /// How one stream renders.
 #[derive(Clone, Debug)]
 pub struct Ctx {
@@ -19,7 +21,9 @@ pub struct Ctx {
     pub bold: bool,
     pub symbols: Symbols,
     pub links: bool,
-    /// Where prose wraps; `usize::MAX` for a pipe, which gets it whole.
+    /// How wide output grows, where prose wraps: the terminal's width,
+    /// capped by `[output] width`; `usize::MAX` for a pipe, which gets it
+    /// whole.
     pub width: usize,
     pub home: Option<PathBuf>,
     pub now: SystemTime,
@@ -39,7 +43,8 @@ impl Ctx {
         }
     }
 
-    /// A terminal `width` wide, as `settings` have it.
+    /// A terminal `width` wide, its output no wider than `settings`
+    /// allow ([`look::Width`]).
     pub fn terminal(settings: &look::Settings, width: usize) -> Self {
         use look::Choice::*;
         Ctx {
@@ -47,7 +52,7 @@ impl Ctx {
             bold: settings.emphasis != Never,
             symbols: settings.symbols,
             links: settings.links == Always,
-            width,
+            width: settings.width.on(width),
             ..Ctx::plain()
         }
     }
@@ -199,30 +204,61 @@ pub fn spans(spans: &[Span], ctx: &Ctx) -> String {
 }
 
 /// `text` wrapped to the context's width, each line after the first
-/// under `indent`.
+/// under `indent`, as the first starts after something as wide (a
+/// bullet, a field's label). A line break in `text` is kept, the line
+/// after it under `indent` too. A word wider than the room is never cut.
 fn wrap(text: &str, indent: &str, ctx: &Ctx) -> String {
-    let room = match ctx.width {
-        usize::MAX => usize::MAX,
-        terminal => terminal.min(look::WIDTH),
-    }
-    .saturating_sub(width(indent))
-    .max(20);
+    let room = ctx.width.saturating_sub(width(indent)).max(look::NARROWEST);
     let mut out = String::new();
-    let mut line = 0;
-    for word in text.split(' ') {
-        let w = width(word);
-        if line > 0 && line + 1 + w > room {
+    for (i, text_line) in text.split('\n').enumerate() {
+        if i > 0 {
             out.push('\n');
             out.push_str(indent);
-            line = 0;
-        } else if line > 0 {
-            out.push(' ');
-            line += 1;
         }
-        out.push_str(word);
-        line += w;
+        let mut line = 0;
+        for word in words(text_line) {
+            let w = width(word);
+            if line > 0 && line + 1 + w > room {
+                out.push('\n');
+                out.push_str(indent);
+                line = 0;
+            } else if line > 0 {
+                out.push(' ');
+                line += 1;
+            }
+            out.push_str(word);
+            line += w;
+        }
     }
     out
+}
+
+/// `line`'s words, split at its spaces but never inside a terminal's
+/// link (`ESC ] 8 ;; url ESC \\`), whose address may hold one.
+fn words(line: &str) -> Vec<&str> {
+    let mut words = Vec::new();
+    let (mut start, mut in_link) = (0, false);
+    let mut chars = line.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '\x1b' if chars.peek().is_some_and(|(_, n)| *n == ']') => in_link = true,
+            '\x1b' if chars.peek().is_some_and(|(_, n)| *n == '\\') => in_link = false,
+            ' ' if !in_link => {
+                words.push(&line[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    words.push(&line[start..]);
+    words
+}
+
+/// `first` and `rest` on one line, wrapped under where `rest` starts:
+/// a headline after its mark, a field's value after its label.
+fn hanging(first: &str, rest: &str, ctx: &Ctx) -> String {
+    let under = " ".repeat(width(first));
+    format!("{first}{}", wrap(rest, &under, ctx))
 }
 
 /// A block, ending in a newline.
@@ -239,7 +275,8 @@ pub fn block(b: &Block, ctx: &Ctx) -> String {
             wrap(&spans(&t.0.0, ctx), look::INDENT, ctx)
         ),
         Block::Section(s) => {
-            let mut out = format!("{}{}\n", look::INDENT, ctx.bold(&spans(&s.heading.0, ctx)));
+            let heading = ctx.bold(&spans(&s.heading.0, ctx));
+            let mut out = format!("{}\n", hanging(look::INDENT, &heading, ctx));
             let nested = Ctx {
                 width: ctx.width.saturating_sub(width(look::INDENT)),
                 ..ctx.clone()
@@ -255,7 +292,7 @@ pub fn block(b: &Block, ctx: &Ctx) -> String {
         Block::Next(n) => next(n, ctx),
         Block::Report(r) => report(r, None, ctx),
         Block::Progress(p) => progress(p, ctx),
-        Block::Note(n) => format!("{}{}\n", look::INDENT, spans(&n.0.0, ctx)),
+        Block::Note(n) => format!("{}\n", hanging(look::INDENT, &spans(&n.0.0, ctx), ctx)),
         Block::Verbatim(v) => verbatim(v, ctx),
         Block::Pairing(p) => pairing(p, ctx),
     }
@@ -311,16 +348,12 @@ fn success(s: &Success, ctx: &Ctx) -> String {
     });
     let done = spans(&s.done.0, ctx);
     let mut out = match mark.is_empty() {
-        true => format!("{done}\n"),
-        false => format!("{mark} {done}\n"),
+        true => format!("{}\n", wrap(&done, "", ctx)),
+        false => format!("{}\n", hanging(&format!("{mark} "), &done, ctx)),
     };
     for c in &s.changed {
-        out += &format!(
-            "{}{}: {}\n",
-            look::INDENT,
-            spans(&c.what.0, ctx),
-            value(&c.kept, ctx)
-        );
+        let what = format!("{}{}: ", look::INDENT, spans(&c.what.0, ctx));
+        out += &format!("{}\n", hanging(&what, &value(&c.kept, ctx), ctx));
     }
     out
 }
@@ -336,12 +369,8 @@ fn fields(f: &Fields, indent: &str, ctx: &Ctx) -> String {
             false => shown,
         };
         let pad = " ".repeat(wide - width(label));
-        let under = format!("\n{indent}{}", " ".repeat(wide + width(look::GAP)));
-        out += &format!(
-            "{indent}{label}{pad}{}{}\n",
-            look::GAP,
-            shown.replace('\n', &under)
-        );
+        let first = format!("{indent}{label}{pad}{}", look::GAP);
+        out += &format!("{}\n", hanging(&first, &shown, ctx));
     }
     out
 }
@@ -462,12 +491,8 @@ fn next(n: &Next, ctx: &Ctx) -> String {
     for s in shown {
         let text = s.command.text();
         let pad = " ".repeat(wide - text.chars().count() + look::WHY_GAP);
-        out += &format!(
-            "{0}{0}{1}{pad}{2}\n",
-            look::INDENT,
-            ctx.bold(&text),
-            spans(&s.why.0, ctx)
-        );
+        let first = format!("{0}{0}{1}{pad}", look::INDENT, ctx.bold(&text));
+        out += &format!("{}\n", hanging(&first, &spans(&s.why.0, ctx), ctx));
     }
     out
 }
@@ -504,8 +529,8 @@ pub fn report(r: &Report, footer: Option<&Footer>, ctx: &Ctx) -> String {
         _ => ctx.bold(&headline),
     };
     let mut out = match mark.is_empty() {
-        true => format!("{headline}\n"),
-        false => format!("{mark} {headline}\n"),
+        true => format!("{}\n", wrap(&headline, "", ctx)),
+        false => format!("{}\n", hanging(&format!("{mark} "), &headline, ctx)),
     };
     if let Some(why) = &r.why {
         out += &format!(
@@ -701,6 +726,8 @@ mod tests {
         assert_eq!(plain(t), "  NAME    SIZE\n  qa-1    4 GB\n  build  16 GB\n");
     }
 
+    /// A table too wide for the terminal shows each row as fields, and a
+    /// value too long for its line goes on under its own column.
     #[test]
     fn a_narrow_terminal_gets_a_table_as_fields() {
         let mut ctx = Ctx::plain();
@@ -709,8 +736,58 @@ mod tests {
         t.row(["qa-1", "aws us-east-1 a long way"]);
         assert_eq!(
             block(&t.into(), &ctx),
-            "  Name   qa-1\n  Place  aws us-east-1 a long way\n"
+            "  Name   qa-1\n  Place  aws us-east-1 a long\n         way\n"
         );
+    }
+
+    /// A terminal `width` wide, with no styles, to read the layout alone.
+    fn wide(width: usize) -> Ctx {
+        Ctx {
+            width,
+            ..Ctx::plain()
+        }
+    }
+
+    /// A field's value, a Next's why and a headline each wrap under
+    /// where they start, never under the label, the command or the mark.
+    #[test]
+    fn long_values_wrap_under_their_own_column() {
+        let f = Fields::new().row(
+            "Why",
+            "the agent's harness stopped answering its endpoint before the turn ended",
+        );
+        assert_eq!(
+            block(&f.into(), &wide(40)),
+            "  Why  the agent's harness stopped\n       answering its endpoint before the\n       turn ended\n"
+        );
+        let mut n = Next::default();
+        n.push(
+            cmd!("lnk agent log show"),
+            "see every line the agent's harness wrote while it ran",
+        );
+        assert_eq!(
+            block(&n.into(), &wide(50)),
+            "  Next\n    lnk agent log show   see every line the\n                         agent's harness wrote\n                         while it ran\n"
+        );
+        let r = Report::warning(sentence!(
+            "The model is too small to call its tools well, so answers may suffer."
+        ));
+        assert_eq!(
+            report(&r, None, &wide(40)),
+            "! The model is too small to call its\n  tools well, so answers may suffer.\n"
+        );
+    }
+
+    /// A value's own line breaks are kept, each line under its column,
+    /// and a terminal's link is never split at a space in its address.
+    #[test]
+    fn a_values_lines_and_links_stay_whole() {
+        assert_eq!(
+            hanging("  Said  ", "first line\nsecond line", &wide(80)),
+            "  Said  first line\n        second line"
+        );
+        let link = "\x1b]8;;file:///a b/c\x1b\\~/c\x1b]8;;\x1b\\";
+        assert_eq!(words(&format!("see {link} now")), vec!["see", link, "now"]);
     }
 
     #[test]

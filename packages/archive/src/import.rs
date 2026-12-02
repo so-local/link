@@ -141,7 +141,7 @@ fn staged_folders(thing: &StagedThing) -> ThingFolders {
         folders: thing
             .folders
             .iter()
-            .map(|f| (f.home, f.staged.clone()))
+            .map(|f| (f.entry, f.staged.clone()))
             .collect(),
     }
 }
@@ -153,11 +153,11 @@ fn place(
     roots: &Roots,
     thing: &StagedThing,
     name: &str,
-) -> anyhow::Result<Vec<(link_files::layout::Home, PathBuf)>> {
+) -> anyhow::Result<Vec<(link_files::layout::map::Entry, PathBuf)>> {
     let mut placed: Vec<(PathBuf, PathBuf)> = Vec::new();
     let mut out = Vec::new();
     for folder in &thing.folders {
-        let to = roots.folder(folder.home, name);
+        let to = roots.folder(folder.entry, name);
         let moved = (|| -> anyhow::Result<()> {
             ensure!(
                 to.symlink_metadata().is_err(),
@@ -176,7 +176,7 @@ fn place(
             return Err(err);
         }
         placed.push((folder.staged.clone(), to.clone()));
-        out.push((folder.home, to));
+        out.push((folder.entry, to));
     }
     Ok(out)
 }

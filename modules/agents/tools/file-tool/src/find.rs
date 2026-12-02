@@ -673,10 +673,10 @@ mod tests {
         }
         std::fs::write(home.join("docs/blob.bin"), b"needle\xff\n").unwrap();
         let files = Files {
-            folder: link_agent_contract::folder::Folder {
-                home: home.clone(),
-                agent: dir.join("agent"),
-            },
+            folder: link_agent_contract::folder::Folder::without_data(
+                home.clone(),
+                dir.join("agent"),
+            ),
             write: vec![],
             teams: vec![],
         };
@@ -725,10 +725,10 @@ mod tests {
         std::fs::write(reached.join("reached.md"), "x").unwrap();
         std::fs::write(at.join("past.md"), "x").unwrap();
         let files = Files {
-            folder: link_agent_contract::folder::Folder {
-                home: home.clone(),
-                agent: dir.join("agent"),
-            },
+            folder: link_agent_contract::folder::Folder::without_data(
+                home.clone(),
+                dir.join("agent"),
+            ),
             write: vec![],
             teams: vec![],
         };

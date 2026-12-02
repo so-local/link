@@ -19,9 +19,6 @@ fn snapshot(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
             // What runs writes as it runs, and the sandbox's checks that
             // passed here, which Link keeps as it wraps.
             let running = path.extension().is_some_and(|e| e == "log")
-                || path
-                    .parent()
-                    .is_some_and(|p| p.ends_with("sandboxes/traffic"))
                 || path.ends_with("sandboxes/bwrap-version");
             match std::fs::symlink_metadata(&path) {
                 Ok(meta) if meta.is_dir() => left.push(path),
@@ -164,9 +161,9 @@ fn nothing_inside_the_sandbox_changes_its_grants_spec_or_start() {
         link_files::layout::Hidden::Sandboxes
             .at(&lnk_config)
             .join("tools/memory-planted.json"),
-        link_files::layout::Hidden::Sandboxes
+        link_files::layout::Hidden::SandboxRuns
             .at(&lnk_config)
-            .join("main-needy.sb"),
+            .join("main-needy/rules.sb"),
         link_files::layout::Hidden::Agents
             .at(&lnk_config)
             .join("main/bridge.json"),

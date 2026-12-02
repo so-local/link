@@ -280,10 +280,15 @@ fn start(bridge: &Bridge) -> anyhow::Result<()> {
 
 /// The environment a bridge started with `args` runs in: the system's
 /// `PATH`, its settings as `installation_dir` reads them (`LNK_INSTALLATION_DIR`)
-/// and the home they're in, and in a debug build a test's own (a CA,
-/// names it resolves).
+/// and the home they're in, the runtime folder of the proxy that starts
+/// it (`XDG_RUNTIME_DIR`), so the files' locks and the owners present
+/// that it reads are the ones every other program here uses, and in a
+/// debug build a test's own (a CA, names it resolves).
 fn environment(args: &[String]) -> Vec<(String, std::ffi::OsString)> {
     let mut environment = vec![("PATH".to_string(), crate::desktop::SYSTEM_PATH.into())];
+    if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") {
+        environment.push(("XDG_RUNTIME_DIR".into(), runtime));
+    }
     if let Some(settings) = args
         .iter()
         .position(|a| a == "--settings")

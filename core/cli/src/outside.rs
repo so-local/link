@@ -1,16 +1,16 @@
 //! Modules from outside Link: `lnk module add --url <url>`.
 //!
 //! One comes from a GitHub repository's releases, laid out as Link's
-//! (`lnk-<name>-<target>.tar.gz` and a signed `SHA256SUMS`), with the
+//! (`lnk-<name>-<target>.tar.zst` and a signed `SHA256SUMS`), with the
 //! public half of its own signing key as a release asset
 //! ([`release::KEY_ASSET`]). The first `add` shows that key and asks; `lnk`
 //! then pins the source and the key in this machine's settings
-//! (`~/Link/Safe/settings.toml`), and every upgrade
+//! (`~/Link/Safe/Link/settings.toml`), and every upgrade
 //! must be signed by that key, or it's refused. The downloaded program must answer the generic component protocol.
 
 use std::{collections::BTreeMap, path::Path};
 
-use anyhow::{Context, bail, ensure};
+use anyhow::{Context, anyhow, bail, ensure};
 use link_core::release::{self, Release};
 use link_format::{
     Done, Exit, Fields, Foreign, Note, Out, Path as Shown, Product, Question, Refuser, Report,
@@ -23,7 +23,7 @@ use crate::{failed, lnk_command};
 pub const KNOWN_LIST: &str = link_core::docs!("more/modules/install");
 
 /// The modules added from outside Link, pinned in this machine's
-/// settings (`~/Link/Safe/settings.toml`), and the programs noted once in Hidden.
+/// settings (`~/Link/Safe/Link/settings.toml`), and the programs noted once in Hidden.
 #[derive(Debug, Default)]
 pub struct Pinned {
     /// Each module added from outside Link, by name.
@@ -125,16 +125,22 @@ fn latest_in(source: &str, named: Option<&str>) -> anyhow::Result<release::Sourc
 }
 
 /// The one module a release holds for this machine: `name` of
-/// `lnk-<name>-<target>.tar.gz`.
+/// `lnk-<name>-<target>.tar.zst`.
 fn module_in(release: &Release) -> anyhow::Result<String> {
-    let suffix = format!("-{}.tar.gz", release::target()?);
+    let suffix = format!(
+        "-{}{}",
+        release::target()?,
+        release::archive::Packing::Zstd.suffix()
+    );
     let names: Vec<&str> = release
         .assets()
         .filter_map(|a| a.strip_prefix("lnk-")?.strip_suffix(suffix.as_str()))
         .collect();
     match names.as_slice() {
         [one] => Ok(one.to_string()),
-        [] => bail!("its release holds no lnk module for this machine ({suffix})"),
+        [] => Err(link_format::refused(anyhow!(
+            "its release holds no lnk module for this machine ({suffix})"
+        ))),
         more => bail!(
             "its release holds more than one module ({}); lnk adds one at a time",
             link_format::clean(&more.join(", "))
@@ -317,9 +323,10 @@ pub async fn add(
             Product::new(format!("lnk-{name}")),
             Product::new(source.as_str())
         ));
-        let archive = release.get(&release::program_asset(&name)?).await?;
+        let asset = release::program_asset(&name)?;
+        let archive = release.get(&asset).await?;
         drop(wait);
-        release::unpack(&archive, &work)?;
+        release::unpack(&archive, &asset, &work)?;
         let program = work.join(format!("lnk-{name}"));
         ensure!(
             program.symlink_metadata().is_ok_and(|m| m.is_file()),
@@ -405,11 +412,11 @@ fn replaces(
     if !installed.exists() {
         return Ok(Some(version));
     }
-    let old = crate::version_of(installed).ok().with_context(|| {
-        format!(
+    let old = crate::version_of(installed).ok().ok_or_else(|| {
+        link_format::refused(anyhow!(
             "the installed lnk-{name} says no version lnk can compare, so lnk can't tell \
              whether {version} is newer: lnk module remove {name}, then add it again"
-        )
+        ))
     })?;
     Ok((version > old).then_some(version))
 }
@@ -543,8 +550,9 @@ async fn upgrade_one(
     let work = dir.join(format!("lnk-upgrade-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&work)?;
     let result = async {
-        let archive = release.get(&release::program_asset(name)?).await?;
-        release::unpack(&archive, &work)?;
+        let asset = release::program_asset(name)?;
+        let archive = release.get(&asset).await?;
+        release::unpack(&archive, &asset, &work)?;
         let new = work.join(format!("lnk-{name}"));
         ensure!(
             new.symlink_metadata().is_ok_and(|m| m.is_file()),

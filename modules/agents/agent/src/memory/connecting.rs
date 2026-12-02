@@ -4,6 +4,7 @@
 
 use super::engine::{Network, Port};
 use super::*;
+use anyhow::anyhow;
 use link_format::WithinExt;
 use link_memory_tool_contract::declared::{Agent, Agents, MemoryServeManyArgs};
 
@@ -21,7 +22,9 @@ pub fn connect(dir: &Path, key: &str) -> anyhow::Result<()> {
         .within(format!("no memory service in {}", dir.display()))?;
     let stamps = stamps(dir)?;
     if !stamps.contains_key(key) {
-        bail!("no memory of agent {key} here: lnk agent memory start sets it up");
+        return Err(link_format::refused(anyhow!(
+            "no memory of agent {key} here: lnk agent memory start sets it up"
+        )));
     }
     let generation = current_generation(dir, stamps)?;
     let socket = socket_name(&generation);
@@ -611,7 +614,7 @@ mod tests {
                 .unwrap()
                 .resolve(&Default::default()),
             socket: dir.join("h/link-store.sock"),
-            own: dir.join("f"),
+            data: dir.join("f"),
             write: Vec::new(),
             memory: Vec::new(),
         };

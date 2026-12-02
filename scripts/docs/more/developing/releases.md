@@ -93,11 +93,13 @@ Additional jobs check the sandbox on the release's supported Linux architectures
 
 Publishes when the workspace version has no release yet. It makes
 `v<version>`, the latest release of `so-local/link-releases`, with one
-archive per program and platform (`lnk-core-<target>` and
-`lnk-<module>-<target>`) for macOS and Linux, each on arm64 and x86_64,
+archive per program and platform for macOS and Linux, each on arm64 and x86_64,
 with Linux arm64 built on GitHub's arm64 runner, all under one signed
 `SHA256SUMS`. It's the [`link` bundle](../../../../modules/tooling/bundle/docs/tooling/bundle/README.md#link),
 built by [`lnk bundle`](../../../../modules/tooling/bundle/docs/tooling/bundle/README.md#bundle) [through `bundle.yml`](#built-a-target-per-runner).
+`lnk` comes as `lnk-core-<target>.tar.gz` and each module as
+`lnk-<module>-<target>.tar.zst`, the [archives](../../../../core/framework/docs/more/modules/installation/releases.md#archives)
+`lnk` reads.
 
 ### Its agents
 
@@ -407,16 +409,16 @@ A box can't read a bucket with your login, or a folder here, so `lnk
 box create` copies the release it installs to the box first: its signed
 `SHA256SUMS` and signature, `VERSION`, `install.sh`, and every archive
 for the box's processor, each checked against the signed sums, to
-`~/.lnk/safe/releases/download/v<version>` there.
+`~/.lnk/safe/link/releases/download/v<version>` there.
 
 ### Reading the copy
 
 The box installs from that copy, checking each signature again, and
 every `lnk` that [`lnk box run`](../../../../modules/compute/box/docs/services/boxes/ssh.md#run-lnk-on-a-box) runs there reads it as
-`LNK_RELEASES_URL=file://$HOME/.lnk/safe/releases`. An `lnk` run on the
-box itself follows the copy too, with nothing set: when
+`LNK_RELEASES_URL=file://$HOME/.lnk/safe/link/releases`. An `lnk` run on the
+box itself follows the copy too: when
 `LNK_RELEASES_URL` names nothing and `lnk` runs from no bundle, it
-follows `~/.lnk/safe/releases` while that holds the signed sums of its
+follows `~/.lnk/safe/link/releases` while that holds the signed sums of its
 own version (`release::Followed::Copy`). It holds the version the box
 was made with, so `lnk upgrade --check` there says there's no later
 release in it to check for; a box for another version is made again.

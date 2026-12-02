@@ -11,7 +11,7 @@ fn events_are_numbered_one_after_another() {
     let main = Agent::new("main").unwrap();
     let thread = Thread::new("telegram:42").unwrap();
     store.append(&main, &thread, &said(1, "Hi"), &[]).unwrap();
-    let folder = root.join("main/own/chats/telegram-42");
+    let folder = root.join("main/data/chats/telegram-42");
     let log = std::fs::read(folder.join(LOG)).unwrap();
     let mut planted = log.clone();
     planted.extend(serde_json::to_vec(&said(u64::MAX, "planted")).unwrap());
@@ -46,13 +46,20 @@ fn a_conversation_is_one_file() {
     for seq in 1..=100 {
         store.append(&main, &thread, &said(seq, "ok"), &[]).unwrap();
     }
-    let folder = root.join("main/own/chats/telegram-42");
+    let folder = root.join("main/data/chats/telegram-42");
     let mut names: Vec<_> = std::fs::read_dir(&folder)
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .collect();
     names.sort();
-    assert_eq!(names, [MARKDOWN, LOG]);
+    // Its events alone in the agent's data: its copy is in its own
+    // folder.
+    assert_eq!(names, [LOG]);
+    assert!(
+        root.join("main/own/chats/telegram-42")
+            .join(MARKDOWN)
+            .is_file()
+    );
     let log = std::fs::read_to_string(folder.join(LOG)).unwrap();
     assert_eq!(log.lines().count(), 100);
     assert!(log.starts_with(r#"{"seq":1,"#), "{log}");
@@ -68,7 +75,7 @@ fn a_line_cut_short_is_no_event() {
     let main = Agent::new("main").unwrap();
     let thread = Thread::new("telegram:42").unwrap();
     store.append(&main, &thread, &said(1, "Hi"), &[]).unwrap();
-    let path = root.join("main/own/chats/telegram-42").join(LOG);
+    let path = root.join("main/data/chats/telegram-42").join(LOG);
     let mut file = std::fs::OpenOptions::new()
         .append(true)
         .open(&path)
@@ -111,7 +118,7 @@ fn a_read_from_a_number_reads_only_from_there() {
     }
     assert!(store.read_from(&main, &thread, 401).unwrap().is_empty());
     // A line cut short at the end is no event yet, wherever it's cut.
-    let log = root.join("main/own/chats/telegram-42").join(LOG);
+    let log = root.join("main/data/chats/telegram-42").join(LOG);
     let kept = std::fs::read(&log).unwrap();
     for cut in [r#"{"se"#, r#"{"seq":401,"ro"#] {
         std::fs::write(&log, [&kept[..], cut.as_bytes()].concat()).unwrap();
@@ -144,7 +151,7 @@ fn a_conversation_is_its_events_in_order() {
     assert_eq!(texts.first(), Some(&"m1"));
     assert_eq!(texts.last(), Some(&"m11"));
     assert_eq!(texts.len(), 11);
-    let folder = root.join("main/own/chats/telegram-42");
+    let folder = root.join("main/data/chats/telegram-42");
     let log = std::fs::read_to_string(folder.join(LOG)).unwrap();
     assert_eq!(log.lines().count(), 11);
     // Never rewritten: a number taken is refused, and the event kept.
@@ -153,8 +160,10 @@ fn a_conversation_is_its_events_in_order() {
         .unwrap_err();
     assert!(err.to_string().contains("another turn came first"), "{err}");
     assert_eq!(store.read(&main, &thread).unwrap()[2].text, "m3");
-    // The copy for people follows the events, once they're answered.
-    let md = std::fs::read_to_string(folder.join(MARKDOWN)).unwrap();
+    // The copy for people, in the agent's own folder, follows the events,
+    // once they're answered.
+    let copy = root.join("main/own/chats/telegram-42");
+    let md = std::fs::read_to_string(copy.join(MARKDOWN)).unwrap();
     assert!(!md.contains("m11"), "{md}");
     let answer = Event {
         seq: 12,
@@ -163,8 +172,12 @@ fn a_conversation_is_its_events_in_order() {
         ..Event::default()
     };
     store.append(&main, &thread, &answer, &[]).unwrap();
-    let md = std::fs::read_to_string(folder.join(MARKDOWN)).unwrap();
+    let md = std::fs::read_to_string(copy.join(MARKDOWN)).unwrap();
     assert!(md.starts_with("# telegram:42\n"), "{md}");
+    assert!(
+        md.contains(link_store_contract::store::copy::GENERATED),
+        "{md}"
+    );
     assert!(md.contains("\n\nm11\n"), "{md}");
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -186,7 +199,7 @@ fn a_read_parses_only_what_was_added_since() {
             .append(&main, &thread, &said(seq, &text), &[])
             .unwrap();
     }
-    let log = root.join("main/own/chats/telegram-42").join(LOG);
+    let log = root.join("main/data/chats/telegram-42").join(LOG);
     let length = || std::fs::metadata(&log).unwrap().len();
     let parsed = |read: &dyn Fn() -> Vec<Event>| {
         let at = store.parsed();
@@ -297,7 +310,7 @@ fn a_repeated_message_is_found_reading_only_what_was_added() {
         .unwrap()
         .unwrap();
     assert_eq!(found.seq, 205);
-    let log = root.join("main/own/chats/task-1").join(LOG);
+    let log = root.join("main/data/chats/task-1").join(LOG);
     let added = std::fs::read(&log).unwrap().len() as u64 - read;
     assert_eq!(
         store.firsts.read() - read,

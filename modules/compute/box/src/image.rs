@@ -286,10 +286,12 @@ fn secrets(ip: &str) -> anyhow::Result<Vec<String>> {
 fn kept_secrets(ip: &str) -> anyhow::Result<Vec<String>> {
     let kept: link_core::uninstall::Kept = on_box(ip, "uninstall --parts --json")
         .and_then(|said| Ok(serde_json::from_value(said)?))
-        .within(
-            "the box's lnk didn't say what its modules keep (an lnk too early to say?): \
-             run lnk box run <box> -- upgrade first",
-        )?;
+        .map_err(|err| {
+            link_format::refused(anyhow::anyhow!(
+                "the box's lnk didn't say what its modules keep (an lnk too early to say?): \
+                 run lnk box run <box> -- upgrade first: {err:#}"
+            ))
+        })?;
     let script = held_script(&kept)?;
     let said = ssh::script_output(ip, &script)?;
     Ok(said
@@ -642,6 +644,7 @@ fn on_box(ip: &str, args: &str) -> anyhow::Result<serde_json::Value> {
 fn agents_on(ip: &str) -> anyhow::Result<Vec<serde_json::Value>> {
     let modules: Vec<link_core::modules::Listed> =
         serde_json::from_value(on_box(ip, "module list --json")?)
+            // Not a refusal: the box's lnk answered in a shape it shouldn't.
             .within("the box's lnk module list --json didn't list its modules")?;
     let harness = modules
         .iter()
@@ -652,6 +655,7 @@ fn agents_on(ip: &str) -> anyhow::Result<Vec<serde_json::Value>> {
     on_box(ip, "agent list --json --here")?["agents"]
         .as_array()
         .cloned()
+        // Not a refusal: the box's lnk answered in a shape it shouldn't.
         .within("the box's lnk agent list didn't list its agents")
 }
 
@@ -844,7 +848,7 @@ mod tests {
         put("app/node_modules/x/.npmrc", "_authToken=npm_theirs\n");
         put(".aws/config", "[default]\nregion = eu-west-2\n");
         // Link's own are its modules' to say (below).
-        put(".lnk/safe/installation.toml", "id = \"abc\"\n");
+        put(".lnk/safe/link/installation.toml", "id = \"abc\"\n");
         put(".lnk/safe/clouds/accounts.toml", "[[account]]\n");
         put(".lnk/safe/gcp/credentials/work.json", "{}");
         put(".lnk/safe/storage/rclone.conf", "[aws-x]\n");

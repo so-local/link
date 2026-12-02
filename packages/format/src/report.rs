@@ -393,35 +393,50 @@ impl std::fmt::Display for NotInstalled {
 
 impl std::error::Error for NotInstalled {}
 
-/// What a person gave, refused: a spec file or a flag that doesn't read.
-/// It reads as its cause did, line for line, and a report made from it
-/// is a usage error, never a fault of Link's to report ([`refused`]).
-#[derive(Debug)]
-pub struct Refused(pub anyhow::Error);
+/// What a person gave, refused, and the mark that says so: in
+/// `link-files`, so a package below this one marks its own refusals too.
+/// A report made from one is a usage error, never a fault of Link's.
+pub use link_files::{Refused, refused};
 
-impl std::fmt::Display for Refused {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
-
-impl std::error::Error for Refused {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        self.0.source()
-    }
-}
-
-/// `err`, marked as [`Refused`]: what the person gave, not Link.
-pub fn refused(err: anyhow::Error) -> anyhow::Error {
-    match err.chain().any(|c| c.is::<Refused>()) {
-        true => err,
-        false => anyhow::Error::new(Refused(err)),
+/// What a parent says when an `lnk` program it ran failed with `status`:
+/// `err`, made a refusal when the child's own exit says it refused (a
+/// usage error, a refusal, or a module not installed), so the parent
+/// ends as the child did and never offers an issue for the child's
+/// expected error. Any other failure stays the parent's to report.
+pub fn child_failed(status: std::process::ExitStatus, err: anyhow::Error) -> anyhow::Error {
+    let refusals = [Exit::Usage, Exit::Refused, Exit::NotInstalled].map(Exit::code);
+    match status.code().and_then(|code| u8::try_from(code).ok()) {
+        Some(code) if refusals.contains(&code) => refused(err),
+        _ => err,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A child that refused makes the parent's error a refusal; one that
+    /// failed otherwise, or was killed, leaves it the parent's.
+    #[cfg(unix)]
+    #[test]
+    fn a_childs_refusal_is_the_parents() {
+        use std::os::unix::process::ExitStatusExt;
+        let ended = |code: i32| std::process::ExitStatus::from_raw(code << 8);
+        let made = |status| {
+            Report::from(child_failed(
+                status,
+                anyhow::anyhow!("lnk box run failed (above)"),
+            ))
+        };
+        for code in [2, 3, 4] {
+            let report = made(ended(code));
+            assert!(!report.is_bug(), "{code}");
+            assert_eq!(report.exit, Exit::Usage, "{code}");
+        }
+        assert!(made(ended(1)).is_bug());
+        // Killed by a signal: no code at all.
+        assert!(made(std::process::ExitStatus::from_raw(9)).is_bug());
+    }
 
     /// A refusal of what a person gave ends as a usage error, its words
     /// and causes as they were, with no `lnk issue create` to report it.

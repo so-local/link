@@ -16,7 +16,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{bail, ensure};
+use anyhow::{anyhow, ensure};
 use link_format::WithinExt;
 use serde::{Deserialize, Serialize};
 
@@ -134,7 +134,7 @@ pub fn change_at(
     if let Some(parent) = file.parent() {
         link_files::create_private_dir(parent).within(format!("making {}", parent.display()))?;
     }
-    let _lock = link_files::lock_file(&file.with_extension("lock"))?;
+    let _lock = link_files::lock_of(file)?;
     let before = load(file)?.approvals;
     let mut approvals: Vec<Approval> = before
         .iter()
@@ -222,10 +222,10 @@ pub fn find<'a>(yours: &'a [Yours], text: &str) -> anyhow::Result<&'a Yours> {
     });
     match found {
         Some(found) => Ok(found),
-        None => bail!(
+        None => Err(link_format::refused(anyhow!(
             "no secret {} is kept here: lnk secret list lists them",
             link_format::clean(text)
-        ),
+        ))),
     }
 }
 

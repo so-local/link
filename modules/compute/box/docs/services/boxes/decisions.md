@@ -218,8 +218,9 @@ relay, keeps the only record: lose your computer, keep your boxes.
 
 ### What happens when several `lnk box` commands run at once?
 
-Each change is read, made and saved under a lock (an empty `*.lock`
-file in `~/.lnk/safe/boxes`), held only while it's saved, not for the
+Each change is read, made and saved under the
+[writer lock](../../../../../../packages/files/docs/more/libraries/files/files/upgrades.md#writer-locks)
+of `boxes.toml`, in the runtime folder, held only while it's saved, not for the
 whole command: a `start` takes minutes, and `lnk box list` in another
 terminal shouldn't wait for it. Each command reads `boxes.toml` again
 just before it changes it, and changes only its own box. A `start`

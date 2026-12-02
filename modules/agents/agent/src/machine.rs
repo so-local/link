@@ -359,6 +359,9 @@ pub(crate) fn routed(
         | Command::AgentMigrate(_)
         | Command::AgentRestore(_)
         | Command::AgentReceive(_) => None,
+        // The machine's default, not one agent's: an agent that moved away
+        // from here never takes it in its guest.
+        Command::AgentRoute(given) if given.default => None,
         // A named agent may live only in its guest, with no settings here.
         // Unnamed, a command naming no single agent has no captured
         // placement; its own lookup says why.

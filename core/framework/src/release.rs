@@ -138,6 +138,7 @@ pub const TEST_SIGNERS: &str = "LNK_TEST_RELEASE_SIGNERS";
 /// The keys this `lnk` trusts to sign what it installs: [`TRUSTED_SIGNERS`],
 /// and in a debug build, a test's own ([`TEST_SIGNERS`]).
 pub mod advisories;
+pub mod archive;
 
 pub fn trusted_signers() -> String {
     // Compiled into a debug build alone: a release never reads it.
@@ -307,10 +308,11 @@ pub fn target() -> anyhow::Result<&'static str> {
     })
 }
 
-/// The archive with one program, for this machine: `core` (`lnk` itself)
-/// or a module (`tunnel` holds `lnk-example`).
+/// The archive with one program, for this machine: `core` (`lnk` itself,
+/// a `.tar.gz`) or a module (`tunnel` holds `lnk-example`, a `.tar.zst`),
+/// as [`archive::asset`] names it.
 pub fn program_asset(program: &str) -> anyhow::Result<String> {
-    Ok(format!("lnk-{program}-{}.tar.gz", target()?))
+    Ok(archive::asset(program, target()?))
 }
 
 /// A release whose checksum list is signed by a trusted key: every archive
@@ -539,20 +541,10 @@ pub async fn download(base: &str, asset: &str, signers: &str) -> anyhow::Result<
     })
 }
 
-/// Unpacks a `.tar.gz` archive into `dir`.
-pub fn unpack(archive: &[u8], dir: &std::path::Path) -> anyhow::Result<()> {
-    let path = dir.join("archive.tar.gz");
-    std::fs::write(&path, archive)?;
-    let status = link_secretive::process::command("tar")
-        .arg("-xzf")
-        .arg(&path)
-        .arg("-C")
-        .arg(dir)
-        .status()
-        .within("running tar")?;
-    let _ = std::fs::remove_file(&path);
-    ensure!(status.success(), "could not unpack the archive");
-    Ok(())
+/// Unpacks `archive`, the release asset named `asset`, into `dir`,
+/// packed as its name says ([`archive::Packing::of_asset`]).
+pub fn unpack(archive: &[u8], asset: &str, dir: &std::path::Path) -> anyhow::Result<()> {
+    archive::unpack(archive, archive::Packing::of_asset(asset)?, dir)
 }
 
 /// Moves the unpacked program `new` over `path`: a rename, atomic and safe

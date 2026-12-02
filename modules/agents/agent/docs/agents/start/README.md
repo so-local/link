@@ -22,6 +22,14 @@ model on your computer. Local inference uses that computer's resources.
 A hosted model needs a key from Anthropic, OpenAI, or OpenRouter, and the
 provider bills you.
 
+### Install What a Start Needs
+
+A start installs only what your agent runs, in one go. That is its
+harness and the modules of the tools its specification turns on that
+aren't here yet. Starter's are Link Harness, Link File, Link Scheduler,
+and Link MCP. A messaging app's module comes with `lnk agent connect`,
+and a cloud's with `lnk agent move`.
+
 ### Add Cloud Services for Your Agent
 
 [Cloud](../../../../../../docs/services/README.md) connects your own clouds,
@@ -45,7 +53,7 @@ lnk agent start --model.default local/qwen3
 
 ### Answer the First-Start Questions
 
-The first start installs the harness. Then it asks which model your agent
+The first start asks which model your agent
 thinks with. An agent you create blank also asks which folder it works
 in and which of Local Link's tools it gets, since an archive's agent
 comes with its own. Memory is picked unless you say otherwise. Web asks for a

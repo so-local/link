@@ -150,7 +150,8 @@ case "$1 $2 $3" in
     [ -e '{root}/lost-b1' ] && b1=''
     echo '['"$b1"'{{"name": "b2", "account": "gcp", "state": "stopped", "resource": "box:p8r2c4n6w0zt", "created": 2}}, {{"name": "old", "account": "gcp", "state": "running", "created": 1}}'"$new"']' ;;
   # No box here is a managed VM guest: each keeps its own networking.
-  "box machine "*|"box machine") cat >/dev/null; echo '{{"version": 1, "result": {{"Ok": {{"kind": "not-managed"}}}}}}' ;;
+  # A box made with lnk alone has no box module to ask.
+  "box machine "*|"box machine") cat >/dev/null; [ -e '{root}/no-box-module' ] && exit 4; echo '{{"version": 1, "result": {{"Ok": {{"kind": "not-managed"}}}}}}' ;;
   "cloud list --json") echo '[{{"name": "aws"}}, {{"name": "gcp"}}, {{"name": "azure"}}, {{"name": "host"}}]' ;;
   "cloud env host") echo '{{"name": "host", "kind": "agent-place-fixture", "place": "", "env": {{"LNK_AGENT_PLACE_FIXTURE": "{root}/host"}}}}' ;;
   "box create --cloud")
@@ -158,13 +159,17 @@ case "$1 $2 $3" in
       azure) echo "$*" >> '{root}/started' ;;
       aws) echo "$*" >> '{root}/started-aws' ;;
     esac ;;
+  # A box deleted: gone from the list.
+  "box delete azure-1") echo "$*" >> '{root}/deleted'; rm -f '{root}/started' ;;
+  "box delete "*) echo "$*" >> '{root}/deleted' ;;
   "box run b1"|"box run azure-1"|"box run c1"|"box run aws-2")
     echo "$*" >> '{root}/ran-there'
     # b1 lost, or there but not answering (dark).
     [ "$3" = b1 ] && {{ [ -e '{root}/lost-b1' ] || [ -e '{root}/dark-b1' ]; }} && exit 255
     shift 4
     case "$1 $2" in
-      "module add"|"sandbox check") echo "$*" >> '{root}/readied' ;;
+      # Ctrl-C, as the box is made ready.
+      "module add"|"sandbox check") echo "$*" >> '{root}/readied'; if [ -e '{root}/stop-at-ready' ]; then rm '{root}/stop-at-ready'; kill -INT $PPID; [ -e '{root}/stop-twice' ] && sleep 1 && kill -INT $PPID; fi; : ;;
       *) [ "$1" = agent ] && shift
          case "$*" in *"show --json"*)
            [ -e '{root}/never-answers-b1' ] && exit 1
@@ -214,13 +219,13 @@ case "$1 $2 $3" in
   "storage restore --owner")
     IFS= read -r password; printf '%s\n' "$password" > '{root}/restored-with'
     echo "$*" > '{root}/restored'
-    mkdir -p "$6/Backups" && cp '{root}/backup.tar' "$6/Backups/heron.tar" && cp '{root}/backup.tar' "$6/Backups/box.tar" && echo pulled > "$6/notes.txt" && {{ [ ! -f '{root}/own.tar' ] || cp '{root}/own.tar' "$6/Backups/Agent.tar"; }}
+    mkdir -p "$6/Backups" && cp '{root}/backup.tar' "$6/Backups/heron.tar" && cp '{root}/backup.tar' "$6/Backups/box.tar" && echo pulled > "$6/notes.txt" && {{ [ ! -f '{root}/own.tar' ] || cp '{root}/own.tar' "$6/Backups/Agent.tar"; }} && {{ [ ! -f '{root}/data.tar' ] || cp '{root}/data.tar' "$6/Backups/Data.tar"; }}
     echo '{{"owner": "agent:{ID}", "buckets": {{"aws": "local-link-k3v9q2x7m1ab"}}}}' ;;
   "storage find --owner") echo '[{{"cloud": "aws", "bucket": "local-link-k3v9q2x7m1ab", "place": "eu-west-1", "owner": "agent:{ID}", "name": "main"}}]' ;;
   "storage pull --replace")
     # Storage refuses an owner's folder while its owner runs.
     if [ -e '{root}/running' ] && [ ! -e '{root}/stopped' ]; then echo 'its owner is running' >&2; exit 1; fi
-    cp '{root}/backup.tar' "$4" && {{ [ -z "$5" ] || [ ! -f '{root}/own.tar' ] || cp '{root}/own.tar' "$5"; }} && echo "$*" >> '{root}/pulled' ;;
+    cp '{root}/backup.tar' "$4" && {{ [ -z "$5" ] || [ ! -f '{root}/own.tar' ] || cp '{root}/own.tar' "$5"; }} && {{ [ -z "$6" ] || [ ! -f '{root}/data.tar' ] || cp '{root}/data.tar' "$6"; }} && echo "$*" >> '{root}/pulled' ;;
   "storage pull "*) mkdir -p "$3/Backups" && cp '{root}/backup.tar' "$3/Backups/fake.tar" && echo pulled > "$3/notes.txt" ;;
   "module add storage"|"module add box"|"module add cloud")
     echo "$*" >> '{root}/added'; ln -s '{built}'/lnk-$3 '{alone}'/lnk-$3 ;;
@@ -252,6 +257,19 @@ esac"#,
             alone,
             runtimes,
         }
+    }
+
+    /// The lock of `file` as `lnk-agent` here takes it, in this
+    /// machine's runtime folder, its folder made: a test holds it, or
+    /// plants something in its place.
+    fn lock_here(&self, file: &Path) -> PathBuf {
+        let runtime = self
+            .runtimes
+            .join("here")
+            .join(&link_files::layout::LAYOUT.runtime_root.folder);
+        let lock = link_files::lock_path_in(&runtime, file).unwrap();
+        std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+        lock
     }
 
     fn lnk_agent(&self, args: &[&str]) -> Output {
@@ -396,8 +414,7 @@ fn every_file(files: &Path) -> std::collections::BTreeMap<String, String> {
     found
 }
 
-/// An agent here with files, a conversation kept in its Home as an
-/// earlier release kept it (it hasn't started since), and memory its
+/// An agent here with files, a conversation in its data, and memory its
 /// harness keeps.
 fn an_agent_with_files(world: &World) {
     an_agent_here(world);
@@ -407,7 +424,7 @@ fn an_agent_with_files(world: &World) {
     write(
         &world
             .here
-            .join("Link/Agents/main/agent/chats/telegram-42/events.jsonl"),
+            .join(".lnk/data/agents/main/chats/telegram-42/events.jsonl"),
         "{\"seq\":1,\"event\":1}\n",
     );
     write(&world.agent(&world.here).join("memory/first"), "remembered");

@@ -271,13 +271,15 @@ pub fn stop_bridge(agent: &str) -> anyhow::Result<()> {
 /// --foreground`), so other commands can tell it's running.
 pub fn foreground_lock(agent: &str) -> anyhow::Result<std::fs::File> {
     link_files::try_installation_dir()?;
-    let dir = crate::settings::config_of(agent);
-    link_files::create_private_dir(&dir)?;
+    let path = foreground(agent)?;
+    if let Some(dir) = path.parent() {
+        link_files::create_private_dir(dir)?;
+    }
     let lock = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(dir.join("foreground.lock"))?;
+        .open(path)?;
     lock.try_lock()
         .map_err(|_| anyhow::anyhow!("your agent is already running in another terminal"))?;
     // Its process, for `lnk agent list --json` (`processes`).
@@ -289,8 +291,14 @@ pub fn foreground_lock(agent: &str) -> anyhow::Result<std::fs::File> {
 /// Whether agent `agent` runs in the foreground somewhere
 /// ([`foreground_lock`]).
 pub fn foreground_running(agent: &str) -> bool {
-    link_files::try_installation_dir().is_ok()
-        && locked(&crate::settings::config_of(agent).join("foreground.lock"))
+    link_files::try_installation_dir().is_ok() && foreground(agent).is_ok_and(|lock| locked(&lock))
+}
+
+/// Where [`foreground_lock`] is: the lock of agent `agent`'s run in a
+/// terminal, in the runtime folder ([`link_files::lock_path`]), holding
+/// its process's ID.
+fn foreground(agent: &str) -> anyhow::Result<std::path::PathBuf> {
+    link_files::lock_path(&crate::settings::config_of(agent).join("foreground"))
 }
 
 /// Its service's and its connections' service's main processes, those
@@ -339,8 +347,10 @@ pub fn processes_each(agents: &[String]) -> Vec<serde_json::Value> {
 /// group, so what the bridge runs is measured with the agent.
 fn processes_of(agent: &str, main: Option<u32>, bridge: Option<u32>) -> serde_json::Value {
     let mut pids: Vec<u32> = main.into_iter().chain(bridge).collect();
-    let lock = crate::settings::config_of(agent).join("foreground.lock");
-    if link_files::try_installation_dir().is_ok() && locked(&lock) {
+    if let Ok(lock) = foreground(agent)
+        && link_files::try_installation_dir().is_ok()
+        && locked(&lock)
+    {
         let pid = std::fs::read_to_string(&lock).ok();
         pids.extend(pid.and_then(|p| p.trim().parse::<u32>().ok()));
     }
@@ -372,10 +382,10 @@ fn own_group(pid: u32, unit: &str) -> Option<String> {
     reason = "polls a stopping agent until it ends"
 )]
 pub fn stop_foreground(agent: &str) -> anyhow::Result<bool> {
-    let lock = crate::settings::config_of(agent).join("foreground.lock");
     if !foreground_running(agent) {
         return Ok(false);
     }
+    let lock = foreground(agent)?;
     let pid = std::fs::read_to_string(&lock)
         .ok()
         .and_then(|p| p.trim().parse::<i32>().ok())

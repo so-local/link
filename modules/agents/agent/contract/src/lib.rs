@@ -32,7 +32,7 @@ pub fn actions() -> link_component::actions::Actions {
 
 /// The folders every sandbox hides are the sandbox's: an agent's is one
 /// of them.
-pub use link_sandbox_contract::{agents_dir, archive_dir, hidden_dirs, teams_dir};
+pub use link_sandbox_contract::{agent_data_dir, agents_dir, archive_dir, hidden_dirs, teams_dir};
 
 pub mod namespace;
 

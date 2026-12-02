@@ -65,7 +65,7 @@ minute after a `lnk box run`.
 What `lnk box create` writes on a box, and what its users and workers
 need there.
 
-### `~/.lnk/safe/installation.toml`
+### `~/.lnk/safe/link/installation.toml`
 
 Its installation ID and name, written by `lnk box create` (`installation_script`),
 keeping an ID the box already has.

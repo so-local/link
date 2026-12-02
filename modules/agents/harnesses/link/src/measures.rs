@@ -272,6 +272,7 @@ mod tests {
             Folder {
                 home: root.join("files"),
                 agent: root.join("own"),
+                data: root.join("data"),
             },
         );
         let store: Arc<dyn Store> = Arc::new(Files::new(agents));

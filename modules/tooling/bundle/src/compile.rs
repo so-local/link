@@ -210,29 +210,52 @@ fn says_its_build(build: Build, said: &str) -> bool {
     core.trusts().is_some_and(|trusts| line.trim() == trusts)
 }
 
-/// `built` packed alone in its archive in `dist`, under its own name.
+/// `built` packed alone in its archive in `dist`, under its own name:
+/// `lnk` gzip's, every other program zstd's ([`crate::asset`]).
 pub fn pack(built: &Path, program: &str, target: &str, dist: &Path) -> anyhow::Result<String> {
+    use link_core::release::archive;
     let asset = crate::asset(program, target);
-    let dir = built.parent().context("a built program has a folder")?;
-    let name = built
-        .file_name()
-        .context("a built program has a name")?
-        .to_string_lossy();
-    crate::run(
-        "tar",
-        &[
-            // A Mac's tar would otherwise add its files' extended
-            // attributes, which Linux's tar warns of on every install.
-            "--no-xattrs",
-            "-czf",
-            &dist.join(&asset).to_string_lossy(),
-            "-C",
-            &dir.to_string_lossy(),
-            &name,
-        ],
-        dist,
-    )?;
+    archive::pack(
+        built,
+        archive::Packing::of(crate::id(program)),
+        &dist.join(&asset),
+    )
+    .with_context(|| format!("packing {asset}"))?;
     Ok(asset)
+}
+
+/// Each of `built` (a program's file and its name) packed as [`pack`]
+/// packs it, on as many threads as this computer has processors, since
+/// zstd's level takes seconds a program. Their assets, in order.
+pub fn pack_all(built: &[(&Path, &str)], target: &str, dist: &Path) -> anyhow::Result<Vec<String>> {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut packed: Vec<Option<anyhow::Result<String>>> = built.iter().map(|_| None).collect();
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads.min(built.len()))
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut done = Vec::new();
+                    loop {
+                        let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some((file, program)) = built.get(at) else {
+                            return done;
+                        };
+                        done.push((at, pack(file, program, target, dist)));
+                    }
+                })
+            })
+            .collect();
+        for worker in workers {
+            for (at, result) in worker.join().expect("a packing thread panicked") {
+                packed[at] = Some(result);
+            }
+        }
+    });
+    packed
+        .into_iter()
+        .map(|result| result.expect("every program is packed"))
+        .collect()
 }
 
 /// Whether `cargo zigbuild` runs here, so a cross build's failure is
@@ -250,6 +273,32 @@ fn zigbuild_installed() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn programs_pack_together_in_order() {
+        let dir = link_test_kit::temp::TempDir::new("bundle-pack-all");
+        let names = ["lnk", "lnk-agent", "lnk-sandbox", "lnk-model", "lnk-mcp"];
+        let files: Vec<PathBuf> = names
+            .iter()
+            .map(|name| {
+                let file = dir.path().join(name);
+                std::fs::write(&file, format!("the program {name}")).unwrap();
+                file
+            })
+            .collect();
+        let built: Vec<(&Path, &str)> = files.iter().map(PathBuf::as_path).zip(names).collect();
+        let t = "x86_64-unknown-linux-musl";
+        let assets = pack_all(&built, t, dir.path()).unwrap();
+        let wanted: Vec<String> = names.iter().map(|n| crate::asset(n, t)).collect();
+        assert_eq!(assets, wanted);
+        assert!(assets[0].ends_with(".tar.gz") && assets[1].ends_with(".tar.zst"));
+        for asset in &assets {
+            assert!(dir.path().join(asset).is_file(), "{asset}");
+        }
+        // One that can't be packed fails the whole set.
+        let missing = dir.path().join("lnk-missing");
+        assert!(pack_all(&[(missing.as_path(), "lnk-missing")], t, dir.path()).is_err());
+    }
 
     #[test]
     fn each_workspace_builds_its_programs_together_in_order() {

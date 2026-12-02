@@ -658,6 +658,8 @@ checks = ["one_task"]
 [actions."sandbox.sandbox.workers".args]
 configure = { type = "boolean", description = "Root's configuration input, from the installer" }
 install = { type = "boolean", description = "Install the launcher for this box's controller" }
+uninstall = { type = "boolean", description = "Remove the launcher, its boot service and its sudoers rule, keeping the worker ID counter so no ID is ever reused" }
+deconfigure = { type = "boolean", description = "Root's half of --uninstall, from the uninstaller" }
 reap = { type = "boolean", description = "Clean interrupted worker identities, as root" }
 yes = { x-link-cli = { shared = "yes" } }
 

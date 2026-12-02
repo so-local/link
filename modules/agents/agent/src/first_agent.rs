@@ -66,12 +66,7 @@ fn thing(folders: &ThingFolders) -> link_archive_contract::Thing {
         folders: folders
             .folders
             .iter()
-            .map(|(home, path)| {
-                (
-                    link_files::layout::map::Entry::Home(*home).name(),
-                    path.clone(),
-                )
-            })
+            .map(|(entry, path)| (entry.name(), path.clone()))
             .collect(),
     }
 }

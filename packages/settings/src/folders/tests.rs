@@ -118,7 +118,7 @@ fn a_moved_folder_is_lost_until_pointed_at_then_found_by_its_relative_place() {
     assert!(point_in(&home, &home.join(".lnk"), &home.join("Link")).is_err());
     std::fs::remove_dir(home.join("Link")).unwrap();
     point_in(&home, &home.join(".lnk"), &home.join("Documents/Link")).unwrap();
-    let map = std::fs::read_to_string(home.join(".lnk/safe/map.toml")).unwrap();
+    let map = std::fs::read_to_string(home.join(".lnk/safe/link/map.toml")).unwrap();
     assert!(map.contains("link = \"Documents/Link\""), "{map}");
     assert!(!map.contains(home.to_str().unwrap()), "{map}");
     assert_eq!(

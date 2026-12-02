@@ -1,6 +1,6 @@
 //! Model protocol client and provider mappings shared by the bridge and standalone callers.
 use super::*;
-use anyhow::bail;
+use anyhow::{anyhow, bail};
 use link_format::WithinExt;
 use serde_json::json;
 use std::time::Instant;
@@ -106,10 +106,10 @@ pub async fn answer_within(
     first: Option<std::time::Duration>,
 ) -> anyhow::Result<Answered> {
     let Some(name) = model.name.clone() else {
-        bail!(
+        return Err(link_format::refused(anyhow!(
             "no model named for {} (lnk agent start --model.default)",
             model.provider
-        );
+        )));
     };
     let anthropic = model.provider == "anthropic";
     let (url, body) = if anthropic {

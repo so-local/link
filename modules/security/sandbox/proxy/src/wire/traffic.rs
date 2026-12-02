@@ -127,11 +127,17 @@ pub fn end_traffic() {
     wake();
 }
 
-/// Where proxies keep what they carried, in `dir` ([`dir()`]): a file a
-/// proxy, `<pid>.json` by its process, read only by [`traffic`] (`lnk
-/// sandbox show --json`, which the measure module reads).
-pub(super) fn traffic_dir(dir: &Path) -> PathBuf {
-    link_sandbox_client::traffic_dir(dir)
+/// Where proxies keep what they carried: a file a proxy, `<pid>.json` by
+/// its process, read only by [`traffic`] (`lnk sandbox show --json`,
+/// which the measure module reads), in the runtime folder.
+pub fn traffic_dir() -> anyhow::Result<PathBuf> {
+    link_sandbox_client::traffic_dir()
+}
+
+/// [`traffic_dir`]'s place for a wire in `dir` alone, a test's
+/// ([`Wire::new`]).
+pub fn traffic_in(dir: &Path) -> PathBuf {
+    dir.join("traffic")
 }
 
 /// Writes what this process's proxy carries for `wire`'s sandbox to
@@ -142,9 +148,9 @@ pub(super) fn traffic_dir(dir: &Path) -> PathBuf {
 pub fn keep_traffic(wire: &Wire) {
     // Sweep snapshots left by a killed predecessor when their owner
     // next starts. Observers never remove another component's state.
-    let _ = traffic(&wire.dir);
+    let _ = traffic(&wire.traffic);
     let (dir, sandbox, pid) = (
-        traffic_dir(&wire.dir),
+        wire.traffic.clone(),
         wire.sandbox.clone(),
         std::process::id(),
     );
@@ -219,10 +225,10 @@ pub fn keep_traffic(wire: &Wire) {
     thread.thread().unpark();
 }
 
-/// What each running proxy has carried, by the files in `dir`'s
-/// `traffic/`; those of proxies gone are deleted.
+/// What each running proxy has carried, by the files in `dir`
+/// ([`traffic_dir`]); those of proxies gone are deleted.
 pub fn traffic(dir: &Path) -> Vec<Traffic> {
-    let read = link_measure_contract::client::traffic::read(&traffic_dir(dir));
+    let read = link_measure_contract::client::traffic::read(dir);
     // Cleanup remains with the publisher, never the measure reader.
     for path in read.stale {
         let _ = std::fs::remove_file(path);

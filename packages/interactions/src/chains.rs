@@ -123,8 +123,9 @@ impl Chains {
         link_files::create_private_dir(&dir)
             .with_context(|| format!("creating {}", dir.display()))?;
         let name = link_digest::sha256(thread.as_bytes());
-        let lock = link_files::lock_file(&dir.join(format!("{name}.lock")))?;
-        Ok((dir.join(format!("{name}.json")), lock))
+        let path = dir.join(format!("{name}.json"));
+        let lock = link_files::lock_of(&path)?;
+        Ok((path, lock))
     }
 }
 

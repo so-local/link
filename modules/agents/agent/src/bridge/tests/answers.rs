@@ -589,6 +589,10 @@ fn slow_harness(
         .endpoint
 }
 
+/// The testing kit's output, observed while a chat writes to it, shows
+/// an answer as a pipe does.
+impl crate::chat::Screen for link_test_kit::io::ObservedOutput {}
+
 /// Ctrl-C stops waiting for an answer, as much of it shown as came;
 /// the next message, joining the turn still running, is answered by
 /// that turn's answer once its harness keeps it.

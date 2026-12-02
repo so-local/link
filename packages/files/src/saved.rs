@@ -79,8 +79,8 @@ fn write_private<T: Specification>(path: &Path, value: &T) -> anyhow::Result<()>
         .with_context(|| format!("writing {}", path.display()))
 }
 
-/// The writer lock of the saved file at `path`, held: `<its name>.lock`
-/// beside it, which each of its writers holds while it reads, changes
+/// The writer lock of the saved file at `path`, held: its lock in the
+/// runtime folder ([`crate::lock_path`]), which each of its writers holds while it reads, changes
 /// and writes the file back, and an upgrade while it converts it.
 pub struct Held {
     path: PathBuf,
@@ -94,35 +94,10 @@ impl Held {
     }
 }
 
-/// The path of the writer lock of the saved file at `path`.
-fn lock_path(path: &Path) -> anyhow::Result<PathBuf> {
-    let mut name = path
-        .file_name()
-        .with_context(|| format!("{} names no file", path.display()))?
-        .to_os_string();
-    name.push(".lock");
-    Ok(path.with_file_name(name))
-}
-
 /// The writer lock of the saved file at `path`, taken where the file is
-/// written: its folder made as [`crate::write_private`] makes it.
+/// written: [`crate::lock_of`]'s, in the runtime folder.
 fn writer(path: &Path) -> anyhow::Result<std::fs::File> {
-    let lock = lock_path(path)?;
-    if let Some(dir) = lock.parent().filter(|dir| !dir.as_os_str().is_empty()) {
-        crate::create_dirs_private(dir).with_context(|| format!("making {}", dir.display()))?;
-    }
-    let mut options = std::fs::OpenOptions::new();
-    options.create(true).truncate(false).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW).mode(0o600);
-    }
-    let file = options
-        .open(&lock)
-        .with_context(|| format!("opening {}", lock.display()))?;
-    crate::fs::lock(&file).with_context(|| format!("locking {}", lock.display()))?;
-    Ok(file)
+    crate::lock_of(path)
 }
 
 /// The writer lock of the saved file at `path`, held while one reads,
@@ -135,7 +110,7 @@ pub fn lock(path: &Path) -> anyhow::Result<Held> {
     crate::fs::check_folders(path, crate::fs::Trust::control(&owners))?;
     Ok(Held {
         path: path.to_path_buf(),
-        _lock: crate::lock_file(&lock_path(path)?)?,
+        _lock: crate::lock_of(path)?,
     })
 }
 

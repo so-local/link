@@ -609,11 +609,11 @@ fn an_agent_moves_to_a_cloud_that_hosts_agents_and_back() {
     );
     let mut expected = before;
     expected.insert("memory/learned.md".into(), "learned there".into());
-    // Its conversation, kept in Home before, back in its own folder.
+    // Its conversation's events back in its data.
     let conversation = "chats/telegram-42/events.jsonl";
     expected.remove("chats/telegram-42/conversation.md");
     assert_eq!(every_file(&world.files(&world.here)), expected);
-    let own = every_file(&world.here.join("Link/Agents/main/agent"));
+    let own = every_file(&world.here.join(".lnk/data/agents/main"));
     // The same events, line by line, whatever order their keys were
     // written in: a key's place in an object is no part of it.
     let lines = |text: &str| -> Vec<serde_json::Value> {
@@ -658,7 +658,9 @@ fn sqlite_conversations_notes_and_schedules_move_to_a_host_and_back() {
         serde_json::json!({"kind": "machine-user", "user": "tester", "machine": "computer"}),
     );
     let own = world.here.join("Link/Agents/main/agent");
-    std::fs::create_dir_all(own.join("chats")).unwrap();
+    // A driver keeps what it keeps in the agent's data's `chats/`.
+    let data = world.here.join(".lnk/data/agents/main");
+    std::fs::create_dir_all(data.join("chats")).unwrap();
     let settings = std::fs::read_to_string(&config).unwrap();
     write(
         &config,
@@ -669,7 +671,7 @@ fn sqlite_conversations_notes_and_schedules_move_to_a_host_and_back() {
         .unwrap(),
     );
     let program = link_test_kit::programs().join("lnk-sqlite-store");
-    let source = Driver::at("sqlite", program, &own.join("chats"));
+    let source = Driver::at("sqlite", program, &data.join("chats"));
     let whose = Agent {
         id: ID.into(),
         owner: "tester@computer".into(),
@@ -714,7 +716,7 @@ fn sqlite_conversations_notes_and_schedules_move_to_a_host_and_back() {
         "schema = 1\n[storage]\nconversations = [\"file\"]\ninstructions = [\"file\"]\nschedule = [\"file\"]\nmemory = [\"file\"]\n",
     );
     ok(&world.lnk_agent(&["move", "--here", "--agent", "main", "--no-start"]));
-    let dest = link_store_contract::store::file::Folder::at(&own, ID).unwrap();
+    let dest = link_store_contract::store::file::Folder::at(&own, &data, ID).unwrap();
     assert_eq!(dest.read(&whose, "task:1", 1).unwrap().len(), 1);
     assert_eq!(
         dest.tools_read(&whose, "task:1").unwrap(),

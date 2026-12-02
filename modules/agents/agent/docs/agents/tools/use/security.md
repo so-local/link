@@ -34,7 +34,7 @@ Where an agent's memory runs, and what it reads and writes.
   it names (Link Document Converter's), and those of the store drivers
   that keep the agent's conversations, each where installed.
 - It writes only its
-  folder in the agent's own (`agent/memory/<engine>`) and its
+  folder in the agent's data (`~/.lnk/data/agents/<name>/memory/<engine>`) and its
   `agent/memory/`, for the agent's notes, unless the agent's sandbox
   file locks its instructions (`instructions` under `[files] read`).
 - Never `chats/` or anything else of either folder: a test

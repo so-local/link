@@ -366,8 +366,9 @@ pub(super) async fn add(out: &mut Out, names: &[&str]) -> Result<Done, Report> {
                 &mut steps,
                 phrase!("Installing the {} module", module_name(module)),
             );
-            let archive = release.get(&release::program_asset(module)?).await?;
-            release::unpack(&archive, &work)?;
+            let asset = release::program_asset(module)?;
+            let archive = release.get(&asset).await?;
+            release::unpack(&archive, &asset, &work)?;
             let name = format!("lnk-{module}");
             let found =
                 version_of(&work.join(&name)).within(format!("checking lnk-{module}'s version"))?;

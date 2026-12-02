@@ -10,7 +10,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-use anyhow::{bail, ensure};
+use anyhow::{anyhow, bail, ensure};
 use link_harness_contract::harness::{Launch, Settings};
 
 use std::collections::BTreeSet;
@@ -111,14 +111,14 @@ impl Adapter {
         // A name no harness here answers to is what the person gave,
         // refused naming it: never a fault of Link's to report.
         if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
-            return Err(link_format::refused(anyhow::anyhow!(
+            return Err(link_format::refused(anyhow!(
                 "{name:?} is not a harness name"
             )));
         }
         let module = settings::module_of(name);
         let Some(program) = link_core::find_module(module) else {
             let known: Vec<_> = settings::KNOWN.iter().map(|(k, _, _)| *k).collect();
-            return Err(link_format::refused(anyhow::anyhow!(
+            return Err(link_format::refused(anyhow!(
                 "no harness {name} here (lnk-{module}, next to lnk or on your PATH). Link's are \
                  {}; a harness from outside Link is added from its repository: lnk module add --url \
                  <its URL>, known ones are at {}. lnk agent harness list lists those here",
@@ -490,8 +490,9 @@ impl Adapter {
     }
 
     /// `lnk-<name> <args>` in the home, Home and the agent's own folder's
-    /// instructions, skills and conversations read, with `write` its
-    /// conversations written, `read` read, and no network: what it prints.
+    /// instructions, skills and conversations read, and its data's
+    /// conversations, with `write` its conversations written, `read` read,
+    /// and no network: what it prints.
     #[expect(
         clippy::disallowed_methods,
         reason = "runs the adapter with the environment of the agent's own spec"
@@ -506,15 +507,17 @@ impl Adapter {
         let (program, mut reads) = self.step_reads(&self.program);
         reads.push(boxed.folder.home.clone());
         reads.push(boxed.dir.clone());
-        // With `write`, its conversations alone written, whatever harness
-        // it is: they're what a step moves between ways of keeping them.
+        // With `write`, its conversations alone written, their copies and
+        // their events in its data, whatever harness it is: they're what a
+        // step moves between ways of keeping them.
         let folder = &boxed.folder;
         let conversations = folder.of(link_store_contract::storage::Collection::Conversations);
+        let events = folder.state(link_store_contract::storage::Collection::Conversations);
         let writes: Vec<PathBuf> = if args.starts_with(&["state", "clear-schedules"]) {
             vec![boxed.dir.clone()]
         } else {
             match write {
-                true => vec![conversations.clone()],
+                true => vec![conversations.clone(), events.clone()],
                 false => Vec::new(),
             }
         };
@@ -522,6 +525,7 @@ impl Adapter {
             link_agent_contract::folder::SEEN
                 .iter()
                 .map(|c| folder.of(*c))
+                .chain([events])
                 .filter(|path| path.is_dir() && !writes.contains(path)),
         );
         reads.extend(read.iter().cloned());
@@ -772,12 +776,13 @@ impl Adapter {
             .stderr(Stdio::null())
             .output()
             .within(format!("running {}", self.program.display()))?;
-        anyhow::ensure!(
-            out.status.success(),
-            "{} can't say which version wrote {}: update it (lnk module update)",
-            self.program.display(),
-            home.display()
-        );
+        if !out.status.success() {
+            return Err(link_format::refused(anyhow!(
+                "{} can't say which version wrote {}: update it (lnk module update)",
+                self.program.display(),
+                home.display()
+            )));
+        }
         Ok(serde_json::from_slice(&out.stdout)?)
     }
 
@@ -822,6 +827,7 @@ mod tests {
         let folder = link_agent_contract::folder::Folder {
             home: root.path().join("home"),
             agent: root.path().join("agent"),
+            data: root.path().join("data"),
         };
         assert!(notes_read(&folder).is_empty());
         let notes = folder

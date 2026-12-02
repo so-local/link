@@ -5,7 +5,7 @@ use link_format::WithinExt;
 use std::io::BufRead;
 use std::process::Stdio;
 
-use anyhow::{bail, ensure};
+use anyhow::{anyhow, bail, ensure};
 use link_agent::adapter::Adapter;
 use link_agent::bridge;
 use link_agent::grants::Grants;
@@ -381,11 +381,12 @@ pub(crate) fn admit(named: Option<&str>, agent: &transfer::Agent) -> anyhow::Res
             agent.name
         );
     }
-    ensure!(
-        !service::running_anywhere(&agent.name),
-        "{} runs here already: lnk agent stop it first",
-        agent.name
-    );
+    if service::running_anywhere(&agent.name) {
+        return Err(link_format::refused(anyhow!(
+            "{} runs here already: lnk agent stop it first",
+            agent.name
+        )));
+    }
     Ok(())
 }
 

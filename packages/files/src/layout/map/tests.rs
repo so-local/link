@@ -74,7 +74,7 @@ fn set_moves_a_location_its_files_and_what_is_inside_it() {
         at.user.join("Kept/Agents")
     );
     // The Link folder moves with its locations, which stay relative to it.
-    std::fs::create_dir_all(link.join("Logs")).unwrap();
+    std::fs::create_dir_all(link.join("Drive")).unwrap();
     set(
         &at.user,
         &at.hidden,
@@ -85,8 +85,8 @@ fn set_moves_a_location_its_files_and_what_is_inside_it() {
     let map = load(&at.user, &at.hidden).unwrap();
     assert_eq!(map.link.as_deref(), Some("Documents/Link"));
     assert_eq!(
-        map.path(Entry::Home(Home::Logs), &roots(&at)),
-        at.user.join("Documents/Link/Logs")
+        map.path(Entry::Home(Home::Drive), &roots(&at)),
+        at.user.join("Documents/Link/Drive")
     );
     assert_eq!(
         crate::layout::link_in(&at.user, &at.hidden).unwrap(),
@@ -179,7 +179,10 @@ fn a_location_reads_its_mapped_path() {
         Hidden::HarnessMeasureLog.at_default(&at.hidden),
         at.hidden.join("data/measures/measures.jsonl")
     );
-    assert_eq!(Hidden::Map.at(&at.hidden), at.hidden.join("safe/map.toml"));
+    assert_eq!(
+        Hidden::Map.at(&at.hidden),
+        at.hidden.join("safe/link/map.toml")
+    );
 }
 
 /// A location renamed by a step of the map's schema: an older map's entry

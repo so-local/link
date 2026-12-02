@@ -2,6 +2,7 @@
 //! no sandbox at all, or a risk of its own, each with why.
 
 use super::*;
+use anyhow::anyhow;
 
 /// What `lnk-<name> needs` prints: what its harness needs beyond Link's
 /// defaults, each a sandbox's spec ([`crate::sandbox::Spec`]) with why,
@@ -187,13 +188,15 @@ impl Needs {
                     .any(|s| **s != crate::sandbox::Spec::default()),
                 "a need's spec opens nothing"
             );
-            anyhow::ensure!(
-                [&linux, &macos]
-                    .iter()
-                    .all(|s| s.internet.as_ref().is_none_or(|i| i.per_minute.is_none())),
-                "a need's spec has a limit of calls (per_minute), which is the agent's own \
-                 (lnk agent permission add --internet.per_minute): a need names what it opens"
-            );
+            if ![&linux, &macos]
+                .iter()
+                .all(|s| s.internet.as_ref().is_none_or(|i| i.per_minute.is_none()))
+            {
+                return Err(link_format::refused(anyhow!(
+                    "a need's spec has a limit of calls (per_minute), which is the agent's own \
+                     (lnk agent permission add --internet.per_minute): a need names what it opens"
+                )));
+            }
             let here = match Os::here() {
                 Os::Linux => linux,
                 Os::MacOs => macos,

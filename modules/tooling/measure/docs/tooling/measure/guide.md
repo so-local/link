@@ -88,7 +88,7 @@ lnk measure --agent main --pid 4567
 ## Keep watching
 
 Start the watcher to record a snapshot every 10 seconds. It retains snapshots
-for a day and minute summaries for 30 days in `~/.lnk/safe/measures/`,
+for a day and minute summaries for 30 days in `~/.lnk/data/measures/`,
 for the machine and each agent. Agent processes are shown and sent but not kept.
 
 ```sh
@@ -378,14 +378,14 @@ lnk measure export set --job <id>
 
 ## Where things live
 
-The watcher's files are all under `~/.lnk/safe/measures/`, except what a
-harness reports of itself and what `lnk agent` timed. `settings.toml`
-there holds your settings, and your endpoint and its headers;
-`watch.log` is the watcher's log.
+What the watcher keeps is under `~/.lnk/data/measures/`, except what a
+harness reports of itself and what `lnk agent` timed. `watch.log` there
+is the watcher's log. Your settings, your endpoint and its headers are
+in `~/.lnk/safe/measures/settings.toml`.
 
 ### What the watcher kept
 
-`~/.lnk/safe/measures/fine/` and `minutes/` hold what the watcher kept, a file
+`~/.lnk/data/measures/fine/` and `minutes/` hold what the watcher kept, a file
 an hour and a file a day: `<date>-<hour>.jsonl` while it's written,
 compressed to `.jsonl.zst` (zstd) once its span is over.
 
@@ -419,11 +419,11 @@ Beside them, `now.json` is the watcher's last look and `day.json` the
 last day as it summed it up, each minute, so `lnk measure` reads only
 the looks since rather than the whole day.
 
-### Outside `~/.lnk/safe/measures/`
+### Outside `~/.lnk/data/measures/`
 
 In each harness's home, `.lnk/safe/measures/measures.jsonl` holds what it reports of
 itself, for the watcher to read: emptied once the watcher has read it
-all. In each agent's settings, `~/.lnk/safe/agents/<name>/times.jsonl` holds
+all. In each agent's logs, `~/.lnk/data/agents/<name>/logs/times.jsonl` holds
 how long each of its starts and stops took.
 
 ## More about it

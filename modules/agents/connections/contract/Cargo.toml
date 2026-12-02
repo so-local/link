@@ -75,7 +75,7 @@ workspace = true
 workspace = true
 
 # The agent's Markdown, parsed once into a `rich::Document`.
-[dependencies.pulldown-cmark]
+[dependencies.link-markdown]
 workspace = true
 
 [dependencies.http-body-util]

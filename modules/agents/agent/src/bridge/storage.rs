@@ -4,17 +4,17 @@ use super::*;
 
 /// The storage bridge an agent's bridge runs: where its machine keeps
 /// each of its collections, the socket it listens at (in the harness's
-/// own folder, which its sandbox reaches), the agent's own folder
-/// (`agent/`, whose `chats/` its drivers keep what they keep in),
-/// and the folders the agent may write (its sandbox file's `[files]
+/// own folder, which its sandbox reaches), the agent's data
+/// (`~/.lnk/data/agents/<name>`, whose `chats/` its drivers keep what
+/// they keep in), and the folders the agent may write (its sandbox file's `[files]
 /// write`): a file of any other collection is never changed through the
 /// bridge, wherever it's kept.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StoragePlan {
     pub places: link_store_contract::storage::Places,
     pub socket: PathBuf,
-    /// The agent's own folder.
-    pub own: PathBuf,
+    /// The agent's data.
+    pub data: PathBuf,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub write: Vec<String>,
     /// What the agent's memory may change besides, through its own socket
@@ -55,7 +55,7 @@ impl StoragePlan {
             places,
             notes_most: None,
             socket: boxed.dir.join(STORE_SOCKET),
-            own: boxed.folder.agent.clone(),
+            data: boxed.folder.data.clone(),
             write: boxed
                 .folders
                 .as_ref()
@@ -172,7 +172,7 @@ impl StoragePlan {
 
     /// The driver keeping `collection` of agent `agent`'s (its ID), found
     /// as Link finds a module ([`link_store_contract::store::Driver::find`]), run
-    /// in its `chats/`, which is checked first for a link on the
+    /// in its data's `chats/`, which is checked first for a link on the
     /// way ([`real_folders`]). Refused for the `file` place, which Link
     /// harness reaches itself.
     pub fn driver(
@@ -202,9 +202,9 @@ impl StoragePlan {
             ),
             place => {
                 let dir = self
-                    .own
+                    .data
                     .join(link_harness_contract::harness::layout::CONVERSATIONS);
-                real_folders(&dir, &self.own)?;
+                real_folders(&dir, &self.data)?;
                 find(place, &dir)
             }
         }

@@ -25,7 +25,7 @@ pub use machines::{disk, image_parameter, image_root, spot_options, tag_specific
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, bail, ensure};
+use anyhow::{Context, ensure};
 
 use crate::cli::{Aws, both};
 use link_cloud_contract::{Found, MachineSize, Spec};
@@ -251,10 +251,10 @@ impl Aws {
         // AWS doesn't start a spot machine it took back: its persistent
         // request does, once AWS has the capacity.
         if stopped_by_aws(&self.describe(id)?) == Some(true) {
-            bail!(
+            return Err(link_format::refused(anyhow::anyhow!(
                 "AWS took this spot machine back, and starts it again itself once it has the \
                  capacity, as its spot request asks: lnk box list --refresh shows when it runs"
-            );
+            )));
         }
         self.cli
             .run(&["ec2", "start-instances", "--instance-ids", id])?;

@@ -4,3 +4,6 @@
 # list fixes each at its cause, proves the fix with
 # `cargo test-copies -p <package> <test>`, and takes its entry out
 # (`link_repository_check::flakes`; the lifecycle is Testing's Flakes).
+#
+# This list stays empty: the release runs these tests, so a flaky test
+# blocks it. A flake met here is fixed at its cause, never listed.

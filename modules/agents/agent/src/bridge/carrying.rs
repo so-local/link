@@ -347,11 +347,12 @@ fn serve_storage(
     stop: Arc<AtomicBool>,
 ) -> anyhow::Result<std::thread::JoinHandle<()>> {
     let me = agent.identity();
-    // Without the agent's own folder, the check before each call checks
+    // Without the agent's data, the check before each call checks
     // nothing: such a plan isn't run.
+    // Not a refusal: a plan Link made without the agent's data is Link's own fault.
     anyhow::ensure!(
-        storage.own.is_absolute(),
-        "the storage bridge's plan names no agent's folder: lnk agent start makes it again"
+        storage.data.is_absolute(),
+        "the storage bridge's plan names no agent's data: lnk agent start makes it again"
     );
     // In a folder the harness's sandbox writes: what's there first (a
     // stale socket, or a link the harness put there) is replaced,

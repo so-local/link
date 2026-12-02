@@ -14,12 +14,14 @@ pub fn notes_of(agent: &Settings) -> Option<PathBuf> {
     notes_written(&folders).then(|| agent.folder().agent.join(layout::NOTES))
 }
 
-/// What memory reads of the agent's own folder `own`: its conversations
-/// and its skills, never the rest.
-pub(super) fn own_reads(own: &Path) -> Vec<PathBuf> {
+/// What memory reads of the agent's own folder `own` and its data
+/// `data`: its conversations' copies and its skills, and its
+/// conversations' events, never the rest.
+pub(super) fn own_reads(own: &Path, data: &Path) -> Vec<PathBuf> {
     [layout::CONVERSATIONS, layout::SKILLS]
         .iter()
         .map(|name| own.join(name))
+        .chain([data.join(layout::CONVERSATIONS)])
         .collect()
 }
 
@@ -40,6 +42,7 @@ pub fn define(out: &mut Out, agent: &Settings) -> Result<Option<String>, Report>
     let defining = Defining {
         folder: agent.files(),
         own: Some(agent.folder().agent),
+        data: Some(agent.folder().data),
         state: agent.memory_state(&engine.name),
         notes: notes_of(agent),
         serving: Serving::of(agent)?,
@@ -67,7 +70,7 @@ pub fn store_drivers(agent: &Settings) -> anyhow::Result<Vec<String>> {
     }
     let conversations = agent
         .folder()
-        .of(link_store_contract::storage::Collection::Conversations);
+        .state(link_store_contract::storage::Collection::Conversations);
     for folder in std::fs::read_dir(&conversations)
         .into_iter()
         .flatten()
@@ -157,10 +160,12 @@ impl Store {
 pub(super) struct Defining {
     pub(super) tool: String,
     pub(super) engine: Engine,
-    /// The folder it serves, the agent's own folder beside it (none for a
-    /// team's), where it keeps what it knows, and the notes it may write.
+    /// The folder it serves, the agent's own folder and its data beside
+    /// it (none for a team's), where it keeps what it knows, and the notes
+    /// it may write.
     pub(super) folder: PathBuf,
     pub(super) own: Option<PathBuf>,
+    pub(super) data: Option<PathBuf>,
     pub(super) state: PathBuf,
     pub(super) notes: Option<PathBuf>,
     pub(super) serving: Serving,
@@ -187,6 +192,7 @@ pub(super) fn define_tool(defining: &Defining) -> anyhow::Result<String> {
         engine,
         folder,
         own,
+        data,
         state,
         notes,
         serving,
@@ -222,11 +228,21 @@ pub(super) fn define_tool(defining: &Defining) -> anyhow::Result<String> {
         std::fs::create_dir_all(instructions)
             .within(format!("creating {}", instructions.display()))?;
     }
-    let reads = own.as_deref().map(own_reads).unwrap_or_default();
+    let reads = own
+        .as_deref()
+        .zip(data.as_deref())
+        .map(|(own, data)| own_reads(own, data))
+        .unwrap_or_default();
     for read in &reads {
         std::fs::create_dir_all(read).within(format!("creating {}", read.display()))?;
     }
-    let serve = engine.serve(serving, folder, own.as_deref(), state, notes.as_deref())?;
+    let serve = engine.serve(
+        serving,
+        folder,
+        own.as_deref().zip(data.as_deref()),
+        state,
+        notes.as_deref(),
+    )?;
     let program = PathBuf::from(&serve.argv[0]);
     // The other modules' programs it runs, read where they're installed.
     let programs = programs_of(&serve.programs);
@@ -347,6 +363,7 @@ pub(super) fn define_tool(defining: &Defining) -> anyhow::Result<String> {
         .within("running lnk sandbox tool add")?;
     crate::confine::forget_defined_tools();
     if !output.status.success() {
+        // Not a refusal: the program Link runs to add its tool failed.
         bail!(
             "lnk sandbox tool add {tool} failed: {}",
             link_format::clean(String::from_utf8_lossy(&output.stderr).trim())
@@ -424,6 +441,8 @@ struct Definition {
     size: Option<u64>,
     folder: PathBuf,
     own: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    data: Option<PathBuf>,
     state: PathBuf,
     notes: Option<PathBuf>,
     /// The spec's memory table, the sandbox and where its conversations
@@ -460,6 +479,7 @@ fn defined_as(
         engine,
         folder,
         own,
+        data,
         state,
         notes,
         serving,
@@ -484,6 +504,7 @@ fn defined_as(
         size: program.map(|m| m.len()),
         folder: folder.clone(),
         own: own.clone(),
+        data: data.clone(),
         state: state.clone(),
         notes: notes.clone(),
         spec: serde_json::to_value(&serving.spec).unwrap_or_default(),
@@ -538,6 +559,7 @@ mod tests {
             size: None,
             folder: "/f".into(),
             own: None,
+            data: None,
             state: "/s".into(),
             notes: None,
             spec: serde_json::Value::Null,

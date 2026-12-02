@@ -1,6 +1,7 @@
-//! What a page's fenced blocks may hold: a terminal block is `lnk` and
-//! `curl` commands alone, with no comment, and a file a reader writes is a
-//! fenced block of its own, whose one comment is its path.
+//! What a page's fenced blocks may hold: a terminal block is commands of
+//! the programs `limits.toml` names alone (`lnk`, `curl`, `cargo`, `git`
+//! and the rest), with no comment, and a file a reader writes is a fenced block of
+//! its own, whose one comment is its path.
 
 use std::path::Path;
 
@@ -11,8 +12,9 @@ pub const RULES: &[Rule] = &[
     Rule {
         id: "terminal-blocks",
         scope: Scope::Every,
-        fix: "a terminal block holds lnk and curl commands alone, one a line, with no comment: \
-              no other program, pipe, redirect, heredoc or continued line, but the install line \
+        fix: "a terminal block holds commands of the programs limits.toml's [terminal-blocks] \
+              names (lnk, curl, cargo, git and the rest) alone, one a line, with no comment: no other \
+              program, pipe, redirect, heredoc or continued line, but the install line \
               `curl -fsSL https://local.link/install.sh | sh`; where the reader picks one of \
               several values, write each command on its own line, one per value, never the \
               values joined by a pipe; show a file as its own fenced block and say in prose \
@@ -109,8 +111,9 @@ fn unquoted(line: &str) -> String {
     out
 }
 
-/// Why a terminal block's `line` isn't one `lnk` command, if it isn't.
-pub fn not_lnk(line: &str) -> Option<&'static str> {
+/// Why a terminal block's `line` isn't one command of the `programs`, if
+/// it isn't.
+pub fn not_allowed(line: &str, programs: &[String]) -> Option<&'static str> {
     let line = line.trim();
     if line.is_empty() || line == INSTALL {
         return None;
@@ -119,8 +122,8 @@ pub fn not_lnk(line: &str) -> Option<&'static str> {
         return Some("a comment");
     }
     let program = line.split_whitespace().next().unwrap_or("");
-    if program != "lnk" && program != "curl" {
-        return Some("a command that isn't lnk or curl");
+    if !programs.iter().any(|allowed| allowed == program) {
+        return Some("a command of a program limits.toml doesn't name");
     }
     let bare = unquoted(line);
     if bare.trim_end().ends_with('\\') {
@@ -181,7 +184,7 @@ fn terminal_blocks(tree: &Tree, file: &Path, text: &str) -> Vec<Finding> {
         .filter(|(language, _)| TERMINALS.contains(language))
         .flat_map(|(_, lines)| lines)
         .filter_map(|(n, line)| {
-            not_lnk(line).map(|why| {
+            not_allowed(line, &tree.limits.terminal_blocks.programs).map(|why| {
                 fail(format!(
                     "{}:{n}: a terminal block has {why}: {}",
                     tree.shown(file),
@@ -232,8 +235,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_terminal_line_is_one_lnk_command_or_the_install() {
+    fn a_terminal_line_is_one_named_programs_command_or_the_install() {
+        let programs = crate::limits::Limits::read().terminal_blocks.programs;
         for kept in [
+            "cargo test -p link-docs-check",
+            "npm run dev",
+            "git fetch origin dev",
+            "gcloud auth login",
+            "cd web",
+            "export LNK_TEST_TIME_SCALE=2",
             "lnk env check --spec env.toml",
             "lnk box create aws",
             "lnk box start <box>",
@@ -243,11 +253,19 @@ mod tests {
             INSTALL,
             "",
         ] {
-            assert_eq!(not_lnk(kept), None, "{kept}");
+            assert_eq!(not_allowed(kept, &programs), None, "{kept}");
         }
         for (refused, why) in [
-            ("cat > env.toml <<'EOF'", "a command that isn't lnk or curl"),
-            ("echo hi", "a command that isn't lnk or curl"),
+            (
+                "cat > env.toml <<'EOF'",
+                "a command of a program limits.toml doesn't name",
+            ),
+            ("echo hi", "a command of a program limits.toml doesn't name"),
+            (
+                "lnk-agent start",
+                "a command of a program limits.toml doesn't name",
+            ),
+            ("git status && git push", "another command after it"),
             ("# a comment", "a comment"),
             ("lnk box list  # every box", "a comment"),
             ("lnk box create aws \\", "a line continued with a backslash"),
@@ -269,7 +287,7 @@ mod tests {
                 "a redirect",
             ),
         ] {
-            assert_eq!(not_lnk(refused), Some(why), "{refused}");
+            assert_eq!(not_allowed(refused, &programs), Some(why), "{refused}");
         }
     }
 

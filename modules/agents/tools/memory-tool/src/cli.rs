@@ -59,13 +59,19 @@ mod tests {
             folder: PathBuf::from("/h/home"),
             state: PathBuf::from("/h/state"),
             agent: Some(PathBuf::from("/h/agent")),
+            data: Some(PathBuf::from("/h/data")),
         };
         let Command::LaunchShow(read_back) = read(built.argv()) else {
             panic!("not command");
         };
         assert_eq!(
-            (read_back.folder, read_back.state, read_back.agent),
-            (built.folder, built.state, built.agent)
+            (
+                read_back.folder,
+                read_back.state,
+                read_back.agent,
+                read_back.data
+            ),
+            (built.folder, built.state, built.agent, built.data)
         );
 
         let built = MemoryServeManyArgs {

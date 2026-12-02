@@ -25,9 +25,9 @@ pub const MODULE: &str = "scheduler-tool";
 /// ([`Settings::key`]) is served as.
 pub use link_scheduler_tool_contract::tool_of;
 
-/// Where its jobs are kept on `file`, and the rest of what it keeps
-/// (`~/Link/Agents/<name>/agent/schedule`): the agent's `schedule`
-/// collection, in its own folder, which no harness's sandbox reaches.
+/// Where its jobs are kept on `file`, and the rest of what it keeps, its
+/// locks among them (`~/.lnk/data/agents/<name>/schedule`): the agent's
+/// `schedule` collection, in its data, which no harness's sandbox reaches.
 pub fn state(agent: &Settings) -> PathBuf {
     agent
         .folder()
@@ -249,6 +249,7 @@ pub fn define(agent: &Settings, from: bool) -> anyhow::Result<Option<String>> {
         .within("running lnk sandbox tool add")?;
     crate::confine::forget_defined_tools();
     if !output.status.success() {
+        // Not a refusal: the program Link runs to add its tool failed.
         bail!(
             "lnk sandbox tool add {tool} failed: {}",
             link_format::clean(String::from_utf8_lossy(&output.stderr).trim())

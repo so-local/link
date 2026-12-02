@@ -25,8 +25,11 @@ lnk agent chat send --json
 
 `lnk agent chat` talks to your agent on Local Link's own connection, `link`,
 with no account or bot. Only you, as the agent's user on its machine, reach
-your agent there. In a terminal, each answer shows as it's written. Ctrl-C
-stops waiting for the answer, and Ctrl-D or `/quit` leaves.
+your agent there. In a terminal, each answer shows formatted, a block at a
+time: headings and strong text in bold, lists, quotes, code, and tables lined
+up. While a block is written, its last line shows faint below the rest.
+Piped to another program, the answer is the agent's Markdown as written.
+Ctrl-C stops waiting for the answer, and Ctrl-D or `/quit` leaves.
 
 ### Threads and Scripts
 

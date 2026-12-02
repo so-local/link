@@ -172,7 +172,7 @@ pub async fn ask_holding(
     text: &str,
     parts: &[Part],
     from: Option<Speaker<'_>>,
-    progress: &tokio::sync::watch::Sender<String>,
+    progress: &tokio::sync::watch::Sender<crate::Progress>,
 ) -> anyhow::Result<Asked> {
     accepted(
         bridge,

@@ -2,6 +2,7 @@
 //! restored first, never over a file changed here.
 
 use super::*;
+use anyhow::anyhow;
 
 /// Where the files `pull` gets come from.
 #[derive(Debug, Default)]
@@ -65,10 +66,10 @@ pub fn plan_pull(
         }
     }
     if !any {
-        bail!(
+        return Err(link_format::refused(anyhow!(
             "no files in your clouds match {} (lnk storage list --tree shows what's there; --refresh lists the clouds again)",
             patterns.join(" ")
-        );
+        )));
     }
     Ok(plan)
 }

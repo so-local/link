@@ -337,6 +337,55 @@ test("index edits refresh configured source folders and still refuse duplicate U
   assert.throws(() => docs.pages("en"), /two pages at one URL/);
 });
 
+test("repository addresses put each folder's path in front of its pages, so two folders' guides never collide", () => {
+  for (const folder of ["services/queue", "services/store"]) {
+    mkdirSync(join(root, folder, "docs"), { recursive: true });
+    writeFileSync(join(root, folder, "docs/README.md"), `# ${folder}\n\nA service.\n`);
+    writeFileSync(join(root, folder, "docs/guide.md"), "# Guide\n\nUse it. [Store](../../store/docs/README.md)\n");
+  }
+  const sites = [{ name: "internal", url: "http://localhost:3002", local: "http://localhost:3002", directory: "web/apps/first", tree: "open", roots: true, addresses: "repository" }];
+  const write = (entry: object) => writeFileSync(join(root, "scripts/documentation-index.json"), JSON.stringify({ schema: 1, sites: [{ ...sites[0], ...entry }], roots: [{ directory: "services/queue" }, { directory: "services/store" }] }));
+  write({});
+  try {
+    assert.equal(docs.page("en", ["services", "queue", "guide"])?.title, "Guide");
+    assert.equal(docs.page("en", ["services", "store", "guide"])?.title, "Guide");
+    assert.equal(docs.page("en", ["agents", "guide"])?.title, "Guide", "the app's own docs stay at the top");
+    assert.equal(docs.page("en", ["guide"]), undefined);
+    assert.match(JSON.stringify(docs.page("en", ["services", "queue", "guide"])?.cards), /"href":"\/services\/store"/);
+    write({ movedPages: { "services/store": "store", "services/queue": "work/queue" } });
+    assert.equal(docs.page("en", ["store", "guide"])?.title, "Guide");
+    assert.equal(docs.page("en", ["work", "queue"])?.title, "services/queue");
+    assert.equal(docs.page("en", ["services", "store", "guide"]), undefined);
+    assert.match(JSON.stringify(docs.page("en", ["work", "queue", "guide"])?.cards), /"href":"\/store"/, "a link follows its page to where it moved");
+    writeFileSync(join(root, "scripts/documentation-index.json"), JSON.stringify({ schema: 1, sites, roots: [{ directory: "services/queue", at: "work" }, { directory: "services/store" }] }));
+    assert.equal(docs.page("en", ["work", "guide"])?.title, "Guide", "a root with at keeps its docs path under that address");
+    assert.equal(docs.page("en", ["services", "queue", "guide"]), undefined);
+    assert.equal(docs.page("en", ["services", "store", "guide"])?.title, "Guide");
+    writeFileSync(join(root, "scripts/documentation-index.json"), JSON.stringify({ schema: 1, sites, roots: [{ directory: "services/queue", at: "/work" }] }));
+    assert.throws(() => docs.pages("en"), /at is a relative address/);
+    write({ movedPages: { "/services": "elsewhere" } });
+    assert.throws(() => docs.pages("en"), /movedPages maps an address to another/);
+    write({ addresses: "docs" });
+    assert.throws(() => docs.pages("en"), /two pages at one URL/);
+    write({ addresses: "folders" });
+    assert.throws(() => docs.pages("en"), /addresses is "docs" or "repository"/);
+  } finally {
+    rmSync(join(root, "services"), { recursive: true, force: true });
+  }
+});
+
+test("agent instructions and files in a program's or test's folder are no pages", () => {
+  put("agents/AGENTS.md", "---\nname: agents\n---\n\n# Agents\n");
+  put("agents/SKILL.md", "---\nname: skill\n---\n\n# Skill\n");
+  put("agents/fixtures/case.md", "# Case\n");
+  put("agents/.hidden/note.md", "# Note\n");
+  put("agents/src/notes.md", "# Notes\n");
+  const routes = Object.keys(docs.routes());
+  assert.ok(routes.includes("/agents/guide"));
+  for (const page of ["/agents/AGENTS", "/agents/SKILL", "/agents/fixtures/case", "/agents/.hidden/note", "/agents/src/notes"]) assert.ok(!routes.includes(page), page);
+  assert.doesNotThrow(() => docs.tree("en"));
+});
+
 test("documentation owners cannot escape the repository", () => {
   index(["web/apps/first", "../outside"]);
   assert.throws(() => docs.pages("en"), /owner escapes the repository/);

@@ -340,8 +340,11 @@ fn write_tar(
     let kept = match stores {
         Some(stores) => stores.kept(),
         None => {
-            let root = &parts.folder.agent;
-            file = link_store_contract::store::file::Folder::at(root, manifest.agent.id())?;
+            file = link_store_contract::store::file::Folder::at(
+                &parts.folder.agent,
+                &parts.folder.data,
+                manifest.agent.id(),
+            )?;
             kept = link_store_contract::store::Agent {
                 id: manifest.agent.id().to_string(),
                 owner: manifest.agent.owner.clone().unwrap_or_default(),

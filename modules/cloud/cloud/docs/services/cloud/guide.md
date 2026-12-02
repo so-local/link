@@ -23,13 +23,39 @@ lnk cloud connect gcp --name gcp-ci --credential-file key.json
 lnk cloud list
 ```
 
+### AWS
+
+An AWS (Amazon Web Services) account uses your aws login, a profile in
+the AWS CLI's settings, or an access key from the AWS console when
+there's no login. `--key-id` names the key, and `connect` asks for its
+secret.
+
+#### Its Profile and Region
+
+`--profile` names the profile, and `AWS_PROFILE` does too. Without
+either, in a terminal, `connect` lists your profiles and asks which,
+with `default` picked first. Otherwise it takes `default`, or your
+only profile, and says so. `--region` names the region new things
+go in. Without it, `connect` takes the profile's own region and says
+so. A profile with no region is asked for one in a terminal, with
+`us-east-1` picked first, and is given `us-east-1` without one.
+
 ### Google Cloud
 
-A Google Cloud account uses gcloud's login and project, and signs you in
-to gcloud first if you aren't. It signs you in once more for buckets,
-because Google's libraries can't use gcloud's own login. A service
-account connects by its key instead, which you get from the Google Cloud
-console under IAM, Service accounts, Keys.
+A Google Cloud account uses gcloud's login, and signs you in to gcloud
+first if you aren't. It signs you in once more for buckets, because
+Google's libraries can't use gcloud's own login. A service account
+connects by its key instead, which you get from the Google Cloud console
+under IAM, Service accounts, Keys.
+
+#### Its Project
+
+`--project` names the project new things go in. Without it, in a
+terminal, `connect` lists the projects your login can use and asks
+which, with gcloud's own project picked first. Without a terminal, it
+takes gcloud's project and says so. A project Google Cloud refuses for
+the account stops the connect, and `connect` again with `--project`
+picks another.
 
 ### This Machine's Own Account
 

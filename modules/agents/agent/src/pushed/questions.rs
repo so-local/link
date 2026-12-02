@@ -141,7 +141,7 @@ impl Questions {
     fn count(&self, hook: &Hook) -> bool {
         let day = now() / 86_400;
         let path = self.counts.join(format!("{}.json", hook.name()));
-        let Ok(_held) = link_files::lock_file(&path.with_extension("lock")) else {
+        let Ok(_held) = link_files::lock_of(&path) else {
             return false;
         };
         let Counts(mut counts) = std::fs::read(&path)

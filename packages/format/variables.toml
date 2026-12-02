@@ -20,6 +20,10 @@ description = "Output link setting: always, never or auto; aliases on/off and bo
 type = "string"
 description = "Output symbols: emoji, plain or none; defaults to emoji."
 
+[defines.LNK_OUTPUT_WIDTH]
+type = "string"
+description = "How wide a terminal's output grows: a number of columns, at least 20, or off for the terminal's own width; defaults to 80."
+
 [defines.RUST_LOG]
 type = "string"
 description = "What a service Link runs logs, as a Rust tracing filter such as `debug` [default: info]. The HTTP crates it calls through stay at warnings, as they log credentials below that."
@@ -52,4 +56,4 @@ context = "runtime"
 [readers]
 "ask::ask" = "A typed Question may name an environment variable whose value supplies the answer before prompting."
 "ask::given" = "A Question's named variable, read as its answer: a hidden answer's through Secret::from_env, any other as it is."
-"look::under_env" = "Each [output] setting's variable, named from its table and key: LNK_OUTPUT_COLOR, LNK_OUTPUT_EMPHASIS, LNK_OUTPUT_SYMBOLS and LNK_OUTPUT_LINKS, then NO_COLOR and CLICOLOR_FORCE."
+"look::under_env" = "Each [output] setting's variable, named from its table and key: LNK_OUTPUT_COLOR, LNK_OUTPUT_EMPHASIS, LNK_OUTPUT_SYMBOLS, LNK_OUTPUT_LINKS and LNK_OUTPUT_WIDTH, then NO_COLOR and CLICOLOR_FORCE."

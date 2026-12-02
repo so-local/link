@@ -8,7 +8,7 @@
 use std::path::{Component, Path, PathBuf};
 
 use crate::said;
-use anyhow::bail;
+use anyhow::{anyhow, bail};
 use link_format::{Foreign, WithinExt, sentence};
 use link_storage_contract::{FOLDERS, Folders, Owned};
 pub use link_storage_contract::{Owner, OwnerKind};
@@ -29,12 +29,13 @@ pub fn check_owner(owner: &Owner) -> anyhow::Result<()> {
         .bytes()
         .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
         && safe(owner).len() <= SAFE_MAX;
-    anyhow::ensure!(
-        plain,
-        "{:?} isn't an owner lnk storage backs up: its ID's id is lowercase letters and digits, \
-         and with its kind at most {SAFE_MAX} long",
-        link_format::clean(owner)
-    );
+    if !plain {
+        return Err(link_format::refused(anyhow!(
+            "{:?} isn't an owner lnk storage backs up: its ID's id is lowercase letters and \
+             digits, and with its kind at most {SAFE_MAX} long",
+            link_format::clean(owner)
+        )));
+    }
     Ok(())
 }
 

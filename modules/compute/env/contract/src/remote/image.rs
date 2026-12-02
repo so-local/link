@@ -53,11 +53,10 @@ fn building(machine: &str) -> anyhow::Result<std::fs::File> {
             Name::new("box", machine)
         )));
     }
-    link_files::lock_file(
+    link_files::lock_of(
         &link_files::layout::Hidden::Envs
             .path()
-            .join("building")
-            .join(format!("{machine}.lock")),
+            .join(format!("building-{machine}")),
     )
 }
 

@@ -51,7 +51,7 @@ fn the_list_asks_each_box() {
     assert_eq!(agents.len(), 1, "{listed}");
     // The box's own word for it: its machine, running there or not.
     let there: toml::Value = toml::from_str(
-        &std::fs::read_to_string(world.there.join(".lnk/safe/installation.toml")).unwrap(),
+        &std::fs::read_to_string(world.there.join(".lnk/safe/link/installation.toml")).unwrap(),
     )
     .unwrap();
     assert_eq!(

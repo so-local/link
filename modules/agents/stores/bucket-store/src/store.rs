@@ -14,7 +14,7 @@
 //!
 use std::path::PathBuf;
 
-use anyhow::Context;
+use anyhow::{Context, anyhow};
 use link_store_contract::files::{Conflict, Expect, Object, Version};
 use link_store_contract::store::{self, Agent, Reply, Request};
 
@@ -47,11 +47,11 @@ impl Bucket {
         let cloud = Clouds::buckets(&clouds.clouds, &agent.id)
             .into_iter()
             .find(|c| c.encrypted)
-            .with_context(|| {
-                format!(
+            .ok_or_else(|| {
+                link_format::refused(anyhow!(
                     "agent {} has no encrypted bucket here: lnk storage create connects one",
                     agent.id
-                )
+                ))
             })?;
         Self::at(Rclone::installed()?, &cloud)
     }

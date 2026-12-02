@@ -60,6 +60,27 @@ you ask for that version.
 - `lnk mod add` also runs each module's `--version`, which must
   match, and must answer when a release has no `VERSION` file.
 
+## Archives
+
+Each program comes in its own archive, a tar file holding only that
+program. A module's archive is compressed with zstd (Zstandard), an
+open compression format that unpacks quickly, and named `lnk-<module>-<target>.tar.zst`.
+The archive of `lnk` itself is compressed with gzip and named
+`lnk-core-<target>.tar.gz`, since `install.sh` unpacks it with the
+machine's own `tar`. [Why Are Modules zstd and `lnk` gzip?](decisions.md#why-are-modules-zstd-and-lnk-gzip)
+gives the reasons.
+
+### How `lnk` Unpacks One
+
+`lnk` unpacks every archive itself, in Rust, with no `tar` of the
+machine's (`link_core::release::archive`). An archive's name says how
+it's compressed, and `lnk` never guesses from its bytes. `lnk` reads
+the whole archive once before it writes anything. It refuses a link, a
+device or any entry but a file or a folder, and it refuses a path that
+is absolute or climbs out with `..`. It also reads the compressed stream
+to its end, so zstd's checksum or gzip's CRC (cyclic redundancy check)
+catches a damaged archive.
+
 ## Download Limits
 
 Downloads give up after 15 s connecting or 60 s without data. They stop

@@ -130,11 +130,12 @@ jobs:
         with:
           pattern: part-*
           path: ${{ runner.temp }}/parts
-      # Says what reached this job, never the secret itself.
-      - name: Check the signing secret
+      - name: Seal and sign
         env:
           SIGNER: ${{ inputs.signer }}
           SIGNING_SECRET: ${{ secrets.SIGNING_SECRET }}
+          FILE: ${{ inputs.file }}
+        # Says first what reached this job, never the secret itself.
         run: |
           if [ -z "$SIGNING_SECRET" ]; then
             echo "::error::SIGNING_SECRET is empty in this job (environment bundle-$SIGNER)"
@@ -142,12 +143,6 @@ jobs:
           fi
           lines=$(printf '%s\n' "$SIGNING_SECRET" | wc -l)
           echo "SIGNING_SECRET reached this job: ${#SIGNING_SECRET} characters on $lines lines"
-      - name: Seal and sign
-        env:
-          SIGNER: ${{ inputs.signer }}
-          SIGNING_SECRET: ${{ secrets.SIGNING_SECRET }}
-          FILE: ${{ inputs.file }}
-        run: |
           secret="$RUNNER_TEMP/signing-secret"
           # ssh-keygen reads no key with a blank line before it, spaces
           # around its lines or Windows line endings, all of which a paste

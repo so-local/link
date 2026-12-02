@@ -24,7 +24,15 @@ impl Files {
                     let (driver, whose) = self.driver(agent, &name)?;
                     driver.remove(&whose, thread.name())?;
                 }
-                if let Some(parent) = self.conversations(agent, false)? {
+                // Its events and the rest in its data, and its copy for
+                // people in the agent's own folder.
+                for parent in [
+                    self.conversations(agent, false)?,
+                    self.copies(agent, false)?,
+                ]
+                .into_iter()
+                .flatten()
+                {
                     match parent.dir.remove_all(OsStr::new(&thread.folder())) {
                         Ok(()) => {}
                         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}

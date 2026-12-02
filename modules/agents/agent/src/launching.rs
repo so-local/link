@@ -234,6 +234,16 @@ pub(crate) async fn launch_after(
     // Setting up and starting; an adapter that installs its harness first
     // says so itself.
     let mut steps = Steps::new(2);
+    // Its harness's module and its tools' together, in one install,
+    // before each is needed alone below.
+    if link_core::RELEASED {
+        let mut needed = Vec::new();
+        if settings::known_harness(name) {
+            needed.push(settings::module_of(name));
+        }
+        needed.extend(crate::tools::spec_modules(settings));
+        link_core::modules::add_all(&needed, "Starting your agent")?;
+    }
     let adapter = Adapter::find_or_add(name)?;
     let contract = adapter.contract()?;
     // Refuse customized instructions a harness cannot take. Link's,

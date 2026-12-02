@@ -28,6 +28,27 @@ type = "object"
 description = "The map: each location, by its key, and where it is on this machine"
 additionalProperties = { type = "string", x-link-path = true }
 
+[output-key]
+type = "string"
+enum = ["color", "emphasis", "links", "symbols", "width"]
+description = "An output setting's key, under [output] in the settings file"
+
+[output]
+type = "object"
+description = "One output setting: its key, its value as it applies now, and where the value comes from"
+x-link-resource = { id = "setting" }
+required = ["setting", "value", "from"]
+additionalProperties = false
+properties.setting = "output-key"
+properties.value = { type = "string", description = "Its value, as the settings file writes it" }
+properties.from = { type = "string", enum = ["default", "settings", "variable"], description = "Where the value comes from: Link's default, the settings file, or a variable" }
+properties.variable = { type = "string", description = "The variable that sets it, when one does" }
+
+[output-settings]
+type = "array"
+description = "Every output setting, in order"
+items = "output"
+
 [variable]
 type = "object"
 description = "An environment variable a command reads, by its name, never its value"

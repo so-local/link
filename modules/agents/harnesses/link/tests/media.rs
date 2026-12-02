@@ -254,7 +254,7 @@ async fn a_connections_photo_reaches_the_model() {
             .decode(PNG)
             .unwrap(),
     };
-    let (progress, _) = tokio::sync::watch::channel(String::new());
+    let (progress, _) = tokio::sync::watch::channel(link_connection_contract::Progress::default());
     let asked = link_connection_contract::ask_holding(
         &bridge,
         "telegram:42",

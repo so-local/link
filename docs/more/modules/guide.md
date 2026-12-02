@@ -97,12 +97,11 @@ a module it needs that isn't installed, such as `cloud` for `box` or
 
 ### Modules That Go Together
 
-Some modules go with others: a box with `sandbox`, Link Harness with
-`memory-tool`, `web-tool` and `measure`. [`lnk up`](install.md#pick-your-modules)
+Some modules go with others: a box, a harness, or a tool with `agent`. [`lnk up`](install.md#pick-your-modules)
 installs a use's modules and what they need, never these. The first
 command of a module whose companions you don't have asks once in a
 terminal; a no is kept
-in `~/.lnk/safe/modules/offers.toml` and not asked again, and `lnk mod
+in `~/.lnk/safe/link/modules/offers.toml` and not asked again, and `lnk mod
 add` adds one later. Without a terminal it says once what adds them.
 Link Harness's scheduler, run, file and code tools are in the agents
 choice beside it, so they come with it.
@@ -133,11 +132,11 @@ lnk mod remove example
 
 - `add` installs the module from the repository's latest release. The
   first time, it shows the release's key and asks, and `lnk` then keeps
-  the repository and the key in `~/Link/Safe/settings.toml`. With
+  the repository and the key in `~/Link/Safe/Link/settings.toml`. With
   `--signer ssh-ed25519 ...`, it trusts the key you got from its maker
   instead of the one the release offers, and refuses a release signed
   by any other.
-- [`lnk upgrade`](../../../core/cli/docs/more/architecture/files.md#lnksafereleasesupdatejson-600) updates it from the same repository, and only with a
+- [`lnk upgrade`](../../../core/cli/docs/more/architecture/files.md#lnksafelinkreleasesupdatejson-600) updates it from the same repository, and only with a
   release signed by that key.
 - Only a module can be added this way: its `lnk-<name>` must answer
   `--link-describe` as itself, a module and not a program of its own,
@@ -292,8 +291,27 @@ installed them from, and deletes any it doesn't track.
 
 `lnk uninstall` removes what Local Link put in your home folder. The
 line you added to your shell's startup file stays, and you remove it
-yourself. On Linux, root's copies of `lnk-secret` and `lnk-sandbox` in
-`/usr/local/lib/lnk` stay too, with the services root runs from them.
+yourself.
+
+#### Root's Copies on Linux
+
+On Linux, root's copies of `lnk-secret` and `lnk-sandbox` in
+`/usr/local/lib/lnk` run root's services. `lnk uninstall` offers to
+remove each with `sudo`, with its service, by `lnk secret keeper
+delete` and `lnk sandbox workers --uninstall`. `--yes` removes them
+without asking. Without a terminal, or after a no, the uninstall names
+the commands root's own copies run, which still work once `lnk` is
+gone.
+
+#### What Root Keeps
+
+The keeper goes only once it keeps no one's secrets, so pick the
+secrets part to remove it with yours. The worker launcher keeps its
+worker ID counter in Link Safe's system part, so no ID is ever given
+twice.
+
+#### Checking It's All Gone
+
 [Checking a Clean Removal](../reference/locations.md#checking-a-clean-removal)
 lists every place to look. Installing again picks up everything you
 kept, the same installation included, unless you picked `rest`.

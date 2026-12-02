@@ -192,7 +192,7 @@ fn catalogs(tree: &Tree) -> Result<Vec<Inventory>, String> {
     }
     entry(
         &mut layout,
-        "`~/.lnk/safe/map.toml`: control, Local Link's own, never mapped".to_owned(),
+        "`~/.lnk/safe/link/map.toml`: control, Local Link's own, never mapped".to_owned(),
         &layout_source,
     );
     Ok(vec![

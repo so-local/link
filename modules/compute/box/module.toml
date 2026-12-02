@@ -8,8 +8,7 @@
 # What leads into the module from `lnk up`.
 next = ["box.box.create", "box.box.list", "box.box.ssh"]
 "requires" = [{ "dependency" = "cloud" }]
-"recommends" = [{ "dependency" = "sandbox" }, {dependency = "agent"}, {dependency = "aws"}, {dependency = "storage"}, {dependency = "gcp"}, {dependency = "measure"}, {dependency = "secret"}, {dependency = "bundle"}]
-
+recommends = [{ dependency = "agent" }]
 ["module"]
 id = "box"
 "kind" = "module"

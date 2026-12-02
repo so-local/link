@@ -1,5 +1,5 @@
 //! The transfers an upgrade has under way, journaled in the Safe
-//! (`~/.lnk/safe/upgrades/transfers.toml`, the place its `schema.toml`
+//! (`~/.lnk/safe/link/upgrades/transfers.toml`, the place its `schema.toml`
 //! lists): each is recorded before it writes anything, its destination
 //! committed first and its source second, so a rerun after an
 //! interruption finishes it and takes nothing twice. Every writer of the
@@ -13,7 +13,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, ensure};
+use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use toml_edit::DocumentMut;
 
@@ -223,14 +223,15 @@ pub(super) fn run_until(
                         .and_then(|new| crate::schema::lookup(moved.as_table(), new))
                         .map(crate::schema::plain)
                         == crate::schema::lookup(doc.as_table(), path).map(crate::schema::plain);
-                ensure!(
-                    same,
-                    "{} changed after its {path} moved to {}, and holds another one: keep one, \
+                if !same {
+                    return Err(crate::refused(anyhow::anyhow!(
+                        "{} changed after its {path} moved to {}, and holds another one: keep one, \
                      take it out of {} and run lnk upgrade again",
-                    source.display(),
-                    into.display(),
-                    source.display()
-                );
+                        source.display(),
+                        into.display(),
+                        source.display()
+                    )));
+                }
             }
         }
         for path in held {
@@ -284,12 +285,13 @@ fn fresh(
         kind: owned.format.kind.clone(),
         paths: taken.paths.clone(),
     };
-    ensure!(
-        agreed.contains(&change),
-        "{} or {} isn't as it was when you agreed to the upgrade: run lnk upgrade again",
-        files.source.display(),
-        files.into.display()
-    );
+    if !agreed.contains(&change) {
+        return Err(crate::refused(anyhow::anyhow!(
+            "{} or {} isn't as it was when you agreed to the upgrade: run lnk upgrade again",
+            files.source.display(),
+            files.into.display()
+        )));
+    }
     Ok(Some(Entry {
         kind: owned.format.kind.clone(),
         from: transfer.from.clone(),

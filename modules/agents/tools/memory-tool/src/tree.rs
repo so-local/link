@@ -335,15 +335,19 @@ impl Stored {
 }
 
 /// A folder on this machine: the agent's Home, and its own folder beside
-/// it, where its conversations and skills are (as they're named here,
-/// `chats/`, `skills/`), or one holding both
+/// it, where its conversations' copies and skills are (as they're named
+/// here, `chats/`, `skills/`), with its data, where its conversations'
+/// events are; or one holding all three
 /// ([`link_agent_contract::folder::Folder::flat`]: a team's shared folder, or an
-/// agent's laid out before the two).
+/// agent's laid out before them).
 pub struct Folder {
     folder: link_agent_contract::folder::Folder,
     whose: Agent,
     root: Option<folder::Dir>,
     own_root: Option<folder::Dir>,
+    /// Its data, where a conversation kept without a copy (compact, or by
+    /// a driver) is found.
+    data_root: Option<folder::Dir>,
     drivers: Option<copies::Drivers>,
     /// The store driver its spec keeps conversations by, the only one
     /// run ([`link_memory_tool_contract::DRIVER_ENV`]): none, none is.
@@ -364,6 +368,7 @@ impl Folder {
             whose,
             root: None,
             own_root: None,
+            data_root: None,
             drivers: None,
             driver: None,
             conversations: None,
@@ -371,17 +376,21 @@ impl Folder {
         }
     }
 
-    /// Where `path`'s first part is: the agent's own folder for its
-    /// conversations and skills, else Home.
-    fn place_of(&self, path: &str) -> &Path {
-        place_in(&self.folder, path)
-    }
-
     /// The handle of the folder `path` is in, opened at the last `list`.
     fn root_of(&self, path: &str) -> Option<&folder::Dir> {
         match in_own(path) {
             true => self.own_root.as_ref(),
             false => self.root.as_ref(),
+        }
+    }
+
+    /// The handle of the folder a conversation's file kept as `copy` is
+    /// read from, opened at the last `list`: its data for one kept
+    /// compact, whose frames are there, else as [`Folder::root_of`].
+    fn root_for(&self, path: &str, copy: Option<&copies::Kept>) -> Option<&folder::Dir> {
+        match copy {
+            Some(copies::Kept::Compact) => self.data_root.as_ref(),
+            _ => self.root_of(path),
         }
     }
 
@@ -401,8 +410,9 @@ impl Tree for Folder {
         let home = &self.folder.home;
         let root =
             folder::Dir::open(home).with_context(|| format!("reading {}", home.display()))?;
-        // Its own folder: not there yet, it holds nothing.
+        // Its own folder and its data: not there yet, each holds nothing.
         let own_root = folder::Dir::search(&self.folder.agent).ok();
+        let data_root = folder::Dir::search(&self.folder.data).ok();
         // Only its documents and its conversations: the rest of the folder
         // is read through `file`, never indexed. Its conversations kept
         // elsewhere, through the storage bridge alone.
@@ -423,14 +433,22 @@ impl Tree for Folder {
                 walk(&inner, top, self.opinions.file, &mut found)?;
             }
         }
+        // A conversation kept without a copy: found by its events, in its
+        // data.
+        if chats
+            && self.conversations.is_none()
+            && let Some(inner) = data_root
+                .as_ref()
+                .and_then(|at| at.folder(CONVERSATIONS).ok())
+        {
+            walk(&inner, CONVERSATIONS, self.opinions.file, &mut found)?;
+        }
         if let Some(conversations) = self.conversations.as_ref().filter(|_| chats) {
             conversations.list(&mut found)?;
         }
         // A driver's conversation is as new as its last event.
-        let mut drivers = copies::Drivers::new(
-            self.place_of(CONVERSATIONS).join(CONVERSATIONS),
-            self.whose.clone(),
-        );
+        let mut drivers =
+            copies::Drivers::new(self.folder.data.join(CONVERSATIONS), self.whose.clone());
         let mut gone = Vec::new();
         for (path, file) in found.iter_mut() {
             let Some(copies::Kept::Driver(name)) = &file.copy else {
@@ -465,12 +483,13 @@ impl Tree for Folder {
         }
         self.root = Some(root);
         self.own_root = own_root;
+        self.data_root = data_root;
         self.drivers = Some(drivers);
         Ok(found)
     }
 
     fn read(&mut self, path: &str, file: &Found) -> Result<Option<Read>> {
-        let Some(root) = self.root_of(path) else {
+        let Some(root) = self.root_for(path, file.copy.as_ref()) else {
             return Ok(None);
         };
         let rel = path.rsplit_once('/').map_or("", |(rel, _)| rel);
@@ -507,7 +526,7 @@ impl Tree for Folder {
     }
 
     fn read_since(&mut self, path: &str, file: &Found, since: Since) -> Result<Option<Read>> {
-        let Some(root) = self.root_of(path) else {
+        let Some(root) = self.root_for(path, file.copy.as_ref()) else {
             return Ok(None);
         };
         let rel = path.rsplit_once('/').map_or("", |(rel, _)| rel);
@@ -596,19 +615,20 @@ impl Tree for Folder {
             return None;
         }
         let rel = format!("{CONVERSATIONS}/{thread}");
-        // Each folder opened from its parent's handle: a link is refused.
-        let dir = match root
-            .folder(CONVERSATIONS)
-            .and_then(|chats| chats.folder(thread))
-        {
-            Ok(dir) => dir,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Some(Ok(None)),
-            // A link, or not a folder: nothing to index there.
-            Err(_) => return Some(Ok(None)),
-        };
+        // Its copy's folder, and its events' in its data: each opened from
+        // its parent's handle, a link refused, and one that's gone, a link
+        // or not a folder holding nothing to index.
         let mut found = BTreeMap::new();
-        if let Err(err) = walk(&dir, &rel, self.opinions.file, &mut found) {
-            return Some(Err(err));
+        for at in [Some(root), self.data_root.as_ref()].into_iter().flatten() {
+            let Ok(dir) = at
+                .folder(CONVERSATIONS)
+                .and_then(|chats| chats.folder(thread))
+            else {
+                continue;
+            };
+            if let Err(err) = walk(&dir, &rel, self.opinions.file, &mut found) {
+                return Some(Err(err));
+            }
         }
         match found.remove(path) {
             Some(file) if matches!(file.copy, Some(copies::Kept::Driver(_))) => None,
@@ -630,6 +650,12 @@ impl Tree for Folder {
                 base: self.folder.agent.clone(),
                 top: CONVERSATIONS,
             });
+            if self.folder.data != self.folder.agent {
+                roots.push(crate::index::Root {
+                    base: self.folder.data.clone(),
+                    top: CONVERSATIONS,
+                });
+            }
         }
         let watch = crate::index::watch(roots, journal.clone());
         // Conversations a store keeps change where no watch here sees.

@@ -28,7 +28,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, bail};
+use anyhow::{Context, anyhow, bail};
 use link_connection_contract as connection;
 use link_connection_contract::{Bridge, rich};
 use link_format::Out;
@@ -177,10 +177,10 @@ fn recipient(chat: &str) -> Option<Value> {
 pub async fn carry(bridge: Bridge) -> anyhow::Result<()> {
     let settings = settings(&bridge)?;
     if crate::native::linked_in(&bridge.state).as_deref() != Some(settings.account.as_str()) {
-        bail!(
+        return Err(link_format::refused(anyhow!(
             "Signal isn't linked to {}: lnk agent connect signal in a terminal links it",
             settings.account
-        );
+        )));
     }
     link_connection_contract::note(&format!("Carrying {}'s Signal messages", bridge.agent));
     let rpc = Rpc::default();
@@ -631,7 +631,7 @@ impl Message {
                 return;
             }
         };
-        let (progress, _) = tokio::sync::watch::channel(String::new());
+        let (progress, _) = tokio::sync::watch::channel(connection::Progress::default());
         let thread = self.thread();
         // It waits for the harness to answer, which signal-cli, handing
         // over what came while it was off as soon as it starts, is often

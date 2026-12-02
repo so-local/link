@@ -21,6 +21,7 @@
 //! same threads: what it answers nobody waited for stays where it runs.
 
 use link_format::WithinExt;
+use link_format::streamed;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -350,7 +351,7 @@ impl Chat {
     pub async fn ask(
         &self,
         text: &str,
-        progress: &tokio::sync::watch::Sender<String>,
+        progress: &tokio::sync::watch::Sender<link_connection_contract::Progress>,
     ) -> anyhow::Result<String> {
         use link_connection_contract::Asked;
         match &self.way {
@@ -459,7 +460,7 @@ impl Chat {
     pub async fn turn(
         &self,
         text: &str,
-        out: &mut (dyn Write + Send),
+        out: &mut dyn Screen,
         stop: impl std::future::Future<Output = ()>,
     ) -> anyhow::Result<Said> {
         self.turn_answering(text, out, stop, None).await
@@ -472,32 +473,33 @@ impl Chat {
     pub async fn turn_answering(
         &self,
         text: &str,
-        out: &mut (dyn Write + Send),
+        out: &mut dyn Screen,
         stop: impl std::future::Future<Output = ()>,
         mut lines: Option<(
             &mut tokio::sync::mpsc::Receiver<String>,
             &mut std::collections::VecDeque<String>,
         )>,
     ) -> anyhow::Result<Said> {
-        let (progress, mut pieces) = tokio::sync::watch::channel(String::new());
+        let (progress, mut pieces) =
+            tokio::sync::watch::channel(link_connection_contract::Progress::default());
         let asking = self.ask(text, &progress);
         tokio::pin!(asking, stop);
-        let mut shown = Shown::default();
+        let mut shown = out.answer();
         let mut look = tokio::time::interval(LOOK_EVERY);
         loop {
             tokio::select! {
                 asked = &mut asking => {
                     let answer = asked?;
-                    shown.show(&answer, out)?;
-                    shown.end(out)?;
+                    out.show(&shown.end(Some(&answer)))?;
                     return Ok(Said::Answered(answer));
                 }
                 Ok(()) = pieces.changed() => {
                     let so_far = pieces.borrow_and_update().clone();
-                    shown.show(&so_far, out)?;
+                    out.show(&shown.grow(&so_far.calls, &so_far.text))?;
                 }
                 _ = look.tick(), if lines.is_some() => {
                     for question in self.questions() {
+                        out.show(&shown.pause())?;
                         writeln!(out, "\n{}\n", printable(&question))?;
                     }
                 }
@@ -510,7 +512,10 @@ impl Chat {
                     // A question's code answers it here, as on any chat;
                     // anything else waits for the turn to end.
                     match self.answers(&line) {
-                        Some(said) => writeln!(out, "{}", printable(&said))?,
+                        Some(said) => {
+                            out.show(&shown.pause())?;
+                            writeln!(out, "{}", printable(&said))?
+                        }
                         None => {
                             if let Some((_, typed)) = lines.as_mut() {
                                 typed.push_back(line);
@@ -519,7 +524,7 @@ impl Chat {
                     }
                 }
                 () = &mut stop => {
-                    shown.end(out)?;
+                    out.show(&shown.end(None))?;
                     return Ok(Said::Stopped);
                 }
             }
@@ -560,7 +565,7 @@ pub const STOPPED_HOSTED: &str =
 /// The answers nobody waited for, `handed`, under [`WHILE_AWAY`], so the
 /// person at a chat tells them from the answer to what they sent: nothing
 /// when there are none.
-fn show_handed(out: &mut (dyn Write + Send), handed: &[String]) -> std::io::Result<()> {
+fn show_handed(out: &mut dyn Screen, handed: &[String]) -> std::io::Result<()> {
     if !handed.is_empty() {
         writeln!(out, "{WHILE_AWAY}")?;
         for answer in handed {
@@ -577,17 +582,18 @@ fn show_handed(out: &mut (dyn Write + Send), handed: &[String]) -> std::io::Resu
 pub async fn once(
     chat: &Chat,
     text: &str,
-    out: Option<&mut (dyn Write + Send)>,
+    out: Option<&mut dyn Screen>,
     stop: impl std::future::Future<Output = ()>,
 ) -> anyhow::Result<Option<Chatted>> {
     let held = chat.handed().await?;
     let mut sink = std::io::sink();
+    let sink: &mut dyn Screen = &mut sink;
     let out = match out {
         Some(out) => {
             show_handed(out, &held)?;
             out
         }
-        None => &mut sink,
+        None => sink,
     };
     let Said::Answered(answer) = chat.turn(text, out, stop).await? else {
         return Ok(None);
@@ -613,7 +619,7 @@ pub async fn converse(
     first: Option<String>,
     lines: &mut tokio::sync::mpsc::Receiver<String>,
     interrupts: &mut tokio::sync::mpsc::Receiver<()>,
-    out: &mut (dyn Write + Send),
+    out: &mut dyn Screen,
 ) -> anyhow::Result<()> {
     show_handed(out, &chat.handed().await?)?;
     // Lines typed while a turn ran, its questions' codes aside.
@@ -676,40 +682,25 @@ pub async fn converse(
     }
 }
 
-/// How much of an answer streamed has been written.
-#[derive(Default)]
-struct Shown {
-    written: String,
-}
-
-impl Shown {
-    /// Writes what of `so_far` isn't yet: the rest, or, when it isn't
-    /// what was written and more (an answer not streamed), all of it on
-    /// a line of its own.
-    fn show(&mut self, so_far: &str, out: &mut (dyn Write + Send)) -> std::io::Result<()> {
-        let rest = match so_far.strip_prefix(self.written.as_str()) {
-            Some(rest) => rest,
-            None => {
-                writeln!(out)?;
-                so_far
-            }
-        };
-        if !rest.is_empty() {
-            out.write_all(printable(rest).as_bytes())?;
-            out.flush()?;
-            self.written = so_far.to_string();
-        }
-        Ok(())
+/// Where a chat shows itself: its lines, written to it, and each answer
+/// as it's written, laid out as its [`streamed::Answer`] says.
+pub trait Screen: Write + Send {
+    /// How an answer shows here: its text as it comes, unless the screen
+    /// is a terminal that renders its Markdown.
+    fn answer(&self) -> streamed::Answer {
+        streamed::Answer::plain()
     }
 
-    /// Ends the answer's last line.
-    fn end(&self, out: &mut (dyn Write + Send)) -> std::io::Result<()> {
-        if !self.written.is_empty() && !self.written.ends_with('\n') {
-            writeln!(out)?;
-        }
-        out.flush()
+    /// Writes what an answer being shown says to.
+    fn show(&mut self, shown: &streamed::Shown) -> std::io::Result<()> {
+        self.write_all(shown.as_str().as_bytes())?;
+        self.flush()
     }
 }
+
+impl Screen for Vec<u8> {}
+
+impl Screen for std::io::Sink {}
 
 /// `text` as a terminal may show it: each line without control
 /// characters (an escape that would move the cursor, set the title or
@@ -811,10 +802,10 @@ mod tests {
     fn an_answer_shows_without_escapes() {
         assert_eq!(printable("a\x1b]52;c;x\x07b\nnext"), "a]52;c;xb\nnext");
         let mut out = Vec::new();
-        let mut shown = Shown::default();
-        shown.show("I see ", &mut out).unwrap();
-        shown.show("I see you", &mut out).unwrap();
-        shown.end(&mut out).unwrap();
+        let mut shown = out.answer();
+        out.show(&shown.grow(&[], "I see ")).unwrap();
+        out.show(&shown.grow(&[], "I see you")).unwrap();
+        out.show(&shown.end(Some("I see you"))).unwrap();
         assert_eq!(String::from_utf8(out).unwrap(), "I see you\n");
     }
 }

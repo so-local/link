@@ -32,7 +32,7 @@ pub(crate) fn show(
     out: &mut Out,
     cli::SandboxShowArgs { json, name }: cli::SandboxShowArgs,
 ) -> Result<Done, Report> {
-    let mut carried = wire::traffic(&wire::dir()?);
+    let mut carried = wire::traffic(&wire::traffic_dir()?);
     if let Some(name) = &name {
         carried.retain(|t| &t.sandbox == name);
     }
@@ -75,7 +75,7 @@ pub(crate) fn answer(question: &str) -> anyhow::Result<()> {
         link_format::clean(question)
     );
     TRAFFIC.input()?;
-    TRAFFIC.answer(&wire::traffic(&wire::dir()?))
+    TRAFFIC.answer(&wire::traffic(&wire::traffic_dir()?))
 }
 
 /// `lnk sandbox log show`: the latest `lines` calls on the wires, of

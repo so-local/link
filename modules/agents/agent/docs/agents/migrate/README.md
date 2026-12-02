@@ -98,16 +98,21 @@ as Hermes's `auth.json`, keeps working.
 
 ## Keep the Original Installation
 
-The original keeps working until you remove it, because `migrate` copies its files
-and never moves them. Its service file is kept in `~/.lnk/safe/agents/stopped-services`, by its path
-in your home folder, and put back when you remove the agent. `migrate` copies a home that is a link to a folder elsewhere, as a dotfiles
-repository keeps one, from that folder.
+`migrate` copies the original's files and never moves or changes them.
+It copies a home that is a link to a folder elsewhere, as a dotfiles
+repository keeps one, from that folder. It turns the original's service
+off, so the original no longer starts on its own and the two never run
+at once. The service file is kept in `~/.lnk/safe/agents/stopped-services`,
+by its path in your home folder. `lnk agent delete <name>` puts it back,
+and the original runs as it did.
 
 ### Remove the Original
 
-Once the agent answers under Local Link, `--clean` removes the original
-installation. The command names every file it will remove first, the kept service
-among them, and removes nothing beside them.
+`--clean` is the only part of migration that deletes anything. Without
+it, the original stays whole with its service off. With it, once the
+agent answers under Local Link, `--clean` deletes the original
+installation. The command names every file it will remove first, the
+kept service among them, and removes nothing beside them.
 
 ```sh
 lnk agent migrate --clean

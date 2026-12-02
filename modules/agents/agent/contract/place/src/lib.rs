@@ -365,7 +365,7 @@ pub async fn chat(
     agent: &HostedAgent,
     thread: &str,
     text: &str,
-    progress: &tokio::sync::watch::Sender<String>,
+    progress: &tokio::sync::watch::Sender<link_harness_wire::message::Progress>,
 ) -> anyhow::Result<link_harness_wire::message::Asked> {
     link_harness_wire::message::check_link_thread(thread)?;
     link_machine::names::check_id(&agent.id)?;
@@ -392,7 +392,7 @@ pub async fn team_chat(
     member: Option<&str>,
     thread: &str,
     text: &str,
-    progress: &tokio::sync::watch::Sender<String>,
+    progress: &tokio::sync::watch::Sender<link_harness_wire::message::Progress>,
 ) -> anyhow::Result<link_harness_wire::message::Asked> {
     link_harness_wire::message::check_link_thread(thread)?;
     link_machine::names::check_id(team)?;
@@ -418,7 +418,7 @@ pub async fn team_chat(
 
 async fn chat_request(
     request: &Request,
-    progress: &tokio::sync::watch::Sender<String>,
+    progress: &tokio::sync::watch::Sender<link_harness_wire::message::Progress>,
 ) -> anyhow::Result<link_harness_wire::message::Asked> {
     let account = &request.account;
     let mut child = spawn(&account.kind, "agent-chat", request)?;
@@ -434,9 +434,11 @@ async fn chat_request(
     let kind = &account.kind;
     match read {
         Ok(asked) if status.success() => Ok(asked),
-        Ok(_) => bail!("lnk-{kind} agent-chat failed (above)"),
         Err(err) if status.success() => Err(err),
-        Err(_) => bail!("lnk-{kind} agent-chat failed (above)"),
+        Ok(_) | Err(_) => Err(link_format::child_failed(
+            status,
+            anyhow::anyhow!("lnk-{kind} agent-chat failed (above)"),
+        )),
     }
 }
 
@@ -474,7 +476,7 @@ impl std::error::Error for Later {}
 /// pieces at most [`CHAT_ANSWER_MAX`] together, and it ends with one end.
 pub fn read_chat(
     said: impl std::io::BufRead,
-    progress: &tokio::sync::watch::Sender<String>,
+    progress: &tokio::sync::watch::Sender<link_harness_wire::message::Progress>,
 ) -> anyhow::Result<link_harness_wire::message::Asked> {
     use link_harness_wire::message::Asked;
     use std::io::BufRead;
@@ -499,7 +501,7 @@ pub fn read_chat(
                     CHAT_ANSWER_MAX >> 20
                 );
                 answer.push_str(&piece);
-                progress.send_modify(|so_far| so_far.push_str(&piece));
+                progress.send_modify(|so_far| so_far.text.push_str(&piece));
                 continue;
             }
             Chatting::Answer(whole) => {
@@ -537,9 +539,10 @@ mod tests {
 
     /// What `read_chat` makes of `said`, and the pieces it passed on.
     fn chatted(said: &str) -> (anyhow::Result<link_harness_wire::message::Asked>, String) {
-        let (progress, pieces) = tokio::sync::watch::channel(String::new());
+        let (progress, pieces) =
+            tokio::sync::watch::channel(link_harness_wire::message::Progress::default());
         let asked = read_chat(said.as_bytes(), &progress);
-        let pieces = pieces.borrow().clone();
+        let pieces = pieces.borrow().text.clone();
         (asked, pieces)
     }
 

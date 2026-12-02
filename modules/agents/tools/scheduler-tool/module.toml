@@ -5,8 +5,7 @@
 # Reference: ../../../../docs/more/reference/files.md#component
 # Header maintained by lnk-docs-inventories; the declaration below is authored here.
 "schema" = 1
-"recommends" = [{ "dependency" = "agent" }, {dependency = "sandbox"}, {dependency = "sqlite-store"}]
-
+recommends = [{ dependency = "agent" }]
 ["module"]
 id = "scheduler-tool"
 "kind" = "tool"

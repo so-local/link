@@ -48,10 +48,11 @@ impl Secrets {
         let mut changed = Changed::default();
         let mut wanted: BTreeMap<Use, Option<Secret>> = BTreeMap::new();
         for (r#as, value) in own {
-            ensure!(
-                r#as.is_own(),
-                "a variable is named by lnk secret create, not by what keeps it"
-            );
+            if !r#as.is_own() {
+                return Err(link_format::refused(anyhow::anyhow!(
+                    "a variable is named by lnk secret create, not by what keeps it"
+                )));
+            }
             if let Some(value) = &value {
                 if value.is_empty() {
                     continue;

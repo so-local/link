@@ -225,7 +225,11 @@ pub fn make(out: &mut Out) -> Result<Done, Report> {
          sandbox reaches the keeper.",
         Product::new(keeper::KEEPER_USER)
     ))
-    .next(cmd!("lnk secret list"), phrase!("see what is kept")))
+    .next(cmd!("lnk secret list"), phrase!("see what is kept"))
+    .next(
+        cmd!("lnk secret keeper delete"),
+        phrase!("remove the keeper"),
+    ))
 }
 
 #[expect(
@@ -327,6 +331,116 @@ fn steps(out: &mut Out) -> anyhow::Result<()> {
                 std::thread::sleep(Duration::from_millis(200));
             }
             Err(err) => return Err(err.context(format!("{SERVICE} didn't start"))),
+        }
+    }
+    Ok(())
+}
+
+/// Removes the keeper from this machine, once it keeps no one's secrets:
+/// its store's folder first, which goes only when empty, so nothing
+/// changes while secrets are kept; then its service, unit, program and
+/// user, and the device's rule and group where keeper create made them.
+pub fn unmake(out: &mut Out) -> Result<Done, Report> {
+    if !cfg!(target_os = "linux") {
+        return Err(Report::error(sentence!("The keeper is for Linux."))
+            .why(prose!("On a Mac the Keychain keeps your secrets."))
+            .exit(Exit::Usage));
+    }
+    let program = link_files::layout::System::SecretProgram.path();
+    let store = link_files::layout::System::SecretStore.path();
+    let made = Path::new(UNIT).exists() || program.exists() || keeper::here() || store.exists();
+    if !made {
+        return Ok(Done::success(sentence!("There's no keeper here.")));
+    }
+    // Your own folder in its store, which the keeper makes at your first
+    // call, goes first when it holds no secrets of yours: only then can an
+    // empty store tell that no one's secrets are kept.
+    if secrets::list().is_ok_and(|kept| kept.is_empty()) {
+        secrets::clear(&secrets::reach)
+            .map_err(|err| crate::failed(sentence!("The keeper wasn't removed."), err))?;
+    }
+    // sudo asks for a password on the terminal, and its lines are its own.
+    let _ = out.hand_over();
+    unsteps(out, &store, &program).map_err(|err| {
+        crate::failed(sentence!("The keeper wasn't removed."), err)
+            .next(cmd!("lnk secret list"), phrase!("see what it still keeps"))
+    })?;
+    Ok(Done::success(sentence!(
+        "The keeper is gone from this machine: its service, its user and root's copy of {}.",
+        Product::new("lnk-secret")
+    ))
+    .next(cmd!("lnk secret keeper create"), phrase!("make it again")))
+}
+
+/// What of the keeper is on this machine, which its removal takes.
+#[derive(Clone, Copy, Debug, Default)]
+struct Present {
+    store: bool,
+    unit: bool,
+    program: bool,
+    user: bool,
+    rule: bool,
+}
+
+/// The commands root runs to remove what's `present`, after its store's
+/// folder went: the service stopped before its unit goes, the unit
+/// before systemd reloads, the user once nothing runs as it.
+fn removal(present: Present, program: &str) -> Vec<Vec<String>> {
+    let words = |line: &[&str]| line.iter().map(|w| (*w).to_string()).collect::<Vec<_>>();
+    let mut steps = Vec::new();
+    if present.unit {
+        steps.push(words(&["systemctl", "disable", "--now", SERVICE]));
+        steps.push(words(&["rm", "-f", UNIT]));
+        steps.push(words(&["systemctl", "daemon-reload"]));
+    }
+    if present.program {
+        steps.push(words(&["rm", "-f", program]));
+    }
+    if present.user {
+        steps.push(words(&["userdel", keeper::KEEPER_USER]));
+    }
+    // The device's own group comes back at the next boot.
+    if present.rule {
+        steps.push(words(&["rm", "-f", DEVICE_RULE]));
+        steps.push(words(&["groupdel", DEVICE_GROUP]));
+    }
+    steps
+}
+
+fn unsteps(out: &mut Out, store: &Path, program: &Path) -> anyhow::Result<()> {
+    out.block(Note(sentence!(
+        "Removing {}, the keeper of your secrets: sudo asks for your password once.",
+        Product::new(keeper::KEEPER_USER)
+    )));
+    let present = Present {
+        store: store.exists(),
+        unit: Path::new(UNIT).exists(),
+        program: program.exists(),
+        user: keeper::here(),
+        rule: Path::new(DEVICE_RULE).exists(),
+    };
+    let store = store
+        .to_str()
+        .expect("the installed system store path is text");
+    // Only an empty store's folder goes: while it keeps anyone's secrets,
+    // nothing is changed.
+    if present.store && as_root(&["rmdir", store]).is_err() {
+        return Err(link_format::refused(anyhow::anyhow!(
+            "the keeper still keeps secrets in {store}, yours or another user's on this machine, \
+             so it stays: lnk uninstall deletes yours with its secrets part"
+        )));
+    }
+    let program = program
+        .to_str()
+        .expect("the installed keeper program path is text");
+    for step in removal(present, program) {
+        let step: Vec<&str> = step.iter().map(String::as_str).collect();
+        // A group someone else removed already is no failure.
+        match step[0] {
+            "groupdel" => {
+                let _ = as_root(&step);
+            }
+            _ => as_root(&step)?,
         }
     }
     Ok(())
@@ -488,7 +602,7 @@ pub fn bootstrap(file: &Path, instance: &str) -> anyhow::Result<()> {
         "packed bootstrap requires its vTPM; no plaintext fallback"
     );
     let mut out = link_format::streams::protocol();
-    let _lock = link_files::lock_file(&file.with_extension("lock"))?;
+    let _lock = link_files::lock_of(file)?;
     let bytes = match secrets::at_rest::read(file, true)? {
         Some(bytes) => {
             check_bootstrap(&bytes)?;
@@ -537,4 +651,45 @@ fn check_bootstrap(bytes: &link_secretive::Secret<Vec<u8>>) -> anyhow::Result<()
     serde_json::from_slice::<Bundle>(bytes.expose())
         .map(|bundle| drop(bundle.0))
         .map_err(|_| anyhow::anyhow!("invalid bootstrap bundle"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Its removal stops the service before its unit goes, removes the
+    /// user last of what runs, and takes only what's there.
+    #[test]
+    fn the_keeper_is_removed_in_order_and_only_what_is_there() {
+        let program = "/usr/local/lib/lnk/lnk-secret";
+        let all = Present {
+            store: true,
+            unit: true,
+            program: true,
+            user: true,
+            rule: true,
+        };
+        let steps: Vec<String> = removal(all, program).iter().map(|s| s.join(" ")).collect();
+        assert_eq!(
+            steps,
+            [
+                "systemctl disable --now lnk-secrets.service",
+                "rm -f /etc/systemd/system/lnk-secrets.service",
+                "systemctl daemon-reload",
+                "rm -f /usr/local/lib/lnk/lnk-secret",
+                "userdel lnk-secrets",
+                "rm -f /etc/udev/rules.d/70-lnk-tpm.rules",
+                "groupdel lnk-tpm",
+            ]
+        );
+        let only_program = Present {
+            program: true,
+            ..Present::default()
+        };
+        assert_eq!(
+            removal(only_program, program),
+            [vec!["rm".to_string(), "-f".into(), program.into()]]
+        );
+        assert!(removal(Present::default(), program).is_empty());
+    }
 }

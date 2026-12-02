@@ -5,10 +5,10 @@
 //! `lnk-webhook-connection`, sifts and takes each post ([`crate::pushed`]); only
 //! this machine reaches it, unless its owner puts an address outside in front.
 
+use anyhow::anyhow;
 use link_format::WithinExt;
 use std::collections::BTreeMap;
 
-use anyhow::ensure;
 use link_secretive::Duplicate;
 use link_secretive::Secret;
 use serde::{Deserialize, Serialize};
@@ -100,18 +100,20 @@ pub fn check_says_who(agent: &Settings) -> anyhow::Result<()> {
     let harness = agent.harness();
     let adapter = crate::adapter::Adapter::find(harness)?;
     let contract = adapter.contract()?;
-    ensure!(
-        contract.from && adapter.endpoint(agent.port).is_some(),
-        "{harness} can't say who a message is from, so a webhook's post would reach {} as \
-         yours: a webhook needs a harness that can (lnk agent harness set link)",
-        agent.name
-    );
-    ensure!(
-        contract.tools,
-        "{harness} can't keep a conversation's tools, so a webhook's post would get every \
-         tool {} has: a webhook needs a harness that can (lnk agent harness set link)",
-        agent.name
-    );
+    if !(contract.from && adapter.endpoint(agent.port).is_some()) {
+        return Err(link_format::refused(anyhow!(
+            "{harness} can't say who a message is from, so a webhook's post would reach {} as \
+             yours: a webhook needs a harness that can (lnk agent harness set link)",
+            agent.name
+        )));
+    }
+    if !contract.tools {
+        return Err(link_format::refused(anyhow!(
+            "{harness} can't keep a conversation's tools, so a webhook's post would get every \
+             tool {} has: a webhook needs a harness that can (lnk agent harness set link)",
+            agent.name
+        )));
+    }
     Ok(())
 }
 
@@ -132,11 +134,12 @@ pub fn add(
     says_who: impl Fn(&Settings) -> anyhow::Result<()>,
 ) -> anyhow::Result<Made> {
     link_machine::machine::check_name(name)?;
-    ensure!(
-        !agent.webhooks.contains_key(name),
-        "{} has a webhook {name} already: lnk agent webhook rotate {name} gives it a new secret",
-        agent.name
-    );
+    if agent.webhooks.contains_key(name) {
+        return Err(link_format::refused(anyhow!(
+            "{} has a webhook {name} already: lnk agent webhook rotate {name} gives it a new secret",
+            agent.name
+        )));
+    }
     says_who(agent)?;
     let (secret, kept) = new_secret()?;
     let id = link_files::random_token()?;
@@ -190,10 +193,12 @@ pub fn roll(
     now: u64,
 ) -> anyhow::Result<Option<Made>> {
     let port = agent.webhook_port;
-    let webhook = agent.webhooks.get_mut(name).within(format!(
-        "{} has no webhook {name}: lnk agent webhook list",
-        agent.name
-    ))?;
+    let webhook = agent.webhooks.get_mut(name).ok_or_else(|| {
+        link_format::refused(anyhow!(
+            "{} has no webhook {name}: lnk agent webhook list",
+            agent.name
+        ))
+    })?;
     if done {
         webhook.previous_until = None;
         webhook.previous = Secret::default();
@@ -215,11 +220,12 @@ pub fn roll(
 
 /// Removes webhook `name`; its secrets go from your secrets as it's saved.
 pub fn remove(agent: &mut Settings, name: &str) -> anyhow::Result<()> {
-    ensure!(
-        agent.webhooks.remove(name).is_some(),
-        "{} has no webhook {name}: lnk agent webhook list",
-        agent.name
-    );
+    if agent.webhooks.remove(name).is_none() {
+        return Err(link_format::refused(anyhow!(
+            "{} has no webhook {name}: lnk agent webhook list",
+            agent.name
+        )));
+    }
     agent.save()
 }
 

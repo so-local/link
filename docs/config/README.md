@@ -98,7 +98,9 @@ Local Link keeps every other file under `~/.lnk`. [Where Local Link Keeps
 Things](../more/reference/locations.md) explains the layout and lists
 every location, and each file is on its module's Files page.
 [`lnk loc list`](../../core/cli/docs/config/locations.md#list-the-locations)
-lists where each location is on this machine. [`lnk variable list <command>`](../../core/cli/docs/config/variables.md#list-a-commands-variables) lists the
+lists where each location is on this machine. [`lnk output list`](../../core/cli/docs/config/output.md#list-the-settings)
+lists how output looks, and [`lnk output set`](../../core/cli/docs/config/output.md#set-a-setting) changes it.
+[`lnk variable list <command>`](../../core/cli/docs/config/variables.md#list-a-commands-variables) lists the
 environment variables a command reads.
 
 ## Secrets

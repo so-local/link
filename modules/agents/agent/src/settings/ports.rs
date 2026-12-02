@@ -20,11 +20,11 @@ pub(crate) fn saved() -> link_files::upgrade::Saved {
     link_files::upgrade::Saved::of::<Ports>()
 }
 
-/// Keeps the ports harness `harness` of agent `agent` serves, with its
-/// settings, where no harness reaches: `lnk agent show` checks its
+/// Keeps the ports harness `harness` of agent `agent` serves while it
+/// runs, in the runtime folder, where no harness reaches: `lnk agent show` checks its
 /// health without asking its adapter again.
 pub fn save_ports(agent: &str, harness: &str, ports: &[u16]) -> anyhow::Result<()> {
-    let path = config_of(agent).join("ports.json");
+    let path = running_of(agent).join("ports.json");
     let ports = Ports {
         harness: harness.to_string(),
         ports: ports.to_vec(),
@@ -35,7 +35,7 @@ pub fn save_ports(agent: &str, harness: &str, ports: &[u16]) -> anyhow::Result<(
 
 /// The ports [`save_ports`] kept for harness `harness` of agent `agent`.
 pub fn ports_of(agent: &str, harness: &str) -> Option<Vec<u16>> {
-    let bytes = std::fs::read(config_of(agent).join("ports.json")).ok()?;
+    let bytes = std::fs::read(running_of(agent).join("ports.json")).ok()?;
     let saved: Ports = link_files::saved::parse_json(&bytes).ok()?;
     (saved.harness == harness).then_some(saved.ports)
 }

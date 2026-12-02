@@ -4,6 +4,12 @@
 //! it, and Ctrl-C is what it was before: the system's, or the program's
 //! own. A Ctrl-C the process was started ignoring (a background job's) stays
 //! ignored.
+//!
+//! Work that undoes itself when stopped ([`cleanup`]) changes that, and says
+//! so at once: the first Ctrl-C writes what happens now, stops the progress
+//! lines and spinners, and answers any question no; the command then undoes
+//! its work and ends. A second Ctrl-C writes what's left undone and ends the
+//! process with 130.
 
 use std::os::fd::IntoRawFd;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
@@ -19,6 +25,32 @@ static OLD: Mutex<Option<libc::sigaction>> = Mutex::new(None);
 
 /// Set when Ctrl-C was ignored at the start: nothing is installed.
 static IGNORED: AtomicBool = AtomicBool::new(false);
+
+/// While work undoes itself when stopped: what the first Ctrl-C says, and
+/// what a second says as it ends the process.
+static CLEANUP: Mutex<Option<(String, String)>> = Mutex::new(None);
+/// Set by the first Ctrl-C during [`cleanup`]: the work is being undone.
+static STOPPING: AtomicBool = AtomicBool::new(false);
+
+/// Work that undoes itself when stopped, until dropped: the first Ctrl-C
+/// writes `now` at once and the work sees [`stopping`]; a second writes
+/// `again` and ends the process with 130.
+pub(crate) fn cleanup(now: String, again: String) {
+    INSTALLED.call_once(install);
+    *CLEANUP.lock().unwrap_or_else(|e| e.into_inner()) = Some((now, again));
+}
+
+/// The work is done, or undone: Ctrl-C is a step's again.
+pub(crate) fn cleaned() {
+    *CLEANUP.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    STOPPING.store(false, Ordering::SeqCst);
+}
+
+/// Whether a Ctrl-C came during [`cleanup`]: the work stops and undoes
+/// itself, saying nothing more of its progress.
+pub fn stopping() -> bool {
+    STOPPING.load(Ordering::SeqCst)
+}
 
 /// Ctrl-C now writes `text` to stderr and ends the process with 130.
 pub(crate) fn arm(text: String) {
@@ -78,32 +110,33 @@ fn install() {
     *OLD.lock().unwrap_or_else(|e| e.into_inner()) = Some(old);
 }
 
-/// Waits for the handler's byte, then ends the process.
+/// Waits for the handler's byte: during [`cleanup`], the first says what
+/// happens now and the work goes on undoing itself; else it ends the
+/// process.
 fn watch(read: libc::c_int) {
-    let mut byte = 0u8;
     loop {
-        // SAFETY: read fills the one byte it is given.
-        let n = unsafe { libc::read(read, (&raw mut byte).cast(), 1) };
-        if n > 0 {
-            break;
-        }
-        if n == 0 || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+        if !woken(read) {
             return;
+        }
+        let cleanup = CLEANUP.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let Some((now, again)) = cleanup else {
+            break;
+        };
+        if STOPPING.swap(true, Ordering::SeqCst) {
+            write_all(&again);
+            std::process::exit(i32::from(crate::Exit::Interrupted.code()));
+        }
+        write_all(&now);
+        // No question waits on its answer now: it reads no.
+        if let Ok(null) = std::fs::File::open("/dev/null") {
+            // SAFETY: dup2 on descriptors this process holds.
+            unsafe { libc::dup2(null.into_raw_fd(), libc::STDIN_FILENO) };
         }
     }
     let text = SAYING.lock().unwrap_or_else(|e| e.into_inner()).take();
     match text {
         Some(text) => {
-            let mut bytes = text.as_bytes();
-            while !bytes.is_empty() {
-                // SAFETY: write reads the bytes it is given.
-                let n =
-                    unsafe { libc::write(libc::STDERR_FILENO, bytes.as_ptr().cast(), bytes.len()) };
-                match usize::try_from(n) {
-                    Ok(n) if n > 0 => bytes = &bytes[n..],
-                    _ => break,
-                }
-            }
+            write_all(&text);
             std::process::exit(i32::from(crate::Exit::Interrupted.code()));
         }
         None => {
@@ -115,6 +148,34 @@ fn watch(read: libc::c_int) {
                 };
                 libc::raise(libc::SIGINT);
             }
+        }
+    }
+}
+
+/// Whether the handler's byte came: false once the pipe is gone.
+fn woken(read: libc::c_int) -> bool {
+    let mut byte = 0u8;
+    loop {
+        // SAFETY: read fills the one byte it is given.
+        let n = unsafe { libc::read(read, (&raw mut byte).cast(), 1) };
+        if n > 0 {
+            return true;
+        }
+        if n == 0 || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+            return false;
+        }
+    }
+}
+
+/// `text` on stderr, whole, from the watcher.
+fn write_all(text: &str) {
+    let mut bytes = text.as_bytes();
+    while !bytes.is_empty() {
+        // SAFETY: write reads the bytes it is given.
+        let n = unsafe { libc::write(libc::STDERR_FILENO, bytes.as_ptr().cast(), bytes.len()) };
+        match usize::try_from(n) {
+            Ok(n) if n > 0 => bytes = &bytes[n..],
+            _ => break,
         }
     }
 }

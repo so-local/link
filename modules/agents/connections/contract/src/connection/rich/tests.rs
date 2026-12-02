@@ -63,104 +63,15 @@ impl Dialect for Plainish {
     }
 }
 
-fn span(text: &str, marks: &[Mark]) -> Span {
-    Span {
-        text: text.into(),
-        marks: marks.to_vec(),
-    }
-}
-
-#[test]
-fn markdown_is_read_into_blocks_and_marked_spans() {
-    let document = Document::parse(
-        "# Plan\n\nSome **bold _and nested_** text, `code` and [a link](https://x.io).\n\n\
-         ```rust\nfn main() {}\n```\n\n- one\n- two\n\n> quoted\n\n~~gone~~",
-    );
-    assert_eq!(
-        document.blocks,
-        vec![
-            Block::Heading {
-                level: 1,
-                spans: vec![span("Plan", &[])]
-            },
-            Block::Paragraph(vec![
-                span("Some ", &[]),
-                span("bold ", &[Mark::Bold]),
-                span("and nested", &[Mark::Bold, Mark::Italic]),
-                span(" text, ", &[]),
-                span("code", &[Mark::Code]),
-                span(" and ", &[]),
-                span("a link", &[Mark::Link("https://x.io".into())]),
-                span(".", &[]),
-            ]),
-            Block::Code {
-                language: Some("rust".into()),
-                text: "fn main() {}".into()
-            },
-            Block::List {
-                start: None,
-                items: vec![
-                    vec![Block::Paragraph(vec![span("one", &[])])],
-                    vec![Block::Paragraph(vec![span("two", &[])])],
-                ]
-            },
-            Block::Quote(vec![Block::Paragraph(vec![span("quoted", &[])])]),
-            Block::Paragraph(vec![span("gone", &[Mark::Strike])]),
-        ]
-    );
-}
-
-#[test]
-fn emphasis_leaves_its_spaces_unmarked() {
-    // Not emphasis to CommonMark at all: spaces inside the stars.
-    let document = Document::parse("a ** b ** c");
-    assert_eq!(plain_blocks(&document.blocks), "a ** b ** c");
-    // Space at emphasis's edges, as a cut leaves it, goes outside it.
-    let spans = vec![
-        span("a ", &[Mark::Bold]),
-        span("b ", &[Mark::Bold, Mark::Italic]),
-        span(" ", &[]),
-    ];
-    assert_eq!(
-        parse::hoisted(spans),
-        vec![
-            span("a ", &[Mark::Bold]),
-            span("b", &[Mark::Bold, Mark::Italic]),
-            span("  ", &[]),
-        ]
-    );
-}
-
 fn plain_blocks(blocks: &[Block]) -> String {
     styled(blocks).text
 }
 
 #[test]
-fn a_table_is_aligned_text() {
-    let document = Document::parse("| Name | Age |\n|---|--:|\n| Alice | 30 |\n| Bo | 7 |");
-    let Block::Table(table) = &document.blocks[0] else {
-        panic!("{document:?}")
-    };
-    assert_eq!(
-        table.monospace(),
-        "Name  | Age\n------+----\nAlice | 30\nBo    | 7"
-    );
-}
-
-#[test]
-fn an_answer_cut_short_still_reads() {
-    // An unclosed fence is code to the end; unclosed stars are text.
-    let document = Document::parse("**half\n\n```sh\nls -l");
-    assert_eq!(
-        document.blocks,
-        vec![
-            Block::Paragraph(vec![span("**half", &[])]),
-            Block::Code {
-                language: Some("sh".into()),
-                text: "ls -l".into()
-            },
-        ]
-    );
+fn emphasis_with_spaces_inside_is_text() {
+    // Not emphasis to CommonMark at all: spaces inside the stars.
+    let document = Document::parse("a ** b ** c");
+    assert_eq!(plain_blocks(&document.blocks), "a ** b ** c");
 }
 
 #[test]

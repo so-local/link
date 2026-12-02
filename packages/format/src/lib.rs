@@ -35,6 +35,7 @@ mod report;
 pub mod scrub;
 mod state;
 mod stop;
+pub mod streamed;
 pub mod streams;
 pub mod time;
 mod trace;
@@ -44,14 +45,15 @@ mod words;
 pub use block::*;
 pub use command::{Command, Word};
 pub use out::{
-    Activity, Answer, Bar, Captured, Done, HandOver, INNER, Live, Notes, Out, Question, Steps,
-    select_json, set_invocation,
+    Activity, Answer, Bar, Captured, Done, HandOver, INNER, Live, Notes, OnStop, Out, Question,
+    Steps, select_json, set_invocation,
 };
 pub use record::Record;
 pub use report::{
-    Exit, Kind, MODULE_CODES, NotInstalled, Refused, Refuser, Report, Usage, refused,
+    Exit, Kind, MODULE_CODES, NotInstalled, Refused, Refuser, Report, Usage, child_failed, refused,
 };
 pub use state::{State, Tone, words_are_lowercase};
+pub use stop::stopping;
 pub use trace::{Step, Trace, Within, WithinExt};
 pub use value::*;
 pub use words::{Phrase, Prose, Sentence, Span};

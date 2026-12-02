@@ -567,8 +567,9 @@ mod tests {
     #[test]
     fn every_collection_arrives_whole_and_nothing_else_stays() {
         let dir = link_test_kit::TempDir::new("collections-whole");
-        let here = Folder::at(&dir.join("here"), "aaaaaaaaaaaa").unwrap();
-        let there = Folder::at(&dir.join("there"), "aaaaaaaaaaaa").unwrap();
+        let here = Folder::at(&dir.join("here"), &dir.join("here-data"), "aaaaaaaaaaaa").unwrap();
+        let there =
+            Folder::at(&dir.join("there"), &dir.join("there-data"), "aaaaaaaaaaaa").unwrap();
         let (here, there): (&dyn Store, &dyn Store) = (&here, &there);
         let a = agent();
         let from = Kept::new(a.clone(), |_| here);
@@ -634,7 +635,7 @@ mod tests {
     #[test]
     fn an_event_and_a_job_are_sent_as_the_same_bytes_by_every_build() {
         let dir = link_test_kit::TempDir::new("collections-bytes");
-        let here = Folder::at(&dir.join("here"), "aaaaaaaaaaaa").unwrap();
+        let here = Folder::at(&dir.join("here"), &dir.join("here-data"), "aaaaaaaaaaaa").unwrap();
         let here: &dyn Store = &here;
         let a = agent();
         let kept: Value = serde_json::from_str(
@@ -659,7 +660,7 @@ mod tests {
     #[test]
     fn jobs_are_carried_in_a_switch_alone() {
         let dir = link_test_kit::TempDir::new("collections-jobs");
-        let here = Folder::at(&dir.join("here"), "aaaaaaaaaaaa").unwrap();
+        let here = Folder::at(&dir.join("here"), &dir.join("here-data"), "aaaaaaaaaaaa").unwrap();
         let here: &dyn Store = &here;
         let a = agent();
         here.job_put(&a, Place::Waiting, &job("j1", 100)).unwrap();
@@ -680,7 +681,8 @@ mod tests {
     #[test]
     fn a_job_the_stream_misnames_is_refused() {
         let dir = link_test_kit::TempDir::new("collections-misnamed");
-        let there = Folder::at(&dir.join("there"), "aaaaaaaaaaaa").unwrap();
+        let there =
+            Folder::at(&dir.join("there"), &dir.join("there-data"), "aaaaaaaaaaaa").unwrap();
         let to = Kept::new(agent(), |_| &there as &dyn Store);
         let bytes = serde_json::to_vec(&job("j1", 1)).unwrap();
         for path in ["schedule/waiting/j2.json", "schedule/later/j1.json"] {

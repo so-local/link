@@ -29,18 +29,18 @@ fn traffic_lists_running_proxies_only() {
         .flatten()
     {
         link_files::write_private(
-            &traffic_dir(&dir).join(format!("{}.json", t.pid)),
+            &traffic_in(&dir).join(format!("{}.json", t.pid)),
             &serde_json::to_vec(t).unwrap(),
         )
         .unwrap();
     }
     let parent = std::os::unix::process::parent_id();
-    let before_path = traffic_dir(&dir).join(format!("{parent}.json"));
-    assert_eq!(traffic(&dir), std::slice::from_ref(&mine));
-    assert!(!traffic_dir(&dir).join("999999999.json").exists());
+    let before_path = traffic_in(&dir).join(format!("{parent}.json"));
+    assert_eq!(traffic(&traffic_in(&dir)), std::slice::from_ref(&mine));
+    assert!(!traffic_in(&dir).join("999999999.json").exists());
     assert!(!before_path.exists());
     // As the measure module reads it, from `lnk sandbox show --json`.
-    let printed = serde_json::to_value(traffic(&dir)).unwrap();
+    let printed = serde_json::to_value(traffic(&traffic_in(&dir))).unwrap();
     let read: link_measure_contract::client::Carried =
         serde_json::from_value(printed[0].clone()).unwrap();
     assert_eq!(
@@ -58,20 +58,20 @@ fn a_traffic_file_without_its_start_is_no_ones() {
     let me = std::process::id();
     let write = |json: serde_json::Value| {
         link_files::write_private(
-            &traffic_dir(&dir).join(format!("{me}.json")),
+            &traffic_in(&dir).join(format!("{me}.json")),
             json.to_string().as_bytes(),
         )
         .unwrap();
     };
     write(serde_json::json!({"pid": me, "sandbox": "main-x", "up": 1, "down": 2}));
-    let carried = traffic(&dir);
+    let carried = traffic(&traffic_in(&dir));
     match link_measure_contract::client::started(me) {
         Some(now) => {
             assert_eq!(carried, []);
             write(
                 serde_json::json!({"pid": me, "sandbox": "main-x", "up": 1, "down": 2, "started": now}),
             );
-            assert_eq!(traffic(&dir)[0].down, 2);
+            assert_eq!(traffic(&traffic_in(&dir))[0].down, 2);
         }
         None => assert_eq!(carried[0].up, 1),
     }
@@ -476,7 +476,7 @@ fn traffic_thread_sleeps_until_counts_change() {
     let dir = link_test_kit::TempDir::new("wire-keep");
     let wire = Wire::new("run-9", dir.to_path_buf());
     keep_traffic(&wire);
-    let path = traffic_dir(&dir).join(format!("{}.json", std::process::id()));
+    let path = traffic_in(&dir).join(format!("{}.json", std::process::id()));
     let read = || -> Option<Traffic> { serde_json::from_slice(&std::fs::read(&path).ok()?).ok() };
     let until = |what: &dyn Fn() -> bool| {
         let end = std::time::Instant::now() + Duration::from_secs(3);

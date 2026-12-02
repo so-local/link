@@ -102,8 +102,8 @@ pub fn due(
 /// read and written: none where it can't be taken, which is said, since
 /// the notes of a release and its notices then wait.
 fn locked() -> Option<std::fs::File> {
-    let path = file().with_extension("lock");
-    match link_files::lock_file(&path) {
+    let path = file();
+    match link_files::lock_of(&path) {
         Ok(lock) => Some(lock),
         Err(err) => {
             use link_format::{Path, Report, Sentence, aside, sentence};

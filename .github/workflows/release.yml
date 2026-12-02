@@ -3,7 +3,9 @@
 # PR, merge it, and this builds the `link` bundle through bundle.yml
 # (lnk bundle, a prod build a target per runner, sealed by Link's signer
 # `link`) and
-# publishes it as v<version>, the latest release of the public
+# publishes it as v<version>, one archive per program and target
+# (lnk-core-<target>.tar.gz, and lnk-<module>-<target>.tar.zst for each
+# module), the latest release of the public
 # so-local/link-releases repo. Signed public releases run only in the
 # canonical source repository: QA mirrors and forks never enter the
 # signing flow. Link's agents, each folder of agents/readymade/ packed into

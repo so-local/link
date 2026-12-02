@@ -37,7 +37,7 @@ yours.
   (`[tool.scheduler] per_day`), with the cap on subagents at once, so
   agents can't wake each other for ever.
 - The scheduler runs as a tool, outside the agent's sandbox, confined to
-  writing its jobs (`~/Link/Agents/<agent>/agent/schedule`). Which
+  writing its jobs (`~/.lnk/data/agents/<agent>/schedule`). Which
   conversation a call is made in, and its hops, come from the harness
   (`_meta`), never from what the model writes, and a call lists and
   cancels only that conversation's jobs and its subagents'. The

@@ -21,6 +21,7 @@ measure:Commands: export, get, list, set, show, start, stop
 mod:Commands: add, list, remove, show
 model:Commands: chat, context, count, delete, embed, install, list, runtime, serve, show, transcribe, usage
 module:Commands: add, list, remove, show
+output:Commands: get, list, set
 sandbox:Commands: answer, check, learn, list, log, permission, question, run, show, start, stop, tool, tool-call
 secret:Commands: add, create, delete, keeper, list, remove, show
 spec:Commands: convert, list, show
@@ -1655,6 +1656,12 @@ show:Show where a module comes from and whether it'\''s installed'
   'lnk module list' '--json:Print the answer as JSON for other programs'
   'lnk module remove' '--json:Print the answer as JSON for other programs'
   'lnk module show' '--json:Print the answer as JSON for other programs'
+  'lnk output' 'get:Get one output setting'\''s value, as it applies now
+list:List how output looks: each output setting, its value, and where the
+set:Set one output setting in your settings file'
+  'lnk output get' '--json:Print the answer as JSON for other programs'
+  'lnk output list' '--json:Print the answer as JSON for other programs'
+  'lnk output set' '--json:Print the answer as JSON for other programs'
   'lnk sandbox' 'answer:Answer a question waiting: allow a call once, or refuse it
 check:Test the sandbox: try from inside it what it shouldn'\''t allow
 learn:Run a command once with every program open, and list those to allow
@@ -1818,7 +1825,7 @@ remove:Remove a tool: no sandbox reaches it anymore'
   'lnk secret' 'add:Give a secret kept (`lnk secret create`) to a workload here, such as an
 create:Keep a secret: its value asked without echo, or read from its input'\''s
 delete:Delete a secret, by its name or its ID (secret:<id>), from this machine,
-keeper:Commands: create
+keeper:Commands: create, delete
 list:List every secret kept here, credentials among them: each secret'\''s name,
 remove:Stop giving a secret to a workload: it stays kept, and given to the rest
 show:Show how one secret is given and where it is granted, never its value'
@@ -1833,7 +1840,8 @@ show:Show how one secret is given and where it is granted, never its value'
 --json:Print the answer as JSON for other programs
 --own:With --service: which of the service'\''s own secrets, by its purpose (model)
 --service:With --here and --own: the own secret of this service (service:<id>), as `lnk secret delete` runs it on a box given a copy'
-  'lnk secret keeper' 'create:Keep your secrets under a user of their own (lnk-secrets), which no'
+  'lnk secret keeper' 'create:Keep your secrets under a user of their own (lnk-secrets), which no
+delete:Remove the keeper of your secrets (lnk-secrets) from this machine, with'
   'lnk secret keeper create' '--yes:Say yes to what it would ask'
   'lnk secret list' '--json:Print the answer as JSON for other programs
 --to:Only the secrets given to this workload, <kind>:<name> (agent:main)'

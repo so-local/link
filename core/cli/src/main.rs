@@ -24,6 +24,7 @@ use link_format::{
 mod environment;
 mod issue;
 mod locations;
+mod output;
 mod outside;
 mod source;
 mod staging;
@@ -37,11 +38,9 @@ mod installing;
 mod offers;
 mod running;
 mod upgrading;
-use installing::{
-    add, add_modules, add_options, goes_with, install_dir, missing, remove, up, with_goes_with,
-};
+use installing::{add, add_modules, add_options, goes_with, install_dir, missing, remove, up};
 use offers::{offer, offer_goes_with, typed_unasked};
-use running::{run_module, up_choice, without_comment};
+use running::{run_module, without_comment};
 use upgrading::{check, installed_how, other_lnks, this_lnk, upgrade, version_of};
 
 fn main() -> std::process::ExitCode {
@@ -362,6 +361,9 @@ fn core(out: &mut Out, command: cli::Command) -> Result<Done, Report> {
         cli::Command::LocationList(_) => locations::list(out),
         cli::Command::LocationSet(asked) => locations::set(out, &asked.location, &asked.path),
         cli::Command::LocationCreate(_) => locations::create(),
+        cli::Command::OutputList(_) => output::list(out),
+        cli::Command::OutputGet(asked) => output::get(out, asked.setting),
+        cli::Command::OutputSet(asked) => output::set(out, asked.setting, &asked.value),
         cli::Command::CoreUpgrade(asked) if asked.check => wait(check(out)),
         cli::Command::CoreUpgrade(asked) => {
             let version = match asked.version {
@@ -410,6 +412,9 @@ fn wants_json(command: &cli::Command) -> bool {
         C::ModuleRemove(a) => a.json,
         C::ModuleSetup(a) => a.json,
         C::ModuleShow(a) => a.json,
+        C::OutputGet(a) => a.json,
+        C::OutputList(a) => a.json,
+        C::OutputSet(a) => a.json,
         C::VariableList(a) => a.json,
         C::Program(_) | C::External(_) => false,
     }

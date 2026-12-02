@@ -53,6 +53,33 @@ upgrade`](../../../../../../../docs/more/modules/guide.md#roots-copies)
 puts the new `lnk-secret` in the keeper's place, by running `lnk secret
 keeper create` again.
 
+## Remove the Keeper
+
+`lnk secret keeper delete` removes the keeper from this machine once it
+keeps no one's secrets. It needs `sudo` once. [`lnk
+uninstall`](../../../../../../../docs/more/modules/guide.md#what-stays)
+offers it after deleting your secrets.
+
+```sh
+lnk secret keeper delete
+```
+
+### What `lnk secret keeper delete` Does
+
+The command first removes `/var/lib/lnk/secret`, which succeeds only
+when the folder is empty. While the keeper keeps anyone's secrets,
+yours or another user's on this machine, the command changes nothing
+and says so. Otherwise it stops and disables the service `lnk-secrets`,
+and removes its unit, `/usr/local/lib/lnk/lnk-secret` and the user
+`lnk-secrets`. On a machine with a TPM, it also removes the device rule
+and group that `keeper create` made.
+
+#### Your Folder Goes With Your Secrets
+
+Deleting your secrets, as [`lnk uninstall`](../../../../../../../docs/more/modules/guide.md#uninstall) does with its secrets part,
+removes your whole folder, `/var/lib/lnk/secret/<uid>/`, with the note
+of whose it was. Nothing of yours stays in the keeper.
+
 ## Who the Keeper Hands a Secret To
 
 The keeper hands a secret only where a grant names it, and only to the

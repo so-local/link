@@ -295,10 +295,15 @@ fn a_start_waits_for_a_build_under_way_and_builds_none() {
     let machine = format!("app-image-{}", &hash[..6]);
     // Another start's build: its box, and the build held.
     std::fs::write(world.dir.join("boxes"), format!("{machine}\n")).unwrap();
+    // Held where the child, given its own runtime folder, asks for it.
+    let home = world.dir.join("home");
     let held = link_files::lock_file(
-        &world
-            .dir
-            .join(format!("home/.lnk/safe/envs/building/{machine}.lock")),
+        &link_files::lock_path_in(
+            &link_test_kit::env::runtime(&home)
+                .join(&link_files::layout::LAYOUT.runtime_root.folder),
+            &home.join(format!(".lnk/safe/envs/building-{machine}")),
+        )
+        .unwrap(),
     )
     .unwrap();
     let stderr = std::fs::File::create(world.dir.join("stderr")).unwrap();

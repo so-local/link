@@ -366,12 +366,13 @@ async fn a_connection_shows_the_tools_called_as_its_spec_says() {
             }),
             ..Default::default()
         };
-        let (progress, _) = tokio::sync::watch::channel(String::new());
+        let (progress, _) =
+            tokio::sync::watch::channel(link_connection_contract::Progress::default());
         let thread = format!("telegram:{n}");
         let answer = link_connection_contract::ask(&bridge, &thread, "Driving?", &progress)
             .await
             .unwrap();
-        let shown = progress.borrow().clone();
+        let shown = link_connection_contract::shown(&progress.borrow());
         let line = "› memory search: Albuquerque";
         match activity {
             Activity::Replace => {

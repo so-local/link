@@ -6,7 +6,7 @@ use link_format::WithinExt;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use anyhow::bail;
+use anyhow::{anyhow, bail};
 use serde::{Deserialize, Serialize};
 
 /// A kind of cloud `lnk storage create` knows.
@@ -342,7 +342,9 @@ impl Clouds {
     /// The clouds `only` names, or all of them.
     pub fn pick(&self, only: &Only) -> anyhow::Result<Vec<Account>> {
         if self.clouds.is_empty() {
-            bail!("no clouds yet: lnk storage create aws (or gcp, s3, drive --path <folder>)");
+            return Err(link_format::refused(anyhow!(
+                "no clouds yet: lnk storage create aws (or gcp, s3, drive --path <folder>)"
+            )));
         }
         if only.is_empty() {
             return Ok(self.clouds.clone());
@@ -359,20 +361,24 @@ impl Clouds {
                 .iter()
                 .find(|c| c.account.as_deref() == Some(name.as_str()))
                 .cloned()
-                .within(format!(
-                    "no cloud account {name:?} connected (lnk cloud list); connected: {}",
-                    named(true).join(", ")
-                ))
+                .ok_or_else(|| {
+                    link_format::refused(anyhow!(
+                        "no cloud account {name:?} connected (lnk cloud list); connected: {}",
+                        named(true).join(", ")
+                    ))
+                })
         });
         let remotes = only.remotes.iter().map(|name| {
             self.clouds
                 .iter()
                 .find(|c| c.account.is_none() && c.name == *name)
                 .cloned()
-                .within(format!(
-                    "no remote {name:?} (lnk storage list); connected: {}",
-                    named(false).join(", ")
-                ))
+                .ok_or_else(|| {
+                    link_format::refused(anyhow!(
+                        "no remote {name:?} (lnk storage list); connected: {}",
+                        named(false).join(", ")
+                    ))
+                })
         });
         clouds.chain(remotes).collect()
     }

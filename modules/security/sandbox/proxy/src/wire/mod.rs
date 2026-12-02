@@ -63,6 +63,8 @@ const MINUTE: Duration = Duration::from_secs(60);
 pub struct Wire {
     pub sandbox: String,
     pub dir: PathBuf,
+    /// Where its proxy keeps what it carried ([`traffic_dir`]).
+    pub traffic: PathBuf,
     pub watch: Arc<std::sync::Mutex<Watch>>,
     /// The most calls it takes within a minute; None: no limit.
     pub per_minute: Option<u32>,
@@ -85,10 +87,12 @@ pub struct Wire {
 }
 
 impl Wire {
-    /// Sandbox `sandbox`'s wire in `dir`.
+    /// Sandbox `sandbox`'s wire in `dir`, its traffic there too
+    /// ([`traffic_in`]).
     pub fn new(sandbox: &str, dir: PathBuf) -> Self {
         Self {
             sandbox: sandbox.into(),
+            traffic: traffic_in(&dir),
             dir,
             watch: Default::default(),
             per_minute: None,
@@ -134,7 +138,10 @@ impl Wire {
 
     /// Sandbox `sandbox`'s wire, in Link's settings (`sandbox/`).
     pub fn here(sandbox: &str) -> anyhow::Result<Self> {
-        Ok(Self::new(sandbox, dir()?))
+        Ok(Self {
+            traffic: traffic_dir()?,
+            ..Self::new(sandbox, dir()?)
+        })
     }
 
     /// Whether this wire refuses everything: every wire is stopped, or

@@ -48,7 +48,7 @@ pub use loading::{Peek, away, names, peek};
 pub use paths::{
     Defaults, SETTINGS_FILE, agent_dir, agents, agents_config, boxes, config_of, configuration_of,
     home, id_of, is_key, key_of, memory_record_of, memory_service_of, memory_tool_of, owner_of,
-    root, service_of, shared_harness_of, shared_record_of,
+    root, running_of, service_of, shared_harness_of, shared_record_of,
 };
 pub use ports::{
     BLOCK_MAX, EPHEMERAL, FIRST_PORT, block_for, first_port, free_block_here, free_service_port,

@@ -826,12 +826,13 @@ async fn a_steered_reply_is_a_header() {
     let first = {
         let bridge = bridge.duplicate();
         tokio::spawn(async move {
-            let (progress, _) = tokio::sync::watch::channel(String::new());
+            let (progress, _) =
+                tokio::sync::watch::channel(link_connection_contract::Progress::default());
             link_connection_contract::ask_for(&bridge, "telegram:42", "One.", &progress).await
         })
     };
     tokio::time::sleep(Duration::from_millis(200)).await;
-    let (progress, _) = tokio::sync::watch::channel(String::new());
+    let (progress, _) = tokio::sync::watch::channel(link_connection_contract::Progress::default());
     let second = link_connection_contract::ask_for(&bridge, "telegram:42", "Two.", &progress)
         .await
         .unwrap();

@@ -119,8 +119,9 @@ What Link's own harness runs, holds and reaches.
   nor your message.
 - A thread's name is letters, digits, `-`, `_`, `.`, one `:` and at
   most one `~`, never a path, so a message can't write outside the agent's `chats/`.
-  Each agent's conversations are in its own folder
-  (`~/Link/Agents/<agent>/agent/chats`); a test shows one agent
+  Each agent's conversations' events are in its data
+  (`~/.lnk/data/agents/<agent>/chats`), and their copies in its own
+  folder (`~/Link/Agents/<agent>/agent/chats`); a test shows one agent
   can't read or write another's.
 - It keeps each message as a line of one log per conversation,
   `events.jsonl`, only ever added to, readable only by you (600, folders

@@ -5,13 +5,18 @@
 // (`link_component::languages`); English is never a translation.
 
 import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 let listed;
 
 /** The languages a page may be translated into, read once from the list. */
 export function languages() {
   if (!listed) {
-    const text = readFileSync(new URL("../../../../packages/component/languages.toml", import.meta.url), "utf8");
+    // A path, never `new URL(..., import.meta.url)`, which a Next build
+    // takes for an asset of its own and hands back as a web address.
+    const list_file = join(dirname(fileURLToPath(import.meta.url)), "../../../../packages/component/languages.toml");
+    const text = readFileSync(/*turbopackIgnore: true*/ list_file, "utf8");
     const list = text.replace(/#.*$/gm, "").match(/^languages\s*=\s*\[([^\]]*)\]/m);
     if (!list) throw new Error("languages.toml lists no languages");
     listed = [...list[1].matchAll(/"([^"]+)"/g)].map((match) => match[1]);

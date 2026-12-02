@@ -73,7 +73,7 @@ is that a root run goes through `sudo`, which gains no root there.
 #### A missing marker
 
 Without it a machine is a computer, so a mistake keeps root stages
-off, never on. `~/.lnk/safe/installation.toml` is yours, named apart from
+off, never on. `~/.lnk/safe/link/installation.toml` is yours, named apart from
 root's so the line between them shows, and holds the machine's ID and
 name and your rules for it, none of which loosens anything root does.
 

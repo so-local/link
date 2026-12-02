@@ -20,6 +20,12 @@ pub struct Settings {
     /// kept at `file` a folder of it ([`crate::folder::Folder::of`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<PathBuf>,
+    /// The agent's data (`~/.lnk/data/agents/<name>`), beside `agent`:
+    /// what such a harness derives, adds to or leases of its collections
+    /// ([`crate::folder::Folder::state`]), such as each conversation's
+    /// events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<PathBuf>,
     #[duplicate]
     pub model: Model,
     /// A second model (`lnk agent start --model.fallback_model`), tried for one turn

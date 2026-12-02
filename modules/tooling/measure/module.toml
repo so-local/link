@@ -7,8 +7,6 @@
 "schema" = 1
 # What leads into the module from `lnk up`.
 next = ["measure.measure.show", "measure.measure.start", "measure.export.set", "measure.measure.get"]
-"recommends" = [{ "dependency" = "agent" }, { "dependency" = "sandbox" }, {dependency = "file-tool"}, {dependency = "browser-tool"}, {dependency = "desktop-tool"}, {dependency = "harness"}, {dependency = "memory-tool"}, {dependency = "run-tool"}, {dependency = "scheduler-tool"}, {dependency = "web-tool"}]
-
 ["module"]
 id = "measure"
 "kind" = "module"

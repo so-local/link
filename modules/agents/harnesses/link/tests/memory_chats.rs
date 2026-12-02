@@ -15,7 +15,7 @@ async fn saved_notes_reach_discord_and_fresh_chats_after_history_is_deleted() {
         settings: Value::Null.into(),
         ..Default::default()
     };
-    let (progress, _) = tokio::sync::watch::channel(String::new());
+    let (progress, _) = tokio::sync::watch::channel(link_connection_contract::Progress::default());
     ask(
         &bridge,
         "link:main",
@@ -64,7 +64,7 @@ async fn unsaved_facts_in_one_chat_do_not_become_another_chats_memory() {
         settings: Value::Null.into(),
         ..Default::default()
     };
-    let (progress, _) = tokio::sync::watch::channel(String::new());
+    let (progress, _) = tokio::sync::watch::channel(link_connection_contract::Progress::default());
     ask(
         &bridge,
         "link:first",

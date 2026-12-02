@@ -34,6 +34,12 @@ const repository = "https://github.com/so-local/link/blob/dev";
 /** The site's own file, which is no page. */
 const siteFile = "navigation.md";
 
+/** Instructions for coding agents, which are no pages wherever they are, as the docs check holds. */
+const agentFiles = new Set(["AGENTS.md", "CLAUDE.md", "SKILL.md"]);
+
+/** Folders whose files are a program's or a test's, never pages, as the docs check holds, as are hidden ones. */
+const notPageFolders = new Set(["assets", "src", "fixtures"]);
+
 /** A file's translation, beside its English: guide.md in es is guide.es.md. */
 const translated = (file: string, lang: Language) => (lang === defaultLanguage ? file : file.replace(/\.md$/, `.${lang}.md`));
 
@@ -58,11 +64,21 @@ const contentRoot = (folder: string) => (folder === web ? docsRoot : join(folder
 /**
  * One of the index's websites: its address, and its address while it's
  * developed on this machine (`npm run dev`); its app; whether its tree
- * beside a page starts folded; and whether the index's folders are its.
+ * beside a page starts folded; whether the index's folders are its; and
+ * where a page's address comes from: its path in its folder's docs/
+ * (`docs`, the default), or its folder's path in the repository and
+ * then that (`repository`), so folders that each hold a guide.md don't
+ * share an address; and the addresses whose pages it shows at another
+ * (`movedPages`, `{ "business": "company" }`), so its tabs group folders
+ * that sit apart.
  */
-type Website = { name: string; url: string; local: string; directory: string; tree: "open" | "folded"; roots?: boolean; homepage?: string; sharedPages?: Record<string, string>; assets?: Record<string, string>; developmentPages?: string[]; hiddenPages?: string[]; sectionPages?: "heading" };
-/** An owner's docs; a preview may publish its pages while the program is held. */
-type Root = { directory: string; released?: false; preview?: true };
+type Website = { name: string; url: string; local: string; directory: string; tree: "open" | "folded"; roots?: boolean; addresses?: "docs" | "repository"; movedPages?: Record<string, string>; homepage?: string; sharedPages?: Record<string, string>; assets?: Record<string, string>; developmentPages?: string[]; hiddenPages?: string[]; sectionPages?: "heading" };
+/**
+ * An owner's docs; a preview may publish its pages while the program is
+ * held; and, on a site whose addresses are the repository's, the address
+ * its pages sit under instead (`at`), each at its path in its docs/.
+ */
+type Root = { directory: string; released?: false; preview?: true; at?: string };
 type Index = { schema: number; sites: Website[]; roots: Root[]; includes?: string[] };
 
 /** A folder the index names, refused when it escapes the repository. */
@@ -81,6 +97,8 @@ function indexOf(at: string): Index {
   for (const w of index.sites) {
     if (!["open", "folded"].includes(w.tree)) throw new Error(`${w.name}: tree is "open" or "folded"`);
     if (w.sectionPages !== undefined && w.sectionPages !== "heading") throw new Error(`${w.name}: sectionPages is heading or absent`);
+    if (w.addresses !== undefined && !["docs", "repository"].includes(w.addresses)) throw new Error(`${w.name}: addresses is "docs" or "repository"`);
+    if (w.movedPages !== undefined && (!w.movedPages || Array.isArray(w.movedPages) || typeof w.movedPages !== "object" || Object.entries(w.movedPages).some(([from, to]) => [from, to].some((path) => typeof path !== "string" || !/^[a-z0-9][a-z0-9._-]*(?:\/[a-z0-9][a-z0-9._-]*)*$/.test(path) || path.split("/").includes(".."))))) throw new Error(`${w.name}: movedPages maps an address to another, each a relative path`);
     if (w.homepage !== undefined && (typeof w.homepage !== "string" || !w.homepage.endsWith(".md"))) throw new Error(`${w.name}: homepage names a Markdown file`);
     if (w.sharedPages !== undefined && (!w.sharedPages || Array.isArray(w.sharedPages) || typeof w.sharedPages !== "object" || Object.entries(w.sharedPages).some(([page, source]) => !/^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[^\\]+\.md$/.test(page) || page.endsWith("README.md") || typeof source !== "string" || !source.endsWith(".md")))) throw new Error(`${w.name}: sharedPages map a page of the site to a Markdown file`);
     if (w.assets !== undefined && (!w.assets || Array.isArray(w.assets) || typeof w.assets !== "object" || Object.values(w.assets).some(url => typeof url !== "string" || !/^\/(?![\\/])/.test(url)))) throw new Error(`${w.name}: assets map source paths to local website URLs`);
@@ -88,11 +106,12 @@ function indexOf(at: string): Index {
   for (const r of index.roots) {
     if (r.released !== undefined && r.released !== false) throw new Error(`${r.directory}: released is false or absent`);
     if (r.preview !== undefined && r.preview !== true) throw new Error(`${r.directory}: preview is true or absent`);
+    if (r.at !== undefined && (typeof r.at !== "string" || !/^[a-z0-9][a-z0-9._-]*(?:\/[a-z0-9][a-z0-9._-]*)*$/.test(r.at))) throw new Error(`${r.directory}: at is a relative address`);
   }
   return index;
 }
 
-type Resolved = Website & { folders: string[]; held: string[]; homeFile?: string; sharedFiles: Record<string, string>; assetFiles: Record<string, string> };
+type Resolved = Website & { repository: string; placed: Record<string, string>; folders: string[]; held: string[]; homeFile?: string; sharedFiles: Record<string, string>; assetFiles: Record<string, string> };
 
 /**
  * Where a shared page's source is: a Markdown file in the repository at
@@ -117,7 +136,8 @@ function resolved(at: string, index: Index): Resolved[] {
   const roots = index.roots.map((r) => ({ folder: inRepo(r.directory, at), released: r.released !== false, preview: r.preview })).filter((r) => !apps.includes(r.folder));
   const listed = roots.filter((r) => r.released || r.preview).map((r) => r.folder);
   const held = roots.filter((r) => !r.released && !r.preview).map((r) => r.folder);
-  return index.sites.map((w, i) => ({ ...w, folders: [apps[i], ...(w.roots ? listed : [])], held: w.roots ? held : [], homeFile: w.homepage ? inRepo(w.homepage, at) : undefined, sharedFiles: Object.fromEntries(Object.entries(w.sharedPages ?? {}).map(([page, source]) => [page, sharedSource(source, at, index)])), assetFiles: Object.fromEntries(Object.entries(w.assets ?? {}).map(([path, url]) => [inRepo(path, at), url])) }));
+  const placed = Object.fromEntries(index.roots.filter((r) => r.at !== undefined).map((r) => [inRepo(r.directory, at), r.at!]));
+  return index.sites.map((w, i) => ({ ...w, repository: at, placed: w.addresses === "repository" ? placed : {}, folders: [apps[i], ...(w.roots ? listed : [])], held: w.roots ? held : [], homeFile: w.homepage ? inRepo(w.homepage, at) : undefined, sharedFiles: Object.fromEntries(Object.entries(w.sharedPages ?? {}).map(([page, source]) => [page, sharedSource(source, at, index)])), assetFiles: Object.fromEntries(Object.entries(w.assets ?? {}).map(([path, url]) => [inRepo(path, at), url])) }));
 }
 
 /**
@@ -245,10 +265,13 @@ function walk(lang: Language, roots = folders, stamps?: Map<string, string>, ref
       for (const name of readdirSync(/*turbopackIgnore: true*/ dir).sort()) {
         const path = join(dir, name);
         const stat = statSync(/*turbopackIgnore: true*/ path);
-        if (stat.isDirectory()) walk(path);
-        else if (name.endsWith(".md") && (languageOf(name) ?? defaultLanguage) === lang) {
-          const file = englishOf(relative(root, path).split(sep).join("/"), lang);
-          if (referenceRoots.includes(folder) && !file.startsWith("config/specs/")) continue;
+        if (stat.isDirectory()) {
+          if (!name.startsWith(".") && !notPageFolders.has(name)) walk(path);
+        }
+        else if (name.endsWith(".md") && !agentFiles.has(name) && (languageOf(name) ?? defaultLanguage) === lang) {
+          const rel = englishOf(relative(root, path).split(sep).join("/"), lang);
+          if (referenceRoots.includes(folder) && !rel.startsWith("config/specs/")) continue;
+          const file = pagePath(website, folder, rel);
           stamps?.set(path, `${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}:${stat.ino}`);
           if (folder === web && (file === siteFile || /^navigation\/[^/]+\.md$/.test(file))) continue;
           const other = found.get(file);
@@ -290,9 +313,11 @@ function inDocs(lang: Language, target: string): string | undefined {
 }
 
 /** Specification references stay readable even when their module is not released. */
-function referenceIn(roots: string[], lang: Language, target: string): string | undefined {
-  const file = inFolders(roots, lang, target);
-  return file?.startsWith("config/specs/") ? file : undefined;
+function referenceIn(roots: string[], lang: Language, target: string, website: Resolved = currentWebsite): string | undefined {
+  const folder = roots.find((each) => inFolders([each], lang, target, website) !== undefined);
+  if (folder === undefined) return;
+  const file = inFolders([folder], lang, target, website)!;
+  return docsPath(website, folder, file)?.startsWith("config/specs/") ? file : undefined;
 }
 
 function isHeld(roots: string[], lang: Language, target: string): boolean {
@@ -300,11 +325,45 @@ function isHeld(roots: string[], lang: Language, target: string): boolean {
 }
 
 /** A file's path in the docs of `lang`, if `target` is in one of these folders'. */
-function inFolders(roots: string[], lang: Language, target: string): string | undefined {
+function inFolders(roots: string[], lang: Language, target: string, website: Resolved = currentWebsite): string | undefined {
   for (const folder of roots) {
-    const rel = englishOf(relative(contentRoot(folder), target).split(sep).join("/"), lang);
-    if (!rel.startsWith("..") && !rel.startsWith("/")) return rel;
+    const rel = relative(contentRoot(folder), target).split(sep).join("/");
+    if (!rel.startsWith("..") && !rel.startsWith("/")) return englishOf(pagePath(website, folder, rel), lang);
   }
+}
+
+/**
+ * A page's path on its website, from its path in `folder`'s docs/: the
+ * same, or, where the website's addresses are the repository's, behind
+ * the folder's path in its repository. The app's own docs/ stay at the top.
+ */
+function pagePath(website: Resolved, folder: string, rel: string): string {
+  if (website.addresses !== "repository" || folder === website.folders[0]) return movedTo(website, rel);
+  const place = website.placed[folder];
+  if (place !== undefined) return movedTo(website, `${place}/${rel}`);
+  const owner = relative(website.repository, folder).split(sep).join("/");
+  return movedTo(website, owner ? `${owner}/${rel}` : rel);
+}
+
+/** `path` with its leading address replaced as `pairs` maps it, the longest first: `business/plan.md` from `business` to `company` is `company/plan.md`. */
+function remapped(path: string, pairs: [string, string][]): string {
+  const [from, to] = pairs
+    .filter(([from]) => path === from || path === `${from}.md` || path.startsWith(`${from}/`))
+    .sort(([a], [b]) => b.length - a.length)[0] ?? [];
+  return from === undefined ? path : to + path.slice(from.length);
+}
+
+/** A page's path where the website's `movedPages` shows it. */
+const movedTo = (website: Resolved, path: string) => remapped(path, Object.entries(website.movedPages ?? {}));
+
+/** A path in `folder`'s docs/ from a page's path on its website, if the page could be there. */
+function docsPath(website: Resolved, folder: string, path: string): string | undefined {
+  path = remapped(path, Object.entries(website.movedPages ?? {}).map(([from, to]) => [to, from]));
+  if (website.addresses !== "repository" || folder === website.folders[0]) return path;
+  const owner = website.placed[folder] ?? relative(website.repository, folder).split(sep).join("/");
+  if (!owner) return path;
+  if (path === owner) return "";
+  return path.startsWith(`${owner}/`) ? path.slice(owner.length + 1) : undefined;
 }
 
 /** A language's own names for folders and files, from its navigation.<language>.md. */
@@ -478,7 +537,7 @@ function resolve(lang: Language, file: string, url: string, canonical = false): 
     const found = pageUrl(lang, md);
     if (found) return found + hash;
   }
-  const away = elsewhere.map((w) => [w, sharedPage(w, target) ?? inFolders(w.folders, defaultLanguage, target) ?? referenceIn(w.held, defaultLanguage, target)] as const).find(([, rel]) => rel !== undefined);
+  const away = elsewhere.map((w) => [w, sharedPage(w, target) ?? inFolders(w.folders, defaultLanguage, target, w) ?? referenceIn(w.held, defaultLanguage, target, w)] as const).find(([, rel]) => rel !== undefined);
   if (away) {
     const [w, rel] = away;
     const md = rel!.endsWith(".md") ? rel! : posix.join(rel!, "README.md");
@@ -785,8 +844,10 @@ function docDescription(lang: Language, href: string): string {
     if (!href.startsWith(addressOf(website) + "/")) continue;
     const path = href.slice(addressOf(website).length + 1).split(/[?#]/)[0];
     for (const folder of website.folders) {
+      const inside = docsPath(website, folder, path);
+      if (inside === undefined) continue;
       for (const language of [lang, defaultLanguage]) {
-        for (const relative of path ? [`${path}.md`, `${path}/README.md`] : ["README.md"]) {
+        for (const relative of inside ? [`${inside}.md`, `${inside}/README.md`] : ["README.md"]) {
           const root = join(folder, "docs");
           const target = normalize(join(root, translated(relative, language)));
           if (!target.startsWith(root + sep)) continue;

@@ -4,9 +4,15 @@
 use super::*;
 
 /// The folder a driver on this machine keeps what it keeps in, in its
-/// environment: the agent's `chats/` in its own folder
-/// ([`crate::folder::Folder::of`]); for `lnk-file-store`, its own folder.
+/// environment: the agent's `chats/` in its data
+/// (`~/.lnk/data/agents/<name>/chats`); for `lnk-file-store`, its own
+/// folder, what a person reads, beside [`DATA_ENV`].
 pub const DIR_ENV: &str = "LNK_STORE_DIR";
+
+/// For `lnk-file-store`, the agent's data (`~/.lnk/data/agents/<name>`),
+/// in its environment beside [`DIR_ENV`]: where it keeps what it derives,
+/// adds to or leases, which no person reads.
+pub const DATA_ENV: &str = "LNK_STORE_DATA";
 
 /// The agent whose things a driver keeping one agent's in a folder
 /// keeps there, in its environment (`<id>`): it refuses any other's.

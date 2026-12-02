@@ -392,7 +392,7 @@ impl Message {
         if let Some(working) = &working {
             bot.react(Method::PUT, self, working).await;
         }
-        let (progress, mut seen) = tokio::sync::watch::channel(String::new());
+        let (progress, mut seen) = tokio::sync::watch::channel(connection::Progress::default());
         let thread = thread(&self.connection);
         let from = self.from.as_ref().map(|member| connection::Speaker {
             from: member.person.as_str(),
@@ -417,7 +417,7 @@ impl Message {
             tokio::select! {
                 result = &mut asking => break result,
                 _ = tokio::time::sleep_until(next.into()) => {
-                    let so_far = seen.borrow_and_update().clone();
+                    let so_far = connection::shown(&seen.borrow_and_update());
                     // Shown again a second on, or once a rate limit ends.
                     // On the way: what wasn't posted goes with the whole.
                     let wait = match so_far.is_empty() || every.is_none() {

@@ -5,7 +5,7 @@
 use link_format::WithinExt;
 use std::process::Stdio;
 
-use anyhow::{bail, ensure};
+use anyhow::{anyhow, ensure};
 use link_agent::adapter::Adapter;
 use link_agent::grants::Grants;
 use link_agent::hosted;
@@ -177,10 +177,12 @@ pub fn move_to(
     let source = match found.runs_agents {
         true => {
             let account_name = from.clone().unwrap_or_default();
-            let account = link_agent_place::account(&account_name).within(format!(
-                "{name} runs on {}, which isn't a cloud account here: lnk cloud list",
-                hosted_place(&account_name)
-            ))?;
+            let account = link_agent_place::account(&account_name).ok_or_else(|| {
+                link_format::refused(anyhow!(
+                    "{name} runs on {}, which isn't a cloud account here: lnk cloud list",
+                    hosted_place(&account_name)
+                ))
+            })?;
             let reply = hosted::call(&account, "agent-out", |r| {
                 r.agent = Some(link_agent_place::HostedAgent {
                     id: id.clone(),
@@ -277,16 +279,33 @@ pub fn move_to(
     };
     // Until the copy's switch: a failure gives the agent back to where it
     // was, and the account that hosts it ends its move.
+    // From here until it answers where it went, Ctrl-C or a closed
+    // terminal ends the move as a failure does, never lnk midway: a box
+    // made for it is deleted, and the agent answers where it was.
+    let guard = Unstoppable::new();
+    // Once there's something to undo (a box made for the move, or the
+    // copy begun), Ctrl-C says at once that the move stops and what's
+    // undone; before then, one Ctrl-C stops it, as any step.
+    let mut on_stop = None;
+    // A box made for this move alone is deleted if the move fails.
+    let mut made = MadeBox::default();
     let readied = (|| -> anyhow::Result<_> {
         // A cloud with no box of yours: one made there now, as `lnk box
         // create`.
         let to = match to {
             Dest::Here => None,
             Dest::Box(box_name) => Some(box_name),
-            Dest::New(account) => Some(start_box(out, &account, None, yes)?),
-            Dest::Image { account, image } => Some(start_box(out, &account, Some(&image), yes)?),
+            Dest::New(account) => Some(made.made(start_box(out, &account, None, yes)?)),
+            Dest::Image { account, image } => {
+                Some(made.made(start_box(out, &account, Some(&image), yes)?))
+            }
             Dest::Hosted(_) => None,
         };
+        // A box made for it: Ctrl-C from now deletes it, saying so.
+        if let Some(box_name) = made.name() {
+            let (now, again) = stop_says(&agent, &from_place, Some(box_name));
+            on_stop = Some(out.on_stop(now, again));
+        }
         // Both ends answer.
         let from_box = from.as_ref().filter(|_| !found.runs_agents);
         for box_name in [from_box, to.as_ref()].into_iter().flatten() {
@@ -320,6 +339,9 @@ pub fn move_to(
             source.abort(out);
         })?;
     }
+    guard.check().inspect_err(|_| {
+        source.abort(out);
+    })?;
     // On a box, always behind its proxy, from the box's own address (never
     // the cloud's metadata service or the provider's network).
     let upstream = to.as_ref().map(|_| "direct".to_string());
@@ -392,12 +414,13 @@ pub fn move_to(
         step: Step::Copy,
         at: None,
     };
+    if on_stop.is_none() {
+        let (now, again) = stop_says(&agent, &from_place, None);
+        on_stop = Some(out.on_stop(now, again));
+    }
     journal.save().inspect_err(|_| {
         source.abort(out);
     })?;
-    // From the pause until it answers where it went, Ctrl-C or a closed
-    // terminal ends the move as a failure does, never lnk midway.
-    let guard = Unstoppable::new();
     let moved = (|| -> anyhow::Result<()> {
         let have = target.have(&id)?;
         let have = source.copy(out, &name, &id, &target, &have)?;
@@ -428,11 +451,11 @@ pub fn move_to(
             .clone()
             .or_else(|| arrived(&to, &name, &id, no_start));
         let Some(at) = &machine else {
-            bail!(
+            return Err(link_format::refused(anyhow!(
                 "{name} came to {} but didn't answer there as running: lnk agent show --agent \
                  {name} there says why",
                 place(&to)
-            );
+            )));
         };
         journal.at = Some(at.clone());
         journal.reached(Step::Answered)
@@ -449,6 +472,9 @@ pub fn move_to(
             _ => undo_there(out, &journal, &source),
         };
         if let Undone::Held = undone {
+            // It may run there: the box stays until a move finishes or
+            // takes it back.
+            made.disarm();
             drop(guard);
             out.block(
                 Report::warning(sentence!(
@@ -540,6 +566,9 @@ pub fn move_to(
     }
     drop(guard);
     target.complete();
+    // It answers there: the box is its home now, and Ctrl-C undoes nothing.
+    made.disarm();
+    drop(on_stop);
     if let Some(took) = switched {
         out.block(Note(sentence!(
             "Switched in {} s.",
@@ -661,7 +690,9 @@ extern "C" fn stop_asked(_: libc::c_int) {
 /// the agent answering where it was. As it drops, they end `lnk` again.
 pub(crate) struct Unstoppable;
 
-pub(crate) const STOPS: [libc::c_int; 3] = [libc::SIGINT, libc::SIGHUP, libc::SIGTERM];
+/// A closed terminal or a stop; Ctrl-C is the formatter's
+/// ([`Out::on_stop`]), which says at once that the move stops.
+pub(crate) const STOPS: [libc::c_int; 2] = [libc::SIGHUP, libc::SIGTERM];
 
 impl Unstoppable {
     fn new() -> Self {
@@ -672,17 +703,24 @@ impl Unstoppable {
                 std::sync::atomic::Ordering::SeqCst,
             );
         }
+        let guard = Unstoppable;
+        guard.arm();
+        guard
+    }
+
+    /// Its handlers again, a stop already asked kept: a step's own
+    /// handler (`out.step`) replaces them.
+    fn arm(&self) {
         for signal in STOPS {
             // SAFETY: the handler only stores and calls dup2.
             unsafe { libc::signal(signal, stop_asked as *const () as libc::sighandler_t) };
         }
-        Unstoppable
     }
 
     /// An error once a stop came.
     fn check(&self) -> anyhow::Result<()> {
         ensure!(
-            !STOP_ASKED.load(std::sync::atomic::Ordering::SeqCst),
+            !STOP_ASKED.load(std::sync::atomic::Ordering::SeqCst) && !link_format::stopping(),
             "stopped (Ctrl-C, or its terminal closed)"
         );
         Ok(())
@@ -702,9 +740,11 @@ impl Drop for Unstoppable {
 /// while it lives: `~/.lnk/safe/agents/transfers/moving/<id>.lock`. Refused while
 /// another move of it holds it.
 pub(crate) fn moving_lock(id: &str, name: &str) -> anyhow::Result<MovingLock> {
-    try_moving_lock(id)?.within(format!(
-        "{name} is being moved already, by another lnk agent move: wait for it"
-    ))
+    try_moving_lock(id)?.ok_or_else(|| {
+        link_format::refused(anyhow!(
+            "{name} is being moved already, by another lnk agent move: wait for it"
+        ))
+    })
 }
 
 /// [`moving_lock`], none while another move of it holds it.
@@ -840,5 +880,102 @@ pub(crate) fn there(to: &Option<String>, name: &str, id: &str) -> There {
     match status["running"] == true {
         true => There::Running(at),
         false => There::Stopped(at),
+    }
+}
+
+/// A box `lnk agent move` made for itself (`lnk box create`), deleted
+/// with its disk when the move ends without the agent answering there
+/// (`lnk box delete --yes`), so a failed move leaves nothing billing.
+/// Kept once the agent answers there, or while it may run there.
+#[derive(Default)]
+struct MadeBox(Option<String>);
+
+impl MadeBox {
+    /// The box, while it's still to be deleted.
+    fn name(&self) -> Option<&str> {
+        self.0.as_deref()
+    }
+
+    /// `name`, just made: deleted unless kept.
+    fn made(&mut self, name: String) -> String {
+        self.0 = Some(name.clone());
+        name
+    }
+
+    /// Kept: the box outlives this guard.
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for MadeBox {
+    fn drop(&mut self) {
+        let Some(name) = self.0.take() else {
+            return;
+        };
+        Out::from_env().block(Note(sentence!(
+            "The move didn't finish: deleting {}, made for it, so it doesn't bill.",
+            Name::new("box", &name)
+        )));
+        let deleted = link_core::lnk()
+            .args(["box", "delete", &name, "--yes"])
+            .stdin(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+        if !deleted {
+            Out::from_env().block(
+                Report::warning(sentence!(
+                    "{}, made for this move, couldn't be deleted, and it bills while it's there.",
+                    Name::new("box", &name)
+                ))
+                .next(
+                    cmd!("lnk box delete {}", Name::new("box", &name)),
+                    "delete it",
+                ),
+            );
+        }
+    }
+}
+
+/// What Ctrl-C says during a move of `agent` from `from_place`: at once,
+/// that the move stops, where the agent stays and what's undone; on a
+/// second Ctrl-C, what quitting leaves undone. With `made`, the box made
+/// for the move, which undoing it deletes.
+fn stop_says(agent: &Name, from_place: &str, made: Option<&str>) -> (Report, Report) {
+    let now = Report::warning(sentence!("Ctrl-C: stopping the move of {}.", agent));
+    let again = Report::warning(sentence!("Quit before the move of {} was undone.", agent));
+    match made {
+        Some(box_name) => (
+            now.why(prose!(
+                "{} stays on {}, and {}, made for the move, is deleted. Ctrl-C again quits \
+                 at once, leaving the box billing.",
+                agent,
+                Foreign::new(from_place),
+                Name::new("box", box_name)
+            )),
+            again
+                .why(prose!(
+                    "The next {} or {} of it here finishes undoing the move.",
+                    cmd!("lnk agent move"),
+                    cmd!("lnk agent start")
+                ))
+                .next(
+                    cmd!("lnk box delete {}", Name::new("box", box_name)),
+                    "delete the box made for the move, which bills while it's there",
+                ),
+        ),
+        None => (
+            now.why(prose!(
+                "{} stays on {}, and what reached where it was going is taken back. Ctrl-C \
+                 again quits at once.",
+                agent,
+                Foreign::new(from_place)
+            )),
+            again.why(prose!(
+                "The next {} or {} of it here finishes undoing the move.",
+                cmd!("lnk agent move"),
+                cmd!("lnk agent start")
+            )),
+        ),
     }
 }

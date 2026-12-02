@@ -50,11 +50,12 @@ fn connection(ip: &str, options: &[&str], forwards: bool) -> anyhow::Result<Comm
                 .iter()
                 .filter(|m| m.ip.as_deref() == Some(ip))
                 .count();
-            ensure!(
-                seen == 1,
-                "{seen} of your boxes were last seen at {ip}, so which one a tunnel goes to \
-                 isn't known: lnk box list --refresh learns their addresses again"
-            );
+            if seen != 1 {
+                return Err(link_format::refused(anyhow::anyhow!(
+                    "{seen} of your boxes were last seen at {ip}, so which one a tunnel goes to \
+                     isn't known: lnk box list --refresh learns their addresses again"
+                )));
+            }
             let adapter = link_cloud_contract::adapter(&machine.kind)?;
             Some(proxy_command(&adapter, machine)?)
         }

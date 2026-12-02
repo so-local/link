@@ -1,5 +1,5 @@
 //! Pair on the live Socket Mode connection, before the bridge starts.
-use anyhow::Context;
+use anyhow::{Context, anyhow};
 use std::time::Duration;
 
 pub struct Pairing {
@@ -81,9 +81,9 @@ impl Pairing {
                 .context("Slack received the code but couldn't send the confirmation")?;
                 return Ok((user, name, channel.to_string()));
             }
-            anyhow::bail!(
+            Err(link_format::refused(anyhow!(
                 "Slack closed Socket Mode before pairing; run lnk agent connect slack again"
-            )
+            )))
         };
         tokio::time::timeout(limit, waiting).await.map_err(|_| {
             anyhow::Error::from(link_connection_contract::Expired {

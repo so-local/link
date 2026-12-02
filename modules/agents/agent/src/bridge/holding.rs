@@ -203,7 +203,7 @@ pub async fn deliver_held(
     }
     let way_in = WayIn::new(agent, plan);
     let thread = format!("{}:{}", held.connection, held.chat);
-    let (progress, _) = tokio::sync::watch::channel(String::new());
+    let (progress, _) = tokio::sync::watch::channel(link_connection_contract::Progress::default());
     let asked =
         link_connection_contract::ask_for(&way_in.endpoint, &thread, &held.text, &progress).await?;
     if let link_connection_contract::Asked::Answer(answer) = asked

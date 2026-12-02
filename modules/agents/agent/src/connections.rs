@@ -4,6 +4,7 @@
 //! knows no connection by name: what it keeps, shows and carries of one
 //! comes from its module ([`link_connection_contract`]).
 
+use anyhow::anyhow;
 use link_format::WithinExt;
 use std::process::Stdio;
 
@@ -96,11 +97,12 @@ pub fn describe(name: &str) -> anyhow::Result<Describe> {
         .stderr(Stdio::null())
         .output()
         .within(format!("running {}", program.display()))?;
-    anyhow::ensure!(
-        output.status.success(),
-        "lnk-{name} doesn't describe itself (describe --json): lnk upgrade, or it isn't a \
-         connection's module"
-    );
+    if !output.status.success() {
+        return Err(link_format::refused(anyhow!(
+            "lnk-{name} doesn't describe itself (describe --json): lnk upgrade, or it isn't a \
+             connection's module"
+        )));
+    }
     link_connection_contract::read(&format!("lnk-{name}"), &output.stdout)
         .within(format!("reading lnk-{name} describe --json"))
 }

@@ -2434,6 +2434,7 @@ dependencies = [
  "link-id",
  "link-interactions",
  "link-interactions-contract",
+ "link-markdown",
  "link-model-contract",
  "link-policy",
  "link-runtime",
@@ -2444,7 +2445,6 @@ dependencies = [
  "link-settings",
  "link-test-kit",
  "link-version",
- "pulldown-cmark",
  "qrcode",
  "serde",
  "serde_json",
@@ -2509,6 +2509,7 @@ dependencies = [
  "anyhow",
  "base64 0.23.1",
  "clap",
+ "flate2",
  "libc",
  "link-component",
  "link-digest",
@@ -2525,8 +2526,10 @@ dependencies = [
  "ring",
  "serde",
  "serde_json",
+ "tar",
  "tokio",
  "toml",
+ "zstd",
 ]
 
 [[package]]
@@ -3000,6 +3003,7 @@ dependencies = [
  "anyhow",
  "libc",
  "link-files",
+ "link-markdown",
  "link-secretive",
  "link-test-kit",
  "serde",
@@ -3352,6 +3356,14 @@ dependencies = [
  "link-test-kit",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "link-markdown"
+version = "0.0.0"
+dependencies = [
+ "link-test-kit",
+ "pulldown-cmark",
 ]
 
 [[package]]

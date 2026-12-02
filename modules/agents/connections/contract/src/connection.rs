@@ -86,6 +86,7 @@ mod threads;
 pub mod webhook;
 
 use asking::accepted;
+pub use asking::shown;
 pub use asking::{
     Accepted, AnswerTo, Asked, Fired, Firing, NAME_MAX, Recover, Recovered, Speaker, arriving, ask,
     ask_accepted, ask_for, ask_from, ask_with, env_prefix, fire, is_from, is_model_name, is_name,
@@ -306,7 +307,7 @@ pub struct Taken {
 }
 
 pub use link_harness_wire::message::{
-    LINK, LINK_MAIN, check_link_thread, is_link_thread, link_thread,
+    LINK, LINK_MAIN, Progress, check_link_thread, is_link_thread, link_thread,
 };
 
 /// The header naming the agent a message is for: `Link-Agent: <agent>`

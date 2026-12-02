@@ -270,7 +270,7 @@ host is dialed like any host, whatever hosts the specification lists.
 ### Its routes, never written
 
 An agent's proxy, which its service starts again, reads its routes from
-`~/.lnk/safe/sandboxes/<name>.routes.json` (600), which names each secret and
+`~/.lnk/safe/sandboxes/runs/<name>/routes.json` (600), which names each secret and
 holds none: the bridge reads it from the store, granted the caller, at
 each call. A secret is never in the sandbox, its environment or a
 command line.
