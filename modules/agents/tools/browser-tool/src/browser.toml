@@ -102,6 +102,16 @@ quiet = [
   "--dns-prefetch-disable",
 ]
 
+# Which addresses skip the browser's proxy, Chromium's
+# `--proxy-bypass-list`. By itself Chromium skips the proxy for loopback
+# and link-local addresses, and a link-local address is where a cloud's
+# metadata service answers. `<-loopback>` drops that rule, and the
+# loopback addresses named after it skip the proxy again, to meet the
+# sandbox's wall, which opens only the ports `--private-host` names. A
+# link-local address goes to the sandbox's proxy, which refuses it and
+# pauses the browser's network at a metadata service's.
+proxy_bypass = "<-loopback>;localhost;*.localhost;127.0.0.1/8;[::1]"
+
 # What Chromium writes on the line that says why it stopped, which a
 # startup failure names before a crash's stack and registers bury it.
 causes = ["FATAL:", "Check failed", "Received signal", "ERROR:"]

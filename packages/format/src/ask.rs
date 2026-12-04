@@ -262,13 +262,15 @@ fn taken_unasked<A: Answer>(out: &mut Out, q: &Question<A>) -> Result<A, Report>
 
 impl<A: Answer> Question<A> {
     /// Asked on `terminal`, from any thread, while a command runs: `None`
-    /// when no answer comes within `wait`, which refuses it.
+    /// when no answer comes within `wait`, which refuses it. This process
+    /// is in front of the terminal while it asks, even when a child of
+    /// its own was.
     pub fn ask_on_terminal(
         self,
         terminal: &mut crate::streams::Terminal,
         wait: Duration,
     ) -> std::io::Result<Option<A>> {
-        self.ask_on(&mut terminal.0, wait)
+        terminal.in_front(|tty| self.ask_on(tty, wait))
     }
 
     /// [`Question::ask_on_terminal`], on `tty`: a test's stands in for it.

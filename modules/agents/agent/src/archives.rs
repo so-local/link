@@ -1,6 +1,7 @@
-//! An agent's answers to the archive's questions
-//! ([`link_archive_contract`]), each from files alone: its files read by
-//! their own types, whether it runs, what it needs here, and a new agent
+//! This module's answers to the archive's questions
+//! ([`link_archive_contract`]), for its two kinds, agents and
+//! [`teams`], each from files alone. An agent's: its files read by their
+//! own types, whether it runs, what it needs here, and a new agent
 //! adopted from files that arrived. Only an agent on Link Harness is
 //! carried, since another harness keeps its own state in its home.
 
@@ -19,8 +20,15 @@ use link_store_contract::store::folder::{Conversation, EVENTS};
 
 use crate::settings::{self, DEFAULT_HARNESS, Settings};
 
+pub mod teams;
+
 /// The kind an archive selects agents by, as `layout.toml` names it.
 pub const KIND: &str = "agent";
+
+/// Whether `thing` is a team, whose answers are [`teams`]'.
+fn is_team(thing: &Thing) -> bool {
+    thing.kind == teams::KIND
+}
 
 /// `thing`'s folder of location `home`.
 fn folder(thing: &Thing, home: Home) -> anyhow::Result<&PathBuf> {
@@ -64,6 +72,9 @@ const CONTROL_FILES: [&str; 2] = [settings::SETTINGS_FILE, "sandbox.toml"];
 /// their own types, nothing else in its settings' folder, and refused on
 /// another harness.
 pub fn check(thing: &Thing) -> anyhow::Result<Checked> {
+    if is_team(thing) {
+        return teams::check(thing);
+    }
     let control = folder(thing, Home::AgentSettings)?;
     for entry in
         std::fs::read_dir(control).with_context(|| format!("reading {}", control.display()))?
@@ -108,6 +119,9 @@ pub fn check(thing: &Thing) -> anyhow::Result<Checked> {
 /// `archive.running`: whether it runs here, as its service or in a
 /// terminal.
 pub fn running(thing: &Thing) -> anyhow::Result<Running> {
+    if is_team(thing) {
+        return teams::running(thing);
+    }
     folder(thing, Home::AgentSettings)?;
     Ok(Running {
         stop: crate::service::running_anywhere(&thing.name)
@@ -131,6 +145,9 @@ fn data_of(thing: &Thing) -> Option<&PathBuf> {
 /// its events, each record's `work` none, and a compact one's frames stay
 /// behind, its events in that log. The rest of its files go as they are.
 pub fn carry(asked: &Carry) -> anyhow::Result<Carried> {
+    if is_team(&asked.thing) {
+        return teams::carry(asked);
+    }
     folder(&asked.thing, Home::Agents)?;
     let Some(data) = data_of(&asked.thing) else {
         return Ok(Carried::default());
@@ -145,7 +162,10 @@ pub fn carry(asked: &Carry) -> anyhow::Result<Carried> {
     let dir = match Dir::open_unlinked(&chats) {
         Ok(dir) => dir,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(Carried { replaced });
+            return Ok(Carried {
+                replaced,
+                ..Carried::default()
+            });
         }
         Err(err) => return Err(err).with_context(|| format!("reading {}", chats.display())),
     };
@@ -208,7 +228,10 @@ pub fn carry(asked: &Carry) -> anyhow::Result<Carried> {
             });
         }
     }
-    Ok(Carried { replaced })
+    Ok(Carried {
+        replaced,
+        ..Carried::default()
+    })
 }
 
 /// Event line `line` with its evidence record's `work` none, seq first
@@ -243,6 +266,9 @@ fn machine_neutral(line: &str) -> anyhow::Result<Option<String>> {
 /// `archive.missing`: its model's credential, which its first start
 /// asks for, and each connection, whose secrets stayed behind.
 pub fn missing(thing: &Thing) -> anyhow::Result<Missing> {
+    if is_team(thing) {
+        return teams::missing(thing);
+    }
     let (settings, _) = settings_in(folder(thing, Home::AgentSettings)?, &thing.name)?;
     let start = format!("lnk agent start --agent {}", thing.name);
     let mut needs = Vec::new();
@@ -269,6 +295,9 @@ pub fn missing(thing: &Thing) -> anyhow::Result<Missing> {
 /// `archive.adopt`: a new agent, with an ID of its own, from the files
 /// that arrived in its folders.
 pub fn adopt(asked: &Adopt) -> anyhow::Result<Adopted> {
+    if is_team(&asked.thing) {
+        return teams::adopt(asked);
+    }
     let settings_dir = folder(&asked.thing, Home::AgentSettings)?;
     ensure!(
         settings_dir == &settings::configuration_of(&asked.thing.name),
@@ -276,9 +305,12 @@ pub fn adopt(asked: &Adopt) -> anyhow::Result<Adopted> {
         settings_dir.display(),
         asked.thing.name
     );
-    // What it was granted where it came from, said before it starts.
-    let beyond =
-        crate::sandbox_file::beyond_defaults(&crate::sandbox_file::load(&asked.thing.name)?);
+    // What it was granted where it came from, said before it starts: a
+    // team's folder aside, which it reaches only while it's on that team,
+    // as its team's import puts it.
+    let mut granted = crate::sandbox_file::load(&asked.thing.name)?;
+    granted.spec.teams.clear();
+    let beyond = crate::sandbox_file::beyond_defaults(&granted);
     let (_, mut notes) = Settings::adopt(&asked.thing.name, &asked.was)?;
     if !beyond.is_empty() {
         notes.push(format!(

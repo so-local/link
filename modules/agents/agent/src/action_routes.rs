@@ -176,7 +176,7 @@ async fn handle(
             ensure!(request.target == request.path(), "unexpected query");
             serde_json::from_slice(&input)?
         };
-        let answer = execute(&agent, path, input).await?;
+        let answer = execute(&agent, path, input, &call.sandbox).await?;
         let bytes = serde_json::to_vec(&answer)?;
         ensure!(bytes.len() <= limits.bytes, "answer too large");
         Ok::<_, anyhow::Error>(bytes)
@@ -201,8 +201,23 @@ async fn handle(
     }
 }
 /// Owner CLI, agent commands and proved routes all reach the same provider and approval check.
-pub(crate) async fn execute(agent: &Settings, path: &str, input: Value) -> anyhow::Result<Value> {
-    execute_with(agent, path, input, json!({}), Caller::Program).await
+/// A route's call is the calling sandbox's, `sandbox`: its namespace asks
+/// and pauses as that sandbox.
+pub(crate) async fn execute(
+    agent: &Settings,
+    path: &str,
+    input: Value,
+    sandbox: &str,
+) -> anyhow::Result<Value> {
+    execute_with(
+        agent,
+        path,
+        input,
+        json!({}),
+        Caller::Program,
+        Some(sandbox),
+    )
+    .await
 }
 
 /// [`execute`], with `meta` laid under the call's own `_meta`: what only
@@ -210,13 +225,15 @@ pub(crate) async fn execute(agent: &Settings, path: &str, input: Value) -> anyho
 /// (`link.local/all`), which no model's call carries; and who made it,
 /// `caller`. Only [`Caller::Owner`], the owner's own command line, skips
 /// a provider's argument asks (a recurring schedule's): a route is
-/// reached from inside the sandbox, by a harness or what runs in it.
+/// reached from inside the sandbox, by a harness or what runs in it, and
+/// names that sandbox, `sandbox`, which the owner's command line doesn't.
 pub(crate) async fn execute_with(
     agent: &Settings,
     path: &str,
     input: Value,
     meta: Value,
     caller: Caller,
+    sandbox: Option<&str>,
 ) -> anyhow::Result<Value> {
     let context = match path {
         "agent show" => Some("show"),
@@ -268,6 +285,7 @@ pub(crate) async fn execute_with(
         input,
         meta,
         caller,
+        sandbox,
     )
     .await?;
     let structured = answer
@@ -294,34 +312,49 @@ pub(crate) async fn invoke(
     input: Value,
     meta: Value,
 ) -> anyhow::Result<Value> {
-    invoke_by(file, action, input, meta, Caller::Program).await
+    invoke_by(file, action, input, meta, Caller::Program, None).await
 }
+
+/// The variable naming the sandbox a namespace serves, the sandbox
+/// module's: a namespace called by a model serves only a sandbox it names.
+const SANDBOX_CALLER: &str = "LNK_SANDBOX_CALLER";
 
 /// [`invoke`], for `caller`: the owner's own calls are said to the
 /// namespace on its command line (`--by owner`), which nothing in a
-/// sandbox can give it.
+/// sandbox can give it. Another's call names the sandbox it comes from,
+/// `sandbox`, in the namespace's environment ([`SANDBOX_CALLER`]), as the
+/// sandbox's bridge does for its own sessions; with none, the namespace
+/// has this program's.
 async fn invoke_by(
     file: &Path,
     action: &str,
     input: Value,
     meta: Value,
     caller: Caller,
+    sandbox: Option<&str>,
 ) -> anyhow::Result<Value> {
     let program =
         link_core::find_module("sandbox").within("the sandbox module is not installed")?;
-    let by = match caller {
-        Caller::Owner => "owner",
-        Caller::Agent | Caller::Program | Caller::Trigger => "model",
-    };
-    let mut child = tokio::process::Command::from(link_secretive::process::command(program))
-        .arg("mcp-namespace")
-        .arg(file)
-        .args(["--by", by])
-        .kill_on_drop(true)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
+    let mut child =
+        tokio::process::Command::from(namespace_command(&program, file, caller, sandbox))
+            .kill_on_drop(true)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+    // What it says when it fails, read beside its answer so neither
+    // stream fills while the other is read.
+    let mut stderr = child.stderr.take().within("namespace errors")?;
+    let said = tokio::spawn(async move {
+        let mut bytes = Vec::new();
+        let _ = (&mut stderr)
+            .take(TOOL_MESSAGE_MAX as u64)
+            .read_to_end(&mut bytes)
+            .await;
+        // The rest is drained unread, so the namespace never blocks on it.
+        let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
+        bytes
+    });
     let mut stdin = child.stdin.take().within("namespace input")?;
     for message in [
         json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"link-action","version":env!("CARGO_PKG_VERSION")}}}),
@@ -345,7 +378,10 @@ async fn invoke_by(
         bytes.len() <= TOOL_MESSAGE_MAX,
         "namespace answer too large"
     );
-    ensure!(child.wait().await?.success(), "namespace failed");
+    if !child.wait().await?.success() {
+        let said = said.await.unwrap_or_default();
+        anyhow::bail!("{}", failed(&String::from_utf8_lossy(&said)));
+    }
     for line in bytes.split(|b| *b == b'\n').filter(|line| !line.is_empty()) {
         let message: Value = serde_json::from_slice(line)?;
         if message["id"] == 1 {
@@ -353,6 +389,38 @@ async fn invoke_by(
         }
     }
     anyhow::bail!("namespace returned no action answer")
+}
+
+/// The sandbox module `program` serving the namespace `file` for one
+/// call by `caller`, from `sandbox` when a sandbox makes it.
+fn namespace_command(
+    program: &Path,
+    file: &Path,
+    caller: Caller,
+    sandbox: Option<&str>,
+) -> std::process::Command {
+    let by = match caller {
+        Caller::Owner => "owner",
+        Caller::Agent | Caller::Program | Caller::Trigger => "model",
+    };
+    let mut command = link_secretive::process::command(program);
+    if let Some(sandbox) = sandbox {
+        command.env(SANDBOX_CALLER, sandbox);
+    }
+    command.arg("mcp-namespace").arg(file).args(["--by", by]);
+    command
+}
+
+/// Why a namespace that ended unsuccessfully failed: the first line of
+/// what it printed, its own headline, else that it failed.
+fn failed(said: &str) -> String {
+    said.lines()
+        .map(|line| line.trim().trim_start_matches('\u{2717}').trim())
+        .find(|line| !line.is_empty())
+        .map_or_else(
+            || "namespace failed".to_string(),
+            |reason| format!("namespace failed: {}", reason.trim_end_matches('.')),
+        )
 }
 
 /// A namespace's refusal of one call, with the reason it gave: the
@@ -471,6 +539,51 @@ mod thread_tests {
         assert!(meta.get("link.local/thread").is_none() && input.get("thread").is_some());
         let mut bad = json!({"thread": 7});
         assert!(thread_given("browser", "browser read", &mut bad, &mut json!({})).is_err());
+    }
+
+    /// A route's call names its sandbox to the namespace, which serves a
+    /// model's call only for a sandbox it's told; the owner's names none.
+    #[test]
+    fn a_routes_namespace_is_told_its_calling_sandbox() {
+        let told = |caller, sandbox| {
+            let command = namespace_command(
+                Path::new("lnk-sandbox"),
+                Path::new("namespace-task.json"),
+                caller,
+                sandbox,
+            );
+            let args: Vec<String> = command
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect();
+            let named = command
+                .get_envs()
+                .find(|(name, _)| *name == SANDBOX_CALLER)
+                .and_then(|(_, value)| value.map(|v| v.to_string_lossy().into_owned()));
+            (args, named)
+        };
+        let (args, named) = told(Caller::Program, Some("main-link"));
+        assert_eq!(
+            args,
+            ["mcp-namespace", "namespace-task.json", "--by", "model"]
+        );
+        assert_eq!(named.as_deref(), Some("main-link"));
+        let (args, named) = told(Caller::Owner, None);
+        assert_eq!(
+            args,
+            ["mcp-namespace", "namespace-task.json", "--by", "owner"]
+        );
+        assert_eq!(named, None);
+    }
+
+    #[test]
+    fn a_failed_namespace_says_its_own_headline() {
+        let said = "\u{2717} a namespace serves a sandbox only as its bridge starts it.\n  Next\n";
+        assert_eq!(
+            failed(said),
+            "namespace failed: a namespace serves a sandbox only as its bridge starts it"
+        );
+        assert_eq!(failed("\n \n"), "namespace failed");
     }
 
     #[test]

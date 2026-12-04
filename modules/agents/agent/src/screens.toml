@@ -1,8 +1,14 @@
 # The display numbers agents' desktops take (`screens.rs`). Each number
 # taken is reserved in your user's runtime folder (`layout.toml`'s
 # `displays`), so an idle agent's number never goes to another of yours.
+# A number held by an X server not the desktop's own (another user's, or
+# anything else here) is passed over at each start for the next free one.
 
 # The first a desktop takes, past those a person's own X servers use.
 first_display = 100
 # How many numbers it looks through from there.
 displays = 900
+# A display's lock, as X servers name theirs, and its socket, where X
+# clients look for it; `{display}` is its number.
+lock = "/tmp/.X{display}-lock"
+socket = "/tmp/.X11-unix/X{display}"

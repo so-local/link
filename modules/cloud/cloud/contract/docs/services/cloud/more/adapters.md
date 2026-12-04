@@ -248,7 +248,7 @@ them.
 
 The adapter maps each field to its cloud's: its image from a fixed
 table by publisher, NVIDIA's driver with `gpus`; `balanced` gp3 or
-pd-balanced, `fast` io2 or pd-ssd, at least the image's disk, saying so
+pd-balanced (C4A's hyperdisk-balanced), `fast` io2 or pd-ssd, at least the image's disk, saying so
 on stderr when that's larger; spot a persistent request or a spot VM,
 each stopping the machine when taken back. `arm64` is Ubuntu's arm64
 image.

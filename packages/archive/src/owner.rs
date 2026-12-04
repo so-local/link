@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 use link_files::layout::map::Entry;
 
 /// A thing and its folders, by the location each is a folder of
-/// (`Home::AgentSettings`, `Hidden::AgentData`): where it is here, or
-/// where it's staged.
+/// (`Home::AgentSettings`, `Hidden::AgentData`), or its file where its
+/// kind keeps each thing there as one (a team's `<team>.toml`): where it
+/// is here, or where it's staged.
 #[derive(Clone, Debug)]
 pub struct ThingFolders {
     pub kind: String,
@@ -60,6 +61,16 @@ pub struct Replaced {
     pub with: Option<PathBuf>,
 }
 
+/// What an export carries of a thing in place of its own files, and the
+/// other things it brings along, each by the owner's own label for it
+/// (a team's member by its name on the team): export and import carry each
+/// with it, and adopt is told the name each took.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Carried {
+    pub replaced: Vec<Replaced>,
+    pub with: std::collections::BTreeMap<String, crate::Selection>,
+}
+
 /// A kind's owner, answering from files alone.
 pub trait Owner {
     /// Reads the thing's files with their owning types, refusing what
@@ -70,14 +81,22 @@ pub trait Owner {
     /// The files an export carries in place of the thing's own, or leaves
     /// out, so the archive holds nothing of this machine's, each written
     /// into `staging`, an empty folder: none when its files go as they
-    /// are.
-    fn carry(&self, thing: &ThingFolders, staging: &Path) -> anyhow::Result<Vec<Replaced>>;
+    /// are. And the things it brings along, which export carries too.
+    fn carry(&self, thing: &ThingFolders, staging: &Path) -> anyhow::Result<Carried>;
     /// What it still needs to run here, read from its files.
     fn missing(&self, thing: &ThingFolders) -> anyhow::Result<Vec<Missing>>;
     /// Writes the owner's own records in `~/.lnk` for a thing arrived in
-    /// its folders, under the name chosen (`was` its name in the archive):
-    /// what to tell you of it and the command that starts it.
-    fn adopt(&self, thing: &ThingFolders, was: &str) -> anyhow::Result<Adopted>;
+    /// its folders, under the name chosen (`was` its name in the archive),
+    /// once each thing it brought along is adopted: `with` is each one as
+    /// it's selected here (`agent.my-scout`), by the label its export gave
+    /// it, so the owner checks each one's kind. What to tell you of it
+    /// and the command that starts it.
+    fn adopt(
+        &self,
+        thing: &ThingFolders,
+        was: &str,
+        with: &std::collections::BTreeMap<String, String>,
+    ) -> anyhow::Result<Adopted>;
 }
 
 /// The owners of the kinds an archive can carry here.

@@ -198,6 +198,11 @@ access = ["set", "forward"]
 context = "runtime"
 
 [[uses]]
+name = "LNK_SANDBOX_CALLER"
+access = ["set"]
+context = "runtime"
+
+[[uses]]
 name = "GIT_TERMINAL_PROMPT"
 access = ["set"]
 context = "runtime"

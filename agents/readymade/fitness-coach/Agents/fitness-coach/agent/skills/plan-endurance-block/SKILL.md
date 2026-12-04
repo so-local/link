@@ -9,11 +9,16 @@ Reads: `profile.toml`, `endurance/sessions.csv`, `endurance/races.csv`,
 `endurance/zones.md`, `endurance/block.md`. Writes: `endurance/block.md`,
 `endurance/zones.md`, `endurance/races.csv`.
 
-Before planning: they must have a goal race or target date, and a
-current weekly distance (last 4 weeks of `sessions.csv`, or ask). If
-`health` has an injury, plan with it or send them to a professional.
-Starting a marathon block with under 20 km a week or 3 months of
-running: suggest a base block first.
+Every range below is a starting point for someone with no history:
+their own sessions, races and how they respond override it.
+
+Before planning: their goal, its date if they have one, and their
+current weekly distance (last 4 weeks of `sessions.csv`, or ask).
+Without a date, plan 12 weeks toward the goal and say so. Build around
+what `body` in `profile.toml` says. Starting a marathon from under 20 km a
+week or 3 months of running, plan the block that gets them there from
+where they are, with its base weeks first, and say in one line what the
+timeline asks of them.
 
 1. Add the goal race to `races.csv` if absent:
    `date,name,sport,distance_km,priority,goal_time,result_time,notes`
@@ -23,15 +28,16 @@ running: suggest a base block first.
 3. Starting weekly distance = the average of the last 4 weeks, rounded.
 4. Phases for a marathon (scale for other distances): base 35%, build
    35%, peak 15%, taper 3 weeks (shorter races: 1 to 2 weeks).
-5. Weekly distance: increase by at most 10% a week. Every fourth week is
+5. Weekly distance: increase by about 10% a week. Every fourth week is
    a step-back week at 70 to 80% of the week before. Peak weekly
    distance for a marathon is usually 55 to 90 km depending on
-   experience (beginner 45 to 60, intermediate 60 to 80, advanced 80 or
-   more). Never plan past what their days and minutes allow.
-6. Long run: about 30% of the week, grows by at most 10% a week, never
-   more than 2 km over the previous long run when it is under 20 km,
+   experience (beginner 45 to 60, intermediate 60 to 80, advanced 80 to
+   130, elite 160 or more), built from what they have already run.
+   Never plan past what their days and minutes allow.
+6. Long run: about 30% of the week, growing about 10% a week, or about
+   2 km a week while it is under 20 km,
    with a step-back every fourth week. Marathon peak long run 30 to
-   32 km, three weeks before the race. Never run the full distance.
+   32 km, three weeks before the race, short of the full distance.
 7. Taper (marathon): weekly distance 80%, 60%, then 40% of peak in the
    last 3 weeks, keeping some intensity, with the long run 16 to 20 km,
    then 10 to 12 km. Race week is easy, short runs plus rest.
@@ -39,7 +45,9 @@ running: suggest a base block first.
    build, intervals only in short-race blocks, marathon-pace in peak),
    the rest easy. Four to five runs a week for a marathon; fewer if
    their days say so. Keep intervals under 5% of weekly distance.
-9. Zones: with `max_hr_bpm` and a recent race time or a hard effort,
+9. Zones: from their own measured max heart rate and a recent race or
+   hard effort; a "220 - age" max is a placeholder until they measure
+   one. With `max_hr_bpm` and a recent race time or a hard effort,
    set `reference_effort` and `threshold_pace_min_per_km` in
    `endurance/zones.md` and write its five rows, replacing any there:
 

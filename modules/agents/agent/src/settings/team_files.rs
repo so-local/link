@@ -65,6 +65,45 @@ pub fn arriving_grant(
     }
 }
 
+/// The record a team made from its definition keeps in its folder,
+/// `~/Link/Teams/<name>/definition.toml`: this machine's, so an archive
+/// leaves it behind.
+pub const TEAM_DEFINITION_IDENTITY: &str = "definition.toml";
+
+/// Team `team`'s file as it's written from `table`, once it reads as a
+/// team's definition: a heading saying what it is, then its tables.
+pub fn team_file_text(team: &str, table: &toml::Table) -> anyhow::Result<String> {
+    let mut table = table.clone();
+    if table
+        .get("member")
+        .and_then(toml::Value::as_table)
+        .is_some_and(toml::Table::is_empty)
+    {
+        table.remove("member");
+    }
+    let text = format!(
+        "# Team {team}: its members, the folder they share, and the opinions they\n\
+         # share, as an agent spec's tables. lnk agent team add and remove\n\
+         # change it, and restart the members that run.\n\n{}",
+        link_agent_spec::team_text(&table).within("the team's file")?
+    );
+    link_agent_spec::parse_team_definition(&text).within("the team's file")?;
+    Ok(text)
+}
+
+/// Team `team`'s shared folder as its file writes it, `rest` inside the
+/// team's own folder: `~/Link/Teams/<team>/shared` for `shared`.
+pub fn shared_text(team: &str, rest: &Path) -> String {
+    let own = format!(
+        "~/Link/{}/{team}",
+        link_files::layout::Home::Teams.relative()
+    );
+    match rest.as_os_str().is_empty() {
+        true => own,
+        false => format!("{own}/{}", rest.display()),
+    }
+}
+
 /// Team `name`'s file (`~/Link/Safe/Teams/<name>.toml`).
 pub fn team_path(name: &str) -> PathBuf {
     teams_dir().join(format!("{name}.toml"))

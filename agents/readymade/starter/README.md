@@ -42,5 +42,6 @@ program, and calls no other tool.
 This folder is an archive kept as a folder. `archive.toml` names the
 agent and lays out its folders: `Agents/starter/` holds its instructions
 and Home, and `Safe/Agents/starter/` holds its `agent.toml` and
-`sandbox.toml`. This README sits beside `archive.toml` and is left out
-on import, so the agent's files stay exactly what the archive names.
+`sandbox.toml`. This README and the license files, `LICENSE-MIT` and
+`LICENSE-APACHE`, sit beside `archive.toml` and are left out on
+import, so the agent's files stay exactly what the archive names.

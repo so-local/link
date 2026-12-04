@@ -4,7 +4,8 @@
 //! said yes for that spec ([`crate::approvals`]). A run no one is there
 //! to answer is refused a secret it has no yes for, naming the command
 //! that gives it ahead. A job, which runs with no one there, is given no
-//! secret. And the blank every printed value gets.
+//! secret, and nor is an image's build, which keeps what its stages
+//! write. And the blank every printed value gets.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -75,10 +76,11 @@ pub fn of_yours(read: &Read) -> anyhow::Result<Given> {
     of(read, Asker::You(&mut ask))
 }
 
-/// What an image's build of the file is given: nothing, since an image
-/// keeps what its stages wrote, so a file naming a secret is refused.
-pub fn sealed(read: &Read) -> anyhow::Result<Given> {
-    given(read, For::Build, Asker::NoOne)
+/// What an image's build is given: no secret, since an image keeps what
+/// its stages write. A file naming secrets builds all the same: they're
+/// for the stages that run at every start, which [`of`] gives them.
+pub fn of_build() -> Given {
+    Given::default()
 }
 
 /// A look at the file (`lnk env check`): a secret it names is its run's
@@ -120,8 +122,6 @@ fn unattended<'a>(who: &str, mut names: impl Iterator<Item = &'a String>) -> any
 enum For {
     /// A run: given what's approved.
     Run,
-    /// An image's build: a secret named is refused.
-    Build,
     /// A look at the file: nothing read, nothing refused.
     Check,
 }
@@ -130,15 +130,8 @@ enum For {
 fn given(read: &Read, reading: For, asker: Asker) -> anyhow::Result<Given> {
     let names = read.file.secret_names();
     let sealed = read.file.sealed_names();
-    let first = names.iter().chain(sealed).next();
-    let Some(first) = first.filter(|_| reading != For::Check) else {
+    if reading == For::Check || (names.is_empty() && sealed.is_empty()) {
         return Ok(Given::default());
-    };
-    if reading == For::Build {
-        bail!(
-            "{first}: an image's build is given no secret, since the image keeps what its \
-             stages write: give it to the stages that run at every start"
-        );
     }
     // A yes is to the file as written: field flags over it make another
     // spec, which no kept yes covers, so each of its secrets is asked
@@ -642,19 +635,47 @@ mod tests {
         assert!(err(&owned(&["QA_TOKEN"]), &none).contains("lnk secret create QA_TOKEN"));
     }
 
-    /// An image's build, a look and a job's run are given none.
+    /// A file naming secrets for a stage run at every start builds: its
+    /// build is given none of them, while a run of it, once you've said
+    /// yes, is given each. A look reads it without one, and a job's run
+    /// is refused one.
     #[test]
-    fn a_build_a_look_and_a_job_are_given_none() {
+    fn a_build_is_given_none_while_a_start_is_given_each() {
         let dir = link_test_kit::TempDir::new("env-approve-none");
         let path = dir.join("env.toml");
         std::fs::write(
+            dir.join("s.toml"),
+            "schema = 1\nname = \"s\"\nversion = 1\n",
+        )
+        .unwrap();
+        std::fs::write(
             &path,
-            "schema = 1\nname = \"app\"\nversion = 1\n[secrets]\nnames = [\"NPM_TOKEN\"]\n",
+            "schema = 1\nname = \"app\"\nversion = 1\n[secrets]\nnames = [\"NPM_TOKEN\"]\n\
+             sealed = [\"STRIPE_KEY\"]\n\n[[stage]]\nname = \"deps\"\nrun = \"env > built\"\n\
+             sandbox = \"s.toml\"\n\n[[stage]]\nname = \"login\"\nrun = \"npm login\"\n\
+             sandbox = \"s.toml\"\nwhen = \"start\"\n",
         )
         .unwrap();
         let read = crate::file::read(&path).unwrap();
-        let build = format!("{:#}", sealed(&read).unwrap_err());
-        assert!(build.contains("an image's build"), "{build}");
+        // The build: no value, plain or sealed.
+        let build = of_build();
+        assert!(build.is_empty() && build.sealing.is_empty());
+        assert!(build.values().is_empty());
+        // A start, once you've said yes: each, as the file names it.
+        let kept = Kept::new(&["NPM_TOKEN", "STRIPE_KEY"]);
+        let read_kept = |ids: &[String]| kept.read(ids);
+        let (names, sealed) = (owned(&["NPM_TOKEN"]), owned(&["STRIPE_KEY"]));
+        let mut yes = |_: &Ask| Ok(true);
+        let started = asked(&read.path, "app", &names, &sealed)
+            .run(
+                &dir.join("approvals.toml"),
+                &kept.0,
+                Asker::You(&mut yes),
+                &read_kept,
+            )
+            .unwrap();
+        assert_eq!(started.secrets["NPM_TOKEN"].expose(), "NPM_TOKEN-value");
+        assert_eq!(started.sealed["STRIPE_KEY"].expose(), "STRIPE_KEY-value");
         check(&read).unwrap();
         let job = format!("{:#}", of_unattended(&read).unwrap_err());
         assert!(job.contains("given no secret"), "{job}");

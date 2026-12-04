@@ -1,0 +1,20 @@
+# coo: the company's operations, hiring, legal and compliance. It keeps
+# the processes, the hiring plan and the compliance checklist in the
+# company folder.
+# Only what differs from Link's defaults, where every tool is off, is
+# set here.
+schema = 1
+
+# Every executive thinks with GPT-6.1 Sol, OpenAI's current flagship: one
+# model for the whole suite, chosen for this team (Link's default is a
+# small one). lnk agent model set changes it for one executive.
+[behavior.model]
+default = "openai/gpt-6.1-sol"
+
+# It keeps its work as plain files, in its Home and its teams' folders.
+[behavior.tool.file]
+enabled = true
+
+# Its scheduler messages its teammates, and keeps its schedules.
+[behavior.tool.scheduler]
+enabled = true

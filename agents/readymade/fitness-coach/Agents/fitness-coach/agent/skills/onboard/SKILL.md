@@ -11,15 +11,17 @@ Reads: `profile.toml`, `README.md`. Writes: `profile.toml`,
 1. Read `profile.toml`. Ask only for what is still empty, one or two
    questions at a time, in this order:
    1. Name, birth year, sex (say it is only for the calorie formula),
-      height, current weight.
+      height, current weight. Any of these they would rather not give
+      stays empty, and you go on.
    2. What they train and their goals: the goal, a measurable target and
       a date. One `[[goals]]` block per goal.
-   3. Experience in endurance, strength and team sport.
+   3. Experience in endurance, strength and team sport, and their
+      bests: race times, lifts, levels played.
    4. Days they can train, minutes per day, preferred time, the long
       session day, fixed constraints.
    5. Equipment: gym, home gear, watch, pool, bike.
-   6. Injuries, limits, max heart rate if known, anything a doctor told
-      them. If something worrying comes up, follow the safety rules.
+   6. Max and resting heart rate if known, and any injury, limit, or
+      condition the training should build around.
    7. Food: diet, allergies, dislikes, meals per day, activity level, and
       lose, maintain or gain.
    8. How they like to be coached and how often to check in, and their
@@ -27,8 +29,8 @@ Reads: `profile.toml`, `README.md`. Writes: `profile.toml`,
       `Europe/Lisbon`; ask their city if they don't know it).
 2. After each answer, write it into `profile.toml` with the file tool,
    keeping the file's keys and comments.
-3. When the essentials (goal, days, limits, height, weight, birth year,
-   sex, time zone) are filled, set `onboarded = true`.
+3. When the essentials (goal, days and time zone) are filled, set
+   `onboarded = true`. Limits are there when they name any.
 4. Add the first weight to `body/measurements.csv` as a row
    (`date,weight_kg,,,,`) if the file has no rows.
 5. Before creating recurring schedules, establish that the effective

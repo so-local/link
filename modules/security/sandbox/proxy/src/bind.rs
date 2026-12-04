@@ -72,11 +72,17 @@ pub fn bound(bind: ProxyBind, folder: Option<Folder>) -> anyhow::Result<Bound> {
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect(),
     );
-    let wire = match bind.wire {
+    let mut wire = match bind.wire {
         Some(dir) => crate::wire::Wire::new(&bind.name, dir),
         None => crate::wire::Wire::here(&bind.name).context("finding the wire")?,
     }
     .limited(bind.per_minute);
+    // What it carries, where `lnk sandbox show` reads it: the folder it's
+    // told, else this user's runtime folder, wherever its wire's log is.
+    wire.traffic = match bind.traffic {
+        Some(traffic) => traffic,
+        None => crate::wire::traffic_dir().context("finding the runtime folder")?,
+    };
     // What it carries, for `lnk sandbox show` and `lnk measure`.
     crate::wire::keep_traffic(&wire);
     let routes = Routes {

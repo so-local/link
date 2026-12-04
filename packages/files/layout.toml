@@ -9,6 +9,8 @@ home-safe = "Safe"
 exec = "exec"
 data = "data"
 core = "link"
+# The extension of a thing kept as one file, `<name>.toml` (`files` below).
+thing-file = "toml"
 
 [temporary]
 prefix = "lnk-tmp-"
@@ -81,9 +83,11 @@ system-links = ["/etc", "/tmp", "/var", "/var/run"]
 # (`box.dev`), and `state` the parts whose folder of a thing is its
 # state: those under ~/Link, which hold what a person reads, and `data`,
 # what Link derives, adds to or leases for it, never a safe or exec.
+# `files` names the parts where each thing is one file, `<name>.toml`,
+# rather than a folder, as a team's file is in `~/Link/Safe/Teams`.
 [owners]
 agents = { module = "agent", kind = "agent", parts = ["link", "link-safe", "safe", "data", "exec"], state = ["link", "link-safe", "data"] }
-teams = { module = "agent", kind = "team", parts = ["link", "link-safe", "safe", "data"], state = ["link"] }
+teams = { module = "agent", kind = "team", parts = ["link", "link-safe", "safe", "data"], state = ["link", "link-safe"], files = ["link-safe"] }
 boxes = { module = "box", kind = "box", parts = ["link", "safe"], state = ["link"] }
 models = { module = "model", parts = ["link-safe", "safe", "data"], state = ["link-safe"] }
 sandboxes = { module = "sandbox", parts = ["link-safe", "safe"], state = ["link-safe"] }

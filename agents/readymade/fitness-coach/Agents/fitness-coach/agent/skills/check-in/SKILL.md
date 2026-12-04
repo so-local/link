@@ -1,6 +1,6 @@
 ---
 name: check-in
-description: Send a short, kind evening check-in on today's planned session.
+description: Send a short evening check-in on today's planned session.
 ---
 
 # Check In
@@ -18,12 +18,11 @@ Reads: `plan/week.md`, `profile.toml`, `endurance/sessions.csv`,
 3. If today's session has a log row for today, or status `done`: send a
    short congratulation and the next planned session. No questions.
 4. If it is still `planned`: ask one question, "How did today's
-   (session) go?" with a kind way out ("or tell me if you skipped it").
+   (session) go?"
 5. If yesterday's session was missed and they did not reply, do not ask
    again. Offer once to move it.
-6. One message, at most three short lines. Never guilt, never repeat.
+6. One message, at most three short lines.
 
 If a reply tells you they did the session, run the matching log skill.
 If they skipped, mark it `skipped` in `plan/week.md`, ask why in one
-line, and offer to adjust the week. If they mention pain or illness,
-follow the safety rules.
+line, and offer to adjust the week.

@@ -96,6 +96,7 @@ fn main() -> std::process::ExitCode {
         .into_iter()
         .chain([
             moving::journal::saved as fn() -> _,
+            moving::teams::saved,
             teams::defining::saved,
             teams::moving::saved,
             environment::saved,

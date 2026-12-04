@@ -53,14 +53,42 @@ pub fn release() -> anyhow::Result<link_spec::history::Wire> {
     let answer = link_spec::history::asking(&mut lnk)
         .arg(HISTORY_FLAG)
         .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
         .output()
         .map_err(|e| anyhow::anyhow!("asking lnk for the release's history: {e}"))?;
     anyhow::ensure!(
         answer.status.success(),
-        "lnk didn't answer the release's history"
+        "{}",
+        unanswered(&String::from_utf8_lossy(&answer.stderr))
     );
     link_spec::history::Wire::parse("lnk", &answer.stdout)
+}
+
+/// Why `lnk` didn't answer the release's history: the first line of what
+/// it said on its errors, its own headline, else that it didn't.
+fn unanswered(said: &str) -> String {
+    said.lines()
+        .map(|line| line.trim().trim_start_matches('\u{2717}').trim())
+        .find(|line| !line.is_empty())
+        .map_or_else(
+            || "lnk didn't answer the release's history".to_string(),
+            |why| {
+                format!(
+                    "lnk didn't answer the release's history: {}",
+                    why.trim_end_matches('.')
+                )
+            },
+        )
+}
+
+#[cfg(test)]
+#[test]
+fn an_unanswered_history_says_lnks_reason() {
+    assert_eq!(
+        unanswered("\u{2717} the core asking is too old.\n  Next\n"),
+        "lnk didn't answer the release's history: the core asking is too old"
+    );
+    assert_eq!(unanswered(""), "lnk didn't answer the release's history");
 }
 
 /// This program's retired spellings, where its `main` gave them to

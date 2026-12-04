@@ -79,9 +79,9 @@ fn write_private<T: Specification>(path: &Path, value: &T) -> anyhow::Result<()>
         .with_context(|| format!("writing {}", path.display()))
 }
 
-/// The writer lock of the saved file at `path`, held: its lock in the
-/// runtime folder ([`crate::lock_path`]), which each of its writers holds while it reads, changes
-/// and writes the file back, and an upgrade while it converts it.
+/// The writer lock of the saved file at `path`, held: [`crate::lock_path`]'s,
+/// which each of its writers holds while it reads, changes and writes
+/// the file back, and an upgrade while it converts it.
 pub struct Held {
     path: PathBuf,
     _lock: std::fs::File,
@@ -95,7 +95,7 @@ impl Held {
 }
 
 /// The writer lock of the saved file at `path`, taken where the file is
-/// written: [`crate::lock_of`]'s, in the runtime folder.
+/// written: [`crate::lock_of`]'s.
 fn writer(path: &Path) -> anyhow::Result<std::fs::File> {
     crate::lock_of(path)
 }

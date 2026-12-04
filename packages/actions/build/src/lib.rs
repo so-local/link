@@ -252,7 +252,7 @@ mod tests {
     /// Cargo counts a missing file as changed, so a file the build would
     /// read but doesn't exist is never watched: naming one reran every
     /// declaration build, and recompiled about 90 packages, on every
-    /// command (Nov 17 2026).
+    /// command.
     #[test]
     fn only_the_declarations_that_exist_are_watched() {
         let dir = TempDir::new("watched");
@@ -398,6 +398,47 @@ mod tests {
             code.contains(r#"["rules", "spec", "show"] => Some("#),
             "{code}"
         );
+    }
+
+    /// A tool call's check names each bounded whole number it holds, an
+    /// argument, a named shape or a list's items, so one past its narrow
+    /// Rust integer is refused by its bound, never its type.
+    #[test]
+    fn a_tool_calls_check_names_each_bound_it_holds() {
+        let dir = TempDir::new("bounds");
+        std::fs::write(
+            dir.path().join("module.toml"),
+            "schema = 1\n[module]\nid = \"probe\"\nkind = \"module\"\nowner = \"probe\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("types.toml"),
+            "schema = 1\n[shown]\ntype = \"object\"\nadditionalProperties = false\n\
+             properties.name = { type = \"string\" }\n\
+             [width]\ntype = \"integer\"\nminimum = 1\nmaximum = 1280\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("actions.toml"),
+            "schema = 1\n[verbs]\nlook = { description = \"Look\", effect = \"find\" }\n\
+             [actions.\"probe.probe.look\"]\ndescription = \"Look\"\nsurfaces = [\"tool\"]\noutput = \"shown\"\n\
+             [actions.\"probe.probe.look\".tool]\nname = \"look\"\n\
+             [actions.\"probe.probe.look\".args]\n\
+             pixel = { type = \"array\", items = { type = \"integer\", minimum = 0, maximum = 1279 }, description = \"Where\" }\n\
+             width = \"width\"\n\
+             count = { type = \"integer\", description = \"How many\" }\n\
+             label = { type = \"string\", description = \"What\" }\n",
+        )
+        .unwrap();
+        let code = super::generate(dir.path(), super::Parts::Program).unwrap();
+        for bound in [
+            r#"Bound { path: &["pixel", "[]"], least: Some(0), most: Some(1279) }"#,
+            r#"Bound { path: &["width"], least: Some(1), most: Some(1280) }"#,
+        ] {
+            assert!(code.contains(bound), "{code}");
+        }
+        // A whole number with no bound is read as it is.
+        assert!(!code.contains(r#"&["count"]"#), "{code}");
     }
 
     #[test]

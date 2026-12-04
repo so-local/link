@@ -187,6 +187,7 @@ fn keep(path: &Path, kept: &Kept) -> anyhow::Result<()> {
     file.write_all(value.to_string().as_bytes())?;
     stream.write_all(&serde_json::to_vec(kept)?)?;
     println!("{}", serde_json::to_string(kept)?);
+    out.data(format!("{}\n", serde_json::to_string(kept)?).as_bytes());
     Ok(())
 }
 "#;

@@ -1,0 +1,36 @@
+# Team company: the six executives. Its shared folder holds company/,
+# which every member writes, and finance/, which only the ceo and the cfo
+# reach, as each member's sandbox file grants. Each member's ID here is
+# a placeholder: import gives the team an ID of its own and puts each
+# member's new ID in its place.
+schema = 1
+kind = "team"
+name = "company"
+lead = "ceo"
+
+[files]
+shared = "~/Link/Teams/company/shared"
+
+[member.ceo]
+id = "ceo000000000"
+purpose = "Leads the company and is the founder's first contact"
+
+[member.coo]
+id = "coo000000000"
+purpose = "Runs operations, hiring, legal, and compliance"
+
+[member.cfo]
+id = "cfo000000000"
+purpose = "Keeps the money, the runway, and the books"
+
+[member.cto]
+id = "cto000000000"
+purpose = "Builds the product in its repository"
+
+[member.cmo]
+id = "cmo000000000"
+purpose = "Wins customers through launches, content, and social media"
+
+[member.cdo]
+id = "cdo000000000"
+purpose = "Designs the brand, the website, and the product"

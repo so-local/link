@@ -429,7 +429,7 @@ impl Gcp {
                 "compute", "disks", "describe", &disk, "--zone", &self.zone, "--format", "json",
             ]) {
                 found.disk_type = match last(&disk["type"]).as_str() {
-                    "pd-balanced" => Some("balanced".into()),
+                    "pd-balanced" | "hyperdisk-balanced" => Some("balanced".into()),
                     "pd-ssd" => Some("fast".into()),
                     _ => None,
                 };

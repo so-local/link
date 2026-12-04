@@ -107,6 +107,7 @@ pub fn proxied_as_asked(args: &SandboxProxyArgs) -> Result<(), String> {
         let beside = [
             ("name", args.name.is_some()),
             ("wire", args.wire.is_some()),
+            ("traffic", args.traffic.is_some()),
             ("listen", listen),
             ("upstream", args.upstream.is_some()),
             ("host", !args.host.is_empty()),

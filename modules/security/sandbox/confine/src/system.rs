@@ -81,8 +81,12 @@ pub const LINUX_EPHEMERAL: &[Ephemeral] = &[
 
 /// What Linux's sandbox shows a program of `/etc`, read only, those that
 /// exist: what programs read to load, find users and names, check
-/// certificates, tell the time and the system, and start a shell. A
-/// name ending `*` is every entry it begins. Nothing else of `/etc` is
+/// certificates, tell the time and the system, and start a shell. Of
+/// `/etc/opt` and `/etc/chromium`, only Chrome's and Chromium's managed
+/// policy folders: an administrator installs a certificate authority
+/// there (a gateway that inspects TLS has one), and a browser inside
+/// that can't read it refuses every site. A name ending `*` is every
+/// entry it begins. Nothing else of `/etc` is
 /// there: not its secrets (`shadow`, SSH's host keys, `ssl/private`,
 /// a relay's settings, WireGuard's keys), which a sandbox run by root could
 /// read whatever their modes, nor what's put there by hand
@@ -95,6 +99,7 @@ pub const ETC: &[&str] = &[
     "bashrc",
     "ca-certificates",
     "ca-certificates.conf",
+    "chromium/policies/managed",
     "crypto-policies",
     "debian_version",
     "fonts",
@@ -118,6 +123,8 @@ pub const ETC: &[&str] = &[
     "nanorc",
     "networks",
     "nsswitch.conf",
+    "opt/chrome/policies/managed",
+    "opt/chrome_for_testing/policies/managed",
     "os-release",
     "passwd",
     "perl",

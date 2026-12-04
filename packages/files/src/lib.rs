@@ -152,24 +152,74 @@ pub fn lock_file(path: &std::path::Path) -> anyhow::Result<std::fs::File> {
 }
 
 /// Holds the lock of the file `file` until the returned file is dropped:
-/// the next to ask for it waits. The lock is [`lock_path`]'s, in the
-/// runtime folder, never beside `file`.
+/// the next to ask for it waits. The lock is [`lock_path`]'s.
 pub fn lock_of(file: &std::path::Path) -> anyhow::Result<std::fs::File> {
     lock_file(&lock_path(file)?)
 }
 
-/// Where the lock of the file `file` is: in the runtime folder's `locks`,
-/// named by the digest of `file`'s real path and then its name, so no
-/// lock is kept in a safe and every spelling of `file` finds one lock.
-/// Asking makes nothing beside `file`: a folder not made yet is named as
-/// it's spelled, made absolute.
+/// Where the lock of the file `file` is. A file in a safe ([`in_a_safe`])
+/// is control, and a lock steers nothing, so none is kept in a safe: its
+/// lock is in the runtime folder's `locks`, named by the digest of the
+/// file's real path and then its name, so every spelling of it finds one
+/// lock. Any other file is data, which a sandbox may be granted, and no
+/// sandbox reaches the runtime folder: its lock is `<its name>.lock`
+/// beside it, where its writer already writes. Asking makes nothing: a
+/// folder not made yet is named as it's spelled, made absolute.
 pub fn lock_path(file: &std::path::Path) -> anyhow::Result<PathBuf> {
-    lock_path_in(&layout::Root::Runtime.try_path()?, file)
+    let real = real_path(file)?;
+    match in_a_safe(&real) {
+        true => Ok(in_runtime(&layout::Root::Runtime.try_path()?, &real)),
+        false => Ok(beside(&real)),
+    }
 }
 
 /// [`lock_path`] in the runtime folder `runtime`: a test's, to hold the
 /// lock its child, given that runtime folder, asks for.
 pub fn lock_path_in(runtime: &std::path::Path, file: &std::path::Path) -> anyhow::Result<PathBuf> {
+    let real = real_path(file)?;
+    match in_a_safe(&real) {
+        true => Ok(in_runtime(runtime, &real)),
+        false => Ok(beside(&real)),
+    }
+}
+
+/// Whether the file at the real path `real` is in a safe, by its path
+/// alone, so a test and the child it gives another home agree. The
+/// outermost `.lnk` in it decides: in its `safe` is control, and in its
+/// `data` is data, a safe of an installation kept there (a harness's own
+/// home) among it, since a run may be granted it. With no `.lnk`, a
+/// `Safe` directly in a `Link`, or the Link folder's `Safe` where the map
+/// puts it elsewhere, is control. A system safe
+/// ([`layout::system_safes`]) always is.
+pub fn in_a_safe(real: &std::path::Path) -> bool {
+    let (roots, b) = (&layout::LAYOUT.roots, &layout::LAYOUT.boundaries);
+    if layout::system_safes()
+        .iter()
+        .any(|safe| real.starts_with(safe))
+    {
+        return true;
+    }
+    let names: Vec<&std::ffi::OsStr> = real
+        .components()
+        .filter_map(|part| match part {
+            std::path::Component::Normal(name) => Some(name),
+            _ => None,
+        })
+        .collect();
+    if let Some(at) = names.iter().position(|name| *name == roots.hidden.as_str()) {
+        return names
+            .get(at + 1)
+            .is_some_and(|next| *next == b.hidden_safe.as_str());
+    }
+    names
+        .windows(2)
+        .any(|pair| pair[0] == roots.home.as_str() && pair[1] == b.home_safe.as_str())
+        || try_link_dir().is_ok_and(|link| real.starts_with(link.join(&b.home_safe)))
+}
+
+/// The real path of the file `file`: its folder's, links resolved, and
+/// its name; a folder not made yet as it's spelled, made absolute.
+fn real_path(file: &std::path::Path) -> anyhow::Result<PathBuf> {
     use anyhow::Context;
     let name = file
         .file_name()
@@ -182,13 +232,24 @@ pub fn lock_path_in(runtime: &std::path::Path, file: &std::path::Path) -> anyhow
         Ok(real) => real,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => std::path::absolute(folder)?,
         Err(err) => return Err(err).with_context(|| format!("finding {}", folder.display())),
-    }
-    .join(name);
+    };
+    Ok(real.join(name))
+}
+
+/// A control file's lock, in the runtime folder `runtime`.
+fn in_runtime(runtime: &std::path::Path, real: &std::path::Path) -> PathBuf {
     let digest = link_digest::sha256(real.as_os_str().as_encoded_bytes());
     let mut lock = std::ffi::OsString::from(format!("{}-", &digest[..layout::LAYOUT.locks.digest]));
-    lock.push(name);
+    lock.push(real.file_name().unwrap_or_default());
     lock.push(".lock");
-    Ok(layout::Runtime::Locks.at(runtime).join(lock))
+    layout::Runtime::Locks.at(runtime).join(lock)
+}
+
+/// A data file's lock, beside it.
+fn beside(real: &std::path::Path) -> PathBuf {
+    let mut name = real.file_name().unwrap_or_default().to_os_string();
+    name.push(".lock");
+    real.with_file_name(name)
 }
 
 /// A new folder in the system's temporary folder, `lnk-<name>-` and a
@@ -344,24 +405,49 @@ mod lock_tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// A file's lock is in the runtime folder, named by the file, never
-    /// beside it, and two spellings of one file share it.
+    /// A control file's lock is in the runtime folder, named by the file,
+    /// never beside it, and two spellings of one file share it; a data
+    /// file's is beside it, where a sandbox writing it reaches.
     #[test]
-    fn a_files_lock_is_in_the_runtime_folder_whatever_its_spelling() {
+    fn a_control_files_lock_is_in_the_runtime_folder_and_a_data_files_beside_it() {
         let dir = private_temp_dir("lock-of").unwrap();
-        std::fs::create_dir(dir.join("a")).unwrap();
-        let file = dir.join("a").join("kept.toml");
-        let lock = lock_path(&file).unwrap();
+        let runtime = dir.join("runtime");
+        let safe = dir.join(".lnk").join("safe").join("a");
+        std::fs::create_dir_all(&safe).unwrap();
+        let file = safe.join("kept.toml");
+        let lock = lock_path_in(&runtime, &file).unwrap();
         assert!(
-            lock.starts_with(layout::Runtime::Locks.path()),
+            lock.starts_with(layout::Runtime::Locks.at(&runtime)),
             "{}",
             lock.display()
         );
         assert!(lock.to_string_lossy().ends_with("-kept.toml.lock"));
-        assert_eq!(lock_path(&dir.join("a/../a/kept.toml")).unwrap(), lock);
-        assert_ne!(lock_path(&dir.join("kept.toml")).unwrap(), lock);
-        drop(lock_of(&file).unwrap());
-        assert_eq!(std::fs::read_dir(dir.join("a")).unwrap().count(), 0);
+        assert_eq!(
+            lock_path_in(&runtime, &safe.join("../a/kept.toml")).unwrap(),
+            lock
+        );
+        assert_ne!(
+            lock_path_in(&runtime, &safe.join("other.toml")).unwrap(),
+            lock
+        );
+        let home_safe = dir.join("Link").join("Safe").join("kept.toml");
+        assert!(
+            lock_path_in(&runtime, &home_safe)
+                .unwrap()
+                .starts_with(&runtime)
+        );
+
+        let data = dir.join("Link").join("Agents").join("main");
+        std::fs::create_dir_all(&data).unwrap();
+        let chat = data.join("chat.jsonl");
+        assert_eq!(
+            lock_path_in(&runtime, &chat).unwrap(),
+            data.join("chat.jsonl.lock")
+        );
+        assert_eq!(lock_path(&chat).unwrap(), data.join("chat.jsonl.lock"));
+        drop(lock_of(&chat).unwrap());
+        assert!(data.join("chat.jsonl.lock").is_file());
+        assert!(!runtime.exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

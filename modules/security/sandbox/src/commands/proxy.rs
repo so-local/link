@@ -44,6 +44,7 @@ fn proxying(
     cli::SandboxProxyArgs {
         name,
         wire: wire_dir,
+        traffic,
         dir,
         listen,
         launch,
@@ -166,12 +167,13 @@ fn proxying(
         .transpose()?;
     // A terminal it was started from answers what its routes ask you.
     if let Some(dir) = &wire_dir {
-        link_sandbox::settings::read_from(dir);
+        link_sandbox::settings::read_from(dir)?;
         link_sandbox::bridges::asks::answer_on_terminal(dir.clone(), name.clone());
     }
     let bind = ProxyBind {
         name,
         wire: wire_dir,
+        traffic,
         upstream: upstream.within("--upstream")?,
         host,
         tcp,

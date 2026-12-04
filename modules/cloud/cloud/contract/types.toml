@@ -86,7 +86,7 @@ properties.public_key = { type = "string", description = "An SSH public key the 
 properties.os = { type = "string", default = "ubuntu-24.04", description = "The OS, an Ubuntu LTS: `ubuntu-24.04` or `ubuntu-22.04`, mapped by the adapter to its cloud's image" }
 properties.arch = { type = "string", default = "x86_64", description = "The processor: `x86_64` or `arm64`. An `arm64` box has no GPUs." }
 properties.disk_gb = { type = "integer", minimum = 8, maximum = 16384, default = 20, description = "The disk, in GiB" }
-properties.disk_type = { type = "string", default = "balanced", description = "The disk's type: `balanced` (gp3, pd-balanced) or `fast` (io2, pd-ssd)" }
+properties.disk_type = { type = "string", default = "balanced", description = "The disk's type: `balanced` (gp3, pd-balanced, or hyperdisk-balanced on a Google machine that takes only Hyperdisk) or `fast` (io2, pd-ssd)" }
 properties.spot = { type = "boolean", default = false, description = "A spot machine, which the cloud stops (never deletes: its disk stays) when it takes it back" }
 properties.gpus = { type = "integer", minimum = 0, default = 0, description = "How many GPUs `size` has" }
 properties.gpu_model = { type = "string", description = "Its GPUs' model in Link's words (`nvidia-l4`)" }

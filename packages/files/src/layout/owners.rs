@@ -57,6 +57,34 @@ pub struct Owner {
     /// derives, adds to or leases for it, where it's there.
     #[serde(default)]
     pub state: BTreeSet<Part>,
+    /// The parts where each of its things is one file, `<name>.toml`,
+    /// rather than a folder, as a team's file is in `~/Link/Safe/Teams`.
+    #[serde(default)]
+    pub files: BTreeSet<Part>,
+}
+
+impl Owner {
+    /// What thing `name` is in part `part`: its folder's name, or its
+    /// file's, `<name>.toml`, in a part of [`Owner::files`].
+    pub fn thing_entry(&self, part: Part, name: &str) -> String {
+        match self.files.contains(&part) {
+            true => thing_file(name),
+            false => name.to_string(),
+        }
+    }
+}
+
+/// The file thing `name` is where its kind keeps each thing as one:
+/// `<name>.toml`.
+pub fn thing_file(name: &str) -> String {
+    format!("{name}.{}", LAYOUT.boundaries.thing_file)
+}
+
+/// The name of the thing file `file` is ([`thing_file`]): none for a
+/// file of another kind.
+pub fn thing_of_file(file: &str) -> Option<&str> {
+    file.strip_suffix(&LAYOUT.boundaries.thing_file)?
+        .strip_suffix('.')
 }
 
 impl Part {
@@ -127,8 +155,8 @@ pub fn part_root(part: Part, link: &Path, hidden: &Path) -> std::path::PathBuf {
 }
 
 /// Every folder thing `name` of owner `word` has, in each part its owner
-/// has folders in, whether or not it's there: a name is taken here while
-/// any of them is.
+/// has folders in, or its file in a part of [`Owner::files`], whether or
+/// not it's there: a name is taken here while any of them is.
 pub fn thing_folders(
     word: &str,
     name: &str,
@@ -143,7 +171,11 @@ pub fn thing_folders(
         .iter()
         .filter_map(|part| {
             let folder = folder_in(&LAYOUT, word, *part).ok()?;
-            Some(part_root(*part, link, hidden).join(folder).join(name))
+            Some(
+                part_root(*part, link, hidden)
+                    .join(folder)
+                    .join(owner.thing_entry(*part, name)),
+            )
         })
         .collect()
 }
@@ -283,6 +315,10 @@ impl Layout {
             ensure!(
                 owner.state.iter().all(|part| part.holds_state()),
                 "{word}'s state is under ~/Link or in ~/.lnk/data, never in a safe or exec"
+            );
+            ensure!(
+                owner.files.is_subset(&owner.state),
+                "{word}'s things kept as one file are in parts of its state"
             );
             if let Some(kind) = &owner.kind {
                 super::check_owner_name(kind, core)?;

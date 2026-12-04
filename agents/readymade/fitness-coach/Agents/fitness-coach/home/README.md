@@ -8,7 +8,7 @@ is not listed here without updating this page first.
 
 ```text
 README.md                  this page
-profile.toml               who you are, your goals and limits
+profile.toml               who you are, your goals and your bests
 endurance/
   sessions.csv             log of runs, rides and swims
   zones.md                 heart-rate and pace zones
@@ -59,7 +59,7 @@ plan/
 
 TOML, edited in place. Keys: `onboarded`, `name`, `birth_year`, `sex`,
 `height_cm`, `weight_kg`, `time_zone`, tables `experience`, `availability`,
-`equipment`, `health`, `nutrition`, `preferences`, and one `[[goals]]`
+`equipment`, `body`, `nutrition`, `preferences`, and one `[[goals]]`
 block per goal with `title`, `area`, `target`, `target_date`, `why` and
 `status`. The file's comments say what each key holds. `onboarded`
 becomes `true` when the onboard skill finishes.
@@ -78,7 +78,7 @@ becomes `true` when the onboard skill finishes.
 | avg_pace_min_per_km | `M:SS`, blank for rides; for swims per 100 m is in notes |
 | avg_hr_bpm | average heart rate, blank without a watch |
 | rpe | 1 to 10 |
-| notes | how it felt, weather, pain, anything else |
+| notes | how it felt, weather, anything else |
 
 `endurance/races.csv`: `date`, `name`, `sport`, `distance_km`,
 `priority` (`A` the goal race, `B` a tune-up, `C` for fun), `goal_time`

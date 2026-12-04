@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail, ensure};
 use link_files::layout::map::Entry;
 
-use crate::{Manifest, Owners, Replaced, Roots, Selection, Thing, ThingFolders, Writer};
+use crate::{Location, Manifest, Owners, Roots, Selection, Thing, ThingFolders, Writer};
 
 /// What an export wrote.
 #[derive(Debug)]
@@ -41,20 +41,36 @@ pub fn everything(roots: &Roots, owners: &dyn Owners) -> anyhow::Result<Vec<Sele
             continue;
         }
         let mut names = std::collections::BTreeSet::new();
-        // A thing is here while its folders under `~/Link` are.
-        for (_, entry) in link_files::layout::state_locations(word) {
-            let Entry::Home(home) = entry else { continue };
+        // A thing is here while its folders under `~/Link` are, or, where
+        // its kind keeps each thing as one file, while that file is.
+        let locations = crate::locations(word);
+        let by_file = locations.iter().any(|l| l.file);
+        for location in locations {
+            let Entry::Home(home) = location.entry else {
+                continue;
+            };
+            if by_file && !location.file {
+                continue;
+            }
             let dir = home.at(&roots.link);
             let Ok(entries) = std::fs::read_dir(&dir) else {
                 continue;
             };
             for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if entry.file_type().is_ok_and(|t| t.is_dir())
-                    && link_machine::machine::check_name(&name).is_ok()
-                    && !link_files::layout::reserved(word).contains(&name)
+                let file = entry.file_name().to_string_lossy().into_owned();
+                let name = match location.file {
+                    true => link_files::layout::thing_of_file(&file)
+                        .filter(|_| entry.file_type().is_ok_and(|t| t.is_file())),
+                    false => entry
+                        .file_type()
+                        .is_ok_and(|t| t.is_dir())
+                        .then_some(file.as_str()),
+                };
+                if let Some(name) = name
+                    && link_machine::machine::check_name(name).is_ok()
+                    && !link_files::layout::reserved(word).contains(name)
                 {
-                    names.insert(name);
+                    names.insert(name.to_string());
                 }
             }
         }
@@ -66,8 +82,9 @@ pub fn everything(roots: &Roots, owners: &dyn Owners) -> anyhow::Result<Vec<Sele
 }
 
 /// Thing `selection`'s folders here, each under `~/Link` there as a
-/// folder, its data where it has one.
-fn here(roots: &Roots, selection: &Selection) -> anyhow::Result<(ThingFolders, Vec<Entry>)> {
+/// folder, or a file where its kind keeps each thing there as one, its
+/// data where it has one.
+fn here(roots: &Roots, selection: &Selection) -> anyhow::Result<(ThingFolders, Vec<Location>)> {
     let Some((word, _)) = link_files::layout::owner_of_kind(selection.kind()) else {
         bail!(
             "{selection} is a {}, which no kind here is",
@@ -76,20 +93,28 @@ fn here(roots: &Roots, selection: &Selection) -> anyhow::Result<(ThingFolders, V
     };
     let mut folders = Vec::new();
     let mut homes = Vec::new();
-    for (part, entry) in link_files::layout::state_locations(word) {
-        let folder = roots.folder(entry, selection.name());
-        let is_dir = folder.symlink_metadata().is_ok_and(|m| m.is_dir());
-        if !is_dir && !part.in_link() {
-            // No data yet, as a thing that never ran has none.
+    for location in crate::locations(word) {
+        let folder = roots.folder(&location, selection.name());
+        let there = folder.symlink_metadata().is_ok_and(|m| {
+            if location.file {
+                m.is_file()
+            } else {
+                m.is_dir()
+            }
+        });
+        if !there && location.optional {
+            // No data yet, as a thing that never ran has none, or no
+            // folder of a thing that is its file.
             continue;
         }
         ensure!(
-            is_dir,
-            "{selection} isn't here: {} isn't a folder",
-            folder.display()
+            there,
+            "{selection} isn't here: {} isn't a {}",
+            folder.display(),
+            if location.file { "file" } else { "folder" }
         );
-        folders.push((entry, folder));
-        homes.push(entry);
+        folders.push((location.entry, folder));
+        homes.push(location);
     }
     Ok((
         ThingFolders {
@@ -102,8 +127,9 @@ fn here(roots: &Roots, selection: &Selection) -> anyhow::Result<(ThingFolders, V
 }
 
 /// Writes `things` to a new archive at `out`, refusing a file already
-/// there. Each is checked by its owner and refused while it runs, before
-/// anything is written.
+/// there, with each thing their owners say they bring along. Each is
+/// checked by its owner and refused while it runs, before anything is
+/// written.
 pub fn export(
     roots: &Roots,
     things: &[Selection],
@@ -124,7 +150,17 @@ pub fn export(
         map: BTreeMap::new(),
         things: BTreeMap::new(),
     };
+    // Those selected, then each one a thing brings along, once.
+    let mut queue: Vec<Selection> = Vec::new();
     for selection in things {
+        if !queue.contains(selection) {
+            queue.push(selection.clone());
+        }
+    }
+    let mut next = 0;
+    while let Some(selection) = queue.get(next).cloned() {
+        next += 1;
+        let selection = &selection;
         let Some(owner) = owners.of(selection.kind()) else {
             bail!(
                 "no module here exports {}s, so {selection} can't be exported",
@@ -141,12 +177,28 @@ pub fn export(
                 running.stop
             );
         }
-        let replaced = staging.ask(owner, &thing, selection)?;
-        for entry in &homes {
-            manifest.map.insert(entry.name(), crate::archived(*entry));
+        let carried = staging.ask(owner, &thing, selection)?;
+        for location in &homes {
+            manifest
+                .map
+                .insert(location.entry.name(), crate::archived(location.entry));
         }
-        manifest.things.insert(selection.to_string(), Thing {});
-        found.push((selection.clone(), thing, homes, replaced));
+        for brought in carried.with.values() {
+            if !queue.contains(brought) {
+                queue.push(brought.clone());
+            }
+        }
+        manifest.things.insert(
+            selection.to_string(),
+            Thing {
+                with: carried
+                    .with
+                    .iter()
+                    .map(|(label, brought)| (label.clone(), brought.to_string()))
+                    .collect(),
+            },
+        );
+        found.push((selection.clone(), thing, homes, carried.replaced));
     }
     if let Some(parent) = out.parent() {
         crate::reading::make_dirs(parent)?;
@@ -171,9 +223,16 @@ pub fn export(
         let mut sizes = Vec::new();
         for (selection, thing, homes, replaced) in &found {
             let mut bytes = 0;
-            for ((_, folder), entry) in thing.folders.iter().zip(homes) {
-                let at = format!("{}/{}", crate::archived(*entry), selection.name());
-                bytes += writer.tree_replacing(&at, folder, replaced)?;
+            for ((_, folder), location) in thing.folders.iter().zip(homes) {
+                let at = format!(
+                    "{}/{}",
+                    crate::archived(location.entry),
+                    location.thing(selection.name())
+                );
+                bytes += match location.file {
+                    true => writer.file_replacing(&at, folder, replaced)?,
+                    false => writer.tree_replacing(&at, folder, replaced)?,
+                };
             }
             sizes.push((selection.clone(), bytes));
         }
@@ -218,18 +277,20 @@ impl Carrying {
         owner: &dyn crate::Owner,
         thing: &ThingFolders,
         selection: &Selection,
-    ) -> anyhow::Result<Vec<Replaced>> {
+    ) -> anyhow::Result<crate::Carried> {
         let given = self.root.join(selection.to_string());
         crate::reading::make_dirs(&given)?;
-        let replaced = owner
+        let carried = owner
             .carry(thing, &given)
             .with_context(|| format!("{selection} can't be exported"))?;
-        for r in &replaced {
+        for r in &carried.replaced {
+            // A file of its own, inside one of its folders, or the one
+            // file a thing is where its kind keeps it as one.
             ensure!(
-                thing
-                    .folders
-                    .iter()
-                    .any(|(_, folder)| r.file.starts_with(folder) && &r.file != folder),
+                thing.folders.iter().any(|(_, folder)| {
+                    (r.file.starts_with(folder) && &r.file != folder)
+                        || (&r.file == folder && folder.is_file() && r.with.is_some())
+                }),
                 "{selection}'s owner carries a file in place of {}, which isn't one of its own",
                 r.file.display()
             );
@@ -241,7 +302,7 @@ impl Carrying {
                 );
             }
         }
-        Ok(replaced)
+        Ok(carried)
     }
 }
 

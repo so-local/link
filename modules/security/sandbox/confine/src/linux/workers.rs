@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use super::session::{exited, pidfd};
 use account::{Account, reap_in, records, root};
-use views::{Views, directories, empty_home, mapped, mapping, source};
+use views::{Views, covers, directories, empty, mapped, mapping, source};
 
 fn journal() -> &'static Path {
     static PATH: std::sync::LazyLock<PathBuf> =
@@ -252,11 +252,6 @@ pub fn run(plan: &Path, parents: &[i32], argv: &[String]) -> anyhow::Result<i32>
         paths: Vec::new(),
     };
     let mapping = mapping(&controller, &account)?;
-    let home = runtime.join("home");
-    if plan.empty_home.is_some() {
-        views.paths.push(home.clone());
-        empty_home(&home, &account)?;
-    }
     let mut argv = argv.to_vec();
     let bwrap = super::mounts::command_at(&argv);
     ensure!(
@@ -320,13 +315,22 @@ pub fn run(plan: &Path, parents: &[i32], argv: &[String]) -> anyhow::Result<i32>
             i += 1;
         }
     }
+    // Each folder of the controller's that bubblewrap covers (its empty
+    // home, Link's runtime folder and settings) is an empty one of the
+    // worker's, as rootless it's the controller's: root's, the worker
+    // could make nothing in it.
+    let mut views_of = Vec::new();
+    for (n, original) in covers(&argv[..end]).into_iter().enumerate() {
+        let view = match plan.empty_home.as_deref() == Some(original.as_path()) {
+            true => runtime.join("home"),
+            false => runtime.join(format!("empty-{n}")),
+        };
+        views.paths.push(view.clone());
+        empty(&view, &account)?;
+        views_of.push((original, view));
+    }
     // Existing rootless bubblewrap options are replaced only before its command.
-    let normalized = directories(
-        &argv[..end],
-        plan.empty_home
-            .as_deref()
-            .map(|original| (original, home.as_path())),
-    );
+    let normalized = directories(&argv[..end], &views_of);
     let mut head: Vec<_> = normalized
         .iter()
         .filter(|a| !matches!(a.as_str(), "--unshare-user" | "--disable-userns"))

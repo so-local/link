@@ -26,9 +26,9 @@ Reads: `endurance/sessions.csv` (to see the week), `plan/week.md`,
 7. Add this week's distance in `sessions.csv` (Monday to Sunday) and
    compare it with the block's `weekly_km` for the week, if a block is
    active.
-8. Check for trouble: an easy run with an RPE of 7 or more, a heart
-   rate above Z2 on an easy day, or pain in the notes. Say it kindly
-   and apply the safety rules if there is pain.
+8. Check the session against its purpose: an easy run run too hard (an
+   RPE of 7 or more, or heart rate above Z2), or a quality session that
+   hit or missed its paces. Say which.
 
 Reply: one line of what you logged, the week's distance versus plan, and
 what is next.

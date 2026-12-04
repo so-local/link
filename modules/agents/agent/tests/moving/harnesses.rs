@@ -69,7 +69,8 @@ const QUIET: &str = "#!/bin/sh\ncase \"$1\" in\n  command) printf '{\"argv\":[\"
 /// runs there, and the agent switches.
 #[test]
 fn a_switch_exports_the_leaving_adapters_state_in_its_sandbox() {
-    if !link_test_kit::gate::sandbox_with_landlock() {
+    // OpenClaw's installer unpacks Node with tar, granted by its name.
+    if !link_test_kit::gate::sandbox_with_landlock() || !link_test_kit::gate::unwrapped("tar") {
         return;
     }
     let world = World::new("confined-export");

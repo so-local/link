@@ -10,18 +10,25 @@ use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, bail, ensure};
-use link_files::layout::{Part, map::Entry};
+use link_files::layout::map::Entry;
 
 use crate::{Manifest, Selection, limits};
 
-/// One of a staged thing's folders.
+/// One of a staged thing's folders, or its file where its kind keeps
+/// each thing there as one.
 #[derive(Clone, Debug)]
 pub struct Folder {
-    pub part: Part,
     /// The location whose folder of a thing this is.
-    pub entry: Entry,
+    pub(crate) location: crate::Location,
     /// Where it's staged.
     pub staged: PathBuf,
+}
+
+impl Folder {
+    /// The location whose folder of a thing this is.
+    pub fn entry(&self) -> Entry {
+        self.location.entry
+    }
 }
 
 /// A thing read from an archive, staged.
@@ -47,9 +54,10 @@ impl Drop for Staged {
     }
 }
 
-/// A thing's folder in an archive: its part, its location and its path
-/// in the archive (`Agents/coder`, `.lnk/data/agents/coder`).
-type Planned = (Part, Entry, String);
+/// A thing's folder in an archive, or its file: its location and its
+/// path in the archive (`Agents/coder`, `.lnk/data/agents/coder`,
+/// `Safe/Teams/suite.toml`).
+type Planned = (crate::Location, String);
 
 /// Where each thing's folders are in an archive, as its map says.
 pub(crate) struct Plan {
@@ -60,7 +68,7 @@ pub(crate) struct Plan {
 impl Plan {
     /// Reads `manifest`: each thing's kind known here, each key of its map
     /// one this Link knows, each path inside the archive and apart from
-    /// the others.
+    /// the others, and each thing a thing brings along one it holds.
     pub(crate) fn of(manifest: &Manifest) -> anyhow::Result<Self> {
         let limits = limits();
         let mut paths: BTreeMap<String, Entry> = BTreeMap::new();
@@ -107,31 +115,46 @@ impl Plan {
                 );
             };
             let mut folders = Vec::new();
-            for (part, entry) in link_files::layout::state_locations(owner) {
-                let Some(at) = homes.get(&entry) else {
-                    // Its data, which a thing that never ran has none of.
-                    if !part.in_link() {
+            for location in crate::locations(owner) {
+                let Some(at) = homes.get(&location.entry) else {
+                    // A folder it may have none of.
+                    if location.optional {
                         continue;
                     }
                     bail!(
                         "archive.toml's map doesn't say where {} is, which holds {selection}",
-                        entry.name()
+                        location.entry.name()
                     );
                 };
-                folders.push((part, entry, format!("{at}/{}", selection.name())));
+                folders.push((
+                    location,
+                    format!("{at}/{}", location.thing(selection.name())),
+                ));
             }
             things.push((selection, owner.to_string(), folders));
         }
         ensure!(!things.is_empty(), "archive.toml names no thing");
+        for (key, thing) in &manifest.things {
+            for (label, brought) in &thing.with {
+                let brought = Selection::parse(brought)
+                    .with_context(|| format!("in archive.toml's [{key:?}] with.{label}"))?;
+                ensure!(
+                    brought.to_string() != *key
+                        && manifest.things.contains_key(&brought.to_string()),
+                    "archive.toml's [{key:?}] brings {brought}, which isn't another thing it holds"
+                );
+            }
+        }
         Ok(Self { things })
     }
 
-    /// Each thing's folders, by their paths in the archive.
-    pub(crate) fn folders(&self) -> impl Iterator<Item = &str> {
+    /// Each thing's folders, by their paths in the archive, each with its
+    /// location.
+    pub(crate) fn folders(&self) -> impl Iterator<Item = (&str, crate::Location)> {
         self.things
             .iter()
             .flat_map(|(_, _, f)| f)
-            .map(|(_, _, at)| at.as_str())
+            .map(|(location, at)| (at.as_str(), *location))
     }
 
     /// Whether `path` may be in the archive: in one of its things'
@@ -140,9 +163,9 @@ impl Plan {
         self.things
             .iter()
             .flat_map(|(_, _, f)| f)
-            .any(|(_, _, at)| {
-                path == at
-                    || path.starts_with(&format!("{at}/"))
+            .any(|(location, at)| {
+                (path == at && dir != location.file)
+                    || (!location.file && path.starts_with(&format!("{at}/")))
                     || (dir && at.starts_with(&format!("{path}/")))
             })
     }
@@ -374,19 +397,23 @@ pub fn stage(archive: &Path, staging: &Path) -> anyhow::Result<Staged> {
     }
     for (selection, owner, folders) in plan.things {
         let mut staged_folders = Vec::new();
-        for (part, entry, at) in folders {
+        for (location, at) in folders {
             let folder = root.join(&at);
-            if !folder.is_dir() && !part.in_link() {
+            let there = match location.file {
+                true => folder.is_file(),
+                false => folder.is_dir(),
+            };
+            if !there && location.optional {
                 continue;
             }
             ensure!(
-                folder.is_dir(),
-                "{} names {selection}, but doesn't hold its folder {at}",
-                archive.display()
+                there,
+                "{} names {selection}, but doesn't hold its {} {at}",
+                archive.display(),
+                if location.file { "file" } else { "folder" }
             );
             staged_folders.push(Folder {
-                part,
-                entry,
+                location,
                 staged: folder,
             });
         }

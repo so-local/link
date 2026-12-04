@@ -136,6 +136,7 @@ pub(crate) async fn try_main(
                 input,
                 meta,
                 link_agent_contract::action_registry::Caller::Owner,
+                None,
             )
             .await?
         };
@@ -159,7 +160,17 @@ pub(crate) async fn try_main(
             if let Some(connection) = &message.connection {
                 input["connection"] = serde_json::json!(connection);
             }
-            let answer = crate::action_routes::execute(&agent, "agent send", input).await?;
+            // The owner's own command line: said to the namespace as
+            // theirs (`--by owner`), as no sandbox calls it to say whose.
+            let answer = crate::action_routes::execute_with(
+                &agent,
+                "agent send",
+                input,
+                serde_json::json!({}),
+                link_agent_contract::action_registry::Caller::Owner,
+                None,
+            )
+            .await?;
             out.answer(&answer);
             return Ok(Done::shown());
         }
@@ -692,7 +703,15 @@ pub(crate) async fn try_main(
                 Command::ToolList(args) if !args.json => (false, tools::list(out, &agent)?),
                 Command::ToolList(args) => {
                     let input = crate::namespace_cli::read(&args.request)?;
-                    let answer = crate::action_routes::execute(&agent, "tool list", input).await?;
+                    let answer = crate::action_routes::execute_with(
+                        &agent,
+                        "tool list",
+                        input,
+                        serde_json::json!({}),
+                        link_agent_contract::action_registry::Caller::Owner,
+                        None,
+                    )
+                    .await?;
                     out.reply(&answer);
                     (false, Done::shown())
                 }

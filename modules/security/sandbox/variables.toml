@@ -6,7 +6,7 @@ description = "Into the sandbox, for its first program, which removes it: the de
 
 [defines.LNK_SANDBOX_CALLER]
 type = "string"
-description = "The sandbox a tool's server serves, which the bridge sets as it starts the server for that sandbox's session: a namespace asks and pauses as its caller, and serves no sandbox without it."
+description = "The sandbox a tool's server serves, which the bridge sets as it starts the server for that sandbox's session, and the agent's action bridge as it calls a namespace for that sandbox's route: a namespace asks and pauses as its caller, and serves no sandbox without it."
 
 [defines.LNK_TEST_CA]
 type = "string"

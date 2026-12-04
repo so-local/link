@@ -23,7 +23,10 @@ folders, absolute, each by the key of the location it's a folder of:
 {"kind": "agent", "name": "main", "folders": {"link.agents": "/home/me/Link/Agents/main", "link.agent-settings": "/home/me/Link/Safe/Agents/main"}}
 ```
 
-At export, they're the thing's folders here. At import, `archive.check`
+A kind that keeps each thing in a part as one file names that file in
+place of a folder, as a team's `link.team-specs` names
+`~/Link/Safe/Teams/research.toml`. At export, they're the thing's
+folders here. At import, `archive.check`
 is asked of the folders staged in `~/.lnk/data/archives`, and the
 others of the folders in place, under the name chosen.
 
@@ -51,6 +54,14 @@ file without `with` is left out. A path outside the thing's folders or
 that folder refuses the export, and the thing's own files never change.
 A module that keeps chats carries them this way, so their IDs from this machine stay out.
 
+### Things Brought Along
+
+The answer's `with` names the other things the thing brings, each by
+the owner's own label for it, such as a team's member by its name on the
+team: `{"with": {"scout": "agent.scout"}}`. Export carries each one too,
+and `archive.toml` records them in the thing's table, so import brings
+them along even when only the thing is selected. Its protocol is 2.
+
 ## `archive.missing`
 
 What an imported thing still needs to run here, read from its files,
@@ -66,6 +77,15 @@ folders, as a new thing, under the name chosen. It's asked `{"thing":
 to tell you and the command that starts it: `{"notes": [], "next": "lnk
 agent start --agent work"}`. When it fails, import removes the
 folders it placed.
+
+### Names of What Was Brought
+
+Import adopts each thing a thing brings before the thing itself, and
+asks with `with`, each one as it's selected here, by its label:
+`{"thing": ..., "was": "research", "with": {"scout": "agent.my-scout"}}`.
+The owner checks each one's kind, since an archive is a stranger's
+data: a team refuses a member that came as anything but an agent, or
+any member that didn't come. Its protocol is 2.
 
 <!-- docs-tree:start -->
 

@@ -124,7 +124,7 @@ fn an_agent_reached_only_through_the_storage_bridge_is_whole() {
     );
     let call = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
         "params": {"name": "remember", "arguments": {"note": "Maya is my sister."},
-            "_meta": {"link.local/thread": "telegram:42"}}});
+            "_meta": {"link.local/thread": "telegram:42", "link.local/standing": "owner"}}});
     writeln!(session.get_mut(), "{call}").unwrap();
     let mut answer = String::new();
     session.read_line(&mut answer).unwrap();

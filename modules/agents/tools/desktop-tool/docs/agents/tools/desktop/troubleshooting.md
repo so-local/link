@@ -17,11 +17,18 @@ its program with `--xvfb <program>` when you register the tool by hand. Run `sud
 ## "display :120 is taken"
 
 Another X server took the display number your agent's desktop keeps,
-in `~/.lnk/data/agents/<agent>/desktop/display`. The error says when
-another user runs that server, which the tool never sends its cookie
-to. Stop that server, or delete
-the file and run [`lnk agent tool add desktop`](../../../../../../agent/docs/agents/README.md#tools) again, which picks the
-first number no X server holds and no other agent keeps.
+in `~/.lnk/data/agents/<agent>/desktop/display`, after the agent
+started. The error says what holds the number: another X server's
+socket, and whether another user runs that server, which the tool never
+sends its cookie to; a process holding the number's lock in `/tmp`; or
+a lock or socket that an ended X server of another user left, which only
+that user or root can remove. Start your agent again, and the start
+takes the first number no X server holds, no such leftover file holds,
+and no other agent keeps.
+
+```sh
+lnk agent start
+```
 
 ## The screenshot is black
 

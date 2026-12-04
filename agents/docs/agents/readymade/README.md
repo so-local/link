@@ -9,6 +9,7 @@ Anyone can make an agent, and anyone can share one. Local Link's readymade agent
 - [Researcher](researcher.md)
 - [Fitness Coach](fitness-coach.md)
 - [Personal Assistant](personal.md)
+- [Executive Suite](executive-suite.md)
 
 ## Choose an Agent
 
@@ -19,7 +20,8 @@ reviewed changes. [Researcher](researcher.md) searches the web and
 writes reports that cite every claim. [Fitness Coach](fitness-coach.md) keeps a training
 and food plan with you and checks in on it each evening.
 [Personal Assistant](personal.md) learns about you, keeps your lists and
-reminders, and plans your day.
+reminders, and plans your day. [Executive Suite](executive-suite.md) is a
+team of six executives for a seed-stage founder, led by a CEO you talk to.
 
 | Agent | Name | Tools | Programs |
 |---|---|---|---|
@@ -28,6 +30,7 @@ reminders, and plans your day.
 | Researcher | `researcher` | file, scheduler, and web | none |
 | Fitness Coach | `fitness-coach` | file and scheduler | none |
 | Personal Assistant | `personal` | file, scheduler, memory, web, and browser | none |
+| Executive Suite | `ceo`, `coo`, `cfo`, `cto`, `cmo`, and `cdo` | each executive's own | Python, curl, and the CTO's toolchains |
 
 ## Bring One In
 
@@ -57,11 +60,11 @@ lnk agent start --agent coder
 lnk agent chat --agent coder
 ```
 
-## Models by Rule
+## Models Chosen for Each Agent
 
-Each agent's model follows Local Link's rule: the current Sonnet for
-coding, and the current Haiku for everything else. Coder's settings set
-`claude-sonnet-5-5` on Anthropic, and the other three keep Link's
+Each readymade agent's model is chosen for its work. Coder's settings
+set `claude-sonnet-5-5` on Anthropic, and Executive Suite's set
+`gpt-6.1-sol` on OpenAI for every executive. The others keep Link's
 default, `claude-haiku-5-5` on Anthropic or `gpt-6-luna` on OpenAI.
 [Switch Models](../../../../modules/agents/agent/docs/agents/models/agent/README.md) covers every provider and
 models on your computer.
@@ -130,6 +133,14 @@ skills, and `home`, and `Safe/Agents/<name>/` for its `agent.toml` and
 `sandbox.toml`. Each setting carries a comment saying why it differs
 from Link's defaults.
 
+### Team Folders
+
+A team's archive also lays out the team: `Safe/Teams/<team>.toml` for
+its file, and `Teams/<team>/shared/` for its shared folder. Executive
+Suite's `archive.toml` names its team and the agents it brings, and its
+team file names placeholder IDs, which import replaces with each new
+agent's.
+
 ### README Beside the Archive
 
 Each folder also holds a `README.md` beside `archive.toml`, showing the
@@ -138,6 +149,16 @@ a README at its top, as the
 [Archive Package](../../../../packages/archive/docs/tooling/archive/package.md)
 says. The README travels in the released `.tar.gz`, and import leaves it
 out, so the agent's files stay exactly what the `[map]` names.
+
+### Licenses Beside the Archive
+
+Each folder also holds the repository's license files, `LICENSE-MIT`
+and `LICENSE-APACHE`, beside `archive.toml`. Every agent is yours to use
+under either license, MIT or Apache 2.0, as you choose. The license
+files travel in the released `.tar.gz`, so a copy passed along carries
+its terms, and import leaves them out, as it leaves out the README. A
+[repository check](../../../../tests/repository/docs/more/developing/testing/repository-checks.md#readymade-agents)
+refuses a folder whose copy isn't the repository's own.
 
 ### Blank Until You Speak
 
@@ -159,9 +180,7 @@ import the same folders. `agents/scripts/pack.sh` packs every agent into
 
 ## Contribute Here
 
-**We've only scratched the surface of what these agents can do.** We
-haven't spent much time tuning them yet, so a world of better skills,
-sharper instructions, and smarter sandboxes is still open. Every skill,
+**Every change people send makes these agents better.** Every skill,
 instruction, and sandbox rule you send makes an agent better for
 everyone who imports it. Each agent's page names a good
 first change, and [How Each Agent Is Kept](#how-each-agent-is-kept)
@@ -177,5 +196,6 @@ imports them. Send us the change that made your copy better.
 - [Researcher](researcher.md): Researcher is a readymade research agent that searches the web, reads its sources, and writes a cited report into its files folder
 - [Fitness Coach](fitness-coach.md): Fitness Coach is a readymade personal coach for running, cycling, swimming, lifting, team sports, and everyday eating
 - [Personal Assistant](personal.md): Personal Assistant is a readymade agent, named `personal`, that learns about you, keeps your lists and reminders, and plans your day
+- [Executive Suite](executive-suite.md): Executive Suite is a readymade team of six executive agents for a seed-stage company with one founder
 
 <!-- docs-tree:end -->

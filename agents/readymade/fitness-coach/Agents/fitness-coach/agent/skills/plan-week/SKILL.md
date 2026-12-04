@@ -19,11 +19,11 @@ Reads: `profile.toml`, `endurance/block.md`, `strength/program.md`,
 4. Add the block's week row (`weekly_km`, `long_run_km`, `key_sessions`)
    and the program's lifting days. Put the long session on
    `long_session_day`.
-5. Spacing: no two hard days in a row (hard is intervals, tempo, a long
-   run, a heavy lower-body day, a game). Lifting legs is not the day
-   before a key run or a game. At least one full rest day. If they are
-   short of sleep or the last review shows overload, make the week
-   lighter, not heavier.
+5. Spacing: hard days apart (hard is intervals, tempo, a long run, a
+   heavy lower-body day, a game), and heavy legs not the day before a
+   key run or a game. A rest day each week unless their level and
+   availability say they train every day or twice a day. Use the last
+   review's answer on how hard they want this week.
 6. Write `plan/week.md` with its exact header: `week_start`, `focus`
    and a table row per day:
    `| <YYYY-MM-DD> | <Mon> | <session> | <detail> | planned |`

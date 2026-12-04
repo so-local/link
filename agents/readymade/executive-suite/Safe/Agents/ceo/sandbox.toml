@@ -1,0 +1,17 @@
+# What ceo may do on this machine: write its Home, its own instructions
+# and skills, and the team's company and finance folders, and reach
+# its model and the web through its proxy.
+schema = 1
+[files]
+write = [".", "instructions", "skills"]
+
+[internet]
+hosts = ["*"]
+
+[tools]
+# Link Web: pages fetched, and a search where Web has a search key.
+names = ["web"]
+
+# The team company's whole shared folder, its finance folder included.
+[teams.company]
+write = ["."]

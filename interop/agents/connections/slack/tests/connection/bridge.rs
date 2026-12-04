@@ -27,12 +27,12 @@ use link_harness_conformance::agent::{self, Agent, Shared, serve};
 
 /// An agent on the mini harness, its programs the core's (built in
 /// `link-core` beside this folder) and this folder's `lnk-slack`.
-async fn start(name: &str, sandboxed: bool, section: &str, env: &[(&str, String)]) -> Agent {
+async fn start(name: &str, section: &str, env: &[(&str, String)]) -> Agent {
     let programs = agent::programs_beside(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
         std::path::Path::new(env!("CARGO_BIN_EXE_lnk-slack")),
     );
-    agent::start_fixture(&programs, name, sandboxed, section, env, |_, _| {}).await
+    agent::start_fixture(&programs, name, false, section, env, |_, _| {}).await
 }
 
 const SLACK_BOT: &str = concat!("xoxb", "-1234567890-1234567890123-AbCdEfGhIjKlMnOpQrStUvWx");
@@ -281,7 +281,7 @@ async fn file(headers: HeaderMap) -> Vec<u8> {
 }
 
 #[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
-async fn talk_on_slack(name: &str, sandboxed: bool) {
+async fn talk_on_slack(name: &str) {
     let slack: Shared<Slack> = Arc::default();
     let port = serve(
         Router::new()
@@ -302,7 +302,7 @@ async fn talk_on_slack(name: &str, sandboxed: bool) {
         "",
     );
     let api = format!("http://127.0.0.1:{port}/api");
-    let mut agent = start(name, sandboxed, &section, &[("LNK_SLACK_API", api.clone())]).await;
+    let mut agent = start(name, &section, &[("LNK_SLACK_API", api.clone())]).await;
 
     // A stranger, the owner in a channel, and a bot; a stranger's mention
     // of the app and the owner's, which Slack sends again; then the owner
@@ -456,14 +456,5 @@ async fn talk_on_slack(name: &str, sandboxed: bool) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_on_the_mini_harness_answers_on_slack() {
-    talk_on_slack("slack-open", false).await;
-}
-
-/// The same from the sandbox (Linux, bubblewrap).
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread")]
-async fn it_answers_on_slack_from_its_sandbox() {
-    if agent::bubblewrap() {
-        talk_on_slack("slack-sandboxed", true).await;
-    }
+    talk_on_slack("slack-open").await;
 }

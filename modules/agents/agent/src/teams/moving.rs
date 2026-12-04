@@ -27,12 +27,62 @@ fn to(args: &cli::TeamMoveArgs) -> anyhow::Result<String> {
         Some(link_workplace::Target::Here) => Ok("here".into()),
         Some(link_workplace::Target::Cloud { cloud, zone: None }) => Ok(cloud),
         _ => {
-            anyhow::bail!("a team moves to --cloud <cloud>, a cloud that hosts teams, or to --here")
+            anyhow::bail!("a team moves to --cloud <cloud>, --on <box>, or --here")
         }
     }
 }
 
 pub(super) fn run(out: &mut Out, args: cli::TeamMoveArgs) -> Result<Done, Report> {
+    let slots = cli::slots(&args.on, &args.cloud, &args.zone, args.here, &args.place);
+    let target = slots.target().map_err(anyhow::Error::from)?;
+    // A move of the team that ended without a word, to or from a box,
+    // finished or taken back first, whichever way it was going.
+    if crate::moving::teams::recover_named(out, &args.team)? {
+        return Err(Report::error(link_format::sentence!(
+            "An earlier move of {} ended before it finished, and is finished or taken back now.",
+            link_format::Name::new("team", &args.team)
+        ))
+        .next(
+            link_format::cmd!(
+                "lnk agent team move {} {}",
+                link_format::Name::new("team", &args.team),
+                link_format::Foreign::new(
+                    &target.as_ref().map(ToString::to_string).unwrap_or_default()
+                )
+            ),
+            "move it again",
+        ));
+    }
+    // A team on one of your boxes comes back from it; one kept here goes
+    // to a box where the cloud named hosts no teams.
+    if let Some((id, away)) = link_agent::box_teams::named(&args.team)? {
+        return match target {
+            Some(link_workplace::Target::Here) => {
+                crate::moving::teams::back(out, &id, away, args.no_start)
+            }
+            _ => Err(Report::error(link_format::sentence!(
+                "{} is on {}: bring it back before moving it elsewhere.",
+                link_format::Name::new("team", &away.name),
+                link_format::Name::new("box", &away.box_name)
+            ))
+            .exit(link_format::Exit::Usage)
+            .next(
+                link_format::cmd!(
+                    "lnk agent team move {} --here",
+                    link_format::Name::new("team", &away.name)
+                ),
+                "bring it back",
+            )),
+        };
+    }
+    if let Some(to @ (link_workplace::Target::On(_) | link_workplace::Target::Cloud { .. })) =
+        &target
+        && !args.team.contains('@')
+        && settings::team_path(&args.team).exists()
+        && !hosts_teams(to)
+    {
+        return crate::moving::teams::to_box(out, &args.team, to, args.no_start, args.yes);
+    }
     let to = to(&args)?;
     if let Some(said) = resume_finish(out, &args)? {
         return Ok(Done::success(Sentence::adopt(&said)));
@@ -41,6 +91,18 @@ pub(super) fn run(out: &mut Out, args: cli::TeamMoveArgs) -> Result<Done, Report
         return Ok(Done::success(Sentence::adopt(&fetch_here(out, args)?)));
     }
     Ok(Done::success(Sentence::adopt(&send(out, args)?)))
+}
+
+/// Whether `to` is a cloud account that hosts teams, as its adapter
+/// answers: a box, or an account that hosts none, takes the whole team
+/// onto one of your boxes instead.
+fn hosts_teams(to: &link_workplace::Target) -> bool {
+    match to {
+        link_workplace::Target::Cloud { cloud, .. } => {
+            cloud::account(cloud).is_some_and(|account| hosted::runs_agents(&account))
+        }
+        _ => false,
+    }
 }
 
 /// The team moved to a cloud account that hosts teams: what to say.

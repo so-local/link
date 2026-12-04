@@ -732,7 +732,7 @@ pub(crate) async fn launch_after(
             Some(plan) => {
                 let agent = Settings::load(&settings.name)?;
                 let runner = scheduler::bridge_runner(&agent);
-                match bridges::sharing() {
+                match bridges::sharing()? {
                     true => {
                         bridges::join(&agent, runner, true, sleep.clone())?;
                         bridges::watch();
@@ -844,7 +844,7 @@ pub(crate) async fn launch_after(
     watch_measures();
     // Its own bridge service, unless this machine's one bridge carries
     // it: it joins once its service runs.
-    let shared_bridge = plan.is_some() && bridges::sharing();
+    let shared_bridge = plan.is_some() && bridges::sharing()?;
     let bridge = match plan {
         Some(_) if !shared_bridge => Some(bridge_job(&settings.name)?),
         _ => None,

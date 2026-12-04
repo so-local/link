@@ -99,23 +99,32 @@ impl Default for Options {
 }
 
 /// Whether a call made in the conversation `meta` names (its `_meta`'s
-/// `link.local/thread`) may write the agent's notes: only one of the
-/// owner's. Never a teammate's (`agent-<id>`), a team's (`team-<id>`), a
-/// subagent's (`task-<id>`, which can't show its parent was the owner's)
-/// or a stranger's (named as its sender, `webhook:<name>`), and never a
-/// call that names none: the harness names each, so one that doesn't
-/// isn't taken for the owner's.
+/// `link.local/thread`), answering a message of the standing it names
+/// (`link.local/standing`), may write the agent's notes: only one of the
+/// owner's, answering the owner. Never a teammate's (`agent-<id>`), a
+/// team's (`team-<id>`), a subagent's (`task-<id>`, which can't show its
+/// parent was the owner's) or a stranger's (named as its sender,
+/// `webhook:<name>`), never a firing a member or a stranger set off, such
+/// as a schedule a teammate's message made, and never a call that names
+/// no conversation or no standing: the harness names both, so one that
+/// doesn't isn't taken for the owner's.
 fn owners(meta: Option<&Value>) -> Result<()> {
+    use link_connection_contract::access::{STANDING_META, Standing, THREAD_META};
     let thread = meta
-        .and_then(|meta| meta.get(link_connection_contract::access::THREAD_META))
+        .and_then(|meta| meta.get(THREAD_META))
         .and_then(Value::as_str)
         .filter(|thread| !thread.is_empty());
-    let others = !thread.is_some_and(link_connection_contract::access::is_owners_thread);
+    let standing = meta
+        .and_then(|meta| meta.get(STANDING_META))
+        .and_then(|standing| serde_json::from_value::<Standing>(standing.clone()).ok());
+    let others = !thread.is_some_and(link_connection_contract::access::is_owners_thread)
+        || standing != Some(Standing::Owner);
     anyhow::ensure!(
         !others,
         "remembering is the owner's alone, and this conversation isn't the owner's (a \
-         teammate's, a team's, a subagent's or a stranger's, or one the call doesn't name): \
-         nothing was noted, and it won't be here; tell the owner instead, in your answer"
+         teammate's, a team's, a subagent's or a stranger's, one set off by them, or one the \
+         call doesn't name): nothing was noted, and it won't be here; tell the owner instead, \
+         in your answer"
     );
     Ok(())
 }

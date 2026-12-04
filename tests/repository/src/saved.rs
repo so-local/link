@@ -59,7 +59,8 @@ fn bare(line: &str) -> bool {
 }
 
 /// Whether a line of Rust hands what it serializes to a stream or a
-/// terminal: a message on a socket, a program's output, never a file.
+/// terminal: a message on a socket, a program's output (`out.data`, an
+/// `Out`'s bytes for another program), never a file.
 fn streamed(line: &str) -> bool {
     let line: String = line.split_whitespace().collect();
     [
@@ -69,6 +70,7 @@ fn streamed(line: &str) -> bool {
         "eprint!(",
         "writeln!(",
         ".send(",
+        "out.data(",
     ]
     .iter()
     .any(|to| line.contains(to))

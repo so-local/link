@@ -1,0 +1,43 @@
+# cto: the company's product and code. It works in the company's
+# repository, the folder lnk agent start --run.files names, plans each
+# change, tests it and commits it.
+# Only what differs from Link's defaults, where every tool is off, is
+# set here.
+schema = 1
+
+# Every executive thinks with GPT-6.1 Sol, OpenAI's current flagship: one
+# model for the whole suite, chosen for this team (Link's default is a
+# small one). lnk agent model set changes it for one executive.
+[behavior.model]
+default = "openai/gpt-6.1-sol"
+
+[behavior.model.openai]
+thinking = "medium"   # planning a change and reading a diff reward some reasoning
+
+[behavior.turns]
+rounds = 40   # a change is many rounds of read, edit and run; Link's 8 stops mid-task
+calls = 80    # and a round may read or edit several files at once
+
+[behavior.instructions]
+repository = "link"   # the repository's AGENTS.md or CLAUDE.md is in its prompt
+
+[behavior.tools]
+timeout = "10m"    # every call waits as long as a build or test suite may run
+
+# Language servers for the repository's languages.
+[behavior.tool.code]
+enabled = true
+
+# It keeps its work as plain files, in its Home and its teams' folders.
+[behavior.tool.file]
+enabled = true
+
+# Builds, tests, linters and git.
+[behavior.tool.run]
+enabled = true
+timeout = "10m"    # a build or a test suite takes longer than Link's 2 minutes
+output = "32 KB"
+
+# Its scheduler messages its teammates, and keeps its schedules.
+[behavior.tool.scheduler]
+enabled = true

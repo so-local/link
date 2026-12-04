@@ -54,8 +54,8 @@ impl link_archive::Owner for Deleting {
         &self,
         _: &link_archive::ThingFolders,
         _: &std::path::Path,
-    ) -> anyhow::Result<Vec<link_archive::Replaced>> {
-        Ok(Vec::new())
+    ) -> anyhow::Result<link_archive::Carried> {
+        Ok(link_archive::Carried::default())
     }
     fn missing(
         &self,
@@ -67,6 +67,7 @@ impl link_archive::Owner for Deleting {
         &self,
         thing: &link_archive::ThingFolders,
         _: &str,
+        _: &std::collections::BTreeMap<String, String>,
     ) -> anyhow::Result<link_archive::Adopted> {
         anyhow::bail!("{} is being deleted, not imported", thing.name)
     }

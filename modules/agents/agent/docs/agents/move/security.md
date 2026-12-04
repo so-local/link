@@ -113,7 +113,8 @@ your boxes, or between boxes.
     never from the stream alone, which the machine it left wrote. An
     agent leaving the computer you run `lnk agent move` on keeps its
     grants, which that computer sends in the first line. One coming back
-    keeps the grants it has on the receiving machine.
+    keeps the grants it had here when it left, kept in the note of the
+    move.
   - Any other gets the stream's, but for `--files.read '~'`, `--network.mode
     host`, `--lan.hosts`, `--localhost.ports` and `--browser.hosts`, which open the
     machine itself, and its endpoints (`--internet.tcp`), tools (`--tools.names`) and

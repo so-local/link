@@ -1,0 +1,10 @@
+schema = 1
+# A whole team's move to or from a box not over yet, `~/.lnk/safe/agents/transfers/moving/teams/<team id>.toml`.
+kind = "team move journal"
+current = 1
+command = "lnk agent team move"
+
+[[files]]
+location = "lnk.moving"
+path = "teams/*.toml"
+encoding = "toml"

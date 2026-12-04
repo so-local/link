@@ -70,6 +70,9 @@ pub(super) fn proxy_args(
         host: proxied.hosts.clone(),
         name: Some(way.name.to_string()),
         wire: Some(link_sandbox_proxy::wire::dir()?),
+        // Found here, where the runtime folder is this user's: the proxy
+        // runs with its program's environment, which may not name it.
+        traffic: Some(link_sandbox_proxy::wire::traffic_dir()?),
         per_minute: proxied.per_minute,
         lan: proxied.lan.clone(),
         no_internet: proxied.no_internet,

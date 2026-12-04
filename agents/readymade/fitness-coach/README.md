@@ -7,19 +7,20 @@ Local Link's docs.
 
 ## Who Fitness Coach Is For
 
-Fitness Coach is for one person training toward a goal who wants a plan that
-fits their week and a fitness coach who remembers. Fitness Coach keeps your history in
+Fitness Coach is for anyone training toward a goal, from a first run to
+an Olympic final, who wants a plan that fits their week and a fitness
+coach who remembers. Fitness Coach keeps your history in
 fixed files in its files folder, CSV logs that open in any spreadsheet,
-and writes only what you said or what a skill computed from it. Fitness Coach is
-not a doctor: pain, dizziness, or illness stops the session, and Fitness Coach
-plans no extreme diet.
+and writes only what you said or what a skill computed from it. Fitness Coach coaches
+you as an athlete: it says plainly where you stand, builds the best plan
+for what you choose, and teaches you why each session is there.
 
 ## What Fitness Coach Comes With
 
 Fitness Coach runs on Link Harness and stays awake, so its schedules fire
 without you. Its model is Link's default, `claude-haiku-5-5` on
 Anthropic, the current Haiku. Its persona is calm, upbeat, and
-straight.
+straight, and expects effort.
 
 - **Tools:** file for its logs, plans, and profile, and scheduler for its evening check-ins and Sunday review.
 - **Skills:** `onboard`, `log-endurance`, `log-lift`, `log-team-session`, `log-food`, `log-body`, `plan-week`, `plan-endurance-block`, `plan-strength`, `team-sport`, `nutrition-targets`, `weekly-review`, and `check-in`.
@@ -111,7 +112,8 @@ shows how to export your version for others.
 This folder is an archive kept as a folder. `archive.toml` names the
 agent and lays out its folders: `Agents/fitness-coach/` holds its instructions,
 skills, and Home, and `Safe/Agents/fitness-coach/` holds its `agent.toml` and
-`sandbox.toml`. This README sits beside `archive.toml`, travels in the
-released archive, and is left out on import, so the agent's files stay
+`sandbox.toml`. This README and the license files, `LICENSE-MIT` and
+`LICENSE-APACHE`, sit beside `archive.toml`, travel in the released
+archive, and are left out on import, so the agent's files stay
 exactly what the archive names. The Home starts blank, with headings and
 empty fields only, and fills as you talk to the agent.

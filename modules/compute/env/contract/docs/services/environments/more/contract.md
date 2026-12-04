@@ -123,8 +123,10 @@ secret removes its approvals.
 
 ### An image's build
 
-An image's build is given nothing, since an image keeps what its stages
-wrote, so a file naming a secret is refused there (`sealed`).
+An image's build is given no secret, since an image keeps what its
+stages write (`of_build`). A file naming secrets still builds. Its
+secrets go only to the stages that run at every start, which `of` gives
+them once you've said yes.
 
 ### Blanked in output
 

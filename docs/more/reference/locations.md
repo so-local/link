@@ -235,9 +235,10 @@ The layout refuses state in a safe or `exec`, and a kind two folders
 share. A
 test holds the rest: every module's folder under `~/Link` is its state,
 and no program or credential is kept there. The test names the
-exceptions still left. A team's settings file sits in `Safe/Teams`, and a
-box's specification is state kept in `~/.lnk/safe/boxes`. Both stay until
-those kinds keep one folder per thing.
+exceptions still left. A box's specification is state kept in
+`~/.lnk/safe/boxes` until boxes keep one folder per box. An owner's
+`files` names a part where each thing is one file, `<name>.toml`, as a
+team's file in `Safe/Teams` is.
 
 ## Moving a Location
 
@@ -370,8 +371,8 @@ With `XDG_RUNTIME_DIR` set, sockets live under its `lnk/` directory.
 Otherwise Linux uses `/run/user/<uid>/lnk/` when available. The fallback
 on either operating system is `/tmp/lnk-run-<uid>/`. These are runtime
 locations, which no sandbox is granted and a restart empties. Its
-`locks/` holds the lock of each file Local Link writes, named by the
-digest of the file's real path and then the file's name. Stop the
+`locks/` holds the lock of each control file, by the digest of its real
+path and its name; a data file's lock, such as a chat's, is beside it. Stop the
 processes using them before verifying their removal.
 
 ### Shell and Package-Manager Records

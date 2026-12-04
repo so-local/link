@@ -132,7 +132,7 @@ write = ["~/code/app"]
 hosts = ["registry.npmjs.org", "api.openai.com"]
 
 [commands]
-allow = ["sh", "node", "npm"]
+allow = ["sh", "env", "node", "npm"]
 ```
 
 #### Asked first

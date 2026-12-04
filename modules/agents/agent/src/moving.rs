@@ -39,6 +39,7 @@ pub(crate) mod journal;
 pub(crate) mod machines;
 pub(crate) mod receiving;
 pub(crate) mod sending;
+pub(crate) mod teams;
 
 /// Asks before agent `name` is made in `account`, a cloud that hosts
 /// agents (`lnk agent create --cloud`, `lnk agent move --cloud`): the

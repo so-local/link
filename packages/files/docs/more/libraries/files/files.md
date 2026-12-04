@@ -172,7 +172,7 @@ section covers what the code adds below them.
 
 ### Runtime Locations
 
-Sockets live under `Root::Runtime`, apart from persistent state, at the paths [Runtime Folder](../../../../../../docs/more/reference/locations.md#runtime-folder) says, with each file's lock in its `locks/` (`link_files::lock_of`). `Runtime` identifies each module's socket locations, while `at(root)` supplies an explicit runtime root to a bridge.
+Sockets live under `Root::Runtime`, apart from persistent state, at the paths [Runtime Folder](../../../../../../docs/more/reference/locations.md#runtime-folder) says, with each control file's lock in its `locks/` and each data file's beside it (`link_files::lock_of`). `Runtime` identifies each module's socket locations, while `at(root)` supplies an explicit runtime root to a bridge.
 
 #### Short Runtime Folder
 

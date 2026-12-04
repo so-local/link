@@ -130,13 +130,15 @@ pub(super) fn write_shims(dir: &Path) -> anyhow::Result<PathBuf> {
     Ok(shims)
 }
 
-/// The system's PATH, with (macOS, `developer_tools`) the real developer
+/// The system's PATH, the one its `[commands]` names are found on
+/// ([`crate::sandbox_file::PATH`]), so a name runs the program its grant
+/// names; with (macOS, `developer_tools`) the real developer
 /// tools first: `/usr/bin/git` is a launcher that runs git through xcrun,
 /// which tries to write a cache in the user's temp folder the sandbox
 /// keeps closed (a harness could otherwise point the user's own `git`
 /// anywhere), and complains.
 pub(super) fn path(developer_tools: bool) -> String {
-    let system = "/usr/bin:/bin:/usr/sbin:/sbin";
+    let system = crate::sandbox_file::PATH;
     if !cfg!(target_os = "macos") || !developer_tools {
         return system.into();
     }
@@ -161,6 +163,13 @@ pub(super) fn path(developer_tools: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A harness runs on the PATH its `[commands]` names are found on, so
+    /// a name it runs is the program the grant of it names.
+    #[test]
+    fn a_harness_runs_on_the_path_its_grants_are_found_on() {
+        assert_eq!(path(false), crate::sandbox_file::PATH);
+    }
 
     /// A harness's runtime download is asked first in a terminal, needs
     /// --yes without one, and a no installs nothing.

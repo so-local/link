@@ -460,7 +460,7 @@ pub async fn serve(file: &Path, by: super::By) -> anyhow::Result<()> {
     );
     let namespace: Namespace = link_files::saved::parse_json(&bytes)?;
     namespace.check()?;
-    crate::settings::read_from(&namespace.dir);
+    crate::settings::read_from(&namespace.dir)?;
     let caller = std::env::var(super::CALLER).ok();
     let server = Arc::new(Server::new(namespace, by, caller)?);
     let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();

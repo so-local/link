@@ -16,7 +16,6 @@ use super::{
 };
 use crate::file::{self, Named, Read};
 use crate::here::Action;
-use crate::values::Given;
 
 /// Builds `read`'s image in `account` now, for the OS and processor
 /// `on`: a box made for it, the stages saved in the image run there,
@@ -88,7 +87,7 @@ fn build(
     let built = (|| {
         ready(machine)?;
         copy(read, machine)?;
-        let given = build_given(read)?;
+        let given = crate::values::of_build();
         let mut session = Session::start(machine, read, Action::Image, given)?;
         built(
             &mut session,
@@ -186,25 +185,6 @@ pub fn ensure_image(read: &Read, account: &str, named: Named) -> anyhow::Result<
     Ok(hash)
 }
 
-/// What a build of `read`'s image is given: its sealed secrets only,
-/// which the proxy holds (a private clone), so nothing it saves holds
-/// one. None when a stage runs as root: beside the proxy, on the machine
-/// the others run on, what it leaves running could read one.
-pub(super) fn build_given(read: &Read) -> anyhow::Result<Given> {
-    match root_stage(&read.file) {
-        None => crate::values::sealed(read),
-        Some(stage) => {
-            if !read.file.sealed_names().is_empty() {
-                aside(Note(sentence!(
-                    "No sealed secret is given to the build, since stage {} runs as root, which could read it.",
-                    Name::new("stage", stage)
-                )));
-            }
-            Ok(Given::default())
-        }
-    }
-}
-
 /// Waits for `session`, running `read`'s build stages on `machine`, to
 /// end, within `timeout` if one is given: an error unless every stage
 /// passed. `doing` is what it does, for the timeout's message ("building
@@ -287,7 +267,7 @@ pub fn image_here(
         &read.file.name,
         Some(Path::new(file)),
         Action::Image,
-        build_given(&read)?,
+        crate::values::of_build(),
         None,
     )?;
     built(
@@ -351,7 +331,7 @@ pub fn setup(read: &Read, on: Option<&str>, timeout: Option<Duration>) -> Result
         &read.file.name,
         Some(Path::new(file)),
         Action::Setup,
-        build_given(&read)?,
+        crate::values::of_build(),
         None,
     )?;
     built(
@@ -368,7 +348,7 @@ pub fn setup(read: &Read, on: Option<&str>, timeout: Option<Duration>) -> Result
 }
 
 /// The first of `file`'s stages saved in its image that runs as root, by
-/// name: a build of it is given no sealed secret.
+/// name.
 pub fn root_stage(file: &crate::file::Env) -> Option<&str> {
     file.stages()
         .iter()

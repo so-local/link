@@ -154,6 +154,7 @@ pub(crate) fn switching(id: &str) -> anyhow::Result<bool> {
     let team_moving = std::fs::read_dir(link_files::layout::Hidden::TeamMoving.path())
         .is_ok_and(|mut folders| folders.next().is_some());
     Ok(team_moving
+        || super::teams::switching(id)?
         || Journals::load(id)?
             .moves
             .iter()
@@ -430,10 +431,11 @@ pub(crate) fn check_start(id: &str, name: &str, during_move: Option<&str>) -> an
         return Ok(());
     }
     if let Some(move_id) = during_move
-        && Journals::load(id)?
+        && (Journals::load(id)?
             .moves
             .iter()
             .any(|j| j.move_id == move_id)
+            || super::teams::holds(id, move_id)?)
     {
         return Ok(());
     }
@@ -446,6 +448,8 @@ pub(crate) fn check_start(id: &str, name: &str, during_move: Option<&str>) -> an
 /// word, finished or taken back before `lnk agent start` starts it here:
 /// nothing while another `lnk agent move` holds it.
 pub(crate) fn recover_before_start(out: &mut Out, id: &str) -> anyhow::Result<()> {
+    // A whole team's move it's in, for every member together.
+    super::teams::recover_member(out, id)?;
     if Journals::load(id)?.moves.is_empty() {
         return Ok(());
     }

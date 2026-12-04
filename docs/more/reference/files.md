@@ -71,7 +71,7 @@ it the workspace holds. A file is of the first kind that matches it.
 - **Repository policy** (28 files): The repository and docs checks' lists and limits: approved exceptions, which may only shrink. Read by `link-docs-check` and `link-repository-check`.
 - **Test inputs** (26 files): What a package's tests read: cases, fixtures and expected results. Read by the owning package's tests.
 - **Release inputs** (1 file): What sealing a release reads, such as accepted advisories. Read by `link-bundle`.
-- **Owned values** (269 files): A package's own values, defaults, schemas and pins, read once into a type and checked by a test. Read by the owning package.
+- **Owned values** (271 files): A package's own values, defaults, schemas and pins, read once into a type and checked by a test. Read by the owning package.
 
 <!-- inventory:file-kinds:end -->
 

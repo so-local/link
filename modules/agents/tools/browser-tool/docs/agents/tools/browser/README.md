@@ -244,11 +244,15 @@ follows the whole loop.
 request's JSON arguments come from `--request <file>` or standard input. Each conversation has a page of its
 own, so the request names one in `thread`, such as `"thread":
 "link:main"`, and a request without one is refused.
+
+#### Browser Actions
+
 `lnk agent browser open`, `lnk agent browser read`,
 `lnk agent browser click`, `lnk agent browser type`, `lnk agent browser select`,
 `lnk agent browser scroll`, `lnk agent browser screenshot`, and
 `lnk agent browser close` run those calls, and `dialog`, `key`, `back`, and
-`hover` are the agent's alone.
+`hover` are the agent's alone. When the tool can't serve the call, the action
+fails with the sandbox's own reason after `namespace failed:`.
 
 ### Slash Commands
 

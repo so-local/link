@@ -1,6 +1,6 @@
 # Move a Team
 
-Move a team and its shared folder to a cloud that hosts teams, or bring the complete team back to this computer.
+Move a team and its shared folder to a cloud that hosts teams or to one of your boxes, or bring the complete team back to this computer.
 
 ## Move a Team to a Cloud That Hosts Agents
 
@@ -85,3 +85,150 @@ and restores it with `lnk agent team restore design --cloud my-cloud`.
 
 Anyone who can talk to a member can receive the shared files it reads;
 an outside member's owner can read those conversations.
+
+## Move a Team to Your Box
+
+`lnk agent team move` takes a team to a box of yours when the cloud
+account you name hosts no teams. Every member, the team's file and its
+shared folder go to that one box. The box runs Local Link as this
+computer does, so the team works there as a team kept on a machine:
+members talk to each other on the box and share one folder.
+
+```sh
+lnk agent team move company --cloud gcp
+lnk agent team move company --on gcp-1
+lnk agent team move company --here
+```
+
+### Which Box Holds the Team
+
+A cloud account's name picks your one box there, makes one when there's
+none, and lists them when there are several, as
+[Which Box](../move/README.md#which-box) says for one agent. `--on`
+names the box. The box may hold other agents too. The box costs what
+your cloud charges, and nothing else is billed.
+
+### Before Anything Moves
+
+The move checks the whole team before it pauses a member or makes a box.
+Each refusal names its cause, and nothing changes.
+
+- **Only your own members move.** An outside member refuses the move.
+  Remove it first with `lnk agent team remove`.
+- **A member moves with one team.** A member that's also on another team
+  kept here refuses the move, naming that team. On the box it would lose
+  that team's conversation and folder, which stay here.
+- **One move at a time.** A team that's moving, or already on a box,
+  refuses another move there.
+- **Its folder is where Local Link keeps it.** A team whose shared folder
+  you put outside `~/Link/Teams/<team>` refuses the move, so a folder you
+  chose never moves aside or lands at another path.
+- **Names stay unique on the box.** An agent or team of the same name
+  already on the box refuses the move.
+
+### Its Copy and Switch
+
+The copy runs while every member answers. Each member's state goes as
+[one agent's move](../move/README.md#keep-your-agent-answering-during-a-move)
+sends it, and the shared folder goes beside them. Then every member
+pauses. The team's file and folder land on the box first, so each
+member's folder grant is derived there from that file. Each member
+switches and starts. The team is on the box only once every member
+answers there.
+
+### Recover from a Failed Team Move
+
+A step can fail, or the move can be stopped with Ctrl-C. Each leaves the
+whole team answering here: members already switched are taken back, the
+team's file and folder are removed from the box, and every member
+resumes here. A box the move made is deleted with its disk. A box you
+made stays.
+
+### Recover from a Team Move Cut Off
+
+A team move keeps one journal for the whole team, beside each member's.
+A move cut off before it could say so (`lnk` killed, this computer off)
+is finished or taken back for every member together. The next
+`lnk agent team move` of the team, or `lnk agent start` of any member,
+finishes it when every member answers on the box, and otherwise takes
+the whole team back. One member is never finished alone.
+
+### Its Memory Goes Along
+
+The team's memory, when it's on, travels with the shared folder and is
+defined on the box as it is here, so the team remembers what it
+remembered here.
+
+## Keep a Team on Your Box
+
+While the team is on its box, this computer keeps word of it, reaches it,
+and keeps it whole, until the team comes back.
+
+### What This Computer Keeps
+
+While the team is away, this computer keeps a record of it in
+`~/.lnk/safe/agents/places/box-teams.toml`, which [Team Move Files](../state/team-moves.md) describes: the team's ID and name, the
+box, each member, and the team's file as it left. The team's file here
+is removed, so no command here acts on a stale copy. Each member leaves
+the note one moved agent leaves.
+
+### Its Folder Here Kept Apart
+
+The shared folder here moves out of `~/Link/Teams` to
+`~/.lnk/data/agents/move/team-<team>-<date>`, kept 30 days as a moved agent's
+files are, so nobody edits a copy the team no longer reads.
+
+### See the Team on Its Box
+
+`lnk agent team list` lists the team with the box that holds it, and
+`lnk agent list` lists each member on that box. Both ask the box. A box
+that doesn't answer is listed from this computer's record and notes,
+marked as not answering.
+
+### Chat with the Team on Its Box
+
+`lnk agent chat send --team company` here reaches the team's lead on the
+box, through [`lnk box run`](../../../../../compute/box/docs/services/boxes/ssh.md#run-lnk-on-a-box), and prints its answer. A message sent during
+the switch waits, as
+[Chat During the Switch](../move/README.md#chat-during-the-switch) says.
+
+```sh
+lnk agent chat send --team company --message "What's our runway?"
+```
+
+A box that's stopped refuses the message, names [`lnk box start gcp-1`](../../../../../compute/box/docs/services/boxes/lifecycle/README.md#start-a-box)
+and sends nothing, since starting the box bills.
+
+### Change the Team on Its Box
+
+On the box the team is a team kept there. Change it there through
+`lnk box run`, as with any command on a box. Here,
+`lnk agent team show`, `start` and `stop` go to the box. Commands that
+change the team here (`add`, `remove`, `delete` and `memory`) are
+refused and name the same command run on the box. A member alone never
+moves. `lnk agent move here --agent ceo` is refused and names
+`lnk agent team move company --here`. No new team here takes the name of
+a team on a box.
+
+```sh
+lnk box run gcp-1 -- agent team add company --member analyst
+```
+
+The team comes back as the box holds it, a member added or a setting
+changed there included. A member that isn't your own agent refuses the
+way back before anything pauses.
+
+### Box Stopped and Started
+
+Stopping the box stops the team with it. Starting the box starts every
+member again, as any agent on a box starts, and the team carries on.
+
+### Bring the Team Back
+
+`lnk agent team move company --here` brings the team back from its box.
+The copy runs while every member answers there. Then every member
+pauses, the team's file as the box holds it and the folder land here
+first, and each member switches and starts here with the folder grant
+this computer gave it when it left. Once every member answers here, the
+box removes its copies and this computer's record goes. A failure leaves
+the team answering on the box.

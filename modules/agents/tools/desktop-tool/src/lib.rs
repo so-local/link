@@ -527,11 +527,10 @@ fn start(config: &Config) -> Result<Open> {
         Err(err) => err,
     };
     let lock = limits().lock(config.display);
-    stale(&lock, &socket);
-    if lock.exists() || socket.exists() {
+    if let Some(holder) = holder(&lock, &socket, &refused) {
         bail!(
-            "display :{} is taken by another X server here ({refused:#}): the agent's desktop \
-             needs it",
+            "display :{} is taken here: {holder}; the agent's desktop needs it, and takes a free \
+             one at the agent's next start",
             config.display
         );
     }
@@ -770,24 +769,48 @@ fn stop(server: &mut Child) {
     let _ = server.wait();
 }
 
-/// Removes a display's `lock` and `socket` left by a server that's gone
-/// (killed, or its machine stopped): its lock names a process not
-/// running.
-fn stale(lock: &Path, socket: &Path) {
-    let Ok(text) = std::fs::read_to_string(lock) else {
-        return;
-    };
-    let Ok(pid) = text.trim().parse::<libc::pid_t>() else {
-        return;
-    };
-    // SAFETY: signal 0 only asks whether the process is there.
-    let gone = pid > 0
-        && unsafe { libc::kill(pid, 0) } == -1
-        && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+/// What holds a display, whose lock and socket are `lock` and `socket`,
+/// once what a server that's gone left (killed, or its machine stopped)
+/// is removed: its lock names a process not running. None when neither
+/// is left. A stale file another user left stays, since X's folders let
+/// only its owner remove it, and is said so; `refused` is why the server
+/// at the socket wasn't used, said only when a socket is there.
+fn holder(lock: &Path, socket: &Path, refused: &anyhow::Error) -> Option<String> {
+    let pid = std::fs::read_to_string(lock)
+        .ok()
+        .and_then(|text| text.trim().parse::<libc::pid_t>().ok())
+        .filter(|pid| *pid > 0);
+    let gone = pid.is_some_and(|pid| {
+        // SAFETY: signal 0 only asks whether the process is there.
+        let asked = unsafe { libc::kill(pid, 0) };
+        asked == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+    });
     if gone {
         let _ = std::fs::remove_file(socket);
         let _ = std::fs::remove_file(lock);
     }
+    let (locked, listening) = (
+        std::fs::symlink_metadata(lock).is_ok(),
+        std::fs::symlink_metadata(socket).is_ok(),
+    );
+    let lock = lock.display();
+    let socket = socket.display();
+    Some(match (pid, locked, listening) {
+        (_, false, false) => return None,
+        (Some(pid), true, _) if gone => format!(
+            "its lock, {lock}, was left by process {pid}, which ended, and your user can't \
+             remove it"
+        ),
+        (_, false, true) if gone => format!(
+            "its socket, {socket}, was left by an X server that ended, and your user can't \
+             remove it"
+        ),
+        (_, _, true) => format!("another X server's socket is at {socket} ({refused:#})"),
+        (Some(pid), true, false) => {
+            format!("process {pid} holds its lock, {lock}, and serves no socket yet")
+        }
+        (None, true, false) => format!("its lock, {lock}, is there and names no process"),
+    })
 }
 
 /// The last `kept` bytes of what `errors` gives, read to its end.
@@ -833,161 +856,4 @@ fn held(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A button pressed is released though the work between fails, and
-    /// the work's failure is what's said; one never pressed isn't released.
-    #[test]
-    fn a_failed_drag_lets_go() {
-        let released = std::cell::Cell::new(0);
-        let failed = held(
-            || Ok(()),
-            || anyhow::bail!("the server hung"),
-            || {
-                released.set(released.get() + 1);
-                Ok(())
-            },
-        );
-        assert!(failed.unwrap_err().to_string().contains("hung"));
-        assert_eq!(released.get(), 1);
-        let unpressed = held(
-            || anyhow::bail!("refused"),
-            || Ok(()),
-            || {
-                released.set(released.get() + 1);
-                Ok(())
-            },
-        );
-        assert!(unpressed.is_err());
-        assert_eq!(released.get(), 1);
-    }
-
-    /// Xvfb starts under the sandbox it's given, reading its program's
-    /// folder outside the system's and the cookie, writing X's folder of
-    /// sockets and nothing else of `/tmp`, its lock left to the tool.
-    #[test]
-    fn xvfb_starts_in_its_sandbox() {
-        let config = Config {
-            display: 120,
-            auth: PathBuf::from("/home/u/.lnk/data/agents/main/desktop/auth"),
-            xvfb: None,
-            sandbox: vec!["lnk".into(), "sandbox".into(), "run".into()],
-        };
-        let argv = xvfb_argv(&config, Path::new("/opt/x/bin/Xvfb"));
-        let (sandbox, program) = argv.split_at(argv.iter().position(|a| a == "--").unwrap());
-        assert_eq!(
-            sandbox,
-            [
-                "lnk",
-                "sandbox",
-                "run",
-                "--files.read",
-                "/opt/x/bin",
-                "--files.read",
-                "/home/u/.lnk/data/agents/main/desktop/auth",
-                "--commands.allow",
-                "/opt/x/bin/Xvfb",
-                "--commands.toolchains",
-                "desktop",
-                "--files.write",
-                limits().sockets.as_str(),
-            ]
-        );
-        assert_eq!(
-            program[1..3],
-            ["/opt/x/bin/Xvfb".to_string(), ":120".into()]
-        );
-        assert!(program.iter().any(|a| a == "-nolock"));
-        // The system's programs are every sandbox's already.
-        let argv = xvfb_argv(&config, Path::new("/usr/bin/Xvfb"));
-        assert!(!argv.iter().any(|a| a == "/usr/bin"));
-    }
-
-    /// The tool holds the display's lock as an X server does, once: a
-    /// second hold of it is refused.
-    #[test]
-    fn the_display_lock_is_held_once() {
-        let dir = link_test_kit::TempDir::new("desktop-lock");
-        let lock = dir.join(".X120-lock");
-        hold(&lock).unwrap();
-        let held = std::fs::read_to_string(&lock).unwrap();
-        assert_eq!(held, format!("{:>10}\n", std::process::id()));
-        assert!(hold(&lock).is_err());
-    }
-
-    /// Xvfb is taken only where root keeps it: a program another may
-    /// write, or a link to one, is passed over, whoever runs the test.
-    #[test]
-    fn xvfb_is_taken_only_where_root_keeps_it() {
-        use std::os::unix::fs::PermissionsExt;
-        assert!(roots(Path::new("/bin/sh")), "the system's shell");
-        let dir = link_test_kit::TempDir::new("desktop-xvfb");
-        let open = dir.join("open");
-        std::fs::create_dir_all(&open).unwrap();
-        // Group and others may write it, as well as its owner.
-        let mut anyone = std::fs::metadata(&open).unwrap().permissions();
-        anyone.set_mode(anyone.mode() | 0o022);
-        std::fs::set_permissions(&open, anyone).unwrap();
-        let program = open.join("Xvfb");
-        std::fs::write(&program, "").unwrap();
-        assert!(!roots(&program));
-        let linked = open.join("linked");
-        std::os::unix::fs::symlink("/bin/sh", &linked).unwrap();
-        assert!(!roots(&linked), "a link in a folder anyone writes");
-        assert!(!roots(&dir.join("nowhere")));
-        assert!(
-            limits()
-                .xvfb_folders
-                .iter()
-                .all(|folder| system(Path::new(folder)))
-        );
-    }
-
-    /// Only the end of a server's errors is kept, however much it wrote.
-    #[test]
-    fn only_the_end_of_the_errors_is_kept() {
-        let said = vec![b'a'; 10_000]
-            .into_iter()
-            .chain(*b"last")
-            .collect::<Vec<u8>>();
-        let kept = keep_errors(said.as_slice(), 8);
-        assert_eq!(kept, b"aaaalast");
-    }
-
-    /// A borrowed key's keysym is kept in the call's keymap until it's
-    /// given back, so two borrowed at once take two keys.
-    #[test]
-    fn the_keymap_follows_what_is_borrowed() {
-        let mut map = Keymap {
-            min: 8,
-            per: 2,
-            keysyms: vec![0x61, 0x41, 0, 0, 0, 0],
-        };
-        map.set(9, 0x0100_20ac);
-        assert_eq!(map.keysyms, [0x61, 0x41, 0x0100_20ac, 0x0100_20ac, 0, 0]);
-        map.set(9, 0);
-        assert_eq!(map.keysyms, [0x61, 0x41, 0, 0, 0, 0]);
-        // A key a program mapped since is copied as the display has it.
-        map.copy(10, &[0x62]);
-        assert_eq!(map.keysyms, [0x61, 0x41, 0, 0, 0x62, 0]);
-        map.copy(7, &[0x63]);
-        assert_eq!(map.keysyms, [0x61, 0x41, 0, 0, 0x62, 0]);
-    }
-
-    /// Without a sandbox, Xvfb isn't started.
-    #[test]
-    fn xvfb_never_starts_unconfined() {
-        let dir = link_test_kit::TempDir::new("desktop-unconfined");
-        let err = start(&Config {
-            display: 0,
-            auth: dir.join("auth"),
-            xvfb: Some(dir.join("Xvfb")),
-            sandbox: Vec::new(),
-        })
-        .err()
-        .unwrap()
-        .to_string();
-        assert!(err.contains("only in a sandbox"), "{err}");
-    }
-}
+mod tests;

@@ -1,6 +1,6 @@
 # Where a readymade agent's Home is in its archive folder, the files in
-# a Home that describe it rather than hold an entry, and the tools each
-# readymade agent comes with (`link_repository_check::readymades`).
+# a Home that describe it rather than hold an entry, the license files
+# each carries, and the tools each readymade agent comes with (`link_repository_check::readymades`).
 
 # The archives' folder, from the workspace's root.
 archives = "agents/readymade"
@@ -13,6 +13,10 @@ guides = ["README.md"]
 # Each agent's settings folder in an archive, its spec and sandbox file in
 # a folder per agent below it.
 settings = "Safe/Agents"
+# The workspace's license files, from its root: each readymade's archive
+# folder holds a copy of every one beside its `archive.toml`, the same
+# bytes, so a released archive carries its license.
+licenses = ["LICENSE-MIT", "LICENSE-APACHE"]
 
 # Each readymade agent's tools: those its spec turns on
 # (`[behavior.tool.<name>] enabled = true`), the programs its sandbox file
@@ -43,3 +47,34 @@ enabled = ["file", "mcp", "scheduler"]
 commands = []
 named = []
 
+
+# Executive Suite's six executives.
+[tools.ceo]
+enabled = ["file", "scheduler"]
+commands = []
+named = ["web"]
+
+[tools.coo]
+enabled = ["file", "scheduler"]
+commands = []
+named = ["web"]
+
+[tools.cfo]
+enabled = ["file", "run", "scheduler"]
+commands = []
+named = []
+
+[tools.cto]
+enabled = ["code", "file", "run", "scheduler"]
+commands = []
+named = []
+
+[tools.cmo]
+enabled = ["browser", "file", "run", "scheduler"]
+commands = ["curl"]
+named = ["web"]
+
+[tools.cdo]
+enabled = ["browser", "file", "scheduler"]
+commands = []
+named = ["web"]

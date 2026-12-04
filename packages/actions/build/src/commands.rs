@@ -236,7 +236,7 @@ impl Commands<'_, '_> {
                 "<::link_service::cli::GuestEntry as ::clap::FromArgMatches>::from_arg_matches(m).map(Command::GuestService)".into(),
             );
         }
-        self.out += &crate::tool_calls::check_call(self.types.module);
+        self.out += &crate::tool_calls::check_call(self.types.catalog, self.types.module)?;
         self.cli(&variants, &arms, &bindings)?;
         self.nexts();
         Ok(())

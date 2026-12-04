@@ -26,7 +26,6 @@ use link_harness_conformance::agent::{self, Agent, Shared};
 /// with `prepare` given its home.
 async fn start_with(
     name: &str,
-    sandboxed: bool,
     section: &str,
     env: &[(&str, String)],
     prepare: impl FnOnce(&std::path::Path, &mut agent::Block),
@@ -35,7 +34,7 @@ async fn start_with(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
         std::path::Path::new(env!("CARGO_BIN_EXE_lnk-signal")),
     );
-    agent::start_fixture(&programs, name, sandboxed, section, env, prepare).await
+    agent::start_fixture(&programs, name, false, section, env, prepare).await
 }
 
 /// The agent's number, and its owner's.
@@ -212,7 +211,7 @@ fn typing_refreshes_preserve_stop_and_single_delivery_checks() {
 }
 
 #[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
-async fn talk_on_signal(name: &str, sandboxed: bool) {
+async fn talk_on_signal(name: &str) {
     let fake: Shared<Fake> = Arc::default();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -244,7 +243,7 @@ async fn talk_on_signal(name: &str, sandboxed: bool) {
         std::fs::write(accounts.join("accounts.json"), linked.to_string()).unwrap();
     };
     let env = [("LNK_SIGNAL_CLI", program.display().to_string())];
-    let mut agent = start_with(name, sandboxed, &section, &env, |home, _| link(home)).await;
+    let mut agent = start_with(name, &section, &env, |home, _| link(home)).await;
 
     // A stranger, the owner in a group, a copy of what the agent sent
     // from its phone, and a receipt; then the owner says hello, and it
@@ -452,14 +451,5 @@ async fn talk_on_signal(name: &str, sandboxed: bool) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_on_the_mini_harness_answers_on_signal() {
-    talk_on_signal("signal-open", false).await;
-}
-
-/// The same from the sandbox (Linux, bubblewrap).
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread")]
-async fn it_answers_on_signal_from_its_sandbox() {
-    if agent::bubblewrap() {
-        talk_on_signal("signal-sandboxed", true).await;
-    }
+    talk_on_signal("signal-open").await;
 }

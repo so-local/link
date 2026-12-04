@@ -85,11 +85,20 @@ nothing changed.
 ### Writer Locks
 
 Each file is read and written under the lock its writers hold
-(`link_files::saved::lock`), in the runtime folder's `locks/`, never
-beside the file (`link_files::lock_path`). `link_files::saved::write` and
-`link_files::saved::append` take it for every write, so a writer waits
-for the conversion and the conversion for the writer. A folder an upgrade can't read fails it,
-since a file it holds would otherwise outlive the upgrade unconverted.
+(`link_files::saved::lock`, at `link_files::lock_path`).
+`link_files::saved::write` and `link_files::saved::append` take it for
+every write, so a writer waits for the conversion and the conversion for
+the writer. A folder an upgrade can't read fails it, since a file it
+holds would otherwise outlive the upgrade unconverted.
+
+### Where a Lock Is
+
+A file in a safe is control, and a lock steers nothing, so its lock is in
+the runtime folder's `locks/`, never beside it. Any other file is data, an
+agent's conversation inside its sandbox among them, and no sandbox reaches
+the runtime folder, so its lock is `<its name>.lock` beside it. The
+outermost `.lnk` in a path decides, so a harness's own installation,
+kept in a data folder, is data, its safe among it.
 
 ### Files Kept
 

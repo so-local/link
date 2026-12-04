@@ -153,8 +153,8 @@ the box says it), name, the machine it went to (`{"resource":
 
 ### `lnk agent chat send [--chat <name>] --message <text> --json`
 
-`{"thread", "answer", "held"}` (`link_agent::chat::Chatted`): the
-message sent to the agent `--agent` names in thread `link:<name>`
+`{"kind": "answered", "thread", "answer", "held"}` (`chat-answered`, the last event `--stream-json` prints):
+the message sent to the agent `--agent` names in thread `link:<name>`
 (`link:main` unless named; a name is 1 to 64 letters, digits, `-`, `_`
 and `.`, or a copy's, `main~hermes`), as a connection's bridge sends one to its harness's
 `endpoint`, and its answer. With no `--message`, the message is stdin.

@@ -19,8 +19,7 @@ Reads: `team/schedule.csv`, `team/notes.md`. Writes: `team/log.csv`,
 4. Add a dated one-line note to `team/notes.md` under Notes if there is
    something about the position or a goal: `YYYY-MM-DD: text`.
 5. Mark the matching day in `plan/week.md` as `done`.
-6. If they report a knock or tightness, say what to do for recovery and
-   apply the safety rules if it is pain. Consider the load: a game or
-   hard practice counts as a hard day for the next day's plan.
+6. A game or hard practice counts as a hard day for the next day's
+   plan.
 
-Reply: one line of what you logged and how recovery looks.
+Reply: one line of what you logged and what it means for the week.

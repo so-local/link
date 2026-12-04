@@ -656,7 +656,7 @@ pub(crate) fn sleep_of(
         return Ok(None);
     };
     if plan.endpoint.is_empty()
-        || !bridges::sharing()
+        || !bridges::sharing()?
         || settings.connections().iter().any(|c| speaks.contains(c))
     {
         return Ok(None);

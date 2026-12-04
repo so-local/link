@@ -366,7 +366,7 @@ role = "primary"
 output = "core.report"
 docs = "/agents/move#move-your-agent-to-the-cloud"
 next = ["agent.agent.show", "agent.chat.start", "agent.agent.move", "agent.agent.connect", "agent.tool.add", "agent.tool.list", "agent.harness.set", "agent.model.set", "agent.agent.stop"]
-fail = ["agent.agent.show", "core.module.list", "agent.agent.move"]
+fail = ["agent.agent.show", "core.module.list", "agent.agent.move", "agent.team.move"]
 
 [actions."agent.agent.move".args]
 workplace = { x-link-cli = { shared = "workplace" } }
@@ -972,7 +972,7 @@ output = "chat-event"
 stream = true
 docs = "/agents/chat#talk-to-it-here"
 next = ["agent.chat.show", "agent.chat.list", "agent.chat.fork", "agent.agent.show"]
-fail = ["agent.chat.send", "agent.chat.start", "agent.agent.show", "core.module.list", "agent.agent.connect", "agent.harness.set", "agent.agent.start", "agent.log.show"]
+fail = ["agent.chat.send", "agent.chat.start", "agent.agent.show", "core.module.list", "agent.agent.connect", "agent.harness.set", "agent.agent.start", "agent.log.show", "box.box.start"]
 
 [actions."agent.chat.send".args]
 action = { type = "string", description = "Run one agent action, such as model:show, then exit", x-link-cli = { conflicts = ["message", "aside", "queue", "steer", "to"] } }
@@ -2126,7 +2126,7 @@ role = "secondary"
 output = "core.report"
 docs = "/agents/team/team-memory#turn-it-on-and-off"
 next = ["agent.team.show", "agent.team-memory.stop"]
-fail = ["agent.team.list", "core.module.list", "agent.team-memory.stop"]
+fail = ["agent.team.list", "core.module.list", "agent.team-memory.stop", "box.box.run", "agent.team.move"]
 
 [actions."agent.team-memory.start".args]
 agent = false
@@ -2138,7 +2138,7 @@ role = "secondary"
 output = "core.report"
 docs = "/agents/team/team-memory#turn-it-on-and-off"
 next = ["agent.team.show", "agent.team-memory.start"]
-fail = ["agent.team.list"]
+fail = ["agent.team.list", "box.box.run", "agent.team.move"]
 
 [actions."agent.team-memory.stop".args]
 agent = false
@@ -2150,7 +2150,7 @@ role = "secondary"
 output = "core.report"
 docs = "/agents/team#manage-members"
 next = ["agent.team.list", "agent.team.move"]
-fail = ["agent.agent.show", "core.module.list", "agent.agent.list", "agent.team.add"]
+fail = ["agent.agent.show", "core.module.list", "agent.agent.list", "agent.team.add", "box.box.run", "agent.team.move"]
 
 [actions."agent.team.add".args]
 agent = false
@@ -2168,7 +2168,7 @@ role = "secondary"
 output = "core.report"
 docs = "/agents/team/move#its-folder-there"
 next = ["agent.team.restore", "agent.team.list"]
-fail = ["agent.agent.show", "core.module.list"]
+fail = ["agent.agent.show", "core.module.list", "box.box.run", "agent.team.move"]
 
 [actions."agent.team.backup".args]
 cloud = { x-link-cli = { shared = "cloud" } }
@@ -2189,7 +2189,7 @@ output = "core.report"
 spec = "team"
 docs = "/agents/team#make-a-team"
 next = ["agent.team.add", "agent.team.list"]
-fail = ["agent.agent.show", "core.module.list", "agent.team.list", "agent.agent.list"]
+fail = ["agent.agent.show", "core.module.list", "agent.team.list", "agent.agent.list", "agent.team.move"]
 
 [actions."agent.team.create".args]
 agent = false
@@ -2208,7 +2208,7 @@ role = "secondary"
 output = "core.report"
 docs = "/agents/team#inspect-or-delete-a-hosted-team"
 next = ["agent.team.list"]
-fail = ["agent.agent.show", "core.module.list", "agent.team.delete"]
+fail = ["agent.agent.show", "core.module.list", "agent.team.delete", "box.box.run", "agent.team.move"]
 
 [actions."agent.team.delete".args]
 cloud = { x-link-cli = { shared = "cloud" } }
@@ -2281,19 +2281,69 @@ json = { x-link-cli = { shared = "json" } }
 description = """
 Move a team with all its own members and its shared folder
 
-To a cloud that hosts teams (`--cloud`), or back here (`--here`).
+To a cloud that hosts teams (`--cloud`), to one of your boxes (`--on`,
+or `--cloud` for an account that hosts no teams), or back here
+(`--here`).
 """
 resource = "agent"
 role = "secondary"
 output = "core.report"
 docs = "/agents/team/move#move-a-team-to-a-cloud-that-hosts-agents"
-next = ["agent.team.list", "agent.team.backup"]
-fail = ["agent.agent.show", "core.module.list"]
+next = ["agent.team.list", "agent.team.backup", "agent.chat.send", "agent.team.move"]
+fail = ["agent.agent.show", "core.module.list", "agent.team.move", "box.box.start", "agent.team.start"]
 
 [actions."agent.team.move".args]
 workplace = { x-link-cli = { shared = "workplace" } }
 team = { type = "string", description = "A team (`lnk agent team list`), as team@cloud when a cloud hosts it", required = true, x-link-cli = { position = 1 } }
+no-start = { type = "boolean", description = "Put every member in place on a box without starting it (tests)", x-link-cli = { hidden = true } }
 yes = { x-link-cli = { shared = "yes" } }
+
+[actions."agent.team.receive"]
+description = """
+For `lnk agent team move` to or from a box: one phase of a team's
+stream from `lnk agent team state-send` on stdin, into staging here; a
+switch puts the team's file, shared folder and memory in place
+"""
+resource = "agent"
+role = "plumbing"
+output = "core.report"
+
+[actions."agent.team.receive".args]
+move = { type = "string", description = "The team's move, the same in its copy and its switch", required = true }
+phase = { type = "string", description = "copy (into staging, printing what it holds) or switch (the default)" }
+team-id = { type = "string", description = "The team's ID: the only team the stream may be of", required = true }
+
+[actions."agent.team.state-send"]
+description = """
+For `lnk agent team move` to or from a box: one phase of this machine's
+team's stream, its file, shared folder and memory, as a tar stream on
+stdout, each file with its SHA-256
+"""
+resource = "agent"
+role = "plumbing"
+output = "core.report"
+
+[actions."agent.team.state-send".args]
+held = { type = "string", description = "What the other end holds, as JSON (- for stdin): those files aren't sent again", x-link-path = true }
+move = { type = "string", description = "The team's move, the same in its copy and its switch", required = true }
+phase = { type = "string", description = "copy (while its members answer) or switch (once they're paused; the default)" }
+team = { type = "string", description = "The team, by its name here", required = true, x-link-cli = { position = 1 } }
+
+[actions."agent.team.left"]
+description = """
+For `lnk agent team move` to or from a box, on the machine a team left:
+its file goes, and its own folder is kept 30 days (or as agents.toml's
+keep_moved says); with `--undo`, what an unfinished move put here goes
+"""
+resource = "agent"
+role = "plumbing"
+output = "core.report"
+
+[actions."agent.team.left".args]
+move = { type = "string", description = "The team's move, whose staging here goes too" }
+team = { type = "string", description = "The team, by its name here", required = true, x-link-cli = { position = 1 } }
+team-id = { type = "string", description = "The team's ID: refused when the team of this name has another", required = true }
+undo = { type = "boolean", description = "The move here didn't finish: what it put here goes, nothing kept" }
 
 [actions."agent.team.remove"]
 description = "Remove an agent from a team"
@@ -2301,7 +2351,7 @@ role = "secondary"
 output = "core.report"
 docs = "/agents/team#manage-members"
 next = ["agent.team.list"]
-fail = ["agent.agent.show", "core.module.list", "agent.team.list"]
+fail = ["agent.agent.show", "core.module.list", "agent.team.list", "box.box.run", "agent.team.move"]
 
 [actions."agent.team.remove".args]
 agent = false
@@ -2316,7 +2366,7 @@ role = "secondary"
 output = "core.report"
 docs = "/agents/team/move#its-folder-there"
 next = ["agent.team.list"]
-fail = ["agent.agent.show", "core.module.list"]
+fail = ["agent.agent.show", "core.module.list", "box.box.run", "agent.team.move"]
 
 [actions."agent.team.restore".args]
 cloud = { x-link-cli = { shared = "cloud" } }
@@ -2332,7 +2382,7 @@ role = "secondary"
 output = "teams-hosted-shown"
 docs = "/agents/team#manage-members"
 next = ["agent.team.list", "agent.team.add", "agent.team.remove", "agent.team.move", "agent.chat.send", "agent.team.start", "agent.team.stop", "agent.team.leave", "agent.team.backup", "agent.team.restore", "agent.team.delete"]
-fail = ["agent.team.list", "core.module.list"]
+fail = ["agent.team.list", "core.module.list", "box.box.start"]
 
 [actions."agent.team.show".args]
 cloud = { x-link-cli = { shared = "cloud" } }
@@ -2347,7 +2397,7 @@ role = "secondary"
 output = "core.report"
 docs = "/agents/team#its-file"
 next = ["agent.chat.send", "agent.team.show", "agent.team.stop"]
-fail = ["agent.model.set", "agent.team.list", "agent.agent.list"]
+fail = ["agent.model.set", "agent.team.list", "agent.agent.list", "box.box.start"]
 
 [actions."agent.team.start".args]
 cloud = { x-link-cli = { shared = "cloud" } }
@@ -2360,7 +2410,7 @@ role = "secondary"
 output = "core.report"
 docs = "/agents/more/interface/contract/team#standing-up-and-down"
 next = ["agent.team.show", "agent.team.start"]
-fail = ["agent.team.list", "agent.agent.list"]
+fail = ["agent.team.list", "agent.agent.list", "box.box.start"]
 
 [actions."agent.team.stop".args]
 cloud = { x-link-cli = { shared = "cloud" } }

@@ -2581,6 +2581,17 @@ properties.running = { type = "boolean", description = "Whether its agent runs h
 properties.write = { type = "array", items = { type = "string" }, description = "The folders of the shared folder it may write" }
 properties.read = { type = "array", items = { type = "string" }, description = "The folders of the shared folder it may only read" }
 
+[teams-boxed-listed]
+type = "object"
+description = "A team this machine moved whole to one of your boxes, as lnk agent team list prints it: its name and ID, the box that holds it, its members, and whether the box answers"
+required = ["name", "resource", "box", "members", "answering"]
+additionalProperties = false
+properties.name = { type = "string", description = "The team's name" }
+properties.resource = { type = "string", format = "link-id", x-link-kind = "group", description = "The team, by its ID, a group's" }
+properties.box = { type = "string", description = "The box that holds it, by the name you type for it" }
+properties.members = { type = "array", items = { type = "string" }, description = "Its members, by their names in it, as the box lists them, or as they left when it doesn't answer" }
+properties.answering = { type = "boolean", description = "Whether the box answered as the list was made" }
+
 [teams-hosted-listed]
 type = "object"
 description = "A team a cloud account hosting agents keeps, as lnk agent team list prints it"

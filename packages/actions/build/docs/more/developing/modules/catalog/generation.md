@@ -216,6 +216,17 @@ crate::cli::check_call(name, &arguments)?;
 A choice a fill gives at runtime, such as the scheduler's teammates,
 isn't in the declaration, so the program checks it.
 
+### Tool Call Bounds
+
+A whole number is the smallest Rust integer its bounds fit, so a value
+past that integer's width would fail as the struct reads it, naming the
+Rust type. `check_call` names each bounded whole number of its call, an
+argument or a list's items, and `link_actions::tools::check_arguments`
+compares each with its bound before reading the struct. A value past the
+integer is refused by the declared bound, as one inside it is, such as
+`scroll_amount: 99999 is above 50`. A whole number inside a choice is
+held by its type's reading.
+
 ### Next's Graph
 
 `NEXTS` is the module's Next graph: the module itself, as `lnk <id>`,

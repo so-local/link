@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use link_component::{Command, OptionDeclaration};
-use link_format::{Done, Out, Report, Table, WithinExt, sentence};
+use link_format::{Done, Exit, Foreign, Out, Report, Table, WithinExt, sentence};
 use serde::Serialize;
 
 use crate::{cli, registry::REGISTRY};
@@ -77,7 +77,11 @@ pub fn list(out: &mut Out, asked: &cli::VariableListArgs) -> Result<Done, Report
                 })
         });
     if !selected.is_empty() && !known {
-        return Err(Report::error(sentence!("That command isn't known.")));
+        return Err(Report::error(sentence!(
+            "{} isn't a command lnk knows.",
+            Foreign::new(&format!("lnk {selected}"))
+        ))
+        .exit(Exit::Usage));
     }
     let mut rows = variables(&commands, "", &selected);
     for module in REGISTRY.values() {

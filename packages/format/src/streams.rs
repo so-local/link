@@ -132,6 +132,43 @@ impl Terminal {
             .ok()
             .map(Terminal)
     }
+
+    /// Runs `asking` with this process's group in front of the terminal,
+    /// the one group the kernel lets read it: a program that put a child
+    /// of its own in front (a sandbox's proxy running its harness) is
+    /// otherwise stopped reading an answer. The group in front before is
+    /// put back after, and continued, in case it read while it waited.
+    pub(crate) fn in_front<T>(&mut self, asking: impl FnOnce(&mut File) -> T) -> T {
+        use std::os::fd::AsRawFd;
+        let fd = self.0.as_raw_fd();
+        // SAFETY: these only read process and terminal identity.
+        let (ours, theirs) = unsafe { (libc::getpgrp(), libc::tcgetpgrp(fd)) };
+        let moved = theirs > 1 && theirs != ours && put_in_front(fd, ours);
+        let asked = asking(&mut self.0);
+        if moved && put_in_front(fd, theirs) {
+            // SAFETY: the group was in front of this terminal, never 0 or 1.
+            unsafe { libc::kill(-theirs, libc::SIGCONT) };
+        }
+        asked
+    }
+}
+
+/// Puts `group` in front of the terminal `fd`, with SIGTTOU blocked on
+/// this thread, as a process behind it may only so; whether it moved.
+fn put_in_front(fd: std::os::fd::RawFd, group: libc::pid_t) -> bool {
+    // SAFETY: each signal set is initialized before use, and restored.
+    unsafe {
+        let mut blocked: libc::sigset_t = std::mem::zeroed();
+        let mut before: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut blocked);
+        libc::sigaddset(&mut blocked, libc::SIGTTOU);
+        if libc::pthread_sigmask(libc::SIG_BLOCK, &blocked, &mut before) != 0 {
+            return false;
+        }
+        let moved = libc::tcsetpgrp(fd, group) == 0;
+        libc::pthread_sigmask(libc::SIG_SETMASK, &before, std::ptr::null_mut());
+        moved
+    }
 }
 
 /// Stderr, for a child to write to in place of its stdout: its output is

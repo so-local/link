@@ -37,7 +37,7 @@ pub struct Flake {
 
 /// What an entry says when its failure wasn't kept: refused, since a
 /// session given the list starts from that line, and without it starts
-/// a hunt (Nov 17 2026: five entries said only this, and none was fixed).
+/// a hunt.
 const UNCAPTURED: &[&str] = &["not captured", "not kept"];
 
 /// What's wrong with `text`, a `flakes.toml`, when `packages` are its

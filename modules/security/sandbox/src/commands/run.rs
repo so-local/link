@@ -24,6 +24,9 @@ pub(crate) fn run_command(
 ) -> Result<Done, Report> {
     let opening = Opening::of(spec, fields, upstream, yes);
     flagless(&command)?;
+    // Refused here, before anything starts, as the proxy and the bridge
+    // it starts would refuse them out of sight.
+    link_sandbox::settings::read_from(&link_sandbox_proxy::wire::dir()?)?;
     let name = format!("run-{}", std::process::id());
     let with = with_fd.map(read_with).transpose()?;
     let mut opened = opening.opened(&name)?;

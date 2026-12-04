@@ -21,10 +21,12 @@ Reads: `plan/week.md`, `endurance/sessions.csv`, `strength/sets.csv`,
    targets. Average the days logged and name how many were logged.
 5. Body: weight average this week versus last, sleep average, resting
    heart rate trend, from `measurements.csv`.
-6. Judge: what went well (wins), what was a problem (missed sessions,
-   high RPE, pain, poor sleep, low protein), and one focus for next week.
-   Load check: if weekly distance rose more than 10% over last week or
-   more than one session had RPE 9 or higher, make next week lighter.
+6. Judge against their goal: what improved (paces, weights, records,
+   minutes), what held them back (missed sessions, poor sleep, low
+   protein), whether they are on track, and one focus for next week. If
+   load jumped (distance up more than 10%, or several sessions at RPE 9
+   or higher), say so with the numbers and ask how hard they want next
+   week.
 7. Append one row to `plan/reviews.csv`:
    `week_start,sessions_planned,sessions_done,training_load_note,wins,problems,next_focus`
    Shape: `<YYYY-MM-DD>,<count>,<count>,"<note>","<wins>","<problems>","<focus>"`

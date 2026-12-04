@@ -13,7 +13,8 @@ Reads: `profile.toml`, `team/notes.md`, `team/schedule.csv`,
    `team/notes.md`.
 2. Position Demands: write 3 to 6 short bullets from your knowledge of
    the sport and position: running volume and speeds, sprints and
-   changes of direction, contact, key skills, and injuries common to it.
+   changes of direction, contact, key skills, and the physical qualities
+   it rewards.
    Mark them as general, to be corrected by them or their coach.
 3. Goals: add rows to the Goals table with a measure and a target and
    date, for example minutes played, sprint time, a skill. Link a goal
@@ -24,7 +25,7 @@ Reads: `profile.toml`, `team/notes.md`, `team/schedule.csv`,
    Recurring
    practices: add each date for the next 4 weeks, ask before more.
 5. Training for the position: team sessions are the main work. Add at
-   most 2 sessions a week: lifting for strength and injury prevention,
+   most 2 sessions a week: lifting for strength and power,
    and sprint or conditioning work matching the demands. Never on the
    day before a game. In season keep volume low, off season build.
    Hand the plan to plan-week.

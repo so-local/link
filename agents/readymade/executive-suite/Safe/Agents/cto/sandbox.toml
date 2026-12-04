@@ -1,0 +1,20 @@
+# What cto may do on this machine: write its Home, its own instructions
+# and skills, and the company folder, and reach its model through its
+# proxy.
+schema = 1
+[files]
+write = [".", "instructions", "skills"]
+# Its repository's .git, so it commits. What's written there runs as
+# you the next time you run git: review a change's .git/hooks.
+write_dot_files = ["."]
+
+[internet]
+hosts = ["*"]
+
+[commands]
+# Its toolchains, so a build or a test run works.
+toolchains = ["shell", "git", "rust", "node", "python", "go", "jvm", "c"]
+
+# The team company's company folder, never its finance folder.
+[teams.company]
+write = ["company"]

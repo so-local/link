@@ -77,9 +77,18 @@ pub fn machine_args(spec: &Spec) -> anyhow::Result<Vec<String>> {
         spec.deadline.is_none_or(|d| d.get().as_secs() >= 30),
         "a Google Cloud deadline is at least 30 seconds"
     );
-    let disk_type = match spec.disk_type.as_str() {
-        "fast" => "pd-ssd",
-        _ => "pd-balanced",
+    let (machine, attached) = split_size(&spec.size)?;
+    let family = machine.split('-').next().unwrap_or_default();
+    let disk_type = match (HYPERDISK_ONLY.contains(&family), spec.disk_type.as_str()) {
+        (false, "fast") => "pd-ssd",
+        (false, _) => "pd-balanced",
+        (true, "fast") => {
+            return Err(link_format::refused(anyhow::anyhow!(
+                "a Google Cloud {} machine takes only Hyperdisk, which has no fast disk here: choose a balanced one",
+                link_format::clean(family)
+            )));
+        }
+        (true, _) => "hyperdisk-balanced",
     };
     let mut args = vec![
         "--boot-disk-size".to_string(),
@@ -110,7 +119,6 @@ pub fn machine_args(spec: &Spec) -> anyhow::Result<Vec<String>> {
             .map(String::from),
         );
     }
-    let (_, attached) = split_size(&spec.size)?;
     if let Some((accelerator, count)) = attached {
         args.extend([
             "--accelerator".to_string(),
@@ -131,6 +139,9 @@ const FAMILIES: &[&str] = &[
     "e2", "n4", "n2", "n2d", "t2d", "c4", "c3", "c3d", "c2", "c2d", "n1", "m3", "m1", "g2", "a2",
     "a3", "t2a", "c4a",
 ];
+/// Families whose machines take only Hyperdisk, never a persistent disk:
+/// Google Cloud refuses pd-balanced and pd-ssd on them.
+pub(super) const HYPERDISK_ONLY: &[&str] = &["n4", "n4a", "c4", "c4a", "c4d"];
 /// Families of arm64 machines.
 pub(super) const ARM: &[&str] = &["t2a", "c4a", "n4a"];
 
@@ -439,6 +450,24 @@ mod tests {
                 "pd-balanced"
             ]
         );
+        let axion = Spec {
+            size: "c4a-highcpu-1".into(),
+            ..Spec::default()
+        };
+        assert_eq!(
+            machine_args(&axion).unwrap()[..4],
+            [
+                "--boot-disk-size",
+                "20GB",
+                "--boot-disk-type",
+                "hyperdisk-balanced"
+            ]
+        );
+        let fast_axion = Spec {
+            disk_type: "fast".into(),
+            ..axion
+        };
+        assert!(machine_args(&fast_axion).is_err());
         assert_eq!(image_gb(&serde_json::json!({"diskSizeGb": "50"})), Some(50));
         assert_eq!(image_gb(&serde_json::json!({"diskSizeGb": 10})), Some(10));
         assert_eq!(image_gb(&serde_json::json!({})), None);

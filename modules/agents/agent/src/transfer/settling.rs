@@ -75,7 +75,8 @@ pub fn arrived(mut model: Model, role: Role) -> Option<Model> {
 /// `[commands]` named by a path or `*`, since the machine it came from
 /// wrote it; none, Link's. Its teams' shared folders (`[teams]`) are
 /// derived again here, given or come, by `teams` ([`TeamGrant`]): only a
-/// team this machine keeps the member of. With what's left out, each as
+/// team this machine keeps the member of, and a team's folder `came` alone
+/// reaches beyond what was given is left out. With what's left out, each as
 /// `lnk agent permission add` takes it (`--internet.tcp github.com:22`), or `team <name>`.
 pub fn settle_sandbox(
     given: Option<&Sandbox>,
@@ -86,7 +87,16 @@ pub fn settle_sandbox(
     if let Some(given) = given {
         let mut kept = given.clone();
         kept.spec.teams = derive_teams(&given.spec.teams, true, teams).0;
-        return (Some(kept), Vec::new());
+        // A team's folder the stream alone says it reaches, beyond what
+        // was given, is left out and said, as with no grant given.
+        let left_out = came
+            .map(|came| &came.spec.teams)
+            .into_iter()
+            .flatten()
+            .filter(|(team, grant)| !grant.is_empty() && !kept.spec.teams.contains_key(*team))
+            .map(|(team, _)| format!("team {team}"))
+            .collect();
+        return (Some(kept), left_out);
     }
     if let Some(here) = here {
         return (Some(here.clone()), Vec::new());

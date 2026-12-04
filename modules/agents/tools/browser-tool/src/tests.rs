@@ -255,6 +255,27 @@ fn the_browser_runs_without_extensions_or_the_systems_keychain() {
     }
 }
 
+/// A page's request to a link-local address, where a cloud's metadata
+/// service answers, goes to the sandbox's proxy, which refuses it and
+/// pauses the browser's network: Chromium would skip the proxy for it by
+/// itself. Loopback still skips the proxy, to meet the sandbox's wall.
+#[test]
+fn only_loopback_skips_the_browsers_proxy() {
+    let args = browser(&[]).argv(Path::new("/opt/chromium/chrome"));
+    let bypass = args
+        .iter()
+        .find_map(|a| a.strip_prefix("--proxy-bypass-list="))
+        .unwrap_or_else(|| panic!("no --proxy-bypass-list: {args:?}"));
+    let rules: Vec<&str> = bypass.split(';').collect();
+    assert_eq!(rules[0], "<-loopback>", "{bypass}");
+    assert!(rules.contains(&"127.0.0.1/8") && rules.contains(&"localhost"));
+    assert!(
+        !rules
+            .iter()
+            .any(|r| r.starts_with("169.254") || r.contains("fe80"))
+    );
+}
+
 /// The browser's crash reporter writes in its profile, the one folder
 /// its sandbox lets it write, never the folder under the home Google
 /// Chrome picks by itself.

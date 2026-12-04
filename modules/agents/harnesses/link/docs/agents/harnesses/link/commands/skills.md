@@ -51,6 +51,6 @@ others, it's answered by the model.
 ### Where it's offered
 
 It writes with its file tool, so it's offered only to an agent whose
-file tool is on (`[tool.file] enabled`, on in Link's specification) and whose sandbox file lets it write `skills/` by name, as Link's
+file tool is on (`[tool.file] enabled`, off in Link's specification, which [`lnk agent tool add file`](../../../../../../../agent/docs/agents/README.md#tools) turns on) and whose sandbox file lets it write `skills/` by name, as Link's
 does by default ([`lnk agent permission add --files.write skills`](../../../../../../../agent/docs/tooling/sandbox/permissions/README.md#choose-what-your-agent-can-reach) names it again where it was taken away). Elsewhere `/skill:write` is text for the model,
 and `/help` doesn't name it.

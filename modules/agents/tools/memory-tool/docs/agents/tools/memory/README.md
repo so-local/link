@@ -184,6 +184,16 @@ team's, a stranger's, a webhook's, and a subagent's conversations never
 see the notes, since a note saved from text someone else wrote could
 otherwise steer every later answer.
 
+#### Who May Save a Note
+
+Once others may message your agent, `remember` saves a note only in
+your own conversation, answering a message of yours. It refuses a
+teammate's, a team's, a subagent's, and a stranger's conversation, and
+it refuses a message that one of them set off, such as a schedule a
+teammate's message made, which keeps a member's standing when it fires.
+It also refuses a call whose harness names no conversation or no
+standing. The agent then tells you the fact in its answer instead.
+
 #### Notes Across Conversations
 
 Conversation history and saved notes are separate. A fact repeated in

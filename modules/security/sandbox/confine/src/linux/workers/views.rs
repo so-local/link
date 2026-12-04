@@ -267,7 +267,9 @@ pub(super) fn mapped(source: File, at: &Path, mapping: Option<&File>) -> anyhow:
     Ok(())
 }
 
-pub(super) fn empty_home(at: &Path, account: &Account) -> anyhow::Result<()> {
+/// An empty folder at `at` of the worker's alone (0700): its home, or
+/// what covers one of the controller's own folders ([`covers`]).
+pub(super) fn empty(at: &Path, account: &Account) -> anyhow::Result<()> {
     use std::os::unix::ffi::OsStrExt;
     std::fs::create_dir(at)?;
     let path = CString::new(at.as_os_str().as_bytes())?;
@@ -286,15 +288,51 @@ pub(super) fn empty_home(at: &Path, account: &Account) -> anyhow::Result<()> {
                 options.as_ptr().cast(),
             )
         } == 0,
-        "creating the worker's empty home: {}",
+        "creating an empty folder of the worker's: {}",
         std::io::Error::last_os_error()
     );
     Ok(())
 }
 
+/// The folders bubblewrap's `--tmpfs` in `argv` covers that are the
+/// controller's own, in order: each but the folders every program shares
+/// fresh ([`crate::system::LINUX_EPHEMERAL`]) and the system's own covers
+/// (`/etc`, root's `/sys` and other programs' sockets). Rootless, a cover
+/// is the controller's and the program writes in it (the runtime folder's
+/// locks among what it makes); a worker stands in for the controller, so
+/// each is an empty folder of the worker's ([`empty`]), never root's.
+pub(super) fn covers(argv: &[String]) -> Vec<PathBuf> {
+    let system = |path: &str| {
+        shared(path)
+            || path == crate::system::LINUX_ETC
+            || crate::system::LINUX_ROOT_ONLY.contains(&path)
+            || crate::system::LINUX_SYSTEM_SOCKETS.contains(&path)
+    };
+    let mut covers: Vec<PathBuf> = Vec::new();
+    for pair in argv.windows(2) {
+        if pair[0] == "--tmpfs"
+            && !system(&pair[1])
+            && !covers.iter().any(|c| *c == Path::new(&pair[1]))
+        {
+            covers.push(PathBuf::from(&pair[1]));
+        }
+    }
+    covers
+}
+
+/// Whether `path` is a folder every program in the sandbox writes, fresh
+/// ([`crate::system::LINUX_EPHEMERAL`]'s `--tmpfs`).
+fn shared(path: &str) -> bool {
+    crate::system::LINUX_EPHEMERAL
+        .iter()
+        .any(|dir| dir.flag == "--tmpfs" && dir.at == path)
+}
+
 /// Create traversable synthetic parents before binds. `--dir` never changes
 /// the permissions of an existing directory, including a mounted state inode.
-pub(super) fn directories(argv: &[String], home: Option<(&Path, &Path)>) -> Vec<String> {
+/// Each of `covers`, a controller's folder bubblewrap would cover with
+/// root's tmpfs, is bound from its view, an empty folder of the worker's.
+pub(super) fn directories(argv: &[String], covers: &[(PathBuf, PathBuf)]) -> Vec<String> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < argv.len() {
@@ -307,9 +345,9 @@ pub(super) fn directories(argv: &[String], home: Option<(&Path, &Path)>) -> Vec<
             i += 3;
         } else if argv[i] == "--tmpfs" {
             let path = Path::new(&argv[i + 1]);
-            if let Some((original, view)) = home.filter(|(original, _)| *original == path) {
+            if let Some((original, view)) = covers.iter().find(|(original, _)| original == path) {
                 // A bind's missing parent is made 0700, root's: the
-                // worker couldn't cross it into its home.
+                // worker couldn't cross it into its folder.
                 parents(original, &mut out);
                 out.extend([
                     "--bind".into(),
@@ -317,10 +355,7 @@ pub(super) fn directories(argv: &[String], home: Option<(&Path, &Path)>) -> Vec<
                     original.display().to_string(),
                 ]);
             } else {
-                if matches!(
-                    path.to_str(),
-                    Some("/tmp" | "/var/tmp" | "/dev/shm" | "/run")
-                ) {
+                if shared(&argv[i + 1]) {
                     out.extend(["--perms".into(), "1777".into()]);
                 }
                 out.extend_from_slice(&argv[i..i + 2]);
@@ -375,6 +410,62 @@ mod tests {
         assert!(source(&temp.join("parent/state")).is_err());
     }
 
+    /// Rootless, a folder bubblewrap covers is the controller's, so the
+    /// program makes its locks in Link's runtime folder: a worker gets
+    /// each such cover as an empty folder of its own, never root's, while
+    /// the folders every program shares stay fresh and open to all, and
+    /// the system's covers stay root's.
+    #[test]
+    fn a_controllers_covered_folders_are_the_workers_own() {
+        let argv = [
+            "bwrap",
+            "--tmpfs",
+            "/run",
+            "--tmpfs",
+            "/etc",
+            "--tmpfs",
+            "/sys/kernel",
+            "--tmpfs",
+            "/run/user/1000/lnk",
+            "--tmpfs",
+            "/home/c/.lnk/safe",
+        ]
+        .map(str::to_string);
+        let covered = covers(&argv);
+        assert_eq!(
+            covered,
+            [
+                PathBuf::from("/run/user/1000/lnk"),
+                PathBuf::from("/home/c/.lnk/safe")
+            ]
+        );
+        let views: Vec<_> = covered
+            .into_iter()
+            .enumerate()
+            .map(|(n, c)| (c, PathBuf::from(format!("/runtime/empty-{n}"))))
+            .collect();
+        let args = directories(&argv, &views);
+        let has = |want: &[&str]| args.windows(want.len()).any(|w| w == want);
+        assert!(has(&["--perms", "1777", "--tmpfs", "/run"]), "{args:?}");
+        assert!(
+            has(&["--tmpfs", "/etc"]) && has(&["--tmpfs", "/sys/kernel"]),
+            "{args:?}"
+        );
+        assert!(
+            has(&["--perms", "0755", "--dir", "/run/user/1000"]),
+            "{args:?}"
+        );
+        assert!(
+            has(&["--bind", "/runtime/empty-0", "/run/user/1000/lnk"]),
+            "{args:?}"
+        );
+        assert!(
+            has(&["--bind", "/runtime/empty-1", "/home/c/.lnk/safe"]),
+            "{args:?}"
+        );
+        assert!(!has(&["--tmpfs", "/run/user/1000/lnk"]), "{args:?}");
+    }
+
     #[test]
     fn synthetic_parents_are_created_before_binds_without_chmod() {
         let argv = [
@@ -388,7 +479,7 @@ mod tests {
         .map(str::to_string);
         let args = directories(
             &argv,
-            Some((Path::new("/home/c"), Path::new("/runtime/home"))),
+            &[(PathBuf::from("/home/c"), PathBuf::from("/runtime/home"))],
         );
         assert_eq!(
             args,

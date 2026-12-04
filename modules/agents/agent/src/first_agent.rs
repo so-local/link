@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use anyhow::Context;
-use link_archive::{Adopted, Missing, Replaced, Running, ThingFolders};
+use link_archive::{Adopted, Carried, Missing, Running, ThingFolders};
 
 include!(concat!(env!("OUT_DIR"), "/first_agent.rs"));
 
@@ -78,7 +78,7 @@ impl link_archive::Owner for Answers {
     fn running(&self, _: &ThingFolders) -> anyhow::Result<Option<Running>> {
         Ok(None)
     }
-    fn carry(&self, folders: &ThingFolders, _: &Path) -> anyhow::Result<Vec<Replaced>> {
+    fn carry(&self, folders: &ThingFolders, _: &Path) -> anyhow::Result<Carried> {
         anyhow::bail!("{} is being imported, not exported", folders.name)
     }
     fn missing(&self, folders: &ThingFolders) -> anyhow::Result<Vec<Missing>> {
@@ -91,10 +91,16 @@ impl link_archive::Owner for Answers {
             })
             .collect())
     }
-    fn adopt(&self, folders: &ThingFolders, was: &str) -> anyhow::Result<Adopted> {
+    fn adopt(
+        &self,
+        folders: &ThingFolders,
+        was: &str,
+        with: &std::collections::BTreeMap<String, String>,
+    ) -> anyhow::Result<Adopted> {
         let adopted = crate::archives::adopt(&link_archive_contract::Adopt {
             thing: thing(folders),
             was: was.into(),
+            with: with.clone(),
         })?;
         Ok(Adopted {
             notes: adopted.notes,
