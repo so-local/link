@@ -5,7 +5,8 @@
 //! line with a value; a TOML file holds only empty strings, zeros, `false`
 //! and empty lists. Reference data a skill reads sits beside the skill,
 //! and a Home's guides (`readymades.toml`) describe its files. Each
-//! readymade agent's tools are the ones `readymades.toml` pins.
+//! readymade agent's tools are the ones `readymades.toml` pins, and each
+//! archive folder carries the workspace's license files, unchanged.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -26,6 +27,9 @@ pub struct Rules {
     pub guides: Vec<String>,
     /// Each agent's settings folder in an archive.
     pub settings: String,
+    /// The workspace's license files, from its root, each copied into
+    /// every archive folder.
+    pub licenses: Vec<String>,
     /// Each readymade agent's tools, by its name.
     pub tools: BTreeMap<String, Tools>,
 }
@@ -102,6 +106,41 @@ pub fn tool_problems(root: &Path, rules: &Path) -> Vec<String> {
         found.push(format!(
             "{name}: pinned in readymades.toml, and no readymade has it"
         ));
+    }
+    found
+}
+
+/// Every readymade archive folder under the workspace's `root` that
+/// lacks one of the license files `rules` (a `readymades.toml`) names, or
+/// holds one that isn't the workspace's own: none when each carries them.
+pub fn license_problems(root: &Path, rules: &Path) -> Vec<String> {
+    let rules = match read_rules(rules) {
+        Ok(rules) => rules,
+        Err(err) => return vec![err],
+    };
+    let mut found = Vec::new();
+    for license in &rules.licenses {
+        let Ok(own) = std::fs::read(root.join(license)) else {
+            found.push(format!("{license} isn't at the workspace's root"));
+            continue;
+        };
+        for archive in folders(&root.join(&rules.archives)) {
+            if !archive.join("archive.toml").is_file() {
+                continue;
+            }
+            let copy = archive.join(license);
+            match std::fs::read(&copy) {
+                Ok(bytes) if bytes == own => {}
+                Ok(_) => found.push(format!(
+                    "{} isn't the workspace's {license}: copy it again",
+                    copy.display()
+                )),
+                Err(_) => found.push(format!(
+                    "{} is missing: copy the workspace's {license} there",
+                    copy.display()
+                )),
+            }
+        }
     }
     found
 }

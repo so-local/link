@@ -9,8 +9,8 @@ for. It never reads a variable's value, so it shows nothing private.
 Alone, `lnk variable list` lists every command's variables, from the
 core and this build's modules. Pass command words to narrow the list to
 one command, with the variables of the program and the commands above it
-included. An unknown command is refused, and `--json` gives an array of
-entries with `name`, `command`, and `about`.
+included. An unknown command is refused, naming it, and `--json` gives
+an array of entries with `name`, `command`, and `about`.
 
 ```sh
 lnk variable list

@@ -11,8 +11,9 @@ use link_core::answers::Question;
 use serde::{Deserialize, Serialize};
 
 /// A thing and its folders, each by the key of the location it's a
-/// folder of (`"link.agent-settings"`): where it is here, or where an
-/// import staged it.
+/// folder of (`"link.agent-settings"`), or its file where its kind keeps
+/// each thing there as one (`"link.team-specs"`): where it is here, or
+/// where an import staged it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Thing {
@@ -66,19 +67,26 @@ pub struct Carry {
 }
 
 /// [`CARRY`]'s answer: each file of the thing carried in place of its
-/// own, or left out; none when its files go as they are.
+/// own, or left out, none when its files go as they are; and the other
+/// things it brings along, which the archive carries with it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Carried {
     #[serde(default)]
     pub replaced: Vec<Replaced>,
+    /// Each thing it brings along, by its owner's own label for it (a
+    /// team's member by its name on the team): its selection,
+    /// `agent.ceo`.
+    #[serde(default)]
+    pub with: BTreeMap<String, String>,
 }
 
 /// One file carried in place of another, or left out.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Replaced {
-    /// The thing's file, absolute, inside one of its folders.
+    /// The thing's file, absolute, inside one of its folders, or the one
+    /// file it is where its kind keeps each thing there as one.
     pub file: PathBuf,
     /// What goes in its place, absolute, inside the staging folder; none
     /// to leave it out.
@@ -119,6 +127,10 @@ pub struct Adopt {
     pub thing: Thing,
     /// Its name in the archive.
     pub was: String,
+    /// The name each thing it brought along took here, by the label its
+    /// export gave it: each is adopted before it.
+    #[serde(default)]
+    pub with: BTreeMap<String, String>,
 }
 
 /// [`ADOPT`]'s answer.
@@ -150,14 +162,11 @@ mod tests {
 
     #[test]
     fn each_question_reads_its_protocol() {
-        for protocol in [
-            CHECK.protocol(),
-            RUNNING.protocol(),
-            CARRY.protocol(),
-            MISSING.protocol(),
-            ADOPT.protocol(),
-        ] {
+        for protocol in [CHECK.protocol(), RUNNING.protocol(), MISSING.protocol()] {
             assert_eq!(protocol.current, 1);
+        }
+        for protocol in [CARRY.protocol(), ADOPT.protocol()] {
+            assert_eq!(protocol.current, 2);
         }
         assert_eq!(QUESTIONS[0], "archive.check");
     }

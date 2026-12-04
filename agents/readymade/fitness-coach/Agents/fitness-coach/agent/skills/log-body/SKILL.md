@@ -17,8 +17,9 @@ Reads: `body/measurements.csv`, `nutrition/targets.md`. Writes:
 3. Set `weight_kg` in `profile.toml` to the newest weight.
 4. Trends: weight is noisy, so compare the average of the last 7 rows
    with the average of the 7 before. A resting heart rate 5 bpm or more
-   above their usual for three days, or sleep under 6 hours three days
-   in a row, means rest: say so and ease the next hard session.
+   above their usual for three days, or sleep an hour or more under
+   their usual three days in a row, is fatigue: say so with the numbers, and ask how they want
+   the next hard session.
 5. If weight moved 2 kg or more since `weight_kg_used` in `targets.md`,
    suggest the nutrition-targets skill.
 

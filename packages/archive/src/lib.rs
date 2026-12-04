@@ -29,7 +29,7 @@ pub use export::{Exported, default_name, everything, export};
 pub use import::{Imported, ImportedThing, import};
 pub use limits::{Limits, limits};
 pub use manifest::{Manifest, Thing};
-pub use owner::{Adopted, Missing, Owner, Owners, Replaced, Running, ThingFolders};
+pub use owner::{Adopted, Carried, Missing, Owner, Owners, Replaced, Running, ThingFolders};
 pub use packing::pack;
 pub use reading::{Folder, Staged, StagedThing, read_manifest, stage};
 pub use selection::{Pick, Selection, parse_picks};
@@ -62,15 +62,16 @@ impl Roots {
         link_files::layout::Hidden::ArchiveStaging.at(&self.hidden)
     }
 
-    /// The folder of thing `name` in state location `entry`.
-    fn folder(&self, entry: link_files::layout::map::Entry, name: &str) -> std::path::PathBuf {
+    /// The folder of thing `name` in state location `entry`, or its file
+    /// where its kind keeps each thing there as one ([`Location::file`]).
+    fn folder(&self, location: &Location, name: &str) -> std::path::PathBuf {
         use link_files::layout::map::Entry;
-        match entry {
+        match location.entry {
             Entry::Link => self.link.clone(),
             Entry::Home(home) => home.at(&self.link),
             Entry::Hidden(hidden) => hidden.at(&self.hidden),
         }
-        .join(name)
+        .join(location.thing(name))
     }
 
     /// Whether `name` is taken here for owner `word`: any of its folders,
@@ -80,6 +81,46 @@ impl Roots {
             .iter()
             .any(|folder| folder.symlink_metadata().is_ok())
     }
+}
+
+/// One of a kind's state locations: its part, its location, and whether
+/// each thing there is one file, `<name>.toml`, rather than a folder.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Location {
+    pub part: link_files::layout::Part,
+    pub entry: link_files::layout::map::Entry,
+    pub file: bool,
+    /// Whether a thing may have no folder here: its data, which a thing
+    /// that never ran has none of, or any folder of a kind whose things
+    /// are each a file, which is the thing (a team made with no folder).
+    pub optional: bool,
+}
+
+impl Location {
+    /// Thing `name`'s folder's name there, or its file's.
+    pub fn thing(&self, name: &str) -> String {
+        match self.file {
+            true => link_files::layout::thing_file(name),
+            false => name.to_string(),
+        }
+    }
+}
+
+/// Owner `word`'s state locations, those under `~/Link` first.
+pub(crate) fn locations(word: &str) -> Vec<Location> {
+    let files = link_files::layout::owners()
+        .get(word)
+        .map(|owner| owner.files.clone())
+        .unwrap_or_default();
+    link_files::layout::state_locations(word)
+        .into_iter()
+        .map(|(part, entry)| Location {
+            part,
+            entry,
+            file: files.contains(&part),
+            optional: !part.in_link() || (!files.is_empty() && !files.contains(&part)),
+        })
+        .collect()
 }
 
 /// Where state location `entry` is in an archive, as a new machine lays

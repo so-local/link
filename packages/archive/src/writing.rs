@@ -130,6 +130,26 @@ impl<W: Write> Writer<W> {
         Ok(bytes)
     }
 
+    /// Thing file `from`, at `at`: the one file a thing is where its kind
+    /// keeps it as one, or what `replaced` carries in its place, never
+    /// read through a link. Returns its bytes.
+    pub fn file_replacing(
+        &mut self,
+        at: &str,
+        from: &Path,
+        replaced: &[Replaced],
+    ) -> anyhow::Result<u64> {
+        self.entry(at)?;
+        let read = replaced
+            .iter()
+            .find(|r| r.file == from)
+            .and_then(|r| r.with.as_deref())
+            .unwrap_or(from);
+        let file =
+            open_unlinked_file(read).with_context(|| format!("reading {}", read.display()))?;
+        self.plain(at, file, read)
+    }
+
     /// Plain file `file`, read from `shown`, at `child`: refused when it
     /// has a second name (a hard link) or isn't a plain file, or past
     /// the archive's size. Returns its bytes.

@@ -1,9 +1,10 @@
 //! Actual parser validation: values on all references, complete argv on runnable examples.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::LazyLock;
 
-use clap::{Arg, Command, builder::StringValueParser, error::ErrorKind};
+use clap::{Arg, Command, builder::StringValueParser, error::ErrorKind, parser::ValueSource};
 use link_docs_check::{Finding, Tree, fail};
 
 use link_docs_check::examples;
@@ -203,11 +204,23 @@ fn field_flags_taken(program: &Command, argv: Vec<String>) -> Vec<String> {
     else {
         return argv;
     };
-    let Some(binding) = crate::references::kinds::kinds()
-        .into_iter()
-        .find(|k| k.kind.kind == kind)
-        .map(|k| (k.binding)())
-    else {
+    // Each kind's binding is made once a thread: its shape is the costly part.
+    thread_local! {
+        static BINDINGS: std::cell::RefCell<std::collections::BTreeMap<String, Option<std::rc::Rc<link_spec::Binding>>>> =
+            const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+    }
+    let binding = BINDINGS.with_borrow_mut(|bindings| {
+        bindings
+            .entry(kind.clone())
+            .or_insert_with(|| {
+                crate::references::kinds::kinds()
+                    .into_iter()
+                    .find(|k| k.kind.kind == kind)
+                    .map(|k| std::rc::Rc::new((k.binding)()))
+            })
+            .clone()
+    });
+    let Some(binding) = binding else {
         return argv;
     };
     match link_spec::split(
@@ -221,6 +234,22 @@ fn field_flags_taken(program: &Command, argv: Vec<String>) -> Vec<String> {
             .collect(),
         Err(_) => argv,
     }
+}
+
+/// `argv` read by `program` prepared as a documentation check reads it:
+/// one of [`PROGRAMS`] prepared once a process, any other each time.
+fn matches(program: &Command, argv: &[String]) -> Result<clap::ArgMatches, clap::Error> {
+    static PREPARED: std::sync::Mutex<Vec<Option<Command>>> = std::sync::Mutex::new(Vec::new());
+    let Some(index) = PROGRAMS.iter().position(|p| std::ptr::eq(p, program)) else {
+        return prepare(program.clone()).try_get_matches_from(argv);
+    };
+    let mut prepared = PREPARED.lock().unwrap_or_else(|e| e.into_inner());
+    if prepared.len() <= index {
+        prepared.resize(index + 1, None);
+    }
+    prepared[index]
+        .get_or_insert_with(|| prepare(program.clone()))
+        .try_get_matches_from_mut(argv)
 }
 
 fn invocation(programs: &[Command], example: &examples::Example) -> Vec<String> {
@@ -278,7 +307,7 @@ fn invocation(programs: &[Command], example: &examples::Example) -> Vec<String> 
     let argv = field_flags_taken(program, argv);
     let mut wrong = values(program, &argv);
     if example.complete {
-        let error = match prepare(program.clone()).try_get_matches_from(&argv) {
+        let error = match matches(program, &argv) {
             Err(error)
                 if matches!(
                     error.kind(),
@@ -314,12 +343,113 @@ fn programs() -> Vec<Command> {
         .collect()
 }
 
+/// Every program's parser, built once a process.
+static PROGRAMS: LazyLock<Vec<Command>> = LazyLock::new(programs);
+
+/// A complete command line as the real parser reads it: the words naming
+/// its command after `lnk`, and every flag it gives by its long name,
+/// its runtime flags apart from its spec field flags.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Read {
+    pub words: Vec<String>,
+    pub runtime: BTreeSet<String>,
+    pub fields: BTreeSet<String>,
+}
+
+/// `argv`, `lnk` and its words, read as a runnable example is: `Ok(None)`
+/// where no parser here reads it (another program, a help or version
+/// query, or a command word made at run time), and `Err` saying why the
+/// parser refuses it. A word holding `$` is a value made at run time.
+pub fn read(argv: &[String]) -> Result<Option<Read>, String> {
+    read_with(&PROGRAMS, argv)
+}
+
+fn read_with(programs: &[Command], argv: &[String]) -> Result<Option<Read>, String> {
+    let example = examples::Example {
+        argv: argv.to_vec(),
+        complete: true,
+        reject: false,
+    };
+    let wrong = invocation(programs, &example);
+    if !wrong.is_empty() {
+        return Err(wrong.join("; "));
+    }
+    let Some(group) = argv.get(1).filter(|group| !template(group)) else {
+        return Ok(None);
+    };
+    let Some(program) = programs.iter().find(|program| {
+        program
+            .find_subcommand(group)
+            .is_some_and(|c| !c.is_hide_set())
+    }) else {
+        return Ok(None);
+    };
+    // The field flags are those the entry takes out before clap reads
+    // the rest.
+    let rest = field_flags_taken(program, argv.to_vec());
+    let named = |words: &[String]| -> Vec<String> {
+        words
+            .iter()
+            .take_while(|word| word.as_str() != "--")
+            .filter_map(|word| word.strip_prefix("--"))
+            .filter(|word| !word.is_empty())
+            .map(|word| {
+                word.split_once('=')
+                    .map_or(word, |(name, _)| name)
+                    .to_string()
+            })
+            .collect()
+    };
+    let mut kept = named(&rest);
+    let mut found = Read::default();
+    for flag in named(argv) {
+        match kept.iter().position(|k| *k == flag) {
+            Some(at) => {
+                kept.remove(at);
+            }
+            None => {
+                found.fields.insert(flag);
+            }
+        }
+    }
+    let Ok(matches) = matches(program, &rest) else {
+        // A help or version query, which runs no command.
+        return Ok(None);
+    };
+    let mut command = program;
+    let mut at = &matches;
+    loop {
+        // An argument group's id is among them, and names no flag.
+        for id in at.ids() {
+            let Some(long) = command
+                .get_arguments()
+                .find(|arg| arg.get_id() == id)
+                .and_then(Arg::get_long)
+            else {
+                continue;
+            };
+            if at.value_source(id.as_str()) == Some(ValueSource::CommandLine) {
+                found.runtime.insert(long.to_string());
+            }
+        }
+        let Some((name, below)) = at.subcommand() else {
+            break;
+        };
+        let Some(child) = command.find_subcommand(name) else {
+            break;
+        };
+        found.words.push(name.to_string());
+        command = child;
+        at = below;
+    }
+    Ok(Some(found))
+}
+
 /// A complete shell example must parse; an inline fragment still checks every literal value it supplies.
 pub fn check(tree: &Tree, file: &Path, text: &str) -> Vec<Finding> {
     if !tree.is_doc(file) {
         return Vec::new();
     }
-    static PROGRAMS: LazyLock<Vec<Command>> = LazyLock::new(programs);
     match examples::read(text) {
         Ok(examples) => examples
             .iter()
@@ -404,6 +534,32 @@ mod tests {
         assert!(failures("`lnk test run <target> --port <port>`").is_empty());
         assert!(failures("`lnk try execute x -vvp443 --json`").is_empty());
         assert!(failures("`lnk test run x -p=443 --listen 443`").is_empty());
+    }
+
+    /// A command line read whole names its command's words and the long
+    /// name of each flag it gives, by alias or short letter too, and a
+    /// refused or foreign line says so.
+    #[test]
+    fn a_read_line_names_its_command_and_the_flags_it_gives() {
+        let argv = |line: &str| -> Vec<String> { line.split(' ').map(str::to_string).collect() };
+        let read = read_with(
+            &fixture(),
+            &argv("lnk try execute x -vP 443 --json --mode $m"),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(read.words, ["test", "run"]);
+        assert_eq!(
+            read.runtime.into_iter().collect::<Vec<_>>(),
+            ["json", "mode", "port"]
+        );
+        let bare = read_with(&fixture(), &argv("lnk test run x"))
+            .unwrap()
+            .unwrap();
+        assert!(bare.runtime.is_empty() && bare.fields.is_empty());
+        assert!(read_with(&fixture(), &argv("lnk test run x --nope")).is_err());
+        assert!(read_with(&fixture(), &argv("lnk test run x --port 0")).is_err());
+        assert_eq!(read_with(&fixture(), &argv("lnk $group run")), Ok(None));
     }
 
     #[test]

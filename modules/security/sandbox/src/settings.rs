@@ -4,8 +4,8 @@
 //! sandbox reaches; what they leave out is Link's, the file this module
 //! comes with (`defaults.toml`), never a constant.
 
-use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, OnceLock};
+use std::path::Path;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use anyhow::ensure;
@@ -59,57 +59,37 @@ const ASK_WAIT_MAX: Duration = Duration::from_secs(24 * 60 * 60);
 /// seconds the next shared tool's hub waits for the last one to end.
 const TOOL_STOP_MAX: Duration = Duration::from_secs(2);
 
-/// The folder the settings are read from, when set ([`read_from`]).
-static DIR: OnceLock<PathBuf> = OnceLock::new();
+/// This process's settings, once read ([`read_from`]).
+static SETTINGS: OnceLock<Settings> = OnceLock::new();
 
-/// Reads this process's settings from `dir` (Link's `sandbox/`, as handed
-/// to a proxy or a shared tool's hub), not from the `HOME` it runs with:
-/// a proxy runs with its harness's, a folder the harness writes. Call
-/// before the first [`get`]; a later call changes nothing.
-pub fn read_from(dir: &Path) {
-    let _ = DIR.set(dir.to_path_buf());
+/// Reads this process's settings from `dir` (Link's `sandboxes/`, as
+/// handed to a proxy, the bridge or a shared tool's hub), not from the
+/// `HOME` it runs with: a proxy runs with its harness's, a folder the
+/// harness writes. Yours that can't be read (one naming no `schema`, a
+/// key Link doesn't know, a value out of range) are refused, naming the
+/// file, and Link's are never used in their place. Call before the first
+/// [`get`]; a later call returns those first read.
+pub fn read_from(dir: &Path) -> anyhow::Result<&'static Settings> {
+    if let Some(read) = SETTINGS.get() {
+        return Ok(read);
+    }
+    let read = load(dir)?;
+    Ok(SETTINGS.get_or_init(|| read))
 }
 
-/// Why yours couldn't be read, when Link's are used instead: for the
-/// command to say once it ends.
-static PROBLEM: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-
-/// Why yours couldn't be read, if they were tried and couldn't be.
-pub fn problem() -> Option<&'static str> {
-    PROBLEM.get().map(String::as_str)
-}
-
-/// This process's settings, read once: yours over Link's, or Link's
-/// alone, said, when yours can't be read.
+/// This process's settings, as [`read_from`] read them: every process
+/// that runs a sandbox's questions or tools reads them first. One that
+/// read none, a unit test's, runs on Link's.
 pub fn get() -> &'static Settings {
-    static SETTINGS: LazyLock<Settings> = LazyLock::new(|| load(DIR.get()));
-    &SETTINGS
+    SETTINGS.get_or_init(|| resolve(Written::default()).expect("Link's sandbox settings read"))
 }
 
-/// The settings in `dir`, else in Link's settings as `HOME` finds them:
-/// yours over Link's, or Link's alone, said, when yours can't be read.
-fn load(dir: Option<&PathBuf>) -> Settings {
-    let dir = match dir {
-        Some(dir) => Ok(dir.clone()),
-        None => link_files::layout::Hidden::Sandboxes.try_path(),
-    };
-    let yours = dir.map(|dir| dir.join("settings.toml")).and_then(|path| {
-        match std::fs::read_to_string(&path) {
-            Ok(text) => Ok(Some((path, text))),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(err) => Err(err).within(format!("reading {}", path.display())),
-        }
-    });
-    let read = yours.and_then(|yours| match yours {
-        Some((path, text)) => link_files::saved::parse::<Written>(&text)
-            .and_then(resolve)
-            .within(format!("in {}", path.display())),
-        None => resolve(Written::default()),
-    });
-    read.unwrap_or_else(|err| {
-        let _ = PROBLEM.set(format!("{err:#}"));
-        resolve(Written::default()).expect("Link's sandbox settings read")
-    })
+/// The settings in `dir`: yours over Link's, Link's alone when you have
+/// none, refused when yours can't be read.
+fn load(dir: &Path) -> anyhow::Result<Settings> {
+    let path = dir.join("settings.toml");
+    let yours = link_files::saved::read::<Written>(&path)?;
+    resolve(yours).within(format!("in {}", path.display()))
 }
 
 link_files::specification!(Written, include_str!("settings.schema.toml"));
@@ -212,7 +192,20 @@ mod tests {
     #[test]
     fn read_from_the_folder_handed_in() {
         let dir = link_test_kit::TempDir::new("settings");
+        assert_eq!(load(&dir).unwrap(), resolve(Written::default()).unwrap());
         std::fs::write(dir.join("settings.toml"), "schema = 1\ntool_sessions = 3\n").unwrap();
-        assert_eq!(load(Some(&dir.to_path_buf())).tool_sessions, 3);
+        assert_eq!(load(&dir).unwrap().tool_sessions, 3);
+    }
+
+    /// Yours that name no `schema` are refused, naming the file: Link
+    /// wrote none of those, and never runs on its own in their place.
+    #[test]
+    fn settings_naming_no_schema_are_refused() {
+        let dir = link_test_kit::TempDir::new("settings");
+        let path = dir.join("settings.toml");
+        std::fs::write(&path, "ask_wait = \"3s\"\n").unwrap();
+        let refused = format!("{:#}", load(&dir).unwrap_err());
+        assert!(refused.contains("names no schema"), "{refused}");
+        assert!(refused.contains(&path.display().to_string()), "{refused}");
     }
 }

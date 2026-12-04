@@ -188,8 +188,9 @@ hold.
 ### Refused Secrets
 
 A secret with no yes is refused by a run no one is there to answer,
-naming it and the command that approves it, and an image's build is
-given none. A variable named like a secret (a word `token`, `key`,
+naming it and the command that approves it. An image's build is given none,
+and a file naming secrets builds all the same. Only the stages run at every
+start receive them. A variable named like a secret (a word `token`, `key`,
 `secret`, `password` or `auth`) is refused when the file is read.
 
 ## More About Environments

@@ -233,7 +233,7 @@ by default.
 
 > **Type** one of `balanced`, `fast` · **Flag** `--machine.disk.type`
 
-How fast: `balanced` (gp3 on AWS, pd-balanced on Google Cloud), the default, or `fast` (io2 at 50 IOPS a GB, or pd-ssd), billed for its speed too.
+How fast: `balanced` (gp3 on AWS, pd-balanced on Google Cloud, or Hyperdisk Balanced on a Google machine that takes only Hyperdisk, such as an arm64 C4A), the default, or `fast` (io2 at 50 IOPS a GB, or pd-ssd, which a Hyperdisk-only machine refuses), billed for its speed too.
 
 ### `gpus`
 

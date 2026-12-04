@@ -5,7 +5,7 @@
 
 use std::io::{BufRead, Write};
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
 use crate::{Button, Desktop, Scroll};
@@ -69,14 +69,20 @@ pub fn answer(desktop: &mut Desktop, line: &str) -> Option<Value> {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let arguments = params.get("arguments").cloned().unwrap_or(json!({}));
             // A call it has, its arguments refused by their declaration
-            // before its handler.
-            let outcome = match crate::cli::check_call(name, &arguments) {
+            // before its handler, and a pixel off the desktop by its size,
+            // however far off, before the declaration's bound, which holds
+            // both axes to the larger side, would.
+            let checked = match PIXELS.iter().find_map(|key| off_desktop(&arguments, key)) {
+                Some(off) => Err(anyhow::anyhow!(off)),
+                None => crate::cli::check_call(name, &arguments).map_err(anyhow::Error::from),
+            };
+            let outcome = match checked {
                 Ok(()) => call(desktop, name, &arguments),
                 Err(refused)
                     if link_desktop_tool_contract::calls()
                         .is_ok_and(|calls| calls.iter().any(|c| c == name)) =>
                 {
-                    Some(Err(refused.into()))
+                    Some(Err(refused))
                 }
                 Err(_) => None,
             };
@@ -202,10 +208,30 @@ fn call(desktop: &mut Desktop, name: &str, arguments: &Value) -> Option<Result<V
     })
 }
 
-/// Argument `key`, a pixel as `[x, y]`, on the desktop: the declaration
-/// bounds both axes by the larger side, so a y past the height is
-/// refused here, by name.
+/// The arguments that are pixels, `[x, y]`, in the calls that take one.
+const PIXELS: [&str; 2] = ["coordinate", "start_coordinate"];
+
+/// Why argument `key` is off the desktop, if it's a pixel, two whole
+/// numbers, past its edge: the declaration bounds both axes by the larger
+/// side, so a y past the height is refused here, by name, and any pixel
+/// past an edge says the desktop's size, as its docs promise.
+fn off_desktop(arguments: &Value, key: &str) -> Option<String> {
+    let pixel = arguments.get(key)?.as_array()?;
+    let [x, y] = pixel.as_slice() else {
+        return None;
+    };
+    let (x, y) = (x.as_u64()?, y.as_u64()?);
+    let (width, height) = crate::limits::size();
+    (x >= u64::from(width) || y >= u64::from(height))
+        .then(|| format!("'{key}' [{x}, {y}] is off the desktop, which is {width} by {height}"))
+}
+
+/// Argument `key`, a pixel as `[x, y]`, on the desktop
+/// ([`off_desktop`]).
 fn coordinate(arguments: &Value, key: &str) -> Result<(u16, u16)> {
+    if let Some(off) = off_desktop(arguments, key) {
+        bail!(off);
+    }
     let axis = |n: usize| {
         arguments
             .get(key)
@@ -216,11 +242,6 @@ fn coordinate(arguments: &Value, key: &str) -> Result<(u16, u16)> {
     let (Some(x), Some(y)) = (axis(0), axis(1)) else {
         bail!("it needs '{key}', [x, y], a pixel of the screenshot");
     };
-    let (width, height) = crate::limits::size();
-    ensure!(
-        x < width && y < height,
-        "'{key}' [{x}, {y}] is off the desktop, which is {width} by {height}"
-    );
     Ok((x, y))
 }
 
@@ -322,6 +343,14 @@ mod tests {
                 "off the desktop, which is 1280 by 800",
             ),
             (
+                json!({"coordinate": [1500, 10]}),
+                "[1500, 10] is off the desktop, which is 1280 by 800",
+            ),
+            (
+                json!({"coordinate": [99999, 99999]}),
+                "[99999, 99999] is off the desktop, which is 1280 by 800",
+            ),
+            (
                 json!({"coordinate": [1, 10], "hold": true}),
                 "unknown field `hold`",
             ),
@@ -332,6 +361,11 @@ mod tests {
             assert!(text.contains(says), "{text}");
             assert!(!text.contains("Xvfb"), "{text}");
         }
+        // A number past what its narrow integer holds is refused by its
+        // declared bound, never by the integer's type.
+        let reply = ask(&mut desktop, "scroll", json!({"scroll_amount": 99999}));
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+        assert_eq!(text, "scroll_amount: 99999 is above 50", "{reply}");
         let unknown = ask(&mut desktop, "hover", json!({}));
         assert_eq!(unknown["error"]["code"], -32602, "{unknown}");
     }

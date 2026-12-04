@@ -1,0 +1,54 @@
+# Share a Team
+
+One archive file carries a whole team, with every agent on it, its file, and its shared folder. Whoever imports the archive gets a new team of new agents, ready to start.
+
+```sh
+lnk agent team stop research
+lnk archive export --select team.research
+lnk archive import research.tar.gz
+```
+
+## Export a Team
+
+Stop the members first, since export refuses a running agent.
+[`lnk archive export --select team.research`](../../../../../tooling/archive/docs/tooling/archive/README.md#export)
+writes the team and every member to one archive, and lists each one. Each
+member goes as [Export Your Agent](../share/export.md) describes, its
+secrets and approvals left behind.
+
+### Teams of Your Own Agents Alone
+
+A team with another account's agent on it stays here, and export names
+the member to take off. Its shared folder must be in its own folder,
+`~/Link/Teams/<team>`, which the archive carries. A team with no shared
+folder goes as its file alone.
+
+### Machine Records Stay Here
+
+The record of a team made from its specification, and its memory's
+index, stay here. The index is built again from the shared folder once
+the team's memory is on where it lands.
+
+## Import a Team
+
+Import brings each member with the team, though only the team is
+selected, and asks about each name as it asks about any agent's. Each
+member arrives first, then the team, with an ID of its own, each member
+pointing at the agent it became here. A team renamed on import takes its
+shared folder and each member's grant to its new name.
+
+### Archives Never Join Your Agents
+
+A team's members are exactly the agents its archive brought. A member
+that came as anything but an agent, or that didn't come, refuses the
+team, so a stranger's archive never puts an agent already here on its
+team. The agents it brought stay imported.
+
+### Start the Team
+
+Import ends with the command that starts the whole team, and each
+member's model provider's key is asked for at its first start.
+`lnk agent team start research` starts every member.
+
+<!-- docs-tree:start -->
+<!-- docs-tree:end -->

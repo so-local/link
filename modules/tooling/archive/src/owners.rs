@@ -7,7 +7,9 @@ use std::path::Path;
 use std::process::Stdio;
 
 use anyhow::Context;
-use link_archive::{Adopted, Missing, Owner, Owners, Replaced, Running, ThingFolders};
+use link_archive::{
+    Adopted, Carried, Missing, Owner, Owners, Replaced, Running, Selection, ThingFolders,
+};
 use link_archive_contract as contract;
 use link_core::answers::Answerer;
 
@@ -57,7 +59,7 @@ impl Owner for Asked {
         Ok(running.stop.map(|stop| Running { stop }))
     }
 
-    fn carry(&self, folders: &ThingFolders, staging: &Path) -> anyhow::Result<Vec<Replaced>> {
+    fn carry(&self, folders: &ThingFolders, staging: &Path) -> anyhow::Result<Carried> {
         let carried = self.ask(
             &contract::CARRY,
             &contract::Carry {
@@ -65,14 +67,21 @@ impl Owner for Asked {
                 staging: staging.into(),
             },
         )?;
-        Ok(carried
-            .replaced
-            .into_iter()
-            .map(|r| Replaced {
-                file: r.file,
-                with: r.with,
-            })
-            .collect())
+        Ok(Carried {
+            replaced: carried
+                .replaced
+                .into_iter()
+                .map(|r| Replaced {
+                    file: r.file,
+                    with: r.with,
+                })
+                .collect(),
+            with: carried
+                .with
+                .into_iter()
+                .map(|(label, brought)| Ok((label, Selection::parse(&brought)?)))
+                .collect::<anyhow::Result<_>>()?,
+        })
     }
 
     fn missing(&self, folders: &ThingFolders) -> anyhow::Result<Vec<Missing>> {
@@ -87,12 +96,18 @@ impl Owner for Asked {
             .collect())
     }
 
-    fn adopt(&self, folders: &ThingFolders, was: &str) -> anyhow::Result<Adopted> {
+    fn adopt(
+        &self,
+        folders: &ThingFolders,
+        was: &str,
+        with: &BTreeMap<String, String>,
+    ) -> anyhow::Result<Adopted> {
         let adopted = self.ask(
             &contract::ADOPT,
             &contract::Adopt {
                 thing: thing(folders),
                 was: was.into(),
+                with: with.clone(),
             },
         )?;
         Ok(Adopted {

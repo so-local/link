@@ -2,6 +2,6 @@
 # a kind for each of its things an export writes. One line from the
 # asker, one back, each stating the version it speaks.
 name = "archive carry answers"
-current = 1
-oldest = 1
+current = 2
+oldest = 2
 upgrade = "lnk upgrade"

@@ -297,6 +297,9 @@ those made on other computers, and `--refresh` asks each box's state now.
 On AWS it looks in your boxes' regions, or every enabled region with
 `--all-regions` or when it knows none, naming a region your login can't
 reach. `--here` asks no cloud, and `--tag` finds boxes by tag across owners.
+A box found in a cloud is the one this computer knows by its instance,
+or by its box ID when a `box create` was cut off before it saved the
+instance, so an interrupted create never shows its box twice.
 
 ### Show One Box
 

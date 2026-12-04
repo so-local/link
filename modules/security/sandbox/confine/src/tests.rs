@@ -572,6 +572,62 @@ fn of_etc_only_what_programs_need_is_shown() {
     assert!(!args.iter().any(|arg| arg == "/etc/ssh"), "{joined}");
 }
 
+/// Of `/etc/opt` and `/etc/chromium`, only Chrome's and Chromium's
+/// managed policy folders are shown, read only, so a browser inside
+/// trusts the certificate authority an administrator installed there.
+#[test]
+fn of_etc_opt_only_browsers_managed_policies_are_shown() {
+    let dir = link_test_kit::TempDir::new("etc");
+    for folder in [
+        "opt/chrome/policies/managed",
+        "opt/chrome/policies/recommended",
+        "opt/chrome_for_testing/policies/managed",
+        "opt/other",
+        "chromium/policies/managed",
+    ] {
+        std::fs::create_dir_all(dir.join(folder)).unwrap();
+    }
+    for file in [
+        "opt/chrome/policies/managed/ca.json",
+        "opt/chrome_for_testing/policies/managed/ca.json",
+        "opt/other/token",
+        "chromium/policies/managed/ca.json",
+        "chromium/master_preferences",
+    ] {
+        std::fs::write(dir.join(file), "x").unwrap();
+    }
+    let mut args = Vec::new();
+    etc::args(&dir, &mut args);
+    let joined = args.join(" ");
+    let d = dir.display();
+    for managed in [
+        "opt/chrome/policies/managed",
+        "opt/chrome_for_testing/policies/managed",
+        "chromium/policies/managed",
+    ] {
+        let shown = format!("--ro-bind {d}/{managed} /etc/{managed}");
+        assert!(joined.contains(&shown), "{shown} in {joined}");
+    }
+    for hidden in [
+        "/etc/opt/other",
+        "/etc/opt/chrome/policies/recommended",
+        "/etc/chromium/master_preferences",
+    ] {
+        assert!(
+            !args
+                .iter()
+                .any(|arg| arg == hidden || arg.starts_with(&format!("{hidden}/"))),
+            "{hidden} in {joined}"
+        );
+    }
+    for parent in ["/etc/opt", "/etc/chromium"] {
+        assert!(
+            !args.iter().any(|arg| arg == parent),
+            "{parent} in {joined}"
+        );
+    }
+}
+
 /// `/etc` is made read only once every mount in it is made: nothing
 /// is written there from inside, root's `ld.so.preload` among it.
 #[test]

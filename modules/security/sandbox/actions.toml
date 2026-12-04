@@ -407,6 +407,11 @@ wire = { type = "string", x-link-path = true, description = """
 The folder of the wire's log and stop flag, in Link's settings [default:
 found from HOME, which the program starting the sandbox may set to its own]
 """ }
+traffic = { type = "string", x-link-path = true, description = """
+The folder it writes what it carries to, for `lnk sandbox show` [default:
+this user's runtime folder, found from XDG_RUNTIME_DIR, which the program
+starting the sandbox may leave out]
+""" }
 
 [actions."sandbox.sandbox.proxy-inside"]
 description = "Run a program with its proxy port (inside the sandbox)"

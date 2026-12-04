@@ -9,6 +9,10 @@ Reads: `profile.toml`, `strength/sets.csv`, `strength/records.csv`,
 `strength/exercises.csv`, `strength/program.md`. Writes:
 `strength/program.md`, `strength/exercises.csv`, `strength/records.csv`.
 
+Every number below (percentages, increments, deload timing) is a
+starting point: set it from their records and adjust it to how they
+respond.
+
 1. Ask the goal (strength, size, support for a sport), days per week
    (from the profile), equipment (gym or home) and `limits`. Respect
    every limit; swap exercises rather than argue.
@@ -17,6 +21,10 @@ Reads: `profile.toml`, `strength/sets.csv`, `strength/records.csv`,
      a press, a row or pull-down, and a hinge, linear progression.
    - Intermediate: upper and lower or push, pull and legs, 3 to 4 days,
      3 to 4 sets of 5 to 8 on main lifts, 8 to 12 on accessories.
+   - Advanced and elite: periodized blocks (accumulation,
+     intensification, then a peak) built back from their competition
+     dates, 4 to 6 days, top sets and back-off sets from their own
+     records, and the lifts their sport needs.
    - With endurance or a team sport in season: 2 days, full body, 2 to 3
      sets, kept off the day before a key run or game.
 3. Starting weights: from `records.csv` use 70 to 75% of `est_1rm_kg` for

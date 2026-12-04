@@ -46,15 +46,10 @@ fn actions(agent: &Settings, namespace: &str) -> BTreeMap<String, Action> {
     if !DIRECT.contains(&namespace) {
         return namespaces::actions(namespace, |kind| provider(agent, kind));
     }
-    let source = if namespace == "web" {
-        agent
-            .tools_of(agent.harness())
-            .into_iter()
-            .find(|name| name == "web")
-    } else {
-        run_file::tool(agent, namespace)
-    };
-    let Some(source) = source else {
+    let managed = (namespace != "web")
+        .then(|| run_file::tool(agent, namespace))
+        .flatten();
+    let Some(source) = source(namespace, managed, agent.tools_of(agent.harness())) else {
         return BTreeMap::new();
     };
     link_agent_contract::actions()
@@ -83,6 +78,14 @@ fn actions(agent: &Settings, namespace: &str) -> BTreeMap<String, Action> {
                 })
         })
         .collect()
+}
+
+/// The tool a direct namespace's calls go to: the one `lnk agent tool
+/// add` defined for the agent (`managed`), else the tool of the
+/// namespace's own name its permissions allow (`named`), as its
+/// developing page defines it by hand.
+fn source(namespace: &str, managed: Option<String>, named: Vec<String>) -> Option<String> {
+    managed.or_else(|| named.into_iter().find(|name| name == namespace))
 }
 
 /// Register each available namespace before the harness receives its tools.
@@ -229,6 +232,24 @@ mod tests {
     /// machine's agent alone has.
     fn served(kind: Kind) -> Option<String> {
         (kind != Kind::Context).then(|| format!("{}-fixture", kind.as_str()))
+    }
+
+    /// A browser or desktop defined by hand, the tool of its own name the
+    /// agent's permissions allow, serves its terminal actions as the one
+    /// `lnk agent tool add` defines does; the defined one comes first.
+    #[test]
+    fn a_direct_namespace_is_served_by_its_defined_or_hand_made_tool() {
+        let named = || vec!["memory".to_string(), "browser".to_string()];
+        assert_eq!(source("browser", None, named()).as_deref(), Some("browser"));
+        assert_eq!(
+            source("browser", Some("browser-k1".into()), named()).as_deref(),
+            Some("browser-k1")
+        );
+        assert_eq!(source("desktop", None, named()), None);
+        assert_eq!(
+            source("web", None, vec!["web".into()]).as_deref(),
+            Some("web")
+        );
     }
 
     /// Derive exposed names from production routing, not another list of aliases.

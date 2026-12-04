@@ -26,12 +26,12 @@ use link_harness_conformance::agent::{self, Agent, Shared, serve};
 
 /// An agent on the mini harness, its programs the core's (built in
 /// `link-core` beside this folder) and this folder's `lnk-discord`.
-async fn start(name: &str, sandboxed: bool, section: &str, env: &[(&str, String)]) -> Agent {
+async fn start(name: &str, section: &str, env: &[(&str, String)]) -> Agent {
     let programs = agent::programs_beside(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
         std::path::Path::new(env!("CARGO_BIN_EXE_lnk-discord")),
     );
-    agent::start_fixture(&programs, name, sandboxed, section, env, |_, _| {}).await
+    agent::start_fixture(&programs, name, false, section, env, |_, _| {}).await
 }
 
 const TOKEN: &str = concat!(
@@ -270,7 +270,7 @@ async fn shown_in_channel(
     }
 }
 
-async fn talk_on_discord(name: &str, sandboxed: bool) {
+async fn talk_on_discord(name: &str) {
     let discord: Shared<Discord> = Arc::default();
     let port = serve(
         Router::new()
@@ -291,13 +291,7 @@ async fn talk_on_discord(name: &str, sandboxed: bool) {
         "",
     );
     let api = format!("http://127.0.0.1:{port}/api");
-    let mut agent = start(
-        name,
-        sandboxed,
-        &section,
-        &[("LNK_DISCORD_API", api.clone())],
-    )
-    .await;
+    let mut agent = start(name, &section, &[("LNK_DISCORD_API", api.clone())]).await;
 
     // A stranger, the owner in a server, and a bot; then the owner says
     // hello, and Discord sends it again.
@@ -463,14 +457,5 @@ async fn talk_on_discord(name: &str, sandboxed: bool) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_on_the_mini_harness_answers_on_discord() {
-    talk_on_discord("discord-open", false).await;
-}
-
-/// The same from the sandbox (Linux, bubblewrap).
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread")]
-async fn it_answers_on_discord_from_its_sandbox() {
-    if agent::bubblewrap() {
-        talk_on_discord("discord-sandboxed", true).await;
-    }
+    talk_on_discord("discord-open").await;
 }

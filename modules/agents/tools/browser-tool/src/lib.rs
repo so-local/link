@@ -399,6 +399,12 @@ impl Browser {
                 crate::settings::get().width,
                 crate::settings::get().height
             ),
+            // Every address but loopback through its proxy, link-local
+            // ones too, which Chromium would skip it for by itself.
+            format!(
+                "--proxy-bypass-list={}",
+                crate::settings::get().proxy_bypass
+            ),
             "--no-first-run".into(),
             "--no-default-browser-check".into(),
             "--disable-background-networking".into(),

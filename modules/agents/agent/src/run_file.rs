@@ -660,7 +660,7 @@ pub fn define(
             if let Some((display, auth)) = &desktop {
                 sandboxed.extend([
                     "--files.read".into(),
-                    format!("/tmp/.X11-unix/X{display}"),
+                    crate::screens::socket(*display).display().to_string(),
                     "--files.read".into(),
                     auth.display().to_string(),
                 ]);

@@ -608,11 +608,17 @@ pub(crate) fn receive_stream(
     // Its teams' folders derived again here from their files, the teams'
     // homes: never taken from the stream. Coming back, what this machine
     // granted it of a team's folder when it left is vouched for again.
-    let granted_here = or_discard!(moved::of_id(agent.id()))
-        .map(|note| note.teams)
+    // Coming back, what this machine granted it when it left is vouched
+    // for again, as the machine running the move vouches for an agent
+    // leaving it.
+    let note = or_discard!(moved::of_id(agent.id()));
+    let granted_here = note
+        .as_ref()
+        .map(|note| note.teams.clone())
         .unwrap_or_default();
+    let vouched = note.and_then(|note| note.sandbox);
     let (sandbox, left_out) = transfer::settle_sandbox(
-        header.sandbox.as_ref(),
+        header.sandbox.as_ref().or(vouched.as_ref()),
         here_sandbox.as_ref(),
         incoming.manifest.sandbox.as_ref(),
         &|team, came, vouched| match granted_here.get(team) {

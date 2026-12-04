@@ -264,8 +264,29 @@ fn remember_is_the_owners_alone_where_others_send_messages() {
             output.read_line(&mut line).unwrap();
             serde_json::from_str::<Value>(&line).unwrap()["result"].clone()
         };
-        let thread = |t: &str| Some(json!({"link.local/thread": t, "link.local/hops": 1}));
+        let thread = |t: &str| {
+            Some(
+                json!({"link.local/thread": t, "link.local/standing": "owner", "link.local/hops": 1}),
+            )
+        };
         let others = [
+            (
+                "a schedule a teammate set off",
+                Some(json!({
+                    "link.local/thread": "schedule-lex0xiz8n4uz-1796339940",
+                    "link.local/standing": "member",
+                })),
+            ),
+            (
+                "a chat the owner shares, answering a member",
+                Some(
+                    json!({"link.local/thread": "telegram:987654321", "link.local/standing": "member"}),
+                ),
+            ),
+            (
+                "one naming no standing",
+                Some(json!({"link.local/thread": "telegram:123456789"})),
+            ),
             ("a teammate's", thread("agent-g7h8j9k0m1n2")),
             ("a team's", thread("team-t4m9q2x7k1ab")),
             ("a subagent's", thread("task-a1b2c3d4e5f6")),

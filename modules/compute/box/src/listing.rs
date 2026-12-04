@@ -290,11 +290,22 @@ fn discover(out: &mut Out, boxes: &mut Boxes, all_regions: bool) -> (Vec<String>
             // said is never saved, nor reaches ssh.
             f.ip = address(f.ip);
             listed.insert((name.clone(), f.id.clone()));
+            // Known by its instance, or by its box ID before its instance
+            // was saved: a box create cut off after the cloud made it.
+            let same_box = |m: &Machine| {
+                m.id.is_empty()
+                    && !m.machine_id.is_empty()
+                    && link_machine::machine::check_id(&f.machine_id).is_ok()
+                    && m.machine_id == f.machine_id
+            };
             if let Some(known) = boxes
                 .boxes
                 .iter_mut()
-                .find(|m| m.account == name && m.id == f.id)
+                .find(|m| m.account == name && (m.id == f.id || same_box(m)))
             {
+                if known.id.is_empty() {
+                    known.id = f.id.clone();
+                }
                 known.seen(f.state, f.stopped_by_cloud);
                 if f.ip.is_some() {
                     known.ip = f.ip;

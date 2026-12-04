@@ -87,3 +87,7 @@ lnk mod add desktop-tool
 lnk sandbox tool add desktop --shared --add screenshot --add click --add type --add key --add scroll --add drag -- lnk-desktop-tool serve --display 120 --xauthority ~/.lnk/data/agents/main/desktop/auth -- lnk sandbox run
 lnk agent permission add --tools.names desktop
 ```
+
+At the agent's next start, the [terminal actions](../README.md#terminal-actions)
+of `lnk agent desktop` reach this tool too, as they reach the one
+`lnk agent tool add desktop` defines, which comes first when both are there.

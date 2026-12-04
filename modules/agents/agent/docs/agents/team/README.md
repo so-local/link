@@ -139,7 +139,7 @@ my-cloud --json` prints `{"name", "resource", "account", "version",
 
 ## Keep Teams Together and Safe
 
-Move members and their shared folder together across machines with [Move a Team](move.md). Team access is in [Security](security.md), and membership and shared work are in [Decisions](decisions.md).
+Move members and their shared folder together across machines with [Move a Team](move.md), and give a whole team to someone else with [Share a Team](share.md). Team access is in [Security](security.md), and membership and shared work are in [Decisions](decisions.md).
 
 <!-- docs-tree:start -->
 
@@ -147,9 +147,10 @@ Move members and their shared folder together across machines with [Move a Team]
 
 ### Pages
 
-- [Move a Team](move.md): Move a team and its shared folder to a cloud that hosts teams, or bring the complete team back to this computer
+- [Move a Team](move.md): Move a team and its shared folder to a cloud that hosts teams or to one of your boxes, or bring the complete team back to this computer
 - [Team Memory](team-memory/README.md): A team's memory searches its whole folder for its members, on Link Memory
 - [Team Members from Other Accounts](team-members/README.md): A team on a cloud that hosts teams across accounts can take an agent another account owns
+- [Share a Team](share.md): One archive file carries a whole team, with every agent on it, its file, and its shared folder
 
 ### More
 

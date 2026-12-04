@@ -35,6 +35,8 @@ pub use link_agent_spec::SCREENS;
 struct Displays {
     first_display: u32,
     displays: u32,
+    lock: String,
+    socket: String,
     #[serde(skip)]
     reserved: PathBuf,
 }
@@ -48,6 +50,21 @@ impl Displays {
             ..toml::from_str(include_str!("screens.toml")).expect("screens.toml reads")
         })
     }
+    /// Display `n`'s lock, as X servers name theirs.
+    fn lock(n: u32) -> PathBuf {
+        Displays::get()
+            .lock
+            .replace("{display}", &n.to_string())
+            .into()
+    }
+}
+
+/// Display `n`'s socket, where X clients look for it (`screens.toml`).
+pub fn socket(n: u32) -> PathBuf {
+    Displays::get()
+        .socket
+        .replace("{display}", &n.to_string())
+        .into()
 }
 
 /// Screen `which`'s module.
@@ -331,30 +348,32 @@ fn screen_sandbox(lnk: &str, upstream: Option<&str>) -> Vec<String> {
 }
 
 /// The desktop's display number, kept in `dir` and reserved across the
-/// machine ([`reserve`]): picked once, the first no X server here holds
-/// and no other desktop reserved.
+/// machine ([`reserve`]): the first no X server here holds and no other
+/// desktop reserved, picked again at a start when the one kept is held
+/// by an X server not this desktop's ([`held`]).
 fn display(dir: &Path) -> anyhow::Result<u32> {
     let displays = Displays::get();
     reservations(&displays.reserved)?;
-    display_in(dir, displays, |n| {
-        Path::new(&format!("/tmp/.X{n}-lock")).exists()
-            || Path::new(&format!("/tmp/.X11-unix/X{n}")).exists()
-    })
+    let auth = dir.join("auth");
+    display_in(dir, displays, |n| held(n, &auth))
 }
 
 /// [`display`], with `displays`' numbers and reservations, a number held
-/// by an X server when `taken`. A number kept but reserved by another
-/// desktop since (its reservation lost, as at a restart, and taken) is
-/// given up for a new one, and the cookie made for it with it.
+/// by an X server not this desktop's when `taken`. A number kept but
+/// held since, by another user's X server (their reservations are their
+/// own) or another desktop's reservation (its own lost, as at a
+/// restart, and taken), is given up for the next free one, and the
+/// cookie made for it with it.
 fn display_in(dir: &Path, displays: &Displays, taken: impl Fn(u32) -> bool) -> anyhow::Result<u32> {
     let kept = dir.join("display");
     if let Some(n) = std::fs::read_to_string(&kept)
         .ok()
         .and_then(|n| n.trim().parse().ok())
     {
-        if reserve(&displays.reserved, n, dir)? {
+        if !taken(n) && reserve(&displays.reserved, n, dir)? {
             return Ok(n);
         }
+        release(&displays.reserved, dir);
         // Its cookie names the number it was made for.
         match std::fs::remove_file(dir.join("auth")) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
@@ -363,17 +382,83 @@ fn display_in(dir: &Path, displays: &Displays, taken: impl Fn(u32) -> bool) -> a
             _ => {}
         }
     }
+    let (first, end) = (
+        displays.first_display,
+        displays.first_display + displays.displays,
+    );
     let mut picked = None;
-    for n in displays.first_display..displays.first_display + displays.displays {
+    for n in first..end {
         if !taken(n) && reserve(&displays.reserved, n, dir)? {
             picked = Some(n);
             break;
         }
     }
-    let n = picked.within("no display number is free here")?;
+    let n = picked.within(format!(
+        "no display number from :{first} to :{} is free here",
+        end - 1
+    ))?;
     link_files::write_private(&kept, format!("{n}\n").as_bytes())
         .within(format!("writing {}", kept.display()))?;
     Ok(n)
+}
+
+/// Whether display `n` is held by an X server not the desktop whose
+/// cookie is `auth`: its lock names a live process that isn't that
+/// desktop's tool (another user's X server, or anything else here), or
+/// its socket is there with no lock. A lock whose process is gone is
+/// stale, and the desktop removes it as it starts, with the socket left
+/// beside it; the desktop's own, still running from a start before, is
+/// kept. A stale lock or socket your user can't remove (another user's,
+/// in X's folders, where each file is its owner's to remove) holds the
+/// number still, since the desktop couldn't take it. The desktop talks
+/// only to an X server it started, so one that takes the number after
+/// this is refused when the desktop starts its own.
+fn held(n: u32, auth: &Path) -> bool {
+    // SAFETY: geteuid only reads the process's user.
+    let me = unsafe { libc::geteuid() };
+    held_at(&Displays::lock(n), &socket(n), auth, me)
+}
+
+/// [`held`], for the display whose lock and socket are `lock` and
+/// `socket`, asked for user `me`.
+fn held_at(lock: &Path, socket: &Path, auth: &Path, me: libc::uid_t) -> bool {
+    match std::fs::read_to_string(lock)
+        .ok()
+        .and_then(|text| text.trim().parse::<libc::pid_t>().ok())
+        .filter(|pid| *pid > 0)
+    {
+        Some(pid) if alive(pid) => !serves(pid, auth),
+        Some(_) => !removable(lock, me) || !removable(socket, me),
+        None => lock.exists() || socket.exists(),
+    }
+}
+
+/// Whether user `me` can remove `path` from X's folders, which anyone
+/// writes and where each file is its owner's (sticky, as `/tmp` is):
+/// it's gone already, it's `me`'s, or `me` is root.
+fn removable(path: &Path, me: libc::uid_t) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => me == 0 || meta.uid() == me,
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+/// Whether process `pid` runs, whoever's it is.
+fn alive(pid: libc::pid_t) -> bool {
+    // SAFETY: signal 0 only asks whether the process is there.
+    let asked = unsafe { libc::kill(pid, 0) };
+    asked == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+}
+
+/// Whether process `pid` is the desktop tool serving the cookie `auth`:
+/// one of its arguments names that file.
+fn serves(pid: libc::pid_t, auth: &Path) -> bool {
+    let Ok(argv) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
+        return false;
+    };
+    let auth = auth.as_os_str().as_encoded_bytes();
+    argv.split(|byte| *byte == 0).any(|arg| arg.ends_with(auth))
 }
 
 /// Makes the folder of reservations, `folder`, your user's alone: no
@@ -472,8 +557,89 @@ mod tests {
         Displays {
             first_display: first,
             displays: 10,
+            lock: String::new(),
+            socket: String::new(),
             reserved,
         }
+    }
+
+    /// A kept number another user's X server took since (their
+    /// reservations are their own) is given up at the next start for the
+    /// next free one, with the cookie made for it, and its reservation
+    /// with it; with every number held, the start is refused naming the
+    /// numbers it looked through.
+    #[test]
+    fn a_number_held_since_is_traded_for_the_next_free_one() {
+        let root = link_test_kit::TempDir::new("displays-held");
+        let displays = displays(&root, 300);
+        let a = desktop_in(&root, "a");
+        assert_eq!(display_in(&a, &displays, |_| false).unwrap(), 300);
+        std::fs::write(a.join("auth"), "cookie for 300").unwrap();
+        let held = |n: u32| n == 300 || n == 301;
+        assert_eq!(display_in(&a, &displays, held).unwrap(), 302);
+        assert!(!a.join("auth").exists());
+        assert!(!displays.reserved.join("300").exists());
+        assert_eq!(display_in(&a, &displays, held).unwrap(), 302);
+        let b = desktop_in(&root, "b");
+        let refused = format!("{:#}", display_in(&b, &displays, |_| true).unwrap_err());
+        assert!(refused.contains(":300 to :309"), "{refused}");
+    }
+
+    /// A display is held by a live process's lock unless the process is
+    /// the desktop's own tool, which names its cookie; a lock whose
+    /// process is gone is stale, and a socket with no lock is held.
+    #[test]
+    fn a_display_is_held_by_any_x_server_but_the_desktops_own() {
+        use std::os::unix::fs::MetadataExt;
+        let root = link_test_kit::TempDir::new("displays-holder");
+        let (lock, socket) = (root.join("lock"), root.join("socket"));
+        let auth = root.join("auth");
+        let me = std::fs::metadata(&root).unwrap().uid();
+        assert!(!held_at(&lock, &socket, &auth, me));
+        std::fs::write(&socket, "").unwrap();
+        assert!(held_at(&lock, &socket, &auth, me));
+        // This test's own process, which names no cookie of a desktop.
+        std::fs::write(&lock, format!("{:>10}\n", std::process::id())).unwrap();
+        assert!(held_at(&lock, &socket, &auth, me));
+        // The desktop's tool names its cookie: this process names its
+        // program, as it was started.
+        let argv = std::fs::read("/proc/self/cmdline").unwrap();
+        let program = argv.split(|byte| *byte == 0).next().unwrap();
+        let program = Path::new(std::str::from_utf8(program).unwrap());
+        assert!(!held_at(&lock, &socket, program, me));
+        // A process that can't be running, past the system's largest
+        // number: stale, its lock and socket the asker's to remove.
+        let max = std::fs::read_to_string("/proc/sys/kernel/pid_max").unwrap();
+        std::fs::write(&lock, format!("{:>10}\n", max.trim())).unwrap();
+        assert!(!held_at(&lock, &socket, &auth, me));
+        assert!(!held_at(&lock, &socket, &auth, 0));
+    }
+
+    /// A stale lock or socket another user left, which the asker can't
+    /// remove from X's folders, holds the number: the desktop couldn't
+    /// take it, so a start passes it over rather than keep it.
+    #[test]
+    fn a_stale_lock_another_user_left_holds_the_number() {
+        use std::os::unix::fs::MetadataExt;
+        let root = link_test_kit::TempDir::new("displays-stale");
+        let (lock, socket) = (root.join("lock"), root.join("socket"));
+        let auth = root.join("auth");
+        let max = std::fs::read_to_string("/proc/sys/kernel/pid_max").unwrap();
+        std::fs::write(&lock, format!("{:>10}\n", max.trim())).unwrap();
+        // A user other than the files' owner, and never root.
+        let owner = std::fs::metadata(&lock).unwrap().uid();
+        let other = owner + 1;
+        assert!(held_at(&lock, &socket, &auth, other));
+        // The lock gone, a socket they left holds it, as a socket with no
+        // lock does.
+        std::fs::write(&socket, "").unwrap();
+        std::fs::remove_file(&lock).unwrap();
+        assert!(held_at(&lock, &socket, &auth, other));
+        // Both stale and the owner's: the owner's start takes the
+        // number, another user's passes it over.
+        std::fs::write(&lock, format!("{:>10}\n", max.trim())).unwrap();
+        assert!(held_at(&lock, &socket, &auth, other));
+        assert!(!held_at(&lock, &socket, &auth, owner));
     }
 
     /// A desktop's own folder in `root`, named `name`.
@@ -536,6 +702,8 @@ mod tests {
     fn the_display_numbers_read() {
         let displays = Displays::get();
         assert!(displays.first_display > 0 && displays.displays > 0);
+        assert!(Displays::lock(120).ends_with(".X120-lock"));
+        assert!(socket(120).is_absolute() && socket(120).ends_with("X120"));
         assert!(displays.reserved.is_absolute());
         assert!(
             displays

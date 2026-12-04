@@ -45,6 +45,11 @@ pub fn move_to(
         .next(cmd!("lnk upgrade"), "upgrade lnk where it runs")
     })?;
     link_machine::machine::check_id(&id)?;
+    // A member of a team on one of your boxes moves only with its team.
+    super::teams::refuse_alone(&found.name, &id)?;
+    // A whole team's move it was in that ended without a word, finished
+    // or taken back for every member first.
+    super::teams::recover_member(out, &id)?;
     // One move of an agent at a time, from this computer.
     let _moving = moving_lock(&id, &found.name)?;
     // One that ended before it finished, finished or taken back first:
@@ -695,7 +700,7 @@ pub(crate) struct Unstoppable;
 pub(crate) const STOPS: [libc::c_int; 2] = [libc::SIGHUP, libc::SIGTERM];
 
 impl Unstoppable {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         STOP_ASKED.store(false, std::sync::atomic::Ordering::SeqCst);
         if let Ok(null) = std::fs::File::open("/dev/null") {
             NULL_FD.store(
@@ -718,7 +723,7 @@ impl Unstoppable {
     }
 
     /// An error once a stop came.
-    fn check(&self) -> anyhow::Result<()> {
+    pub(crate) fn check(&self) -> anyhow::Result<()> {
         ensure!(
             !STOP_ASKED.load(std::sync::atomic::Ordering::SeqCst) && !link_format::stopping(),
             "stopped (Ctrl-C, or its terminal closed)"
@@ -749,9 +754,14 @@ pub(crate) fn moving_lock(id: &str, name: &str) -> anyhow::Result<MovingLock> {
 
 /// [`moving_lock`], none while another move of it holds it.
 pub(crate) fn try_moving_lock(id: &str) -> anyhow::Result<Option<MovingLock>> {
-    let dir = link_files::layout::Hidden::Moving.path();
+    try_lock_in(&link_files::layout::Hidden::Moving.path(), id)
+}
+
+/// [`try_moving_lock`] of `<dir>/<id>.lock`: a whole team's move's, by
+/// its team's ID, in its own folder.
+pub(crate) fn try_lock_in(dir: &std::path::Path, id: &str) -> anyhow::Result<Option<MovingLock>> {
     std::os::unix::fs::DirBuilderExt::mode(std::fs::DirBuilder::new().recursive(true), 0o700)
-        .create(&dir)?;
+        .create(dir)?;
     let lock = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -888,7 +898,7 @@ pub(crate) fn there(to: &Option<String>, name: &str, id: &str) -> There {
 /// (`lnk box delete --yes`), so a failed move leaves nothing billing.
 /// Kept once the agent answers there, or while it may run there.
 #[derive(Default)]
-struct MadeBox(Option<String>);
+pub(crate) struct MadeBox(Option<String>);
 
 impl MadeBox {
     /// The box, while it's still to be deleted.
@@ -897,13 +907,13 @@ impl MadeBox {
     }
 
     /// `name`, just made: deleted unless kept.
-    fn made(&mut self, name: String) -> String {
+    pub(crate) fn made(&mut self, name: String) -> String {
         self.0 = Some(name.clone());
         name
     }
 
     /// Kept: the box outlives this guard.
-    fn disarm(&mut self) {
+    pub(crate) fn disarm(&mut self) {
         self.0 = None;
     }
 }

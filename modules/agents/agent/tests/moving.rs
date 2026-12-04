@@ -17,6 +17,7 @@ mod hosted;
 mod members;
 mod recovering;
 mod switching;
+mod teams_on_boxes;
 mod to_a_box;
 mod trust;
 
@@ -169,7 +170,17 @@ case "$1 $2 $3" in
     shift 4
     case "$1 $2" in
       # Ctrl-C, as the box is made ready.
-      "module add"|"sandbox check") echo "$*" >> '{root}/readied'; if [ -e '{root}/stop-at-ready' ]; then rm '{root}/stop-at-ready'; kill -INT $PPID; [ -e '{root}/stop-twice' ] && sleep 1 && kill -INT $PPID; fi; : ;;
+      # Twice, the second waiting here for lnk to quit on it, as the box is
+      # still readying: ending first would race the second Ctrl-C with the
+      # undo and its end.
+      "module add"|"sandbox check") echo "$*" >> '{root}/readied'
+        if [ -e '{root}/stop-at-ready' ]; then
+          rm '{root}/stop-at-ready'; kill -INT $PPID
+          if [ -e '{root}/stop-twice' ]; then
+            sleep 1; kill -INT $PPID; n=0
+            while [ $n -lt 100 ] && ps -o stat= -p $PPID | grep -qv Z; do sleep 0.1; n=$((n+1)); done
+          fi
+        fi; : ;;
       *) [ "$1" = agent ] && shift
          case "$*" in *"show --json"*)
            [ -e '{root}/never-answers-b1' ] && exit 1
@@ -189,6 +200,12 @@ case "$1 $2 $3" in
            [ -e '{root}/drop-after-switch' ] && {{ rm '{root}/drop-after-switch'; HOME='{there}' XDG_RUNTIME_DIR='{runtimes}/there' HOME_NAME=there LNK_TEST_MACHINE_KIND='{there}/kind.toml' '{harness}' "$@"; : > '{root}/dark-b1'; exit 255; }} ;; esac
          # The box stops answering once the agent started there.
          case "$*" in "-a main start"*) [ -e '{root}/dark-after-start' ] && {{ HOME='{there}' XDG_RUNTIME_DIR='{runtimes}/there' HOME_NAME=there LNK_TEST_MACHINE_KIND='{there}/kind.toml' '{harness}' "$@"; : > '{root}/dark-b1'; exit 0; }} ;; esac
+         # A team's own switch the box refuses, or the move killed as it starts.
+         # Ctrl-C, as the team's copy reaches the box.
+         case "$*" in "team receive"*"--phase copy"*) [ -e '{root}/stop-at-team-copy' ] && {{ rm '{root}/stop-at-team-copy'; kill -INT $PPID; }} ;; esac
+         case "$*" in "team receive"*"--phase switch"*)
+           [ -e '{root}/refuse-team-switch' ] && {{ cat >/dev/null; echo "refused" >&2; exit 1; }}
+           [ -e '{root}/kill-at-team-switch' ] && {{ rm '{root}/kill-at-team-switch'; kill -KILL $PPID; exit 1; }} ;; esac
          # A switch the box refuses, before anything of it is read.
          case "$*" in *"receive --no-start --phase switch"*) [ -e '{root}/refuse-switch' ] && {{ echo "refused" >&2; exit 1; }} ;; esac
          # Ctrl-C, as the move asks what its harness needs there.

@@ -205,17 +205,27 @@ fn import_archive(
         for note in &thing.notes {
             out.block(link_format::Note(Sentence::adopt(note)));
         }
-        if !thing.missing.is_empty() {
+        // A need its own start sets up, of a thing another brought along,
+        // is set up by the bringer's start.
+        let missing: Vec<_> = thing
+            .missing
+            .iter()
+            .filter(|need| !(thing.brought && need.setup == thing.next))
+            .collect();
+        if !missing.is_empty() {
             let mut needs = Table::new(
                 ["It needs", "Set up with"],
                 sentence!("It needs nothing more."),
             );
-            for need in &thing.missing {
+            for need in missing {
                 needs.row([need.what.clone(), need.setup.clone()]);
             }
             out.block(needs);
         }
-        done.next.push(command_of(&thing.next), phrase!("start it"));
+        // A thing another brought along starts with it, by its command.
+        if !thing.brought {
+            done.next.push(command_of(&thing.next), phrase!("start it"));
+        }
     }
     Ok(done)
 }

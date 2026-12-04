@@ -45,11 +45,11 @@ case "$*" in
       *) echo '{{"protocol": 1, "answer": {{}}}}' ;;
     esac ;;
   "--link-answer archive.carry")
-    echo '{{"protocol": 1, "answer": {{}}}}' ;;
+    echo '{{"protocol": 2, "answer": {{}}}}' ;;
   "--link-answer archive.missing")
     echo '{{"protocol": 1, "answer": {{"needs": [{{"what": "Telegram", "setup": "lnk agent connect telegram"}}]}}}}' ;;
   "--link-answer archive.adopt")
-    echo '{{"protocol": 1, "answer": {{"notes": [], "next": "lnk agent start --agent '"$name"'"}}}}' ;;
+    echo '{{"protocol": 2, "answer": {{"notes": [], "next": "lnk agent start --agent '"$name"'"}}}}' ;;
   *) exit 1 ;;
 esac
 "#,

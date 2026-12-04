@@ -21,7 +21,11 @@ pub fn pack(folder: &Path, out: &Path) -> anyhow::Result<()> {
     let manifest = link_files::saved::parse(&text)
         .with_context(|| format!("reading {}", manifest_path.display()))?;
     let plan = Plan::of(&manifest).with_context(|| format!("in {}", manifest_path.display()))?;
-    let folders: Vec<String> = plan.folders().map(str::to_string).collect();
+    let planned: Vec<(String, crate::Location)> = plan
+        .folders()
+        .map(|(at, location)| (at.to_string(), location))
+        .collect();
+    let folders: Vec<String> = planned.iter().map(|(at, _)| at.clone()).collect();
     unsaid(folder, folder, &folders)?;
     if let Some(parent) = out.parent() {
         crate::reading::make_dirs(parent)?;
@@ -45,8 +49,21 @@ pub fn pack(folder: &Path, out: &Path) -> anyhow::Result<()> {
                 writer.file(root, &std::fs::read(&path)?)?;
             }
         }
-        for at in &folders {
+        for (at, location) in &planned {
             let from = folder.join(at);
+            // A folder its thing may have none of, such as a team's.
+            if location.optional && from.symlink_metadata().is_err() {
+                continue;
+            }
+            if location.file {
+                ensure!(
+                    from.is_file(),
+                    "{} names {at}, which isn't a file there",
+                    manifest_path.display()
+                );
+                writer.file_replacing(at, &from, &[])?;
+                continue;
+            }
             ensure!(
                 from.is_dir(),
                 "{} names {at}, which isn't a folder there",

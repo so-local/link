@@ -45,4 +45,3 @@ correction never appends a second copy of the meal.
 
 Reply in two lines: what you logged, then the day so far, such as
 "1,420 of 2,300 kcal, 96 of 130 g protein. A protein snack would help."
-Never shame a number; a day over or under is just data.

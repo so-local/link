@@ -49,9 +49,15 @@ over, and one whose X server started first keeps the number.
 
 ### When a Number Is Lost
 
-Each start checks the reservation again. Reservations go when you log
-out or the computer restarts, so a number lost meanwhile and taken by
-another agent is given up for a new one, with a new cookie.
+Each start checks the number again and gives up a lost one for the next
+free number, with a new cookie. A number is lost when another X server
+holds it, such as another user's, whose reservations Link can't see.
+A lock or socket that an ended X server of another user left also holds
+the number, since only that user or root can remove it from `/tmp`.
+Desktop's own X server, still running from an earlier start, never
+loses its number. A number is lost too when another agent took it after
+the reservations went, since reservations go when you log out or the
+computer restarts.
 
 <!-- tool:functions -->
 ## Desktop Functions
@@ -138,7 +144,10 @@ Before the tool sends the cookie to a server already at the display, the
 tool asks the system who runs that server, and sends the cookie only to
 a server run by your user, never root's. A computer's own X server at
 that number would otherwise see the agent's screenshots and take the
-agent's input.
+agent's input. Once Desktop starts its own server, the tool talks only
+to that server. A server that takes the number between the agent's
+start and the tool's first call is refused, and the agent's next start
+takes a free number.
 
 ### Where Xvfb Comes From
 
@@ -171,11 +180,16 @@ follows the whole loop.
 `lnk agent desktop` exposes Desktop actions for the selected agent. A
 request's JSON arguments come from a file with `--request <file>`, or
 from standard input when the flag is omitted, and the action uses the
-running agent's tool and grants. `lnk agent desktop screenshot`,
+running agent's tool and grants.
+
+#### Desktop Actions
+
+`lnk agent desktop screenshot`,
 `lnk agent desktop click`, `lnk agent desktop type`, `lnk agent desktop key`,
 `lnk agent desktop scroll`, and `lnk agent desktop drag` run those calls.
 Use `--agent work` to select another agent and `--json` for
-machine-readable output.
+machine-readable output. When the tool can't serve the call, the action fails with
+the sandbox's own reason after `namespace failed:`.
 
 ### Slash Commands
 

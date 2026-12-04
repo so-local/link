@@ -88,8 +88,8 @@ link, and the folder is removed however the export ends.
 ### Packing a Prepared Folder
 
 `pack` validates the manifest's layout and rejects files outside the named
-state folders. Its state trees use `Writer`'s handle-based reads, but root
-`archive.toml` and `README.md` are read by path. Prepare and inspect those
+state folders. Its state trees use `Writer`'s handle-based reads, but its root
+files (`archive.toml`, `README.md` and the license files) are read by path. Prepare and inspect those
 root files yourself, rather than treating folder packing as an untrusted
 archive-reader boundary.
 
@@ -104,7 +104,7 @@ archive-reader boundary.
 - a path that's absolute, holds `..`, or is longer than `limits.toml` allows;
 - a link, hard link, device, named pipe or any entry but a plain file or folder;
 - an entry twice;
-- an entry outside the folders `archive.toml` names, but `README.md` at its root;
+- an entry outside the folders `archive.toml` names, but `README.md`, `LICENSE-MIT` and `LICENSE-APACHE` at its root, the files `limits.toml` admits there;
 - more entries or bytes than `limits.toml` allows, or than the space free here;
 - a thing whose folders aren't all in the archive.
 

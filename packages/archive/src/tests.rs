@@ -15,7 +15,7 @@ struct Fake {
     /// Those whose memory notes it carries in place of their own, and
     /// where: inside the folder it's given, or not. It leaves out their
     /// home's notes.
-    carries: Vec<(String, Carried)>,
+    carries: Vec<(String, Put)>,
     /// The folders of a thing's data it leaves out, as an agent's owner
     /// leaves its harnesses' homes.
     leaves: Vec<&'static str>,
@@ -24,7 +24,7 @@ struct Fake {
 
 /// Where [`Fake`] puts what it carries in place of a thing's memory notes.
 #[derive(Clone, Copy)]
-enum Carried {
+enum Put {
     Given,
     Outside,
 }
@@ -48,7 +48,36 @@ impl Owner for Fake {
             stop: format!("lnk agent stop --agent {}", thing.name),
         }))
     }
-    fn carry(&self, thing: &ThingFolders, staging: &Path) -> anyhow::Result<Vec<Replaced>> {
+    fn carry(&self, thing: &ThingFolders, staging: &Path) -> anyhow::Result<Carried> {
+        Ok(Carried {
+            replaced: self.replaced(thing, staging)?,
+            with: Default::default(),
+        })
+    }
+    fn missing(&self, _: &ThingFolders) -> anyhow::Result<Vec<Missing>> {
+        Ok(vec![Missing {
+            what: "a credential".into(),
+            setup: "lnk agent start".into(),
+        }])
+    }
+    fn adopt(
+        &self,
+        thing: &ThingFolders,
+        was: &str,
+        _: &std::collections::BTreeMap<String, String>,
+    ) -> anyhow::Result<Adopted> {
+        self.asked
+            .borrow_mut()
+            .push(format!("adopt {} was {was}", thing.name));
+        Ok(Adopted {
+            notes: Vec::new(),
+            next: format!("lnk agent start --agent {}", thing.name),
+        })
+    }
+}
+
+impl Fake {
+    fn replaced(&self, thing: &ThingFolders, staging: &Path) -> anyhow::Result<Vec<Replaced>> {
         let data = link_files::layout::map::Entry::Hidden(link_files::layout::Hidden::AgentData);
         let left: Vec<Replaced> = thing
             .folder(data)
@@ -60,8 +89,8 @@ impl Owner for Fake {
             return Ok(left);
         };
         let with = match at {
-            Carried::Given => staging.join("notes.md"),
-            Carried::Outside => staging.parent().unwrap().join("notes.md"),
+            Put::Given => staging.join("notes.md"),
+            Put::Outside => staging.parent().unwrap().join("notes.md"),
         };
         write(&with, "neutral");
         let own = thing
@@ -79,21 +108,6 @@ impl Owner for Fake {
                 with: None,
             },
         ])
-    }
-    fn missing(&self, _: &ThingFolders) -> anyhow::Result<Vec<Missing>> {
-        Ok(vec![Missing {
-            what: "a credential".into(),
-            setup: "lnk agent start".into(),
-        }])
-    }
-    fn adopt(&self, thing: &ThingFolders, was: &str) -> anyhow::Result<Adopted> {
-        self.asked
-            .borrow_mut()
-            .push(format!("adopt {} was {was}", thing.name));
-        Ok(Adopted {
-            notes: Vec::new(),
-            next: format!("lnk agent start --agent {}", thing.name),
-        })
     }
 }
 
@@ -348,7 +362,7 @@ fn an_owner_carries_folders_in_place_of_its_own() {
     write(&own.join(NOTES), "here's");
     let out = dir.join("coder.tar.gz");
     let owner = Fake {
-        carries: vec![("coder".into(), Carried::Given)],
+        carries: vec![("coder".into(), Put::Given)],
         ..Fake::default()
     };
     export_one(&here, &owner, "coder", &out).unwrap();
@@ -361,7 +375,7 @@ fn an_owner_carries_folders_in_place_of_its_own() {
     assert_eq!(std::fs::read_to_string(own.join(NOTES)).unwrap(), "here's");
     assert_eq!(std::fs::read_dir(here.staging()).unwrap().count(), 0);
     let outside = Fake {
-        carries: vec![("coder".into(), Carried::Outside)],
+        carries: vec![("coder".into(), Put::Outside)],
         ..Fake::default()
     };
     let refused = dir.join("refused.tar.gz");
@@ -800,6 +814,7 @@ fn an_archive_folder_is_packed_whole_or_refused() {
     let folder = dir.join("coder");
     write(&folder.join("archive.toml"), MANIFEST);
     write(&folder.join("README.md"), "# coder");
+    write(&folder.join("LICENSE-MIT"), "MIT License");
     write(&folder.join("Agents/coder/home/a"), "a");
     write(
         &folder.join("Safe/Agents/coder/agent.toml"),
@@ -816,6 +831,8 @@ fn an_archive_folder_is_packed_whole_or_refused() {
     let there = machine(&dir, "there");
     import(&out, &there, None, &Fake::default(), None).unwrap();
     assert!(there.link.join("Agents/coder/home/a").is_file());
+    // The root's files travel in the archive and stay out of the agent's.
+    assert!(!there.link.join("Agents/coder/LICENSE-MIT").exists());
     // A file in no thing's folder is refused, never left out unsaid.
     write(&folder.join("Agents/other/x"), "x");
     let err = pack(&folder, &dir.join("again.tar.gz")).unwrap_err();
@@ -842,3 +859,5 @@ fn a_renamed_location_in_the_map_follows_by_the_archives_step() {
         .to_string();
     assert!(refused.contains("link.machines"), "{refused}");
 }
+
+mod teams;

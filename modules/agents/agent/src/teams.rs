@@ -10,6 +10,7 @@
 //! member's next start, which these commands make for the members that
 //! run, so nothing changes inside a turn.
 
+mod boxed;
 mod constants;
 pub(crate) mod defining;
 mod grants;
@@ -64,6 +65,9 @@ pub(crate) fn owns(command: &cli::Command) -> bool {
             | C::TeamJoin(_)
             | C::TeamLeave(_)
             | C::TeamMove(_)
+            | C::TeamReceive(_)
+            | C::TeamStateSend(_)
+            | C::TeamLeft(_)
             | C::TeamList(_)
             | C::TeamDelete(_)
             | C::TeamShow(_)
@@ -79,13 +83,35 @@ pub async fn run(
     fields: &link_spec::FieldFlags,
 ) -> Result<Done, Report> {
     use cli::Command as C;
+    // A team on one of your boxes: shown, started, stopped and talked to
+    // there; changed only there.
+    if let Some(done) = boxed::run(out, &command)? {
+        return Ok(done);
+    }
     let _control = match &command {
         C::ChatSend(_) | C::TeamList(_) | C::TeamShow(_) | C::TeamBackup(_) | C::TeamRestore(_) => {
             None
         }
+        // A team move's own steps, which run inside the move holding it.
+        C::TeamReceive(_) | C::TeamStateSend(_) | C::TeamLeft(_) => None,
         _ => Some(control()?),
     };
     match command {
+        C::TeamReceive(a) => {
+            let phase = link_agent::transfer::Phase::of(a.phase.as_deref().unwrap_or("switch"))?;
+            crate::moving::teams::receive(out, &a.team_id, phase, &a.r#move)?;
+            Ok(Done::shown())
+        }
+        C::TeamStateSend(a) => {
+            let phase = link_agent::transfer::Phase::of(a.phase.as_deref().unwrap_or("switch"))?;
+            let held = crate::moving::sending::read_have(a.held.as_deref())?;
+            crate::moving::teams::state_send(&a.team, phase, &a.r#move, &held)?;
+            Ok(Done::shown())
+        }
+        C::TeamLeft(a) => {
+            crate::moving::teams::left(&a.team, &a.team_id, a.r#move.as_deref(), a.undo)?;
+            Ok(Done::shown())
+        }
         C::TeamStart(a) => {
             lifecycle::run(out, cli::hosted_name(&a.team, a.cloud.as_deref()), true).await
         }
@@ -194,6 +220,7 @@ pub async fn run(
         C::TeamMove(args) => moving::run(out, args),
         C::TeamList(args) => {
             let done = list(out, args.json)?;
+            boxed::listed(out, args.json)?;
             remote::listed(out, args.json)?;
             Ok(done)
         }
@@ -241,7 +268,7 @@ fn joined(team: &str, account: &Option<String>, cloud: &Option<String>) -> Resul
 
 /// The shared folder a new team is made with, as its file says it.
 fn default_shared(team: &str) -> String {
-    format!("~/Link/Teams/{team}/shared")
+    settings::shared_text(team, Path::new("shared"))
 }
 
 /// `lnk agent team create <team> [--with a --with b] [--write f]
@@ -803,21 +830,8 @@ fn read_team(team: &str) -> anyhow::Result<toml::Table> {
 }
 
 /// Writes team `team`'s file from `table`, once it reads as a team's.
-fn write_team(team: &str, table: &toml::Table) -> anyhow::Result<()> {
-    let mut table = table.clone();
-    if table
-        .get("member")
-        .and_then(toml::Value::as_table)
-        .is_some_and(toml::Table::is_empty)
-    {
-        table.remove("member");
-    }
-    let text = format!(
-        "# Team {team}: its members, the folder they share, and the opinions they\n\
-         # share, as an agent spec's tables. lnk agent team add and remove\n\
-         # change it, and restart the members that run.\n\n{}",
-        link_agent_spec::team_text(&table).within("the team's file")?
-    );
+pub(crate) fn write_team(team: &str, table: &toml::Table) -> anyhow::Result<()> {
+    let text = settings::team_file_text(team, table)?;
     link_agent_spec::parse_team(&text).within("the team's file")?;
     let path = settings::team_path(team);
     link_files::create_private_dir(&settings::teams_dir())

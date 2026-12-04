@@ -59,8 +59,9 @@ pub use providers::{
     KEY_VARS_TEXT, key_for_provider, key_from_env, key_var, key_vars, local_port, provider_of,
 };
 pub use team_files::{
-    HostedReach, RememberTeams, TeamReach, arriving_grant, check_member_move, check_teams, team,
-    team_dir, team_path, teams, teams_dir, teams_except, teams_hidden, teams_in, teams_of,
+    HostedReach, RememberTeams, TEAM_DEFINITION_IDENTITY, TeamReach, arriving_grant,
+    check_member_move, check_teams, shared_text, team, team_dir, team_file_text, team_path, teams,
+    teams_dir, teams_except, teams_hidden, teams_in, teams_of,
 };
 pub use wiring::Wired;
 

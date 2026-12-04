@@ -13,6 +13,7 @@ package.
 ### Pages
 
 - [Sandbox Isolation](docs/tooling/sandbox/wall/README.md): The sandbox confines each program as tightly as the operating system allows while the program can still run
+  - [/etc in the Sandbox](docs/tooling/sandbox/wall/etc.md): A Linux sandbox shows only part of the machine's `/etc`, its folder of system settings
 
 ### More
 

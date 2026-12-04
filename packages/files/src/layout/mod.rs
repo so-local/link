@@ -16,7 +16,7 @@ pub use memory::{MemoryBridges, MemoryService, in_memory_runtime};
 pub use outside::HiddenPlace;
 pub use owners::{
     Owner, Part, owner_folder, owner_of_kind, owners, part_root, reserved, state_locations,
-    thing_folders,
+    thing_file, thing_folders, thing_of_file,
 };
 pub use runtime::Settings as RuntimeSettings;
 #[cfg(unix)]
@@ -115,6 +115,8 @@ pub struct Boundaries {
     pub exec: String,
     pub data: String,
     pub core: String,
+    /// The extension of a thing kept as one file ([`Owner::files`]).
+    pub thing_file: String,
 }
 
 #[derive(Deserialize)]

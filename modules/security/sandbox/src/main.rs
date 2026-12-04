@@ -1,7 +1,7 @@
 //! `lnk-sandbox`: the sandbox module's commands. `lnk` runs it for `lnk
 //! sandbox ...`.
 
-use link_format::{Done, Out, Prose, Report, Sentence, WithinExt, sentence};
+use link_format::{Done, Out, Report, WithinExt};
 use link_sandbox::cli::{self, Command};
 
 mod commands;
@@ -22,20 +22,6 @@ fn main() -> std::process::ExitCode {
 }
 
 fn try_main(out: &mut Out) -> Result<Done, Report> {
-    let done = command(out);
-    // Said once the command ends: its settings are read where first needed.
-    if let Some(why) = link_sandbox::settings::problem() {
-        out.block(
-            Report::warning(sentence!(
-                "The sandbox's settings can't be read, so Link's are used."
-            ))
-            .why(Prose::from(Sentence::adopt(why))),
-        );
-    }
-    done
-}
-
-fn command(out: &mut Out) -> Result<Done, Report> {
     let parsed = match cli::parse() {
         cli::Invoked::Page(page) => {
             link_sandbox::bridges::open::request(&page)?;

@@ -105,7 +105,8 @@ shows how to export your version for others.
 This folder is an archive kept as a folder. `archive.toml` names the
 agent and lays out its folders: `Agents/researcher/` holds its instructions,
 skills, and Home, and `Safe/Agents/researcher/` holds its `agent.toml` and
-`sandbox.toml`. This README sits beside `archive.toml`, travels in the
-released archive, and is left out on import, so the agent's files stay
+`sandbox.toml`. This README and the license files, `LICENSE-MIT` and
+`LICENSE-APACHE`, sit beside `archive.toml`, travel in the released
+archive, and are left out on import, so the agent's files stay
 exactly what the archive names. The Home starts blank, with headings and
 empty fields only, and fills as you talk to the agent.

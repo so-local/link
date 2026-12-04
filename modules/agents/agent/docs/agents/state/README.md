@@ -23,7 +23,8 @@ under its safe but never reads or changes it, and
 ## State on the Move
 
 [Move Files](moves.md) says what a move or a delete leaves behind and copies
-aside. [Export Agent State](export/README.md) captures an agent's portable
+aside, and [Team Move Files](team-moves.md) what a whole team's move to one
+of your boxes keeps. [Export Agent State](export/README.md) captures an agent's portable
 state for inspection without starting a model request.
 
 <!-- docs-tree:start -->
@@ -33,5 +34,6 @@ state for inspection without starting a model request.
 - [Agent Files](files.md): Find your agent's saved files and Link's private runtime state, grouped by purpose
 - [Move Files](moves.md): Find what a move or a delete leaves behind, holds on its way, and copies aside
 - [Export Agent State](export/README.md): Capture your agent's portable state for inspection without starting a model request
+- [Team Move Files](team-moves.md): Find what this computer keeps of a team it moved whole to one of your boxes, and what a team's move holds on its way
 
 <!-- docs-tree:end -->

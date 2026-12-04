@@ -42,6 +42,8 @@ pub(crate) struct Settings {
     pub own_profiles: Vec<String>,
     /// Chromium's flags that keep it from calling Google's services.
     pub quiet: Vec<String>,
+    /// Which addresses skip the browser's proxy (`--proxy-bypass-list`).
+    pub proxy_bypass: String,
     /// What a browser's line naming why it stopped holds.
     pub causes: Vec<String>,
     /// The keys `key` presses, by name.
@@ -157,6 +159,7 @@ mod tests {
         assert!(settings.width > 0 && settings.height > 0);
         assert!(!settings.own_profiles.is_empty());
         assert!(settings.quiet.iter().all(|flag| flag.starts_with("--")));
+        assert!(settings.proxy_bypass.starts_with("<-loopback>;"));
     }
 
     /// `key`'s declaration lists each key named here, and each modifier,

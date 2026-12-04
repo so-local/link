@@ -378,11 +378,7 @@ fn state_a_catalogue_doesnt_name_is_closed_but_its_data() {
 
 /// Where a thing's state isn't yet one folder of its own under `~/Link`,
 /// named for the item that removes it: the list shrinks, never grows.
-const NOT_YET_STATE: &[(&str, Part, &str)] = &[
-    // A team's settings are a file each, `Safe/Teams/<team>.toml`, not a
-    // folder each, until teams are archive owners.
-    ("teams", Part::LinkSafe, "Safe/Teams"),
-];
+const NOT_YET_STATE: &[(&str, Part, &str)] = &[];
 
 /// State kept in `~/.lnk` instead of `~/Link`, until its owner moves it.
 const STATE_IN_HIDDEN: &[(&str, &str)] = &[
@@ -503,6 +499,26 @@ fn an_agents_state_is_its_two_folders_under_link_and_its_data() {
         [(Part::Link, Entry::Home(Home::Boxes))]
     );
     assert!(state_locations("secrets").is_empty());
+}
+
+/// A team's state is its folder in `~/Link/Teams` and its file in
+/// `~/Link/Safe/Teams`, `<team>.toml`, which a name being taken counts.
+#[test]
+fn a_teams_state_is_its_folder_and_its_file() {
+    use super::map::Entry;
+    assert_eq!(
+        state_locations("teams"),
+        [
+            (Part::Link, Entry::Home(Home::Teams)),
+            (Part::LinkSafe, Entry::Home(Home::TeamSpecs)),
+        ]
+    );
+    let teams = &owners()["teams"];
+    assert_eq!(teams.thing_entry(Part::LinkSafe, "suite"), "suite.toml");
+    assert_eq!(teams.thing_entry(Part::Link, "suite"), "suite");
+    let folders = thing_folders("teams", "suite", Path::new("/l"), Path::new("/h"));
+    assert!(folders.contains(&Path::new("/l/Safe/Teams/suite.toml").to_path_buf()));
+    assert!(folders.contains(&Path::new("/l/Teams/suite").to_path_buf()));
 }
 
 /// A temporary name is drawn at random, never this process's ID and a

@@ -34,8 +34,27 @@ socket and the cookie, never the whole of `/tmp/.X11-unix`.
 Link selects a number with no X server socket or lock file when the
 desktop is added, reserves it in your user's runtime folder, and keeps
 it for later starts, so none of your other agents' desktops takes it.
-Another user's X server can still take the number meanwhile: the tool
+Reservations are each user's own, so another user's X server can still
+take the number while the desktop is down. Each start therefore checks
+the kept number and moves to the next free one when an X server other
+than the desktop's own holds it.
+
+### Locks Other Users Left
+
+A lock whose process ended counts as
+free only when your user can remove it, along with any socket beside
+it, since the tool removes both as it starts the display. `/tmp` lets
+only a file's owner or root remove it, so a lock another user's ended
+server left holds the number, and the start passes the number over
+rather than pick a display the tool would refuse.
+
+## Why is the number picked at the start?
+
+The number is picked at the start,
+not at the tool's first call, because each program the agent's `run`
+tool starts is given the display and its socket when the agent starts.
+A server that takes the number after the start is refused: the tool
 asks the kernel who serves the socket before sending the cookie, and
-refuses a server that isn't your user's.
-[Troubleshooting](../troubleshooting.md#display-120-is-taken) explains
-how to select another number.
+talks only to a server it started.
+[Troubleshooting](../troubleshooting.md#display-120-is-taken) says what
+to do then.

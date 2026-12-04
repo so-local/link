@@ -53,9 +53,10 @@ pub(crate) fn saved() -> link_files::upgrade::Saved {
     link_files::upgrade::Saved::of::<Record>()
 }
 
-/// Whether agents here share one bridge: the machine says so.
-pub fn sharing() -> bool {
-    crate::machine_settings::shared_bridge().unwrap_or(false)
+/// Whether agents here share one bridge: the machine says so, in an
+/// `agents.toml` that's refused, never taken as no, when it can't be read.
+pub fn sharing() -> anyhow::Result<bool> {
+    crate::machine_settings::shared_bridge()
 }
 
 /// Where this machine's bridge keeps whom it carries

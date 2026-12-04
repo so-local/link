@@ -30,23 +30,23 @@ each way, ended by a NUL byte.
 
 ### Its proxy
 
-Its proxy is the sandbox's
-(`--proxy-server="$HTTPS_PROXY"`), which leaves through the agent's route
-when it has one (`--upstream`, as `run`'s calls do); a loopback address skips it and meets
-the sandbox's wall, which opens only the ports `--private-host` names.
-On Linux it always runs with `--no-sandbox`: Chromium's own sandbox
-needs a user namespace, which Link's sandbox refuses inside, so it would
-stop with "No usable sandbox!". Elsewhere it does so as root, where
-Chromium refuses its own sandbox.
+Its proxy is the sandbox's (`--proxy-server="$HTTPS_PROXY"`), which
+leaves through the agent's route when it has one (`--upstream`). A
+loopback address skips it and meets the sandbox's wall, which opens only
+the ports `--private-host` names. Chromium would also skip it for a
+link-local address, where a cloud's metadata service answers, so
+`--proxy-bypass-list` (`proxy_bypass` in `src/browser.toml`) drops that
+rule with `<-loopback>`: such a request reaches the proxy, which refuses
+it and pauses the browser's network.
 
 ### Chromium's flags
 
-It runs with `--disable-extensions`, and with `--use-mock-keychain` and
-`--password-store=basic`, so saved sign-ins stay in its profile rather
-than a system keychain its sandbox doesn't reach. The flags in
-`browser.toml`'s `quiet` stop its own calls to Google's services, such as
-component updates and autofill. The sandbox refuses each such call and
-pauses the browser's whole network after 30 refusals in a minute.
+It runs with `--no-sandbox` on Linux, since Chromium's own sandbox needs
+a user namespace Link's sandbox refuses, and elsewhere as root. It runs
+with `--disable-extensions`, `--use-mock-keychain` and
+`--password-store=basic`, keeping sign-ins in its profile. The flags in
+`browser.toml`'s `quiet` stop its calls to Google's services; the sandbox
+pauses its whole network after 30 refused calls in a minute.
 
 ### Pages by conversation
 
@@ -130,6 +130,12 @@ lnk mod add browser-tool
 lnk sandbox tool add browser --shared --add open --add read --add click --add type --add select --add scroll --add screenshot --add dialog --add key --add back --add hover --add close -- lnk-browser-tool serve --profile ~/.lnk/data/agents/main/browser --floor owner --internet-host '*' -- lnk sandbox run
 lnk agent permission add --tools.names browser
 ```
+
+At the agent's next start, the [terminal actions](../README.md#terminal-actions)
+of `lnk agent browser` reach this tool too, as they reach the one
+`lnk agent tool add browser` defines, which comes first when both are there.
+
+### Its flags
 
 `--floor owner` lets a call that names no standing use the profile's
 sign-ins; leave it out for an agent others reach. `--internet-host '*'`

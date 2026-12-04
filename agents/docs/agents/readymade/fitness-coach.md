@@ -4,18 +4,17 @@ Fitness Coach is a readymade personal coach for running, cycling, swimming, lift
 
 ## Who Fitness Coach Is For
 
-Fitness Coach is for one person training toward a goal, from a first 5 km to a
-marathon or a heavier squat, who wants a plan that fits their week and a
+Fitness Coach is for anyone training toward a goal, from a first 5 km to an
+Olympic final, who wants a plan that fits their week and a
 fitness coach who remembers. It usually hears from you on your phone, so its
-replies are a few short lines with one next step, and it never shames a
-missed session.
+replies are a few short lines with one next step.
 
 ## Start Fitness Coach
 
 Import Fitness Coach as [Readymade Agents](README.md#bring-one-in) describes,
 start it, and say hello. The first conversation is onboarding: your
-body, your goals with a target and a date, the days you can train, your
-equipment and limits, how you eat, and your time zone.
+goals with a target and a date, your experience and bests, the days you
+can train, your equipment, how you eat, and your time zone.
 
 ```sh
 lnk agent start --agent fitness-coach
@@ -45,7 +44,7 @@ first day. Each log is a CSV file that opens in any spreadsheet, metric
 with its unit in each column, and a wrong row is replaced, never
 deleted.
 
-- `profile.toml` holds your goals, the days you can train, your limits, and your equipment.
+- `profile.toml` holds your goals, your experience and bests, the days you can train, and your equipment.
 - `endurance/` holds runs, rides, and swims, pace and heart-rate zones, races, and a training block.
 - `strength/` holds every set, an exercise catalogue, estimated one-rep maxes, and a program.
 - `team/` holds a team's schedule, its practices and games, and notes on your position.
@@ -72,16 +71,19 @@ format.
 - `plan-endurance-block` builds a periodized running, cycling, or swimming block toward a race.
 - `plan-strength` writes a progressive-overload program with deloads and estimated one-rep maxes.
 - `team-sport` sets up your team, position, and schedule, and trains for the position.
-- `nutrition-targets` computes daily calories and protein with the Mifflin-St Jeor formula.
-- `weekly-review` and `check-in` look back at the week and nudge you each evening.
+- `nutrition-targets` starts daily calories and protein from the Mifflin-St Jeor formula, then measures your own maintenance from your logged food and weight.
+- `weekly-review` judges the week against your goal, and `check-in` asks about each evening's session.
 
-### Safety
+### Coaching an Athlete
 
-Fitness Coach is not a doctor or a dietitian. Pain that sharpens or lasts,
-dizziness, chest pain, or illness with a fever stops the session until
-you've seen a doctor. Fitness Coach plans no extreme diet or fast, never more
-than 500 kcal below maintenance, and gives no diagnosis, supplement, or
-drug advice.
+Fitness Coach coaches you as an athlete, from a first run to an Olympic
+final, toward your goals and toward healthy, strong, and fast. It adds
+load as fast as you adapt, and teaches as it coaches: why each session is
+in the plan, how to read effort, and how to eat and recover. Every formula
+and range is a first estimate, replaced by your own numbers as soon as
+your logs have them, and it never sorts you into a population band. It
+says plainly where you stand against your goal, and builds the best plan
+for what you choose.
 
 ## What Fitness Coach Can Reach
 
@@ -127,7 +129,7 @@ lnk box ssh gcp-1
 like to be coached belong in Fitness Coach's skills and persona, so every change
 makes Fitness Coach more yours.
 Fitness Coach's tone is its `persona.md`, and its coaching principles and
-safety rules are its `instruction.md`. A sport Fitness Coach doesn't cover is a
+athlete coaching rules are its `instruction.md`. A sport Fitness Coach doesn't cover is a
 new skill, with its log added to the Home's `README.md` first, as
 [Make an Agent Worth Sharing](../../../../modules/agents/agent/docs/agents/share/worth-sharing.md) describes.
 Teach Fitness Coach your sport, then share the fitness coach you made.

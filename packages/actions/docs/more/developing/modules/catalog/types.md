@@ -169,7 +169,9 @@ its shape's `default`s apply to the file and its flags alike.
 Each shape [becomes a Rust type](../../../../../build/docs/more/developing/modules/catalog/generation.md#types) that enforces what the shape says, so no
 handler sees an unchecked value.
 A whole number is the smallest Rust integer its bounds fit, unsigned
-from a least of 0. A property left out takes the default it declares,
+from a least of 0. A flag or a tool call's argument past that integer's
+width is still refused by its declared bound, never by the Rust type. A
+property left out takes the default it declares,
 as `{ shape = "isolation", default = {} }` for a table whose every field
 may be left out. A property declaring none is optional in Rust, since a
 section left out isn't an empty one. A rule across fields is a named

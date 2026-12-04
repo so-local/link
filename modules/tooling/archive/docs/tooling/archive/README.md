@@ -26,6 +26,18 @@ lnk archive export --select agent.main,agent.work
 lnk archive export --all
 ```
 
+### Export a Team and Every Member
+
+A team goes with every agent on it, though only the team is selected.
+`--select team.research` writes the team's file, its shared folder and
+each member agent to one archive, and the answer lists them all. Import
+brings the members with the team, places each member first, and points the
+team at the agent each member became here.
+
+```sh
+lnk archive export --select team.research
+```
+
 ### Export Refuses Agents on Other Harnesses
 
 Export refuses an agent on another harness, because that harness owns state
@@ -144,6 +156,14 @@ and its files, in its folder under `~/Link`: an agent's settings, sandbox
 file, instructions, skills, chats, memory and Home. Losing the machine
 loses this state, and someone else needs it to have the same agent.
 
+### Team State Is One File and One Folder
+
+A team keeps its configuration as one file, `~/Link/Safe/Teams/<team>.toml`,
+rather than a folder, and its shared folder in `~/Link/Teams/<team>`. The
+archive carries both, and a team is here while its file is. The team's
+file goes without its ID, and each member keeps the ID it had where it
+came from until import replaces it.
+
 ### Prerequisites Are in `~/.lnk`
 
 What a thing needs to run is in `~/.lnk`: an installed harness in `exec`,
@@ -202,7 +222,8 @@ neither is read as the other.
 ## Open Archives Safely
 
 Import reads an archive as untrusted data and executes nothing. It
-admits only `archive.toml`, a `README.md` beside it and the folders
+admits only `archive.toml`, a `README.md` and the license files
+`LICENSE-MIT` and `LICENSE-APACHE` beside it, and the folders
 `archive.toml` names, as plain files and folders, within the sizes it
 allows and the space free here. It refuses absolute paths, `..`, links,
 devices and duplicate entries, naming the entry, and stages the archive
@@ -220,3 +241,10 @@ goes (`archive.carry`), what an imported thing still needs and each one's
 setup command (`archive.missing`), and the records it keeps in `~/.lnk` for a thing
 arrived under a new name (`archive.adopt`). The wire is in
 [Archive Questions](../../../contract/docs/tooling/archive/more/questions.md).
+
+### Things a Thing Brings Along
+
+A kind's module also says, in its `archive.carry` answer, which other
+things a thing brings, as a team brings its members. `archive.toml`
+records them, export and import carry each one, and `archive.adopt` is
+told each one as it's selected here, which its owner checks.

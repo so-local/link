@@ -100,10 +100,12 @@ format of state at a map location is made a `Saved` in its own crate
 
 Each readymade agent's Home [holds only headings, table headers and
 empty fields](../../../../../../agents/docs/agents/readymade/README.md#blank-until-you-speak),
-so the agent never takes an example for its owner's data, and its tools
+so the agent never takes an example for its owner's data. Its tools
 are pinned in `readymades.toml`, so [what it comes with changes only
-on purpose](../../../../../../agents/docs/agents/readymade/README.md#choose-an-agent)
-(`readymades::`).
+on purpose](../../../../../../agents/docs/agents/readymade/README.md#choose-an-agent),
+and its folder [carries the repository's license
+files](../../../../../../agents/docs/agents/readymade/README.md#licenses-beside-the-archive),
+byte for byte (`readymades::`).
 
 ## Declarations
 

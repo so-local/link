@@ -85,7 +85,7 @@ for _ in $(seq 60); do
   sleep 0.5
 done
 printf 'SEARCH %s\n' "$reply"
-printf 'REMEMBER %s\n' "$(rpc '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"remember","arguments":{"note":"Tomatoes go in in May."},"_meta":{"link.local/thread":"telegram:42"}}}')"
+printf 'REMEMBER %s\n' "$(rpc '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"remember","arguments":{"note":"Tomatoes go in in May."},"_meta":{"link.local/thread":"telegram:42","link.local/standing":"owner"}}}')"
 "#;
 
 /// An OpenAI-style embeddings endpoint on this machine, the same vector

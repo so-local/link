@@ -24,18 +24,12 @@ pub(crate) fn mcp_shared(
         Some(dir) => link_sandbox::bridges::shared::check_dir(&dir)?,
         None => wire::dir()?,
     };
-    link_sandbox::settings::read_from(&dir);
+    let settings = link_sandbox::settings::read_from(&dir)?;
     let runtime = match runtime {
         Some(runtime) => runtime,
         None => link_files::layout::Root::Runtime.try_path()?,
     };
-    link_sandbox::bridges::shared::serve(
-        &runtime,
-        &dir,
-        &name,
-        &defined,
-        link_sandbox::settings::get().shared_idle,
-    )?;
+    link_sandbox::bridges::shared::serve(&runtime, &dir, &name, &defined, settings.shared_idle)?;
     Ok(Done::shown())
 }
 

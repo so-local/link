@@ -5,6 +5,7 @@ max-bytes = 4294967296
 max-entries = 200000
 max-path-bytes = 1024
 max-manifest-bytes = 65536
-# What an archive may hold beside its things' folders, at its root.
-root-files = ["archive.toml", "README.md"]
+# What an archive may hold beside its things' folders, at its root: its
+# manifest, a README and the license files that travel with it.
+root-files = ["archive.toml", "README.md", "LICENSE-MIT", "LICENSE-APACHE"]
 manifest = "archive.toml"

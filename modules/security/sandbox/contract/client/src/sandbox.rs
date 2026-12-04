@@ -192,6 +192,10 @@ pub struct ProxyBind {
     /// Link's settings folder its wire is logged in; none, this user's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wire: Option<PathBuf>,
+    /// The folder it writes what it carries to (`lnk sandbox show`'s);
+    /// none, this user's runtime folder, as its environment finds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub traffic: Option<PathBuf>,
     /// [`Proxy::upstream`].
     pub upstream: String,
     /// [`Proxy::hosts`].

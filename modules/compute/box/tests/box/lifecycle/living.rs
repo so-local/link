@@ -487,6 +487,40 @@ fn boxes_are_found_in_the_cloud_and_untagged_ones_tagged() {
     );
 }
 
+/// A box whose making was cut off after the cloud made it is kept with no
+/// instance yet; the cloud's listing of it is that box, by its box ID,
+/// never a second one.
+#[test]
+fn a_box_cut_off_while_made_is_one_box_once_the_cloud_lists_it() {
+    let Some(world) = World::new("cut-off", true) else {
+        return;
+    };
+    std::fs::write(
+        world.dir.join("cloud.json"),
+        r#"{"boxes": [
+            {"id": "m-9", "name": "acct-1", "machine_id": "k3v9q2x7m1ab", "place": "moon-1",
+             "state": "running", "ip": "192.0.2.30", "size": "tiny"}
+        ]}"#,
+    )
+    .unwrap();
+    let boxes = world.home.join(".lnk/safe/boxes/boxes.toml");
+    std::fs::create_dir_all(boxes.parent().unwrap()).unwrap();
+    std::fs::write(
+        &boxes,
+        "schema = 1\n[[box]]\nname = \"acct-1\"\naccount = \"acct\"\nkind = \"fake\"\nplace = \"moon-1\"\n\
+         id = \"\"\nmachine_id = \"k3v9q2x7m1ab\"\nsize = \"tiny\"\nstate = \"starting\"\ncreated = 1\n",
+    )
+    .unwrap();
+
+    let listed = world.lnk_box(&["box", "list", "--refresh", "--json"]);
+    let listed: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
+    let listed = listed.as_array().unwrap();
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0]["name"], "acct-1");
+    assert_eq!(listed[0]["id"], "m-9");
+    assert_eq!(listed[0]["found"], "here");
+}
+
 /// Signed-out creation uses the same portable local owner on subsequent calls,
 /// and does not try the browser login that requires an account.
 #[test]

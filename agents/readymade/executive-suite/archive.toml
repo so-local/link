@@ -1,0 +1,25 @@
+schema = 1
+title = "Executive Suite"
+description = "A seed-stage company's executive team: six agents led by the CEO, sharing a team folder whose finance folder only the CEO and CFO reach"
+
+[map]
+"link.agents" = "Agents"
+"link.agent-settings" = "Safe/Agents"
+"link.teams" = "Teams"
+"link.team-specs" = "Safe/Teams"
+
+["team.company"]
+with = { ceo = "agent.ceo", coo = "agent.coo", cfo = "agent.cfo", cto = "agent.cto", cmo = "agent.cmo", cdo = "agent.cdo" }
+
+
+["agent.ceo"]
+
+["agent.coo"]
+
+["agent.cfo"]
+
+["agent.cto"]
+
+["agent.cmo"]
+
+["agent.cdo"]

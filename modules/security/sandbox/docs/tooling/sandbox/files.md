@@ -131,7 +131,11 @@ about 60.
 The sandbox module's settings, over Link's. A proxy, the sandbox's
 bridge and a shared tool's hub read it from the folder they're handed,
 never through the `HOME` they run with, which for an agent is its
-harness's. A file that can't be read is said, and Link's are used.
+harness's. A file that can't be read is refused, naming it and why,
+and Link's are never used in its place: one naming no `schema` (every
+file Link saves names the one it was written in), a key Link doesn't
+know, or a value out of range. `lnk sandbox run` reads it before
+anything starts, so the refusal is its own.
 
 ### `ask_wait`
 

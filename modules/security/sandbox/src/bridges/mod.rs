@@ -109,7 +109,7 @@ pub async fn serve(started: &Started) -> anyhow::Result<()> {
     link_files::create_private_dir(&dir)?;
     // Its own settings (how long a question waits, how many tools start
     // at once), from Link's settings as it's handed them.
-    crate::settings::read_from(&dir);
+    crate::settings::read_from(&dir)?;
     let held = Held {
         dir,
         runtime: started.runtime.clone(),

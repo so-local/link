@@ -132,8 +132,8 @@ fn a_shipped_format_reads_and_writes_another_crates_type() {
 
 /// A write and an append take the file's writer lock, the one an upgrade
 /// converting it holds: a writer holding it writes through it, and
-/// another waits until it's let go. The lock is in the runtime folder,
-/// never beside the file.
+/// another waits until it's let go. These files are data, so each lock is
+/// beside its file ([`crate::lock_path`]).
 #[test]
 fn a_write_and_an_append_take_the_files_writer_lock() {
     let dir = link_test_kit::TempDir::new("saved-locked");
@@ -151,21 +151,21 @@ fn a_write_and_an_append_take_the_files_writer_lock() {
         other.join().unwrap();
     });
     assert_eq!(read::<Kept>(&path).unwrap(), kept("other"));
-    assert!(crate::lock_path(&path).unwrap().is_file());
-    assert!(!dir.join("kept.toml.lock").exists());
+    assert!(dir.join("kept.toml.lock").is_file());
     let ledger = dir.join("kept.jsonl");
     append(&ledger, &kept("one")).unwrap();
-    append(&ledger, &kept("two")).unwrap();
+    let converting = lock(&ledger).unwrap();
+    std::thread::scope(|scope| {
+        let other = scope.spawn(|| append(&ledger, &kept("two")).unwrap());
+        assert_eq!(std::fs::read_to_string(&ledger).unwrap().lines().count(), 1);
+        drop(converting);
+        other.join().unwrap();
+    });
     let text = std::fs::read_to_string(&ledger).unwrap();
     let places: Vec<Kept> = text
         .lines()
         .map(|l| parse_line(l.as_bytes()).unwrap())
         .collect();
     assert_eq!(places, [kept("one"), kept("two")]);
-    assert!(crate::lock_path(&ledger).unwrap().is_file());
-    assert_eq!(
-        std::fs::read_dir(&*dir).unwrap().count(),
-        2,
-        "only the two files"
-    );
+    assert!(dir.join("kept.jsonl.lock").is_file());
 }

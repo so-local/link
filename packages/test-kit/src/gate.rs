@@ -207,6 +207,34 @@ pub fn program(program: &str, args: &[&str]) -> bool {
     }
 }
 
+/// The system folders a sandbox finds a program's name in, first to last.
+const SYSTEM_PATH: &[&str] = &["/usr/local/bin", "/usr/bin", "/bin"];
+
+/// Whether `program`, the first of its name in the system's folders, is a
+/// program rather than a script: a wrapper, such as a container's `tar`
+/// that preloads a library and runs `/usr/bin/tar`, starts a program the
+/// sandbox's grant of the name doesn't name, and is refused. Nothing
+/// requires it: no ordinary machine wraps its system programs.
+pub fn unwrapped(program: &str) -> bool {
+    let Some(found) = SYSTEM_PATH
+        .iter()
+        .map(|dir| Path::new(dir).join(program))
+        .find(|path| path.is_file())
+    else {
+        return true;
+    };
+    let mut head = [0u8; 2];
+    let script = std::fs::File::open(&found)
+        .and_then(|mut file| std::io::Read::read_exact(&mut file, &mut head))
+        .is_ok_and(|()| &head == b"#!");
+    !script
+        || lacks(
+            &format!("an unwrapped {program}"),
+            format_args!("{} is a script that runs another program", found.display()),
+            None,
+        )
+}
+
 /// Whether the host program `program` is installed here: it starts,
 /// whatever it answers, for a program that has no argument it answers
 /// successfully, such as `ssh-keygen`. Required by [`PROGRAMS`].

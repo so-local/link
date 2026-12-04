@@ -285,12 +285,7 @@ pub fn prepare_private(
     check_login(&read.file, login)?;
     copy(read, machine)?;
     if materialize {
-        let given = if others {
-            Given::default()
-        } else {
-            image::build_given(read)?
-        };
-        let mut session = Session::start(machine, read, Action::Setup, given)?;
+        let mut session = Session::start(machine, read, Action::Setup, crate::values::of_build())?;
         let ended = session.wait(Some(Duration::from_secs(3600)), &|| false)?;
         if ended.code != Some(0) {
             return Err(
@@ -382,7 +377,7 @@ pub fn copy_here(read: &Read) -> anyhow::Result<()> {
 /// `direct`ly in none. Nothing runs as root, and no image is saved.
 pub fn set_up_here(read: &Read, direct: bool) -> Result<(), Report> {
     copy_here(read)?;
-    let given = image::build_given(read)?;
+    let given = crate::values::of_build();
     run_here(read, Action::Setup, given, direct, "set up")
 }
 

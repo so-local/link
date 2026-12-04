@@ -184,8 +184,10 @@ A namespace's call is its caller's. The bridge starts a namespace's
 server for one sandbox's session and names that sandbox in its
 environment (`LNK_SANDBOX_CALLER`), so pausing the sandbox stops the
 call, and its question is asked as that sandbox, waiting only behind
-that sandbox's own. A namespace with no caller named, a shared one among
-them, serves only the owner's own command line (`--by owner`).
+that sandbox's own. The agent's action bridge names it the same way when
+a sandbox's route, such as the task list a harness asks for, calls a
+namespace. A namespace with no caller named, a shared one among them,
+serves only the owner's own command line (`--by owner`).
 
 ### Folders
 

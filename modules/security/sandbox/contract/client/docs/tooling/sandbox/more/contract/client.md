@@ -318,7 +318,7 @@ directly and [answered in its envelope](../../../../../../../../../../core/frame
 ### Published counters
 
 The proxy also publishes these typed records under `sandbox/traffic/` in
-the user's private settings, once per PID with its start marker. Measure
+the user's runtime folder, once per PID with its start marker. Measure
 uses the shared reader directly when an agent advertises that source. The
 proxy retains publication cadence and exit cleanup. The sandbox command and
 the next proxy startup remove stale files, while observation stays read-only.

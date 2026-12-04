@@ -40,6 +40,14 @@ approvals, and installed programs stay on your machine.
 [Export Your Agent](export.md) says what export carries, what it refuses,
 and how to prepare an agent for someone else.
 
+## Share a Whole Team
+
+A team goes in one archive with every agent on it, its file and its shared
+folder, so a company of agents travels as one file.
+[Share a Team](../team/share.md) shows how, and
+[Executive Suite](../../../../../../agents/docs/agents/readymade/executive-suite.md)
+is a team ready to import.
+
 ## Where People Share
 
 An archive is one file, so you share it however you already share files,

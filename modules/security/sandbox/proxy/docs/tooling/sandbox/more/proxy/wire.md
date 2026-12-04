@@ -55,9 +55,13 @@ proxy.
 
 ### What each proxy carried
 
-Beside it, each running proxy writes what it has carried, two byte
-counts (a refused call's request among them) and its sandbox's name, to `traffic/<pid>.json`, every 5 seconds
-while they change, which [`lnk sandbox show`](../../../../../../docs/tooling/sandbox/guide.md#see-what-each-sandbox-sent) reads.
+Each running proxy writes what it has carried, two byte counts (a
+refused call's request among them) and its sandbox's name, to
+`sandbox/traffic/<pid>.json` in the user's runtime folder, every 5
+seconds while they change, which [`lnk sandbox show`](../../../../../../docs/tooling/sandbox/guide.md#see-what-each-sandbox-sent) reads. Link
+tells each proxy that folder too (`--traffic`), found where the sandbox
+starts, since the program's environment may not name the runtime folder
+(`XDG_RUNTIME_DIR`).
 
 ### Whose it is
 

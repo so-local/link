@@ -155,9 +155,13 @@ state without recursive ownership changes or lasting ACL grants.
 ### What it can't see
 
 Read-only grants stay read-only, and nested mounts keep covered data
-hidden. The worker's empty home is a private tmpfs. The installed
-helper is bound read-only; its executable does not need a mapped
-filesystem.
+hidden. The worker's empty home is a private tmpfs, as is each folder
+of the controller's the sandbox covers with an empty one (Link's
+runtime folder, where programs make their locks, and its settings), so
+what a program makes there stays in the sandbox. `/tmp`, `/var/tmp`,
+`/dev/shm` and `/run` are open to all inside, and the system's covers
+stay root's. The installed helper is bound read-only; its executable does not need a
+mapped filesystem.
 
 ### What the kernel needs
 

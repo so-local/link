@@ -9,11 +9,12 @@ weight_kg = 0.0           # latest; the history is body/measurements.csv
 units_note = ""           # anything about units they prefer; files stay metric
 time_zone = ""             # IANA name, e.g. "Europe/Lisbon"; scheduler setup must match separately
 
-# Experience: "none", "beginner", "intermediate" or "advanced" per area.
+# Experience: "none", "beginner", "intermediate", "advanced" or "elite" per area.
 [experience]
 endurance = ""
 strength = ""
 team_sport = ""
+bests = ""                # race times, lifts, levels played, in their words
 
 # Days they can train, 3-letter weekdays, and the time they have.
 [availability]
@@ -30,12 +31,12 @@ has_watch = false         # whether they record pace and heart rate
 has_pool = false
 has_bike = false
 
-[health]
-max_hr_bpm = 0            # measured or "220 - age" estimate, say which in notes
+[body]
+max_hr_bpm = 0            # measured; a "220 - age" estimate only until then, say which in notes
 resting_hr_bpm = 0
 injuries = ""             # current and past injuries, in their words
 limits = ""               # movements or loads to avoid
-conditions_seen_by_doctor = ""
+conditions = ""            # conditions that shape training, in their words
 notes = ""
 
 [nutrition]

@@ -269,3 +269,50 @@ fn a_runs_pause_goes_with_it() {
     let paused: serde_json::Value = serde_json::from_slice(&paused.stdout).unwrap();
     assert_eq!(paused["sandboxes"], serde_json::json!([]), "{paused}");
 }
+
+/// While a run's program runs, `lnk sandbox show --json` lists its
+/// proxy: the run's proxy, told where its wire's log is, still writes
+/// what it carries to the runtime folder `show` reads.
+#[test]
+fn a_running_sandbox_is_shown() {
+    if !link_test_kit::gate::bubblewrap() {
+        return;
+    }
+    let world = World::new("shown");
+    let mut run = world.lnk(&[
+        "run",
+        "--commands.toolchains",
+        "shell",
+        "--internet.hosts",
+        "*",
+        "--",
+        "/bin/sh",
+        "-c",
+        "cat >/dev/null",
+    ]);
+    run.stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let mut running = link_test_kit::process::ChildGroup::spawn(&mut run).unwrap();
+    let shown = link_test_kit::wait::eventually(
+        "the running sandbox in lnk sandbox show --json",
+        std::time::Duration::from_secs(10),
+        || {
+            let out = world.lnk(&["show", "--json"]).output().ok()?;
+            let shown: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+            let listed = shown.as_array()?.iter().any(|t| {
+                t["sandbox"]
+                    .as_str()
+                    .is_some_and(|name| name.starts_with("run-"))
+            });
+            listed.then_some(shown)
+        },
+    );
+    drop(running.take_stdin());
+    let ended = link_test_kit::wait::eventually(
+        "the run, its stdin closed",
+        std::time::Duration::from_secs(10),
+        || running.try_status().ok().flatten(),
+    );
+    assert!(ended.success(), "{shown}");
+}

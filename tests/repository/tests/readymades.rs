@@ -1,11 +1,12 @@
 //! Every readymade agent in `agents/` starts blank: no row, list item or
 //! filled field in its Home, so it never holds an example its owner never
-//! gave, and comes with the tools `readymades.toml` pins for it
+//! gave, comes with the tools `readymades.toml` pins for it, and carries
+//! the workspace's license files
 //! (`link_repository_check::readymades`, by `readymades.toml`).
 
 use std::path::Path;
 
-use link_repository_check::readymades::{entries, problems, tool_problems};
+use link_repository_check::readymades::{entries, license_problems, problems, tool_problems};
 
 #[test]
 fn every_readymade_home_holds_only_headings_and_empty_fields() {
@@ -20,6 +21,14 @@ fn every_readymade_ships_the_tools_it_pins() {
     let here = Path::new(env!("CARGO_MANIFEST_DIR"));
     let root = here.join("../..").canonicalize().unwrap();
     let problems = tool_problems(&root, &here.join("readymades.toml"));
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn every_readymade_carries_the_workspace_licenses() {
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = here.join("../..").canonicalize().unwrap();
+    let problems = license_problems(&root, &here.join("readymades.toml"));
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 

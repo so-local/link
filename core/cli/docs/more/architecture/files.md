@@ -232,7 +232,8 @@ the release.
 #### The history query
 
 `lnk upgrade` asks the downloaded core for the release's history, and a
-module its own core, through `--link-history`.
+module its own core, through `--link-history`. A module whose core
+doesn't answer says why, in the core's own words.
 
 ##### The history query's shape
 

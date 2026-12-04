@@ -50,7 +50,7 @@
         },
         "type": {
           "$ref": "#/$defs/cloud-contract.disk-type",
-          "description": "How fast: `balanced` (gp3 on AWS, pd-balanced on Google Cloud), the default, or `fast` (io2 at 50 IOPS a GB, or pd-ssd), billed for its speed too."
+          "description": "How fast: `balanced` (gp3 on AWS, pd-balanced on Google Cloud, or Hyperdisk Balanced on a Google machine that takes only Hyperdisk, such as an arm64 C4A), the default, or `fast` (io2 at 50 IOPS a GB, or pd-ssd, which a Hyperdisk-only machine refuses), billed for its speed too."
         }
       },
       "type": "object"

@@ -444,7 +444,8 @@ default, and the command goes on.
 A question can be asked on a terminal held open by a thread while the
 command runs, as a sandbox asks about a guest's request. It waits a
 given time for an answer, and no answer refuses it. A code question
-says whether it allowed or refused once it's answered.
+says whether it allowed or refused once it's answered. Only the process group in front of a terminal reads it,
+so the asker takes the front from a child it put there, as a sandbox's proxy puts its harness, then gives it back and continues it if it stopped.
 
 ## Progress
 

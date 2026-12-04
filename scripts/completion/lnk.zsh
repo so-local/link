@@ -1174,6 +1174,7 @@ stop:Stop the team'\''s members, preserving agents, identities and files'
   'lnk agent team move' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
 --cloud:A cloud account
 --here:This machine
+--no-start:Put every member in place on a box without starting it (tests)
 --on:A machine
 --yes:Say yes to what it would ask
 --zone:A region or zone of the cloud
@@ -1282,7 +1283,7 @@ user:Commands: add, list, remove'
 --machine.cpus.max:At most this many
 --machine.cpus.min:At least this many
 --machine.disk.min:Its least size, such as `"40 GB"`: what the box gets unless its image needs more, as NVIDIA'\''s images for a box with GPUs do. 20 GB by default.
---machine.disk.type:How fast: `balanced` (gp3 on AWS, pd-balanced on Google Cloud), the default, or `fast` (io2 at 50 IOPS a GB, or pd-ssd), billed for its speed too.
+--machine.disk.type:How fast: `balanced` (gp3 on AWS, pd-balanced on Google Cloud, or Hyperdisk Balanced on a Google machine that takes only Hyperdisk, such as an arm64 C4A), the default, or `fast` (io2 at 50 IOPS a GB, or pd-ssd, which a Hyperdisk-only machine refuses), billed for its speed too.
 --machine.gpus:How many GPUs, and which model. Left out, none.
 --machine.gpus.max:At most this many
 --machine.gpus.min:At least this many
@@ -1322,7 +1323,7 @@ user:Commands: add, list, remove'
 --machine.cpus.max:At most this many
 --machine.cpus.min:At least this many
 --machine.disk.min:Its least size, such as `"40 GB"`: what the box gets unless its image needs more, as NVIDIA'\''s images for a box with GPUs do. 20 GB by default.
---machine.disk.type:How fast: `balanced` (gp3 on AWS, pd-balanced on Google Cloud), the default, or `fast` (io2 at 50 IOPS a GB, or pd-ssd), billed for its speed too.
+--machine.disk.type:How fast: `balanced` (gp3 on AWS, pd-balanced on Google Cloud, or Hyperdisk Balanced on a Google machine that takes only Hyperdisk, such as an arm64 C4A), the default, or `fast` (io2 at 50 IOPS a GB, or pd-ssd, which a Hyperdisk-only machine refuses), billed for its speed too.
 --machine.gpus:How many GPUs, and which model. Left out, none.
 --machine.gpus.max:At most this many
 --machine.gpus.min:At least this many
@@ -1388,7 +1389,7 @@ list:List the images Link made for you in a cloud account'
 --machine.cpus.max:At most this many
 --machine.cpus.min:At least this many
 --machine.disk.min:Its least size, such as `"40 GB"`: what the box gets unless its image needs more, as NVIDIA'\''s images for a box with GPUs do. 20 GB by default.
---machine.disk.type:How fast: `balanced` (gp3 on AWS, pd-balanced on Google Cloud), the default, or `fast` (io2 at 50 IOPS a GB, or pd-ssd), billed for its speed too.
+--machine.disk.type:How fast: `balanced` (gp3 on AWS, pd-balanced on Google Cloud, or Hyperdisk Balanced on a Google machine that takes only Hyperdisk, such as an arm64 C4A), the default, or `fast` (io2 at 50 IOPS a GB, or pd-ssd, which a Hyperdisk-only machine refuses), billed for its speed too.
 --machine.gpus:How many GPUs, and which model. Left out, none.
 --machine.gpus.max:At most this many
 --machine.gpus.min:At least this many

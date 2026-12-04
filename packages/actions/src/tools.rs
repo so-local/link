@@ -19,13 +19,29 @@ pub fn wire_name(arg: &str) -> String {
     arg.replace('-', "_")
 }
 
+/// A whole number a call's arguments hold where its declaration bounds
+/// it: the path to it, an argument's declared name then `[]` for every
+/// item of a list, and its least and most.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bound {
+    pub path: &'static [&'static str],
+    pub least: Option<i64>,
+    pub most: Option<i64>,
+}
+
 /// A call's `arguments` read as its action's arguments `T` and checked
 /// as a flag's are: an argument not declared, missing, of another type,
 /// or breaking its pattern, bound or choice refused, by name. Each is
 /// named as the model calls it ([`wire_name`]); a declared name given
 /// with its dashes is refused as no argument. No arguments at all are
-/// none given.
-pub fn check_arguments<T>(arguments: &serde_json::Value) -> Result<(), crate::value::Refusal>
+/// none given. Each whole number `bounds` names is held to its bound
+/// before `T` reads it, so one past what its Rust integer holds is
+/// refused by the declared bound, as one inside it is, never by the
+/// integer's type.
+pub fn check_arguments<T>(
+    arguments: &serde_json::Value,
+    bounds: &[Bound],
+) -> Result<(), crate::value::Refusal>
 where
     T: serde::de::DeserializeOwned + crate::value::Validate,
 {
@@ -50,8 +66,47 @@ where
         }
         given => given.clone(),
     };
+    for bound in bounds {
+        within(&given, bound.path, "", bound).map_err(|r| refused(r.at, r.why))?;
+    }
     let read = T::deserialize(&given).map_err(|err| refused(String::new(), err.to_string()))?;
     read.validate("").map_err(|r| refused(r.at, r.why))
+}
+
+/// Each whole number at `path` in `value`, found at `at`, within
+/// `bound`'s least and most, compared wide. What isn't there, or isn't a
+/// whole number, is left for reading to refuse.
+fn within(
+    value: &serde_json::Value,
+    path: &[&str],
+    at: &str,
+    bound: &Bound,
+) -> Result<(), crate::value::Refusal> {
+    match path.split_first() {
+        None => match value
+            .as_i64()
+            .map(i128::from)
+            .or(value.as_u64().map(i128::from))
+        {
+            Some(n) => crate::value::bounds(
+                at,
+                n,
+                bound.least.map(i128::from),
+                bound.most.map(i128::from),
+            ),
+            None => Ok(()),
+        },
+        Some((&"[]", rest)) => value
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .try_for_each(|(i, item)| within(item, rest, &format!("{at}[{}]", i + 1), bound)),
+        Some((name, rest)) => match value.get(name) {
+            Some(item) => within(item, rest, &crate::value::field(at, name), bound),
+            None => Ok(()),
+        },
+    }
 }
 
 /// `text` with each argument it names in backticks named as the model
@@ -138,7 +193,7 @@ mod tests {
     #[test]
     fn arguments_are_held_to_their_declaration() {
         use serde_json::json;
-        let check = |arguments| super::check_arguments::<Find>(&arguments);
+        let check = |arguments| super::check_arguments::<Find>(&arguments, &[]);
         assert!(check(json!({"pattern": "fn main"})).is_ok());
         assert!(check(json!({"pattern": "fn", "most": 3})).is_ok());
         for (arguments, says) in [
@@ -183,7 +238,7 @@ mod tests {
     #[test]
     fn a_dashed_argument_is_called_with_underscores() {
         use serde_json::json;
-        let check = |arguments| super::check_arguments::<Drag>(&arguments);
+        let check = |arguments| super::check_arguments::<Drag>(&arguments, &[]);
         assert_eq!(super::wire_name("start-at"), "start_at");
         assert!(check(json!({"start_at": 3})).is_ok());
         for (arguments, says) in [
@@ -195,6 +250,85 @@ mod tests {
             let refused = check(arguments).unwrap_err().to_string();
             assert!(refused.contains(says), "{refused}");
         }
+    }
+
+    /// A pixel and a zoom, as a generated struct reads them: each axis a
+    /// `u16` and the zoom a `u8`, the narrowest integers their declared
+    /// bounds fit.
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Point {
+        #[serde(rename = "at-pixel")]
+        at_pixel: Vec<u16>,
+        #[serde(default)]
+        zoom: Option<u8>,
+    }
+
+    impl crate::value::Validate for Point {
+        fn validate(&self, at: &str) -> Result<(), crate::value::Refusal> {
+            for (i, axis) in self.at_pixel.iter().enumerate() {
+                let item_at = format!("{}[{}]", crate::value::field(at, "at-pixel"), i + 1);
+                crate::value::bounds(&item_at, i128::from(*axis), Some(0), Some(1279))?;
+            }
+            match self.zoom {
+                Some(zoom) => crate::value::bounds(
+                    &crate::value::field(at, "zoom"),
+                    i128::from(zoom),
+                    Some(1),
+                    Some(8),
+                ),
+                None => Ok(()),
+            }
+        }
+    }
+
+    /// `Point`'s bounds, as `check_call` names them.
+    const POINT: &[super::Bound] = &[
+        super::Bound {
+            path: &["at-pixel", "[]"],
+            least: Some(0),
+            most: Some(1279),
+        },
+        super::Bound {
+            path: &["zoom"],
+            least: Some(1),
+            most: Some(8),
+        },
+    ];
+
+    /// A whole number past what its narrow Rust integer holds is refused
+    /// by its declared bound, by name, as one inside the integer is,
+    /// never by the integer's type.
+    #[test]
+    fn a_number_past_its_integer_is_refused_by_its_bound() {
+        use serde_json::json;
+        let check = |arguments| super::check_arguments::<Point>(&arguments, POINT);
+        assert!(check(json!({"at_pixel": [3, 4], "zoom": 2})).is_ok());
+        for (arguments, says) in [
+            (
+                json!({"at_pixel": [1500, 4]}),
+                "at_pixel[1]: 1500 is above 1279",
+            ),
+            (
+                json!({"at_pixel": [3, 99999]}),
+                "at_pixel[2]: 99999 is above 1279",
+            ),
+            (json!({"at_pixel": [-5, 4]}), "at_pixel[1]: -5 is below 0"),
+            (
+                json!({"at_pixel": [3, 4], "zoom": 300}),
+                "zoom: 300 is above 8",
+            ),
+            (
+                json!({"at_pixel": [3, 4], "zoom": u64::MAX}),
+                "zoom: 18446744073709551615 is above 8",
+            ),
+        ] {
+            let refused = check(arguments).unwrap_err().to_string();
+            assert_eq!(refused, says);
+        }
+        // What isn't a whole number is still refused by reading it.
+        let refused = check(json!({"at_pixel": [3, 4], "zoom": 1.5})).unwrap_err();
+        assert!(refused.to_string().contains("invalid type"), "{refused}");
     }
 
     #[test]

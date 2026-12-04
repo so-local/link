@@ -158,6 +158,14 @@ Playwright's headless shell instead. A launcher script around the
 browser runs inside the agent's sandbox, which refuses what it calls,
 unless the specification's `[tool.browser] program` names the engine.
 
+### Wrapped System Programs
+
+Some container images put a script in `/usr/local/bin` around a system
+program, such as a `tar` that preloads a library and then runs
+`/usr/bin/tar`. A sandbox grants the script by its name, and refuses the
+program it starts. A test whose installer unpacks with `tar` skips
+through `gate::unwrapped("tar")`, which nothing requires.
+
 ## Network
 
 A test never downloads. A machine may reach the internet only through
