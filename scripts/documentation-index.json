@@ -96,6 +96,14 @@
       "directory": "interop/agents/harnesses"
     },
     {
+      "owner": "interop/agents/harnesses/claude",
+      "directory": "interop/agents/harnesses/claude"
+    },
+    {
+      "owner": "interop/agents/harnesses/codex",
+      "directory": "interop/agents/harnesses/codex"
+    },
+    {
       "owner": "interop/agents/harnesses/deepseek",
       "directory": "interop/agents/harnesses/deepseek"
     },

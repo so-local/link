@@ -632,13 +632,7 @@ fn heading(out: &mut Out, folder: &Folder) {
 
 /// `~/...` for paths in the home folder.
 fn tilde(path: &Path) -> String {
-    match link_files::try_home_dir()
-        .ok()
-        .and_then(|home| path.strip_prefix(home).ok().map(Path::to_path_buf))
-    {
-        Some(rest) => format!("~/{}", rest.display()),
-        None => path.display().to_string(),
-    }
+    files::tilde(path)
 }
 
 /// Asks yes or no; `yes` answers for the user. Without a terminal to ask

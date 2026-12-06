@@ -1,4 +1,4 @@
-//! Hermes 0.23.0 through 0.23.3 select source-install dependencies by the checkout's absolute
+//! Hermes 0.23.0 through 0.23.6 select source-install dependencies by the checkout's absolute
 //! path and mutable HERMES_HOME. Seal its staged selection before publication,
 //! with its catalogue, hosted metadata and gateway fixes ([`model_catalog`])
 //! applied while the payload is still private staging. Remove each

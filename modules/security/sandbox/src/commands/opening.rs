@@ -215,6 +215,33 @@ pub(crate) fn flagless(command: &[String]) -> Result<(), Report> {
     }
 }
 
+/// A refusal unless what `opened` writes leaves the home folder itself
+/// alone: `--files.write .` typed there asks for it, and it holds Link's
+/// settings and the person's keys. Refused before anything starts, with
+/// the folder to write instead: `instead`, the command typed with one.
+pub(crate) fn home_itself(opened: &Opened, instead: link_format::Command) -> Result<(), Report> {
+    let home = link_files::try_home_dir()?;
+    let home = link_sandbox_confine::resolve(&home);
+    if !opened
+        .confinement
+        .write
+        .iter()
+        .any(|path| link_sandbox_confine::resolve(path) == home)
+    {
+        return Ok(());
+    }
+    Err(Report::refusal(
+        Refuser::Sandbox,
+        sentence!("The sandbox never writes your home folder itself."),
+    )
+    .why(prose!(
+        "{} holds Link's settings and your keys. Name a folder in it, or type {} in that folder.",
+        Shown::new(&home),
+        Foreign::new(".")
+    ))
+    .next(instead, "write only that folder"))
+}
+
 /// A report unless `command`'s program is one of `programs`: a run is
 /// refused before it starts, not when its first program is.
 pub(crate) fn listed(programs: &[PathBuf], command: &[String]) -> Result<(), Report> {

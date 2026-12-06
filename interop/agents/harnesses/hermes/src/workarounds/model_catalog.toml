@@ -1,4 +1,4 @@
-# Hermes 0.23.3, commit caafe5389ae585ef77387a962aee05b1bcf17029.
+# Hermes 0.23.6, commit a6d60eda2aa6d0bf59189a79647ca8e35600a141.
 # ACP session creation must not wait for an unrelated public registry.
 
 # Provider labels and credential discovery also read the registry. Scope every
@@ -163,7 +163,7 @@ def _query_ollama_api_show(model: str, base_url: str, api_key: str = "") -> Opti
 # Auxiliary titles and compaction use the same protected Anthropic relay.
 # Recognize only that scoped loopback path; preserve foreign-host refusal.
 [[patches]]
-path = "agent/auxiliary_client.py"
+path = "agent/auxiliary_openai_url.py"
 before = '''
 def _is_anthropic_compatible_host(url: str) -> bool:
     """True for native Anthropic hosts and gateways serving Messages under a ``/anthropic`` path
@@ -207,12 +207,14 @@ path = "hermes_cli/gateway_client.py"
 before = '''
         # A client's own start: the daemon it may launch ends itself once idle (no client, adapter,
         # cron/kanban work or admission), and the next client starts a fresh one.
-        result = await asyncio.to_thread(ensure_gateway_runtime, home, idle_exit=True)
+        result = refused or await asyncio.to_thread(ensure_gateway_runtime, home, idle_exit=True)
 '''
 after = '''
         # A client's own start: the daemon it may launch ends itself once idle (no client, adapter,
         # cron/kanban work or admission), and the next client starts a fresh one.
-        if os.environ.get("LNK_HERMES_MANAGED_GATEWAY") == "1":
+        if refused:
+            result = refused
+        elif os.environ.get("LNK_HERMES_MANAGED_GATEWAY") == "1":
             from hermes_cli.gateway_runtime import discover_gateway_endpoint, DEFAULT_ENSURE_TIMEOUT
             deadline = time.monotonic() + DEFAULT_ENSURE_TIMEOUT
             result = await asyncio.to_thread(discover_gateway_endpoint, home)

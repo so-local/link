@@ -24,7 +24,7 @@ Portable state represents conversations as ACP updates, instructions as `AGENTS.
 
 ### Transfer Capabilities
 
-Export and import support describe separate directions. A destination may reconstruct supported content in native history, or retain the archive and supply selected history that fits the model's context budget on the next turn. Retention does not establish that every native feature was restored or that a model consumed the archive. The [harness comparison](../../../../../../../../../interop/agents/harnesses/docs/agents/harnesses/compare.md) explains the current adapters.
+Export and import support describe separate directions. A destination may reconstruct supported content in native history, or retain the archive and supply selected history that fits the model's context budget on the next turn. Retention does not establish that every native feature was restored or that a model consumed the archive. The [harness comparison](../../../../../../../../../interop/agents/harnesses/docs/agents/harnesses/adapters/compare.md) explains the current adapters.
 
 ### Prompts During a Turn
 
@@ -72,7 +72,7 @@ These commands manage different changes around the same agent, its harness, and 
 
 ### Adopt an Installation
 
-[`lnk agent migrate`](../../../../../../../agent/docs/agents/README.md#migrate-to-local-link) discovers a supported existing installation through its adapter, copies native state, relocates paths, handles supported secrets, and keeps its original service stopped. It runs the same harness under Link. Converting the agent to another harness is a subsequent switch with that pair's transfer capabilities.
+[`lnk agent migrate`](../../../../../../../agent/docs/agents/README.md#migrate-your-agent) discovers a supported existing installation through its adapter, copies native state, relocates paths, handles supported secrets, and keeps its original service stopped. It runs the same harness under Link. Converting the agent to another harness is a subsequent switch with that pair's transfer capabilities.
 
 ## Extend the Adapters
 

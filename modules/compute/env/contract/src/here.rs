@@ -111,12 +111,18 @@ pub fn bare_workdir(name: &str) -> PathBuf {
         .join(name)
 }
 
+/// What every environment service's launchd label starts with.
+pub const LABEL_PREFIX: &str = "link.env.";
+
+/// What every environment service's systemd unit starts with.
+pub const UNIT_PREFIX: &str = "lnk-env-";
+
 /// A service's launchd label and systemd unit: its environment's and
 /// its own name.
 pub fn service_names(env: &str, service: &str) -> (String, String) {
     (
-        format!("link.env.{env}.{service}"),
-        format!("lnk-env-{env}-{service}.service"),
+        format!("{LABEL_PREFIX}{env}.{service}"),
+        format!("{UNIT_PREFIX}{env}-{service}.service"),
     )
 }
 

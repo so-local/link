@@ -30,6 +30,10 @@ pub(crate) fn run_command(
     let name = format!("run-{}", std::process::id());
     let with = with_fd.map(read_with).transpose()?;
     let mut opened = opening.opened(&name)?;
+    home_itself(
+        &opened,
+        link_format::cmd!("lnk sandbox run --files.write <folder> -- <command>"),
+    )?;
     if let Programs::Only(programs) = &opened.sandbox.commands {
         listed(programs, &command)?;
     }

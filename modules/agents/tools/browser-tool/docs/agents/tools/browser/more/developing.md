@@ -6,9 +6,11 @@ to use it: [Link Browser](../README.md).
 
 ## How it drives Chromium
 
-It starts Chromium as `<sandbox> --files.read <its folder> --files.write <profile>
---internet.hosts <host>... -- /bin/sh -c 'exec chromium ...'`, the sandbox
-being what follows `--` in `serve`, so [`lnk sandbox run`](../../../../../../../../security/sandbox/docs/tooling/sandbox/guide.md#sandbox-guide).
+The wall comes from the operating system, `Wall` in
+`link-browser-tool-contract`. On Linux it starts Chromium as `<sandbox>
+--files.read <its folder> --files.write <profile> --internet.hosts
+<host>... -- /bin/sh -c 'exec chromium ...'`, the sandbox being what
+follows `--` in `serve`, so [`lnk sandbox run`](../../../../../../../../security/sandbox/docs/tooling/sandbox/guide.md#sandbox-guide).
 
 ### Hosts and program
 
@@ -30,10 +32,10 @@ each way, ended by a NUL byte.
 
 ### Its proxy
 
-Its proxy is the sandbox's (`--proxy-server="$HTTPS_PROXY"`), which
-leaves through the agent's route when it has one (`--upstream`). A
-loopback address skips it and meets the sandbox's wall, which opens only
-the ports `--private-host` names. Chromium would also skip it for a
+Its proxy is the one `HTTPS_PROXY` names (`--proxy-server`, given the
+address without its password). On Linux a loopback address skips it and meets the sandbox's wall, which
+opens only the ports `--private-host` names. On macOS only those ports
+skip it, under each of `loopback_names`. Chromium would also skip it for a
 link-local address, where a cloud's metadata service answers, so
 `--proxy-bypass-list` (`proxy_bypass` in `src/browser.toml`) drops that
 rule with `<-loopback>`: such a request reaches the proxy, which refuses
@@ -41,12 +43,13 @@ it and pauses the browser's network.
 
 ### Chromium's flags
 
-It runs with `--no-sandbox` on Linux, since Chromium's own sandbox needs
-a user namespace Link's sandbox refuses, and elsewhere as root. It runs
-with `--disable-extensions`, `--use-mock-keychain` and
+It runs with `--no-sandbox` on Linux alone, since Chromium's own
+sandbox needs a user namespace Link's sandbox refuses. It runs with
+`--disable-extensions`, `--use-mock-keychain` and
 `--password-store=basic`, keeping sign-ins in its profile. The flags in
-`browser.toml`'s `quiet` stop its calls to Google's services; the sandbox
-pauses its whole network after 30 refused calls in a minute.
+`browser.toml`'s `quiet` stop its calls to Google's services, since the
+proxy pauses its whole network after 30 refused calls in a minute. The
+flags in `proxied` keep pages from WebRTC's UDP and from QUIC.
 
 ### Pages by conversation
 
@@ -80,7 +83,8 @@ The thread answers a page's dialog as it opens, since a dialog holds the page an
 own call until answered. An alert gets OK, and any other dialog gets
 what the conversation's last `dialog` call said, once, or is dismissed.
 The paused-wire check reads the sandbox's pause list for `run-<pid>`,
-the name `lnk sandbox run` gives itself.
+the name `lnk sandbox run` gives itself, or on macOS for the proxy's own
+name.
 
 ### Reading and working a page
 
@@ -98,6 +102,43 @@ is the mouse's own events at the part's middle, scrolled into view and
 offset through its frames (`src/place.js`), after `elementFromPoint`
 shows nothing else on top there. Typing is the browser's text input, so
 a page sees what a person's would send.
+
+## Beside Chromium's Own Sandbox
+
+On macOS Chromium runs in its own sandbox, with no wall of Link's,
+beside a proxy of Link's.
+
+### Starting Chromium
+
+On macOS nothing follows `--`, and `serve` refuses a sandbox given
+there. The tool asks `lnk sandbox wrap` for a program with no wall
+(`link_sandbox_client::Unwalled`), named `browser-<pid>` (`proxy_name`
+in `src/browser.toml`), its proxy's rules made from the same hosts. It
+runs what that answers, `lnk sandbox proxy --listen` in front of the same
+`/bin/sh -c 'exec chromium ...'`, with only the variables `kept` names
+and the proxy's own.
+
+### Routes
+
+On Linux the browser leaves through the agent's route when it has one, `serve`'s
+`--upstream`, which the tool hands `lnk sandbox run`. On macOS a route
+is refused at the browser's start.
+
+### Proxy's Password
+
+On macOS the proxy's address names the run's password. The tool then
+calls `Fetch.enable` with `handleAuthRequests` on the browser itself,
+and the DevTools reader (`src/challenge.rs`) lets each paused request go
+and answers the proxy's challenge with the password, once per request.
+It cancels a site's own challenge and a second one from the proxy. These
+events are answered and dropped (`Keep::through` in `src/cdp.rs`), never
+kept.
+
+### Stopping the Browser
+
+The browser is stopped by its process group, asked first with SIGTERM
+and killed past `end_ms`. The proxy on macOS starts Chromium in a group
+of its own, so asking first lets the proxy stop Chromium before it ends.
 
 ## Build and test
 
@@ -134,6 +175,11 @@ lnk agent permission add --tools.names browser
 At the agent's next start, the [terminal actions](../README.md#terminal-actions)
 of `lnk agent browser` reach this tool too, as they reach the one
 `lnk agent tool add browser` defines, which comes first when both are there.
+
+### On a Mac
+
+On a Mac the same `serve` line ends before its last `-- lnk sandbox
+run`, since Chromium runs in its own sandbox there.
 
 ### Its flags
 

@@ -50,10 +50,11 @@ fn probe(command: &str, policy: &str) -> anyhow::Result<()> {
             .and_then(toml::Value::as_str)
             .with_context(|| format!("{name}'s id"))?;
         match dependency.get("kind").and_then(toml::Value::as_str) {
-            Some("external") if id == "bubblewrap" => anyhow::ensure!(
-                link_files::bubblewrap().is_some(),
-                "{command} requires bubblewrap (bwrap)"
-            ),
+            Some("external") if id == "bubblewrap" => {
+                if let Err(missing) = link_files::bubblewrap() {
+                    anyhow::bail!("{command} requires bubblewrap (bwrap): {missing}");
+                }
+            }
             Some("capability") => {
                 let min_abi = dependency
                     .get("min_abi")

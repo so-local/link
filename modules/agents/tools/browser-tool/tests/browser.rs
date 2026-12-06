@@ -336,6 +336,8 @@ fn started(dir: &TempDir) -> Option<(Browser, String, u16)> {
     let secret = secret_server();
     let port = site(secret);
     let browser = Browser::new(Config {
+        wall: link_browser_tool::Wall::Link,
+        upstream: None,
         sandbox: vec![
             "/usr/bin/env".into(),
             format!("HOME={}", home.display()),

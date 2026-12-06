@@ -475,6 +475,45 @@ fn a_removed_agent_leaves_its_teams_and_its_teammates_are_told() {
     drop(lock);
 }
 
+/// A member running in a terminal is running in `team list` and `team
+/// show`, as `lnk agent list` says, never stopped for having no service.
+#[test]
+fn a_member_in_a_terminal_is_listed_running() {
+    let world = World::new("terminal");
+    for agent in ["scout", "writer"] {
+        world.add(agent);
+    }
+    ok(&world.lnk(&[
+        "team", "create", "research", "--with", "scout", "--with", "writer",
+    ]));
+    // The writer runs in a terminal: its lock held, as a start holds it.
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(crate::common::foreground_lock(&world.home, "writer"))
+        .unwrap();
+    lock.try_lock().unwrap();
+
+    let listed: serde_json::Value =
+        serde_json::from_str(ok(&world.lnk(&["team", "list", "--json"])).trim()).unwrap();
+    let running = |name: &str| {
+        listed["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["name"] == name)
+            .unwrap()["running"]
+            .clone()
+    };
+    assert_eq!(running("writer"), true, "{listed}");
+    assert_eq!(running("scout"), false, "{listed}");
+    let shown = ok(&world.lnk(&["team", "show", "research", "--member", "writer"]));
+    assert!(shown.contains("running"), "{shown}");
+    assert!(!shown.contains("stopped"), "{shown}");
+    drop(lock);
+}
+
 /// Both streams of `output`, whether it succeeded or not.
 fn said(output: &Output) -> String {
     format!(

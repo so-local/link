@@ -35,14 +35,15 @@ team of six executives for a seed-stage founder, led by a CEO you talk to.
 ## Bring One In
 
 Each agent is released with Local Link as one file, `link-<name>.tar.gz`,
-on the [latest release](https://github.com/so-local/link-releases/releases/latest).
-Download the one you want and import it from the folder you saved it
-in. Import checks the whole
+on the [latest release](https://github.com/so-local/link-agents/releases/latest).
+`curl` downloads the one you want into this folder, and import reads it
+from there. Import checks the whole
 archive, asks whether to keep the agent's name, and places a new agent
 here with an ID of its own. A name already taken is never overwritten,
 and `--select` renames an agent without a terminal.
 
 ```sh
+curl -fsSLO https://github.com/so-local/link-agents/releases/latest/download/link-fitness-coach.tar.gz
 lnk archive import link-fitness-coach.tar.gz --select agent.fitness-coach=agent.my-fitness-coach
 ```
 

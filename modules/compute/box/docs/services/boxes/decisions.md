@@ -46,8 +46,8 @@ As one credential file, kept by the adapter: a service account's key, or
 your login's application default credentials. gcloud can act as a
 service account's key, and rclone and Google's libraries as either, but
 nothing but gcloud can use gcloud's own login. So connecting with your
-login signs you in once more (`gcloud auth application-default login`),
-which refreshes itself, and a service account is connected by its key
+login signs you in once more (`gcloud auth application-default login`,
+in a gcloud folder of Link's), which refreshes itself, and a service account is connected by its key
 (`--credential-file`), which gcloud never hands out. A token per command would
 need no second sign-in, but fails any transfer over an hour.
 

@@ -59,6 +59,7 @@ lnk mod add slack
 | [models](../../../modules/agents/agent/docs/agents/models/agent/README.md) | The models on this computer, as an API |
 | [buckets](../../../modules/storage/storage/docs/services/storage/README.md) | Your files, backed up to your clouds |
 | [boxes](../../../modules/compute/box/docs/services/boxes/README.md) | Machines in your own AWS or Google Cloud account |
+| [documentation](../../../modules/tooling/manual/docs/tooling/manual/README.md) | These docs, readable with no internet |
 
 `lnk up` takes choices only; a module's name, or a module from outside
 Link, is `lnk mod add`'s. Only `lnk up` asks when you name none.

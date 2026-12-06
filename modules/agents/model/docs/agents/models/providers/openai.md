@@ -68,7 +68,15 @@ lnk model show gpt-6-luna
 
 ## How Local Link Reaches OpenAI
 
-Local Link speaks OpenAI's Chat Completions API at `api.openai.com`.
+Local Link speaks OpenAI's Responses API at `api.openai.com`. OpenAI's
+current models take tools only through it, and an agent always offers
+its tools. Local Link sends the whole conversation each turn and asks
+OpenAI to keep none of it (`store` false), so a call and its answer go
+back as items of their own. Thinking off asks for the least effort these
+models take, which is low.
+
+### OpenAI Through the Agent's Proxy
+
 With [keys on the wire](README.md#keys-on-the-wire), the agent's
 proxy passes chat completions, responses, embeddings, audio
 transcriptions, and the models list, and nothing else of the account.
@@ -78,7 +86,7 @@ placeholder keeps its `sk-proj-` or `sk-svcacct-` prefix.
 ### Harnesses on OpenAI
 
 Every harness Local Link starts fresh takes OpenAI models, as
-[Compare Harnesses](../../../../../../../interop/agents/harnesses/docs/agents/harnesses/compare.md)
+[Compare Harnesses](../../../../../../../interop/agents/harnesses/docs/agents/harnesses/adapters/compare.md)
 shows. OpenClaw on a Mac runs OpenAI models only without the sandbox,
 which its [guide](../../../../../../../interop/agents/harnesses/openclaw/docs/agents/harnesses/openclaw/guide.md#openai-on-a-mac)
 explains.
@@ -86,10 +94,9 @@ explains.
 ### OpenAI's Prompt Cache
 
 OpenAI's GPT-6 models keep a prompt for at least thirty minutes, at 1.25
-times the input price to write, without being asked. Local Link sends
-them the Chat Completions API, so there is no lifetime to choose, and
-Link Harness leaves OpenAI's twelve-hour cache, which only the Responses
-API offers, unused. Link Harness's
+times the input price to write, without being asked. Local Link asks for
+no other lifetime, so Link Harness leaves OpenAI's twelve-hour cache
+unused. Link Harness's
 [Decisions](../../../../../harnesses/link/docs/agents/harnesses/link/decisions.md#the-prompt-cache)
 explain the cache.
 

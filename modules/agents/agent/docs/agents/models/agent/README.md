@@ -129,7 +129,7 @@ lnk agent start --model.default local/qwen3
 `--model local/<name>` takes a name [`lnk model list`](../../../../../model/docs/agents/models/README.md#list) shows. Link Harness takes any
 runtime `list` finds: Ollama, LM Studio, llama.cpp, vLLM, or Jan. A
 harness from outside Local Link may take fewer, which
-[Compare Harnesses](../../../../../../../interop/agents/harnesses/docs/agents/harnesses/compare.md) and its own page say.
+[Compare Harnesses](../../../../../../../interop/agents/harnesses/docs/agents/harnesses/adapters/compare.md) and its own page say.
 
 ### Watch for a Small Model
 
@@ -218,6 +218,8 @@ Never give the key on the command line, which other users of this machine can se
 while the agent starts, so no flag takes it. Local Link keeps the key with the
 agent's settings, and reads the variable again at each start to renew
 the key. To change the key, start your agent again with a new one.
+With more than one provider's variable set, the first start asks which
+provider your agent thinks with.
 
 ### Find the Key for a Named Model
 

@@ -273,7 +273,10 @@ there even when empty.
 The adapter writes the texts into a block of its harness's own files,
 between `<!-- link:begin ... -->` and `<!-- link:end -->`
 (`identity::write_block`), the rest of each file kept, and points the
-harness's skills setting at the copy.
+harness's skills setting at the copy. A harness that reads everything
+from one file takes `identity::block`: every text, then the teams the
+agent is on under `## Your teams`, as [Its Teams](settings.md#its-teams)
+says. On no team and with no text, the block is taken out.
 
 ### Out of the harness
 

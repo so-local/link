@@ -9,6 +9,8 @@ lets you switch any time.
 
 - [Link Harness](../../../link/docs/agents/harnesses/link/README.md)
 - [Mini Harness](../../../mini/docs/agents/harnesses/more/mini/README.md)
+- [Claude Code](../../../../../../interop/agents/harnesses/claude/docs/agents/harnesses/claude/README.md)
+- [Codex](../../../../../../interop/agents/harnesses/codex/docs/agents/harnesses/codex/README.md)
 - [DeepSeek Harness](../../../../../../interop/agents/harnesses/deepseek/docs/agents/harnesses/deepseek/README.md)
 - [Hermes Agent](../../../../../../interop/agents/harnesses/hermes/docs/agents/harnesses/hermes/README.md)
 - [OpenClaw](../../../../../../interop/agents/harnesses/openclaw/docs/agents/harnesses/openclaw/README.md)
@@ -19,11 +21,15 @@ lets you switch any time.
 
 List the available harnesses and see which one runs your agent. The
 [harness guide](guide.md) explains their differences and requirements.
-You can also [compare four personal harnesses](../../../../../../interop/agents/harnesses/docs/agents/harnesses/compare.md)
+You can also [compare the harnesses](../../../../../../interop/agents/harnesses/docs/agents/harnesses/adapters/compare.md)
 side by side, or read about
 [OpenClaw](../../../../../../interop/agents/harnesses/openclaw/docs/agents/harnesses/openclaw/README.md),
 [Hermes Agent](../../../../../../interop/agents/harnesses/hermes/docs/agents/harnesses/hermes/README.md),
 and [DeepSeek Harness](../../../../../../interop/agents/harnesses/deepseek/docs/agents/harnesses/deepseek/README.md).
+For coding, Local Link runs
+[Claude Code](../../../../../../interop/agents/harnesses/claude/docs/agents/harnesses/claude/README.md)
+and [Codex](../../../../../../interop/agents/harnesses/codex/docs/agents/harnesses/codex/README.md),
+which a Link Harness agent on the same team can hand work to.
 
 ```sh
 lnk agent harness list

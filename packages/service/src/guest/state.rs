@@ -3,7 +3,7 @@ use std::{fs::File, os::fd::AsRawFd, os::unix::fs::OpenOptionsExt};
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Identity {
+pub(crate) struct Identity {
     pub pid: u32,
     pub ticks: u64,
     pub boot: String,
@@ -125,21 +125,25 @@ impl Record {
         self.worker.as_ref().map_or(Ok(true), Identity::group_empty)
     }
 }
+/// Where `unit`'s state is kept, if the name is one a folder can take.
+pub(crate) fn service_dir(root: &Path, unit: &str) -> anyhow::Result<PathBuf> {
+    anyhow::ensure!(
+        !unit.is_empty()
+            && unit.len() <= 128
+            && unit
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+            && unit != "."
+            && unit != "..",
+        "invalid guest service unit"
+    );
+    Ok(link_files::layout::Hidden::Services.at(root).join(unit))
+}
 #[derive(Clone)]
 pub(super) struct Store(pub PathBuf);
 impl Store {
     pub fn new(root: &Path, unit: &str) -> anyhow::Result<Self> {
-        anyhow::ensure!(
-            !unit.is_empty()
-                && unit.len() <= 128
-                && unit
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-                && unit != "."
-                && unit != "..",
-            "invalid guest service unit"
-        );
-        let path = link_files::layout::Hidden::Services.at(root).join(unit);
+        let path = service_dir(root, unit)?;
         link_files::create_private_dir(&path)?;
         Ok(Self(path))
     }

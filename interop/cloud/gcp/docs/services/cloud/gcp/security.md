@@ -16,6 +16,13 @@ account calls use a fresh private SDK configuration, removed when the client
 ends. Saved token-file and impersonation settings in the user's independent
 gcloud configuration cannot override the selected credential.
 
+## Personal Sign-In
+
+A personal login's application default credentials are made in a private
+SDK configuration of Link's (`CLOUDSDK_CONFIG`), never in the user's own
+gcloud folder, so `connect` never replaces the user's own
+`application_default_credentials.json`.
+
 ## Machine Service Account
 
 An account connected as the machine's service account has no file. Its

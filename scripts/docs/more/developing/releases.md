@@ -103,13 +103,16 @@ built by [`lnk bundle`](../../../../modules/tooling/bundle/docs/tooling/bundle/R
 
 ### Its agents
 
-The same release carries Link's agents, `link-<agent>.tar.gz` for each
+Link's agents have a release of their own, on `so-local/link-agents`,
+with the same version: `link-<agent>.tar.gz` for each
 folder of [`agents/`](../../../../agents/README.md), which people download
-and bring in with [`lnk archive import`](../../../../modules/tooling/archive/docs/tooling/archive/README.md#import). The `agents` job unpacks the
-sealed bundle's own Linux `lnk` and its archive and agent modules, packs
-each folder with [`lnk archive export --from`](../../../../modules/tooling/archive/docs/tooling/archive/README.md#export), and `publish` attaches the
-archives. They're outside the signed `SHA256SUMS`: `lnk archive import`
-checks an archive's every file before it writes one.
+and bring in with [`lnk archive import`](../../../../modules/tooling/archive/docs/tooling/archive/README.md#import). The seal job names the `link` bundle again, so
+the bundle packs each folder of `agents/readymade/` with
+[`lnk archive export --from`](../../../../modules/tooling/archive/docs/tooling/archive/README.md#export), using its own Linux `lnk`
+and modules, before the seal. Each archive is listed in the signed
+`SHA256SUMS` like every program. `publish` attaches the agents, with
+`SHA256SUMS` and its signature, to the agents' release, and everything
+else to Link's.
 
 ### Its modules
 

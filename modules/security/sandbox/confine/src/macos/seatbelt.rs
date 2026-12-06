@@ -403,17 +403,22 @@ fn exec_rules(policy: &Rules) -> String {
             false => rules += &format!("\n  (literal {path})"),
         }
     }
+    let listed_sh = programs.iter().any(|p| p.as_path() == Path::new(SH));
+    // The developer tools' own programs, which /usr/bin/git and friends
+    // run (xcrun, and on a Mac with Xcode selected, its xcodebuild, which
+    // xcrun starts through /bin/sh).
+    if policy.macos.developer_tools {
+        rules += DEVELOPER_TOOLS;
+        if !listed_sh {
+            rules += &format!("\n  (literal {})", literal(SH));
+        }
+    }
     // macOS's /bin/sh runs the shell chosen in /private/var/select/sh
     // (bash, unless changed): with /bin/sh, that one too.
-    if programs.iter().any(|p| p.as_path() == Path::new(SH))
+    if (listed_sh || policy.macos.developer_tools)
         && let Some(variant) = variant(Path::new(SH_SELECTED))
     {
         rules += &format!("\n  (literal {})", literal(&variant.display().to_string()));
-    }
-    // The developer tools' own programs, which /usr/bin/git and friends
-    // run (xcrun, and on a Mac with Xcode alone, its xcodebuild).
-    if policy.macos.developer_tools {
-        rules += DEVELOPER_TOOLS;
     }
     rules.push(')');
     rules
@@ -553,48 +558,7 @@ pub(crate) fn literal(text: &str) -> String {
 }
 
 #[cfg(test)]
-mod etc_tests {
-    use super::*;
-
-    #[test]
-    fn system_settings_do_not_expose_etc_or_private_keys() {
-        let profile = profile(&Common::default(), &Macos::default());
-        assert!(!profile.contains("(allow ipc-posix"));
-        assert!(!profile.contains("(subpath \"/private/etc\")"));
-        assert!(profile.contains("(subpath \"/private/etc/hosts\")"));
-        assert!(profile.contains("(subpath \"/private/etc/ssl\")"));
-        assert!(profile.contains("^/private/etc/(.*/)?private(/|$)"));
-        for secret in [
-            "shadow",
-            "master.passwd",
-            "ssh_host_rsa_key",
-            "environment",
-            "machine-id",
-        ] {
-            assert!(
-                !profile.contains(&format!("/private/etc/{secret}\"")),
-                "{secret}"
-            );
-        }
-        let grant = PathBuf::from("/private/etc/explicit-settings");
-        let profile = profile_with_read(grant);
-        let deny = profile.find("^/private/etc/(.*/)?private").unwrap();
-        let explicit = profile
-            .find("(subpath \"/private/etc/explicit-settings\")")
-            .unwrap();
-        assert!(deny < explicit);
-    }
-
-    fn profile_with_read(path: PathBuf) -> String {
-        profile(
-            &Common {
-                read: vec![path],
-                ..Default::default()
-            },
-            &Macos::default(),
-        )
-    }
-}
+mod etc_tests;
 
 #[cfg(test)]
 mod exec_tests;

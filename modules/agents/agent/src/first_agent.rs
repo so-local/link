@@ -132,4 +132,25 @@ mod tests {
         let selection = format!("{}.{NAME}", crate::archives::KIND);
         assert!(manifest.things.contains_key(&selection), "{selection}");
     }
+
+    /// The pages that follow the first `lnk agent start` share the agent
+    /// it made: each `lnk archive export` there selects [`NAME`], so the
+    /// line a person types next to their first start finds its agent.
+    #[test]
+    fn the_first_start_pages_export_the_first_agent() {
+        let pages = [
+            ("README.md", include_str!("../../../../README.md")),
+            ("share", include_str!("../docs/agents/share/README.md")),
+            ("export", include_str!("../docs/agents/share/export.md")),
+        ];
+        let wanted = format!(
+            "lnk archive export --select {}.{NAME}",
+            crate::archives::KIND
+        );
+        for (page, text) in pages {
+            for line in text.lines().filter(|l| l.starts_with("lnk archive export")) {
+                assert_eq!(line, wanted, "{page}");
+            }
+        }
+    }
 }

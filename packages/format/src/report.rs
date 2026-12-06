@@ -222,11 +222,12 @@ impl Report {
 
     /// Whether it's Link's own fault, so worth reporting: one made a
     /// bug, or an error no command wrote a report for, failing as only
-    /// an unexpected one does. A refusal, a usage error and a report a
-    /// command wrote end on their Next instead.
+    /// an unexpected one does, with nothing named to do next. A refusal,
+    /// a usage error, a report a command wrote and an error it named a
+    /// next step for end on their Next instead.
     pub fn is_bug(&self) -> bool {
         matches!(self.kind, Kind::Error)
-            && (self.bug || (self.adopted && self.exit == Exit::Failure))
+            && (self.bug || (self.adopted && self.exit == Exit::Failure && self.next.is_empty()))
     }
 
     /// A command line `program` doesn't answer (a flag missing, unknown
@@ -292,6 +293,23 @@ impl Report {
         self.trace.extend(inner);
         self
     }
+
+    /// What a child `lnk` program that failed said, under this report:
+    /// its words this report's tail, after any of its own, and its steps
+    /// under this report's, so the record and `lnk issue create` hold why
+    /// it failed, not only that it did.
+    pub fn with_inner(mut self, inner: crate::inner::Inner) -> Self {
+        if !inner.said.is_empty() {
+            let tail = self.tail.get_or_insert(Tail {
+                lines: Vec::new(),
+                log: None,
+                empty: None,
+            });
+            tail.lines
+                .extend(inner.said.iter().map(|l| crate::Foreign::new(l)));
+        }
+        self.under(inner.trace)
+    }
 }
 
 impl std::ops::Deref for Report {
@@ -334,6 +352,7 @@ impl From<anyhow::Error> for Report {
         let (long, short): (Vec<String>, Vec<String>) = err
             .chain()
             .skip(1)
+            .filter(|c| !c.is::<crate::inner::Inner>())
             .map(|c| c.to_string())
             .partition(|c| c.trim().contains('\n'));
         if !short.is_empty() {
@@ -355,6 +374,12 @@ impl From<anyhow::Error> for Report {
         }
         report.trace = Trace::here();
         report.trace.extend(Trace::of(&err));
+        if let Some(inner) = err
+            .chain()
+            .find_map(|c| c.downcast_ref::<crate::inner::Inner>())
+        {
+            report = report.with_inner(inner.clone());
+        }
         if err.is::<crate::NotInstalled>() {
             report.exit = Exit::NotInstalled;
         }
@@ -399,15 +424,35 @@ impl std::error::Error for NotInstalled {}
 pub use link_files::{Refused, refused};
 
 /// What a parent says when an `lnk` program it ran failed with `status`:
-/// `err`, made a refusal when the child's own exit says it refused (a
-/// usage error, a refusal, or a module not installed), so the parent
-/// ends as the child did and never offers an issue for the child's
-/// expected error. Any other failure stays the parent's to report.
+/// `err`, carrying what the child said ([`child_said`]), and made a
+/// refusal when the child's own exit says it refused (a usage error, a
+/// refusal, or a module not installed), so the parent ends as the child
+/// did and never offers an issue for the child's expected error. Any
+/// other failure stays the parent's to report.
 pub fn child_failed(status: std::process::ExitStatus, err: anyhow::Error) -> anyhow::Error {
+    let err = child_said(err);
     let refusals = [Exit::Usage, Exit::Refused, Exit::NotInstalled].map(Exit::code);
     match status.code().and_then(|code| u8::try_from(code).ok()) {
         Some(code) if refusals.contains(&code) => refused(err),
         _ => err,
+    }
+}
+
+/// `err`, the parent's words for an `lnk` program it ran that just
+/// failed, over what that child said, as it left it ([`crate::inner`]):
+/// its report a [`Report`] made of `err` holds as its tail and trace.
+/// `err` as it was when the child left nothing. [`child_failed`] does
+/// this too; a parent whose failure is its own to report whatever the
+/// child's exit calls this alone.
+pub fn child_said(err: anyhow::Error) -> anyhow::Error {
+    said_over(err, crate::inner::take_here())
+}
+
+/// `err` over `inner`: its headline, with `inner` its cause.
+fn said_over(err: anyhow::Error, inner: Option<crate::inner::Inner>) -> anyhow::Error {
+    match inner {
+        Some(inner) => anyhow::Error::new(inner).context(err.to_string()),
+        None => err,
     }
 }
 
@@ -436,6 +481,56 @@ mod tests {
         assert!(made(ended(1)).is_bug());
         // Killed by a signal: no code at all.
         assert!(made(std::process::ExitStatus::from_raw(9)).is_bug());
+    }
+
+    /// A child that failed and left its report: the parent's report keeps
+    /// its own headline, holds the child's words as its tail and the
+    /// child's steps under its own, so its record and `lnk issue create`
+    /// say why, not only that, it failed (`start-fails-there-comes-back-whole`).
+    #[test]
+    fn a_childs_words_reach_the_parents_report() {
+        let temp = link_test_kit::TempDir::new("child-said");
+        let dir = temp.join("inner");
+        let mut child = Report::error(crate::sentence!("Couldn't read your agent's sandbox file."))
+            .tail(Tail::last("in sandbox.toml\nexpected `]`\n", 5));
+        child.trace = Trace {
+            steps: vec![crate::Step {
+                what: "reading the sandbox file".into(),
+                at: Some("modules/agents/agent/src/launching.rs:355".into()),
+                program: None,
+            }],
+        };
+        crate::inner::write(&dir, &crate::inner::Inner::of("lnk agent start", &child)).unwrap();
+        let err = said_over(
+            anyhow::anyhow!("main didn't start on gcp-1, coming from here"),
+            crate::inner::take(&dir),
+        );
+        let report = Report::from(err);
+        assert_eq!(
+            report.headline.to_string(),
+            "main didn't start on gcp-1, coming from here."
+        );
+        assert!(report.why.is_none(), "{:?}", report.why);
+        let tail: Vec<&str> = report
+            .tail
+            .as_ref()
+            .map(|t| t.lines.iter().map(|l| l.as_str()).collect())
+            .unwrap_or_default();
+        assert_eq!(
+            tail,
+            [
+                "Couldn't read your agent's sandbox file.",
+                "in sandbox.toml",
+                "expected `]`"
+            ]
+        );
+        let last = report.trace.steps.last().unwrap();
+        assert_eq!(last.what, "reading the sandbox file");
+        assert_eq!(last.program.as_deref(), Some("lnk agent start"));
+        assert!(report.is_bug());
+        // Nothing left: the parent's error as it was.
+        let alone = Report::from(said_over(anyhow::anyhow!("a socket closed"), None));
+        assert!(alone.tail.is_none());
     }
 
     /// A refusal of what a person gave ends as a usage error, its words

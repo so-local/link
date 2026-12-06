@@ -42,28 +42,47 @@ fn verify(file: &str, sum: &str, what: &str) -> String {
     )
 }
 
-/// Asks (on stderr) whether to install gcloud, and does: the program,
-/// or None when you said no or there's no terminal to ask on.
+/// Asks (on stderr) whether to install gcloud, and does: the program, or
+/// None when you said no. With no terminal to ask on, it installs it, as
+/// Enter would, and says so.
 pub fn offer(out: &mut Out) -> anyhow::Result<Option<PathBuf>> {
-    if !out.can_ask() {
-        return Ok(None);
-    }
     let install_it = out
-        .ask(Question::confirm(
-            sentence!(
-                "Boxes need gcloud, Google Cloud's CLI, which isn't installed. Install it for \
-                 you (Google's archive, from dl.google.com)?"
-            ),
-            true,
-        ))
+        .ask(
+            Question::confirm(
+                sentence!(
+                    "Boxes need gcloud, Google Cloud's CLI, which isn't installed. Install it \
+                     for you (Google's archive, from dl.google.com)?"
+                ),
+                true,
+            )
+            .unasked(sentence!(
+                "Installing gcloud, Google Cloud's CLI, which boxes need: there's no terminal \
+                 to ask on."
+            )),
+        )
         .map_err(|report| anyhow::anyhow!("{}", report.headline))?;
     if !install_it {
         return Ok(None);
     }
-    install(out).map(Some)
+    ensure(out).map(Some)
 }
 
-pub fn install(out: &mut Out) -> anyhow::Result<PathBuf> {
+/// gcloud, installed now when it's missing: what a box's call needs
+/// before it can ask Google Cloud anything. One install at a time: a
+/// second waits for the first, then finds it.
+pub fn ensure(out: &mut Out) -> anyhow::Result<PathBuf> {
+    if let Some(found) = crate::cli::find("gcloud") {
+        return Ok(found);
+    }
+    let program = crate::cli::installed("gcloud").within("no settings folder")?;
+    let _held = link_files::lock_of(&program)?;
+    match crate::cli::find("gcloud") {
+        Some(found) => Ok(found),
+        None => install(out),
+    }
+}
+
+fn install(out: &mut Out) -> anyhow::Result<PathBuf> {
     let program = crate::cli::installed("gcloud").within("no settings folder")?;
     let dir = program.ancestors().nth(3).within("no folder for gcloud")?;
     link_files::create_private_dir(dir)?;

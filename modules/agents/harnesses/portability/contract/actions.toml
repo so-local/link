@@ -19,6 +19,7 @@ acp = { description = "Run the harness's ACP agent on standard input and output"
 instructions = { description = "Print the system prompt the harness sends its model", effect = "find" }
 written = { description = "Print the version that wrote an install's state in a home", effect = "find" }
 clean = { description = "Take secrets read on standard input out of a home's own files", effect = "delete" }
+native = { description = "Install the harness's own program and service for a home outside Link", effect = "insert" }
 export = { description = "Print the agent's portable state, changing nothing", effect = "find" }
 schedules = { description = "Print the harness's own scheduled jobs and their revision", effect = "find" }
 clear-schedules = { description = "Remove only the scheduled jobs of one exported revision", effect = "delete" }
@@ -148,6 +149,17 @@ output = "core.report"
 
 [actions."harness-contract.harness-contract.clean".args]
 home = { type = "string", description = "The harness's absolute home folder", required = true, x-link-cli = { position = 1 } }
+json = { x-link-cli = { shared = "json" } }
+
+[actions."harness-contract.harness-contract.native"]
+description = "Install the harness's own program, unless one that reads the home is there, and its service for the home it names, for `lnk agent migrate --to`"
+role = "plumbing"
+output = "native-install"
+
+[actions."harness-contract.harness-contract.native".args]
+home = { type = "string", description = "The harness's absolute home folder outside Link", required = true, x-link-cli = { position = 1 } }
+profile = { type = "string", description = "The profile or agent of the home it runs, when the home holds several" }
+check = { type = "boolean", description = "Say what it would install, or why it can't, and change nothing" }
 json = { x-link-cli = { shared = "json" } }
 
 [actions."harness-contract.harness-contract.link"]

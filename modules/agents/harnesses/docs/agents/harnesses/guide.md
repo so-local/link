@@ -8,7 +8,7 @@ says what comes along when you switch.
 
 ## Compare them
 
-[Compare Harnesses](../../../../../../interop/agents/harnesses/docs/agents/harnesses/compare.md)
+[Compare Harnesses](../../../../../../interop/agents/harnesses/docs/agents/harnesses/adapters/compare.md)
 separates fresh creation, installation migration, conversation transfer,
 and native-data moves for Link Harness, Mini, and the third-party
 adapters. [Harness Adapters](../../../../../../interop/agents/harnesses/docs/agents/harnesses/adapters/README.md)

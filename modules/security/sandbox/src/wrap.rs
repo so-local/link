@@ -149,11 +149,14 @@ fn wrap_as(
         confinement.commands.requirement_policy(),
     )?;
 
+    // What it was given reaches what no sandbox does: the giver's to
+    // change, never a fault of Link's.
     protected_closed(
         confinement,
         &link_files::try_installation_dir()?,
         &link_files::try_link_dir()?,
-    )?;
+    )
+    .map_err(link_format::refused)?;
     ensure!(!argv.is_empty(), "nothing to run");
     for path in confinement.write.iter().chain(&confinement.read) {
         ensure!(

@@ -42,8 +42,25 @@ pub(crate) struct Settings {
     pub own_profiles: Vec<String>,
     /// Chromium's flags that keep it from calling Google's services.
     pub quiet: Vec<String>,
-    /// Which addresses skip the browser's proxy (`--proxy-bypass-list`).
+    /// Chromium's flags that keep every page's traffic in its proxy.
+    pub proxied: Vec<String>,
+    /// Which addresses skip the browser's proxy (`--proxy-bypass-list`)
+    /// inside Link's sandbox.
     pub proxy_bypass: String,
+    /// What the proxy-bypass list starts with beside Chromium's own
+    /// sandbox, the ports `--private-host` names after it.
+    pub own_wall_bypass: String,
+    /// The names of this machine's loopback each port named skips the
+    /// proxy under, beside Chromium's own sandbox.
+    pub loopback_names: Vec<String>,
+    /// The variables the browser and its proxy keep, beside Chromium's
+    /// own sandbox: none other of the tool's.
+    pub kept: Vec<String>,
+    /// The name of the browser's proxy beside Chromium's own sandbox,
+    /// `{pid}` the tool's process.
+    pub proxy_name: String,
+    /// How many requests' proxy challenges are remembered as answered.
+    pub challenges_kept: usize,
     /// What a browser's line naming why it stopped holds.
     pub causes: Vec<String>,
     /// The keys `key` presses, by name.

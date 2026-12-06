@@ -12,8 +12,7 @@ lnk loc list
 
 Local Link keeps nearly everything in two folders in your home folder.
 Operating-system registrations, system installations and the `PATH` line
-in your shell's startup file add a few more, listed under
-[Outside Your Home Folder](#outside-your-home-folder).
+in your shell's startup file add a few more, listed under [Outside Your Home Folder](#outside-your-home-folder).
 
 ### `~/Link`: What's Yours
 
@@ -429,6 +428,7 @@ machine's.
 - `~/.lnk/safe/agents/installations`: control, agents, location `lnk.installations`
 - `~/.lnk/safe/agents/journal`: control, agents, location `lnk.migration-journal`
 - `~/.lnk/safe/agents/machines`: control, agents, location `lnk.agent-machines`
+- `~/.lnk/safe/agents/migrations`: control, agents, location `lnk.migrations`
 - `~/.lnk/safe/agents/places`: control, agents, location `lnk.agent-places`
 - `~/.lnk/safe/agents/policy.toml`: control, agents, location `lnk.agent-policy`
 - `~/.lnk/safe/agents/services.toml`: control, agents, location `lnk.agent-services`

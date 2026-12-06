@@ -71,6 +71,9 @@ Each variable with its type, its default, and the crate defining it.
 - `LNK_SLACK_BOT_TOKEN`, string, carries the secret `slack.bot_token`, from `slack`: The bot token (xoxb-...), with the app token or neither, read by connect, which asks for it when it's unset
 - `LNK_TELEGRAM_API`, string, from `telegram`: Telegram's Bot API, for tests
 - `LNK_TELEGRAM_TOKEN`, string, carries the secret `telegram.bot_token`, from `telegram`: The bot token from BotFather, read by connect, which asks for it when it's unset; no flag takes a connection's token
+- `CLAUDE_CONFIG_DIR`, string, from `claude`: Claude Code's own folder, which Link sets in the harness's launch to its folder in the harness's home, never the owner's `~/.claude`
+- `IS_SANDBOX`, string, from `claude`: Set to 1 in Claude Code's launch, so it runs its mode that never asks inside Link's sandbox
+- `CODEX_HOME`, string, from `codex`: Codex's own folder, which Link sets in the harness's launch to its folder in the harness's home, never the owner's `~/.codex`
 - `LNK_MODEL_CREDENTIAL`, string, from `deepseek`: The model's key in dsh's .env, which its provider reads by name
 - `npm_config_cache`, string, from `deepseek`: npm's cache folder, which a harness's install gives npm inside the harness's home, never the machine user's.
 - `npm_config_update_notifier`, string, from `deepseek`: Whether npm checks for a newer npm: false in a harness's install, so npm never checks for its own updates.
@@ -129,7 +132,7 @@ Each variable with its type, its default, and the crate defining it.
 - `AWS_DEFAULT_REGION`, string, from `box`: Read once by `lnk cloud connect aws`: the login to reuse and its region.
 - `AWS_PROFILE`, string, from `box`: Read once by `lnk cloud connect aws`: the login to reuse and its region.
 - `AWS_REGION`, string, from `box`: Read once by `lnk cloud connect aws`: the login to reuse and its region.
-- `CLOUDSDK_CONFIG`, string, from `box`: gcloud's own settings, as gcloud reads them: `lnk cloud connect gcp` asks gcloud where its login is.
+- `CLOUDSDK_CONFIG`, string, from `box`: gcloud's own settings, as gcloud reads them: Google Cloud's adapter sets it to a folder of Link's for each sign-in and call, and never writes yours.
 - `LNK_AWS`, string, from `box`: The cloud CLIs the adapters run (tests).
 - `LNK_BOX`, string, from `box`: In a setup script's environment: the box it sets up.
 - `LNK_BOX_HERE`, string, from `box`: In what `lnk box run` and `lnk box ssh` run in a box here: the box's name. `lnk box user` refuses there, since a box user is a login on a machine of its own.
@@ -175,7 +178,8 @@ Each variable with its type, its default, and the crate defining it.
 - `LNK_DESCRIPTION_PROTOCOL`, string, from `link-component`: The description protocol version of the program asking another for its description or `lnk` for its registry (`link_component::PROTOCOL_VARIABLE`). The answerer answers in it, and refuses one below the oldest it accepts, naming the upgrade.
 - `LNK_EXEC_DIR`, string, from `link-files`: Absolute adapter program directory, staged during install and read only during a run. It grants no filesystem access.
 - `LNK_UPGRADE_PROTOCOL`, string, from `link-files`: The upgrade protocol version of the core asking a program of a release what it changes, or to make its changes (`link_files::upgrade::PROTOCOL_VARIABLE`): the program answers in that version, and refuses one below the oldest it accepts, naming `lnk upgrade`. A program asked to write its files refuses an asker that states none.
-- `LNK_INNER`, string, from `link-format`: Set for a nested Link command: leave next steps and the report footer to the outer command. An absolute folder is where it leaves its trace if it fails, for the outer report.
+- `LNK_HAND_UP`, string, from `link-format`: Set by `lnk box run`, when another Link command runs it, for the command it runs on the box: an absolute folder there where that command leaves its report's words and trace if it fails, for `lnk box run` to hand up to the outer report. Its next steps and report stay its own.
+- `LNK_INNER`, string, from `link-format`: Set for a nested Link command: leave next steps and the report footer to the outer command. An absolute folder is where it leaves its report's words and trace if it fails, for the outer report.
 - `LNK_OUTPUT_COLOR`, string, from `link-format`: Output color setting: always, never or auto; aliases on/off and boolean spellings are accepted.
 - `LNK_OUTPUT_EMPHASIS`, string, from `link-format`: Output emphasis setting: always, never or auto; aliases on/off and boolean spellings are accepted.
 - `LNK_OUTPUT_LINKS`, string, from `link-format`: Output link setting: always, never or auto; aliases on/off and boolean spellings are accepted.

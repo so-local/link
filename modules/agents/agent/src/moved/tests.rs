@@ -270,3 +270,36 @@ fn a_left_folder_knows_its_day() {
     assert_eq!(day_of("main"), None);
     assert_eq!(day_of("notes"), None);
 }
+
+/// An agent's settings and identity go together or the identity stays:
+/// a control file that can't go (here, in a linked folder) is an error
+/// that leaves the identity whole, and once its control goes, the
+/// identity goes after it.
+#[test]
+fn removing_control_takes_the_identity_last_or_not_at_all() {
+    let fixture = link_test_kit::TempDir::new("remove-control");
+    let root = fixture.canonicalize().unwrap();
+    let settings_root = root.join("Safe/Agents");
+    let identity = root.join("safe/agents/main");
+    let elsewhere = root.join("elsewhere");
+    for dir in [&identity, &elsewhere] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::create_dir_all(&settings_root).unwrap();
+    std::fs::write(identity.join("identity.toml"), "id").unwrap();
+    std::fs::write(elsewhere.join("agent.toml"), "settings").unwrap();
+    std::os::unix::fs::symlink(&elsewhere, settings_root.join("main")).unwrap();
+    let linked = [settings_root.join("main/agent.toml")];
+    assert!(remove_control(&linked, &settings_root, &identity, "main").is_err());
+    assert!(
+        identity.join("identity.toml").exists(),
+        "the identity went while its settings stayed"
+    );
+    std::fs::remove_file(settings_root.join("main")).unwrap();
+    std::fs::create_dir_all(settings_root.join("main")).unwrap();
+    std::fs::write(settings_root.join("main/agent.toml"), "settings").unwrap();
+    let controls = [settings_root.join("main/agent.toml")];
+    let left = remove_control(&controls, &settings_root, &identity, "main").unwrap();
+    assert!(left.is_empty(), "{left:?}");
+    assert!(!settings_root.join("main").exists() && !identity.exists());
+}

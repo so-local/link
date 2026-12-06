@@ -53,6 +53,41 @@ only by root. Its target is expanded through the same checked walk,
 which refuses cycles and further unapproved links. Root ownership alone
 does not permit an arbitrary alias in a root user's granted data.
 
+## Bubblewrap's Places
+
+`bubblewrap()` finds bubblewrap (`bwrap`), the program that makes the
+sandbox on Linux, which runs outside any sandbox. It never searches
+`PATH`, where any program may put a folder first. It looks only in the
+places `src/bubblewrap/places.toml` declares, in order, and returns the
+real path of the first that passes. Where none does, `Missing` names
+every place looked in, with the `Refusal` for each.
+
+### What a Place Must Pass
+
+The path is walked one name at a time from `/`, following each link as
+the kernel would. Every folder it passes through, every link on the way
+and the program itself must be owned by the place's owners. None may be
+written by group or others, except a folder with its sticky bit, as
+`/nix/store` and `/tmp` have, in which no one can rename or remove an
+entry they don't own. The program must be a regular file someone may
+run. So a folder or link no owner made can't send the walk elsewhere,
+and nothing on the way can change after the walk.
+
+### Who Owns a Place
+
+Each place names its owners. The system's package places
+(`/usr/bin`, `/bin`), `/usr/local/bin` and Nix's (`/run/current-system/sw/bin`
+and `/nix/var/nix/profiles/default/bin`) are `root`: root's alone.
+Homebrew on Linux's `/home/linuxbrew/.linuxbrew/bin` is `root-or-you`.
+
+### Why Homebrew's May Be Yours
+
+Homebrew installs as the user who ran it, so its prefix is theirs, never
+root's. A program only you could have put there is as trusted as Link's
+own programs in `~/.lnk/exec`, which are yours too. Another user's
+prefix is refused, and so is a group-writable one. Run as root, as the root launcher is,
+`root-or-you` is root alone, so root never runs a user's bubblewrap.
+
 ## Owner Boundaries
 
 Callers select control locations through the typed layout catalogue.

@@ -574,8 +574,8 @@ The sandbox stops a harness that connects to `localhost` or `127.0.0.1`,
 
 Which harnesses, connections and systems Link runs agents on.
 
-- Harnesses: Link Harness, Mini, OpenClaw, Hermes Agent and DeepSeek
-  Harness, which come with Link; and those from outside Link. Connections: Telegram,
+- Harnesses: Link Harness, Mini, OpenClaw, Hermes Agent, DeepSeek
+  Harness, Claude Code and Codex, which come with Link; and those from outside Link. Connections: Telegram,
   Slack, Discord and Signal: direct messages, and mentions in
   a group, from the allowed users only.
 - Link Harness sends the model as much of a conversation as its window

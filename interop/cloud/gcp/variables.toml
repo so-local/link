@@ -30,3 +30,8 @@ context = "runtime"
 
 [readers]
 "cli::command" = "Each of this process's variables the gcloud command line would take for its own credentials or settings, removed so it acts as the account alone."
+
+[[uses]]
+name = "CLOUDSDK_CONFIG"
+access = ["set"]
+context = "runtime"

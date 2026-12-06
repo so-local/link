@@ -83,15 +83,16 @@ It answers `agent.life-agents`.
 
 ### `lnk agent migrate`
 
-Bring an agent you already have under Link, keeping its harness: OpenClaw, Hermes or DeepSeek, installed here outside Link
+Move an agent between places: Link, or Hermes, OpenClaw or DeepSeek installed here outside Link
 
 ```usage
-lnk agent migrate [--agent <agent>] [--clean] [--harness <harness>] [--yes]
+lnk agent migrate [--agent <agent>] [--clean] [--from <from>] [--to <to>] [--yes]
 ```
 
 - `--agent`, `-a`, agent ID: The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
-- `--clean`, boolean: Once your agent answers under Link: remove the original install, every file of it named first
-- `--harness`, string: The harness to bring in, when more than one is installed: openclaw, hermes or deepseek
+- `--clean`, boolean: Once your agent answers where it went: remove what a migration kept, every file of it named first, now or any time after
+- `--from`, one of `link`, `hermes`, `openclaw`, `deepseek`: Where the agent leaves: link, hermes, openclaw or deepseek [default: the one install found here outside Link]
+- `--to`, one of `link`, `hermes`, `openclaw`, `deepseek`: Where the agent goes: link, hermes, openclaw or deepseek [default: link]
 - `--yes`, boolean: Say yes to what it would ask
 
 It answers `core.report`.

@@ -72,7 +72,7 @@ Local Link speaks Anthropic's Messages API at `api.anthropic.com`. With
 [keys on the wire](README.md#keys-on-the-wire), the agent's proxy
 passes Anthropic's messages, token counts, and models list, and nothing
 else of the account. Every harness Local Link starts fresh takes
-Anthropic models, as [Compare Harnesses](../../../../../../../interop/agents/harnesses/docs/agents/harnesses/compare.md)
+Anthropic models, as [Compare Harnesses](../../../../../../../interop/agents/harnesses/docs/agents/harnesses/adapters/compare.md)
 shows.
 
 ### Anthropic's Key Header

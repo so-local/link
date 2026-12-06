@@ -194,33 +194,120 @@ where
 {
     let asked = Asked::default();
     let hold = hold.into();
-    let chat = move |State(asked): State<Asked>, Json(body): Json<Value>| async move {
-        let n = {
-            let mut asked = asked.lock().unwrap();
-            asked.push(body.clone());
-            asked.len()
-        };
-        let mut events = answer(&body, n)
-            .into_iter()
-            .map(|e| format!("data: {e}\n\n"));
-        let first = events.next().unwrap_or_default();
-        let rest: String = events.chain(["data: [DONE]\n\n".to_string()]).collect();
-        let stream = futures_util::stream::iter([Ok::<_, std::io::Error>(first)]).chain(
-            futures_util::stream::once(async move {
-                hold.wait(n).await;
-                Ok(rest)
-            }),
-        );
-        axum::response::Response::builder()
-            .header("content-type", "text/event-stream")
-            .body(axum::body::Body::from_stream(stream))
-            .unwrap()
+    // One answer, in Chat Completions' events or, `responses`, in OpenAI's
+    // Responses events made from them, as the provider streams each.
+    let answering = move |asked: Asked, body: Value, responses: bool| {
+        let answer = answer.clone();
+        let hold = hold.clone();
+        async move {
+            let n = {
+                let mut asked = asked.lock().unwrap();
+                asked.push(body.clone());
+                asked.len()
+            };
+            // Each of the answer's events a piece of the stream, the
+            // Responses events one makes together.
+            let events = answer(&body, n);
+            let (pieces, done) = match responses {
+                true => (as_responses(events), None),
+                false => (
+                    events.into_iter().map(|e| vec![e]).collect(),
+                    Some("data: [DONE]\n\n".to_string()),
+                ),
+            };
+            let mut events = pieces.into_iter().map(|piece| {
+                piece
+                    .iter()
+                    .map(|e| format!("data: {e}\n\n"))
+                    .collect::<String>()
+            });
+            let first = events.next().unwrap_or_default();
+            let rest: String = events.chain(done).collect();
+            let stream = futures_util::stream::iter([Ok::<_, std::io::Error>(first)]).chain(
+                futures_util::stream::once(async move {
+                    hold.wait(n).await;
+                    Ok(rest)
+                }),
+            );
+            axum::response::Response::builder()
+                .header("content-type", "text/event-stream")
+                .body(axum::body::Body::from_stream(stream))
+                .unwrap()
+        }
     };
+    let chat = {
+        let answering = answering.clone();
+        move |State(asked): State<Asked>, Json(body): Json<Value>| answering(asked, body, false)
+    };
+    let responses =
+        move |State(asked): State<Asked>, Json(body): Json<Value>| answering(asked, body, true);
     let app = Router::new()
         .route("/v1/chat/completions", post(chat))
+        .route("/v1/responses", post(responses))
         .with_state(asked.clone())
         .merge(routes);
     (serve(app).await, asked)
+}
+
+/// Chat Completions' streamed `events` as OpenAI's Responses streams the
+/// same answer, the events each one makes together: its text, each call
+/// an output item with its arguments in pieces, an error its own event,
+/// and its usage once it's complete.
+fn as_responses(events: Vec<Value>) -> Vec<Vec<Value>> {
+    let mut pieces = Vec::new();
+    let mut usage = json!({});
+    for event in events {
+        let mut out = Vec::new();
+        if pieces.is_empty() {
+            out.push(json!({"type": "response.created",
+                "response": {"id": "resp-1", "model": "fake"}}));
+        }
+        if let Some(message) = event["error"]["message"].as_str() {
+            out.push(json!({"type": "error", "message": message}));
+            pieces.push(out);
+            continue;
+        }
+        if let Some(input) = event["usage"]["prompt_tokens"].as_u64() {
+            usage = json!({"input_tokens": input,
+                "output_tokens": event["usage"]["completion_tokens"],
+                "input_tokens_details": {"cached_tokens":
+                    event["usage"]["prompt_tokens_details"]["cached_tokens"]}});
+        }
+        let delta = &event["choices"][0]["delta"];
+        if let Some(text) = delta["content"].as_str() {
+            out.push(
+                json!({"type": "response.output_text.delta", "output_index": 0,
+                "delta": text}),
+            );
+        }
+        for (n, part) in delta["tool_calls"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            let index = part["index"].as_u64().unwrap_or(n as u64) + 1;
+            if let Some(name) = part["function"]["name"].as_str() {
+                out.push(
+                    json!({"type": "response.output_item.added", "output_index": index,
+                    "item": {"type": "function_call", "call_id": part["id"], "name": name,
+                        "arguments": ""}}),
+                );
+            }
+            if let Some(arguments) = part["function"]["arguments"].as_str() {
+                out.push(json!({"type": "response.function_call_arguments.delta",
+                    "output_index": index, "delta": arguments}));
+            }
+        }
+        pieces.push(out);
+    }
+    let completed = json!({"type": "response.completed",
+        "response": {"id": "resp-1", "model": "fake", "usage": usage}});
+    match pieces.last_mut() {
+        Some(last) => last.push(completed),
+        None => pieces.push(vec![completed]),
+    }
+    pieces
 }
 
 /// A streamed event of one `delta`, such as `{"content": "Hi"}`.

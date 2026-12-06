@@ -29,7 +29,7 @@ lnk agent start --model.default local/qwen3
 
 ## Bring an Existing Hermes Agent
 
-[`lnk agent migrate --harness hermes`](../../../../../../../../modules/agents/agent/docs/agents/README.md#migrate-to-local-link)
+[`lnk agent migrate --from hermes`](../../../../../../../../modules/agents/agent/docs/agents/README.md#migrate-your-agent)
 copies a standalone Hermes installation and its selected profiles into
 Link-managed agents. The plan identifies native files, secrets,
 connections, and scheduled jobs before changing them. Creating a fresh
@@ -63,7 +63,7 @@ the shared agent Home and are not copied by ASP.
 Its `MEMORY.md` and `USER.md` are retained as sourced notes when
 switching away. Another harness receives the supported memory
 representation through its adapter or Link's memory mechanisms.
-The [comparison](../../../../../docs/agents/harnesses/compare.md#carry-other-state)
+The [comparison](../../../../../docs/agents/harnesses/adapters/compare.md#carry-other-state)
 distinguishes those mappings from native memory files that stay with a harness.
 
 ### What others remember
@@ -158,7 +158,7 @@ Hermes's own files.
 
 ## More about it
 
-Read [Decisions](decisions.md) for the hermes adapter’s design, [Security](security.md) for its execution and credential limits, and [Troubleshooting](troubleshooting.md) for recovery. Compare its model and state support with [other harnesses](../../../../../docs/agents/harnesses/compare.md).
+Read [Decisions](decisions.md) for the hermes adapter’s design, [Security](security.md) for its execution and credential limits, and [Troubleshooting](troubleshooting.md) for recovery. Compare its model and state support with [other harnesses](../../../../../docs/agents/harnesses/adapters/compare.md).
 
 ## Work on the Adapter
 

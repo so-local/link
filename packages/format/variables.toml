@@ -2,7 +2,11 @@ schema = 1
 
 [defines.LNK_INNER]
 type = "string"
-description = "Set for a nested Link command: leave next steps and the report footer to the outer command. An absolute folder is where it leaves its trace if it fails, for the outer report."
+description = "Set for a nested Link command: leave next steps and the report footer to the outer command. An absolute folder is where it leaves its report's words and trace if it fails, for the outer report."
+
+[defines.LNK_HAND_UP]
+type = "string"
+description = "Set by `lnk box run`, when another Link command runs it, for the command it runs on the box: an absolute folder there where that command leaves its report's words and trace if it fails, for `lnk box run` to hand up to the outer report. Its next steps and report stay its own."
 
 [defines.LNK_OUTPUT_COLOR]
 type = "string"

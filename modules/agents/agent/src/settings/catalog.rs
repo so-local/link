@@ -45,6 +45,8 @@ pub const KNOWN: &[(&str, &str, &str)] = &[
         "deepseek",
         "DeepSeek Harness, DeepSeek's open-source agent (dsh)",
     ),
+    ("claude", "claude", "Claude Code, Anthropic's coding agent"),
+    ("codex", "codex", "Codex, OpenAI's coding agent"),
 ];
 
 /// What Link's harnesses that download a runtime of their own download,
@@ -53,6 +55,8 @@ pub const RUNTIMES: &[(&str, &str)] = &[
     ("openclaw", "Node and OpenClaw's packages"),
     ("hermes", "Python and Hermes's repository and packages"),
     ("deepseek", "DeepSeek Harness's packages, about 800 MB"),
+    ("claude", "Node and Claude Code's ACP adapter"),
+    ("codex", "Node and Codex's ACP adapter"),
 ];
 
 /// Every harness there is to use: Link's ([`KNOWN`]), then additional

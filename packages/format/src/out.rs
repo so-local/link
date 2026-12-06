@@ -104,6 +104,12 @@ pub struct Out {
 /// trace in, for the outer report ([`crate::inner`]).
 pub const INNER: &str = "LNK_INNER";
 
+/// Set by `lnk box run`, run for another command's own, on the command
+/// it runs on a box: the folder there where that command, failing, leaves
+/// what it said ([`crate::inner`]) for `lnk box run` to hand up. Unlike
+/// [`INNER`], its Next and report stay its own.
+pub const HAND_UP: &str = "LNK_HAND_UP";
+
 impl Out {
     /// For this process: its arguments, its streams and the variables.
     pub fn from_env() -> Self {
@@ -123,6 +129,7 @@ impl Out {
         let (typed, path) = INVOCATION.get().cloned().unwrap_or_else(|| typed(&[]));
         if let Some(records) = &machine.records {
             crate::inner::clear(&crate::inner::folder(records));
+            crate::inner::hold(records);
         }
         Out {
             json: false,
@@ -546,25 +553,18 @@ impl Out {
         crate::Record::new(r, self.typed.clone()).write(dir).ok()
     }
 
-    /// The trace across module calls: an inner run's that failed under
-    /// this report's, and this report's left for the run that ran this
-    /// one, when this is an inner run.
+    /// The report across module calls ([`crate::inner::carry`]).
     fn carry(&self, result: Result<Done, Report>) -> Result<Done, Report> {
-        let left = self.records.as_deref().map(crate::inner::folder);
-        let result = match (result, &left) {
-            (Err(r), Some(dir)) => Err(match crate::inner::take(dir) {
-                Some(inner) => r.under(inner),
-                None => r,
-            }),
-            (result, dir) => {
-                dir.as_deref().map(crate::inner::clear);
-                result
-            }
-        };
-        if let (Err(r), true) = (&result, self.inner) {
-            crate::inner::leave(&self.path, &r.trace);
-        }
-        result
+        self.carry_to(result, crate::inner::left_for().as_deref())
+    }
+
+    /// [`Out::carry`], leaving for the run that ran this one in `to`.
+    fn carry_to(
+        &self,
+        result: Result<Done, Report>,
+        to: Option<&std::path::Path>,
+    ) -> Result<Done, Report> {
+        crate::inner::carry(self.records.as_deref(), &self.path, result, to)
     }
 
     fn finish_json(mut self, result: Result<Done, Report>) -> u8 {

@@ -129,6 +129,20 @@ async fn answer(
                 events.push(json!({"type":"message_stop"}));
                 ("text/event-stream", sse(events))
             }
+            // OpenAI's Responses API, as it streams the same answer: its
+            // text, then each call an output item with its arguments.
+            _ if uri.path().ends_with("/responses") => {
+                let mut events = vec![
+                    json!({"type":"response.created","response":{"id":"answer","model":"fixture"}}),
+                    json!({"type":"response.output_text.delta","output_index":0,"delta":message.text}),
+                ];
+                for (index, call) in message.calls.iter().enumerate() {
+                    events.push(json!({"type":"response.output_item.added","output_index":index + 1,"item":{"type":"function_call","call_id":call.id,"name":call.name,"arguments":""}}));
+                    events.push(json!({"type":"response.function_call_arguments.delta","output_index":index + 1,"delta":call.arguments.to_string()}));
+                }
+                events.push(json!({"type":"response.completed","response":{"id":"answer","model":"fixture","usage":{"input_tokens":10,"output_tokens":2}}}));
+                ("text/event-stream", sse(events))
+            }
             _ => {
                 let calls: Vec<_> = message.calls.iter().enumerate().map(|(index, call)| json!({"index":index,"id":call.id,"type":"function","function":{"name":call.name,"arguments":call.arguments.to_string()}})).collect();
                 (
@@ -266,25 +280,25 @@ async fn native_round_trip(provider: &'static str) {
     assert!(std::fs::read(&path).unwrap().starts_with(&prefix));
     let asked = server.mock.requests.lock().unwrap();
     assert_eq!(asked.len(), 3);
-    let tool_reply = asked[1].1["messages"].as_array().unwrap().last().unwrap();
+    // Anthropic's conversation is its `messages`; OpenAI's Responses API's
+    // is its `input`, with nothing stored between turns.
+    let (route, conversation) = match provider {
+        "anthropic" => ("/v1/messages", "messages"),
+        _ => ("/v1/responses", "input"),
+    };
+    let tool_reply = asked[1].1[conversation].as_array().unwrap().last().unwrap();
     if provider == "anthropic" {
         assert_eq!(tool_reply["content"][0]["tool_use_id"], "read-1");
         assert_eq!(tool_reply["content"][0]["content"][0]["text"], "hello");
     } else {
-        assert_eq!(tool_reply["tool_call_id"], "read-1");
-        assert_eq!(tool_reply["content"], "hello");
+        assert_eq!(tool_reply["type"], "function_call_output");
+        assert_eq!(tool_reply["call_id"], "read-1");
+        assert_eq!(tool_reply["output"], "hello");
     }
     for (path, body) in asked.iter() {
-        assert_eq!(
-            path,
-            if provider == "anthropic" {
-                "/v1/messages"
-            } else {
-                "/v1/chat/completions"
-            }
-        );
+        assert_eq!(path, route);
         assert!(
-            body.get("system").is_none(),
+            body.get("system").is_none() && body.get("instructions").is_none(),
             "empty instructions were serialized"
         );
         assert_eq!(body["tools"], asked[0].1["tools"]);
@@ -295,8 +309,9 @@ async fn native_round_trip(provider: &'static str) {
                 "ephemeral"
             );
         } else {
+            assert_eq!(body["store"], false);
             assert!(
-                body["messages"]
+                body["input"]
                     .as_array()
                     .unwrap()
                     .iter()
@@ -304,8 +319,8 @@ async fn native_round_trip(provider: &'static str) {
             );
         }
     }
-    let earlier = without_cache_markers(asked[1].1["messages"].clone());
-    let later = without_cache_markers(asked[2].1["messages"].clone());
+    let earlier = without_cache_markers(asked[1].1[conversation].clone());
+    let later = without_cache_markers(asked[2].1[conversation].clone());
     let earlier = earlier.as_array().unwrap();
     assert_eq!(earlier, &later.as_array().unwrap()[..earlier.len()]);
 }

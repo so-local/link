@@ -388,13 +388,39 @@ pub struct Cleared {
 /// Removes agent `agent`'s settings: an error if a grant can't be
 /// revoked; what of its control folder can't go is returned.
 fn remove_settings(agent: &Settings) -> anyhow::Result<Vec<String>> {
-    // Revoke grants before removing the file that says the agent is here.
-    remove_control_files(&[crate::sandbox_file::path(&agent.name), agent.path()])?;
-    // Then what remains of its control folder, with nothing left to grant.
-    remove_owned(
-        &[link_files::layout::Home::AgentSettings.path()],
+    remove_control(
+        &[crate::sandbox_file::path(&agent.name), agent.path()],
+        &link_files::layout::Home::AgentSettings.path(),
+        &settings::config_of(&agent.name),
         &agent.name,
     )
+}
+
+/// Removes an agent's control: `controls`, its grants and then its
+/// settings file, then the rest of its folder in `settings_root`, and
+/// only then `identity`, its folder of what steers it here, its
+/// `identity.toml` among it. Settings and identity go together or the
+/// identity stays: a control file that can't go is an error with the
+/// identity untouched, so the agent is still whole, to remove again,
+/// never settings left with no identity. What of either folder can't go
+/// is returned, by its path and why.
+fn remove_control(
+    controls: &[PathBuf],
+    settings_root: &Path,
+    identity: &Path,
+    name: &str,
+) -> anyhow::Result<Vec<String>> {
+    // Revoke grants before removing the file that says the agent is here.
+    remove_control_files(controls)?;
+    // Then what remains of its control folder, with nothing left to grant.
+    let mut left = remove_owned(&[settings_root.to_path_buf()], name)?;
+    match std::fs::remove_dir_all(identity) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+            left.push(format!("{}: {err}", identity.display()));
+        }
+        _ => {}
+    }
+    Ok(left)
 }
 
 /// Removes agent `name`'s own folder in each of `roots`, the managed
@@ -555,13 +581,6 @@ fn clear(agent: &Settings, kept: Kept) -> anyhow::Result<Cleared> {
         && let Err(err) = std::fs::remove_dir_all(&dir)
     {
         left.push(format!("{}: {err}", dir.display()));
-    }
-    let config = settings::config_of(&agent.name);
-    match std::fs::remove_dir_all(&config) {
-        Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
-            left.push(format!("{}: {err}", config.display()));
-        }
-        _ => {}
     }
     let _ = std::fs::remove_dir_all(agent.wires());
     // Its data, but for its state set aside: its harnesses' homes, with

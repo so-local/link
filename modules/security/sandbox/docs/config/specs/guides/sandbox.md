@@ -86,8 +86,9 @@ ports it reaches; on Linux it shares this machine's loopback whole.
 
 `[tools] names` are letters, digits, `-` and `_`. `[commands]
 developer_tools`, `true`, reads Xcode's and the Command Line Tools'
-programs and lets them run, so `git` and compilers run; it means nothing
-but on macOS.
+programs and lets them run, with `/bin/sh`, which xcrun starts Xcode's
+xcodebuild through, so `git` and compilers run; it means nothing but on
+macOS.
 
 ### `[commands] allow`
 

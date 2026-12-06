@@ -52,6 +52,15 @@ one it may only read. Both repeat, and `--files.read '~'` reads your whole
 home folder except Link's settings. `--localhost.ports <port>` lets it connect to a
 port on this machine's loopback.
 
+#### Your home folder itself
+
+`.` is the folder you type the command in. Your home folder itself is
+never written, since it holds Link's settings and your keys, so
+`--files.write .` typed there is refused before anything runs, exiting 3,
+with the command to name a folder in it instead. A write that reaches or
+holds Link's settings or installed programs is refused as a usage error,
+exiting 2.
+
 #### Folders that aren't there yet
 
 `lnk sandbox run` makes a folder it writes that isn't there yet, as it
@@ -292,7 +301,10 @@ On Ubuntu 23.10 and newer, `lnk sandbox check --ready` also offers to add
 an AppArmor profile with sudo, or prints the two commands. [`lnk agent start`](../../../../../agents/agent/docs/agents/README.md#start-your-agent),
 `run` and `check` make sure of this first, once a boot on Linux, and on
 a Mac there's nothing to do. On Linux, install bubblewrap first with
-`sudo apt install bubblewrap`, then check.
+`sudo apt install bubblewrap`, or your system's package for it, then
+check. Nix and Homebrew on Linux installs are found too, in the places
+[Which bubblewrap runs](security.md#which-bubblewrap-runs) lists, never
+on your `PATH`.
 
 ```sh
 lnk sandbox check --ready

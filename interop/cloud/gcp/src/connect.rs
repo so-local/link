@@ -1,8 +1,10 @@
 //! `lnk-gcp connect`: a Google Cloud account that gcloud, rclone and
 //! Google's libraries all act as. It is one credential file, a service
 //! account's key (`--credential-file`) or your own login's application
-//! default credentials (`gcloud auth application-default login`, once),
-//! kept in Link's settings (`gcp/credentials/<name>.json`, only yours), so
+//! default credentials (`gcloud auth application-default login`, once, in
+//! a gcloud folder of Link's, so your own stay as they are, and only in a
+//! terminal), kept in Link's settings (`gcp/credentials/<name>.json`,
+//! only yours), so
 //! every part of Link using the account is the same identity. Or it is
 //! this Compute Engine machine's own service account (`--machine`), which
 //! each of them gets from the machine's metadata server, and no file at
@@ -88,6 +90,11 @@ pub fn connect(out: &mut Out, options: Connect) -> Result<Account, Report> {
                 .why(prose!("Use lowercase letters, digits and dashes."))
                 .exit(Exit::Usage),
         );
+    }
+    // Your login is signed in to in a browser, its code typed back here:
+    // with no one at a terminal, no sign-in starts.
+    if options.credential_file.is_none() && !options.machine && !out.can_ask() {
+        return Err(no_terminal());
     }
     let gcloud = match crate::cli::find("gcloud") {
         Some(gcloud) => Some(gcloud),
@@ -208,8 +215,8 @@ pub fn connect(out: &mut Out, options: Connect) -> Result<Account, Report> {
             }
         }
         None => out.block(Note(sentence!(
-            "Boxes need gcloud, which isn't installed: lnk cloud connect gcp in a terminal \
-             installs it, or https://cloud.google.com/sdk/docs/install (or brew install --cask \
+            "Boxes need gcloud, which isn't installed: lnk box create installs it, or \
+             https://cloud.google.com/sdk/docs/install (or brew install --cask \
              google-cloud-sdk). Buckets don't."
         ))),
     }
@@ -229,6 +236,25 @@ pub fn connect(out: &mut Out, options: Connect) -> Result<Account, Report> {
         env: BTreeMap::new(),
         machine: None,
     })
+}
+
+/// A login connected with no terminal: refused before anything starts,
+/// naming the ways that need no sign-in.
+fn no_terminal() -> Report {
+    Report::error(sentence!("Signing in to Google Cloud needs a terminal."))
+        .why(prose!(
+            "Gcloud's sign-in opens a page to approve it and reads its code back from your \
+             terminal, and there's none here. A service account's key needs no sign-in."
+        ))
+        .next(
+            cmd!("lnk cloud connect gcp --credential-file key.json"),
+            "connect a service account by its key",
+        )
+        .next(
+            cmd!("lnk cloud connect gcp --machine"),
+            "act as this Compute Engine machine's own service account",
+        )
+        .exit(Exit::Usage)
 }
 
 /// The project new things go in, when neither `--project` nor the
@@ -411,7 +437,7 @@ fn your_login(
     let mut signed_in = get("account");
     if signed_in.is_none() {
         out.block(Note(sentence!("Sign in to Google Cloud with gcloud.")));
-        gcloud_shown(out, gcloud, &["auth", "login"])?;
+        gcloud_shown(out, gcloud, &["auth", "login"], None)?;
         signed_in = get("account");
     }
     let who = signed_in.within("gcloud has no account signed in")?;
@@ -426,30 +452,41 @@ fn your_login(
         "Signing in {} once more, for your buckets (application default credentials)",
         Foreign::new(&who)
     )));
-    gcloud_shown(out, gcloud, &["auth", "application-default", "login"]).map_err(|err| {
+    // In a gcloud folder of Link's own, so your own application default
+    // credentials stay as they are; what it saves is kept as the
+    // account's file, and the folder goes.
+    let own = credentials_dir()?.join("sign-in");
+    let _ = std::fs::remove_dir_all(&own);
+    link_files::create_private_dir(&own)?;
+    let signed = gcloud_shown(
+        out,
+        gcloud,
+        &["auth", "application-default", "login"],
+        Some(&own),
+    )
+    .map_err(|err| {
         link_format::refused(anyhow!(
             "the sign-in for buckets didn't finish: in a terminal, lnk cloud connect gcp; or \
              a service account's key: lnk cloud connect gcp --credential-file key.json: {err:#}"
         ))
-    })?;
-    let dir = config_value(gcloud, "info").within("gcloud didn't say where its settings are")?;
-    let adc = Path::new(&dir).join("application_default_credentials.json");
-    let text = std::fs::read_to_string(&adc)
-        .within(format!("reading what gcloud saved ({})", adc.display()))?;
+    })
+    .and_then(|()| {
+        let adc = own.join("application_default_credentials.json");
+        std::fs::read_to_string(&adc)
+            .within(format!("reading what gcloud saved ({})", adc.display()))
+    });
+    let _ = std::fs::remove_dir_all(&own);
+    let text = signed?;
     Ok(Who::Person {
         account: Some(who),
         credentials: Secret::new(text),
     })
 }
 
-/// `gcloud config get-value <key>`, or with `info`, gcloud's settings
-/// folder; None when unset.
+/// `gcloud config get-value <key>`; None when unset.
 fn config_value(gcloud: &Path, key: &str) -> Option<String> {
     let mut command = link_secretive::process::command(gcloud);
-    match key {
-        "info" => command.args(["info", "--format=value(config.paths.global_config_dir)"]),
-        key => command.args(["config", "get-value", key]),
-    };
+    command.args(["config", "get-value", key]);
     let output = command
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -460,12 +497,21 @@ fn config_value(gcloud: &Path, key: &str) -> Option<String> {
 }
 
 /// Runs gcloud in this terminal, its output on stderr (stdout is the
-/// account), a browser left closed where it wouldn't be in front of you.
-fn gcloud_shown(out: &mut Out, gcloud: &Path, args: &[&str]) -> anyhow::Result<()> {
+/// account), a browser left closed where it wouldn't be in front of you,
+/// in the gcloud folder `config` when given, else your own.
+fn gcloud_shown(
+    out: &mut Out,
+    gcloud: &Path,
+    args: &[&str],
+    config: Option<&Path>,
+) -> anyhow::Result<()> {
     // gcloud writes to the terminal itself.
     let _ = out.hand_over();
     let mut command = link_secretive::process::command(gcloud);
     command.args(args);
+    if let Some(config) = config {
+        command.env("CLOUDSDK_CONFIG", config);
+    }
     if no_browser() {
         command.arg("--no-launch-browser");
     }

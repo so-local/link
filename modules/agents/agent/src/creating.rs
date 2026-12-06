@@ -597,7 +597,16 @@ pub(crate) fn new_on(
     }
     out.hand_over();
     let status = run.status().within("running lnk box run")?;
-    Ok(Done::passed(status.code().unwrap_or(1)))
+    // Failed there: this command's failure, with the box's words, so it
+    // has a record here for `lnk issue create`.
+    if !status.success() {
+        return Err(link_format::child_failed(
+            status,
+            anyhow::anyhow!("making {name} on {on} failed (above)"),
+        )
+        .into());
+    }
+    Ok(Done::shown())
 }
 
 #[cfg(test)]

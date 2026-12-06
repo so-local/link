@@ -23,6 +23,7 @@ impl World {
         for (name, real) in [
             ("openclaw", "lnk-openclaw"),
             ("hermes", "lnk-hermes"),
+            ("deepseek", "lnk-deepseek"),
             ("harness", "lnk-harness"),
         ] {
             let real = programs.join(real);
@@ -49,9 +50,23 @@ case "$1" in
     : > "$root/pm-runtime/lib/python3.11/site-packages/fixture"
     exit 0 ;;
   health) exit 0 ;;
-  configure) cat >/dev/null; exit 0 ;;
+  configure)
+    cat >/dev/null
+    # What Hermes's configure writes in the harness home it runs in.
+    case "$0" in
+      *lnk-hermes) mkdir -p "$HOME/.hermes"; : > "$HOME/.hermes/config.yaml" ;;
+      *lnk-deepseek) mkdir -p "$HOME/.deepseek/home"; : > "$HOME/.deepseek/link.patch.yml"; : > "$HOME/.deepseek/link.env" ;;
+    esac
+    exit 0 ;;
   command) echo '{{"argv":["/usr/bin/true"],"write":[],"read":[]}}'; exit 0 ;;
   endpoint) echo '""'; exit 0 ;;
+  native)
+    # Its own program found, and nothing installed or turned on.
+    case " $* " in
+      *" --check "*) echo '{{"program":"/stand-in/hermes","reused":true,"service":null,"refused":null}}' ;;
+      *) cat >/dev/null ;;
+    esac
+    exit 0 ;;
   *) exec '{}' "$@" ;;
 esac
 "#,
@@ -142,7 +157,7 @@ fn interrupted_native_import_and_switches_preserve_schedules_with_execution_stoo
     // Exercise recovery after the real Agent journal step. Change the
     // fixture's execution policy before resuming its remaining steps.
     let stopped = world
-        .command(&["migrate", "--harness", "openclaw", "--yes"])
+        .command(&["migrate", "--from", "openclaw", "--yes"])
         .env("LNK_TEST_MIGRATE_STOP", "1")
         .output()
         .unwrap();
@@ -152,7 +167,7 @@ fn interrupted_native_import_and_switches_preserve_schedules_with_execution_stoo
     setup.insert("sandbox".into(), toml::Value::Boolean(false));
     std::fs::write(path, toml::to_string(&setup).unwrap()).unwrap();
     let original = std::fs::read(world.home.join(".openclaw/cron/jobs.json")).unwrap();
-    let said = ok(world.run(&["migrate", "--harness", "openclaw", "--yes"]));
+    let said = ok(world.run(&["migrate", "--from", "openclaw", "--yes"]));
     for name in ["Draft invoices", "Morning inbox"] {
         assert!(said.contains(name), "{said}");
     }
@@ -210,4 +225,150 @@ fn interrupted_native_import_and_switches_preserve_schedules_with_execution_stoo
         std::fs::read(world.home.join(".openclaw/cron/jobs.json")).unwrap(),
         original
     );
+}
+
+/// Whether this machine can run the control-plane fixture, skipped
+/// through its gate when it can't.
+fn can_run() -> bool {
+    if cfg!(target_os = "linux") {
+        let map = std::fs::read_to_string("/proc/self/uid_map").unwrap();
+        if !link_machine::machine::whole_uid_map(&map) {
+            link_test_kit::gate::lacks(
+                "host identity",
+                "the control-plane fixture needs a whole UID map",
+                None,
+            );
+            return false;
+        }
+    }
+    true
+}
+
+/// Its sandbox off and a model set, so the fixture's stand-ins run, before
+/// the rest of a migration from OpenClaw resumes with `args`.
+fn imported_with(world: &World, args: &[&str]) -> String {
+    let stopped = world
+        .command(&["migrate", "--from", "openclaw", "--yes"])
+        .env("LNK_TEST_MIGRATE_STOP", "1")
+        .output()
+        .unwrap();
+    assert!(!stopped.status.success());
+    let path = world.home.join("Link/Safe/Agents/openclaw/agent.toml");
+    let mut setup: toml::Table = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    setup.insert("sandbox".into(), toml::Value::Boolean(false));
+    setup.insert(
+        "model".into(),
+        toml::Value::try_from(json!({"provider":"anthropic","name":"claude-haiku-5-5"})).unwrap(),
+    );
+    std::fs::write(path, toml::to_string(&setup).unwrap()).unwrap();
+    ok(world.run(args))
+}
+
+#[test]
+fn an_agent_moved_out_keeps_its_source_until_cleaned() {
+    if !can_run() {
+        return;
+    }
+    let world = World::new();
+    imported_with(&world, &["migrate", "--from", "openclaw", "--yes"]);
+    // Link's own state in Hermes's home under Link, which stays behind.
+    let managed = world
+        .home
+        .join(link_files::layout::Hidden::AgentData.relative_to_home())
+        .join("openclaw/harnesses/hermes/.hermes");
+    std::fs::create_dir_all(managed.join(".lnk")).unwrap();
+    std::fs::write(managed.join(".lnk/kept"), "").unwrap();
+    let said = ok(world.run(&[
+        "migrate", "--from", "link", "--to", "hermes", "--agent", "openclaw", "--yes",
+    ]));
+    assert!(said.contains("Hermes"), "{said}");
+    // Hermes's own home is written whole, Link's parts of it left behind.
+    let native = world.home.join(".hermes");
+    assert!(native.join("config.yaml").is_file(), "{said}");
+    assert!(!native.join(".lnk").exists());
+    let records = world.home.join(".lnk/safe/agents/migrations");
+    assert!(records.join("openclaw-from-link.toml").is_file(), "{said}");
+    // The agent under Link is kept, and named until it's cleaned.
+    let shown = world.run(&["show", "--agent", "openclaw"]);
+    let shown = format!(
+        "{}{}",
+        String::from_utf8_lossy(&shown.stdout),
+        String::from_utf8_lossy(&shown.stderr)
+    );
+    assert!(shown.contains("--clean"), "{shown}");
+    ok(world.run(&["migrate", "--clean", "--agent", "openclaw", "--yes"]));
+    assert!(!records.join("openclaw-from-link.toml").exists());
+    assert!(!world.home.join("Link/Safe/Agents/openclaw").exists());
+    assert!(native.is_dir(), "the destination stays");
+}
+
+#[test]
+fn starting_an_agent_moved_out_brings_it_back_and_keeps_the_native_copy() {
+    if !can_run() {
+        return;
+    }
+    let world = World::new();
+    imported_with(&world, &["migrate", "--from", "openclaw", "--yes"]);
+    ok(world.run(&[
+        "migrate", "--from", "link", "--to", "hermes", "--agent", "openclaw", "--yes",
+    ]));
+    let records = world.home.join(".lnk/safe/agents/migrations");
+    let said = ok(world.run(&["start", "--agent", "openclaw", "--foreground"]));
+    // The move out is undone: its record goes, and the native copy is the
+    // source kept now, named until it's cleaned.
+    assert!(!records.join("openclaw-from-link.toml").exists(), "{said}");
+    let record = std::fs::read_to_string(records.join("openclaw-from-hermes.toml")).unwrap();
+    assert!(record.contains("install"), "{record}");
+    assert!(world.home.join(".hermes/config.yaml").is_file());
+}
+
+#[test]
+fn a_move_between_frameworks_passes_through_link_and_leaves_one_install() {
+    if !can_run() {
+        return;
+    }
+    let world = World::new();
+    let said = imported_with(
+        &world,
+        &["migrate", "--from", "openclaw", "--to", "hermes", "--yes"],
+    );
+    // Hermes's own install is written, the agent made in passing is gone,
+    // and the copy of Hermes Link installed for the switch with it.
+    assert!(world.home.join(".hermes/config.yaml").is_file(), "{said}");
+    assert!(
+        !world.home.join("Link/Safe/Agents/openclaw").exists(),
+        "{said}"
+    );
+    assert!(
+        said.contains("Done: Switching openclaw to Hermes"),
+        "{said}"
+    );
+    let programs = world.home.join(".lnk/exec/harnesses/hermes");
+    assert!(!programs.exists(), "{said}");
+    // The original OpenClaw is the source kept, named until it's cleaned.
+    let records = world.home.join(".lnk/safe/agents/migrations");
+    assert!(
+        records.join("openclaw-from-openclaw.toml").is_file(),
+        "{said}"
+    );
+    assert!(world.home.join(".openclaw/cron/jobs.json").is_file());
+}
+
+#[test]
+fn an_agent_moved_out_to_deepseek_leaves_links_files_behind() {
+    if !can_run() {
+        return;
+    }
+    let world = World::new();
+    imported_with(&world, &["migrate", "--from", "openclaw", "--yes"]);
+    let said = ok(world.run(&[
+        "migrate", "--from", "link", "--to", "deepseek", "--agent", "openclaw", "--yes",
+    ]));
+    let native = world.home.join(".deepseek");
+    assert!(native.join("home").is_dir(), "{said}");
+    // The endpoint's key under Link stays behind.
+    assert!(!native.join("link.env").exists(), "{said}");
+    assert!(said.contains("DSH_HOME"), "{said}");
+    let records = world.home.join(".lnk/safe/agents/migrations");
+    assert!(records.join("openclaw-from-link.toml").is_file(), "{said}");
 }

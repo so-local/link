@@ -34,6 +34,8 @@ def ensure_gateway_runtime(home, **kwargs):
     ensured.append(kwargs)
     return types.SimpleNamespace(state='native')
 
+refused = None
+
 async def connect():
     home = object()
 # MANAGED_BODY
@@ -49,6 +51,15 @@ for sequence in (['starting', 'starting', 'ready'], ['absent'], ['inaccessible']
 runtime.DEFAULT_ENSURE_TIMEOUT = 0
 states[:] = ['starting']
 assert asyncio.run(connect()).state == 'starting'
-del os.environ['LNK_HERMES_MANAGED_GATEWAY']
+refused = types.SimpleNamespace(state='refused')
+for managed in (True, False):
+    if managed:
+        os.environ['LNK_HERMES_MANAGED_GATEWAY'] = '1'
+    else:
+        del os.environ['LNK_HERMES_MANAGED_GATEWAY']
+    calls.clear()
+    assert asyncio.run(connect()) is refused
+    assert not calls and not ensured
+refused = None
 assert asyncio.run(connect()).state == 'native'
 assert ensured == [{'idle_exit': True}]

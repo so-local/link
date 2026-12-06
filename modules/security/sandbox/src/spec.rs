@@ -126,8 +126,13 @@ fn things_data(link: &Path, hidden: &Path) -> anyhow::Result<Vec<PathBuf>> {
 /// and agents' folders (`hidden`, `link_sandbox_contract::hidden_dirs`), a write
 /// that leads out of the sandbox ([`written`]), a folder of other
 /// programs' sockets ([`socket_folders`]), or the spec itself (when it's
-/// from a file).
+/// from a file). What it refuses is the spec's writer's to change, never
+/// a fault of Link's ([`link_format::refused`]).
 pub fn check(c: &Confinement, machine: &Machine) -> anyhow::Result<()> {
+    checked(c, machine).map_err(link_format::refused)
+}
+
+fn checked(c: &Confinement, machine: &Machine) -> anyhow::Result<()> {
     let closed = machine.closed()?;
     let runtime = link_files::layout::Root::Runtime.try_path()?;
     for path in c.read.iter().chain(&c.write) {

@@ -144,6 +144,9 @@ struct Kept {
     parts: Vec<Part>,
     settings: PathBuf,
     files: PathBuf,
+    /// Link's runtime folder, its sockets and locks: none where it can't
+    /// be told.
+    runtime: Option<PathBuf>,
     /// Link's Keychain items, or why they couldn't be listed.
     keys: Result<Vec<String>, String>,
 }
@@ -356,6 +359,7 @@ pub fn uninstall(out: &mut Out, yes: bool, delete: &[String], all: bool) -> Resu
         parts: parts_of(&keepers, &[&settings, &files]),
         settings,
         files,
+        runtime: link_files::layout::Root::Runtime.try_path().ok(),
         keys: link_keychain::accounts().map_err(|err| format!("{err:#}")),
     };
     let mut chosen = match all {
@@ -516,46 +520,7 @@ pub fn uninstall(out: &mut Out, yes: bool, delete: &[String], all: bool) -> Resu
     // Root's copies of module programs, while their modules are still
     // here to remove them: the keeper goes once your secrets went.
     let root_left = crate::root_programs::leave(out, &exe, yes)?;
-    // What the modules didn't take: what's left of a picked part, and
-    // `rest`, which no module claims.
-    for &i in &chosen {
-        for path in kept.paths(i) {
-            remove(out, &path);
-        }
-        for account in kept.keys(i) {
-            if let Err(err) = link_keychain::delete(&account) {
-                out.block(
-                    Report::warning(sentence!(
-                        "Couldn't remove the Keychain item {}.",
-                        Product::new(format!("link:{account}"))
-                    ))
-                    .why(Prose::from(Sentence::adopt(&format!("{err:#}"))))
-                    .cause(err),
-                );
-            }
-        }
-        out.block(Note(sentence!(
-            "Deleted {}.",
-            Name::new("part", kept.parts[i].name.as_str())
-        )));
-    }
-    if let Err(err) = &kept.keys
-        && !chosen.is_empty()
-    {
-        out.block(
-            Report::warning(sentence!(
-                "Couldn't list Link's Keychain items, so they stay."
-            ))
-            .why(Prose::from(Sentence::adopt(&format!(
-                "{err}. Keychain Access shows them as link:…"
-            )))),
-        );
-    }
-    // Folders left empty go too: ~/Link/Archive once its parts went.
-    let archive = link_files::layout::Home::Archive.at(&kept.files);
-    for root in [&archive, &kept.settings, &kept.files] {
-        let _ = std::fs::remove_dir(root);
-    }
+    delete_chosen(out, &kept, &chosen, all);
 
     let mut done = Done::shown();
     if cargo {
@@ -604,12 +569,77 @@ pub fn uninstall(out: &mut Out, yes: bool, delete: &[String], all: bool) -> Resu
         remove(out, &exe);
         done = Done::success(sentence!("{} is uninstalled.", Product::new("lnk")));
     }
+    // Last, once the programs are gone: whatever lnk or a module wrote
+    // since (a log, an update note) goes with the folders.
+    if all {
+        wipe_roots(out, &kept);
+    }
     if let Some(stays) = notices(&keepers, |kept| &kept.stays) {
         out.now(stays);
     }
     Ok(root_left.into_iter().fold(done, |done, command| {
         done.next(command, phrase!("remove root's copy and its service"))
     }))
+}
+
+/// What the modules didn't take: what's left of each chosen part, and
+/// `rest`, which no module claims. With `all`, the two folders and the
+/// runtime folder go whole, so nothing a module or lnk wrote since
+/// (settings, secrets, logs, an update note, a socket) is left; nothing
+/// of Link's writes after this.
+fn delete_chosen(out: &mut Out, kept: &Kept, chosen: &[usize], all: bool) {
+    for &i in chosen {
+        for path in kept.paths(i) {
+            remove(out, &path);
+        }
+        for account in kept.keys(i) {
+            if let Err(err) = link_keychain::delete(&account) {
+                out.block(
+                    Report::warning(sentence!(
+                        "Couldn't remove the Keychain item {}.",
+                        Product::new(format!("link:{account}"))
+                    ))
+                    .why(Prose::from(Sentence::adopt(&format!("{err:#}"))))
+                    .cause(err),
+                );
+            }
+        }
+        out.block(Note(sentence!(
+            "Deleted {}.",
+            Name::new("part", kept.parts[i].name.as_str())
+        )));
+    }
+    if let Err(err) = &kept.keys
+        && !chosen.is_empty()
+    {
+        out.block(
+            Report::warning(sentence!(
+                "Couldn't list Link's Keychain items, so they stay."
+            ))
+            .why(Prose::from(Sentence::adopt(&format!(
+                "{err}. Keychain Access shows them as link:…"
+            )))),
+        );
+    }
+    if all {
+        wipe_roots(out, kept);
+    }
+    // Folders left empty go too: ~/Link/Archive once its parts went.
+    let archive = link_files::layout::Home::Archive.at(&kept.files);
+    for root in [&archive, &kept.settings, &kept.files] {
+        let _ = std::fs::remove_dir(root);
+    }
+}
+
+/// Removes Link's two folders whole, and its runtime folder (sockets and
+/// locks): with `--all` no file of Link's stays.
+fn wipe_roots(out: &mut Out, kept: &Kept) {
+    for root in [&kept.settings, &kept.files]
+        .into_iter()
+        .chain(kept.runtime.as_ref())
+    {
+        remove(out, root);
+    }
 }
 
 /// Each distinct module notice once, in discovery order, as a list.
@@ -696,200 +726,4 @@ fn cargo_crates(listed: &str, programs: &[String]) -> (Vec<String>, Vec<String>)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Parts as three modules say them: two clouds merged into one part.
-    fn keepers() -> Vec<Keeper> {
-        let kept = |json: serde_json::Value| Keeper {
-            program: PathBuf::from("/x"),
-            kept: serde_json::from_value(json).unwrap(),
-        };
-        vec![
-            kept(
-                serde_json::json!({"parts": [{"name": "agents", "about": "your agents",
-                "paths": ["/s/agents", "/f/Agents"], "keys": ["agent/"],
-                "first": "back up first"}], "stops": "Your agents stop: main."}),
-            ),
-            kept(serde_json::json!({"parts": [
-                {"name": "drive", "about": "your files", "paths": ["/f/Drive"]},
-                {"name": "buckets", "about": "buckets", "paths": ["/s/bucket"], "keys": ["bucket/"]}]})),
-            kept(
-                serde_json::json!({"parts": [{"name": "clouds", "about": "clouds",
-                "paths": ["/s/cloud", "/etc/passwd", "/s", "/s/../etc", "s/y"],
-                "keys": ["cloud/"]}]}),
-            ),
-            kept(
-                serde_json::json!({"parts": [{"name": "clouds", "about": "again",
-                "paths": ["/s/aws"]}], "stays": "a bot stays"}),
-            ),
-        ]
-    }
-
-    #[test]
-    fn parts_by_name_or_number() {
-        let (mut out, _) = Out::capture(false, &["lnk", "uninstall"]);
-        let parts = parts_of(&keepers(), &[Path::new("/s"), Path::new("/f")]);
-        let names: Vec<&str> = parts.iter().map(|p| p.name.as_str()).collect();
-        assert_eq!(names, ["agents", "drive", "buckets", "clouds", "rest"]);
-        // Merged, and never a path outside Link's folders, nor one of them,
-        // nor one with `..`, nor a relative one.
-        assert_eq!(parts[3].paths, [PathBuf::from("/s/cloud"), "/s/aws".into()]);
-        assert_eq!(parts[0].first, ["back up first"]);
-        let words = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(
-            named(&mut out, &parts, &words(&["agents", "buckets"])).unwrap(),
-            [0, 2]
-        );
-        assert_eq!(
-            named(&mut out, &parts, &words(&["agents,drive"])).unwrap(),
-            [0, 1]
-        );
-        assert!(named(&mut out, &parts, &words(&["all"])).is_err());
-        // A typo is refused; a part of Link's no module keeps here, passed
-        // over.
-        assert!(named(&mut out, &parts, &words(&["everything"])).is_err());
-        assert!(named(&mut out, &parts, &words(&["agent"])).is_err());
-        assert!(
-            named(&mut out, &parts, &words(&["measures"]))
-                .unwrap()
-                .is_empty()
-        );
-        assert!(named(&mut out, &parts, &[]).unwrap().is_empty());
-    }
-
-    #[test]
-    fn rest_is_what_no_module_claims() {
-        let dir = link_test_kit::TempDir::new("uninstall-rest");
-        let (settings, files) = (dir.join("s"), dir.join("f"));
-        for path in [
-            "s/agents",
-            "s/installation.toml",
-            "s/sandbox",
-            "f/Agents",
-            "f/Personal",
-            "f/Mine",
-        ] {
-            std::fs::create_dir_all(dir.join(path)).unwrap();
-        }
-        let json = serde_json::json!({"parts": [{"name": "agents", "about": "a",
-            "paths": [settings.join("agents"), files.join("Agents")], "keys": ["agent/"]}]});
-        let keepers = vec![Keeper {
-            program: PathBuf::from("/x"),
-            kept: serde_json::from_value(json).unwrap(),
-        }];
-        let kept = Kept {
-            parts: parts_of(&keepers, &[&settings, &files]),
-            settings: settings.clone(),
-            files: files.clone(),
-            keys: Ok(["agent/main/model-key", "relay-token"]
-                .map(String::from)
-                .to_vec()),
-        };
-        assert_eq!(kept.paths(0).len(), 2);
-        let mut rest = kept.paths(kept.rest());
-        rest.sort();
-        assert_eq!(
-            rest,
-            [
-                files.join("Mine"),
-                files.join("Personal"),
-                settings.join("installation.toml"),
-                settings.join("sandbox")
-            ]
-        );
-        assert_eq!(kept.keys(0), ["agent/main/model-key"]);
-        assert_eq!(kept.keys(kept.rest()), ["relay-token"]);
-    }
-
-    /// A part's path through a link in its middle, out of Link's folders,
-    /// is neither listed nor removed.
-    #[test]
-    fn a_link_in_a_path_leads_nowhere_else() {
-        let dir = link_test_kit::TempDir::new("uninstall-link");
-        let (settings, files, outside) = (dir.join("s"), dir.join("f"), dir.join("outside"));
-        for path in [&settings, &files, &outside.join("victim")] {
-            std::fs::create_dir_all(path).unwrap();
-        }
-        std::fs::create_dir_all(files.join("Agents")).unwrap();
-        std::os::unix::fs::symlink(&outside, files.join("away")).unwrap();
-        let json = serde_json::json!({"parts": [{"name": "agents", "about": "a",
-            "paths": [files.join("away/victim"), files.join("Agents")]}]});
-        let keepers = vec![Keeper {
-            program: PathBuf::from("/x"),
-            kept: serde_json::from_value(json).unwrap(),
-        }];
-        let kept = Kept {
-            parts: parts_of(&keepers, &[&settings, &files]),
-            settings,
-            files: files.clone(),
-            keys: Ok(Vec::new()),
-        };
-        assert_eq!(kept.parts[0].paths.len(), 2);
-        assert_eq!(kept.paths(0), [files.join("Agents")]);
-    }
-
-    /// Each of Link's built modules answers `uninstall --parts --json`
-    /// exactly when its `module.toml` declares `[removal]`, with parts it
-    /// declares: what lets `lnk uninstall --parts` ask only those.
-    #[test]
-    fn modules_answer_uninstall_as_they_declare() {
-        let home = link_test_kit::TempDir::new("uninstall-declared");
-        let programs = link_test_kit::programs();
-        let answered: Vec<(&str, Option<link_core::uninstall::Kept>)> = std::thread::scope(|s| {
-            let asking: Vec<_> = MODULES
-                .iter()
-                .map(|(module, _)| {
-                    let program = programs.join(format!("lnk-{module}"));
-                    link_test_kit::programs::require(&program, link_test_kit::programs::BUILD);
-                    let home = &home;
-                    s.spawn(move || {
-                        let output = link_test_kit::env::command(&program, home)
-                            .args(["uninstall", "--parts", "--json"])
-                            .stdin(Stdio::null())
-                            .output()
-                            .unwrap();
-                        let kept = output
-                            .status
-                            .success()
-                            .then(|| serde_json::from_slice(&output.stdout).unwrap());
-                        (*module, kept)
-                    })
-                })
-                .collect();
-            asking.into_iter().map(|a| a.join().unwrap()).collect()
-        });
-        for (module, kept) in answered {
-            let declared = crate::registry::REGISTRY[module].removal.as_ref();
-            match (declared, kept) {
-                (Some(declared), Some(kept)) => {
-                    for part in kept.parts {
-                        assert!(
-                            declared.parts.contains(&part.name),
-                            "lnk-{module} keeps {}, which its [removal] doesn't list",
-                            part.name
-                        );
-                    }
-                }
-                (None, None) => {}
-                (Some(_), None) => panic!("lnk-{module} declares [removal] but doesn't answer"),
-                (None, Some(_)) => panic!("lnk-{module} answers uninstall without [removal]"),
-            }
-        }
-    }
-
-    #[test]
-    fn cargo_names_what_it_installed() {
-        let listed = "link-cli v0.11.0 (/src/local/cli):\n    lnk\n\
-                      link-example v0.11.0 (/src/local/modules/harness):\n    lnk-example\n\
-                      ripgrep v14.1.0:\n    rg\n";
-        let programs = ["lnk", "lnk-example", "lnk-widget"].map(String::from);
-        let (crates, untracked) = cargo_crates(listed, &programs);
-        assert_eq!(crates, ["link-cli", "link-example"]);
-        assert_eq!(untracked, ["lnk-widget"]);
-        // Nothing tracked: everything goes by hand.
-        let (crates, untracked) = cargo_crates("", &programs);
-        assert!(crates.is_empty());
-        assert_eq!(untracked, programs);
-    }
-}
+mod tests;

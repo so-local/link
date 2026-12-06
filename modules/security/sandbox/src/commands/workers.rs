@@ -74,8 +74,14 @@ pub(crate) fn workers(given: Workers) -> anyhow::Result<()> {
         controller.groups.first() == Some(&controller.gid),
         "the primary controller group comes first"
     );
+    // The launcher's folder is every worker's way to it, so it's open to
+    // all whatever umask this was started with (a closed one refused every
+    // agent's start on a box, Dec 5 2026).
+    let programs = link_files::layout::SystemRoot::Exec.path();
+    std::fs::create_dir_all(&programs)?;
+    std::fs::set_permissions(&programs, std::fs::Permissions::from_mode(0o755))?;
     for dir in [
-        link_files::layout::SystemRoot::Exec.path(),
+        programs,
         link_files::layout::SystemRoot::Settings.path(),
         PathBuf::from("/etc/sudoers.d"),
     ] {

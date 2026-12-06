@@ -1,0 +1,9 @@
+schema = 1
+kind = "migration record"
+current = 1
+command = "lnk agent migrate"
+
+[[files]]
+location = "lnk.migrations"
+path = "*.toml"
+encoding = "toml"

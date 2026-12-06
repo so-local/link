@@ -138,6 +138,43 @@ fn only_links_own_fault_offers_lnk_issue() {
     }
 }
 
+/// Through the printing a command ends with, the version, the source line
+/// and `lnk issue create` are for what Link never meant to reach: an
+/// error `?` adopted bare. A refusal, marked anywhere down its chain, and
+/// a failure its command named a next step for end on what to do instead.
+#[test]
+fn a_refusal_or_a_next_step_never_reads_as_a_crash() {
+    fn within_refused() -> Report {
+        let refused = crate::refused(anyhow::anyhow!("[files] writes \".\", the whole of Home"));
+        Report::from(
+            Err::<(), _>(refused)
+                .within("its sandbox file can't hold that")
+                .unwrap_err(),
+        )
+    }
+    let kinds: [(&str, Report, bool); 3] = [
+        (
+            "a next step",
+            Report::from(anyhow::anyhow!("no question q1 is waiting"))
+                .next(cmd!("lnk sandbox question list"), "see what is waiting"),
+            false,
+        ),
+        ("a refusal within a step", within_refused(), false),
+        (
+            "unexpected",
+            Report::from(anyhow::anyhow!("a socket closed")),
+            true,
+        ),
+    ];
+    for (kind, report, offered) in kinds {
+        let (exit, c) = run(false, |_| Err(report));
+        assert!(exit > 0, "{kind}");
+        let said = c.stderr();
+        assert_eq!(said.contains("Report it"), offered, "{kind}: {said}");
+        assert_eq!(said.contains(".rs:"), offered, "{kind}: {said}");
+    }
+}
+
 #[test]
 fn a_reply_escapes_what_could_hide_text() {
     let (_, c) = run(true, |out| {
@@ -351,24 +388,70 @@ fn a_failure_takes_the_trace_its_inner_run_left() {
     let records = temp.join("records");
     let _ = std::fs::remove_dir_all(&records);
     let dir = crate::inner::folder(&records);
-    let inner = Trace {
+    let mut child = Report::error(sentence!("No box answers at its address."));
+    child.trace = Trace {
         steps: vec![Step {
             what: "reading the box's address".into(),
             at: Some("modules/compute/box/src/list.rs:9".into()),
             program: None,
         }],
     };
-    crate::inner::write(&dir, "lnk box list", &inner).unwrap();
+    crate::inner::write(&dir, &crate::inner::Inner::of("lnk box list", &child)).unwrap();
     let (mut out, _) = Out::capture(false, &["lnk-agent", "start"]);
     out.records = Some(records.clone());
-    let failed = out.carry(Err(Report::bug(sentence!("Couldn't list the boxes."))));
-    let steps = failed.unwrap_err().trace.steps.clone();
+    let failed = out
+        .carry(Err(Report::bug(sentence!("Couldn't list the boxes."))))
+        .unwrap_err();
+    let steps = failed.trace.steps.clone();
     let _ = std::fs::remove_dir_all(&records);
+    assert_eq!(
+        failed.tail.as_ref().map(|t| t.lines[0].as_str()),
+        Some("No box answers at its address.")
+    );
     let last = steps.last().unwrap();
     assert_eq!(last.what, "reading the box's address");
     assert_eq!(last.program.as_deref(), Some("lnk box list"));
     assert!(steps[0].program.is_none(), "{steps:?}");
     assert!(!dir.exists());
+}
+
+/// A failure leaves its words, with its child's under them, for the run
+/// that ran it; a command that ends with a failing program's exit as its
+/// own (`lnk box run`) hands up what that program left, as it left it.
+#[test]
+fn a_failure_and_a_passed_failure_leave_what_was_said_for_the_outer_run() {
+    let temp = link_test_kit::TempDir::new("carry-up");
+    let records = temp.join("records");
+    let up = temp.join("up");
+    let _ = std::fs::remove_dir_all(&records);
+    let dir = crate::inner::folder(&records);
+    let child = Report::error(sentence!("Couldn't read the sandbox file."));
+    let written = crate::inner::Inner::of("lnk agent start", &child);
+    let (mut out, _) = Out::capture(false, &["lnk-agent", "move"]);
+    out.records = Some(records.clone());
+
+    crate::inner::write(&dir, &written).unwrap();
+    let failed = Err(Report::bug(sentence!("The move didn't finish.")));
+    let _ = out.carry_to(failed, Some(&up));
+    let left = crate::inner::take(&up).unwrap();
+    assert_eq!(
+        left.said,
+        ["The move didn't finish.", "Couldn't read the sandbox file."]
+    );
+
+    crate::inner::write(&dir, &written).unwrap();
+    let passed = out.carry_to(Ok(Done::passed(3)), Some(&up));
+    assert_eq!(passed.unwrap().passed, Some(3));
+    let handed = crate::inner::take(&up).unwrap();
+    assert_eq!(handed.said, written.said);
+    assert!(!dir.exists());
+
+    // Ended well: nothing goes up, and what was left is cleared.
+    crate::inner::write(&dir, &written).unwrap();
+    let _ = out.carry_to(Ok(Done::passed(0)), Some(&up));
+    assert!(crate::inner::take(&up).is_none());
+    assert!(!dir.exists());
+    let _ = std::fs::remove_dir_all(&records);
 }
 
 #[test]

@@ -636,7 +636,7 @@ fn list(out: &mut Out, json: bool) -> Result<Done, Report> {
         .collect();
     let running: BTreeSet<String> = members
         .iter()
-        .zip(service::running_each(&members))
+        .zip(service::running_anywhere_each(&members))
         .filter(|(_, running)| *running)
         .map(|(name, _)| name.clone())
         .collect();
@@ -690,7 +690,7 @@ fn show(out: &mut Out, team: &str, member: Option<&str>) -> Result<Done, Report>
     let names = names_of(found, &ids);
     let running: BTreeSet<String> = names
         .iter()
-        .zip(service::running_each(&names))
+        .zip(service::running_anywhere_each(&names))
         .filter(|(_, running)| *running)
         .map(|(name, _)| name.clone())
         .collect();

@@ -26,6 +26,10 @@ pub(crate) fn learn_command(
     flagless(&command)?;
     let name = format!("learn-{}", std::process::id());
     let opened = opening.opened(&name)?;
+    home_itself(
+        &opened,
+        link_format::cmd!("lnk sandbox learn --files.write <folder> -- <command>"),
+    )?;
     if let Some(read) = &opened.read {
         asked(out, read, &opened, opening.yes)?;
     }

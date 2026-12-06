@@ -199,8 +199,9 @@ A program is a name on `PATH` or a path. `["*"]` stands alone.
 
 `true`: Xcode's and the Command Line Tools' programs.
 
-They're read only and may run, so git and compilers run, on macOS; it
-means nothing elsewhere.
+They're read only and may run, so git and compilers run, on macOS, with
+`/bin/sh`, which xcrun starts Xcode's xcodebuild through; it means
+nothing elsewhere.
 
 ### `linux`
 

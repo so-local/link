@@ -44,7 +44,7 @@ harness-permission:Commands: add, list, remove
 list:List every agent, here and on each of your boxes
 log:Commands: show
 memory:Commands: show, start, stop
-migrate:Bring an agent you already have under Link, keeping its harness: OpenClaw,
+migrate:Move an agent between places: Link, or Hermes, OpenClaw or DeepSeek
 model:Commands: chat, context, count, embed, list, set, show, status, transcribe, usage
 move:Move an agent to one of your boxes, a cloud, or back here
 permission:Commands: add, remove
@@ -568,8 +568,9 @@ stop:Stop serving your agent'\''s memory (its files stay)'
   'lnk agent memory stop' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
 -a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
   'lnk agent migrate' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
---clean:Once your agent answers under Link: remove the original install, every
---harness:The harness to bring in, when more than one is installed: openclaw,
+--clean:Once your agent answers where it went: remove what a migration kept,
+--from:Where the agent leaves: link, hermes, openclaw or deepseek [default: the
+--to:Where the agent goes: link, hermes, openclaw or deepseek [default: link]
 --yes:Say yes to what it would ask
 -a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
   'lnk agent model' 'chat:Ask the model a question
@@ -1946,6 +1947,8 @@ _lnk_values=(
   'lnk agent create --turns.busy' 'queue steer interrupt'
   'lnk agent harness-permission add --network.mode' 'proxy host'
   'lnk agent harness-permission remove --network.mode' 'proxy host'
+  'lnk agent migrate --from' 'link hermes openclaw deepseek'
+  'lnk agent migrate --to' 'link hermes openclaw deepseek'
   'lnk agent permission add --network.mode' 'proxy host'
   'lnk agent permission remove --network.mode' 'proxy host'
   'lnk agent start --connections.activity' 'replace keep off'

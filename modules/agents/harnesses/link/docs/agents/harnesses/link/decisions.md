@@ -797,9 +797,9 @@ would buy nothing.
 
 Anthropic offers five minutes and an hour, so both are costed. OpenAI's
 GPT-6 models keep a prompt at least thirty minutes at 1.25 times, unasked,
-on the Chat Completions API Link sends them, so there's nothing to choose.
-Its twelve hours are offered only on its Responses API. Each provider's
-offers are its models' facts, so a new one is data, not code.
+and Link asks for nothing longer, so there's nothing to choose. Its
+twelve hours go unused. Each provider's offers are its models' facts, so
+a new one is data, not code.
 
 ### Why does a quiet conversation compact?
 

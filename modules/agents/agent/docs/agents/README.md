@@ -51,7 +51,7 @@ sharing, exporting it with
 and importing someone else's.
 
 ```sh
-curl -fLO https://github.com/so-local/link-releases/releases/latest/download/link-fitness-coach.tar.gz
+curl -fLO https://github.com/so-local/link-agents/releases/latest/download/link-fitness-coach.tar.gz
 lnk archive import link-fitness-coach.tar.gz
 lnk agent start --agent fitness-coach
 ```
@@ -94,11 +94,12 @@ lnk agent move gcp
 lnk agent move here
 ```
 
-## Migrate to Local Link
+## Migrate Your Agent
 
-Import an agent you already run with OpenClaw, Hermes, or DeepSeek.
-[Migrate to Local Link](migrate/README.md) explains the plan you
-review, the state that moves, and how to resume or undo a migration.
+Move an agent between Local Link, OpenClaw, Hermes, and DeepSeek, in
+either direction. [Migrate Your Agent](migrate/README.md) explains the
+plan you review, the state that moves, what each place keeps, and how to
+resume, undo, or clean up a migration.
 
 ```sh
 lnk agent migrate
@@ -176,7 +177,7 @@ lnk agent tool remove web
 - [Share Your Agent](share/README.md): People share agents the way they share open-source code: start from one someone made, make it your own, and pass it on to your friends or publish it for everyone
 - [Create a Team](team/README.md): A team splits a job by purpose
 - [Move Your Agent](move/README.md): Move your agent to a box in your own cloud, and back
-- [Migrate to Local Link](migrate/README.md): Bring an agent you already run with OpenClaw, Hermes, or DeepSeek under Local Link
+- [Migrate Your Agent](migrate/README.md): Migration moves an agent between agent frameworks: Local Link, Hermes, OpenClaw, and DeepSeek
 - [State](state/README.md): An agent's state is the files and folders the agent has access to, and the ones that make its tools work
 - [Switch Harnesses](harnesses/use/README.md): Switch the harness that runs your agent with `lnk agent harness set <harness>`
 - [Switch Models](models/agent/README.md): Change what your agent thinks with, in one command

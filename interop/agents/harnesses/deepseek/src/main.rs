@@ -12,6 +12,7 @@
 
 mod features;
 mod identity;
+mod standalone;
 mod state;
 
 use link_deepseek::cli::Command;
@@ -96,6 +97,10 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
                 // features say which.
                 instructions: true,
                 features: Some(features::honors()),
+                // It runs a home outside Link too, as `dsh` npm installed.
+                native: Some(traces::Native {
+                    leave: standalone::LEAVE.iter().map(|l| l.to_string()).collect(),
+                }),
                 ..harness::Contract::new(true)
             };
             answer(out, serde_json::to_string(&contract))?;
@@ -165,6 +170,14 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
             answer(out, serde_json::to_string(&needs))?;
         }
         Command::DeepseekServe(_) => serve()?,
+        Command::DeepseekNative(given) => {
+            return standalone::native(
+                out,
+                &PathBuf::from(given.home),
+                given.profile.as_deref(),
+                given.check,
+            );
+        }
     }
     Ok(Done::shown())
 }

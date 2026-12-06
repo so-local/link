@@ -21,6 +21,8 @@ pub fn running(label: &str, unit_name: &str) -> bool {
             .is_ok_and(|o| {
                 o.status.success() && String::from_utf8_lossy(&o.stdout).contains("state = running")
             })
+    } else if detached_is(unit_name) {
+        detached_running(unit_name)
     } else {
         systemctl_command()
             .args(["is-active", "--quiet", unit_name])
@@ -64,10 +66,50 @@ pub fn running_each(services: &[(String, String)]) -> Vec<bool> {
     else {
         return vec![false; services.len()];
     };
-    match active_states(&String::from_utf8_lossy(&output.stdout), services.len()) {
+    let each = match active_states(&String::from_utf8_lossy(&output.stdout), services.len()) {
         Some(active) => active,
-        None => one_by_one(),
-    }
+        None => return one_by_one(),
+    };
+    detached_over(each, services, detached_running)
+}
+
+/// `each`, but for a service run detached: as it says ([`status`]'s kind
+/// of answer, which systemd, asked, has none of).
+fn detached_over<T>(
+    each: Vec<T>,
+    services: &[(String, String)],
+    detached: impl Fn(&str) -> T,
+) -> Vec<T> {
+    each.into_iter()
+        .zip(services)
+        .map(|(answer, (_, unit))| {
+            if detached_is(unit) {
+                detached(unit)
+            } else {
+                answer
+            }
+        })
+        .collect()
+}
+
+fn detached_running(unit: &str) -> bool {
+    #[cfg(target_os = "linux")]
+    return detached::status(unit).running;
+    #[cfg(not(target_os = "linux"))]
+    return {
+        let _ = unit;
+        false
+    };
+}
+
+fn detached_status(unit: &str) -> Status {
+    #[cfg(target_os = "linux")]
+    return detached::status(unit);
+    #[cfg(not(target_os = "linux"))]
+    return {
+        let _ = unit;
+        Status::default()
+    };
 }
 
 /// Of `systemctl is-active`'s answer for `count` units, one state a line,
@@ -157,6 +199,8 @@ pub fn status(label: &str, unit_name: &str) -> Status {
             return Status::default();
         }
         launchd_status(&String::from_utf8_lossy(&output.stdout))
+    } else if detached_is(unit_name) {
+        detached_status(unit_name)
     } else {
         let Ok(output) = systemctl_command()
             .args(["show", "-p", "ActiveState,MainPID,NRestarts"])
@@ -213,7 +257,7 @@ pub fn status_each(services: &[(String, String)]) -> Vec<Status> {
         return vec![Status::default(); services.len()];
     };
     match systemd_statuses(&String::from_utf8_lossy(&output.stdout), services) {
-        Some(each) => each,
+        Some(each) => detached_over(each, services, detached_status),
         None => one_by_one(),
     }
 }

@@ -163,7 +163,7 @@ pub fn settle_ids(event: &mut Event) -> anyhow::Result<()> {
 #[cfg(test)]
 use crate::limits::Thinks;
 #[cfg(test)]
-use client::{Reply, anthropic_body, openai_body, too_long, with_causes};
+use client::{Api, Reply, anthropic_body, openai_body, responses_body, too_long, with_causes};
 #[cfg(test)]
 use link_agent_spec::Thinking;
 #[cfg(test)]
@@ -173,6 +173,10 @@ fn anthropic_url(model: &Model) -> String {
 #[cfg(test)]
 fn openai_url(model: &Model) -> anyhow::Result<String> {
     client::openai_url(&target(model))
+}
+#[cfg(test)]
+fn responses_url(model: &Model) -> anyhow::Result<String> {
+    client::responses_url(&target(model))
 }
 #[cfg(test)]
 mod tests;

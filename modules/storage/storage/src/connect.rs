@@ -563,15 +563,38 @@ pub fn cloud_env(name: &str) -> anyhow::Result<Option<link_cloud_contract::Accou
             // Not a refusal: the output of a program Link ran is unreadable.
             .within("reading lnk cloud env");
     }
-    let said = String::from_utf8_lossy(&output.stderr);
-    if said.contains("no cloud account named") {
+    // Whether there's such an account is `lnk cloud list --json`'s to say,
+    // never the words `lnk cloud env` refuses with.
+    if !cloud_names()?.iter().any(|listed| listed == name) {
         return Ok(None);
     }
+    let said = String::from_utf8_lossy(&output.stderr);
     // Not a refusal: a program Link ran failed, and its own words follow.
     bail!(
         "couldn't ask lnk cloud for the account {name}: {}",
         link_format::clean(said.trim().trim_start_matches("Error: "))
     )
+}
+
+/// The names of your `lnk cloud` accounts (`lnk cloud list --json`).
+fn cloud_names() -> anyhow::Result<Vec<String>> {
+    let output = link_core::lnk()
+        .args(["cloud", "list", "--json"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .within("running lnk cloud list")?;
+    ensure!(
+        output.status.success(),
+        "the cloud module couldn't list your accounts: {}",
+        link_format::clean(String::from_utf8_lossy(&output.stderr).trim())
+    );
+    let listed: Vec<serde_json::Value> =
+        // Not a refusal: the output of a program Link ran is unreadable.
+        serde_json::from_slice(&output.stdout).within("reading lnk cloud list")?;
+    Ok(listed
+        .iter()
+        .filter_map(|a| a["name"].as_str().map(str::to_string))
+        .collect())
 }
 
 /// Writes the cloud's section in the engine's config: its kind, place

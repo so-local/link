@@ -100,7 +100,7 @@ go. A sign-in (OAuth) stays: it can't be given another way.
 
 #### A migrated copy keeps no key Link took
 
-[`lnk agent migrate`](../../../../../../../../modules/agents/agent/docs/agents/README.md#migrate-to-local-link) takes each key it moves into Link's secrets out of
+[`lnk agent migrate`](../../../../../../../../modules/agents/agent/docs/agents/README.md#migrate-your-agent) takes each key it moves into Link's secrets out of
 the copy's `auth-profiles.json` files at once, through the adapter's
 `clean`, so an agent never started keeps none either. A profile holding
 another key, or a sign-in, stays. A key an install had already moved into

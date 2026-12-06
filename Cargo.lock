@@ -2264,6 +2264,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "link-claude"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "link-actions",
+ "link-actions-build",
+ "link-artifact",
+ "link-component-build",
+ "link-connection-contract",
+ "link-core",
+ "link-fetch",
+ "link-files",
+ "link-format",
+ "link-harness-conformance",
+ "link-harness-contract",
+ "link-harness-hub",
+ "link-runtime",
+ "link-sandbox-contract",
+ "link-secretive",
+ "link-settings",
+ "link-spec",
+ "link-test-kit",
+ "link-types",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "link-cli"
 version = "0.0.0"
 dependencies = [
@@ -2373,6 +2402,36 @@ dependencies = [
  "link-actions",
  "link-actions-build",
  "link-test-kit",
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
+name = "link-codex"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "link-actions",
+ "link-actions-build",
+ "link-artifact",
+ "link-component-build",
+ "link-connection-contract",
+ "link-core",
+ "link-fetch",
+ "link-files",
+ "link-format",
+ "link-harness-conformance",
+ "link-harness-contract",
+ "link-harness-hub",
+ "link-runtime",
+ "link-sandbox-contract",
+ "link-secretive",
+ "link-settings",
+ "link-spec",
+ "link-test-kit",
+ "link-types",
  "serde",
  "serde_json",
  "toml",
@@ -2713,9 +2772,11 @@ dependencies = [
  "link-browser-tool",
  "link-bucket-store",
  "link-bundle",
+ "link-claude",
  "link-cli",
  "link-cloud",
  "link-code-tool",
+ "link-codex",
  "link-component",
  "link-connection-contract",
  "link-core",

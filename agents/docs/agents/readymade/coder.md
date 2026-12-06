@@ -14,11 +14,11 @@ nothing implemented or committed.
 ## Start Coder in a Repository
 
 Import Coder as [Readymade Agents](README.md#bring-one-in) describes,
-then start it with `--run.files` naming your repository, which becomes
-its files folder. Its first start asks for your Anthropic API key.
+then start it from your repository's folder: `--run.files .` makes that
+folder its files folder. Its first start asks for your Anthropic API key.
 
 ```sh
-lnk agent start --agent coder --run.files ~/code/app
+lnk agent start --agent coder --run.files .
 lnk agent chat --agent coder
 ```
 

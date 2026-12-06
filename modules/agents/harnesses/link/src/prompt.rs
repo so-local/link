@@ -614,35 +614,7 @@ pub fn environment(environment: Option<&Environment>, folder: &Folder) -> String
 /// it, who else is, how to reach them, and what of the team's shared
 /// folder it may reach (`grant`).
 fn team_section(team: &TeamPlace, grant: Option<&TeamFolders>) -> String {
-    let purpose = |purpose: &Option<String>| match purpose {
-        Some(purpose) => format!(": {purpose}"),
-        None => String::new(),
-    };
-    let mut text = format!(
-        "\nYou're {} on team {}{}.",
-        team.member,
-        team.name,
-        purpose(&team.purpose)
-    );
-    if team.teammates.is_empty() {
-        text.push_str(" No one else is on it yet.\n");
-    } else {
-        text.push_str(" Your teammates:\n");
-        for mate in &team.teammates {
-            text.push_str(&format!(
-                "- {} (agent {}){}\n",
-                mate.name,
-                mate.id,
-                purpose(&mate.purpose)
-            ));
-        }
-        text.push_str(&format!(
-            "Send them a message with agent__send, {} one's name or {} for all of them. \
-             Each answer comes back to you as a message from them, never from your owner.\n",
-            code("to"),
-            team.name
-        ));
-    }
+    let mut text = format!("\n{}", team.roster());
     if let (Some(shared), Some(grant)) = (&team.shared, grant) {
         // Each folder whole, as the file tool takes it: a path joined
         // from the host's and the tool's is one the tool refuses.

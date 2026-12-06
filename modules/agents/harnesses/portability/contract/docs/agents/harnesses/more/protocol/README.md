@@ -225,14 +225,14 @@ An `agent` path is one of several agents sharing the home: `{agent}` is
 its name, `{-agent}` a dash and its name, and for the install's own
 agent `main` and nothing (`~/.openclaw/workspace{-agent}`). A `profile`
 path is another agent's whole home (`~/.hermes/profiles/{agent}`).
-[`lnk agent migrate`](../../../../../../../../agent/docs/agents/README.md#migrate-to-local-link) makes each an agent of Link's.
+[`lnk agent migrate`](../../../../../../../../agent/docs/agents/README.md#migrate-your-agent) makes each an agent of Link's.
 
 ### `lnk-<name> written <home>`
 
 A JSON object naming the version that wrote the install whose home is
-`<home>`, and why Link can't run that state when it can't:
-`{"version": "2026.9.6", "refused": null}`. Read by `lnk agent migrate`,
-which refuses a state with `refused` set before copying anything.
+`<home>`, or null when its state holds none: `{"version": "2026.9.6"}`.
+`lnk agent migrate` says it, and migrates the state whatever version
+wrote it.
 
 ### `lnk-<name> clean <home>`
 

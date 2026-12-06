@@ -29,7 +29,7 @@ A user installs the core alone with `install.sh`, and [`lnk up`](../modules/inst
   link each other's code or read each other's files.
 - Each of Link's modules is released as its own signed archive at the core's
   version. So are Link Harness, Link's tools (Link Memory) and the
-  OpenClaw, Hermes, and DeepSeek Harness adapters,
+  Claude Code, Codex, OpenClaw, Hermes, and DeepSeek Harness adapters,
   built from their own members. A harness from outside Link is released from its own
   repository, signed by its own key.
 - **Code goes in the module whose purpose it serves**, and a module's
@@ -131,7 +131,8 @@ everything under `link_files::home_dir()`. What is specific to it is
 
 #### The harnesses Link comes with
 
-The adapters Link comes with (OpenClaw, Hermes, and DeepSeek Harness) are
+The adapters Link comes with (Claude Code, Codex, OpenClaw, Hermes, and
+DeepSeek Harness) are
 named in `KNOWN` (harness settings) and nowhere else under
 `src/` (`architecture.rs`).
 

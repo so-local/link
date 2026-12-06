@@ -1,10 +1,12 @@
 use super::*;
 use std::time::Duration;
 
-/// A config for profile `profile`, its sandbox `sandbox`.
+/// A config for profile `profile`, in Link's sandbox `sandbox`.
 fn config(sandbox: Vec<String>, profile: PathBuf) -> Config {
     Config {
+        wall: Wall::Link,
         sandbox,
+        upstream: None,
         chromium: None,
         profile,
         internet_hosts: Vec::new(),
@@ -38,38 +40,6 @@ fn a_browser_startup_failure_keeps_its_diagnostic_and_names_the_next_commands() 
 }
 
 #[test]
-fn a_mac_browser_can_read_its_frameworks_without_other_apps() {
-    let browser = browser(&[]);
-    let executable = Path::new("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
-    let args = browser.argv(executable);
-    assert!(
-        args.windows(2)
-            .any(|pair| pair == ["--files.read", "/Applications/Google Chrome.app"])
-    );
-    assert!(
-        !args
-            .windows(2)
-            .any(|pair| pair == ["--files.read", "/Applications"])
-    );
-    assert!(
-        !args
-            .windows(2)
-            .any(|pair| pair == ["--files.write", "/Applications/Google Chrome.app"])
-    );
-    let helper = Path::new(
-        "/Applications/Google Chrome.app/Contents/Frameworks/Chrome Framework.framework/Helpers/Chrome Helper.app/Contents/MacOS/Chrome Helper",
-    );
-    assert_eq!(
-        program_folder(helper),
-        Some(Path::new("/Applications/Google Chrome.app"))
-    );
-    assert_eq!(
-        program_folder(Path::new("/opt/chromium/chrome")),
-        Some(Path::new("/opt/chromium"))
-    );
-}
-
-#[test]
 fn a_private_host_is_a_port_here_or_a_host_of_your_network() {
     assert_eq!(
         Private::parse("localhost:8080").unwrap(),
@@ -100,6 +70,16 @@ fn browser(private: &[&str]) -> Browser {
             vec!["lnk".into(), "sandbox".into(), "run".into()],
             PathBuf::from("/nowhere/Browser"),
         )
+    })
+    .unwrap()
+}
+
+/// A browser beside Chromium's own sandbox (macOS's), naming `private`.
+fn beside(private: &[&str]) -> Browser {
+    Browser::new(Config {
+        wall: Wall::Chromium,
+        private_hosts: private.iter().map(|h| h.to_string()).collect(),
+        ..config(Vec::new(), PathBuf::from("/nowhere/Browser"))
     })
     .unwrap()
 }
@@ -227,15 +207,133 @@ fn a_given_program_is_started_and_none_keeps_the_search() {
     }
 }
 
-/// On Linux the browser never starts its own sandbox, whoever runs it:
+/// In Link's sandbox the browser never starts its own, whoever runs it:
 /// Link's refuses the user namespace it needs, and Link's is the wall.
-#[cfg(target_os = "linux")]
+/// Beside Chromium's own sandbox, that sandbox is the wall, so it's never
+/// turned off.
 #[test]
-fn a_linux_browser_runs_without_its_own_sandbox_inside_links() {
-    let browser = browser(&[]);
+fn chromiums_own_sandbox_is_off_only_inside_links() {
     let chromium = Path::new("/usr/lib/chromium/chromium");
-    let args = browser.argv(chromium);
-    assert!(args.iter().any(|a| a == "--no-sandbox"), "{args:?}");
+    let inside = browser(&[]).argv(chromium);
+    assert!(inside.iter().any(|a| a == "--no-sandbox"), "{inside:?}");
+    let own = beside(&[]).chromium(chromium);
+    assert!(!own.iter().any(|a| a == "--no-sandbox"), "{own:?}");
+}
+
+/// Each wall is given what it needs and nothing else: Link's a sandbox
+/// to run in, and Chromium's own none, since Chromium can't start in
+/// Link's.
+#[test]
+fn each_wall_takes_its_own_sandbox() {
+    let profile = PathBuf::from("/nowhere/Browser");
+    let none = Browser::new(config(Vec::new(), profile.clone()));
+    assert!(none.is_err_and(|e| e.to_string().contains("none given")));
+    let given = Browser::new(Config {
+        wall: Wall::Chromium,
+        ..config(vec!["lnk".into()], profile)
+    });
+    assert!(given.is_err_and(|e| e.to_string().contains("no sandbox after --")));
+}
+
+/// Whatever the wall, no page's traffic goes around its proxy: WebRTC
+/// sends no UDP, and nothing speaks QUIC.
+#[test]
+fn no_page_goes_around_the_proxy() {
+    let chromium = Path::new("/opt/chromium/chrome");
+    for args in [browser(&[]).argv(chromium), beside(&[]).chromium(chromium)] {
+        for flag in [
+            "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+            "--disable-quic",
+        ] {
+            assert!(args.iter().any(|a| a == flag), "{flag}: {args:?}");
+        }
+    }
+}
+
+/// Beside Chromium's own sandbox no wall holds this machine's ports, so
+/// only the ports `--private-host` names skip the proxy, by each name of
+/// the loopback; every other loopback or link-local address, and a host
+/// of your network, goes to the proxy, which holds them to the agent's.
+#[test]
+fn beside_chromiums_sandbox_only_named_ports_skip_the_proxy() {
+    assert_eq!(beside(&[]).bypass(), "<-loopback>");
+    let named = beside(&["localhost:3000", "nas.local"]).bypass();
+    assert_eq!(
+        named, "<-loopback>;localhost:3000;127.0.0.1:3000;[::1]:3000",
+        "{named}"
+    );
+}
+
+/// The proxy's address names its password beside Chromium's own
+/// sandbox, which Chromium takes no part of in `--proxy-server`: the
+/// shell gives it the address alone (`${HTTPS_PROXY#*@}`, the address
+/// past its `@`, or all of an address with none).
+#[test]
+fn chromium_is_given_its_proxys_address_without_its_password() {
+    let args = beside(&[]).chromium(Path::new("/opt/chromium/chrome"));
+    let script = &args[2];
+    assert!(
+        script.contains(r#"--proxy-server="${HTTPS_PROXY#*@}""#),
+        "{script}"
+    );
+}
+
+/// The browser's proxy beside Chromium's own sandbox carries what its
+/// sandbox would: the agent's internet hosts, and the hosts of your
+/// network and ports of this machine named; none, no internet.
+#[test]
+fn the_proxy_beside_chromium_carries_the_agents_hosts() {
+    use link_sandbox_client::spec::Port;
+    let browser = Browser::new(Config {
+        wall: Wall::Chromium,
+        internet_hosts: vec!["example.com".into()],
+        private_hosts: vec!["localhost:3000".into(), "nas.local".into()],
+        ..config(Vec::new(), PathBuf::from("/nowhere/Browser"))
+    })
+    .unwrap();
+    let spec = browser.spec();
+    assert_eq!(spec.internet.unwrap().hosts.unwrap(), ["example.com"]);
+    assert_eq!(spec.lan.unwrap().hosts.unwrap(), ["nas.local"]);
+    assert_eq!(spec.localhost.unwrap().ports.unwrap(), [Port::Number(3000)]);
+    let closed = beside(&[]).spec();
+    assert!(closed.internet.is_none() && closed.lan.is_none() && closed.localhost.is_none());
+}
+
+/// In Link's sandbox the browser leaves through the agent's route when
+/// it has one, as `run`'s calls do. Beside Chromium's own sandbox no wall
+/// keeps it to one, so a route is refused before the browser starts.
+#[test]
+fn a_route_is_followed_in_links_sandbox_and_refused_beside_chromiums() {
+    let route = "socks5://127.0.0.1:1080";
+    let routed = Browser::new(Config {
+        upstream: Some(route.into()),
+        ..config(vec!["lnk".into()], PathBuf::from("/nowhere/Browser"))
+    })
+    .unwrap()
+    .argv(Path::new("/opt/chromium/chrome"));
+    assert!(
+        routed.windows(2).any(|pair| pair == ["--upstream", route]),
+        "{routed:?}"
+    );
+    let home = link_test_kit::TempDir::new("browser-route");
+    let executable = home.join("never-run");
+    link_test_kit::write_program(&executable, "#!/bin/sh\nexit 1\n").unwrap();
+    let mut browser = Browser::new(Config {
+        wall: Wall::Chromium,
+        upstream: Some(route.into()),
+        chromium: Some(executable),
+        ..config(Vec::new(), home.join("Browser"))
+    })
+    .unwrap();
+    let who = Who {
+        conversation: "t".into(),
+        owner: false,
+    };
+    let said = format!("{:#}", browser.go(&who, "https://example.org").unwrap_err());
+    assert!(
+        said.contains(route) && said.contains("can't be kept to a route"),
+        "{said}"
+    );
 }
 
 /// The browser keeps no extension and no system keychain, and calls no
@@ -258,7 +356,8 @@ fn the_browser_runs_without_extensions_or_the_systems_keychain() {
 /// A page's request to a link-local address, where a cloud's metadata
 /// service answers, goes to the sandbox's proxy, which refuses it and
 /// pauses the browser's network: Chromium would skip the proxy for it by
-/// itself. Loopback still skips the proxy, to meet the sandbox's wall.
+/// itself. In Link's sandbox loopback still skips the proxy, to meet the
+/// sandbox's wall.
 #[test]
 fn only_loopback_skips_the_browsers_proxy() {
     let args = browser(&[]).argv(Path::new("/opt/chromium/chrome"));

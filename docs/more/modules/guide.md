@@ -36,7 +36,7 @@ more come when you use them. The agents choice's tools are `code-tool`,
 
 The rest come when you need them:
 
-- A harness (`deepseek`, `hermes`, `openclaw`) when you [`lnk agent harness set`](../../../modules/agents/agent/docs/agents/harnesses/use/README.md#switch-in-one-command) it.
+- A harness (`claude`, `codex`, `deepseek`, `hermes`, `openclaw`) when you [`lnk agent harness set`](../../../modules/agents/agent/docs/agents/harnesses/use/README.md#switch-in-one-command) it.
 - A connection module (`telegram`, `slack`, `discord`, `signal`) when
   you connect one.
 - `memory-tool` when you turn on your agent's memory (`lnk agent memory
@@ -250,8 +250,9 @@ installed with Homebrew and to use `brew` to change it: `brew upgrade lnk` upgra
 
 ## Uninstall
 
-`lnk uninstall` has each module stop what it runs, such as your agents
-and their sandboxes, and removes `lnk` and its modules. Everything Link kept stays
+`lnk uninstall` has each module stop and remove the background services
+it runs, such as your agents and your environments' services, and
+removes `lnk` and its modules. Everything Link kept stays
 unless you pick it, so installing again picks it up.
 
 ```sh
@@ -270,7 +271,13 @@ that left kept (`~/.lnk/data/agents/move`); `drive`, your files in
 Link Drive (`~/Link/Drive`); `buckets`, bucket settings and encrypted buckets'
 passwords; `clouds`, cloud keys and Link's SSH key and authority for your boxes;
 and `rest`, everything else in `~/.lnk` and
-`~/Link`. `--all` picks all of them.
+`~/Link`.
+
+### Remove Everything
+
+`--all` picks every part, then removes `~/.lnk`, `~/Link` and Link's
+runtime folder whole: its sockets and locks, `lnk` in `$XDG_RUNTIME_DIR`,
+else `/tmp/lnk-run-<uid>`. No file of Local Link's is left in any of them.
 
 ### Before You Pick a Part
 

@@ -236,6 +236,12 @@ workspace = true
 [dependencies.link-webhook-connection]
 workspace = true
 
+[dependencies.link-claude]
+workspace = true
+
+[dependencies.link-codex]
+workspace = true
+
 [dependencies.link-deepseek]
 workspace = true
 

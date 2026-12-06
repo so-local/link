@@ -25,7 +25,7 @@ Choose [Mini Harness](../../../../../harnesses/mini/docs/agents/harnesses/more/m
 lnk agent harness set mini
 ```
 
-Every harness Local Link comes with creates fresh, migrates an existing installation, and transfers state in its own way. [Compare Harnesses](../../../../../../../interop/agents/harnesses/docs/agents/harnesses/compare.md) separates the three.
+Every harness Local Link comes with creates fresh, migrates an existing installation, and transfers state in its own way. [Compare Harnesses](../../../../../../../interop/agents/harnesses/docs/agents/harnesses/adapters/compare.md) separates the three.
 
 ## Understand the Agent Protocol
 
@@ -171,8 +171,9 @@ example, and it says what and why. Answer no and nothing changes.
 
 ## Bring an Agent You Already Have
 
-[Migrate to Local Link](../../migrate/README.md) brings an existing OpenClaw, Hermes, or DeepSeek
+[Migrate Your Agent](../../migrate/README.md) brings an existing OpenClaw, Hermes, or DeepSeek
 agent under Local Link, with a plan to review before the agent's files and secrets are copied.
+A move out writes the agent back as its harness's own install.
 
 ## Use Another Harness
 
@@ -189,6 +190,8 @@ Run the line for the harness you want. Each line is an alternative for the same 
 lnk agent harness set openclaw
 lnk agent harness set hermes
 lnk agent harness set deepseek
+lnk agent harness set claude
+lnk agent harness set codex
 ```
 
 | Harness | What it is |
@@ -197,9 +200,11 @@ lnk agent harness set deepseek
 | [OpenClaw](../../../../../../../interop/agents/harnesses/openclaw/docs/agents/harnesses/openclaw/README.md) | The personal AI assistant, from [openclaw.ai](https://openclaw.ai) |
 | [Hermes Agent](../../../../../../../interop/agents/harnesses/hermes/docs/agents/harnesses/hermes/README.md) | [Nous Research](https://hermes-agent.nousresearch.com)'s agent |
 | [DeepSeek Harness](../../../../../../../interop/agents/harnesses/deepseek/docs/agents/harnesses/deepseek/README.md) | DeepSeek's [open-source agent](https://github.com/deepseek-ai/deepseek-harness), `dsh` |
+| [Claude Code](../../../../../../../interop/agents/harnesses/claude/docs/agents/harnesses/claude/README.md) | Anthropic's coding agent |
+| [Codex](../../../../../../../interop/agents/harnesses/codex/docs/agents/harnesses/codex/README.md) | OpenAI's coding agent |
 
 Each page says how the harness runs, its limits, and what to do when it
-doesn't answer. [`lnk upgrade`](../../../../../../../docs/more/modules/guide.md#upgrade) keeps all seven up to date with Local Link.
+doesn't answer. [`lnk upgrade`](../../../../../../../docs/more/modules/guide.md#upgrade) keeps every one of them up to date with Local Link.
 
 ### Add a Harness from Outside Local Link
 

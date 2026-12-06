@@ -23,6 +23,7 @@ mod features;
 mod gateway;
 mod identity;
 mod installing;
+mod native;
 mod schedules;
 mod state;
 mod workarounds;
@@ -33,8 +34,7 @@ use installing::{bin, configured, hermes, hermes_home, install, not_installed, u
 // updating [`COMMIT`] (`git rev-parse v<version>^{commit}` in Hermes's
 // repository, a release's `v0.x.y` tag, never a `+canary` one) and
 // [`INSTALLER`] to `scripts/install.sh` there, with its SHA-256
-// (`git show <commit>:scripts/install.sh | sha256sum`), and checking
-// [`CONFIG_VERSION`] again.
+// (`git show <commit>:scripts/install.sh | sha256sum`).
 include!(concat!(env!("OUT_DIR"), "/external-pins.rs"));
 const VERSION: &str = HERMES_VERSION;
 const COMMIT: &str = HERMES_COMMIT;
@@ -112,9 +112,19 @@ fn dispatch(out: &mut Out, command: Given) -> Result<Done, Report> {
             // sender into its text.
             contract.proof = true;
             (contract.agent, contract.from) = (true, true);
+            // It runs a home outside Link too, as its own install.
+            contract.native = Some(traces::Native {
+                leave: native::LEAVE.iter().map(|l| l.to_string()).collect(),
+            });
             answer(out, &contract)
         }
         Given::HermesInstall(_) => install(out),
+        Given::HermesNative(given) => native::native(
+            out,
+            &PathBuf::from(given.home),
+            given.profile.as_deref(),
+            given.check,
+        ),
         Given::HermesConfigure(_) => {
             let mut input = String::new();
             std::io::stdin()
@@ -298,14 +308,9 @@ const HOSTS: &[&str] = &[
     "unofficial-builds.nodejs.org",
 ];
 
-/// The newest settings Hermes [`VERSION`] reads: its
-/// `DEFAULT_CONFIG["_config_version"]` (`hermes_cli/config_defaults.py`),
-/// checked again whenever [`VERSION`] changes.
-const CONFIG_VERSION: &str = "52";
-
 /// The settings version that wrote the install whose home is `home`
-/// (`_config_version` in its `config.yaml`), refused when it's newer than
-/// [`CONFIG_VERSION`]: Link would run them on an older Hermes.
+/// (`_config_version` in its `config.yaml`), whatever it is: Link
+/// migrates any Hermes's settings.
 fn written(home: &std::path::Path) -> traces::Written {
     let text = std::fs::read_to_string(home.join("config.yaml")).unwrap_or_default();
     let config: serde_norway::Value = serde_norway::from_str(&text).unwrap_or_default();
@@ -314,16 +319,7 @@ fn written(home: &std::path::Path) -> traces::Written {
         Some(serde_norway::Value::String(s)) => Some(s.clone()),
         _ => None,
     };
-    let refused = version
-        .as_deref()
-        .filter(|v| traces::newer(v, CONFIG_VERSION))
-        .map(|v| {
-            format!(
-                "its settings are version {v}, newer than the {CONFIG_VERSION} of the Hermes \
-                 {VERSION} Link runs, which can't read them: update Link first"
-            )
-        });
-    traces::Written { version, refused }
+    traces::Written { version }
 }
 
 /// Where Hermes writes when it isn't boxed: its folder, with its settings,
@@ -479,6 +475,26 @@ mod tests {
                 dispatch(&mut out, parsed.command).expect_err("unsupported native link succeeded");
             assert_eq!(report.exit, Exit::Usage);
             assert!(captured.stdout().is_empty());
+        }
+    }
+
+    /// Its settings' version is read whatever it is, older or newer than
+    /// the Hermes Link runs: none is refused.
+    #[test]
+    fn its_settings_version_is_read_whatever_it_is() {
+        let dir = link_test_kit::TempDir::new("written");
+        assert_eq!(written(&dir), traces::Written::default());
+        for version in ["40", "56", "999"] {
+            std::fs::write(
+                dir.join("config.yaml"),
+                format!(
+                    "model: {{}}
+_config_version: {version}
+"
+                ),
+            )
+            .unwrap();
+            assert_eq!(written(&dir).version.as_deref(), Some(version));
         }
     }
 

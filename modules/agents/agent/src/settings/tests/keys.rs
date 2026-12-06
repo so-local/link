@@ -67,34 +67,34 @@ fn keys_come_from_the_providers_own_variables() {
         provider: "ollama".into(),
         ..Model::default()
     };
+    let keys = |set| {
+        keys_in(vars(set))
+            .into_iter()
+            .map(|k| k.var)
+            .collect::<Vec<_>>()
+    };
     // Nothing set: none.
-    assert_eq!(key_in(None, vars(&[])).unwrap(), None);
+    assert!(keys(&[]).is_empty());
     // An empty one is none too.
-    assert_eq!(
-        key_in(None, vars(&[("OPENAI_API_KEY", " ")])).unwrap(),
-        None
-    );
+    assert!(keys(&[("OPENAI_API_KEY", " ")]).is_empty());
     // One set: that one, whichever provider.
-    assert_eq!(
-        key_in(None, vars(&[("OPENAI_API_KEY", "sk-1")])).unwrap(),
-        Some("sk-1".to_string().into())
-    );
-    // Several set, and no model: Link won't choose.
+    assert_eq!(keys(&[("OPENAI_API_KEY", "sk-1")]), ["OPENAI_API_KEY"]);
+    // Several set, and no model: never refused, since a person with two
+    // keys chooses between them when the start asks.
     let both = &[
         ("ANTHROPIC_API_KEY", "sk-ant-1"),
         ("OPENAI_API_KEY", "sk-1"),
     ];
-    let err = key_in(None, vars(both)).unwrap_err().to_string();
-    assert!(err.contains("ANTHROPIC_API_KEY, OPENAI_API_KEY"), "{err}");
+    assert_eq!(keys(both), ["ANTHROPIC_API_KEY", "OPENAI_API_KEY"]);
     // A hosted model takes its own provider's, not another's.
     assert_eq!(
-        key_in(Some(&anthropic), vars(both)).unwrap(),
+        key_in(&anthropic, vars(both)),
         Some("sk-ant-1".to_string().into())
     );
     assert_eq!(
-        key_in(Some(&anthropic), vars(&[("OPENAI_API_KEY", "sk-1")])).unwrap(),
+        key_in(&anthropic, vars(&[("OPENAI_API_KEY", "sk-1")])),
         None
     );
     // A model on this computer takes none.
-    assert_eq!(key_in(Some(&local), vars(both)).unwrap(), None);
+    assert_eq!(key_in(&local, vars(both)), None);
 }

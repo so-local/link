@@ -1,0 +1,9 @@
+schema = 1
+kind = "detached service state"
+current = 1
+command = "lnk agent start"
+
+[[files]]
+location = "lnk.services"
+path = "*/detached.json"
+encoding = "json"

@@ -20,7 +20,7 @@ Make any agent you can imagine, share it with your community, and start the agen
 - [Use Link Harness](../modules/agents/harnesses/link/docs/agents/link.md): edit, inspect, and measure the harness Local Link made
 - [Create a Team](../modules/agents/agent/docs/agents/team/README.md): give several agents distinct purposes and a shared folder
 - [Move Your Agent](../modules/agents/agent/docs/agents/move/README.md): take your agent between your computer and your cloud
-- [Migrate to Local Link](../modules/agents/agent/docs/agents/migrate/README.md): bring an OpenClaw, Hermes, or DeepSeek agent under Local Link
+- [Migrate Your Agent](../modules/agents/agent/docs/agents/migrate/README.md): move an agent between Local Link, OpenClaw, Hermes, and DeepSeek
 
 ## Cloud
 

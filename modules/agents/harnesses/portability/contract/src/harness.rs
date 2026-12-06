@@ -96,6 +96,7 @@ pub mod namespaces;
 pub mod progress;
 pub mod schedules;
 pub mod switching;
+pub mod teams;
 pub mod traces;
 pub mod transcript;
 
@@ -319,6 +320,13 @@ pub struct Contract {
     /// copy keeps them until the harness's own configure takes them out.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub forget: bool,
+    /// Whether it answers `lnk-<name> native <home>`, installing its own
+    /// program and service for a home outside Link, which `lnk agent
+    /// migrate --to <name>` writes from the agent's home, leaving out
+    /// what [`traces::Native::leave`] names. None: no agent leaves Link
+    /// for its own install.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native: Option<traces::Native>,
     /// The features it honors, each how ([`features::Honors`]). None,
     /// from an adapter before the list: what its flags imply
     /// ([`Contract::honors`]).
@@ -656,8 +664,19 @@ pub fn run_installer_with(
     args: &[&std::ffi::OsStr],
     env: &[(&str, &std::ffi::OsStr)],
 ) -> anyhow::Result<()> {
-    let home = link_files::home_dir();
-    std::fs::create_dir_all(&home)?;
+    run_installer_in(&link_files::home_dir(), installer, args, env)
+}
+
+/// [`run_installer_with`], its private directory made in `home`: for an
+/// install outside Link, a folder of Link's own rather than the home
+/// folder, which isn't Link's.
+pub fn run_installer_in(
+    home: &std::path::Path,
+    installer: &Installer,
+    args: &[&std::ffi::OsStr],
+    env: &[(&str, &std::ffi::OsStr)],
+) -> anyhow::Result<()> {
+    std::fs::create_dir_all(home)?;
     let dir = home.join(format!("lnk-installer-{}", std::process::id()));
     let script = dir.join("install.sh");
     let _ = std::fs::remove_dir_all(&dir);

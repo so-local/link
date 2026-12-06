@@ -1,4 +1,4 @@
-//! OpenClaw's `openclaw acp`, from 2026.9.6 through 2026.11.7, confuses a session's ACP id with
+//! OpenClaw's `openclaw acp`, from 2026.9.6 through 2026.12.3, confuses a session's ACP id with
 //! its gateway key, `acp-bridge:<id>`:
 //!
 //! - `session/resume` of a session an earlier `openclaw acp` made binds

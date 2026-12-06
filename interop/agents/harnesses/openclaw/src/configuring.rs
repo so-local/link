@@ -367,7 +367,7 @@ pub(super) fn openclaw() -> Command {
 /// the adapter's own, in its own home, written by `openclaw config set`,
 /// which writes JSON; one edited by hand into JSON5 (comments, trailing
 /// commas) is refused with its path and left as it was, never rewritten.
-fn write_mcp_servers(
+pub(super) fn write_mcp_servers(
     path: &Path,
     servers: &std::collections::BTreeMap<String, String>,
     gone: &[String],

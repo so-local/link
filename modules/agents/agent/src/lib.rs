@@ -12,12 +12,13 @@
 
 /// The files this library writes that an upgrade converts, each by its
 /// format.
-pub const SAVED: [fn() -> link_files::upgrade::Saved; 29] = [
+pub const SAVED: [fn() -> link_files::upgrade::Saved; 30] = [
     grants::saved,
     box_teams::saved,
     settings::saved,
     machine_settings::saved,
     journal::saved,
+    migrated::saved,
     hosted_teams::saved,
     hosted::saved,
     moved::saved,
@@ -69,6 +70,7 @@ pub mod journal;
 pub mod kept;
 pub mod layout;
 pub mod machine_settings;
+pub mod migrated;
 pub mod migrating;
 pub mod moved;
 pub mod owners;

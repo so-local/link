@@ -174,7 +174,7 @@ pub(crate) async fn delete(
     // Never relative to wherever this runs.
     link_files::try_home_dir()?;
     link_files::try_installation_dir()?;
-    let agent = Settings::resolve_without_keys(Some(name))?;
+    let agent = Settings::resolve_for_removal(name)?;
     if service::foreground_running(name) {
         return Err(foreground_refusal(name));
     }

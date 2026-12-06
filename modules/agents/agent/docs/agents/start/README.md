@@ -42,7 +42,7 @@ this computer, then add the services your agent needs.
 Your agent keeps running in the background, also after a restart. Each
 harness has commands of its own, `lnk agent harness ...`, for your agent's
 harness or the one `--harness` names. The names are `link`, `mini`,
-`openclaw`, `hermes`, `deepseek`, or one you added. A
+`openclaw`, `hermes`, `deepseek`, `claude`, `codex`, or one you added. A
 hosted model's key is asked for, or read from its variable, such as
 `ANTHROPIC_API_KEY`, when that is set where you start the agent.
 

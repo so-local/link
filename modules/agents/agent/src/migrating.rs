@@ -18,6 +18,8 @@ use crate::journal::{Journal, Step};
 use crate::settings::Settings;
 
 mod copying;
+pub mod out;
+pub mod route;
 pub mod variables;
 use copying::remove;
 pub use copying::{copy_checked, rewrite};
@@ -305,6 +307,17 @@ pub fn words(
         lines.push(match step {
             Step::Schedules { names, not_carried, .. } => format!("Carrying schedules into Link: {}. Not carried: {}. Only the copied native source is cleared; the original install keeps its jobs.", names.join(", "), not_carried.join(", ")),
             Step::Agent => format!("Making the agent {agent}, run by {harness} under Link."),
+            Step::Switch { to } => format!("Switching {agent} to {to} under Link first, as lnk agent harness set does."),
+            Step::Stop => format!("Stopping {agent} under Link, kept as it is."),
+            Step::Write { from, to } => format!(
+                "Writing {} to {} as {harness}'s own, each file checked where it lands, its paths naming where it is now.",
+                tilde(&from.under(harness_home)),
+                tilde(&to.under(home))
+            ),
+            Step::Native { home: at, .. } => format!(
+                "Setting {harness} up to run {} on its own: its model key in its settings, its program, and its service turned on.",
+                tilde(&at.under(home))
+            ),
             Step::Copy { from, to, leaving } => format!(
                 "Copying {} to {}{}, each file checked where it lands, its paths naming where it \
                  is now; each database copied whole by SQLite.",
@@ -345,7 +358,8 @@ pub fn words(
                 }
             ),
             Step::Service { at } => format!(
-                "Stopping its own service, {}, and keeping it from starting: two would answer one bot.",
+                "Stopping its own service, {}, and keeping it from starting, so the original no \
+                 longer runs: two would answer one bot. lnk agent delete {agent} turns it back on.",
                 tilde(&at.under(home))
             ),
         });
@@ -550,6 +564,44 @@ pub fn run(step: &Step, journal: &Journal, home: &Path) -> anyhow::Result<()> {
             }
             take_out(journal, home, name)
         }
+        Step::Switch { to } => {
+            let status = link_core::lnk()
+                .args(["agent", "-a", &journal.agent, "harness", "set", to, "--yes"])
+                .status()
+                .within("running lnk agent harness set")?;
+            ensure!(
+                status.success(),
+                "switching the agent to {to} under Link stopped ({status})"
+            );
+            Ok(())
+        }
+        // Stopped already is as good: nothing of it runs while it's copied.
+        Step::Stop => {
+            let _ = link_core::lnk()
+                .args(["agent", "-a", &journal.agent, "stop"])
+                .stdout(std::process::Stdio::null())
+                .status();
+            Ok(())
+        }
+        Step::Write { from, to } => {
+            let agent = Settings::load_without_keys(&journal.agent)?;
+            let harness_home = agent.box_of(&journal.harness);
+            let adapter = crate::adapter::Adapter::find(&journal.harness)?;
+            let leave = adapter.contract()?.native.unwrap_or_default().leave;
+            out::write(
+                from,
+                to,
+                &harness_home,
+                home,
+                &leave,
+                &leaving_moves(journal, &harness_home, home),
+            )
+        }
+        Step::Native { home: at, profile } => {
+            let agent = Settings::load(&journal.agent)?;
+            let adapter = crate::adapter::Adapter::find(&journal.harness)?;
+            adapter.native_install(&at.under(home), profile.as_deref(), agent.model.as_ref())
+        }
         Step::Service { at } => {
             let path = at.under(home);
             let label = service_label(&path);
@@ -616,7 +668,31 @@ pub fn undo(step: &Step, journal: &Journal, home: &Path) -> anyhow::Result<()> {
         // and the agent's model key goes with the agent its first step made.
         Step::Secret { .. } | Step::Model { .. } => Ok(()),
         Step::Service { at } => turn_back_on(home, at).map(|_| ()),
+        // What it wrote goes: nothing was there, or the plan was refused.
+        Step::Write { to, .. } => remove(&to.under(home)),
+        // Its harness stays as switched, stopped, and a program it
+        // installed stays: other homes may run it.
+        Step::Switch { .. } | Step::Stop | Step::Native { .. } => Ok(()),
     }
+}
+
+/// Each folder a move out writes, from harness home `harness_home` to
+/// home folder `home`, the deepest first.
+pub fn leaving_moves(
+    journal: &Journal,
+    harness_home: &Path,
+    home: &Path,
+) -> Vec<(PathBuf, PathBuf)> {
+    let mut moves: Vec<(PathBuf, PathBuf)> = journal
+        .entries
+        .iter()
+        .filter_map(|e| match &e.step {
+            Step::Write { from, to } => Some((from.under(harness_home), to.under(home))),
+            _ => None,
+        })
+        .collect();
+    moves.sort_by_key(|(from, _)| std::cmp::Reverse(from.components().count()));
+    moves
 }
 
 /// Service file `at`, in the home folder `home`, kept from starting as

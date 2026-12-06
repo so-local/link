@@ -477,3 +477,61 @@ esac
         std::fs::read_to_string(home.join(".lnk/safe/storage/rclone.conf")).unwrap_or_default();
     assert!(!conf.contains("OBSCURED-PASSWORD"), "{conf}");
 }
+
+/// The docs say `lnk storage create` connects the cloud first when none
+/// is connected. It learns there's none from `lnk cloud list --json`,
+/// never from the words `lnk cloud env` refuses with.
+#[test]
+fn create_connects_the_cloud_when_none_is_connected() {
+    let home = TempDir::new("storage-connects");
+    let lnk = home.join("lnk");
+    write_program(&home.join("lnk-cloud"), "#!/bin/sh\nexit 1\n").unwrap();
+    write_program(
+        &lnk,
+        format!(
+            r#"#!/bin/sh
+echo "$*" >> "{log}"
+case "$*" in
+  "module list --json") echo '[{{"name": "cloud", "installed": true, "answers": []}}]' ;;
+  "cloud list --json") echo '[]' ;;
+  "cloud env gcp --json") echo "No cloud account is named gcp." >&2; exit 2 ;;
+  "cloud connect gcp"*) exit 1 ;;
+  *) exit 1 ;;
+esac
+"#,
+            log = home.join("lnk.log").display()
+        ),
+    )
+    .unwrap();
+    let out = storage_with(&home, &lnk, &["create", "gcp", "--yes"]);
+    let log = std::fs::read_to_string(home.join("lnk.log")).unwrap_or_default();
+    assert!(
+        log.contains("cloud connect gcp"),
+        "create never connected the cloud: {log:?} {}",
+        said(&out.stderr)
+    );
+}
+
+/// `lnk storage push photos/2019` takes its path in Link Drive from
+/// anywhere; when nothing is there, the refusal names `~/Link/Drive`, so
+/// a person with the folder elsewhere knows where to put it.
+#[test]
+fn push_of_a_path_not_in_link_drive_names_link_drive() {
+    let home = TempDir::new("storage-push-elsewhere");
+    two_buckets(&home);
+    let rclone = bucket_rclone(&home);
+    let elsewhere = home.join("elsewhere/photos/2019");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::write(elsewhere.join("a.jpg"), "a\n").unwrap();
+    let program = std::env::var_os("LNK_TEST_STORAGE_PROGRAM")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_lnk-storage").into());
+    let out = env::command(program, &home)
+        .current_dir(home.join("elsewhere"))
+        .env("LNK_RCLONE", &rclone)
+        .args(["push", "photos/2019"])
+        .output()
+        .unwrap();
+    let says = said(&out.stderr);
+    assert!(says.contains("nothing to do"), "{says}");
+    assert!(says.contains("~/Link/Drive"), "{says}");
+}

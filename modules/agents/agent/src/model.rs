@@ -3,8 +3,8 @@
 
 use link_agent::settings::{self, KEY_VARS_TEXT, Settings};
 use link_format::{
-    Address, Done, Exit, Name, Note, Out, Path, Phrase, Product, Question, Report, Sentence, Value,
-    WithinExt, cmd, phrase, prose, sentence,
+    Address, Done, Exit, Foreign, Name, Note, Out, Path, Phrase, Product, Question, Report,
+    Sentence, Value, WithinExt, cmd, phrase, prose, sentence,
 };
 use link_harness_contract::harness::{Model, Runtime};
 use link_model_contract::selection::{Provider, Route};
@@ -83,7 +83,7 @@ pub(crate) async fn first_run(
             match &mut settings.model {
                 // Its provider's variable renews its key.
                 Some(model) if !model.is_local() => {
-                    if let Some(key) = settings::key_from_env(Some(model))? {
+                    if let Some(key) = settings::key_from_env(model) {
                         model.api_key = key;
                     }
                 }
@@ -91,9 +91,9 @@ pub(crate) async fn first_run(
                 // ignored. In a terminal it's asked whether to switch; else
                 // said, with how.
                 Some(model) => {
-                    if let Ok(Some(key)) = settings::key_from_env(None)
-                        && let Some(provider) = settings::provider_of(key.expose())
-                    {
+                    if let [set] = settings::keys_from_env().as_slice() {
+                        let provider = set.provider;
+                        let key = set.key.duplicate();
                         let var = settings::key_var(provider).unwrap_or("its variable");
                         let now = model.name.as_deref().unwrap_or("a local model").to_string();
                         let to = hosted(&key, None)?;
@@ -124,9 +124,10 @@ pub(crate) async fn first_run(
                     }
                 }
                 None => {
-                    settings.model = Some(match settings::key_from_env(None)? {
-                        Some(key) => hosted(&key, None)?,
-                        None => choose(out, &settings.name)?,
+                    settings.model = Some(match settings::keys_from_env().as_slice() {
+                        [] => choose(out, &settings.name)?,
+                        [set] => hosted(&set.key, None)?,
+                        several => hosted(&pick_key(out, &settings.name, several)?, None)?,
                     });
                 }
             }
@@ -561,6 +562,26 @@ fn choose(out: &mut Out, named: &str) -> Result<Model, Report> {
         Some((runtime, id)) => Ok(local_model(runtime, id)),
         None => ask_for_key(out),
     }
+}
+
+/// Which of several keys set the agent thinks with: asked, each by its
+/// provider and the variable it's set in, as any model is.
+pub(crate) fn pick_key(
+    out: &mut Out,
+    named: &str,
+    keys: &[settings::SetKey],
+) -> Result<Secret, Report> {
+    let options = keys
+        .iter()
+        .map(|set| {
+            (
+                Value::from(provider_name(set.provider).to_string()),
+                phrase!("with the key in {}", Foreign::new(set.var)),
+            )
+        })
+        .collect();
+    let picked = ask_model(out, named, options)?;
+    Ok(keys[picked].key.duplicate())
 }
 
 /// Model selection also runs inside team lifecycle commands, which have

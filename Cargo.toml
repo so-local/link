@@ -14,6 +14,8 @@ members = [
     "interop/agents/connections/signal",
     "interop/agents/connections/slack",
     "interop/agents/connections/telegram",
+    "interop/agents/harnesses/claude",
+    "interop/agents/harnesses/codex",
     "interop/agents/harnesses/deepseek",
     "interop/agents/harnesses/hermes",
     "interop/agents/harnesses/openclaw",
@@ -186,11 +188,13 @@ link-browser-tool = { path = "modules/agents/tools/browser-tool" }
 link-browser-tool-contract = { path = "modules/agents/tools/browser-tool/contract" }
 link-bucket-store = { path = "modules/agents/stores/bucket-store" }
 link-bundle = { path = "modules/tooling/bundle" }
+link-claude = { path = "interop/agents/harnesses/claude" }
 link-cli = { path = "core/cli" }
 link-cloud = { path = "modules/cloud/cloud" }
 link-cloud-contract = { path = "modules/cloud/cloud/contract" }
 link-code-tool = { path = "modules/agents/tools/code-tool" }
 link-code-tool-contract = { path = "modules/agents/tools/code-tool/contract" }
+link-codex = { path = "interop/agents/harnesses/codex" }
 link-component = { path = "packages/component" }
 link-component-build = { path = "packages/component/build" }
 link-connection-contract = { path = "modules/agents/connections/contract" }

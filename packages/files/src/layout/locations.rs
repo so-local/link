@@ -67,6 +67,7 @@ locations!(
     SecretSettings,
     MigrationJournal,
     StoppedServices,
+    Migrations,
     AgentPlaces,
     Agents,
     AgentData,

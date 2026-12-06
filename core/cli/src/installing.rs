@@ -694,6 +694,28 @@ mod tests {
         }
     }
 
+    /// The install page's table of choices is every use `lnk up` takes,
+    /// by the name it takes, so a choice the page lists is never refused.
+    #[test]
+    fn the_install_page_lists_every_use_by_its_name() {
+        let page = include_str!("../../../docs/more/modules/install.md");
+        let listed: Vec<&str> = page
+            .lines()
+            .filter_map(|line| line.strip_prefix("| ["))
+            .filter_map(|row| row.split(']').next())
+            .collect();
+        let uses: Vec<&str> = USES.iter().map(|(name, ..)| *name).collect();
+        for name in &listed {
+            picks(&[name]).unwrap_or_else(|_| panic!("lnk up {name} is refused: {uses:?}"));
+        }
+        for name in &uses {
+            assert!(
+                listed.contains(name),
+                "the install page lacks {name}: {listed:?}"
+            );
+        }
+    }
+
     #[test]
     fn a_use_takes_what_goes_with_its_modules() {
         for (_, _, selected, _) in USES.iter() {

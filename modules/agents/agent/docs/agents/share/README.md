@@ -5,7 +5,7 @@
 People share agents the way they share open-source code: start from one someone made, make it your own, and pass it on to your friends or publish it for everyone. One archive file carries an agent from one person to another, with [`lnk archive export`](../../../../../tooling/archive/docs/tooling/archive/README.md#export) and [`lnk archive import`](../../../../../tooling/archive/docs/tooling/archive/README.md#import).
 
 ```sh
-lnk archive export --select agent.main
+lnk archive export --select agent.starter
 lnk archive import link-fitness-coach.tar.gz
 lnk agent start --agent fitness-coach
 ```

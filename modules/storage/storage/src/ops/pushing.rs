@@ -33,7 +33,10 @@ pub fn locals(root: &Path, paths: &[String]) -> anyhow::Result<Vec<Local>> {
         let found = files::walk(root, path)?;
         if found.is_empty() {
             let shown = if path.is_empty() { "the bucket" } else { path };
-            bail!("nothing to do: {shown} has no files here");
+            bail!(
+                "nothing to do: {shown} has no files in {}, where a path starts unless you're in another of Link's folders",
+                files::tilde(root)
+            );
         }
         all.extend(found);
     }

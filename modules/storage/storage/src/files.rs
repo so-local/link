@@ -192,6 +192,17 @@ pub fn label_of(key: &str) -> String {
     }
 }
 
+/// `path` with your home folder as `~`.
+pub fn tilde(path: &Path) -> String {
+    match link_files::try_home_dir()
+        .ok()
+        .and_then(|home| path.strip_prefix(home).ok().map(Path::to_path_buf))
+    {
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
+}
+
 /// Link Drive, your files: `LNK_DRIVE_DIR`, else `~/Link/Drive`.
 pub fn personal() -> anyhow::Result<Folder> {
     let root = match std::env::var_os("LNK_DRIVE_DIR").map(PathBuf::from) {

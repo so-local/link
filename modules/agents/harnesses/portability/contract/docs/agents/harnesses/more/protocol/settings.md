@@ -296,6 +296,18 @@ in each, the others by name and agent ID, and the shared folder where
 it's granted some of it. A harness whose sandbox Link makes is given
 its teams' folders as granted, whatever harness it is.
 
+### Team Text
+
+A harness tells its model each team in the same words. The roster
+(`TeamPlace::roster`) names the agent's place, each teammate by name,
+agent ID and purpose, and how to message them with `agent__send`. A
+teammate's message names its sender by agent ID, so the roster is how
+the model knows who wrote. Link Harness names the shared folder as its
+file tool takes it. An adapter names the folder by its paths on disk
+(`TeamPlace::folder_on_disk`), which its harness's own tools take,
+and writes both into Link's block of its instructions file
+(`identity::block`).
+
 ## `lnk-<name> needs`
 
 Reads `link_harness_contract::harness::Settings` on stdin as

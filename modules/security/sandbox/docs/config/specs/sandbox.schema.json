@@ -46,7 +46,7 @@
           "type": "array"
         },
         "developer_tools": {
-          "description": "`true`: Xcode's and the Command Line Tools' programs.\n\nThey're read only and may run, so git and compilers run, on macOS; it\nmeans nothing elsewhere.\n",
+          "description": "`true`: Xcode's and the Command Line Tools' programs.\n\nThey're read only and may run, so git and compilers run, on macOS, with\n`/bin/sh`, which xcrun starts Xcode's xcodebuild through; it means\nnothing elsewhere.\n",
           "examples": [
             true
           ],

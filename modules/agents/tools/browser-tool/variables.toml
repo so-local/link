@@ -23,3 +23,6 @@ context = "test"
 name = "PLAYWRIGHT_BROWSERS_PATH"
 access = ["read"]
 context = "test"
+
+[readers]
+"beside" = "The variables Chromium and its proxy keep beside Chromium's own sandbox (macOS), as `kept` in `src/browser.toml` names them, and the proxy's own from `lnk sandbox wrap`."

@@ -52,6 +52,37 @@ pub enum Step {
         /// In the home folder.
         at: Relative,
     },
+    /// Moving out: the agent's harness swapped under Link to the one it
+    /// leaves as, as `lnk agent harness set` does.
+    Switch { to: String },
+    /// Moving out: the agent under Link stopped, kept.
+    Stop,
+    /// Moving out: a folder of the agent's harness home written into the
+    /// home folder as the harness's own, every path in it rewritten.
+    Write {
+        /// In the agent's harness home.
+        from: Relative,
+        /// In the home folder.
+        to: Relative,
+    },
+    /// Moving out: the harness's own program and service installed for
+    /// its home outside Link, the agent's model key in its settings.
+    Native {
+        /// In the home folder.
+        home: Relative,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<String>,
+    },
+}
+
+impl Step {
+    /// Whether it's a step of a move out of Link.
+    pub fn leaving(&self) -> bool {
+        matches!(
+            self,
+            Self::Switch { .. } | Self::Stop | Self::Write { .. } | Self::Native { .. }
+        )
+    }
 }
 
 /// A step of the plan, and whether it's done.
@@ -137,6 +168,7 @@ impl Journal {
             if let Some(agent) = name.strip_suffix(".toml")
                 && let Ok(Some(journal)) = Self::load(agent)
                 && journal.harness == harness
+                && !journal.leaving()
             {
                 return Ok(Some(journal));
             }
@@ -148,6 +180,11 @@ impl Journal {
     pub fn save(&self) -> anyhow::Result<()> {
         let path = Self::path_of(&self.agent)?;
         link_files::saved::write(&path, self).within(format!("writing {}", path.display()))
+    }
+
+    /// Whether it moves the agent out of Link, rather than in.
+    pub fn leaving(&self) -> bool {
+        self.entries.iter().all(|e| e.step.leaving())
     }
 
     /// Whether every step is done.

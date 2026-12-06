@@ -121,9 +121,20 @@ impl World {
     }
 
     /// [`World::lnk`], with variables `vars` too.
-    #[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
     fn lnk_with(&self, args: &[&str], vars: &[(&str, &Path)]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_lnk-agent"))
+        self.command(args, vars).output().unwrap()
+    }
+
+    /// [`World::lnk`], typed in folder `dir`, as a person types it there.
+    fn lnk_in(&self, dir: &Path, args: &[&str]) -> Output {
+        self.command(args, &[]).current_dir(dir).output().unwrap()
+    }
+
+    /// `lnk agent <args>` with variables `vars`, unstarted.
+    #[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
+    fn command(&self, args: &[&str], vars: &[(&str, &Path)]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_lnk-agent"));
+        command
             .args(args)
             .env_clear()
             .env("HOME", &self.home)
@@ -135,9 +146,8 @@ impl World {
             .env("LNK_EXE", &self.core)
             .env("ANTHROPIC_API_KEY", "sk-ant-test-key")
             .envs(vars.iter().copied())
-            .stdin(Stdio::null())
-            .output()
-            .unwrap()
+            .stdin(Stdio::null());
+        command
     }
 
     /// `lnk agent <args>` starting agent `name` in the foreground.

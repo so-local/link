@@ -411,19 +411,24 @@ const PROFILE_PATH: &str = "line='PATH=\"$HOME/.lnk/exec/bin:$PATH\"'\n\
 /// folder, 600 file) as Link's own writer prints it, its schema named:
 /// `installation`'s ID and name, keeping an ID it already has (a box made
 /// before IDs, whose `lnk` made one), and printing the ID.
+/// Its private umask is a subshell's: the setup script it begins goes on to
+/// install root's programs, whose folders a leaked `umask 077` would close
+/// to the sandbox's workers.
 pub fn installation_script(installation: &Installation) -> anyhow::Result<String> {
     link_machine::machine::check_id(&installation.id)?;
     link_machine::machine::check_name(&installation.name)?;
     let file = link_files::layout::Hidden::Installation.relative_to_home();
     let printed = link_files::saved::print(installation)?;
     Ok(format!(
-        "umask 077\n\
+        "(\n\
+         umask 077\n\
          mkdir -p \"$HOME/{folder}\"\n\
          f=\"$HOME/{file}\"\n\
          id=$(sed -n 's/^id = \"\\([a-z0-9]*\\)\"$/\\1/p' \"$f\" 2>/dev/null || true)\n\
          [ ${{#id}} -eq 12 ] || id={id}\n\
          printf '%s' {printed} | sed \"s/^id = \\\"{id}\\\"$/id = \\\"$id\\\"/\" > \"$f\"\n\
-         echo \"lnk-installation $id\"\n",
+         echo \"lnk-installation $id\"\n\
+         )\n",
         folder = file.parent().unwrap().display(),
         file = file.display(),
         id = installation.id,
@@ -640,6 +645,25 @@ mod tests {
             name: "a".into(),
         };
         assert!(installation_script(&bad).is_err());
+        // Its private umask stays its own: the setup script it begins
+        // installs root's programs next, in folders the sandbox's workers
+        // must enter, or every agent's start on the box is refused.
+        let machine = Installation {
+            id: "k3v9q2x7m1ab".into(),
+            name: "gcp-1".into(),
+        };
+        let script = format!(
+            "umask 022\n{}umask\n",
+            installation_script(&machine).unwrap()
+        );
+        let output = std::process::Command::new("sh")
+            .args(["-c", &script])
+            .env("HOME", &home)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let said = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(said.lines().last(), Some("0022"), "{said}");
         let _ = std::fs::remove_dir_all(&home);
     }
 

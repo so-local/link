@@ -190,7 +190,7 @@ context = "runtime"
 "adapter::install" = "The variables an adapter's installer is given: where it installs (`exec_variable`) and its box's."
 "adapter::command" = "The variables an adapter's command is given: its harness's, from the box it runs in."
 "adapter::step::command" = "The variables an adapter's step runs with, and no others: its sandbox's, its harness's and its home's."
-"settings::providers::key_in" = "Select the credential variable from the model provider registry or the saved hosted model; refuse ambiguous provider credentials."
+"settings::providers::env" = "Each hosted provider's key variable, ANTHROPIC_API_KEY, OPENAI_API_KEY and OPENROUTER_API_KEY, read for the saved hosted model or for every key set."
 
 [[uses]]
 name = "LNK_INSTALLATION_DIR"

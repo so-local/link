@@ -19,6 +19,10 @@ use link_format::{Note, Report, aside, cmd, sentence};
 
 mod states;
 pub use states::{Status, running, running_each, status, status_each, uptime};
+#[cfg(target_os = "linux")]
+mod detached;
+#[cfg(all(test, target_os = "linux"))]
+mod detached_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod native_tests;
 #[cfg(all(test, target_os = "linux"))]
@@ -105,14 +109,66 @@ fn start_systemd(services: &[(&str, &str, &Job)]) -> anyhow::Result<()> {
     if units.is_empty() || !managed() {
         return Ok(());
     }
+    match register(&files, &units) {
+        Ok(()) => {
+            for unit in &units {
+                forget_detached(unit);
+            }
+            Ok(())
+        }
+        Err(err) if no_user_systemd(&err) => start_detached(services),
+        Err(err) => Err(err),
+    }
+}
+
+/// What systemd is asked to start `units` (their `files` written).
+fn register(files: &[PathBuf], units: &[&str]) -> anyhow::Result<()> {
     systemctl_args(
         [OsStr::new("enable"), OsStr::new("--no-reload")]
             .into_iter()
             .chain(files.iter().map(|file| file.as_os_str())),
     )?;
     systemctl(&["daemon-reload"])?;
-    systemctl(&[&["restart"], &units[..]].concat()).context("starting the service with systemd")?;
+    systemctl(&[&["restart"], units].concat()).context("starting the service with systemd")
+}
+
+/// Runs each of `services` as a detached process of the user, as there's
+/// no systemd user manager to ask (a unit file stays written for when
+/// there is).
+fn start_detached(services: &[(&str, &str, &Job)]) -> anyhow::Result<()> {
+    #[cfg(target_os = "linux")]
+    for (_, unit, job) in services {
+        detached::start(unit, job)?;
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = services;
     Ok(())
+}
+
+/// Ends the detached process `unit_name` had, `wait`ing for it to end or
+/// not, and keeps nothing of it. Nothing where it had none.
+fn forget_detached_with(unit_name: &str, wait: bool) {
+    #[cfg(target_os = "linux")]
+    if detached::has(unit_name) {
+        let _ = detached::stop(unit_name, wait, true);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (unit_name, wait);
+}
+
+fn forget_detached(unit_name: &str) {
+    forget_detached_with(unit_name, true);
+}
+
+/// Whether `unit_name` is a detached process ([`start_detached`]).
+fn detached_is(unit_name: &str) -> bool {
+    #[cfg(target_os = "linux")]
+    return detached::has(unit_name);
+    #[cfg(not(target_os = "linux"))]
+    return {
+        let _ = unit_name;
+        false
+    };
 }
 
 /// Loads `label` for `job` into launchd, in place of what it had.
@@ -278,6 +334,10 @@ pub fn stop_from_within(file: &Path) {
     } else {
         let _ = systemctl(&["disable", "--no-reload", name]);
         let _ = remove(file);
+        if detached_is(name) {
+            forget_detached_with(name, false);
+            return;
+        }
         let _ = systemctl(&["stop", "--no-block", name]);
     }
 }
@@ -328,6 +388,7 @@ pub fn stop_before_start(label: &str, unit_name: &str) -> anyhow::Result<()> {
         remove(&plist_path_of(label))
     } else {
         let _ = systemctl(&["disable", "--no-reload", "--now", unit_name]);
+        forget_detached(unit_name);
         remove(&unit_path_of(unit_name))
     }
 }
@@ -348,6 +409,9 @@ pub fn unload_other(service: &str) {
     }
     if cfg!(target_os = "macos") {
         let _ = launchctl(&["bootout", &format!("{}/{service}", domain())]);
+    } else if detached_is(service) {
+        #[cfg(target_os = "linux")]
+        let _ = detached::stop(service, true, false);
     } else {
         let _ = systemctl(&["disable", "--now", service]);
     }
@@ -372,7 +436,12 @@ pub fn load_other(path: &Path) {
     if cfg!(target_os = "macos") {
         let _ = launchctl(&["bootstrap", &domain(), &path.display().to_string()]);
     } else if let Some(unit) = path.file_name().and_then(|n| n.to_str()) {
-        let _ = systemctl(&["enable", "--now", unit]);
+        if detached_is(unit) {
+            #[cfg(target_os = "linux")]
+            let _ = detached::resume(unit);
+        } else {
+            let _ = systemctl(&["enable", "--now", unit]);
+        }
     }
 }
 
@@ -391,6 +460,12 @@ pub fn pause(label: &str, unit_name: &str) -> anyhow::Result<()> {
     match cfg!(target_os = "macos") {
         true => {
             unload(label);
+            Ok(())
+        }
+        false if detached_is(unit_name) => {
+            #[cfg(target_os = "linux")]
+            return detached::stop(unit_name, true, false);
+            #[cfg(not(target_os = "linux"))]
             Ok(())
         }
         false => systemctl(&["stop", unit_name]),
@@ -413,6 +488,12 @@ pub fn resume(label: &str, unit_name: &str) -> anyhow::Result<()> {
             launchctl(&["bootstrap", &domain(), &path])
                 .or_else(|_| launchctl(&["kickstart", &target_of(label)]))
                 .context("starting the service with launchd")
+        }
+        false if detached_is(unit_name) => {
+            #[cfg(target_os = "linux")]
+            return detached::resume(unit_name);
+            #[cfg(not(target_os = "linux"))]
+            Ok(())
         }
         false => systemctl(&["start", unit_name]),
     }
@@ -498,7 +579,7 @@ fn systemctl_args(args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> anyhow::
     if !managed() {
         return Ok(());
     }
-    run(systemctl_command().args(args)).map_err(no_user_systemd)
+    run(systemctl_command().args(args))
 }
 
 /// Every manager operation, including status queries, uses the same user bus.
@@ -511,17 +592,11 @@ fn systemctl_command() -> Command {
     command
 }
 
-/// systemd's error when this user has no systemd of their own (over SSH,
-/// in WSL or a container), as what to do about it.
-fn no_user_systemd(err: anyhow::Error) -> anyhow::Error {
-    match format!("{err:#}").contains("Failed to connect to bus") {
-        true => anyhow::anyhow!(
-            "no systemd for your user here (SSH, WSL, a container): sudo loginctl \
-             enable-linger $USER and log in again, or run it in this terminal instead \
-             (--foreground, where the command has it)"
-        ),
-        false => err,
-    }
+/// Whether systemd's error says this user has no systemd of their own
+/// (over SSH, in WSL or a container): its services run detached then
+/// ([`start_detached`]).
+fn no_user_systemd(err: &anyhow::Error) -> bool {
+    format!("{err:#}").contains("Failed to connect to bus")
 }
 
 fn run(command: &mut Command) -> anyhow::Result<()> {
@@ -723,19 +798,14 @@ mod tests {
         );
     }
 
-    /// No systemd of the user's own is said with what to do; any other
-    /// error is passed on as it is.
+    /// Only systemd's error for no user bus of one's own makes a service
+    /// run detached; any other error is passed on.
     #[test]
-    fn no_user_systemd_says_what_to_do() {
+    fn only_a_missing_bus_is_no_user_systemd() {
         let bus =
             anyhow::anyhow!("systemctl --user daemon-reload failed: Failed to connect to bus");
-        let said = super::no_user_systemd(bus).to_string();
-        assert!(
-            said.contains("enable-linger") && said.contains("--foreground"),
-            "{said}"
-        );
-        let other = super::no_user_systemd(anyhow::anyhow!("Unit not found")).to_string();
-        assert_eq!(other, "Unit not found");
+        assert!(super::no_user_systemd(&bus));
+        assert!(!super::no_user_systemd(&anyhow::anyhow!("Unit not found")));
     }
 
     use super::*;

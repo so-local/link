@@ -56,7 +56,8 @@ pub use ports::{
 };
 use ports::{fits, others_ports, random_free_block};
 pub use providers::{
-    KEY_VARS_TEXT, key_for_provider, key_from_env, key_var, key_vars, local_port, provider_of,
+    KEY_VARS_TEXT, SetKey, key_for_provider, key_from_env, key_var, key_vars, keys_from_env,
+    local_port, provider_of,
 };
 pub use team_files::{
     HostedReach, RememberTeams, TEAM_DEFINITION_IDENTITY, TeamReach, arriving_grant,

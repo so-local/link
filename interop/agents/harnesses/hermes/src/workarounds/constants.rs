@@ -27,12 +27,12 @@ pub(super) const STORE: (&str, &str) = (
 "#,
 );
 pub(super) const ACTIVATION: (&str, &str) = (
-    "    if state.is_dir():\n        from hermes_cli.runtime_state import runtime_lock, recover_publication, lease_generation\n",
-    "    if payload_venv(project_root) is None and state.is_dir():\n        from hermes_cli.runtime_state import runtime_lock, recover_publication, lease_generation\n",
+    "    if named_install_state_dir() is None and state.is_dir():\n        from hermes_cli.runtime_state import runtime_lock, recover_publication, lease_generation\n",
+    "    if payload_venv(project_root) is None and named_install_state_dir() is None and state.is_dir():\n        from hermes_cli.runtime_state import runtime_lock, recover_publication, lease_generation\n",
 );
 pub(super) const SELECTION: (&str, &str) = (
-    "def _recorded_venv(project_root: Path) -> Path | None:\n    path = runtime_facts_path(project_root)\n",
-    "def _recorded_venv(project_root: Path) -> Path | None:\n    environment = payload_venv(project_root)\n    if environment is not None:\n        return environment\n    path = runtime_facts_path(project_root)\n",
+    "def _recorded_venv(project_root: Path) -> Path | None:\n    if named_install_state_dir() is not None:\n",
+    "def _recorded_venv(project_root: Path) -> Path | None:\n    environment = payload_venv(project_root)\n    if environment is not None:\n        return environment\n    if named_install_state_dir() is not None:\n",
 );
 pub(super) const WRITABLE_STORE: (&str, &str) = (
     r#"def writable_store_root() -> Path:

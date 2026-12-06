@@ -204,9 +204,10 @@ its adapter's own `actions.toml` names the commands it implements.
 ### The harnesses Link comes with
 
 Link comes with Link Harness, and builds and releases the OpenClaw,
-Hermes and DeepSeek Harness adapters too (`lnk-openclaw`, `lnk-hermes`,
-`lnk-deepseek`), each at the core's version. The personal agents come first,
-and each adapter's page says what it supports. Their descriptors declare
+Hermes, DeepSeek Harness, Claude Code and Codex adapters too (`lnk-openclaw`,
+`lnk-hermes`, `lnk-deepseek`, `lnk-claude`, `lnk-codex`), each at the core's
+version. The personal agents come first, then the coding agents, and each
+adapter's page says what it supports. Their descriptors declare
 the harness kind, command protocol, requirements and installer records.
 The core's registry derives from those declarations.
 

@@ -30,7 +30,7 @@ Anthropic's default cache lifetime is five minutes and reuse refreshes it. A one
 
 ## OpenAI
 
-OpenAI prompt caching is automatic for supported models and matching prefixes. Mini supplies the saved conversation through the shared interface, whose native OpenAI route uses Chat Completions. `previous_response_id` belongs to Responses API conversation continuation and is not needed for this caching. See [OpenAI prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching) and [conversation state](https://developers.openai.com/api/docs/guides/conversation-state).
+OpenAI prompt caching is automatic for supported models and matching prefixes. Mini supplies the saved conversation through the shared interface, whose native OpenAI route uses the Responses API with nothing stored, the whole conversation sent each turn. `previous_response_id`, which continues a conversation OpenAI keeps, is not needed for this caching. See [OpenAI prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching) and [conversation state](https://developers.openai.com/api/docs/guides/conversation-state).
 
 ## Read Usage
 

@@ -233,13 +233,15 @@ pub async fn reach(bridge: &Bridge) -> anyhow::Result<tokio::net::UnixStream> {
 /// of its own where systemd runs Link's services ([`unit`]), else in its
 /// own process group, waited for on a thread so it's never left a
 /// zombie. Either way nothing is on its standard streams but, in a unit,
-/// its log, and its environment is its own: the system's `PATH`, and
-/// Link's settings as [`Bridge::start`] hands them.
+/// its log, its environment is its own: the system's `PATH`, and
+/// Link's settings as [`Bridge::start`] hands them, and so is its
+/// working folder ([`folder`]).
 fn start(bridge: &Bridge) -> anyhow::Result<()> {
-    use std::os::unix::process::CommandExt;
     let Some((program, args)) = bridge.start.split_first() else {
         bail!("nothing starts the bridge at {}", bridge.socket.display());
     };
+    let dir = folder(bridge)?;
+    link_files::create_private_dir(dir).with_context(|| format!("creating {}", dir.display()))?;
     let environment = environment(args);
     if let Some(unit) = unit(bridge, &environment) {
         let started = link_secretive::process::command("systemd-run")
@@ -260,11 +262,25 @@ fn start(bridge: &Bridge) -> anyhow::Result<()> {
             return Ok(());
         }
     }
+    spawn(program, args, environment, dir)
+}
+
+/// [`start`] where no unit runs it: `program` with `args`, in `dir`, in
+/// its own process group, with `environment` alone and nothing on its
+/// standard streams, waited for on a thread so it's never left a zombie.
+fn spawn(
+    program: &str,
+    args: &[String],
+    environment: Vec<(String, std::ffi::OsString)>,
+    dir: &Path,
+) -> anyhow::Result<()> {
+    use std::os::unix::process::CommandExt;
     let mut command = link_secretive::process::command(program);
     command
         .args(args)
         .env_clear()
         .envs(environment)
+        .current_dir(dir)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -276,6 +292,19 @@ fn start(bridge: &Bridge) -> anyhow::Result<()> {
         let _ = child.wait();
     });
     Ok(())
+}
+
+/// The folder `bridge` runs in: its socket's, which is there as long as
+/// it serves. Never its starter's: a proxy runs in its agent's files,
+/// which may be removed while the bridge serves on, and every module the
+/// bridge asks would inherit a working folder that's gone, failing each
+/// grant it's asked.
+fn folder(bridge: &Bridge) -> anyhow::Result<&Path> {
+    bridge
+        .socket
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .with_context(|| format!("{} is no socket's path", bridge.socket.display()))
 }
 
 /// The environment a bridge started with `args` runs in: the system's
@@ -340,6 +369,7 @@ fn unit_args(bridge: &Bridge, environment: &[(String, std::ffi::OsString)]) -> O
         "--quiet".into(),
         format!("--unit=lnk-bridge-{module}"),
         format!("--property=StandardError=append:{}", log.to_str()?),
+        format!("--working-directory={}", folder(bridge).ok()?.to_str()?),
     ];
     for (name, value) in environment {
         args.push(format!("--setenv={name}={}", value.to_str()?));
@@ -413,6 +443,7 @@ mod tests {
                 "--quiet",
                 "--unit=lnk-bridge-sandbox",
                 "--property=StandardError=append:/run/u/sandbox/bridges/sandbox.log",
+                "--working-directory=/run/u/sandbox/bridges",
                 "--setenv=PATH=/usr/bin:/bin",
                 "--setenv=HOME=/home/me",
                 "--",
@@ -451,5 +482,40 @@ mod tests {
             .await
             .expect("it served on with no one bound")
             .unwrap();
+    }
+
+    /// Started where no unit runs it, a bridge works in its socket's
+    /// folder, never in its starter's: a proxy runs in its agent's files,
+    /// which may be removed while the bridge serves on, and a bridge
+    /// left in a folder that's gone fails every module it asks.
+    #[test]
+    fn a_bridge_works_in_its_sockets_folder() {
+        let dir = link_test_kit::TempDir::new("brf");
+        let (program, seen) = (dir.join("bridge"), dir.join("seen"));
+        link_test_kit::write_program(
+            &program,
+            format!(
+                "#!/bin/sh\npwd -P > {0}.part && mv {0}.part {0}\n",
+                seen.display()
+            ),
+        )
+        .unwrap();
+        let bridge = Bridge {
+            socket: dir.join("bridges/sandbox.sock"),
+            start: vec![program.display().to_string()],
+        };
+        let folder = folder(&bridge).unwrap();
+        std::fs::create_dir_all(folder).unwrap();
+        spawn(&bridge.start[0], &[], environment(&[]), folder).unwrap();
+        let worked_in = link_test_kit::eventually(
+            "the bridge saying where it works",
+            Duration::from_secs(10),
+            || std::fs::read_to_string(&seen).ok(),
+        );
+        assert_eq!(
+            Path::new(worked_in.trim()),
+            folder.canonicalize().unwrap(),
+            "it worked in its starter's folder"
+        );
     }
 }

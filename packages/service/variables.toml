@@ -31,3 +31,4 @@ context = "runtime"
 [readers]
 "service::setenv_args" = "Each of this process's variables a unit is handed by name (`handed_on`): `HOME`, `PATH`, `LANG`, `XDG_CONFIG_HOME` and Link's own, never one naming a secret."
 "guest::worker::execute" = "The variables a guest's job is given, from its launch."
+"service::detached::launch" = "The variables a job started without a user manager is given, from its job."

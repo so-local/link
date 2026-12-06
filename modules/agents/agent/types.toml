@@ -1512,7 +1512,7 @@ properties.safe = { type = "string", format = "link-id", x-link-kind = "safe", d
 properties.owner = "life-agent-owner"
 properties.name = { type = "string", description = "The agent's name." }
 properties.harness = { type = "string", description = "The harness the agent runs; left out for an agent moved away or hosted." }
-properties.model = { type = "string", description = "The model the agent answers with, by name or else its provider; left out before its first start." }
+properties.model = { type = "string", description = "The model the agent answers with, by name, its provider's default when it names none; left out before its first start." }
 properties.machine = "life-agent-machine"
 properties.running = { type = "boolean", description = "Whether the agent runs now; left out for an agent moved away." }
 properties.state = { type = "string", description = "The hosting cloud's own word for the agent's state, only for an agent a cloud account hosts." }

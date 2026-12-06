@@ -112,6 +112,34 @@ would stop at logout. `keep_after_logout` turns it on, which systemd
 lets users do for themselves on most systems, or else says how.
 Nothing on macOS.
 
+## No User Manager
+
+A Linux user can have no systemd user manager: over SSH without
+lingering, in WSL or in a container, `systemctl --user` can't connect to
+a bus. When `start` or `start_all` meets that error, the service runs as
+a detached process of the user instead: in a session of its own, so it
+outlives the terminal and the command that started it, its output
+appended to the job's log, and its process identity (number and start
+time) kept in the service's folder in Link's hidden services folder
+(`detached.json`). The unit file is still written, for when a manager
+exists.
+
+### The Same Functions
+
+Callers use the same functions. `stop` and `stop_before_start` end the
+process (asked to end, killed after 10 seconds) and forget it, `pause`
+ends it and keeps its job, `resume` starts it again, and `running` and
+`status` answer from the identity, `runs` counting starts. A start with
+the process already there replaces it, and a start that systemd accepts
+ends one it had detached.
+
+### What It Doesn't Do
+
+Nothing restarts a detached service if it dies, and nothing starts it
+again at boot or login: [`lnk agent start`](../../../../../../modules/agents/agent/docs/agents/README.md#start-your-agent) after a reboot starts it again.
+This is not the guest mode below, which a person selects, and which
+supervises and restarts.
+
 ## Linux guests
 
 A prepared Linux guest without systemd selects process supervision

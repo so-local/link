@@ -456,14 +456,8 @@ pub mod pattern;
 pub mod relative;
 pub use relative::Relative;
 
-/// bubblewrap, which makes the sandbox on Linux, where the system's
-/// package puts it: never one found on `PATH`, which another program may
-/// have put first. Every check of it and every sandbox run the same one.
-pub fn bubblewrap() -> Option<&'static str> {
-    ["/usr/bin/bwrap", "/bin/bwrap"]
-        .into_iter()
-        .find(|p| std::path::Path::new(p).is_file())
-}
+pub mod bubblewrap;
+pub use bubblewrap::bubblewrap;
 
 /// Program `name` on `path`, a PATH value: the first that is a file, in
 /// its absolute folders only.

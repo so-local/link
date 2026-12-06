@@ -198,6 +198,14 @@ them, for a fixture whose daemons start sessions of their own.
 orphans where the container's main process doesn't reap them.
 `process::rerun(test, home, log)` runs the test's own program again as a
 fixture of `test`, its output in `log` and never in the run's.
+### A Terminal for a Child
+
+`terminal::Terminal::open()` replaces a hand-made `openpty`: a
+pseudo-terminal whose far end, from `stdio()`, is a child's stdin or
+stderr, so the child asks and signs in as it does in front of a person.
+`said(deadline)` reads back everything the children wrote once each has
+closed it, and fails at the deadline naming the bytes read so far.
+
 ### The Environment a Child Gets
 
 `env::command(program, home)` replaces `Command::new` with a test's

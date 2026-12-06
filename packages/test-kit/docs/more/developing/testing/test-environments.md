@@ -158,6 +158,15 @@ Playwright's headless shell instead. A launcher script around the
 browser runs inside the agent's sandbox, which refuses what it calls,
 unless the specification's `[tool.browser] program` names the engine.
 
+### Programs a Machine May Have
+
+A machine can also hold a program a test means to be missing: GitHub's
+Ubuntu runners come with Google's `gcloud` in `/usr/bin`. A test of what
+Link does without a program gives its child a `PATH` of its own folder,
+with links to the few system programs the child runs, never `/usr/bin`
+or `/bin`. Otherwise the test passes on one machine and fails on the
+next.
+
 ### Wrapped System Programs
 
 Some container images put a script in `/usr/local/bin` around a system

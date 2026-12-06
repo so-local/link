@@ -31,7 +31,7 @@ Link gives deepseek its own runtime settings and carries each chat through the a
 
 ### Existing Installations
 
-[`lnk agent migrate --harness deepseek`](../../../../../../../../modules/agents/agent/docs/agents/README.md#migrate-to-local-link)
+[`lnk agent migrate --from deepseek`](../../../../../../../../modules/agents/agent/docs/agents/README.md#migrate-your-agent)
 can copy a standalone installation into Link's managed home. Starting
 fresh uses [agent creation](../../../../../../../../modules/agents/agent/docs/agents/start/create.md)
 with `--harness deepseek`. Both routes keep DeepSeek as the harness,
@@ -64,7 +64,7 @@ The agent's persona, owner and standing instructions reach DeepSeek in
 Link's block of its `AGENTS.md`, and the agent's skills are among the
 folders it scans. A switch away carries the rest of that `AGENTS.md` and
 the skills DeepSeek made; a switch to it writes them there. It keeps no
-memory of its own, so Link Memory reaches it as a tool. [Compare Harnesses](../../../../../docs/agents/harnesses/compare.md)
+memory of its own, so Link Memory reaches it as a tool. [Compare Harnesses](../../../../../docs/agents/harnesses/adapters/compare.md)
 distinguishes native features from portable state mappings.
 
 ### Machine Moves
@@ -84,7 +84,7 @@ private home.
 
 ## More about it
 
-Read [Decisions](decisions.md) for the deepseek adapter’s design, [Security](security.md) for its execution and credential limits, and [Troubleshooting](troubleshooting.md) for recovery. Compare its model and state support with [other harnesses](../../../../../docs/agents/harnesses/compare.md).
+Read [Decisions](decisions.md) for the deepseek adapter’s design, [Security](security.md) for its execution and credential limits, and [Troubleshooting](troubleshooting.md) for recovery. Compare its model and state support with [other harnesses](../../../../../docs/agents/harnesses/adapters/compare.md).
 
 ## Work on the Adapter
 

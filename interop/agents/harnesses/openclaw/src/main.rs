@@ -30,6 +30,7 @@ mod installing;
 mod native;
 mod providers;
 mod schedules;
+mod standalone;
 mod state;
 mod workarounds;
 use configuring::{configure, configure_environment, forget_values, read_by_configure};
@@ -127,9 +128,19 @@ fn dispatch(out: &mut Out, command: Given) -> Result<Done, Report> {
             // completions: each chat a session by its key, its default agent.
             contract.proof = true;
             (contract.agent, contract.from) = (true, true);
+            // It runs a home outside Link too, as its own install.
+            contract.native = Some(traces::Native {
+                leave: standalone::LEAVE.iter().map(|l| l.to_string()).collect(),
+            });
             answer(out, serde_json::to_string(&contract))
         }
         Given::OpenclawInstall(_) => install(out),
+        Given::OpenclawNative(given) => standalone::native(
+            out,
+            &PathBuf::from(given.home),
+            given.profile.as_deref(),
+            given.check,
+        ),
         Given::OpenclawConfigure(_) => {
             let mut input = String::new();
             std::io::stdin()
@@ -367,8 +378,8 @@ const HOSTS: &[&str] = &[
 /// settings and secrets, the installer's launcher and checkout, its own
 /// gateway service, its locks and logs.
 /// The OpenClaw that last wrote the install whose home is `home`
-/// (`meta.lastTouchedVersion` in its `openclaw.json`), refused when it's
-/// newer than [`VERSION`]: Link would run its state on an older OpenClaw.
+/// (`meta.lastTouchedVersion` in its `openclaw.json`), whatever it is: Link
+/// migrates any OpenClaw's state.
 fn written(home: &std::path::Path) -> traces::Written {
     let text = std::fs::read_to_string(home.join("openclaw.json")).unwrap_or_default();
     // JSON5 in places, so the key and the string after it, not a parse.
@@ -379,16 +390,7 @@ fn written(home: &std::path::Path) -> traces::Written {
         let quote = rest.chars().next().filter(|c| *c == '"' || *c == '\'')?;
         Some(rest[1..].split_once(quote)?.0.to_string())
     });
-    let refused = version
-        .as_deref()
-        .filter(|v| traces::newer(v, VERSION))
-        .map(|v| {
-            format!(
-                "OpenClaw {v} wrote it, newer than the {VERSION} Link runs, which can't be \
-                 sure of reading it: update Link, or run OpenClaw {VERSION}"
-            )
-        });
-    traces::Written { version, refused }
+    traces::Written { version }
 }
 
 const TRACES: &[Trace] = &[
@@ -686,9 +688,9 @@ mod tests {
     }
 
     /// The version that last wrote an install is read from its settings,
-    /// JSON or JSON5, and a newer one than Link runs is refused.
+    /// JSON or JSON5, whether older or newer than the OpenClaw Link runs.
     #[test]
-    fn its_version_is_read_and_a_newer_refused() {
+    fn its_version_is_read_whatever_it_is() {
         let dir = link_test_kit::TempDir::new("written");
         assert_eq!(written(&dir), traces::Written::default());
         for (text, version) in [
@@ -701,7 +703,6 @@ mod tests {
             std::fs::write(dir.join("openclaw.json"), text).unwrap();
             let said = written(&dir);
             assert_eq!(said.version.as_deref(), Some(version));
-            assert_eq!(said.refused.is_some(), version == "2099.1.1", "{said:?}");
         }
     }
 

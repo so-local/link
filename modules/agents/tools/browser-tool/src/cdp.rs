@@ -4,7 +4,8 @@
 //! keeping the events its caller reads for whoever asks next, at most
 //! [`Keep::bytes`] of them for each page; an event its caller answers at
 //! once (a page's dialog, which holds the page until answered) it answers
-//! as it comes. An event of a frame or tab the caller doesn't watch
+//! as it comes, and one no call reads (a request paused for its proxy's
+//! challenge) it answers and drops. An event of a frame or tab the caller doesn't watch
 //! ([`Cdp::watch`]), as a page's own frames are, is dropped as it comes.
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -45,6 +46,11 @@ pub struct Keep {
     /// The answer an event gets as it comes, if any. The event is kept
     /// too, with the answer's params beside it (`answered`).
     pub answer: Answering,
+    /// The answer an event no call reads gets as it comes, the event then
+    /// dropped, whatever `methods` names: a request the browser paused
+    /// for its proxy's challenge ([`crate::challenge`]). None: no such
+    /// event comes.
+    pub through: Option<Answering>,
 }
 
 #[derive(Default)]
@@ -308,6 +314,11 @@ fn read(mut reader: impl BufRead, cdp: &Cdp, keep: &Keep) {
             }
             continue;
         }
+        if let Some((call, params)) = keep.through.as_ref().and_then(|through| through(&message)) {
+            // Its answer is never read: a request gone meanwhile only fails.
+            let _ = cdp.send(call, params, message["sessionId"].as_str());
+            continue;
+        }
         let method = message["method"].as_str().unwrap_or_default();
         if !keep.methods.iter().any(|m| m == method) || !shared.lock().watches(&message) {
             continue;
@@ -345,12 +356,18 @@ mod tests {
                 (e["method"] == "Page.javascriptDialogOpening")
                     .then(|| ("Page.handleJavaScriptDialog", json!({"accept": true})))
             }),
+            through: Some(Box::new(|e| {
+                (e["method"] == "Fetch.requestPaused").then(|| {
+                    let request = e["params"]["requestId"].clone();
+                    ("Fetch.continueRequest", json!({"requestId": request}))
+                })
+            })),
         }
     }
 
     /// Events the caller doesn't read are dropped as they come, a dialog
-    /// is answered before anyone asks, and past the byte cap the oldest
-    /// events go.
+    /// is answered before anyone asks, a paused request is let go and
+    /// never kept, and past the byte cap the oldest events go.
     #[test]
     fn only_events_read_are_kept_and_a_dialog_is_answered_as_it_comes() {
         let (to_browser_r, to_browser_w) = std::io::pipe().unwrap();
@@ -368,6 +385,7 @@ mod tests {
                 if call["method"] == "Page.enable" {
                     for event in [
                         r#"{"method":"Network.dataReceived","params":{}}"#,
+                        r#"{"method":"Fetch.requestPaused","params":{"requestId":"r9"}}"#,
                         r#"{"method":"Page.loadEventFired","sessionId":"s2","params":{"n":0}}"#,
                         r#"{"method":"Page.javascriptDialogOpening","sessionId":"s1","params":{"type":"confirm"}}"#,
                         r#"{"method":"Page.loadEventFired","sessionId":"s1","params":{"n":1}}"#,
@@ -398,11 +416,22 @@ mod tests {
         assert!(third_load.is_some());
         let other_page = cdp.take(|e| e["sessionId"] == "s2");
         assert_eq!(other_page.len(), 1, "{other_page:?}");
-        let answered = std::iter::from_fn(|| calls.recv_timeout(second).ok())
-            .find(|call| call["method"] == "Page.handleJavaScriptDialog")
-            .unwrap();
+        let mut heard: Vec<Value> = Vec::new();
+        let mut called = |method: &str| -> Value {
+            if let Some(call) = heard.iter().find(|call| call["method"] == method) {
+                return call.clone();
+            }
+            let call = std::iter::from_fn(|| calls.recv_timeout(second).ok())
+                .inspect(|call| heard.push(call.clone()))
+                .find(|call| call["method"] == method);
+            call.unwrap_or_else(|| panic!("no {method} was called"))
+        };
+        let answered = called("Page.handleJavaScriptDialog");
         assert_eq!(answered["sessionId"], "s1");
         assert_eq!(answered["params"]["accept"], true);
+        let let_go = called("Fetch.continueRequest");
+        assert_eq!(let_go["params"]["requestId"], "r9");
+        assert!(let_go.get("sessionId").is_none(), "{let_go}");
         let left = cdp.take(|_| true);
         assert_eq!(left.len(), 1, "{left:?}");
         assert_eq!(left[0]["params"]["n"], 1);

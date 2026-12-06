@@ -12,6 +12,7 @@ harness-contract = [
     "harness-contract.harness-contract.endpoint",
     "harness-contract.harness-contract.connections",
     "harness-contract.harness-contract.written",
+    "harness-contract.harness-contract.native",
     "harness-contract.harness-contract.clean",
     "harness-contract.harness-contract.traces",
     "harness-contract.harness-contract.internet-hosts",

@@ -26,7 +26,7 @@ Anthropic, the current Haiku.
 ## Bring Personal Assistant In
 
 Download `link-personal.tar.gz` from Local Link's
-[latest release](https://github.com/so-local/link-releases/releases/latest), then import it from the folder you saved it in.
+[latest release](https://github.com/so-local/link-agents/releases/latest), then import it from the folder you saved it in.
 Import checks the whole
 archive, asks whether to keep the name `personal`, and places the agent in
 `~/Link/Agents/personal/`, with its settings in `~/Link/Safe/Agents/personal/`.

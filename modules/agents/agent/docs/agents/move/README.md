@@ -111,7 +111,7 @@ explains how Local Link controls the harness and carries supported state.
 A machine move also transfers workspace files, shared collections,
 and the native paths the harness's adapter declares. The destination installs
 and configures the same harness, which can resume native history
-without importing it from another harness. The [comparison](../../../../../../interop/agents/harnesses/docs/agents/harnesses/compare.md#move-between-machines)
+without importing it from another harness. The [comparison](../../../../../../interop/agents/harnesses/docs/agents/harnesses/adapters/compare.md#move-between-machines)
 distinguishes native-data moves from conversation transfer.
 
 ## Keep Your Agent Answering During a Move
@@ -171,6 +171,15 @@ answering where it was and nothing of it where it was going, and a box
 stays. Once there's something to undo, Ctrl-C says at once where the
 agent stays and which box goes. A second Ctrl-C quits and names what's
 left, such as [`lnk box delete gcp-1`](../../../../../compute/box/docs/services/boxes/lifecycle/delete.md#what-deletion-does). One move runs at a time.
+
+#### See Why Your Agent Didn't Start on the Box
+
+A move whose agent doesn't start on the box says why in the box's own
+words. The box's reason is in the move's report, its record and `lnk
+issue create`, as
+[Why a Box's Command Failed](../../../../../compute/box/docs/services/boxes/ssh.md#why-a-boxs-command-failed)
+says. `lnk agent create work --on gcp-1` that fails on its box does the
+same.
 
 ### Recover from a Move Cut Off
 

@@ -106,6 +106,27 @@ fn an_install_is_found_by_its_list_and_planned_step_by_step() {
     assert_eq!(tokens[0].0, "LNK_TELEGRAM_TOKEN");
 }
 
+/// Stopping the original's service is said with the command that turns it
+/// back on, the agent's delete, so a person who wants the original running
+/// again isn't left guessing.
+#[test]
+fn stopping_the_original_service_names_the_command_that_turns_it_back_on() {
+    let home = link_test_kit::TempDir::new("migrating");
+    install(&home);
+    let found = find("otter", &otter(), &home, "501").unwrap();
+    let own = found.own();
+    let steps = plan(own, &home, true).unwrap();
+    let words = words("otter", own, &steps, "main", &home.join("H"), &home);
+    let said = words
+        .iter()
+        .find(|w| w.contains("otter.service"))
+        .unwrap_or_else(|| panic!("no line says the service: {words:?}"));
+    assert!(
+        said.contains("the original no longer runs") && said.contains("lnk agent delete main"),
+        "{said}"
+    );
+}
+
 /// Agents sharing a home each become one of Link's: the install's own
 /// copies the home without the others' folders; another copies it
 /// without any agent's, then its own folders where the install's own

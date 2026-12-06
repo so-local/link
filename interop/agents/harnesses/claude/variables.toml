@@ -1,0 +1,49 @@
+schema = 1
+
+[defines.CLAUDE_CONFIG_DIR]
+type = "string"
+description = "Claude Code's own folder, which Link sets in the harness's launch to its folder in the harness's home, never the owner's `~/.claude`"
+
+[defines.IS_SANDBOX]
+type = "string"
+description = "Set to 1 in Claude Code's launch, so it runs its mode that never asks inside Link's sandbox"
+
+[[uses]]
+name = "LNK_AGENT"
+access = ["read"]
+context = "runtime"
+
+[[uses]]
+name = "LNK_FILES"
+access = ["read"]
+context = "runtime"
+
+[[uses]]
+name = "CLAUDE_CONFIG_DIR"
+access = ["forward"]
+context = "runtime"
+
+[[uses]]
+name = "IS_SANDBOX"
+access = ["forward"]
+context = "runtime"
+
+[[uses]]
+name = "ANTHROPIC_API_KEY"
+access = ["set", "forward"]
+context = "runtime"
+
+[[uses]]
+name = "PATH"
+access = ["set", "forward"]
+context = "runtime"
+
+[[uses]]
+name = "npm_config_cache"
+access = ["set", "forward"]
+context = "runtime"
+
+[[uses]]
+name = "npm_config_update_notifier"
+access = ["set", "forward"]
+context = "runtime"

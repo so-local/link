@@ -51,12 +51,13 @@ fn version_disables_userns(output: Option<&[u8]>) -> Option<bool> {
 /// The name [`disables_userns`] keeps its answer by.
 const DISABLES_USERNS: &str = "disables-userns";
 
-/// bubblewrap, which makes the sandbox on Linux.
+/// bubblewrap, which makes the sandbox on Linux, from the places
+/// [`link_files::bubblewrap`] trusts; refused naming each place it looked.
 pub fn bwrap() -> anyhow::Result<&'static str> {
-    link_files::bubblewrap().ok_or_else(|| {
+    link_files::bubblewrap().map_err(|missing| {
         anyhow::anyhow!(
             "the sandbox needs bubblewrap: sudo apt install bubblewrap (or your \
-                 system's package for it)"
+                 system's package for it): {missing}"
         )
     })
 }

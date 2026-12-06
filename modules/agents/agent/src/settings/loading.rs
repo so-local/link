@@ -10,18 +10,25 @@ impl Settings {
     /// The agent a command acts on: `name` (`-a`), which must be here,
     /// else [`Settings::here`].
     pub fn resolve(name: Option<&str>) -> anyhow::Result<Self> {
-        Self::resolve_with(name, true)
+        Self::resolve_with(name, Loading::Keys)
     }
 
     /// [`Settings::resolve`] without the keys a Mac keeps in the Keychain,
     /// for a command that uses none ([`Settings::load_without_keys`]).
     pub fn resolve_without_keys(name: Option<&str>) -> anyhow::Result<Self> {
-        Self::resolve_with(name, false)
+        Self::resolve_with(name, Loading::NoKeys)
     }
 
-    fn resolve_with(name: Option<&str>, keys: bool) -> anyhow::Result<Self> {
+    /// Agent `name`, as `lnk agent delete` removes it: without keys, and
+    /// read even where its identity is gone, so a half-removed agent can
+    /// always be removed whole.
+    pub fn resolve_for_removal(name: &str) -> anyhow::Result<Self> {
+        Self::resolve_with(Some(name), Loading::Removal)
+    }
+
+    fn resolve_with(name: Option<&str>, loading: Loading) -> anyhow::Result<Self> {
         let Some(name) = name else {
-            return Self::here_with(keys);
+            return Self::here_with(loading.keys());
         };
         // An ID is written with its kind, `agent:<id>`, which no name has.
         let named;
@@ -53,7 +60,7 @@ impl Settings {
                  lnk agent create {name} makes it"
             )));
         }
-        Self::load_with(name, keys)
+        Self::load_as(name, loading)
     }
 
     /// The name of the agent whose ID is `id`, `agent:<id>`: the agent
@@ -135,6 +142,17 @@ impl Settings {
     }
 
     fn load_with(name: &str, keys: bool) -> anyhow::Result<Self> {
+        Self::load_as(
+            name,
+            match keys {
+                true => Loading::Keys,
+                false => Loading::NoKeys,
+            },
+        )
+    }
+
+    fn load_as(name: &str, loading: Loading) -> anyhow::Result<Self> {
+        let keys = loading.keys();
         link_machine::machine::check_name(name)?;
         let path = Self::path_of(name);
         let mut settings: Self = match read_spec_text(&path) {
@@ -159,8 +177,13 @@ impl Settings {
         // agent may have had.
         super::records::apply(&mut settings)?;
         if settings.id.is_none() {
+            // Removing it needs no identity: what's left of it goes.
+            if loading == Loading::Removal {
+                return Ok(settings);
+            }
             return Err(link_format::refused(anyhow!(
-                "{} has no identity here ({} is missing): lnk agent create makes an agent",
+                "{} has no identity here ({} is missing): lnk agent delete {name} removes \
+                 what's left of it, then lnk agent create {name} makes it again",
                 path.display(),
                 super::records::identity_path(name).display()
             )));
@@ -583,4 +606,22 @@ pub fn names() -> anyhow::Result<Vec<String>> {
     names.sort();
     names.dedup();
     Ok(names)
+}
+
+/// How a command reads an agent's settings.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Loading {
+    /// With the keys a Mac keeps in the Keychain.
+    Keys,
+    /// Without them, for a command that uses none.
+    NoKeys,
+    /// As `lnk agent delete` removes it: no keys, and its identity may be
+    /// gone.
+    Removal,
+}
+
+impl Loading {
+    fn keys(self) -> bool {
+        self == Loading::Keys
+    }
 }

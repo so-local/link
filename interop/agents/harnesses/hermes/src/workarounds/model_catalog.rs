@@ -1,4 +1,4 @@
-//! Hermes 0.23.0 through 0.23.3 build the ACP model picker synchronously at session/new.
+//! Hermes 0.23.0 through 0.23.6 build the ACP model picker synchronously at session/new.
 //! Its supposedly non-blocking inventory also downloads models.dev on a
 //! cold cache. Use its cache-only inventory path and carry that option
 //! through the registry read; ordinary CLI refresh keeps live discovery.
@@ -228,7 +228,7 @@ assert not _link_local_route("http://127.0.0.1:9/_link/model")
             fixes()
                 .patches
                 .iter()
-                .find(|p| p.path == "agent/auxiliary_client.py")
+                .find(|p| p.path == "agent/auxiliary_openai_url.py")
                 .unwrap()
                 .after
                 .as_str(),

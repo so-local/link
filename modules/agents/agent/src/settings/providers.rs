@@ -72,44 +72,49 @@ pub fn key_vars() -> impl Iterator<Item = &'static str> {
     KEY_VARS.iter().map(|(_, var)| *var)
 }
 
-/// A hosted model's key from the provider's own variable. For an agent
-/// with a hosted model, its provider's variable (so a new key renews it);
-/// for one with a model on this computer, none; for one with no model, the
-/// only one of the three that is set, and an error if several are, since
-/// Link won't pick whom to bill.
-pub fn key_from_env(model: Option<&Model>) -> anyhow::Result<Option<Secret>> {
-    key_in(model, |var| Secret::from_env(var).map(Secret::into_exposed))
+/// A hosted provider's key, set in that provider's own variable.
+pub struct SetKey {
+    /// Its provider, such as `anthropic`.
+    pub provider: &'static str,
+    /// The variable it's set in, such as `ANTHROPIC_API_KEY`.
+    pub var: &'static str,
+    /// The key.
+    pub key: Secret,
 }
 
-pub(super) fn key_in(
-    model: Option<&Model>,
-    get: impl Fn(&str) -> Option<String>,
-) -> anyhow::Result<Option<Secret>> {
-    let set = |var: &str| {
-        get(var)
-            .map(|key| Secret::from(key.trim().to_string()))
-            .filter(|key| !key.is_empty())
-    };
-    if let Some(model) = model {
-        return Ok(KEY_VARS
-            .iter()
-            .find(|(provider, _)| *provider == model.provider)
-            .and_then(|(_, var)| set(var)));
-    }
-    let found: Vec<_> = KEY_VARS
+/// A hosted model's key from its own provider's variable, so a new key
+/// renews it; none for a model on this computer.
+pub fn key_from_env(model: &Model) -> Option<Secret> {
+    key_in(model, env)
+}
+
+/// Every hosted provider's key that is set, in the order of [`KEY_VARS`].
+/// Several are never an error: who to bill is the person's to choose,
+/// when the start asks.
+pub fn keys_from_env() -> Vec<SetKey> {
+    keys_in(env)
+}
+
+fn env(var: &str) -> Option<String> {
+    Secret::from_env(var).map(Secret::into_exposed)
+}
+
+fn set_in(get: &impl Fn(&str) -> Option<String>, var: &str) -> Option<Secret> {
+    get(var)
+        .map(|key| Secret::from(key.trim().to_string()))
+        .filter(|key| !key.is_empty())
+}
+
+pub(super) fn key_in(model: &Model, get: impl Fn(&str) -> Option<String>) -> Option<Secret> {
+    KEY_VARS
         .iter()
-        .filter_map(|(_, var)| set(var).map(|key| (*var, key)))
-        .collect();
-    match found.as_slice() {
-        [] => Ok(None),
-        [(_, key)] => Ok(Some(key.duplicate())),
-        several => bail!(
-            "{} are all set: leave set only the one to use",
-            several
-                .iter()
-                .map(|(var, _)| *var)
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-    }
+        .find(|(provider, _)| *provider == model.provider)
+        .and_then(|(_, var)| set_in(&get, var))
+}
+
+pub(super) fn keys_in(get: impl Fn(&str) -> Option<String>) -> Vec<SetKey> {
+    KEY_VARS
+        .iter()
+        .filter_map(|(provider, var)| set_in(&get, var).map(|key| SetKey { provider, var, key }))
+        .collect()
 }
