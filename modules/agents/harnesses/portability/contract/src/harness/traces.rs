@@ -64,24 +64,42 @@ pub enum Kind {
 pub const OWN: &str = "main";
 
 /// The version that wrote an install's state, as its adapter reads it
-/// (`lnk-<name> written <its home>`), and why Link can't run that state,
-/// when it can't: a state Link can't read is refused before anything is
-/// copied.
+/// (`lnk-<name> written <its home>`), said to the person migrating. Link
+/// migrates a state whatever version wrote it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Written {
     /// As the harness writes it (`2026.9.6`, `46`); none when its state
     /// holds none.
     pub version: Option<String>,
-    /// Why Link can't run it, in words.
-    pub refused: Option<String>,
 }
 
-/// Whether dotted version `a` (`2026.10.1`, `47`) is newer than `b`,
-/// part by part as numbers; a part that isn't a number compares as 0.
-pub fn newer(a: &str, b: &str) -> bool {
-    let parts = |v: &str| -> Vec<u64> { v.split('.').map(|p| p.parse().unwrap_or(0)).collect() };
-    parts(a) > parts(b)
+/// What of a harness's home stays Link's when it's written as the
+/// harness's own install, outside Link (the contract's `native`): an
+/// adapter that declares it answers `lnk-<name> native <home>`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Native {
+    /// Files and folders of its home that are Link's own, relative to the
+    /// home, left out of the install (`.hermes/link.env`).
+    pub leave: Vec<String>,
+}
+
+/// The harness's own program and service for a home outside Link, as
+/// `lnk-<name> native <home>` installed them or, with `--check`, would.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeInstall {
+    /// The harness's own program, absolute.
+    pub program: String,
+    /// Whether the program was installed already, and used as it is.
+    pub reused: bool,
+    /// The service file it runs from, absolute; none when it runs none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
+    /// Why it can't install for that home, in words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
 }
 
 impl Kind {
@@ -181,8 +199,5 @@ mod tests {
             Path::new("/home/me/.otter/work-kit")
         );
         assert_eq!(work.of(home, "1", None), Path::new("/home/me/.otter/work"));
-        assert!(newer("2026.10.1", "2026.9.6"));
-        assert!(!newer("2026.9.6", "2026.9.6"));
-        assert!(newer("47", "46") && !newer("9", "46"));
     }
 }

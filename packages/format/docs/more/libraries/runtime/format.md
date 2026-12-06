@@ -331,11 +331,12 @@ steps to the inner one's.
 ### Across module calls
 
 A module that runs another through `link_core::lnk()` needs nothing
-more for its report to hold the other's steps. The inner run, failing,
-leaves its trace in a private folder under `~/.lnk/data/logs` that
-`LNK_INNER` names, and the outer report, if it fails too, takes the
-latest one under its own steps, each marked with the command it came
-from.
+more for its report to say why the other failed. The inner run, failing,
+leaves its report's words and trace in a private folder under
+`~/.lnk/data/logs` that `LNK_INNER` names. The outer run takes the
+latest where `child_failed` sees the child fail, or when it fails too.
+Its report takes the child's words as its tail, and the child's steps
+under its own. A command passing on a child's failing exit hands them up.
 
 ### The record
 
@@ -352,9 +353,9 @@ user error do not prepare that destination.
 
 A failure writes its record to `~/.lnk/data/logs`: which `lnk`, the
 platform, the command as typed, when, and the report with its trace, as
-private JSON. Only a report that is Link's own fault
-writes one: a panic, a report made a bug, or an error no command wrote
-a report for. Its last lines name the record and ask the person to report it,
+private JSON. Only a report that is Link's own fault writes one: a
+panic, a report made a bug, or an error no command wrote a report or a
+next step for. Its last lines name the record and ask the person to report it,
 after a context line of the version, platform, command and the place in
 the code that made it. A machine keeps its newest 20 records, and
 one that can't be written never fails the command.

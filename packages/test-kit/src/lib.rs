@@ -23,6 +23,8 @@ pub mod programs;
 pub mod recording;
 pub mod release;
 pub mod temp;
+#[cfg(unix)]
+pub mod terminal;
 pub mod users;
 pub mod wait;
 

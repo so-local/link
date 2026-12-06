@@ -53,7 +53,7 @@ async fn world_pausing(root: &TempDir, pause: std::time::Duration) -> u16 {
         &agent,
         &Config {
             model: Model {
-                provider: "openai".into(),
+                provider: "openrouter".into(),
                 name: Some("fake".into()),
                 base_url: Some(format!("http://127.0.0.1:{port}/v1")),
                 ..Model::default()

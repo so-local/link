@@ -40,10 +40,13 @@ impl Trace {
         }
     }
 
-    /// `err`'s chain, each link that came through [`Within`] with its place.
+    /// `err`'s chain, each link that came through [`Within`] with its place;
+    /// a child's report it carries ([`crate::inner::Inner`]) is the child's
+    /// own steps, which [`crate::Report::with_inner`] adds.
     pub fn of(err: &anyhow::Error) -> Self {
         let steps = err
             .chain()
+            .filter(|cause| !cause.is::<crate::inner::Inner>())
             .map(|cause| match cause.downcast_ref::<Within>() {
                 Some(w) => Step {
                     what: w.what.clone(),

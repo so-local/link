@@ -9,7 +9,8 @@
 # so-local/link-releases repo. Signed public releases run only in the
 # canonical source repository: QA mirrors and forks never enter the
 # signing flow. Link's agents, each folder of agents/readymade/ packed into
-# link-<agent>.tar.gz by the bundle before its seal, go on the same release.
+# link-<agent>.tar.gz by the bundle before its seal, go on their own
+# release of so-local/link-agents, with the signed SHA256SUMS.
 # Users install with
 #   curl -fsSL https://local.link/install.sh | sh
 # and update with `lnk upgrade`, which installs only signed releases.
@@ -38,6 +39,7 @@ permissions:
 
 env:
   RELEASES_REPO: so-local/link-releases
+  AGENTS_REPO: so-local/link-agents
 
 jobs:
   check:
@@ -115,7 +117,22 @@ jobs:
             exit 1
           }
           ls -l "$dist"
+          # Readymade agents (link-<agent>.tar.gz) go on their own
+          # repository with the signed sums that prove them; Link's
+          # programs (lnk-*) and the rest go on Link's releases.
+          agents=() programs=()
+          for file in "$dist"/*; do
+            case ${file##*/} in
+              link-*.tar.gz) agents+=("$file") ;;
+              *) programs+=("$file") ;;
+            esac
+          done
+          [ "${#agents[@]}" -gt 0 ] || { echo "the bundle holds no readymade agent" >&2; exit 1; }
           gh release create "v$VERSION" -R "$RELEASES_REPO" --latest \
             --title "lnk v$VERSION" \
             --notes "Install or update: \`curl -fsSL https://local.link/install.sh | sh\` (or \`lnk upgrade\`). Signed by Link's signer. Built from $GITHUB_REPOSITORY@$GITHUB_SHA." \
-            "$dist"/*
+            "${programs[@]}"
+          gh release create "v$VERSION" -R "$AGENTS_REPO" --latest \
+            --title "Readymade agents v$VERSION" \
+            --notes "Import one: \`lnk archive import link-<agent>.tar.gz\`. Signed by Link's signer in SHA256SUMS. Built from $GITHUB_REPOSITORY@$GITHUB_SHA." \
+            "${agents[@]}" "$dist/SHA256SUMS" "$dist/SHA256SUMS.sig"

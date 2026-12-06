@@ -124,7 +124,7 @@ fn folder(world: &World) -> std::path::PathBuf {
 
 #[tokio::test]
 async fn an_image_and_a_document_reach_the_model() {
-    let world = world("reach", "openai").await;
+    let world = world("reach", "openrouter").await;
     let answer = send(
         &world,
         vec![
@@ -207,7 +207,7 @@ async fn a_model_that_takes_none_is_told_what_was_left_out() {
 
 #[tokio::test]
 async fn what_isnt_taken_is_refused_and_says_why() {
-    let world = world("refused", "openai").await;
+    let world = world("refused", "openrouter").await;
     for (blocks, why) in [
         (
             vec![ContentBlock::ResourceLink(ResourceLink::new(
@@ -240,7 +240,7 @@ async fn what_isnt_taken_is_refused_and_says_why() {
 #[tokio::test]
 async fn a_connections_photo_reaches_the_model() {
     use base64::Engine;
-    let world = world("connection", "openai").await;
+    let world = world("connection", "openrouter").await;
     let bridge = link_connection_contract::Bridge {
         endpoint: world.endpoint.clone(),
         key: "the-key".to_string().into(),

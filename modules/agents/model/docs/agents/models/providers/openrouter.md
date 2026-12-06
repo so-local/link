@@ -87,7 +87,7 @@ key, starting `sk-or-v1-`, goes in `Authorization` as a bearer token.
 ### Harnesses on OpenRouter
 
 Every harness Local Link starts fresh takes OpenRouter models, as
-[Compare Harnesses](../../../../../../../interop/agents/harnesses/docs/agents/harnesses/compare.md)
+[Compare Harnesses](../../../../../../../interop/agents/harnesses/docs/agents/harnesses/adapters/compare.md)
 shows. A model on this computer can fall back to a hosted model on
 OpenRouter, as
 [Switch Models](../../../../../agent/docs/agents/models/agent/README.md#local-primary)

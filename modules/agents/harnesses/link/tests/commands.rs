@@ -107,8 +107,9 @@ fn folder(world: &World) -> std::path::PathBuf {
 }
 
 /// Every message's text the model was sent in its `n`th request.
+/// The conversation of the `n`th request, OpenAI's Responses input.
 fn sent(world: &World, n: usize) -> String {
-    world.asked.lock().unwrap()[n]["messages"].to_string()
+    world.asked.lock().unwrap()[n]["input"].to_string()
 }
 
 #[tokio::test]
@@ -587,7 +588,7 @@ async fn the_owner_runs_skills_by_name() {
         }
     );
     // The model knows the repository's, by their paths.
-    let system = world.asked.lock().unwrap()[0]["messages"][0]["content"].to_string();
+    let system = world.asked.lock().unwrap()[0]["instructions"].to_string();
     assert!(
         system.contains("- review: review it. (.agents/skills/review/SKILL.md)"),
         "{system}"

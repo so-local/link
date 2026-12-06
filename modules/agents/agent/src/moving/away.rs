@@ -233,9 +233,10 @@ pub fn move_to(
         .is_some_and(|m| m.is_local());
     let key = match () {
         () if hosted_target.is_none() && from.is_none() && to != Dest::Here && local_model => {
-            match settings::key_from_env(None)? {
-                Some(key) => Some(key),
-                None => {
+            match settings::keys_from_env().as_slice() {
+                [set] => Some(set.key.duplicate()),
+                several @ [_, _, ..] => Some(crate::model::pick_key(out, &name, several)?),
+                [] => {
                     if !out.can_ask() {
                         return Err(Report::error(sentence!(
                             "Your agent uses a model on this computer, which a box can't reach."

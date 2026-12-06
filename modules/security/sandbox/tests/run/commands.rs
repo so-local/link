@@ -25,6 +25,34 @@ fn a_workloads_launch_arguments_are_passed_unchanged() {
     }
 }
 
+/// The README's `lnk sandbox run --commands.toolchains shell --files.write
+/// . -- bash`, typed in the home folder, asks to write the home folder
+/// itself: refused as the person's to change, naming the folder to write
+/// instead, and never a bug's footer offering `lnk issue create`.
+#[test]
+fn writing_the_home_folder_itself_is_refused_with_a_next_step() {
+    let world = World::new("home-itself");
+    let output = world
+        .lnk(&[
+            "run",
+            "--commands.toolchains",
+            "shell",
+            "--files.write",
+            ".",
+            "--",
+            "/bin/true",
+        ])
+        .current_dir(&world.home)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(3), "{said}");
+    assert!(said.contains("home folder"), "{said}");
+    assert!(said.contains("Next"), "{said}");
+    assert!(!said.contains("Report it"), "{said}");
+    assert!(!said.contains(".rs:"), "{said}");
+}
+
 /// A folder it writes that isn't there is made as it starts, so what
 /// the program writes there stays, as an environment's first stage
 /// writing `~/app` needs.

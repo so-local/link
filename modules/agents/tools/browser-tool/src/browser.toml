@@ -45,7 +45,8 @@ height = 800
 
 # The oldest Chromium major version the browser starts. An older one is
 # refused by name, as its known holes stay open: Chromium runs without
-# its own sandbox on Linux, so Link's sandbox is the only wall.
+# its own sandbox on Linux, so Link's sandbox is the only wall, and on
+# macOS without Link's, so its own is.
 minimum_major = 120
 
 # The most bytes of what a page wrote that one note holds: a dialog's
@@ -102,15 +103,53 @@ quiet = [
   "--dns-prefetch-disable",
 ]
 
+# Chromium's flags that keep every page's traffic in its proxy, whatever
+# wall it's in: WebRTC sends no UDP, which no proxy carries, and nothing
+# speaks QUIC, so WebTransport and HTTP/3 never leave beside it. Beside
+# Chromium's own sandbox (macOS) the proxy is the only rule a page's
+# traffic meets, so a way around it would be a way out.
+proxied = [
+  "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+  "--disable-quic",
+]
+
 # Which addresses skip the browser's proxy, Chromium's
-# `--proxy-bypass-list`. By itself Chromium skips the proxy for loopback
-# and link-local addresses, and a link-local address is where a cloud's
-# metadata service answers. `<-loopback>` drops that rule, and the
-# loopback addresses named after it skip the proxy again, to meet the
-# sandbox's wall, which opens only the ports `--private-host` names. A
-# link-local address goes to the sandbox's proxy, which refuses it and
-# pauses the browser's network at a metadata service's.
+# `--proxy-bypass-list`, inside Link's sandbox (Linux). By itself Chromium
+# skips the proxy for loopback and link-local addresses, and a
+# link-local address is where a cloud's metadata service answers.
+# `<-loopback>` drops that rule, and the loopback addresses named after it
+# skip the proxy again, to meet the sandbox's wall, which opens only the
+# ports `--private-host` names. A link-local address goes to the
+# sandbox's proxy, which refuses it and pauses the browser's network at a
+# metadata service's.
 proxy_bypass = "<-loopback>;localhost;*.localhost;127.0.0.1/8;[::1]"
+
+# Beside Chromium's own sandbox (macOS) no wall holds this machine's
+# ports, so only each port `--private-host` names skips the proxy, under
+# each of `loopback_names` (`localhost:3000`, `127.0.0.1:3000`,
+# `[::1]:3000`). Every other loopback or link-local address goes to the
+# proxy, which refuses it.
+own_wall_bypass = "<-loopback>"
+loopback_names = ["localhost", "127.0.0.1", "[::1]"]
+
+# The variables Chromium and its proxy keep beside Chromium's own sandbox
+# (macOS), where no sandbox clears the rest: the tool's other variables,
+# whatever its caller gave it, stay with the tool. The proxy finds Link's
+# settings from HOME.
+kept = ["PATH", "HOME"]
+
+# The name the browser's proxy goes by beside Chromium's own sandbox, as
+# its log and its pauses name it (`lnk sandbox list --paused`, `lnk
+# sandbox start <name>`): `{pid}` is the tool's process, so each running
+# tool's browser has its own. In Link's sandbox the proxy is `lnk sandbox
+# run`'s, `run-<pid>`.
+proxy_name = "browser-{pid}"
+
+# Beside Chromium's own sandbox, its proxy asks for the run's password,
+# which the tool gives once per request, remembering this many requests;
+# a second challenge of the same request is refused, so a wrong password
+# fails a page rather than asking forever.
+challenges_kept = 256
 
 # What Chromium writes on the line that says why it stopped, which a
 # startup failure names before a crash's stack and registers bury it.

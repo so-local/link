@@ -438,12 +438,11 @@ async fn write_event<S: AsyncWrite + Unpin>(
 fn asked(model: &chat::client::Model, prompt: &chat::Prompt) -> Option<super::context::Asked> {
     use link_model_contract::context::Api;
     let name = model.name.as_deref().unwrap_or_default();
-    let (api, body) = match model.provider == "anthropic" {
-        true => (Api::Anthropic, chat::client::anthropic_body(name, prompt)),
-        false => (
-            Api::Chat,
-            chat::client::openai_body(name, &model.provider, prompt),
-        ),
+    let api = chat::client::api(&model.provider);
+    let body = match api {
+        Api::Anthropic => chat::client::anthropic_body(name, prompt),
+        Api::Responses => chat::client::responses_body(name, prompt),
+        _ => chat::client::openai_body(name, &model.provider, prompt),
     };
     let mut asked = super::context::Asked::of(api, &body, prompt.chat)?;
     // The instructions as composed, in place of their one part, where

@@ -1,0 +1,39 @@
+# Where the sandbox looks for bubblewrap (`bwrap`), in order, and who may
+# own each. Never on PATH: another program may have put a folder of its
+# own first there, and the sandbox would run its `bwrap`. A place is taken
+# only when its program, each link on the way to it and every folder it
+# passes through are owned by `owners` and written by no one else (a
+# folder others write passes only with its sticky bit, as /nix/store has).
+#
+# `root`: the system's package manager's places, root's alone.
+# `root-or-you`: also yours, as Link's own programs in ~/.lnk/exec are;
+# never another user's.
+
+# The system's packages (apt, dnf, pacman).
+[[places]]
+path = "/usr/bin/bwrap"
+owners = "root"
+
+[[places]]
+path = "/bin/bwrap"
+owners = "root"
+
+# Built from source or installed by hand, as root.
+[[places]]
+path = "/usr/local/bin/bwrap"
+owners = "root"
+
+# NixOS's system packages.
+[[places]]
+path = "/run/current-system/sw/bin/bwrap"
+owners = "root"
+
+# Nix's multi-user install, its default profile.
+[[places]]
+path = "/nix/var/nix/profiles/default/bin/bwrap"
+owners = "root"
+
+# Homebrew on Linux, whose prefix belongs to the user who installed it.
+[[places]]
+path = "/home/linuxbrew/.linuxbrew/bin/bwrap"
+owners = "root-or-you"

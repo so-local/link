@@ -1,0 +1,40 @@
+schema = 1
+
+[defines.CODEX_HOME]
+type = "string"
+description = "Codex's own folder, which Link sets in the harness's launch to its folder in the harness's home, never the owner's `~/.codex`"
+
+[[uses]]
+name = "LNK_AGENT"
+access = ["read"]
+context = "runtime"
+
+[[uses]]
+name = "LNK_FILES"
+access = ["read"]
+context = "runtime"
+
+[[uses]]
+name = "CODEX_HOME"
+access = ["forward"]
+context = "runtime"
+
+[[uses]]
+name = "LNK_MODEL_CREDENTIAL"
+access = ["set", "forward"]
+context = "runtime"
+
+[[uses]]
+name = "PATH"
+access = ["set", "forward"]
+context = "runtime"
+
+[[uses]]
+name = "npm_config_cache"
+access = ["set", "forward"]
+context = "runtime"
+
+[[uses]]
+name = "npm_config_update_notifier"
+access = ["set", "forward"]
+context = "runtime"

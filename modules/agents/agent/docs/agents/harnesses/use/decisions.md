@@ -56,11 +56,11 @@ contract, so agent management can select a harness without depending on
 its private layout. The published adapters are separate workspace owners;
 their security and runtime pages describe what each needs.
 
-### Why does Link come with OpenClaw, Hermes and DeepSeek Harness?
+### Why does Link come with OpenClaw, Hermes, DeepSeek Harness, Claude Code and Codex?
 
-So that the personal harness adapters are available with Link: `lnk agent harness set hermes`
+So that the personal and coding harness adapters are available with Link: `lnk agent harness set hermes`
 works with nothing to add or trust first. Link's release builds the
-three adapters from their workspace packages, at the core's version, and signs
+five adapters from their workspace packages, at the core's version, and signs
 them with Link's key, as it does its own modules; [`lnk upgrade`](../../../../../../../docs/more/modules/guide.md#upgrade) updates
 them with Link.
 

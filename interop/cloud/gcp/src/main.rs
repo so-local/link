@@ -105,6 +105,15 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
         }
         _ => {}
     }
+    // Every other command is gcloud's: installed first when it's missing.
+    install::ensure(out).map_err(|err| {
+        Report::error(sentence!("Gcloud, Google Cloud's CLI, didn't install.")).why(
+            link_format::prose!(
+                "Boxes need it: {}. https://cloud.google.com/sdk/docs/install installs it by hand.",
+                Foreign::new(&format!("{err:#}"))
+            ),
+        )
+    })?;
     let gcp = cli::Gcp::new(&request.account, request.place.as_deref())?;
     let id = || request.id.as_deref().within("no box id in the request");
     let bucket = || request.bucket.as_deref().within("no bucket in the request");

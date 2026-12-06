@@ -19,6 +19,23 @@ pub fn openai_url(model: &Model) -> anyhow::Result<String> {
     Ok(format!("{}/chat/completions", openai_base(model)?))
 }
 
+/// `{base}/responses`: OpenAI's Responses API, the only one its current
+/// models take tools through.
+pub fn responses_url(model: &Model) -> anyhow::Result<String> {
+    Ok(format!("{}/responses", openai_base(model)?))
+}
+
+/// The API `provider` is asked on: Anthropic's Messages, OpenAI's
+/// Responses, and Chat Completions for every other, which OpenRouter and
+/// the runtimes here speak.
+pub fn api(provider: &str) -> Api {
+    match provider {
+        "anthropic" => Api::Anthropic,
+        "openai" => Api::Responses,
+        _ => Api::Chat,
+    }
+}
+
 /// Where the provider lists its models, `/v1/models` on every one, as
 /// Link's proxy passes it: Anthropic's a thousand at once, its most.
 pub fn models_url(model: &Model) -> anyhow::Result<String> {
@@ -201,8 +218,8 @@ fn or_nothing(text: &str) -> &str {
 }
 
 pub fn openai_body(name: &str, provider: &str, prompt: &Prompt) -> Value {
-    // Only these take images and documents through Link.
-    let takes = matches!(provider, "openai" | "openrouter");
+    // Only it takes images and documents through Link here.
+    let takes = provider == "openrouter";
     let mut all = Vec::new();
     if !prompt.system.is_empty() {
         all.push(json!({"role": "system", "content": prompt.system}));
@@ -269,12 +286,9 @@ pub fn openai_body(name: &str, provider: &str, prompt: &Prompt) -> Value {
             body["tool_choice"] = json!("none");
         }
     }
-    // The longest answer, by the name each provider gives it.
+    // The longest answer.
     if prompt.answer > 0 {
-        match provider {
-            "openai" => body["max_completion_tokens"] = json!(prompt.answer),
-            _ => body["max_tokens"] = json!(prompt.answer),
-        }
+        body["max_tokens"] = json!(prompt.answer);
     }
     if provider == "openrouter" {
         // Its cost in the usage.
@@ -290,10 +304,121 @@ pub fn openai_body(name: &str, provider: &str, prompt: &Prompt) -> Value {
             _ => body["reasoning_effort"] = json!(effort),
         }
     }
-    if prompt.fast && super::super::offers_fast(provider, name) {
+    body
+}
+
+/// OpenAI's Responses request, kept by no one but Link (`store` false):
+/// each turn sends the whole conversation, a call and its answer as
+/// items of their own. OpenAI's current models take tools only here,
+/// and think at least a little: off asks for the least, `low`.
+pub fn responses_body(name: &str, prompt: &Prompt) -> Value {
+    let mut input = Vec::new();
+    for m in prompt.messages {
+        for a in &m.answers {
+            let text = match a.failed {
+                true => format!("It failed: {}", a.text),
+                false => a.text.clone(),
+            };
+            input.push(json!({"type": "function_call_output", "call_id": a.call, "output": text}));
+        }
+        // An answer's output takes text only: its images and documents
+        // go in the message after it, before the message's own.
+        let parts: Vec<&Media> = m
+            .answers
+            .iter()
+            .flat_map(|a| &a.parts)
+            .chain(&m.parts)
+            .collect();
+        if !parts.is_empty() || !m.text.is_empty() || (m.answers.is_empty() && m.calls.is_empty()) {
+            input.push(responses_message(&m.role, &parts, &m.text));
+        }
+        for c in &m.calls {
+            let arguments = match &c.arguments {
+                Value::Object(_) => c.arguments.to_string(),
+                _ => "{}".into(),
+            };
+            input.push(
+                json!({"type": "function_call", "call_id": c.id, "name": c.name,
+                "arguments": arguments}),
+            );
+        }
+    }
+    let mut body = json!({
+        "model": name,
+        "input": input,
+        "stream": true,
+        "store": false,
+    });
+    if !prompt.system.is_empty() {
+        body["instructions"] = json!(prompt.system);
+    }
+    if !prompt.tools.is_empty() {
+        // Not strict: a tool's schema is the tool's own, which OpenAI's
+        // strict mode would refuse unless every property were required.
+        body["tools"] = prompt
+            .tools
+            .iter()
+            .map(|t| {
+                json!({"type": "function", "name": t.name, "description": t.description,
+                    "parameters": t.schema, "strict": false})
+            })
+            .collect();
+        if prompt.no_calls {
+            body["tool_choice"] = json!("none");
+        }
+    }
+    if prompt.answer > 0 {
+        body["max_output_tokens"] = json!(prompt.answer);
+    }
+    if prompt.thinking.thinks == Thinks::Effort {
+        let effort = match prompt.thinking.level {
+            Thinking::Off => "low",
+            level => level.word(),
+        };
+        body["reasoning"] = json!({"effort": effort});
+    }
+    if prompt.fast && super::super::offers_fast("openai", name) {
         body["service_tier"] = json!("priority");
     }
     body
+}
+
+/// A message as a Responses input item: the model's own as its text,
+/// anyone else's as its parts, then its text. The model's message takes
+/// no images or documents, so its parts go as the lines saying what
+/// they were.
+fn responses_message(role: &str, parts: &[&Media], text: &str) -> Value {
+    if role == "assistant" {
+        let said: Vec<String> = parts
+            .iter()
+            .map(|part| match part.is_text() {
+                true => text_document(part),
+                false => format!("{} ({})", part.named(), part.kind.word()),
+            })
+            .chain((!text.is_empty()).then(|| text.to_string()))
+            .collect();
+        let said = said.join("\n\n");
+        return json!({"role": role, "content": [{"type": "output_text", "text": or_nothing(&said)}]});
+    }
+    let mut content: Vec<Value> = parts.iter().map(|part| responses_part(part)).collect();
+    if !text.is_empty() || content.is_empty() {
+        content.push(json!({"type": "input_text", "text": or_nothing(text)}));
+    }
+    json!({"role": role, "content": content})
+}
+
+/// A part as Responses takes it: an image an `input_image`, a PDF an
+/// `input_file`, each a `data:` URL; a text document its text, under its
+/// name.
+fn responses_part(part: &Media) -> Value {
+    match part.kind {
+        _ if part.is_text() => json!({"type": "input_text", "text": text_document(part)}),
+        Kind::Voice => json!({"type": "input_text", "text": heard(part)}),
+        Kind::Image => json!({"type": "input_image", "image_url": part.data_url()}),
+        Kind::Document => json!({"type": "input_file",
+            "filename": part.name.clone().unwrap_or_else(|| format!("document.{}", part.extension())),
+            "file_data": part.data_url()}),
+    }
 }
 
 /// A message's `parts`, then its `text`: a list of them for a provider

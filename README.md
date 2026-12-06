@@ -78,6 +78,26 @@ lnk agent connect telegram
 lnk agent connect signal
 ```
 
+### Start a Readymade Agent
+
+**Start from an agent made for a job.** Local Link has six
+[readymade agents](agents/docs/agents/readymade/README.md). Your first
+start makes Starter. The other five are files on the agents'
+[latest release](https://github.com/so-local/link-agents/releases/latest):
+`coder`, `researcher`, `fitness-coach`, `personal`, and
+`executive-suite`. Download one, import it, and start it by its name.
+
+```sh
+curl -fsSLO https://github.com/so-local/link-agents/releases/latest/download/link-fitness-coach.tar.gz
+lnk archive import link-fitness-coach.tar.gz
+lnk agent start --agent fitness-coach
+lnk agent chat --agent fitness-coach
+```
+
+Put another agent's name in place of `fitness-coach` to start it.
+[Executive Suite](agents/docs/agents/readymade/executive-suite.md) is a team
+of six, so its page starts it as a team.
+
 ### Share Your Agent
 
 **Share the agents you make, and start the ones your friends make.**
@@ -85,25 +105,14 @@ Anyone who runs Local Link can make an agent, and anyone who makes one
 can [share it](modules/agents/agent/docs/agents/share/README.md) as one
 [archive](modules/tooling/archive/docs/tooling/archive/README.md) file.
 Whoever imports it checks every file before it lands and gets an agent
-of their own, while your secrets stay with you. Start from one of
-the six [readymade agents](agents/README.md), or from one your
-community shared.
+of their own, while your secrets stay with you. Import a friend's file
+as you import a readymade agent.
 
 To share an agent, stop it and export it as one file.
 
 ```sh
 lnk agent stop
-lnk archive export --select agent.main
-```
-
-To start an agent someone shared with you, import its file and start it.
-A readymade agent's file is on the
-[latest release](https://github.com/so-local/link-releases/releases/latest)
-as `link-<name>.tar.gz`: run this where you saved it.
-
-```sh
-lnk archive import link-fitness-coach.tar.gz
-lnk agent start --agent fitness-coach
+lnk archive export --select agent.starter
 ```
 
 ### Use Link Harness
@@ -149,13 +158,16 @@ lnk agent create work --on gcp-1
 **Bring an agent you already use under Local Link.**
 [Migrate an existing agent](modules/agents/agent/docs/agents/migrate/README.md)
 from OpenClaw, Hermes, or DeepSeek, then manage it through the same
-[agent commands](modules/agents/agent/docs/agents/README.md). The
-original keeps working until you choose to remove it.
+[agent commands](modules/agents/agent/docs/agents/README.md). Migration
+copies the original's files and changes none of them. Migration also turns
+the original's background service off, so the original and the migrated
+agent never both answer one bot. `lnk agent delete <name>` deletes the
+migrated agent and turns the original's service back on.
 
 ```sh
-lnk agent migrate --harness openclaw
-lnk agent migrate --harness hermes
-lnk agent migrate --harness deepseek
+lnk agent migrate --from openclaw
+lnk agent migrate --from hermes
+lnk agent migrate --from deepseek
 ```
 
 ### Change Your Harness
@@ -227,8 +239,10 @@ lnk box ssh
 **Verified backups and restores.**
 [Back up your folders](modules/storage/storage/docs/services/storage/README.md)
 to cloud storage, verify each copy, and restore files when you need them.
-Create a bucket, then push a folder to copy it up to your cloud. Pull it
-later to get the files back onto your computer, each one checked.
+Create a bucket, then push a folder of Link Drive, `~/Link/Drive`, to copy
+it up to your cloud. A path starts in Link Drive, so `photos/2019` is
+`~/Link/Drive/photos/2019`. Pull it later to get the files back onto your
+computer, each one checked.
 
 ```sh
 lnk storage create aws
@@ -250,11 +264,14 @@ nothing in a sandbox can read or change.
 
 **Every agent starts in the sandbox, whichever harness runs it.**
 [Permissions](modules/agents/agent/docs/tooling/sandbox/permissions/README.md)
-say what your agent may reach beyond its own folder. Grant a host or a
-folder when the agent needs one, and take it back the same way.
+say what your agent may reach beyond its own folder. Starter reaches
+every web host from its first start. Grant an endpoint beyond the web,
+such as GitHub over SSH, or a folder when the agent needs one, and take
+it back the same way.
 
 ```sh
-lnk agent permission add --internet.hosts api.github.com
+lnk agent permission add --internet.tcp github.com:22
+lnk agent permission remove --internet.tcp github.com:22
 ```
 
 ### Sandbox Any Program

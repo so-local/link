@@ -536,7 +536,16 @@ pub fn run_lnk(ip: &str, staged: bool, args: &[String]) -> anyhow::Result<ExitSt
     } else {
         String::new()
     };
-    let mut remote = vec![format!("{network}{follows}\"$HOME/.lnk/exec/bin/lnk\"")];
+    // Run for another command's own: the box's run leaves what it says
+    // when it fails in a folder there, which this run hands up to it.
+    let inner = link_format::inner::leaves().then(inner_there);
+    let handing = inner
+        .as_deref()
+        .map(|dir| format!("{}=\"$HOME/{dir}\" ", link_format::HAND_UP))
+        .unwrap_or_default();
+    let mut remote = vec![format!(
+        "{network}{follows}{handing}\"$HOME/.lnk/exec/bin/lnk\""
+    )];
     remote.extend(args.iter().map(|a| crate::setup::quote(a)));
     let mut options: Vec<String> = match shared(ip) {
         Shared::Open(options) => options,
@@ -551,9 +560,45 @@ pub fn run_lnk(ip: &str, staged: bool, args: &[String]) -> anyhow::Result<ExitSt
     let options: Vec<&str> = options.iter().map(String::as_str).collect();
     let mut command = command(ip, &options)?;
     command.arg(remote.join(" "));
-    match terminal {
+    let status = match terminal {
         true => command.status().within("running ssh"),
         false => shown(command, None),
+    }?;
+    // A run that ended well left nothing there: only a failure asks again.
+    if let Some(dir) = inner.filter(|_| !status.success()) {
+        hand_up(ip, &dir);
+    }
+    Ok(status)
+}
+
+/// The folder on a box, from its home, where an `lnk` run there for
+/// another command's own leaves what it says when it fails: this run's
+/// own, by its process and time.
+fn inner_there() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let records = link_files::layout::Hidden::Logs.at_default(std::path::Path::new(".lnk"));
+    format!(
+        "{}/inner/box-run-{}-{nanos}",
+        records.display(),
+        std::process::id()
+    )
+}
+
+/// What the box's run that failed left in `dir` there, the latest, handed
+/// up to the command that ran this one, and `dir` removed. Never fails
+/// the run: a box that doesn't answer leaves only its exit.
+fn hand_up(ip: &str, dir: &str) {
+    let script = format!(
+        "d=\"$HOME/{dir}\"\nf=$(ls \"$d\"/*.json 2>/dev/null | tail -n 1)\n\
+         [ -n \"$f\" ] && cat \"$f\"\nrm -rf \"$d\"\n"
+    );
+    let Ok(left) = script_output(ip, &script) else {
+        return;
+    };
+    if let Some(inner) = link_format::inner::Inner::read(left.trim()) {
+        link_format::inner::leave(&inner);
     }
 }
 

@@ -18,12 +18,23 @@ pub struct Reply {
 }
 
 impl Reply {
-    /// Takes in one streamed event; the text it adds, if any.
-    pub fn take(&mut self, event: &Value, anthropic: bool) -> anyhow::Result<Option<String>> {
-        if let Some(why) = event["error"]["message"].as_str() {
+    /// Takes in one streamed event of `api`'s; the text it adds, if any.
+    pub fn take(&mut self, event: &Value, api: Api) -> anyhow::Result<Option<String>> {
+        // Its error: Responses' own event names it at its top, and a
+        // failed response in the response.
+        let failed = [
+            &event["error"]["message"],
+            &event["response"]["error"]["message"],
+        ]
+        .into_iter()
+        .chain((event["type"] == "error").then_some(&event["message"]))
+        .find_map(Value::as_str);
+        if let Some(why) = failed {
             bail!("the model failed: {}", link_format::clean(why));
         }
-        let piece = if anthropic {
+        let piece = if api == Api::Responses {
+            self.responses_event(event)
+        } else if api == Api::Anthropic {
             match event["type"].as_str() {
                 Some("message_start") => {
                     let message = &event["message"];
@@ -119,11 +130,74 @@ impl Reply {
         }))
     }
 
-    /// Takes in a whole answer, not streamed.
-    pub fn whole(&mut self, body: &Value, anthropic: bool) {
+    /// One of Responses' streamed events: its text, its calls by their
+    /// place in its output, and its usage once it's done.
+    fn responses_event<'a>(&mut self, event: &'a Value) -> Option<&'a str> {
+        let index = event["output_index"].as_u64().unwrap_or(0);
+        match event["type"].as_str() {
+            Some("response.created") => {
+                let response = &event["response"];
+                self.id = response["id"].as_str().map(str::to_string);
+                self.model = response["model"].as_str().map(str::to_string);
+                None
+            }
+            Some("response.output_text.delta") => event["delta"].as_str(),
+            Some("response.output_item.added" | "response.output_item.done")
+                if event["item"]["type"] == "function_call" =>
+            {
+                let item = &event["item"];
+                let call = self.calls.entry(index).or_default();
+                call.0 = item["call_id"].as_str().unwrap_or_default().to_string();
+                call.1 = item["name"].as_str().unwrap_or_default().to_string();
+                // Done, its arguments whole, in place of their pieces.
+                if let Some(arguments) = item["arguments"].as_str().filter(|a| !a.is_empty()) {
+                    call.2 = arguments.to_string();
+                }
+                None
+            }
+            Some("response.function_call_arguments.delta") => {
+                let call = self.calls.entry(index).or_default();
+                call.2.push_str(event["delta"].as_str().unwrap_or_default());
+                None
+            }
+            Some("response.completed" | "response.incomplete") => {
+                let response = &event["response"];
+                self.model = response["model"]
+                    .as_str()
+                    .map(str::to_string)
+                    .or(self.model.take());
+                self.responses_usage(&response["usage"]);
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// Takes in a whole answer of `api`'s, not streamed.
+    pub fn whole(&mut self, body: &Value, api: Api) {
         self.id = body["id"].as_str().map(str::to_string);
         self.model = body["model"].as_str().map(str::to_string);
-        if anthropic {
+        if api == Api::Responses {
+            let items = body["output"].as_array().into_iter().flatten();
+            for (n, item) in items.enumerate() {
+                match item["type"].as_str() {
+                    Some("message") => {
+                        for part in item["content"].as_array().into_iter().flatten() {
+                            self.text
+                                .push_str(part["text"].as_str().unwrap_or_default());
+                        }
+                    }
+                    Some("function_call") => {
+                        let id = item["call_id"].as_str().unwrap_or_default().to_string();
+                        let name = item["name"].as_str().unwrap_or_default().to_string();
+                        let arguments = item["arguments"].as_str().unwrap_or_default().to_string();
+                        self.calls.insert(n as u64, (id, name, arguments));
+                    }
+                    _ => {}
+                }
+            }
+            self.responses_usage(&body["usage"]);
+        } else if api == Api::Anthropic {
             let blocks = body["content"].as_array().into_iter().flatten();
             for (n, block) in blocks.enumerate() {
                 match block["type"].as_str() {
@@ -188,6 +262,20 @@ impl Reply {
             self.tokens.cached = read;
         }
         if let Some(output) = count("output_tokens") {
+            self.tokens.output = output;
+        }
+    }
+
+    /// Responses counts its cached tokens among `input_tokens`, as Chat
+    /// Completions does.
+    fn responses_usage(&mut self, usage: &Value) {
+        if let Some(input) = usage["input_tokens"].as_u64() {
+            self.tokens.input = input;
+            self.tokens.cached = usage["input_tokens_details"]["cached_tokens"]
+                .as_u64()
+                .unwrap_or(0);
+        }
+        if let Some(output) = usage["output_tokens"].as_u64() {
             self.tokens.output = output;
         }
     }

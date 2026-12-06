@@ -1,0 +1,85 @@
+[package]
+authors.workspace = true
+name = "link-codex"
+description = "The Codex adapter, `lnk-codex`: Link installs, sandboxes and runs Codex over its Agent Client Protocol (ACP) adapter"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "lnk-codex"
+path = "src/main.rs"
+
+[dependencies]
+link-sandbox-contract.workspace = true
+anyhow = "1"
+serde_json = { version = "1", features = ["raw_value"] }
+serde = { workspace = true }
+# Codex's config.toml.
+toml.workspace = true
+
+[dependencies.link-harness-contract]
+workspace = true
+
+[dependencies.link-connection-contract]
+workspace = true
+
+[dependencies.link-harness-hub]
+workspace = true
+
+[dependencies.link-core]
+workspace = true
+
+[dev-dependencies]
+link-test-kit.workspace = true
+link-core = { workspace = true}
+# The kit every harness is checked with, from the core.
+link-harness-conformance = { workspace = true }
+
+[build-dependencies]
+anyhow.workspace = true
+link-actions-build.workspace = true
+link-component-build.workspace = true
+
+[build-dependencies.serde_json]
+workspace = true
+
+[lints]
+workspace = true
+
+[dependencies.link-files]
+workspace = true
+
+[dependencies.link-format]
+workspace = true
+
+[dependencies.link-settings]
+workspace = true
+
+[dependencies.link-runtime]
+workspace = true
+
+[dependencies.link-artifact]
+workspace = true
+
+[dependencies.link-secretive]
+workspace = true
+
+[dependencies.link-fetch]
+workspace = true
+
+[dependencies.clap]
+workspace = true
+
+[dependencies.link-spec]
+workspace = true
+
+[lib]
+doctest = false
+
+[dependencies.link-actions]
+workspace = true
+
+[dependencies.link-types]
+workspace = true

@@ -17,7 +17,7 @@ only the CEO and the CFO reach.
 ## Bring Executive Suite In
 
 Download `link-executive-suite.tar.gz` from Local Link's
-[latest release](https://github.com/so-local/link-releases/releases/latest),
+[latest release](https://github.com/so-local/link-agents/releases/latest),
 then import it from the folder you saved it in. One import brings all
 six agents and their team, and nothing starts until you say so.
 

@@ -226,16 +226,11 @@ impl Folders {
     /// `chats` among those written, or `.` beside a folder of
     /// Home's, which it holds.
     pub fn check(&self) -> anyhow::Result<()> {
-        if self.whole() {
-            anyhow::ensure!(
-                self.write
-                    .iter()
-                    .chain(&self.read)
-                    .all(|n| n == WHOLE || seen_collection(n)),
-                "[files] writes \".\", the whole of Home: beside it, name only instructions, \
-                 skills or chats, which are kept in the agent's own folder"
-            );
-        }
+        anyhow::ensure!(
+            self.held_by_whole().is_empty(),
+            "[files] writes \".\", the whole of Home: beside it, name only instructions, \
+             skills or chats, which are kept in the agent's own folder"
+        );
         let mut seen = std::collections::BTreeSet::new();
         for name in self.write.iter().chain(&self.read) {
             anyhow::ensure!(
@@ -274,6 +269,21 @@ impl Folders {
     /// where they aren't kept from it, as by default.
     pub fn writes_notes(&self) -> bool {
         self.writes(layout::INSTRUCTIONS) || !self.read.iter().any(|n| n == layout::INSTRUCTIONS)
+    }
+
+    /// The folders of Home it names beside `.`, which holds them: each
+    /// with whether it's written. None unless it writes the whole of Home.
+    pub fn held_by_whole(&self) -> Vec<(&str, bool)> {
+        if !self.whole() {
+            return Vec::new();
+        }
+        let written = self.write.iter().map(|n| (n, true));
+        let read = self.read.iter().map(|n| (n, false));
+        written
+            .chain(read)
+            .filter(|(n, _)| *n != WHOLE && !seen_collection(n))
+            .map(|(n, write)| (n.as_str(), write))
+            .collect()
     }
 
     /// Whether it writes the whole of Home (`.`).

@@ -232,7 +232,7 @@ fn define(agent: &Settings, which: &str, program: &Path) -> anyhow::Result<Strin
                 display,
                 xauthority: auth,
                 xvfb: None,
-                sandbox: screen_sandbox(&lnk, None),
+                sandbox: screen_sandbox(&lnk),
             };
             std::iter::once(program.display().to_string())
                 .chain(serve.argv())
@@ -246,9 +246,17 @@ fn define(agent: &Settings, which: &str, program: &Path) -> anyhow::Result<Strin
             let profile = profile(agent);
             std::fs::create_dir_all(&profile).within(format!("creating {}", profile.display()))?;
             let sandbox = link_agent::sandbox_file::load(&agent.name)?;
+            // Link's sandbox where it's the browser's wall (Linux); on
+            // macOS Chromium's own is, beside Link's proxy, given none.
+            let sandbox_given = match link_browser_tool_contract::wall::Wall::here().takes_sandbox()
+            {
+                true => screen_sandbox(&lnk),
+                false => Vec::new(),
+            };
             let serve = link_browser_tool_contract::cli::BrowserToolServeArgs {
                 profile,
-                sandbox: screen_sandbox(&lnk, run_file::route(agent)),
+                sandbox: sandbox_given,
+                upstream: run_file::route(agent).map(str::to_string),
                 chromium: browser_program(agent.spec()?.tool("browser").program.as_deref())?,
                 floor: browser_floor(agent)?,
                 internet_host: internet_hosts(&sandbox),
@@ -336,15 +344,12 @@ fn browser_floor(
 }
 
 /// The sandbox a screen starts its program in, after `serve`'s `--`: the
-/// browser's Chromium, out through the agent's route (`upstream`) when it
-/// has one, as `run`'s calls go; the desktop's Xvfb, with no way out.
-fn screen_sandbox(lnk: &str, upstream: Option<&str>) -> Vec<String> {
+/// browser's Chromium on Linux, out through the agent's route when it has
+/// one, which the browser adds itself (`--upstream`), as `run`'s calls go;
+/// the desktop's Xvfb, with no way out.
+fn screen_sandbox(lnk: &str) -> Vec<String> {
     // What it runs, the screen's program names itself.
-    let mut sandbox = vec![lnk.into(), "sandbox".into(), "run".into()];
-    if let Some(upstream) = upstream {
-        sandbox.extend(["--upstream".into(), upstream.into()]);
-    }
-    sandbox
+    vec![lnk.into(), "sandbox".into(), "run".into()]
 }
 
 /// The desktop's display number, kept in `dir` and reserved across the
@@ -737,25 +742,6 @@ mod tests {
         assert!(runs_on("browser", false));
         assert_eq!(runs_here("desktop"), cfg!(target_os = "linux"));
         assert!(runs_here("browser"));
-    }
-
-    /// The browser's sandbox leaves through the agent's route when it has
-    /// one, as `run`'s calls do, and as the sandbox does by default without.
-    #[test]
-    fn the_browser_leaves_through_the_agents_route() {
-        let routed = screen_sandbox("lnk", Some("http://127.0.0.1:3128"));
-        assert_eq!(
-            routed,
-            [
-                "lnk",
-                "sandbox",
-                "run",
-                "--upstream",
-                "http://127.0.0.1:3128"
-            ]
-        );
-        let direct = screen_sandbox("lnk", None);
-        assert_eq!(direct, ["lnk", "sandbox", "run"]);
     }
 
     /// A program the spec names is the one the browser is given, checked

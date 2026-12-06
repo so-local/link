@@ -70,7 +70,9 @@ Link uses the CLI on your PATH, else one [`lnk cloud connect`](../../../../../cl
 when you said yes: AWS's installer from `awscli.amazonaws.com` into
 `~/.lnk/safe/aws` (on Linux, its zip and `install` script; on macOS, its
 package, for the current user only), or Google's archive from
-`dl.google.com` into `~/.lnk/safe/gcp`.
+`dl.google.com` into `~/.lnk/safe/gcp`. Google Cloud's adapter also
+installs gcloud, without asking, when a box command needs it and it's
+missing.
 
 #### How they're fetched
 

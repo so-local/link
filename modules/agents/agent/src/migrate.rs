@@ -1,10 +1,15 @@
-//! `lnk agent migrate`: finds an install of OpenClaw, Hermes or DeepSeek
-//! made outside Link, says the whole plan, and on a yes runs it through
-//! its journal, saying each step as it ends.
+//! `lnk agent migrate`: moves an agent between places, Link and the
+//! installs of OpenClaw, Hermes or DeepSeek made outside it. Each stage
+//! says the whole plan, and on a yes runs it through its journal, saying
+//! each step as it ends; what it left is recorded until --clean.
+
+mod leaving;
+pub(crate) use leaving::come_back;
 
 use link_agent::adapter::Adapter;
 use link_agent::journal::Journal;
 use link_agent::journal::Step;
+use link_agent::migrated::{Kept, Record};
 use link_agent::migrating::{self, Agent, Found, HARNESSES};
 use link_agent::settings::{self, Settings};
 use link_format::{
@@ -12,14 +17,18 @@ use link_format::{
     Version, WithinExt, cmd, prose, sentence,
 };
 
-/// `lnk agent migrate [--harness <name>] [--yes]`, the install's own
-/// agent `named`; its other agents keep their names.
-pub(crate) fn run(
+/// An install of `harness` (else the one found) brought under Link, the
+/// install's own agent `named`; its other agents keep their names. In
+/// `passing`, only the agent `named` (else the install's own) comes, on
+/// its way to another install: no bot handed over, nothing started. The
+/// agents brought in, with what's said once it's done.
+pub(crate) fn bring_in(
     out: &mut Out,
     named: Option<&str>,
     harness: Option<&str>,
     yes: bool,
-) -> Result<Done, Report> {
+    passing: bool,
+) -> Result<(Done, Vec<String>), Report> {
     let home = link_files::try_home_dir()?;
     link_files::try_installation_dir()?;
     let found = found(harness, &home)?;
@@ -30,22 +39,13 @@ pub(crate) fn run(
         .home()
         .map(|p| p.at.under(&home))
         .unwrap_or_default();
-    // A state Link can't read is refused before anything is copied.
+    // Whatever version wrote it, it migrates: said, never refused.
     let mut versions = Vec::new();
     for agent in &found.agents {
         let Some(at) = agent.home().map(|p| p.at.under(&home)) else {
             continue;
         };
-        let written = adapter.written(&at)?;
-        if let Some(why) = written.refused {
-            return Err(Report::error(sentence!(
-                "{} at {} can't be migrated.",
-                Product::new(name),
-                Path::new(&at)
-            ))
-            .why(Sentence::adopt(&why)));
-        }
-        versions.extend(written.version);
+        versions.extend(adapter.written(&at)?.version);
     }
     let members: Vec<&str> = found
         .agents
@@ -71,13 +71,23 @@ pub(crate) fn run(
     )));
     if let Some(version) = versions.first() {
         out.block(Note(sentence!(
-            "Its state was written by version {}, which Link reads.",
+            "Its state was written by version {}.",
             Version::new(version)
         )));
     }
     // Several agents: each named, any left out.
     let mut chosen = vec![true; names.len()];
-    if names.len() > 1 {
+    if passing {
+        let wanted = named
+            .and_then(|n| {
+                found
+                    .agents
+                    .iter()
+                    .position(|a| a.name.as_deref() == Some(n))
+            })
+            .unwrap_or(0);
+        chosen = (0..names.len()).map(|at| at == wanted).collect();
+    } else if names.len() > 1 {
         out.block(Note(sentence!(
             "It holds {} agents, each one of Link's: {}.",
             names.len(),
@@ -195,16 +205,16 @@ pub(crate) fn run(
     }
     if runs.is_empty() {
         out.block(Note(sentence!("Nothing to bring in.")));
-        return Ok(Done::shown());
+        return Ok((Done::shown(), Vec::new()));
     }
-    if !out.ask(Question::confirm(sentence!("Go ahead?"), false).yes(yes))? {
+    if !passing && !out.ask(Question::confirm(sentence!("Go ahead?"), false).yes(yes))? {
         out.block(Note(sentence!("Nothing changed.")));
-        return Ok(Done::shown());
+        return Ok((Done::shown(), Vec::new()));
     }
     let stop = link_secretive::test_var("LNK_TEST_MIGRATE_STOP")
         .and_then(|v| v.to_str().and_then(|v| v.parse::<usize>().ok()));
     let mut said_all = 0;
-    for (_, journal, words) in &mut runs {
+    for (at, journal, words) in &mut runs {
         let plan = journal.clone();
         let agent = journal.agent.clone();
         let mut said = journal.entries.iter().filter(|e| e.done).count();
@@ -231,6 +241,14 @@ pub(crate) fn run(
                     .next(cmd!("lnk agent delete {}", &agent), "clear what it did"),
             );
         }
+        // Finished: what it kept is recorded, for --clean now or later.
+        kept_install(&agent, &found.harness, &found.agents[*at])
+            .save()
+            .within("recording what the migration kept")?;
+    }
+    let brought: Vec<String> = runs.iter().map(|(_, j, _)| j.agent.clone()).collect();
+    if passing {
+        return Ok((Done::shown(), brought));
     }
     let terminal = std::io::IsTerminal::is_terminal(&std::io::stdin());
     let mut done = Done::success(sentence!(
@@ -268,22 +286,70 @@ pub(crate) fn run(
         }
     }
     let first = Name::new("agent", &runs[0].1.agent);
-    Ok(done
-        .next(
+    Ok((
+        done.next(
             cmd!("lnk agent migrate --clean"),
             "remove the original install once it answers, naming every file first",
         )
         .next(
             cmd!("lnk agent harness set link --agent {}", &first),
             "switch it to Link Harness",
-        ))
+        ),
+        brought,
+    ))
+}
+
+/// What bringing agent `from`, of an install of `harness`, in as agent
+/// `agent` kept: the install's own agent keeps the whole install, any
+/// other its own folders, and each its services, off.
+fn kept_install(agent: &str, harness: &str, from: &Agent) -> Record {
+    use link_harness_contract::harness::traces::Kind;
+    let own = from.name.is_none();
+    let places = from
+        .places
+        .iter()
+        .filter(|p| p.kind != Kind::Service)
+        .filter(|p| own || matches!(p.kind, Kind::Agent | Kind::Profile))
+        .map(|p| p.at.clone())
+        .collect();
+    let services = from
+        .places
+        .iter()
+        .filter(|p| p.kind == Kind::Service)
+        .map(|p| p.at.clone())
+        .collect();
+    Record {
+        agent: agent.to_string(),
+        from: harness.to_string(),
+        to: "link".into(),
+        kept: Kept::Install {
+            harness: harness.to_string(),
+            places,
+            services,
+        },
+        written: None,
+    }
 }
 
 /// The one install found here of harness `harness`, or of any Link
 /// migrates when it's none.
 fn found(harness: Option<&str>, home: &std::path::Path) -> Result<Found, Report> {
+    found_among(wanted(harness)?, home)
+}
+
+/// The one install found here of any harness Link migrates but `skip`.
+fn found_except(skip: Option<&str>, home: &std::path::Path) -> Result<Found, Report> {
+    let wanted = HARNESSES
+        .iter()
+        .copied()
+        .filter(|h| Some(*h) != skip)
+        .collect();
+    found_among(wanted, home)
+}
+
+/// The one install found here of harnesses `wanted`.
+fn found_among(wanted: Vec<&str>, home: &std::path::Path) -> Result<Found, Report> {
     let uid = link_service::user_id().unwrap_or_default();
-    let wanted = wanted(harness)?;
     let mut found: Vec<Found> = Vec::new();
     for name in &wanted {
         let adapter = Adapter::find_or_add(name)?;
@@ -301,7 +367,7 @@ fn found(harness: Option<&str>, home: &std::path::Path) -> Result<Found, Report>
     }
 }
 
-/// The harnesses `--harness` allows: the one named, else every one Link
+/// The harnesses `--from` allows: the one named, else every one Link
 /// migrates.
 fn wanted(harness: Option<&str>) -> Result<Vec<&str>, Report> {
     match harness {
@@ -319,7 +385,7 @@ fn wanted(harness: Option<&str>) -> Result<Vec<&str>, Report> {
 fn several(harnesses: &[&str]) -> Report {
     Report::error(sentence!("Found {} here.", and_or(harnesses)))
         .exit(Exit::Usage)
-        .next(cmd!("lnk agent migrate --harness <name>"), "pick one")
+        .next(cmd!("lnk agent migrate --from <harness>"), "pick one")
 }
 
 /// Agent `agent`'s bots, from agent `from` of an install of `harness`,
@@ -358,108 +424,231 @@ fn hand_over(
     }
 }
 
-/// `lnk agent migrate --clean`: the original install of a harness an
-/// agent here was migrated from, every file of it named, then removed on
-/// a yes. Refused while its migration is unfinished, or when no agent
-/// here runs that harness.
-pub(crate) fn clean(out: &mut Out, harness: Option<&str>, yes: bool) -> Result<Done, Report> {
+/// `lnk agent migrate --clean`: each source a finished migration kept,
+/// from its record, every file of it named, then removed on a yes: a
+/// harness's own install, or an agent under Link that moved out. Found
+/// whatever harness its agent runs now. Refused while a migration of
+/// its agent is unfinished.
+pub(crate) fn clean(out: &mut Out, named: Option<&str>, yes: bool) -> Result<Done, Report> {
     let home = link_files::try_home_dir()?;
-    let uid = link_service::user_id().unwrap_or_default();
-    let wanted = wanted(harness)?;
-    let mut installs = Vec::new();
-    for name in &wanted {
-        let adapter = Adapter::find_or_add(name)?;
-        let traces = adapter.traces();
-        if migrating::find(name, &traces, &home, &uid).is_some() {
-            installs.push((name.to_string(), traces));
-        }
-    }
-    let (harness, traces) = match installs.as_slice() {
-        [] => {
-            return Err(Report::error(sentence!(
-                "Found no install of {} here outside Link to clean.",
-                and_or(&wanted)
-            )));
-        }
-        [one] => one.clone(),
-        many => {
-            return Err(several(
-                &many.iter().map(|(h, _)| h.as_str()).collect::<Vec<_>>(),
-            ));
-        }
-    };
-    if let Some(journal) = Journal::of_harness(&harness)? {
-        return Err(Report::error(sentence!(
-            "The migration of {} into {} isn't finished.",
-            Product::new(name_of(&harness)),
-            Name::new("agent", &journal.agent)
-        ))
-        .next(cmd!("lnk agent migrate"), "carry on first"));
-    }
-    let runs: Vec<String> = settings::names()?
+    let records: Vec<Record> = Record::all()?
         .into_iter()
-        .filter(|n| Settings::load_without_keys(n).is_ok_and(|s| s.harness() == harness))
+        .filter(|r| named.is_none_or(|n| r.agent == n))
         .collect();
-    if runs.is_empty() {
-        return Err(Report::error(sentence!(
-            "No agent here runs {}.",
-            Product::new(name_of(&harness))
-        ))
-        .next(cmd!("lnk agent migrate"), "bring it under Link first"));
+    if records.is_empty() {
+        return Err(
+            Report::error(sentence!("No migration here kept anything to clean."))
+                .next(cmd!("lnk agent migrate"), "migrate an agent"),
+        );
     }
-    let mut doomed: Vec<std::path::PathBuf> = Vec::new();
-    for trace in &traces {
-        let at = trace.at(&home, &uid);
-        let kept = at
-            .strip_prefix(&home)
-            .ok()
-            .and_then(|rest| link_files::relative::Relative::new(&rest.to_string_lossy()).ok())
-            .map(|rel| migrating::stopped_places(&home, &rel))
-            .transpose()?
-            .unwrap_or_default();
-        for path in std::iter::once(at).chain(kept) {
-            if path.symlink_metadata().is_ok() && !doomed.iter().any(|d| path.starts_with(d)) {
-                doomed.retain(|d| !d.starts_with(&path));
-                doomed.push(path);
-            }
+    let mut removed = 0;
+    for record in &records {
+        let shown = Name::new("agent", &record.agent);
+        if Journal::load(&record.agent)?.is_some() {
+            out.block(Note(sentence!(
+                "The migration of {} isn't finished: carry it on before cleaning.",
+                &shown
+            )));
+            continue;
         }
+        let goes = match &record.kept {
+            Kept::Install {
+                places, services, ..
+            } => {
+                let mut goes: Vec<std::path::PathBuf> = Vec::new();
+                let kept = services
+                    .iter()
+                    .map(migrating::stopped_service)
+                    .collect::<anyhow::Result<Vec<_>>>()?;
+                for path in places.iter().map(|p| p.under(&home)).chain(kept) {
+                    if path.symlink_metadata().is_ok() && !goes.iter().any(|d| path.starts_with(d))
+                    {
+                        goes.retain(|d| !d.starts_with(&path));
+                        goes.push(path);
+                    }
+                }
+                goes
+            }
+            Kept::Agent => vec![settings::agent_dir(&record.agent)],
+        };
+        let mut table = Table::new(["Goes"], sentence!("Nothing is left of it."));
+        for path in &goes {
+            table.row([Path::new(path)]);
+        }
+        out.now(table);
+        let why = match &record.kept {
+            Kept::Install { harness, .. } => prose!(
+                "{} left {} for {}. This removes what it left.",
+                &shown,
+                Product::new(name_of(harness)),
+                Product::new(name_of(&record.to))
+            ),
+            Kept::Agent => prose!(
+                "{} left Link for {}. This deletes it under Link, its files kept.",
+                &shown,
+                Product::new(name_of(&record.to))
+            ),
+        };
+        let sure = Question::confirm(sentence!("Remove them for good?"), false)
+            .why(why)
+            .yes(yes);
+        if !out.ask(sure)? {
+            out.block(Note(sentence!("Kept what {} left.", &shown)));
+            continue;
+        }
+        match &record.kept {
+            Kept::Install { .. } => {
+                for path in &goes {
+                    let gone = match path.symlink_metadata() {
+                        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(path),
+                        Ok(_) => std::fs::remove_file(path),
+                        Err(_) => Ok(()),
+                    };
+                    gone.within(format!("removing {}", path.display()))?;
+                }
+            }
+            Kept::Agent => leaving::delete_kept(out, &record.agent)?,
+        }
+        record.forget()?;
+        removed += 1;
     }
-    let mut goes = Table::new(["Goes"], sentence!("Nothing is left of it."));
-    for path in &doomed {
-        goes.row([Path::new(path)]);
-    }
-    out.now(goes);
-    let sure = Question::confirm(sentence!("Remove them for good?"), false)
-        .why(prose!(
-            "{} runs under Link now, as {}. This removes the original install.",
-            Product::new(name_of(&harness)),
-            Value::List(runs.iter().map(|n| Name::new("agent", n).into()).collect())
-        ))
-        .yes(yes);
-    if !out.ask(sure)? {
-        out.block(Note(sentence!("Nothing removed.")));
+    if removed == 0 {
         return Ok(Done::shown());
     }
-    for path in &doomed {
-        let removed = match path.symlink_metadata() {
-            Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(path),
-            Ok(_) => std::fs::remove_file(path),
-            Err(_) => Ok(()),
-        };
-        removed.within(format!("removing {}", path.display()))?;
-    }
     Ok(Done::success(sentence!(
-        "Removed the original {}.",
-        Product::new(name_of(&harness))
+        "Removed what {} kept.",
+        Count::new(removed, "migration", "migrations")
     )))
 }
 
+/// Each source a finished migration kept, of agent `named` or of any,
+/// said: whether any was.
+pub(crate) fn remind(out: &mut Out, named: Option<&str>) -> Result<bool, Report> {
+    let home = link_files::try_home_dir()?;
+    let records: Vec<Record> = Record::all()?
+        .into_iter()
+        .filter(|r| named.is_none_or(|n| r.agent == n))
+        .collect();
+    for record in &records {
+        let shown = Name::new("agent", &record.agent);
+        match &record.kept {
+            Kept::Install {
+                harness, places, ..
+            } => {
+                let at = places
+                    .first()
+                    .map(|p| p.under(&home))
+                    .unwrap_or_else(|| home.clone());
+                out.block(Note(sentence!(
+                    "The original {} of {} is kept at {}, with its service off.",
+                    Product::new(name_of(harness)),
+                    &shown,
+                    Path::new(at)
+                )));
+            }
+            Kept::Agent => out.block(Note(sentence!(
+                "{} is kept under Link, stopped, since it left for {}.",
+                &shown,
+                Product::new(name_of(&record.to))
+            ))),
+        }
+    }
+    Ok(!records.is_empty())
+}
+
+/// `lnk agent migrate [--from <place>] [--to <place>]`: the stages from
+/// one place to the other, each run in turn. With no `--from`, the one
+/// install found here outside Link; with no `--to`, Link.
+pub(crate) fn run(
+    out: &mut Out,
+    named: Option<&str>,
+    from: Option<&str>,
+    to: Option<&str>,
+    yes: bool,
+) -> Result<Done, Report> {
+    use migrating::route::{self, Place, Stage};
+    let reminded = remind(out, None)?;
+    let place = |name: &str| {
+        Place::named(name)
+            .map_err(|e| Report::error(Sentence::adopt(&e.to_string())).exit(Exit::Usage))
+    };
+    let to = place(to.unwrap_or("link"))?;
+    let from = match from {
+        Some(from) => place(from)?,
+        None => {
+            let home = link_files::try_home_dir()?;
+            let skip = match &to {
+                Place::Native(h) => Some(h.as_str()),
+                Place::Link => None,
+            };
+            Place::Native(found_except(skip, &home)?.harness)
+        }
+    };
+    let leaving_agent = || -> Result<(String, Settings), Report> {
+        let agent = named.map(str::to_string).unwrap_or_else(|| "main".into());
+        let settings = Settings::load_without_keys(&agent).map_err(|_| {
+            Report::error(sentence!(
+                "There's no agent {} here.",
+                Name::new("agent", &agent)
+            ))
+            .exit(Exit::Usage)
+            .next(cmd!("lnk agent list"), "see your agents")
+        })?;
+        Ok((agent, settings))
+    };
+    let running = match &from {
+        Place::Link => Some(leaving_agent()?.1.harness().to_string()),
+        Place::Native(_) => None,
+    };
+    let stages =
+        route::stages(&from, &to, running.as_deref()).map_err(|refused| match refused {
+            route::Refused::Same(Place::Link) => Report::error(sentence!(
+                "The agent is under Link already: migrate moves it between places."
+            ))
+            .exit(Exit::Usage)
+            .next(
+                cmd!("lnk agent harness set <harness>"),
+                "swap its harness under Link",
+            ),
+            route::Refused::Same(Place::Native(h)) => Report::error(sentence!(
+                "From and to are both {}.",
+                Product::new(name_of(&h))
+            ))
+            .exit(Exit::Usage),
+        })?;
+    let mut done = match stages.as_slice() {
+        [Stage::In { harness }] => bring_in(out, named, Some(harness), yes, false)?.0,
+        [.., Stage::Out { harness: to }] => {
+            let switch = stages.iter().any(|s| matches!(s, Stage::Switch { .. }));
+            match stages.first() {
+                Some(Stage::In { harness: from }) => {
+                    let (_, brought) = bring_in(out, named, Some(from), yes, true)?;
+                    let Some(agent) = brought.first() else {
+                        return Ok(Done::shown());
+                    };
+                    leaving::leave(out, agent, to, switch, Some(from), yes)?
+                }
+                _ => leaving::leave(out, &leaving_agent()?.0, to, switch, None, yes)?,
+            }
+        }
+        _ => unreachable!("every route ends in or out of Link"),
+    };
+    if reminded {
+        done = done.next(
+            cmd!("lnk agent migrate --clean"),
+            "remove what a migration kept, naming every file first",
+        );
+    }
+    Ok(done)
+}
+
 /// How a harness is named to a person.
-fn name_of(harness: &str) -> &str {
+pub(crate) fn name_of(harness: &str) -> &str {
     match harness {
         "openclaw" => "OpenClaw",
         "hermes" => "Hermes",
         "deepseek" => "DeepSeek",
+        "link" => "Local Link",
         other => other,
     }
 }

@@ -14,7 +14,7 @@ description = "Read once by `lnk cloud connect aws`: the login to reuse and its 
 
 [defines.CLOUDSDK_CONFIG]
 type = "string"
-description = "gcloud's own settings, as gcloud reads them: `lnk cloud connect gcp` asks gcloud where its login is."
+description = "gcloud's own settings, as gcloud reads them: Google Cloud's adapter sets it to a folder of Link's for each sign-in and call, and never writes yours."
 
 [defines.LNK_AWS]
 type = "string"
@@ -47,6 +47,11 @@ description = "What `lnk box` runs (tests)."
 [defines.LNK_TEST_BOX_END]
 type = "string"
 description = "Debug builds only: read the disposable-box ending policy from this file instead of `/etc/lnk/end.json`."
+
+[[uses]]
+name = "LNK_HAND_UP"
+access = ["set"]
+context = "runtime"
 
 [[uses]]
 name = "LNK_SUDO"

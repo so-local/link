@@ -291,6 +291,23 @@ fn steps(out: &mut Out) -> anyhow::Result<()> {
     let installed_program = installed_program
         .to_str()
         .expect("the installed keeper program path is text");
+    // Its folder opened to every user first: `install -D` makes a missing
+    // one with the caller's umask, and the sandbox's workers run the
+    // launcher kept beside it.
+    let folder = link_files::layout::SystemRoot::Exec.path();
+    as_root(&[
+        "install",
+        "-d",
+        "-o",
+        "root",
+        "-g",
+        "root",
+        "-m",
+        "755",
+        folder
+            .to_str()
+            .expect("the system program folder's path is text"),
+    ])?;
     as_root(&[
         "install",
         "-D",

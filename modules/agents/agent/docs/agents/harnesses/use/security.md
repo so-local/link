@@ -250,15 +250,15 @@ What a harness's install runs, and where it comes from.
 - Link Harness installs nothing from a third party: each agent runs its
   adapter's own program, as installed, which its sandbox reads (that
   file, not the folder it's in) and can't change.
-- Any other harness, OpenClaw, Hermes and DeepSeek Harness, which Link
-  comes with, or one from outside Link, is installed by its adapter, which
+- Any other harness, OpenClaw, Hermes, DeepSeek Harness, Claude Code and
+  Codex, which Link comes with, or one from outside Link, is installed by its adapter, which
   runs its harness's own installer pinned (the script from the project's
   repository at a release's commit, run only if its SHA-256 is the one
   in the adapter's source), or downloads what it needs checked against a
   SHA-256 of its own.
 - What that installer fetches itself may not all be pinned: the
-  adapter's page says, for [OpenClaw](../../../../../../../interop/agents/harnesses/openclaw/docs/agents/harnesses/openclaw/security.md), [Hermes](../../../../../../../interop/agents/harnesses/hermes/docs/agents/harnesses/hermes/security.md) and [DeepSeek
-  Harness](../../../../../../../interop/agents/harnesses/deepseek/docs/agents/harnesses/deepseek/security.md).
+  adapter's page says, for [OpenClaw](../../../../../../../interop/agents/harnesses/openclaw/docs/agents/harnesses/openclaw/security.md), [Hermes](../../../../../../../interop/agents/harnesses/hermes/docs/agents/harnesses/hermes/security.md), [DeepSeek
+  Harness](../../../../../../../interop/agents/harnesses/deepseek/docs/agents/harnesses/deepseek/security.md), [Claude Code](../../../../../../../interop/agents/harnesses/claude/docs/agents/harnesses/claude/security.md) and [Codex](../../../../../../../interop/agents/harnesses/codex/docs/agents/harnesses/codex/security.md).
 - It runs over HTTPS, in the home and the sandbox: it can download
   from its allowed hosts and write its declared installation locations.
   An adapter may stage a protected program payload separately from the

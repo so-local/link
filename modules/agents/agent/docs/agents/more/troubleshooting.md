@@ -37,10 +37,14 @@ once you log out.
 Link's sockets are under your home, and a home's path over about 48
 characters makes them too long: run it as a user with a shorter home.
 
-## Linux: `start` says "no systemd for your user here"
+## Linux: The Agent Doesn't Start Again After a Reboot
 
-Over SSH, in WSL or a container: run `sudo loginctl enable-linger
-$USER` and log in again, or `lnk agent start --foreground`.
+Over SSH without lingering, in WSL or in a container there's no systemd
+for your user, so `lnk agent start` runs the agent as a background
+process of yours. It keeps running after you close the terminal, but it
+isn't restarted if it dies or started at boot: run `lnk agent start`
+again, or `sudo loginctl enable-linger $USER` on a machine with systemd
+and log in again.
 
 ## `status` says it isn't answering
 

@@ -29,7 +29,7 @@ careful senior engineer.
 ## Bring Coder In
 
 Download `link-coder.tar.gz` from Local Link's
-[latest release](https://github.com/so-local/link-releases/releases/latest), then import it from the folder you saved it in.
+[latest release](https://github.com/so-local/link-agents/releases/latest), then import it from the folder you saved it in.
 Import checks the whole
 archive, asks whether to keep the name `coder`, and places the agent in
 `~/Link/Agents/coder/`, with its settings in `~/Link/Safe/Agents/coder/`.
@@ -48,13 +48,13 @@ lnk archive export --from agents/readymade/coder
 
 ## Start Coder and Chat
 
-Start Coder with `--run.files` naming your repository, which becomes its
-files folder. The first start asks for your Anthropic API key. Then
+Start Coder from your repository's folder: `--run.files .` makes that
+folder its files folder. The first start asks for your Anthropic API key. Then
 ask for one change, such as
 `Fix the failing date parsing test and commit the fix`.
 
 ```sh
-lnk agent start --agent coder --run.files ~/code/app
+lnk agent start --agent coder --run.files .
 lnk agent chat --agent coder
 ```
 

@@ -29,6 +29,7 @@ properties.notes = { type = "boolean", description = "Whether it reads the agent
 properties.native_memory = { type = "boolean", description = "Whether it keeps memory files of its own, which no other harness reads" }
 properties.identity = { type = "boolean", description = "Whether it carries who the agent is both ways" }
 properties.forget = { type = "boolean", description = "Whether it takes handed secrets out of a home's own files" }
+properties.native = { type = "object", additionalProperties = false, required = ["leave"], properties.leave = { type = "array", items = { type = "string" }, description = "The files and folders of its home that are Link's own, relative to it, left out of an install outside Link" }, description = "Whether it installs its own program and service for a home outside Link (`native`), and what of its home stays Link's" }
 properties.features = { x-link-any = true, description = "The features it honors, each how" }
 
 [launch]
@@ -77,7 +78,16 @@ type = "object"
 description = "The version that wrote an install's state, and why Link can't run that state, when it can't"
 additionalProperties = false
 properties.version = { type = "string", description = "As the harness writes it, none when its state holds none" }
-properties.refused = { type = "string", description = "Why Link can't run it, in words" }
+
+[native-install]
+type = "object"
+description = "The harness's own program and service for a home outside Link, as `native` installed them or, with --check, would"
+required = ["program", "reused"]
+additionalProperties = false
+properties.program = { type = "string", description = "The harness's own program, absolute" }
+properties.reused = { type = "boolean", description = "Whether the program was installed already, and is used as it is" }
+properties.service = { type = "string", description = "The service file it runs from, absolute, none when it runs none" }
+properties.refused = { type = "string", description = "Why it can't install for that home, in words" }
 
 [need]
 type = "object"

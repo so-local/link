@@ -8,9 +8,14 @@ use std::process::{Command, Stdio};
 use link_test_kit::TempDir;
 
 const GCLOUD: &str = r#"case "$*" in
-  "config get-value account") echo "${FAKE_ACCOUNT:-me@example.com}" ;;
-  "auth application-default login"*) echo '{"type": "authorized_user", "refresh_token": "r"}' > "$(dirname "$0")/application_default_credentials.json" ;;
-  "info --format=value(config.paths.global_config_dir)") dirname "$0" ;;
+  "config get-value account") [ -n "$FAKE_SIGNED_OUT" ] || echo "${FAKE_ACCOUNT:-me@example.com}" ;;
+  "auth login"*|"auth application-default login"*)
+    # A sign-in reads its code from a terminal: without one, Python's input() meets EOF.
+    [ -t 0 ] || { echo 'ERROR: gcloud crashed (EOFError): EOF when reading a line' >&2; exit 1; }
+    case "$2" in application-default)
+      sdk=${CLOUDSDK_CONFIG:-$HOME/.config/gcloud}; mkdir -p "$sdk"
+      echo '{"type": "authorized_user", "refresh_token": "link"}' > "$sdk/application_default_credentials.json" ;;
+    esac ;;
   "config get-value project") echo my-project ;;
   "config get-value compute/zone") echo "(unset)" ;;
   "projects describe my-project --format json") echo '{"projectId": "my-project"}' ;;
@@ -101,6 +106,21 @@ fn lnk_gcp(dir: &Path, gcloud: &Path) -> Command {
         .env("LNK_GCLOUD", gcloud)
         .env("PATH", "/usr/bin:/bin");
     command
+}
+
+/// `lnk-gcp` with `args`, typed in a terminal: its stdin and stderr are
+/// one, stdout the account. Its exit, its stdout, and what it said.
+fn typed(dir: &Path, gcloud: &Path, args: &[&str]) -> (bool, Vec<u8>, String) {
+    let mut terminal = link_test_kit::terminal::Terminal::open().unwrap();
+    let output = lnk_gcp(dir, gcloud)
+        .args(args)
+        .stdin(terminal.stdio().unwrap())
+        .stderr(terminal.stdio().unwrap())
+        .stdout(Stdio::piped())
+        .output()
+        .unwrap();
+    let said = terminal.said(std::time::Duration::from_secs(30));
+    (output.status.success(), output.stdout, said)
 }
 
 fn call(dir: &Path, gcloud: &Path, command: &str, request: serde_json::Value) -> serde_json::Value {
@@ -314,17 +334,14 @@ fn an_account_is_gclouds_login_and_a_box_an_instance() {
     let dir = TempDir::new("adapter-all");
     std::fs::create_dir_all(dir.join("home")).unwrap();
     let gcloud = fake(&dir);
-    let output = lnk_gcp(&dir, &gcloud)
-        .args(["connect", "--name", "gcp"])
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
+    // Signing in is a person's, in a terminal; gcloud's project, named.
+    let (connected, stdout, said) = typed(
+        &dir,
+        &gcloud,
+        &["connect", "--name", "gcp", "--project", "my-project"],
     );
-    let account: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(connected, "{said}");
+    let account: serde_json::Value = serde_json::from_slice(&stdout).unwrap();
     assert_eq!(account["project"], "my-project");
     assert_eq!(account["place"], "us-central1-a");
     assert_eq!(account["identity"], "Google Cloud as me@example.com");
@@ -467,6 +484,7 @@ fn an_account_is_gclouds_login_and_a_box_an_instance() {
 }
 
 mod credentials;
+mod login;
 mod machine;
 
 /// A box found from another computer: by its owner label, its key merged
@@ -741,23 +759,6 @@ fn a_service_account_is_its_key_for_boxes_and_buckets() {
         .unwrap();
     assert!(!gone.status.success());
     assert!(String::from_utf8_lossy(&gone.stderr).contains("lnk cloud connect gcp --name ci"));
-}
-
-/// gcloud signed in as a service account hands out no key: its key is
-/// asked for instead.
-#[test]
-fn gclouds_service_account_login_needs_its_key() {
-    let dir = TempDir::new("adapter-robot");
-    std::fs::create_dir_all(dir.join("home")).unwrap();
-    let gcloud = fake(&dir);
-    let output = lnk_gcp(&dir, &gcloud)
-        .env("FAKE_ACCOUNT", "ci@my-project.iam.gserviceaccount.com")
-        .args(["connect", "--name", "gcp"])
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("--credential-file"));
 }
 
 /// `lnk-gcp tunnel` is a box's SSH over IAP, as ssh's ProxyCommand runs

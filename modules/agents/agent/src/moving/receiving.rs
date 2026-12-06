@@ -311,11 +311,14 @@ pub(crate) fn settle_and_start_during(
         .stdin(Stdio::null())
         .status()
         .within("starting your agent there")?;
-    ensure!(
-        started.success(),
-        "{name} ({id}) didn't start on {}, coming from {from}",
-        place(to),
-    );
+    // Why, in the words the start there said; a failure of the move's to
+    // report whatever its exit, since the move took the agent from `from`.
+    if !started.success() {
+        return Err(link_format::child_said(anyhow::anyhow!(
+            "{name} ({id}) didn't start on {}, coming from {from}",
+            place(to),
+        )));
+    }
     Ok(())
 }
 

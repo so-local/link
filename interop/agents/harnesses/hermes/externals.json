@@ -2,16 +2,16 @@
   "hermes": {
     "schema": 1,
     "kind": "environment",
-    "version": "0.23.3",
-    "released": "2026-11-19",
-    "url": "https://raw.githubusercontent.com/NousResearch/hermes-agent/caafe5389ae585ef77387a962aee05b1bcf17029/scripts/install.sh",
-    "sha256": "c73dad4dcf7c9ecadb98578e28cc763d23d7be3fa1b513545319038795493214",
+    "version": "0.23.6",
+    "released": "2026-12-01",
+    "url": "https://raw.githubusercontent.com/NousResearch/hermes-agent/a6d60eda2aa6d0bf59189a79647ca8e35600a141/scripts/install.sh",
+    "sha256": "8d965a522cc93defb2690c3928591fb0a2a8b85e8ed727efe385cf868a89068a",
     "archive": "none",
     "program": "hermes-installer",
     "reproducibility": "untracked",
     "inputs": [
       "upstream installer resolves its runtime and transitive packages at installation time"
     ],
-    "commit": "caafe5389ae585ef77387a962aee05b1bcf17029"
+    "commit": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
   }
 }

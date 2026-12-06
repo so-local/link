@@ -295,6 +295,14 @@ side: one of its Home's (`work`), or its `instructions`, `skills` or
 beside which only those three are named, and `read = ["~"]` is your
 whole home.
 
+#### The whole of Home beside `work`
+
+`lnk agent permission add --files.write .` beside Link's default `work`,
+which the whole of Home holds, is refused with nothing changed, exiting 3.
+Its Next names `lnk agent permission remove --files.write work`, after
+which `.` is granted. Any other grant the file can't hold is refused the
+same way, naming `lnk agent show --permissions`.
+
 #### `[files]` without a file
 
 No additional folders are granted. Tool setup can propose access to

@@ -256,7 +256,7 @@ pub fn run(plan: &Path, parents: &[i32], argv: &[String]) -> anyhow::Result<i32>
     let bwrap = super::mounts::command_at(&argv);
     ensure!(
         argv.get(bwrap)
-            .is_some_and(|x| x == "/usr/bin/bwrap" || x == "/bin/bwrap"),
+            .is_some_and(|x| link_files::bubblewrap().is_ok_and(|trusted| x == trusted)),
         "a worker runs bubblewrap"
     );
     let mut end = (bwrap + 1..argv.len())

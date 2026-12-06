@@ -88,6 +88,21 @@ impl Identity {
     }
 }
 
+/// What an adapter whose harness reads everything from one file writes
+/// into Link's block of it: every text of `settings`' identity
+/// ([`Identity::all`]), then each team it's on
+/// ([`super::teams::section`]). None when it has neither.
+pub fn block(settings: &super::Settings) -> Option<String> {
+    let parts: Vec<String> = [
+        settings.identity.as_ref().and_then(Identity::all),
+        super::teams::section(settings.environment.as_ref()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
+}
+
 /// The headings [`Identity::all`] puts each text under.
 const HEADINGS: [&str; 3] = ["Who you are", "Your owner", "Standing instructions"];
 

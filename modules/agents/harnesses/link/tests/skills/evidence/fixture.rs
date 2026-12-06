@@ -213,7 +213,7 @@ pub(super) async fn run(mode: Mode) -> Run {
             &agent,
             &Config {
                 model: Model {
-                    provider: "openai".into(),
+                    provider: "openrouter".into(),
                     name: Some("fake".into()),
                     base_url: Some(format!("http://127.0.0.1:{port}/v1")),
                     ..Model::default()

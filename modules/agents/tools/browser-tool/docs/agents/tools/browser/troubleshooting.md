@@ -55,6 +55,14 @@ those diagnostics without tokens or passwords. The browser's resource
 permissions belong to its module, so granting the agent your whole home
 is unnecessary.
 
+## "can't be kept to a route"
+
+On a Mac the browser refuses to start for an agent whose traffic leaves
+through a route. Only Link's sandbox keeps a program to a route, and on
+a Mac Chromium runs in its own sandbox, so a page would leave another
+way. Remove the agent's route, or give the agent a Linux computer for
+browsing. [Security](security.md#no-route-on-a-mac) says why.
+
 ## "wasn't opened: refused"
 
 The host is outside [the agent's internet hosts](README.md#internet-hosts), which the browser

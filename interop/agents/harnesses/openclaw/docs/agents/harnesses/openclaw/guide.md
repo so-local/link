@@ -39,7 +39,7 @@ lnk agent start --model.default local/qwen3
 
 ## Bring an Existing OpenClaw Agent
 
-[`lnk agent migrate --harness openclaw`](../../../../../../../../modules/agents/agent/docs/agents/README.md#migrate-to-local-link)
+[`lnk agent migrate --from openclaw`](../../../../../../../../modules/agents/agent/docs/agents/README.md#migrate-your-agent)
 discovers the installation's agents and workspaces, copies the selected
 ones, and handles supported secrets, connections, and native jobs.
 The original files remain available and its service is kept stopped.
@@ -58,7 +58,7 @@ and bounded context, while workspace files remain in the shared agent Home.
 
 Its workspace's `MEMORY.md` and `USER.md` become sourced notes when
 switching away. The destination receives supported memory through its
-own adapter or Link's memory mechanisms. [Compare Harnesses](../../../../../docs/agents/harnesses/compare.md#carry-other-state)
+own adapter or Link's memory mechanisms. [Compare Harnesses](../../../../../docs/agents/harnesses/adapters/compare.md#carry-other-state)
 shows which adapters map these notes into native files.
 
 ### What others remember
@@ -150,7 +150,7 @@ entries and the completed release migration.
 
 ## More about it
 
-Read [Decisions](decisions.md) for the openclaw adapter’s design, [Security](security.md) for its execution and credential limits, and [Troubleshooting](troubleshooting.md) for recovery. Compare its model and state support with [other harnesses](../../../../../docs/agents/harnesses/compare.md).
+Read [Decisions](decisions.md) for the openclaw adapter’s design, [Security](security.md) for its execution and credential limits, and [Troubleshooting](troubleshooting.md) for recovery. Compare its model and state support with [other harnesses](../../../../../docs/agents/harnesses/adapters/compare.md).
 
 ## Work on the Adapter
 

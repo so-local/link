@@ -8,7 +8,11 @@ use tokio::sync::mpsc;
 mod bodies;
 mod reply;
 use super::lines::SseLines;
-pub use bodies::{anthropic_body, anthropic_url, models_url, openai_base, openai_body, openai_url};
+pub use crate::context::Api;
+pub use bodies::{
+    anthropic_body, anthropic_url, api, models_url, openai_base, openai_body, openai_url,
+    responses_body, responses_url,
+};
 pub use reply::Reply;
 pub mod canonical;
 pub mod heard;
@@ -111,17 +115,17 @@ pub async fn answer_within(
             model.provider
         )));
     };
-    let anthropic = model.provider == "anthropic";
-    let (url, body) = if anthropic {
-        (anthropic_url(model), anthropic_body(&name, prompt))
-    } else {
-        (
+    let api = api(&model.provider);
+    let (url, body) = match api {
+        Api::Anthropic => (anthropic_url(model), anthropic_body(&name, prompt)),
+        Api::Responses => (responses_url(model)?, responses_body(&name, prompt)),
+        _ => (
             openai_url(model)?,
             openai_body(&name, &model.provider, prompt),
-        )
+        ),
     };
     let mut request = client.post(&url).header("content-type", "application/json");
-    if anthropic && body.get("speed").is_some() {
+    if api == Api::Anthropic && body.get("speed").is_some() {
         request = request.header("anthropic-beta", super::FAST_BETA);
     }
     let request = authorized(request.body(serde_json::to_vec(&body)?), model);
@@ -201,7 +205,7 @@ pub async fn answer_within(
                 let Ok(event) = serde_json::from_str::<Value>(&data) else {
                     continue;
                 };
-                if let Some(piece) = reply.take(&event, anthropic)? {
+                if let Some(piece) = reply.take(&event, api)? {
                     send(piece).await;
                 }
             }
@@ -209,7 +213,7 @@ pub async fn answer_within(
     } else {
         let body: Value = serde_json::from_slice(&bounded(&mut response).await?)
             .within("reading the model's answer")?;
-        reply.whole(&body, anthropic);
+        reply.whole(&body, api);
         if !reply.text.is_empty() {
             send(reply.text.clone()).await;
         }

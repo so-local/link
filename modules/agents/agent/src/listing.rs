@@ -45,12 +45,17 @@ pub(crate) fn agent_json(
             .and_then(|owner| link_machine::owner::Owner::of(owner).ok()),
         "name": agent.name,
         "harness": agent.harness(),
-        // The model it answers with, by name (its provider's when it has
-        // none); null before its first start.
-        "model": agent
-            .model
-            .as_ref()
-            .map(|m| m.name.clone().unwrap_or_else(|| m.provider.clone())),
+        // The model it answers with, by name, its provider's default when
+        // it names none, as the text says it; null before its first start.
+        "model": agent.model_shown(
+            agent
+                .model
+                .as_ref()
+                .is_some_and(|m| m.name.is_none())
+                .then(|| agent.spec().ok())
+                .flatten()
+                .as_ref()
+        ),
         "machine": machine.as_ref().map(machine_json),
         "running": running.is_some(),
         // Its own folder (`~/Link/Agents/<name>`), and its files.

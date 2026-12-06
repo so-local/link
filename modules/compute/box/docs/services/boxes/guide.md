@@ -19,7 +19,8 @@ lnk box delete aws-1
 
 You need a Mac or Linux with OpenSSH, and your own AWS or Google Cloud
 account. [`lnk up`](../../../../../../docs/more/modules/install.md#pick-your-modules) adds the modules, and [`lnk cloud connect`](../../../../../cloud/cloud/docs/services/cloud/guide.md#connect-a-cloud-account) offers
-to install the cloud's CLI.
+to install the cloud's CLI. On Google Cloud, `lnk box create` installs
+gcloud when it's missing.
 
 ### Boxes here
 

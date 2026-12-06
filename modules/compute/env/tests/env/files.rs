@@ -148,6 +148,33 @@ fn the_secrets_file_is_declared() {
     );
 }
 
+/// Uninstalling stops and removes every environment's background
+/// service here (`lnk env serve`), whose program is going, and no other
+/// program's service.
+#[test]
+fn uninstalling_removes_every_environment_service() {
+    let world = World::new("uninstall-services");
+    let units = world.dir.join("home/.config/systemd/user");
+    std::fs::create_dir_all(&units).unwrap();
+    for unit in [
+        "lnk-env-web-db.service",
+        "lnk-env-api-cache.service",
+        "lnk-agent-0a1b.service",
+        "other.service",
+    ] {
+        std::fs::write(units.join(unit), "[Service]\n").unwrap();
+    }
+    let out = world.run(&["uninstall"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let mut left: Vec<String> = std::fs::read_dir(&units)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["lnk-agent-0a1b.service", "other.service"]);
+}
+
 #[test]
 fn an_environment_export_is_bounded_and_an_import_cannot_escape_or_grant_itself_trust() {
     let world = World::new("carried");

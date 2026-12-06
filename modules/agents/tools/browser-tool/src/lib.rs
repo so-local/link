@@ -2,13 +2,16 @@
 //! into and seen as screenshots, for an agent to call as a tool
 //! ([`mcp`]).
 //!
-//! The browser is Chromium, headless, started at the first call in a
-//! sandbox of its own (`lnk sandbox run`): it reads its own program and
-//! writes only its profile, and reaches the internet hosts the agent
-//! reaches (`--internet-host`) through the sandbox's proxy, which keeps
-//! the rule Link web keeps: nothing on this machine or its networks,
-//! unless you name a host (`--private-host`). It's driven over
-//! Chromium's DevTools protocol ([`cdp`]) on the sandbox's own input and
+//! The browser is Chromium, headless, started at the first call behind
+//! a wall ([`Wall`]): on Linux in a sandbox of its own (`lnk sandbox
+//! run`), where it reads its own program and writes only its profile; on
+//! macOS in Chromium's own sandbox, with none of Link's around it. Either
+//! way it reaches the internet hosts the agent reaches (`--internet-host`)
+//! through Link's proxy, which keeps the rule Link web keeps: nothing on
+//! this machine or its networks, unless you name a host
+//! (`--private-host`). Beside Chromium's own sandbox the proxy asks for
+//! the run's password, which the tool gives ([`challenge`]). It's driven
+//! over Chromium's DevTools protocol ([`cdp`]) on its own input and
 //! output, so no port is opened for it.
 //!
 //! Each conversation has a page of its own ([`Who`], [`tab`]): one the
@@ -20,6 +23,7 @@
 //! recently closed past it, and one unused for `idle_ms` is closed.
 
 pub mod cdp;
+mod challenge;
 pub mod cli;
 mod fencing;
 mod guard;
@@ -42,15 +46,24 @@ use link_connection_contract::access::Standing;
 use serde_json::{Value, json};
 
 use crate::cdp::Cdp;
+use crate::challenge::Password;
 use crate::tab::{Page, Tab};
+pub use link_browser_tool_contract::wall::Wall;
 mod constants;
 
 /// What the tool is told when it's defined.
 #[derive(Clone, Debug)]
 pub struct Config {
-    /// The sandbox the browser runs in, `<lnk> sandbox run`, the
-    /// browser's own flags put after it.
+    /// The wall that keeps the browser's pages in: this OS's
+    /// ([`Wall::here`]).
+    pub wall: Wall,
+    /// With [`Wall::Link`], the sandbox the browser runs in, `<lnk>
+    /// sandbox run`, the browser's own flags put after it; with
+    /// [`Wall::Chromium`], none.
     pub sandbox: Vec<String>,
+    /// Where its traffic leaves from, the agent's route
+    /// (`socks5://...`); none, or `direct`, this machine's own network.
+    pub upstream: Option<String>,
     /// The browser's program; found on PATH when not given.
     pub chromium: Option<PathBuf>,
     /// The browser's profile: its cookies and sign-ins, kept.
@@ -124,7 +137,9 @@ pub struct Browser {
 }
 
 /// A browser running: its process, the connection to it, and its
-/// sandbox's name (`run-<pid>`), as its proxy's pauses name it.
+/// sandbox's name, as its proxy's pauses name it: `run-<pid>` in Link's
+/// sandbox, as `lnk sandbox run` names itself, and the tool's own beside
+/// Chromium's (`proxy_name`).
 struct Engine {
     child: Option<Child>,
     cdp: Cdp,
@@ -139,14 +154,30 @@ impl Drop for Engine {
     }
 }
 
-/// Stops `child` and everything it started (its process group).
+/// Stops `child` and everything it started (its process group): asked
+/// first (SIGTERM), so a proxy in front of the browser, which starts it
+/// in a group of its own, stops the browser before it ends; then, past
+/// `end_ms`, killed.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "polls a stopping browser until it ends"
+)]
 fn stop(child: &mut Child) {
     let group = child.id() as libc::pid_t;
-    // Never group 1 or below: `kill(-1)` is every process.
-    if group > 1 {
-        // SAFETY: a signal to the process group the child leads.
-        unsafe { libc::kill(-group, libc::SIGKILL) };
+    let signal = |signal| {
+        // Never group 1 or below: `kill(-1)` is every process.
+        if group > 1 {
+            // SAFETY: a signal to the process group the child leads.
+            unsafe { libc::kill(-group, signal) };
+        }
+    };
+    signal(libc::SIGTERM);
+    let settings = settings::get();
+    let deadline = Instant::now() + settings.end();
+    while Instant::now() < deadline && matches!(child.try_wait(), Ok(None)) {
+        std::thread::sleep(settings.end_poll());
     }
+    signal(libc::SIGKILL);
     let _ = child.kill();
     let _ = child.wait();
 }
@@ -162,10 +193,17 @@ pub struct Reading {
 
 impl Browser {
     pub fn new(config: Config) -> Result<Browser> {
-        ensure!(
-            !config.sandbox.is_empty(),
-            "the browser runs only in a sandbox: none given"
-        );
+        match config.wall {
+            Wall::Link => ensure!(
+                !config.sandbox.is_empty(),
+                "the browser runs only in a sandbox: none given"
+            ),
+            Wall::Chromium => ensure!(
+                config.sandbox.is_empty(),
+                "on macOS the browser runs in Chromium's own sandbox, beside Link's proxy, and \
+                 takes no sandbox after --: Chromium can't start inside Link's"
+            ),
+        }
         guard::own_profile(&config.profile)?;
         let private = config
             .private_hosts
@@ -256,10 +294,23 @@ impl Browser {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(profile, std::fs::Permissions::from_mode(0o700));
         }
-        let argv = self.argv(&real);
-        let mut command = link_secretive::process::command(&argv[0]);
+        let (mut command, named, password) = match self.config.wall {
+            Wall::Link => {
+                let argv = self.argv(&real);
+                let mut command = link_secretive::process::command(&argv[0]);
+                command.args(&argv[1..]);
+                (command, None, None)
+            }
+            Wall::Chromium => {
+                let name = settings::get()
+                    .proxy_name
+                    .replace("{pid}", &std::process::id().to_string());
+                let (command, password) = self.beside(&real, &name)?;
+                (command, Some(name), Some(password))
+            }
+        };
+        let program = command.get_program().to_string_lossy().into_owned();
         command
-            .args(&argv[1..])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -268,10 +319,10 @@ impl Browser {
         let started = Instant::now();
         let mut child = command
             .spawn()
-            .with_context(|| format!("starting {}", argv[0]))?;
+            .with_context(|| format!("starting {program}"))?;
         // `lnk sandbox run` names its sandbox by its process, which the
         // child is (each program before it hands over with exec).
-        let sandbox = format!("run-{}", child.id());
+        let sandbox = named.unwrap_or_else(|| format!("run-{}", child.id()));
         self.sandbox = Some(sandbox.clone());
         let stdin = child.stdin.take().context("the browser's input")?;
         let stdout = child.stdout.take().context("the browser's output")?;
@@ -301,6 +352,7 @@ impl Browser {
             bytes: settings::get().events_bytes,
             message: settings::get().message_bytes,
             answer: tab::answering(self.answers.clone()),
+            through: password.map(challenge::answering),
         };
         let mut engine = Engine {
             child: Some(child),
@@ -328,6 +380,10 @@ impl Browser {
             }
         };
         supported(version["product"].as_str().unwrap_or_default(), &real)?;
+        // Its proxy's password, given at each challenge from now on.
+        if self.config.wall == Wall::Chromium {
+            challenge::enable(&engine.cdp)?;
+        }
         // No downloads in the profile's context: refused, and said
         // ([`Page::notes`]). Each other context refuses its own.
         tab::deny_downloads(&engine.cdp, None)?;
@@ -341,14 +397,17 @@ impl Browser {
     }
 
     /// The command starting the browser `real` (its program, links
-    /// resolved): in its sandbox, its DevTools on the sandbox's input and
-    /// output (descriptors 3 and 4 inside), its proxy the sandbox's.
+    /// resolved) in Link's sandbox ([`Wall::Link`]): the sandbox's flags,
+    /// then [`Browser::chromium`].
     fn argv(&self, real: &Path) -> Vec<String> {
         let mut argv = self.config.sandbox.clone();
+        if let Some(upstream) = &self.config.upstream {
+            argv.extend(["--upstream".into(), upstream.clone()]);
+        }
         // Its program's folder alone, never the folder a link to it is
         // in, where it isn't among the system's programs the sandbox
         // reads anyway.
-        let folder = program_folder(real);
+        let folder = real.parent();
         if let Some(folder) = folder.filter(|f| !system(f)) {
             argv.extend(["--files.read".into(), folder.display().to_string()]);
         }
@@ -376,55 +435,175 @@ impl Browser {
         for private in &self.private {
             argv.extend(private.flags());
         }
-        argv.extend([
-            "--".into(),
+        argv.push("--".into());
+        argv.extend(self.chromium(real));
+        argv
+    }
+
+    /// The command starting the browser `real` beside its proxy, with no
+    /// wall of Link's ([`Wall::Chromium`]): the proxy `lnk sandbox wrap`
+    /// gives a program with no wall, named `name`, filtering what the
+    /// browser sends it as the agent's hosts say, in front of
+    /// [`Browser::chromium`]; and the password the proxy asks for. Its
+    /// environment is the variables `kept` names and the proxy's own.
+    fn beside(&self, real: &Path, name: &str) -> Result<(std::process::Command, Password)> {
+        if let Some(route) = self.route() {
+            bail!(
+                "the agent leaves through {route}, and on macOS the browser can't be kept to a \
+                 route: only Link's sandbox keeps a program to one, and Chromium runs in its own. \
+                 No page was opened. Next: remove the agent's route, or browse on Linux"
+            );
+        }
+        let at = link_sandbox_client::ProxyAt {
+            upstream: "direct".into(),
+            ..Default::default()
+        };
+        let unwalled = link_sandbox_client::Unwalled::of(&self.spec(), name, at)?;
+        ensure!(
+            unwalled.pointed,
+            "the browser's proxy filters nothing it sends"
+        );
+        let handing = link_sandbox_client::wrap_unwalled_handing(&unwalled, &self.chromium(real))?;
+        let wrapped = handing.wrapped;
+        let password = wrapped
+            .env
+            .get("HTTPS_PROXY")
+            .and_then(|proxy| Password::of(proxy))
+            .context("the browser's proxy names no password, which a proxy on this machine's loopback asks for")?;
+        let (program, args) = wrapped
+            .argv
+            .split_first()
+            .context("the sandbox gave no command to start the browser")?;
+        let kept = &settings::get().kept;
+        let mut command = link_secretive::process::command(program);
+        command
+            .args(args)
+            .env_clear()
+            .envs(link_secretive::process::variables(|key| {
+                kept.iter().any(|k| k == key)
+            }))
+            .envs(&wrapped.env);
+        handing.handed.hand_to(&mut command);
+        Ok((command, password))
+    }
+
+    /// The agent's route, when it leaves through one: none for none, or
+    /// for `direct`.
+    fn route(&self) -> Option<&str> {
+        self.config
+            .upstream
+            .as_deref()
+            .filter(|upstream| *upstream != "direct")
+    }
+
+    /// What the browser's proxy carries, as a sandbox's specification
+    /// says it: the agent's internet hosts, and the hosts of your network
+    /// and ports of this machine `--private-host` names.
+    fn spec(&self) -> link_sandbox_client::spec::Spec {
+        use link_sandbox_client::spec::{Internet, Lan, Localhost, Port, Spec};
+        let hosts = &self.config.internet_hosts;
+        let (mut lan, mut ports) = (Vec::new(), Vec::new());
+        for private in &self.private {
+            match private {
+                Private::Lan(host) => lan.push(host.clone()),
+                Private::Port(port) => ports.push(Port::Number(*port)),
+            }
+        }
+        Spec {
+            internet: (!hosts.is_empty()).then(|| Internet {
+                hosts: Some(hosts.clone()),
+                ..Default::default()
+            }),
+            lan: (!lan.is_empty()).then(|| Lan {
+                hosts: Some(lan),
+                ..Default::default()
+            }),
+            localhost: (!ports.is_empty()).then(|| Localhost {
+                ports: Some(ports),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    /// The command starting the browser `real` itself, whatever wall it's
+    /// behind: its DevTools on its input and output (descriptors 3 and 4
+    /// inside), its proxy the one its environment names, the password
+    /// that address names left to DevTools ([`challenge`]), since
+    /// Chromium takes none in `--proxy-server`.
+    fn chromium(&self, real: &Path) -> Vec<String> {
+        let settings = settings::get();
+        let mut argv: Vec<String> = vec![
             "/bin/sh".into(),
             "-c".into(),
             // Its crash reporter's folder, `$1`, in its profile: Google
             // Chrome reads it from `BREAKPAD_DUMP_LOCATION` alone.
             "BREAKPAD_DUMP_LOCATION=\"$1\"; export BREAKPAD_DUMP_LOCATION; shift; \
-             exec \"$0\" --proxy-server=\"$HTTPS_PROXY\" \"$@\" 3<&0 4>&1 0</dev/null 1>/dev/null"
+             exec \"$0\" --proxy-server=\"${HTTPS_PROXY#*@}\" \"$@\" 3<&0 4>&1 0</dev/null 1>/dev/null"
                 .into(),
             real.display().to_string(),
             self.config
                 .profile
-                .join(&crate::settings::get().crash_reports)
+                .join(&settings.crash_reports)
                 .display()
                 .to_string(),
             "--headless".into(),
             "--remote-debugging-pipe".into(),
             format!("--user-data-dir={}", self.config.profile.display()),
-            format!(
-                "--window-size={},{}",
-                crate::settings::get().width,
-                crate::settings::get().height
-            ),
-            // Every address but loopback through its proxy, link-local
-            // ones too, which Chromium would skip it for by itself.
-            format!(
-                "--proxy-bypass-list={}",
-                crate::settings::get().proxy_bypass
-            ),
+            format!("--window-size={},{}", settings.width, settings.height),
+            // Every address but the loopback the wall holds through its
+            // proxy, link-local ones too, which Chromium would skip it for
+            // by itself.
+            format!("--proxy-bypass-list={}", self.bypass()),
             "--no-first-run".into(),
             "--no-default-browser-check".into(),
             "--disable-background-networking".into(),
             "--disable-dev-shm-usage".into(),
             "--disable-extensions".into(),
             // Its saved passwords and cookies' key in its profile, not
-            // the system's keychain, which its sandbox doesn't reach.
+            // the system's keychain, which no agent's browser should reach.
             "--use-mock-keychain".into(),
             "--password-store=basic".into(),
             "--mute-audio".into(),
             "--hide-scrollbars".into(),
-        ]);
+        ];
         // What Chromium would ask of Google's services by itself, kept
-        // from the sandbox, which pauses after so many refusals.
-        argv.extend(crate::settings::get().quiet.iter().cloned());
-        if !own_sandbox() {
+        // from the proxy, which pauses after so many refusals; and no way
+        // for a page's traffic around the proxy.
+        argv.extend(settings.quiet.iter().cloned());
+        argv.extend(settings.proxied.iter().cloned());
+        // Chromium's own sandbox can't start inside Link's.
+        if self.config.wall == Wall::Link {
             argv.push("--no-sandbox".into());
         }
         argv.push("about:blank".into());
         argv
+    }
+
+    /// The addresses that skip the browser's proxy: inside Link's
+    /// sandbox, the loopback, to meet its wall; beside Chromium's own,
+    /// only the ports `--private-host` names, as no wall holds the rest.
+    fn bypass(&self) -> String {
+        let settings = settings::get();
+        match self.config.wall {
+            Wall::Link => settings.proxy_bypass.clone(),
+            Wall::Chromium => {
+                let ports = self.private.iter().filter_map(|private| match private {
+                    Private::Port(port) => Some(*port),
+                    Private::Lan(_) => None,
+                });
+                let named = ports.flat_map(|port| {
+                    settings
+                        .loopback_names
+                        .iter()
+                        .map(move |name| format!("{name}:{port}"))
+                });
+                std::iter::once(settings.own_wall_bypass.clone())
+                    .chain(named)
+                    .collect::<Vec<_>>()
+                    .join(";")
+            }
+        }
     }
 
     /// Opens `url` in `who`'s page, waits for it to load, and reads it.
@@ -618,22 +797,12 @@ fn supported(product: &str, program: &Path) -> Result<()> {
         Some(major) if major >= least => Ok(()),
         _ => bail!(
             "{} is {product:?}, and the browser starts Chromium {least} or newer: it runs \
-             without Chromium's own sandbox, so an older one's known holes would be open. \
-             Update it, or name a newer one ([tool.browser] program in the agent's spec)",
+             behind one wall, Link's sandbox or Chromium's own, so an older one's known holes \
+             would be open. Update it, or name a newer one ([tool.browser] program in the \
+             agent's spec)",
             program.display()
         ),
     }
-}
-
-/// The folder granted to `program`: a macOS executable loads frameworks
-/// and helper programs elsewhere in its app bundle, so that bundle,
-/// never the Applications folder; any other, its own folder.
-fn program_folder(program: &Path) -> Option<&Path> {
-    program
-        .ancestors()
-        .filter(|path| path.extension().is_some_and(|ext| ext == "app"))
-        .last()
-        .or_else(|| program.parent())
 }
 
 /// Whether `folder` is among the system's programs the sandbox reads.
@@ -668,23 +837,6 @@ fn chromium_program(program: PathBuf) -> PathBuf {
         }
     }
     program
-}
-
-/// Whether Chromium may start its own sandbox inside Link's. Never on
-/// Linux: Chromium's sandbox needs a user namespace, which Link's sandbox
-/// refuses inside (bubblewrap's `--disable-userns` and its seccomp filter),
-/// so Chromium would stop with "No usable sandbox!". Nor as root, where
-/// Chromium refuses its own. Link's sandbox is the wall either way.
-fn own_sandbox() -> bool {
-    if cfg!(target_os = "linux") {
-        return false;
-    }
-    #[cfg(unix)]
-    // SAFETY: geteuid has no preconditions.
-    if unsafe { libc::geteuid() } == 0 {
-        return false;
-    }
-    true
 }
 
 /// Chromium on this machine: on PATH, or where a Mac keeps it.

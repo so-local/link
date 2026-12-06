@@ -142,11 +142,12 @@ answer says so.
 <!-- tool:reach -->
 ## What Browser Reaches
 
-The browser runs in a sandbox of its own. The browser reads its own
-program, writes only its profile, and reaches only the internet hosts
-the agent's `[internet] hosts` names, through the sandbox's proxy, so an
-agent with no hosts granted browses nothing. Grant every host with `lnk
-agent permission add --internet.hosts '*'`.
+The browser reaches only the internet hosts the agent's `[internet]
+hosts` names, through Link's proxy, so an agent with no hosts granted
+browses nothing. On Linux the browser runs in a sandbox of its own,
+which reads its program and writes only its profile. On macOS it runs in
+Chromium's own sandbox, as [Browser on a Mac](#browser-on-a-mac) says.
+Grant every host with [`lnk agent permission add --internet.hosts '*'`](../../../../../../agent/docs/tooling/sandbox/permissions/README.md#choose-what-your-agent-can-reach).
 [Open a Page on Your Network](#open-a-page-on-your-network)
 says how a local page is let in.
 
@@ -174,6 +175,15 @@ defined by hand names its own
 lnk agent permission add --localhost.ports 3000
 lnk agent permission add --lan.hosts nas.local
 ```
+
+### Browser on a Mac
+
+On a Mac the browser runs in Chromium's own sandbox, beside Link's proxy
+with no sandbox of Link's around it, since Chromium can't start inside
+Link's there. Every page still reaches only the agent's hosts and named
+ports. A page that broke Chromium's own sandbox would meet no second
+wall, and an agent with a route has no browser on a Mac.
+[Security](security.md) says what each wall keeps.
 
 ### Paused Way Out
 
@@ -231,7 +241,8 @@ browser's own sandbox holds every page to the agent's granted hosts.
 ## How Browser Runs
 
 Browser's server runs outside the agent's sandbox, and the browser
-starts headless at the first call, in a sandbox of its own. The server
+starts headless at the first call, in its own sandbox: Link's on Linux,
+and Chromium's on macOS. The server
 answers one call at a time, in the order they arrived, and a call waits
 at most 30 seconds for a page to load. Every session of the agent
 shares one browser, each conversation with a page of its own.
@@ -368,7 +379,8 @@ lists it.
 ### More
 
 - [Developing](more/developing.md): `lnk-browser-tool` is Link Browser: an MCP server over stdio whose calls drive a headless Chromium, for any harness to reach as a tool
-- [Decisions](more/decisions.md): Why Link Browser drives a browser of its own, in a sandbox, and leaves the network rule to the sandbox's proxy
+- [Decisions](more/decisions.md): Why Link Browser drives a browser of its own, behind one wall on each computer, and leaves the network rule to Link's proxy
+- [Security](security.md): What keeps your agent's browser to the agent's hosts on each computer, and what the browser on a Mac gives up for running at all
 - [Troubleshooting](troubleshooting.md): What to do when your agent's browser doesn't start, reach a page or keep a sign-in
 
 <!-- docs-tree:end -->

@@ -132,6 +132,7 @@ jobs:
           path: ${{ runner.temp }}/parts
       - name: Seal and sign
         env:
+          BUNDLE: ${{ inputs.bundle }}
           SIGNER: ${{ inputs.signer }}
           SIGNING_SECRET: ${{ secrets.SIGNING_SECRET }}
           FILE: ${{ inputs.file }}
@@ -150,11 +151,14 @@ jobs:
           (umask 077 && printf '%s\n' "$SIGNING_SECRET" \
             | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e '/^$/d' > "$secret")
           unset SIGNING_SECRET
+          # The bundle is named again so its `archives` are packed here,
+          # before the seal: the parts hold programs alone.
+          case $BUNDLE in */*) given=(--spec "$GITHUB_WORKSPACE/$BUNDLE") ;; *) given=("$BUNDLE") ;; esac
           from=()
           for part in "$RUNNER_TEMP"/parts/part-*; do from+=(--from "$part"); done
           files=()
           if [ -n "$FILE" ]; then files+=(--file "$GITHUB_WORKSPACE/$FILE"); fi
-          ./target/debug/lnk-bundle create "${from[@]}" "${files[@]}" \
+          ./target/debug/lnk-bundle create "${given[@]}" "${from[@]}" "${files[@]}" \
             --signer "$SIGNER" --signing-secret "$secret" --out "$RUNNER_TEMP/bundle"
           rm -f "$secret"
           ./target/debug/lnk-bundle show "$RUNNER_TEMP/bundle" --signer "$SIGNER"

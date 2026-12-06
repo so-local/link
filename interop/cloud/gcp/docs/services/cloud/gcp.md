@@ -33,6 +33,22 @@ The file is kept in Link's settings (`gcp/credentials/<name>.json`,
 only yours), so every part of Link using the account is the same
 identity.
 
+### Signing In With Your Login
+
+Signing in with your login runs `gcloud auth login` when gcloud has no
+account signed in, then `gcloud auth application-default login`. Both
+open a Google page where you approve the sign-in and read its code back
+from your terminal, so they run only in a terminal. With no terminal,
+`connect` refuses before anything starts and names `--credential-file`
+and `--machine`, which need no sign-in.
+
+### Link's Own Sign-In Folder
+
+The second sign-in runs in a gcloud settings folder of Link's own
+(`CLOUDSDK_CONFIG`, `gcp/credentials/sign-in`), so your own application
+default credentials, in your gcloud folder, stay as they were. Link keeps
+what it saved as the account's credential file and removes the folder.
+
 ### This Machine's Service Account
 
 On a Compute Engine machine, `--machine` connects the service account
@@ -76,6 +92,14 @@ folder (`~/.lnk/safe/gcp`), for you only: no administrator rights, and its
 installer runs without touching your shell's settings. The archive is the
 version the adapter pins, checked against the SHA-256 it pins with it
 before it's unpacked.
+
+#### When It Installs
+
+`connect` asks first in a terminal, and with no terminal it installs
+gcloud and says so. Every command [`lnk box`](../../../../../../modules/compute/box/docs/services/boxes/README.md#boxes) and [`lnk storage`](../../../../../../modules/storage/storage/docs/services/storage/README.md#storage) run that
+calls gcloud installs it first, so [`lnk box create gcp`](../../../../../../modules/compute/box/docs/services/boxes/guide.md#create-a-box) works on a
+machine that never had gcloud. One install runs at a time,
+and a second command waits for it, then uses it.
 
 ## Boxes
 

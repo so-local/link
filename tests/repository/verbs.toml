@@ -38,7 +38,7 @@ words = [
     "clear-schedules", "configure", "connections", "contract", "conversation",
     "defaults", "describe", "endpoint", "health", "hold",
     "hook", "hostkeys", "image-list", "image-remove", "image-save",
-    "instructions", "internet-hosts", "launch", "link", "nexts",
+    "instructions", "internet-hosts", "launch", "link", "native", "nexts",
     "object-read", "owner", "remove-keys", "revoke-key", "rule",
     "save-hostkeys", "schedules", "sift", "sizes", "state",
     "storage", "tag", "traces", "tunnel", "unhook",

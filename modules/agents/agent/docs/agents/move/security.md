@@ -242,6 +242,7 @@ and `lnk agent restore` are internal commands that help never offers.
   aren't in a bucket: they're asked again.
 - A harness backup restores only its declared state paths, through
   `~/Link/Agents/.restoring-<random>`. Its name selects an installed
-  harness: `link`, `mini`, `openclaw`, `hermes`, `deepseek`, or one you
+  harness: `link`, `mini`, `openclaw`, `hermes`, `deepseek`, `claude`,
+  `codex`, or one you
   added from outside Link. Add an outside harness
   before restoring its state.

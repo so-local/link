@@ -191,7 +191,8 @@ providers the proxy knows get a key.
 
 It's on by default for a harness a test shows reaching its model through
 the proxy, since a harness that ignores the address would fail with the
-placeholder: Link Harness, OpenClaw, Hermes and DeepSeek Harness. A
+placeholder: Link Harness, OpenClaw, Hermes, DeepSeek Harness, Claude
+Code and Codex. A
 harness from outside Link holds its key, since no test of Link's runs
 it. `lnk agent secret` sets it either way for an agent.
 

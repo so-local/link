@@ -22,6 +22,34 @@ fn main() -> std::process::ExitCode {
     link_settings::output::run(try_main)
 }
 
+/// Stops and removes every environment's background service here (`lnk
+/// env serve`), found by its file in the service manager's folder,
+/// since its program is going: `uninstall`'s stop.
+fn stop_services() -> anyhow::Result<()> {
+    use link_env_contract::here::{LABEL_PREFIX, UNIT_PREFIX};
+    let macos = cfg!(target_os = "macos");
+    let (file, prefix, suffix) = match macos {
+        true => (link_service::plist_path_of("x"), LABEL_PREFIX, ".plist"),
+        false => (link_service::unit_path_of("x"), UNIT_PREFIX, ".service"),
+    };
+    let Some(folder) = file.parent() else {
+        return Ok(());
+    };
+    let names: Vec<String> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| name.starts_with(prefix) && name.ends_with(suffix))
+        .collect();
+    for name in names {
+        // One name serves: a label is a plist's stem, a unit its file.
+        let label = name.trim_end_matches(".plist");
+        link_service::stop(label, &name).within(format!("stopping {name}"))?;
+    }
+    Ok(())
+}
+
 fn try_main(out: &mut Out) -> Result<Done, Report> {
     let parsed = cli::parse();
     if let Command::Uninstall(given) = &parsed.command.command {
@@ -42,7 +70,7 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
                 .into(),
             ..u::Kept::default()
         };
-        u::run(args, &kept, || Ok(()), |_| Ok(()))?;
+        u::run(args, &kept, stop_services, |_| Ok(()))?;
         return Ok(Done::shown());
     }
 

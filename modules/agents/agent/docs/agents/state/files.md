@@ -149,10 +149,17 @@ acts as and its owner. The owner says its kind: before you sign in, the
 user running Link on this machine, `owner = { kind = "machine-user", user
 = "dana", machine = "danas-mbp" }`, and signed in, your account, `owner =
 { kind = "account", id = "<account ID>" }`, as `lnk agent list --json`
-prints it too. An agent without one is refused, and any
-command's `--agent` takes the ID as well as the name. Deleting
-`agent.toml` keeps it, so the recreated agent has the same identity.
-It holds no secrets and no sandbox reaches it.
+prints it too. Any command's `--agent` takes the ID as well as the
+name. It holds no secrets and no sandbox reaches it.
+
+##### Without an Identity
+
+Every command but `lnk agent delete` refuses an agent without an
+identity, and delete removes what's left of it. Deleting `agent.toml`
+keeps the identity, so the recreated agent has the same one. An agent
+that leaves this machine or is deleted loses its identity last, after
+`agent.toml`. If its settings can't be removed, its identity stays, so
+the agent is still whole and the command can run again.
 
 #### `~/.lnk/safe/agents/<name>/here.toml` (600)
 

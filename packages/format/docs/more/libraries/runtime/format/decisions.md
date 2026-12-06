@@ -270,6 +270,16 @@ never empty, and when nothing can be done it says how to report it with
 the record. A Next is a typed command, parsed against the command line
 when it is made, so every one can run exactly as shown.
 
+### Why does a refusal never offer an issue?
+
+A refusal is Link working as meant, so it reads as a next step, never a
+crash. A refusal, a usage error and an error its command named a next
+step for end on that Next, with no source line and no
+[`lnk issue create`](../../../../../../../core/cli/docs/tooling/issue.md#report-a-bug).
+A refusal marked anywhere down an error's chain counts, so a package deep
+under a command marks its own. Only a panic, a report made a bug and a
+bare error no command expected offer the issue.
+
 ### Why does Next remember nothing?
 
 Next says what the command knows now. An install that failed always

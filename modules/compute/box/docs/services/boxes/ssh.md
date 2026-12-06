@@ -282,6 +282,18 @@ computer's does, as [What's on a Box](lifecycle/on-a-box.md#lnk_releases_url) sa
 lnk box run aws-1 -- module list
 ```
 
+### Why a Box's Command Failed
+
+A move runs `lnk box run` to start the agent on its box. When the
+command on the box fails, the move reports why in the box's own words,
+in its report, its record and [`lnk issue create`](../../../../../../core/cli/docs/tooling/issue.md#report-a-bug). `lnk box run`, run by
+another command, sets `LNK_HAND_UP` on the box to a folder in the
+box's `~/.lnk`. The failing command leaves its report's words and trace
+there. `lnk box run` reads them over the same connection, removes the
+folder and hands them up, as
+[Across Module Calls](../../../../../../packages/format/docs/more/libraries/runtime/format.md#across-module-calls)
+says.
+
 ## Copy Files to a Box
 
 `lnk box copy` copies files from this computer into a folder on a box,

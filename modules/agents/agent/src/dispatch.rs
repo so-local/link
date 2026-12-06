@@ -309,6 +309,16 @@ pub(crate) async fn try_main(
         }
         Command::AgentList(args) => return list_agents(out, args.json, args.here, args.refresh),
         Command::AgentDelete(args) => {
+            // A partial move out undone leaves the agent under Link as it
+            // was: nothing more is deleted.
+            let leaving =
+                link_agent::journal::Journal::load(&args.name)?.is_some_and(|j| j.leaving());
+            if leaving && migrating::clear_partial(&args.name)? {
+                return Ok(Done::success(sentence!(
+                    "Cleared the move of {} out of Link, stopped partway: it's under Link as before.",
+                    Name::new("agent", &args.name)
+                )));
+            }
             // A partial migration's steps undone first: what's left of it
             // is an agent, removed as any is.
             if migrating::clear_partial(&args.name)? {
@@ -320,13 +330,36 @@ pub(crate) async fn try_main(
                     return Ok(Done::shown());
                 }
             }
-            return delete(out, &args.name, args.yes, args.delete_files).await;
+            let deleted = delete(out, &args.name, args.yes, args.delete_files).await?;
+            // Its migration undone, or what it kept gone with it.
+            if !Settings::path_of(&args.name).exists() {
+                link_agent::migrated::Record::forget_all(&args.name)?;
+            }
+            return Ok(deleted);
         }
         Command::AgentMigrate(args) if args.clean => {
-            return crate::migrate::clean(out, args.harness.as_deref(), args.yes);
+            return crate::migrate::clean(out, named.as_deref(), args.yes);
         }
         Command::AgentMigrate(args) => {
-            return crate::migrate::run(out, named.as_deref(), args.harness.as_deref(), args.yes);
+            let place = |place: &cli::AgentMigrateArgsFrom| match place {
+                cli::AgentMigrateArgsFrom::Link => "link",
+                cli::AgentMigrateArgsFrom::Hermes => "hermes",
+                cli::AgentMigrateArgsFrom::Openclaw => "openclaw",
+                cli::AgentMigrateArgsFrom::Deepseek => "deepseek",
+            };
+            let to = args.to.as_ref().map(|to| match to {
+                cli::AgentMigrateArgsTo::Link => "link",
+                cli::AgentMigrateArgsTo::Hermes => "hermes",
+                cli::AgentMigrateArgsTo::Openclaw => "openclaw",
+                cli::AgentMigrateArgsTo::Deepseek => "deepseek",
+            });
+            return crate::migrate::run(
+                out,
+                named.as_deref(),
+                args.from.as_ref().map(place),
+                to,
+                args.yes,
+            );
         }
         // The machine's, not one agent's: made before any agent is.
         Command::AgentRoute(given) if given.default => {
@@ -611,6 +644,8 @@ pub(crate) async fn try_main(
             if let Some(id) = agent.agent_id() {
                 moving::journal::check_start(id, &agent.name, args.during_move.as_deref())?;
             }
+            // Moved out of Link: its own install's service off first.
+            crate::migrate::come_back(out, &agent.name)?;
             return start(out, &mut agent, &Starting::start(&args, &fields)).await;
         }
         Command::HarnessSet(args) => {

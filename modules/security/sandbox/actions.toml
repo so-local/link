@@ -191,6 +191,7 @@ takes an admin user. `lnk sandbox learn --spec app.toml -- npm test`
 role = "secondary"
 output = "ended"
 next = ["sandbox.sandbox.run"]
+fail = ["sandbox.sandbox.learn"]
 docs = "/tooling/sandbox/wall#naming-a-refused-program"
 spec = "sandbox"
 
@@ -461,7 +462,7 @@ nothing on this machine or its networks. A run grants no program until
 """
 role = "secondary"
 output = "ended"
-fail = ["sandbox.sandbox.learn", "sandbox.sandbox.check"]
+fail = ["sandbox.sandbox.learn", "sandbox.sandbox.check", "sandbox.sandbox.run"]
 docs = "/tooling/sandbox/guide#sandbox-guide"
 spec = "sandbox"
 

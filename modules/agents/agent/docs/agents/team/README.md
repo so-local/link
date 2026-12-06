@@ -41,12 +41,19 @@ explains.
 
 ## Send Messages Between Members
 
-On Link Harness, a member sends another member a message with its scheduler.
+A member sends another member a message with its scheduler.
 The answer comes back as a message from that agent, never from
 you. The scheduler's caps stop two members that keep answering each other. A
 new agent's scheduler is off, so `lnk agent team create` and `lnk agent
-team add` turn it on for a member whose harness honors it, and say so.
+team add` turn it on for a member whose harness says who a message is from, and say so.
 You talk to each member on the member's own connections.
+
+### Know Your Teammates
+
+Each member is told its team at its start: its own name, each teammate's
+name and agent ID, and the folders it may reach. Link Harness says so in
+its prompt. A harness from outside Link reads it in Link's block of its
+instructions file, as [Its Teams](../../../../harnesses/portability/contract/docs/agents/harnesses/more/protocol/settings.md#its-teams) explains.
 
 ## Talk to the Team
 

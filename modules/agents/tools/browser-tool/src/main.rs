@@ -3,12 +3,13 @@
 //! harness to reach as a tool:
 //!
 //! ```sh
-//! lnk-browser-tool serve --profile <folder> [--chromium <program>] [--floor owner|member] [--internet-host <host>]... [--private-host <host>]... -- <lnk> sandbox run
+//! lnk-browser-tool serve --profile <folder> [--chromium <program>] [--floor owner|member] [--internet-host <host>]... [--private-host <host>]... [--upstream <route>] [-- <lnk> sandbox run]
 //! ```
 //!
-//! The browser runs in the sandbox after `--`, the browser's own flags
-//! put after it; its profile is the agent's, kept where no harness
-//! reaches.
+//! On Linux the browser runs in the sandbox after `--`, the browser's own
+//! flags put after it; on macOS in Chromium's own sandbox, beside Link's
+//! proxy, with nothing after `--`. Its profile is the agent's, kept where
+//! no harness reaches.
 
 use link_browser_tool::cli::{self, BrowserToolServeArgs, Command};
 use link_browser_tool::{Browser, Config, mcp};
@@ -33,8 +34,11 @@ fn config_of(given: BrowserToolServeArgs) -> Config {
             cli::BrowserToolServeArgsFloor::Owner => Standing::Owner,
             cli::BrowserToolServeArgsFloor::Member => Standing::Member,
         },
-        // A browser runs only in a sandbox: its declaration requires one.
+        // Link's sandbox on Linux, and none on macOS, where Chromium's own
+        // is the wall: `Browser::new` refuses either missing.
+        wall: link_browser_tool::Wall::here(),
         sandbox: given.sandbox,
+        upstream: given.upstream,
     }
 }
 

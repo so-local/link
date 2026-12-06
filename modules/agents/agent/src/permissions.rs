@@ -139,7 +139,7 @@ pub(crate) fn permissions(out: &mut Out, settings: &Settings, name: &str) -> Res
     Ok(done
         .next(
             cmd!("lnk agent permission add"),
-            "grant a spec's flag, kept for any harness (--internet.hosts api.openai.com, --internet.tcp github.com:22, --files.read ~)",
+            "grant a spec's flag, kept for any harness (--internet.hosts api.openai.com, --internet.tcp github.com:22, --files.read '~')",
         )
         .next(cmd!("lnk agent permission remove"), "take one back")
         .next(

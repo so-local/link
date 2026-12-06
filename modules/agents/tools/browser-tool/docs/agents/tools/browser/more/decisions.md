@@ -1,7 +1,7 @@
 # Decisions
 
-Why [Link Browser](../README.md) drives a browser of its own, in a sandbox,
-and leaves the network rule to the sandbox's proxy.
+Why [Link Browser](../README.md) drives a browser of its own, behind one
+wall on each computer, and leaves the network rule to Link's proxy.
 
 ## Why does it use the sandbox's proxy rather than a proxy of its own?
 
@@ -56,7 +56,8 @@ Which Chromium the browser starts, and how old it may be.
 
 On Linux Chromium runs without its own sandbox inside Link's, so a hole
 in its renderer reaches all of the browser's sandbox, the profile
-included. Refusing a version older than `minimum_major` in
+included. On macOS Chromium's own sandbox is the only wall, so a hole in
+it reaches all you can. Refusing a version older than `minimum_major` in
 `src/browser.toml` keeps the known holes of old releases out. A pinned
 build Link includes would close this further, and is later work.
 
@@ -85,15 +86,49 @@ still reads, and the file is checked where the browser starts.
 [`lnk sandbox run`](../../../../../../../../security/sandbox/docs/tooling/sandbox/guide.md#sandbox-guide) closes every descriptor but the ones it is given, so the
 browser is started with `--remote-debugging-pipe` and its DevTools on
 descriptors 3 and 4, mapped to the sandbox's standard input and output.
+The proxy in front of Chromium on macOS passes them on the same way.
 That leaves no port and no WebSocket for another program to reach.
 
-## Why does the browser run in a sandbox when Chromium has one?
+## Walls
+
+Which wall keeps the browser's pages in on each computer, and what
+the proxy beside it needs.
+
+### Why does the browser run in Link's sandbox on Linux?
 
 A browser's own sandbox is not Link's to promise, and on Linux it can't
-start inside Link's: Chromium's sandbox needs a user namespace, which
-Link's sandbox refuses to any program it runs, so it runs there with
-`--no-sandbox`. Link's sandbox is the wall: the browser reads its
+start inside Link's. Chromium's sandbox needs a user namespace, which
+Link's sandbox refuses to any program it runs, so Chromium runs there
+with `--no-sandbox`. Link's sandbox is the wall. The browser reads its
 program and writes only its profile.
+
+### Why does the browser run in Chromium's own sandbox on macOS?
+
+Chromium can't start inside Link's Seatbelt profile. Under it Chromium
+stops before it logs anything, since it needs system services the
+profile refuses. With those allowed, it can't make its folder in the
+per-user temporary folder. With everything allowed, its helpers can't
+apply their own sandbox inside another, and only everything allowed and
+`--no-sandbox` together load a page. A profile open that far holds
+nothing.
+
+### Why does the agent stay held on macOS?
+
+The agent never touches Chromium. It works the browser only through the
+tool's functions, which open only web pages and keep every page's
+traffic in Link's proxy, so Chromium's own sandbox holds each page. The
+second wall goes, and [Security](../security.md#what-macos-gives-up)
+says what that costs.
+
+### Why does the tool give the proxy's password?
+
+On macOS the proxy listens on the computer's loopback, where any
+program reaches it, so it carries only requests naming the run's
+password. Chromium takes no password in `--proxy-server`, so the shell
+gives it the proxy's address alone. The tool answers each challenge over
+DevTools instead. DevTools hands auth challenges only to a caller that
+pauses every request, so each is paused and let go at once, a round trip
+on the pipe per request.
 
 ## Why does each agent have a profile of its own?
 

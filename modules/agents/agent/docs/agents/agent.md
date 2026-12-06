@@ -104,7 +104,7 @@ you. [Move Your Agent](move/README.md) shows how.
 
 **Migrating swaps one part.** When you come from OpenClaw, Hermes, or
 DeepSeek, Local Link replaces only the harness. Your agent keeps everything
-else, as [Migrate to Local Link](migrate/README.md) shows.
+else, as [Migrate Your Agent](migrate/README.md) shows.
 
 ## [Teams](team/README.md) of Agents
 

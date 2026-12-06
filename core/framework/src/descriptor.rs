@@ -248,10 +248,11 @@ pub fn check_requirements(
             }
             Dependency::Capability { id, min_abi } => probe_capability(id, min_abi.unwrap_or(1))
                 .map_err(|e| anyhow::anyhow!("{command}: {e:#}"))?,
-            Dependency::External { id, .. } if id == "bubblewrap" => anyhow::ensure!(
-                link_files::bubblewrap().is_some(),
-                "{command} requires bubblewrap (bwrap)"
-            ),
+            Dependency::External { id, .. } if id == "bubblewrap" => {
+                if let Err(missing) = link_files::bubblewrap() {
+                    anyhow::bail!("{command} requires bubblewrap (bwrap): {missing}");
+                }
+            }
             Dependency::External { id, .. } => {
                 anyhow::bail!("{command}: no runtime provider is bound for {id}")
             }
@@ -266,8 +267,7 @@ pub fn check_requirements(
 pub fn probe_capability(id: &str, min_abi: u32) -> anyhow::Result<()> {
     match id {
         "linux.user-namespaces" => {
-            let wall = link_files::bubblewrap()
-                .ok_or_else(|| anyhow::anyhow!("bubblewrap is not installed"))?;
+            let wall = link_files::bubblewrap()?;
             let answer = link_secretive::process::command(wall)
                 .args([
                     "--unshare-user",

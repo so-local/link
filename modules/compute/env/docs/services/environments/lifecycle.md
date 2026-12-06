@@ -86,7 +86,8 @@ and keeps that copy. It never reads your copy again, so editing the file
 changes no box already made. The box's environment services outlive the
 command that started them, run as background services of the box, and
 come back when the box starts, when its start stages run again from the
-captured copy. [Box Life Cycle](../../../../box/docs/services/boxes/lifecycle/README.md#use-an-environment-on-a-box)
+captured copy, until [`lnk uninstall`](../../../../../../docs/more/modules/guide.md#uninstall) on that machine stops and removes
+every one of them with the program they run. [Box Life Cycle](../../../../box/docs/services/boxes/lifecycle/README.md#use-an-environment-on-a-box)
 follows this from the box's side.
 
 ### Reset Between Runs

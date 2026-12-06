@@ -322,27 +322,31 @@ live = { type = "boolean", description = "Print what your agent does as it does 
 
 [actions."agent.agent.migrate"]
 description = """
-Bring an agent you already have under Link, keeping its harness: OpenClaw,
-Hermes or DeepSeek, installed here outside Link
+Move an agent between places: Link, or Hermes, OpenClaw or DeepSeek
+installed here outside Link
 
-It says what it found and where each part goes before anything happens,
-then each step as it ends: its home copied into the agent's and checked,
-its secrets added to Link's, and the original's service turned off. The
-original's files stay as they were, and `lnk agent delete <name>` turns
-its service back on. Only --clean deletes the original. Stopped partway,
+--from is where it leaves, else the one install found here outside Link;
+--to where it goes, else Link. Into Link it keeps its harness, and `lnk
+agent harness set` swaps it there. Out of Link it's written as the
+harness's own install, switched to that harness first if it runs
+another, and between two installs it passes through Link. It says what
+it found, every stage and where each part goes before anything happens,
+then each step as it ends. What it left keeps its files with its service
+off: only --clean deletes, now or any time after. Stopped partway,
 running it again resumes. --agent names the agent [default: main, else
 the harness's name]
 """
 resource = "agent"
 role = "primary"
 output = "core.report"
-docs = "/agents#migrate-to-local-link"
+docs = "/agents#migrate-your-agent"
 next = ["agent.agent.show", "agent.chat.start", "agent.agent.start", "agent.agent.migrate", "agent.harness.set"]
 fail = ["agent.agent.show", "core.module.list", "agent.agent.migrate", "agent.agent.delete"]
 
 [actions."agent.agent.migrate".args]
-clean = { type = "boolean", description = "Once your agent answers under Link: remove the original install, every\nfile of it named first" }
-harness = { type = "string", description = "The harness to bring in, when more than one is installed: openclaw,\nhermes or deepseek" }
+clean = { type = "boolean", description = "Once your agent answers where it went: remove what a migration kept,\nevery file of it named first, now or any time after" }
+from = { enum = ["link", "hermes", "openclaw", "deepseek"], description = "Where the agent leaves: link, hermes, openclaw or deepseek [default: the\none install found here outside Link]" }
+to = { enum = ["link", "hermes", "openclaw", "deepseek"], description = "Where the agent goes: link, hermes, openclaw or deepseek [default: link]" }
 yes = { x-link-cli = { shared = "yes" } }
 
 [actions."agent.agent.move"]
@@ -1804,7 +1808,7 @@ The flags `lnk sandbox run` takes, added to its sandbox file: `add
 `--internet.tcp github.com:22` an endpoint beyond HTTPS and HTTP (git over SSH, a
 database), `--tools.names gh` a tool that runs outside the sandbox (`lnk
 sandbox tool add`), `--internet.per_minute 600` at most that many calls a minute,
-`--files.read ~` your whole home, `--network.mode host` this machine's network
+`--files.read '~'` your whole home, quoted so the shell leaves it to Link, `--network.mode host` this machine's network
 as it is. Restarts it if it runs.
 """
 resource = "agent"
@@ -1813,7 +1817,7 @@ output = "core.report"
 spec = "sandbox.sandbox"
 docs = "/tooling/sandbox/permissions#choose-what-your-agent-can-reach"
 next = ["agent.permission.remove"]
-fail = ["agent.agent.show", "core.module.list", "agent.permission.add", "agent.agent.start"]
+fail = ["agent.agent.show", "core.module.list", "agent.permission.add", "agent.agent.start", "agent.permission.remove"]
 
 [actions."agent.permission.remove"]
 description = """
@@ -1830,7 +1834,7 @@ output = "core.report"
 spec = "sandbox.sandbox"
 docs = "/tooling/sandbox/permissions#choose-what-your-agent-can-reach"
 next = ["agent.permission.add"]
-fail = ["agent.agent.show", "core.module.list", "agent.agent.start", "agent.harness-permission.remove"]
+fail = ["agent.agent.show", "core.module.list", "agent.agent.start", "agent.harness-permission.remove", "agent.permission.remove"]
 
 [actions."agent.question.create"]
 description = "Ask the owner a related set of questions and return its exact typed result"

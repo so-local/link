@@ -7,10 +7,10 @@ use link_agent::{
     sandbox_file, service,
     settings::{self, Settings},
 };
-use link_agent_contract::agent_sandbox::Route;
+use link_agent_contract::agent_sandbox::{AgentSandbox, Route};
 use link_format::{
-    Done, Exit, Name, Note, Out, Path, Question, Report, Sentence, Value, WithinExt, cmd, prose,
-    sentence,
+    Done, Exit, Foreign, Name, Note, Out, Path, Question, Refuser, Report, Sentence, Value, cmd,
+    prose, sentence,
 };
 use link_sandbox_client::Spec;
 use link_sandbox_contract::spec::Os;
@@ -190,7 +190,7 @@ pub(crate) async fn allow_or_deny(
             me.clone().and("--internet.tcp github.com:22"),
             "a TCP address",
         )
-        .next(me.clone().and("--files.read ~"), "a folder to read"));
+        .next(me.clone().and("--files.read '~'"), "a folder to read"));
     }
     if allow {
         for tool in given.tools.iter().flat_map(|t| t.names.iter().flatten()) {
@@ -211,23 +211,9 @@ pub(crate) async fn allow_or_deny(
             }
         }
     }
-    let mut sandbox = sandbox_file::load_or_warn(&agent);
+    let before = sandbox_file::load_or_warn(&agent);
     let readable = sandbox_file::load(&agent).is_ok();
-    if !allow && let Some(why) = sandbox.spec.widened_by_taking(&given)? {
-        return Err(
-            Report::error(sentence!("Nothing was denied, since a deny never widens."))
-                .why(Sentence::adopt(&why.to_string()))
-                .exit(Exit::Usage),
-        );
-    }
-    let before = sandbox.clone();
-    sandbox.spec = match allow {
-        true => sandbox.spec.join(&given),
-        false => sandbox.spec.without(&given),
-    };
-    sandbox
-        .check()
-        .within("its sandbox file can't hold that: nothing changed")?;
+    let sandbox = changed(&before, &given, allow)?;
     let named = Value::List(
         given
             .items()
@@ -293,6 +279,57 @@ pub(crate) async fn allow_or_deny(
     }
     restart_agent(out, settings).await?;
     Ok(done)
+}
+
+/// What `lnk agent permission add` or `remove` says when the grants it
+/// would make, `sandbox`, are ones an agent's sandbox file can't hold
+/// (`err`): refused, as the person's to change, with nothing changed,
+/// and what to type instead. A folder of Home named beside `.`, which
+/// holds it, is removed first.
+fn cant_hold(sandbox: &AgentSandbox, err: &anyhow::Error) -> Report {
+    let mut report = Report::refusal(
+        Refuser::Policy("the agent's sandbox file".into()),
+        sentence!("The agent's sandbox file can't hold that, so nothing changed."),
+    )
+    .why(Sentence::adopt(&format!("{err:#}.")));
+    for (folder, write) in sandbox.folders().held_by_whole() {
+        let folder = Foreign::new(folder);
+        let remove = match write {
+            true => cmd!("lnk agent permission remove --files.write {}", folder),
+            false => cmd!("lnk agent permission remove --files.read {}", folder),
+        };
+        report = report.next(remove, "name the whole of Home without it");
+    }
+    report.next(
+        cmd!("lnk agent show --permissions"),
+        "see what it's granted",
+    )
+}
+
+/// What `before` becomes with `given` added to it (`allow`) or taken
+/// from it: what `lnk agent permission add` and `remove` write, refused
+/// for a deny that would widen it or a file that can't hold the result.
+fn changed(
+    before: &sandbox_file::Sandbox,
+    given: &Spec,
+    allow: bool,
+) -> Result<sandbox_file::Sandbox, Report> {
+    if !allow && let Some(why) = before.spec.widened_by_taking(given)? {
+        return Err(
+            Report::error(sentence!("Nothing was denied, since a deny never widens."))
+                .why(Sentence::adopt(&why.to_string()))
+                .exit(Exit::Usage),
+        );
+    }
+    let mut sandbox = before.clone();
+    sandbox.spec = match allow {
+        true => sandbox.spec.join(given),
+        false => sandbox.spec.without(given),
+    };
+    if let Err(err) = sandbox.check() {
+        return Err(cant_hold(&sandbox, &err));
+    }
+    Ok(sandbox)
 }
 
 /// Each item of `given` that one of `held`, the specs an agent runs with
@@ -674,6 +711,56 @@ mod tests {
 
     fn spec(text: &str) -> Spec {
         link_spec::parse(text).unwrap()
+    }
+
+    /// The README's permission example, typed as it stands against
+    /// Starter, the agent a fresh first start makes: each command changes
+    /// what Starter may reach, never answering that it has it already.
+    #[test]
+    fn the_readmes_permission_example_changes_starters_grants() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let read = |path: &str| std::fs::read_to_string(root.join(path)).unwrap();
+        let readme = read("README.md");
+        let section = readme
+            .split("### Agents Run Sandboxed")
+            .nth(1)
+            .expect("the README's Agents Run Sandboxed section");
+        let block = section
+            .split("```sh\n")
+            .nth(1)
+            .and_then(|rest| rest.split("```").next())
+            .expect("its example");
+        let typed: Vec<&str> = block.lines().filter(|l| !l.trim().is_empty()).collect();
+        assert!(!typed.is_empty(), "the example types nothing: {block:?}");
+        let starter = read("agents/readymade/starter/Safe/Agents/starter/sandbox.toml");
+        let mut sandbox = sandbox_file::Sandbox::parse(&starter).unwrap();
+        let binding = link_spec::Binding::of::<Spec>();
+        for line in typed {
+            let words: Vec<String> = line
+                .split_whitespace()
+                .map(|w| w.trim_matches('\'').to_string())
+                .collect();
+            let command: Vec<&str> = words.iter().take(4).map(String::as_str).collect();
+            let allow = match command[..] {
+                ["lnk", "agent", "permission", "add"] => true,
+                ["lnk", "agent", "permission", "remove"] => false,
+                _ => panic!("{line}: the example types neither permission add nor remove"),
+            };
+            let args = std::iter::once("lnk-agent".to_string())
+                .chain(words[2..].iter().cloned())
+                .map(std::ffi::OsString::from);
+            let (fields, rest) = link_spec::split(args, Some(&binding), None).unwrap();
+            assert_eq!(rest.len(), 3, "{line}: words left over {rest:?}");
+            let given: Spec = link_spec::over(&Spec::default(), &fields).unwrap();
+            let after = changed(&sandbox, &given, allow)
+                .unwrap_or_else(|refused| panic!("{line}: refused: {refused:?}"));
+            assert!(
+                after != sandbox,
+                "{line}: Starter has this already, so it changes nothing: {:?}",
+                sandbox.spec
+            );
+            sandbox = after;
+        }
     }
 
     /// A deny of yours that another layer still grants is said, kind by

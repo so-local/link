@@ -4,15 +4,19 @@
 
 Run a third-party harness through Local Link's agent commands, with your model, files, tools, and messaging connections. Each adapter installs and controls its harness. Each adapter also declares which existing installations and state transfers it supports.
 
+- [Claude Code](../../../../claude/docs/agents/harnesses/claude/README.md) is Anthropic's coding agent, run over its Agent Client Protocol (ACP) adapter.
+- [Codex](../../../../codex/docs/agents/harnesses/codex/README.md) is OpenAI's coding agent, run over its ACP adapter.
 - [DeepSeek Harness](../../../../deepseek/docs/agents/harnesses/deepseek/README.md) has native coding tools and persistent sessions with portable continuation.
 - [Hermes Agent](../../../../hermes/docs/agents/harnesses/hermes/README.md) has native sessions, skills, and memory, which its adapter translates.
 - [OpenClaw](../../../../openclaw/docs/agents/harnesses/openclaw/README.md) has personality and memory files with gateway-backed sessions.
 
 ## Create an Agent on Another Harness
 
-Create an agent on a chosen harness when you want its native tools and behavior under Local Link's management. DeepSeek, Hermes, and OpenClaw support this route. [Compare Harnesses](../compare.md) separates model choices, management, migration, and transfer capabilities so you can choose for your task.
+Create an agent on a chosen harness when you want its native tools and behavior under Local Link's management. Claude Code, Codex, DeepSeek, Hermes, and OpenClaw support this route. [Compare Harnesses](compare.md) separates model choices, management, migration, and transfer capabilities so you can choose for your task.
 
 ```sh
+lnk agent create work --harness claude
+lnk agent create work --harness codex
 lnk agent create work --harness deepseek
 lnk agent create work --harness hermes
 lnk agent create work --harness openclaw
@@ -20,12 +24,12 @@ lnk agent create work --harness openclaw
 
 ## Migrate an Existing Installation
 
-An installation you already use has native history, configuration, secrets, and possibly background services. [Migrate to Local Link](../../../../../../../modules/agents/agent/docs/agents/migrate/README.md) brings supported OpenClaw, Hermes, and DeepSeek installations under Local Link.
+An installation you already use has native history, configuration, secrets, and possibly background services. [Migrate Your Agent](../../../../../../../modules/agents/agent/docs/agents/migrate/README.md) brings supported OpenClaw, Hermes, and DeepSeek installations under Local Link.
 
 ```sh
-lnk agent migrate --harness openclaw
-lnk agent migrate --harness hermes
-lnk agent migrate --harness deepseek
+lnk agent migrate --from openclaw
+lnk agent migrate --from hermes
+lnk agent migrate --from deepseek
 ```
 
 ## Manage a Harness
@@ -46,11 +50,17 @@ Contributors can improve one adapter or add a harness through the same [adapter 
 
 ## Implement the Agent Protocols
 
-Harness creators can expose the Agent Client Protocol (ACP) for sessions and control, and Local Link's optional Agent State Protocol (ASP) for supported state transfer. Direct protocol support lets an adapter delegate those operations to the harness. Native representations, permissions, and unsupported state remain explicit in the integration.
+Harness creators can expose ACP for sessions and control, and Local Link's optional Agent State Protocol (ASP) for supported state transfer. Direct protocol support lets an adapter delegate those operations to the harness. Native representations, permissions, and unsupported state remain explicit in the integration.
 
 <!-- docs-tree:start -->
 
 ## Docs
+
+### Pages
+
+- [Compare Harnesses](compare.md): Compare the harnesses Link can create and control, the existing installations it can adopt, and the state each adapter can transfer
+
+### More
 
 - [Decisions](decisions.md): Why Link integrates third-party harnesses through shared contracts while keeping their native differences in adapters
 

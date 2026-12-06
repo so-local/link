@@ -44,7 +44,10 @@ so. A profile with no region is asked for one in a terminal, with
 
 A Google Cloud account uses gcloud's login, and signs you in to gcloud
 first if you aren't. It signs you in once more for buckets, because
-Google's libraries can't use gcloud's own login. A service account
+Google's libraries can't use gcloud's own login. That second sign-in is
+kept in a gcloud folder of Local Link's, so your own application default
+credentials stay as they were. Both sign-ins need a terminal: with none,
+`connect` stops at once and names `--credential-file`. A service account
 connects by its key instead, which you get from the Google Cloud console
 under IAM, Service accounts, Keys.
 
@@ -76,7 +79,11 @@ lnk cloud connect gcp --machine
 `connect` offers to install it in Link's settings folder, with no
 administrator rights. If you say no, an AWS account, or a Google Cloud
 service account connected by its key, still works for buckets but not
-for boxes. A Google Cloud login can't connect without gcloud.
+for boxes. A Google Cloud login can't connect without gcloud. With no
+terminal to ask on, a Google Cloud `connect` installs gcloud and says so,
+and [`lnk box create`](../../../../../compute/box/docs/services/boxes/guide.md#create-a-box) installs gcloud when a box needs it and it's missing,
+as [Google Cloud's page](../../../../../../interop/cloud/gcp/docs/services/cloud/gcp.md#its-cli)
+says.
 
 ### Accounts from a Sign-in
 

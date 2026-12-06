@@ -25,7 +25,7 @@ Anthropic, the current Haiku.
 ## Bring Researcher In
 
 Download `link-researcher.tar.gz` from Local Link's
-[latest release](https://github.com/so-local/link-releases/releases/latest), then import it from the folder you saved it in.
+[latest release](https://github.com/so-local/link-agents/releases/latest), then import it from the folder you saved it in.
 Import checks the whole
 archive, asks whether to keep the name `researcher`, and places the agent in
 `~/Link/Agents/researcher/`, with its settings in `~/Link/Safe/Agents/researcher/`.

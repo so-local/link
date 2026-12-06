@@ -24,7 +24,7 @@ owner = "modules/storage/storage"
 
 ["menu"]
 "label" = "Back up files"
-"group" = "storage"
+"group" = "buckets"
 "default" = true
 "next" = "lnk storage create"
 

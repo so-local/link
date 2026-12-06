@@ -17,7 +17,7 @@ connections, tools, and stores the agent uses.
   - [Share Your Agent](docs/agents/share/README.md): People share agents the way they share open-source code: start from one someone made, make it your own, and pass it on to your friends or publish it for everyone
   - [Create a Team](docs/agents/team/README.md): A team splits a job by purpose
   - [Move Your Agent](docs/agents/move/README.md): Move your agent to a box in your own cloud, and back
-  - [Migrate to Local Link](docs/agents/migrate/README.md): Bring an agent you already run with OpenClaw, Hermes, or DeepSeek under Local Link
+  - [Migrate Your Agent](docs/agents/migrate/README.md): Migration moves an agent between agent frameworks: Local Link, Hermes, OpenClaw, and DeepSeek
   - [State](docs/agents/state/README.md): An agent's state is the files and folders the agent has access to, and the ones that make its tools work
   - [Switch Harnesses](docs/agents/harnesses/use/README.md): Switch the harness that runs your agent with `lnk agent harness set <harness>`
   - [Switch Models](docs/agents/models/agent/README.md): Change what your agent thinks with, in one command

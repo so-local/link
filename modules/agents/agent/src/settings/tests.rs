@@ -1,6 +1,6 @@
 use super::*;
 use ports::coprime;
-use providers::{key_for_provider_in, key_in};
+use providers::{key_for_provider_in, key_in, keys_in};
 mod addresses;
 mod handing;
 mod keys;
@@ -112,4 +112,26 @@ fn its_spec_parses_its_own_once() {
     let before = parses();
     agent.spec().unwrap();
     assert_eq!(parses() - before, 1);
+}
+
+/// An agent that names no model shows its provider's default by name, in
+/// `--json` as in the text, never only the provider's name: Dec 5's
+/// first-agent journey read `"model": "anthropic"`.
+#[test]
+fn a_model_named_by_no_one_is_shown_by_its_default_name() {
+    let spec = link_agent_spec::Resolved {
+        spec: Default::default(),
+        from: Default::default(),
+    };
+    let mut agent = blank("main");
+    assert_eq!(agent.model_shown(Some(&spec)), None);
+    agent.model = Some(Model {
+        provider: "anthropic".into(),
+        ..Default::default()
+    });
+    let shown = agent.model_shown(Some(&spec)).unwrap();
+    assert!(shown.starts_with("claude-"), "{shown}");
+    assert_eq!(agent.model_shown(None).as_deref(), Some("anthropic"));
+    agent.model.as_mut().unwrap().name = Some("an-explicit-id".into());
+    assert_eq!(agent.model_shown(None).as_deref(), Some("an-explicit-id"));
 }

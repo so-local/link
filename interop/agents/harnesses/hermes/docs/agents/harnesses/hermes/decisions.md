@@ -88,7 +88,7 @@ has a scheduler. Link disables its cron tools
 
 ## Why use cached catalogues when a session opens?
 
-Hermes 0.23.0 through 0.23.3 build a model picker during ACP `session/new`. On an empty
+Hermes 0.23.0 through 0.23.6 build a model picker during ACP `session/new`. On an empty
 cache, that path downloads the public `models.dev` registry synchronously,
 even for a local model. A slow registry can delay the session by its
 15-second download deadline before any inference starts.

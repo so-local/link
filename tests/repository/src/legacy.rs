@@ -241,7 +241,7 @@ mod tests {
 
     #[test]
     fn moving_an_agent_is_not_code_for_an_older_format() {
-        assert_eq!(count("lnk agent migrate --harness openclaw"), 0);
+        assert_eq!(count("lnk agent migrate --from openclaw"), 0);
         assert_eq!(count("native_jobs_migrate_between_harnesses"), 0);
         assert_eq!(count("Plan::LegacyProMonthly"), 0);
         assert_eq!(count("protocol is incompatible"), 0);
@@ -304,7 +304,7 @@ mod tests {
             assert_eq!(migration_lines(&line), [1], "{line}");
         }
         for line in [
-            "lnk agent migrate --harness openclaw",
+            "lnk agent migrate --from openclaw",
             "mod migrations;",
             "fn map_to_2(x: u32)",
             "a_to_b and v1_to_v2",

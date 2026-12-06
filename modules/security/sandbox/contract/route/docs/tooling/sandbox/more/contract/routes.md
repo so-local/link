@@ -87,13 +87,14 @@ Read by `lnk sandbox proxy`.
 ### How one starts
 
 The first proxy whose route needs it starts it (`bridge.start`) with
-the system's `PATH`, `<dir>` as `LNK_INSTALLATION_DIR` and its home folder
-as `HOME`. Where systemd runs Link's services and a user manager is
-reached, that's a transient user unit, `lnk-bridge-<module>` (`systemd-run
---user --collect`), its stderr appended to `<module>.log` beside its
-socket, and elsewhere a process group of its own. A lock keeps it to
-one. It exits once idle, once its socket isn't its own, or once an
-upgrade replaced its program and no call is in flight.
+the system's `PATH`, `<dir>` as `LNK_INSTALLATION_DIR` and its home
+folder as `HOME`, in its socket's folder, never the proxy's, which may
+go. Where systemd runs Link's services and a user manager is reached,
+that's a transient user unit, `lnk-bridge-<module>` (`systemd-run
+--user --collect`), its stderr in `<module>.log` beside its socket, and
+elsewhere a process group of its own. A lock keeps it to one. It exits
+once idle, once its socket isn't its own, or once an upgrade replaced
+its program and no call is in flight.
 
 ### A call
 

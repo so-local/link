@@ -28,14 +28,15 @@ output = "installed"
 [actions."browser-tool.browser-tool.serve"]
 description = """
 Serve the browser as an MCP server over stdio. Chromium starts at the first
-call, in the sandbox after --, writing only its profile and reaching the
-internet hosts --internet-host names (repeatable; * any, none no internet)
-through the sandbox's proxy: nothing on this machine or its networks but a
-host --private-host names (repeatable): a host of your network, or
-localhost:<port> for a port of this machine. Each conversation has a page of
-its own: one standing as the owner (its call's standing, at most --floor)
-opens in the profile's context, with its sign-ins; any other in a context of
-its own, which keeps nothing.
+call, writing only its profile and reaching the internet hosts --internet-host
+names (repeatable; * any, none no internet) through Link's proxy: nothing on
+this machine or its networks but a host --private-host names (repeatable): a
+host of your network, or localhost:<port> for a port of this machine. On Linux
+it runs in the sandbox after --, Chromium's own sandbox off; on macOS in
+Chromium's own sandbox, beside a proxy of Link's, and nothing follows --. Each
+conversation has a page of its own: one standing as the owner (its call's
+standing, at most --floor) opens in the profile's context, with its sign-ins;
+any other in a context of its own, which keeps nothing.
 """
 role = "plumbing"
 output = "served"
@@ -46,7 +47,8 @@ floor = { enum = ["owner", "member"], default = "member", description = "The age
 internet-host = { type = "array", items = { type = "string", pattern = "^\\S+$" }, description = "An internet host it may reach, as the agent's [internet] hosts name it; * any (repeatable)" }
 private-host = { type = "array", items = { type = "string", pattern = "^\\S+$" }, description = "A private host it may reach (repeatable)" }
 profile = { type = "string", x-link-path = true, description = "The browser's profile folder", required = true }
-sandbox = { type = "array", items = { type = "string" }, description = "The sandbox each runs under: a program and its flags", required = true, x-link-cli = { rest = true, last = true } }
+upstream = { type = "string", description = "Where its traffic leaves from, the agent's route, as lnk sandbox run --upstream names it; on macOS only direct, since only Link's sandbox keeps a program to a route [default: direct]" }
+sandbox = { type = "array", items = { type = "string" }, description = "Linux: the sandbox Chromium runs in, a program and its flags (lnk sandbox run); macOS: none", x-link-cli = { rest = true, last = true } }
 
 
 # The calls a model makes, as `serve` offers them (`tools/list`).

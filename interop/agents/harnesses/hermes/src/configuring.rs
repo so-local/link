@@ -162,10 +162,10 @@ fn acp_toolsets(path: &std::path::Path) -> anyhow::Result<()> {
 }
 
 /// Hermes's own cron's toolset, off: Link's scheduler is the agent's.
-const CRON_TOOLSET: &str = "cronjob";
+pub(super) const CRON_TOOLSET: &str = "cronjob";
 
 /// The toolset `hermes acp` runs: the gateway's API agent's.
-const ACP_TOOLSET: &str = "hermes-api-server";
+pub(super) const ACP_TOOLSET: &str = "hermes-api-server";
 
 /// The hub's key, in [`link_env`].
 pub(super) const ENDPOINT_KEY: &str = "ENDPOINT_KEY";
@@ -185,7 +185,7 @@ pub(super) fn link_env_in(hermes: &std::path::Path) -> PathBuf {
 /// out; the rest of it as it was. Written here, never with `hermes config
 /// set`: an address holds the proxy's secret, and a command's arguments
 /// are any user's to see. The file is this user's alone.
-fn mcp_servers(
+pub(super) fn mcp_servers(
     path: &std::path::Path,
     servers: &std::collections::BTreeMap<String, String>,
     gone: &[String],
@@ -261,7 +261,7 @@ const CHANNEL_KEYS: &[&str] = &[
 
 /// Hermes's name for a provider: OpenAI's API is `openai-api`, since a
 /// bare `openai` is its old name for OpenRouter.
-fn hermes_provider(provider: &str) -> String {
+pub(super) fn hermes_provider(provider: &str) -> String {
     match provider {
         "openai" => "openai-api".into(),
         other => other.into(),
@@ -271,7 +271,7 @@ fn hermes_provider(provider: &str) -> String {
 /// The variable in Hermes's `.env` holding the model's address
 /// ([`model_url`]), which a model on this machine reaches through
 /// Link's proxy with the proxy's secret in it.
-const MODEL_URL: &str = "LNK_HERMES_MODEL_URL";
+pub(super) const MODEL_URL: &str = "LNK_HERMES_MODEL_URL";
 
 /// The model's address in `config.yaml`: the variable holding it, which
 /// Hermes reads (`${VAR}` in a config value), so the address is never on
@@ -281,7 +281,7 @@ const MODEL_URL_VAR: &str = "${LNK_HERMES_MODEL_URL}";
 /// Where Hermes reaches the model, when not at its provider's own
 /// address: a model running here as a custom OpenAI-compatible endpoint
 /// (with `/v1`), a hosted one at Link's proxy, which adds its key.
-fn model_url(model: &harness::Model) -> Option<String> {
+pub(super) fn model_url(model: &harness::Model) -> Option<String> {
     let base = model.base_url.as_deref()?;
     Some(match model.is_local() {
         true => format!("{}/v1", base.trim_end_matches('/')),

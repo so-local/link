@@ -230,15 +230,14 @@ fn both_providers_get_calls_and_answers() {
 
     let body = openai_body(
         "m",
-        "openai",
+        "openrouter",
         &Prompt {
             no_calls: true,
             ..ask
         },
     );
     assert_eq!(body["tool_choice"], "none");
-    assert_eq!(body["max_completion_tokens"], 128_000);
-    assert!(body.get("max_tokens").is_none());
+    assert_eq!(body["max_tokens"], 128_000);
     assert_eq!(body["tools"][0]["function"]["name"], "memory__search");
     let all = body["messages"].as_array().unwrap();
     assert_eq!(all.len(), 4);
@@ -252,12 +251,46 @@ fn both_providers_get_calls_and_answers() {
         json!({"role": "tool", "tool_call_id": "c1", "content": "one"})
     );
 
+    // OpenAI's Responses: the instructions apart, each call and its
+    // answer an item of their own, its tools not strict, nothing stored.
+    let body = responses_body(
+        "m",
+        &Prompt {
+            no_calls: true,
+            ..ask
+        },
+    );
+    assert_eq!(body["instructions"], "s");
+    assert_eq!(body["store"], false);
+    assert_eq!(body["tool_choice"], "none");
+    assert_eq!(body["max_output_tokens"], 128_000);
+    assert_eq!(
+        body["tools"][0],
+        json!({"type": "function", "name": "memory__search", "description": "Search",
+            "parameters": {"type": "object"}, "strict": false})
+    );
+    assert_eq!(
+        body["input"],
+        json!([
+            {"role": "user", "content": [{"type": "input_text", "text": "a"}]},
+            {"role": "assistant", "content": [{"type": "output_text", "text": "Looking."}]},
+            {"type": "function_call", "call_id": "c1", "name": "memory__search",
+                "arguments": r#"{"query":"Albuquerque"}"#},
+            {"type": "function_call_output", "call_id": "c1", "output": "one"},
+        ])
+    );
+
     // No tools, no tools in the request: the same as before them.
     let plain = Prompt { tools: &[], ..ask };
     assert!(anthropic_body("m", &plain).get("tools").is_none());
-    assert!(openai_body("m", "openai", &plain).get("tools").is_none());
+    assert!(
+        openai_body("m", "openrouter", &plain)
+            .get("tools")
+            .is_none()
+    );
+    assert!(responses_body("m", &plain).get("tools").is_none());
 
-    // The longest answer, on every provider.
+    // The longest answer, on every provider Chat Completions asks.
     for provider in ["openrouter", "ollama", "local"] {
         let body = openai_body("m", provider, &plain);
         assert_eq!(body["max_tokens"], 128_000, "{provider}");
@@ -367,8 +400,13 @@ fn edited_conversations_keep_each_providers_cacheable_prefix() {
         thinking: Think::default(),
         fast: false,
     };
+    let old = responses_body("model", &prompt(&original));
+    let new = responses_body("model", &prompt(&edited));
+    assert_eq!(old["instructions"], new["instructions"]);
+    let old = old["input"].as_array().unwrap();
+    let new = new["input"].as_array().unwrap();
+    assert_eq!(&old[..old.len() - 1], &new[..new.len() - 1]);
     for provider in [
-        "openai",
         "openrouter",
         "bedrock",
         "ollama",
@@ -409,7 +447,7 @@ fn streamed_calls_are_read() {
         json!({"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta",
                 "partial_json": "querque\"}"}}),
     ] {
-        reply.take(&event, true).unwrap();
+        reply.take(&event, Api::Anthropic).unwrap();
     }
     assert_eq!(reply.text, "Hm.");
     assert_eq!(
@@ -432,7 +470,7 @@ fn streamed_calls_are_read() {
         json!({"id": "gen-1", "choices": [{"delta": {"tool_calls": [{"index": 1,
                 "function": {"name": "memory__list", "arguments": "not json"}}]}}]}),
     ] {
-        reply.take(&event, false).unwrap();
+        reply.take(&event, Api::Chat).unwrap();
     }
     let mut answer = Event {
         seq: 5,
@@ -473,6 +511,18 @@ fn addresses() {
         "http://127.0.0.1:40781/_link/model/v1/chat/completions"
     );
     assert_eq!(
+        responses_url(&model(
+            "openai",
+            Some("http://127.0.0.1:40781/_link/model/v1")
+        ))
+        .unwrap(),
+        "http://127.0.0.1:40781/_link/model/v1/responses"
+    );
+    assert_eq!(
+        responses_url(&model("openai", None)).unwrap(),
+        "https://api.openai.com/v1/responses"
+    );
+    assert_eq!(
         openai_url(&model("ollama", Some("http://localhost:11434"))).unwrap(),
         "http://localhost:11434/v1/chat/completions"
     );
@@ -506,7 +556,7 @@ fn usage_is_recorded_as_reported() {
         json!({"type": "content_block_delta", "delta": {"type": "text_delta", "text": "Hi"}}),
         json!({"type": "message_delta", "usage": {"output_tokens": 7}}),
     ] {
-        reply.take(&event, true).unwrap();
+        reply.take(&event, Api::Anthropic).unwrap();
     }
     assert_eq!(reply.text, "Hi");
     assert_eq!(reply.id.as_deref(), Some("msg_1"));
@@ -531,7 +581,7 @@ fn usage_is_recorded_as_reported() {
                 "completion_tokens": 3, "prompt_tokens_details": {"cached_tokens": 40},
                 "cost": 0.0012}}),
     ] {
-        reply.take(&event, false).unwrap();
+        reply.take(&event, Api::Chat).unwrap();
     }
     assert_eq!(reply.text, "A");
     assert_eq!(
@@ -545,7 +595,7 @@ fn usage_is_recorded_as_reported() {
     assert_eq!(reply.cost, Some(0.0012));
     assert!(
         reply
-            .take(&json!({"error": {"message": "overloaded"}}), false)
+            .take(&json!({"error": {"message": "overloaded"}}), Api::Chat)
             .is_err()
     );
 }
@@ -578,11 +628,11 @@ fn fast_only_where_the_provider_offers_it() {
             .is_none()
     );
     assert_eq!(
-        openai_body("gpt-6-luna", "openai", &ask)["service_tier"],
+        responses_body("gpt-6-luna", &ask)["service_tier"],
         "priority"
     );
     assert!(
-        openai_body("m", "local", &ask)
+        openai_body("m", "openrouter", &ask)
             .get("service_tier")
             .is_none()
     );
@@ -593,7 +643,7 @@ fn fast_only_where_the_provider_offers_it() {
             .is_none()
     );
     assert!(
-        openai_body("gpt-6-luna", "openai", &slow)
+        responses_body("gpt-6-luna", &slow)
             .get("service_tier")
             .is_none()
     );
@@ -644,7 +694,12 @@ fn thinking_as_the_model_takes_it() {
         let body = anthropic_body("m", &ask(thinks, Thinking::High));
         assert!(body.get("thinking").is_none() && body.get("output_config").is_none());
     }
-    let body = openai_body("m", "openai", &ask(Thinks::Effort, Thinking::Medium));
+    let body = responses_body("m", &ask(Thinks::Effort, Thinking::Medium));
+    assert_eq!(body["reasoning"], json!({"effort": "medium"}));
+    // OpenAI's current models think at least a little: off is the least.
+    let body = responses_body("m", &ask(Thinks::Effort, Thinking::Off));
+    assert_eq!(body["reasoning"], json!({"effort": "low"}));
+    let body = openai_body("m", "local", &ask(Thinks::Effort, Thinking::Medium));
     assert_eq!(body["reasoning_effort"], "medium");
     let body = openai_body("m", "openrouter", &ask(Thinks::Effort, Thinking::Off));
     assert_eq!(body["reasoning"]["effort"], "minimal");
@@ -667,7 +722,7 @@ fn thinking_goes_back_with_its_calls() {
         json!({"type": "content_block_start", "index": 1, "content_block": {"type": "tool_use",
                 "id": "toolu_1", "name": "memory__search", "input": {}}}),
     ] {
-        assert_eq!(reply.take(&event, true).unwrap(), None);
+        assert_eq!(reply.take(&event, Api::Anthropic).unwrap(), None);
     }
     let thinking: Vec<Value> = reply.thinking.values().cloned().collect();
     assert_eq!(
@@ -768,4 +823,164 @@ fn a_tool_image_to_a_local_model_keeps_its_text() {
             .contains("The desktop, 1280 by 800."),
         "{tool}"
     );
+}
+
+/// Images and documents go to OpenAI's Responses as its own parts, a
+/// tool's in a message after its output, which takes text alone.
+#[test]
+fn parts_as_responses_takes_them() {
+    use crate::event::Kind;
+    let part = |file: &str, kind, media: &str, name: Option<&str>| Part {
+        kind,
+        media: media.into(),
+        name: name.map(str::to_string),
+        file: file.into(),
+        bytes: 0,
+    };
+    let mut asked = Event::user("Look");
+    asked.parts = vec![
+        part("parts/a.png", Kind::Image, "image/png", None),
+        part(
+            "parts/b.pdf",
+            Kind::Document,
+            "application/pdf",
+            Some("b.pdf"),
+        ),
+    ];
+    let mut seen = answered("c1", "a picture");
+    seen.parts = vec![part("parts/c.png", Kind::Image, "image/png", None)];
+    let events = [asked, called("", &["c1"]), seen];
+    let read = |part: &Part| -> anyhow::Result<Vec<u8>> {
+        match part.file.as_str() {
+            "parts/b.pdf" => Ok(b"%PDF-1.4".to_vec()),
+            _ => Ok(b"\x89PNG\r\n\x1a\n".to_vec()),
+        }
+    };
+    let prompt = messages(&events, true, &read);
+    let body = responses_body(
+        "m",
+        &Prompt {
+            chat: None,
+            spans: &[],
+            parent: None,
+            cache: None,
+            system: "s",
+            messages: &prompt,
+            tools: &[],
+            no_calls: false,
+            answer: 1024,
+            window: 1_000_000,
+            price: None,
+            above: Default::default(),
+            thinking: Think::default(),
+            fast: false,
+        },
+    );
+    let input = body["input"].as_array().unwrap();
+    let first = input[0]["content"].as_array().unwrap();
+    let kinds: Vec<_> = first.iter().map(|p| p["type"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["input_image", "input_file", "input_text"]);
+    assert!(
+        first[0]["image_url"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/png;base64,")
+    );
+    assert_eq!(first[1]["filename"], "b.pdf");
+    assert_eq!(
+        first[1]["file_data"],
+        "data:application/pdf;base64,JVBERi0xLjQ="
+    );
+    let after: Vec<_> = input[1..]
+        .iter()
+        .map(|item| {
+            item["type"]
+                .as_str()
+                .or(item["role"].as_str())
+                .unwrap()
+                .to_string()
+        })
+        .collect();
+    assert_eq!(
+        after,
+        ["function_call", "function_call_output", "user"],
+        "{input:#?}"
+    );
+    assert_eq!(input[2]["output"], "a picture");
+    assert_eq!(input[3]["content"][0]["type"], "input_image");
+}
+
+/// OpenAI's Responses stream: its text as it comes, a call whose
+/// arguments arrive in pieces and then whole, and the usage it ends
+/// with; a whole answer reads the same.
+#[test]
+fn responses_are_read_streamed_and_whole() {
+    let mut reply = Reply::default();
+    for event in [
+        json!({"type": "response.created", "response": {"id": "resp_1", "model": "gpt-6.1-sol"}}),
+        json!({"type": "response.output_text.delta", "output_index": 0, "delta": "Lo"}),
+        json!({"type": "response.output_text.delta", "output_index": 0, "delta": "oking."}),
+        json!({"type": "response.output_item.added", "output_index": 1, "item": {
+                "type": "function_call", "call_id": "call_a", "name": "memory__search",
+                "arguments": ""}}),
+        json!({"type": "response.function_call_arguments.delta", "output_index": 1,
+                "delta": "{\"query\":"}),
+        json!({"type": "response.function_call_arguments.delta", "output_index": 1,
+                "delta": "\"x\"}"}),
+        json!({"type": "response.output_item.done", "output_index": 1, "item": {
+                "type": "function_call", "call_id": "call_a", "name": "memory__search",
+                "arguments": "{\"query\":\"x\"}"}}),
+        json!({"type": "response.completed", "response": {"id": "resp_1",
+                "model": "gpt-6.1-sol", "usage": {"input_tokens": 80,
+                "input_tokens_details": {"cached_tokens": 64}, "output_tokens": 11}}}),
+    ] {
+        reply.take(&event, Api::Responses).unwrap();
+    }
+    assert_eq!(reply.text, "Looking.");
+    assert_eq!(reply.id.as_deref(), Some("resp_1"));
+    assert_eq!(reply.model.as_deref(), Some("gpt-6.1-sol"));
+    let call = Call {
+        id: "call_a".into(),
+        name: "memory__search".into(),
+        arguments: json!({"query": "x"}),
+    };
+    assert_eq!(reply.calls(), vec![call.clone()]);
+    let tokens = Tokens {
+        input: 80,
+        output: 11,
+        cached: 64,
+    };
+    assert_eq!(reply.tokens, tokens);
+
+    let mut whole = Reply::default();
+    whole.whole(
+        &json!({"id": "resp_2", "model": "gpt-6.1-sol", "output": [
+            {"type": "reasoning", "summary": []},
+            {"type": "message", "role": "assistant", "content": [
+                {"type": "output_text", "text": "Looking."}]},
+            {"type": "function_call", "call_id": "call_a", "name": "memory__search",
+                "arguments": "{\"query\":\"x\"}"}],
+            "usage": {"input_tokens": 80, "input_tokens_details": {"cached_tokens": 64},
+                "output_tokens": 11}}),
+        Api::Responses,
+    );
+    assert_eq!(whole.text, "Looking.");
+    assert_eq!(whole.calls(), vec![call]);
+    assert_eq!(whole.tokens, tokens);
+}
+
+/// Responses says it failed in its own event and in a failed response:
+/// either fails the answer with its words.
+#[test]
+fn a_failed_response_says_why() {
+    for event in [
+        json!({"type": "error", "code": "server_error", "message": "it broke"}),
+        json!({"type": "response.failed", "response": {"error": {"message": "it broke"}}}),
+    ] {
+        let failed = Reply::default()
+            .take(&event, Api::Responses)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(failed, "the model failed: it broke", "{event}");
+    }
 }

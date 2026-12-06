@@ -126,6 +126,7 @@ agent-policy = { path = "safe/agents/policy.toml", kind = "control", owner = "ag
 secret-settings = { path = "safe/secrets/settings.toml", kind = "control", owner = "secrets" }
 migration-journal = { path = "safe/agents/journal", kind = "control", owner = "agents" }
 stopped-services = { path = "safe/agents/stopped-services", kind = "control", owner = "agents" }
+migrations = { path = "safe/agents/migrations", kind = "control", owner = "agents" }
 agent-places = { path = "safe/agents/places", kind = "control", owner = "agents" }
 agents = { path = "safe/agents", kind = "control", owner = "agents" }
 agent-machines = { path = "safe/agents/machines", kind = "control", owner = "agents" }

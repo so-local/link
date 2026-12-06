@@ -24,6 +24,20 @@ impl Settings {
             .or_else(|| model.named())
     }
 
+    /// The model the agent answers with, as a person and a program read
+    /// it alike: its own name, else what [`Self::model_name`] resolves
+    /// from `spec` (its provider's default), else its provider's name
+    /// when nothing names one; `None` before its first start. `lnk agent
+    /// show` says the same model in its text and its `--json`.
+    pub fn model_shown(&self, spec: Option<&link_agent_spec::Resolved>) -> Option<String> {
+        let model = self.model.as_ref()?;
+        Some(
+            spec.and_then(|spec| Self::model_name(model, spec))
+                .or_else(|| model.name.clone())
+                .unwrap_or_else(|| model.provider.clone()),
+        )
+    }
+
     /// The local model's localhost port, if the model runs here.
     pub fn model_port(&self) -> Option<u16> {
         local_port(self.model.as_ref()?.base_url.as_deref()?)

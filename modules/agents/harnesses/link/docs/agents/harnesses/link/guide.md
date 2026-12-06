@@ -44,7 +44,7 @@ You get visible prompt sections, file-based instructions and skills,
 configurable conversation storage and a hosted fallback. You also take
 on choosing an appropriate model and setting its limits. Another harness
 may suit an established workflow that depends on its own prompt,
-extensions or native state. [Compare Harnesses](../../../../../../../../interop/agents/harnesses/docs/agents/harnesses/compare.md)
+extensions or native state. [Compare Harnesses](../../../../../../../../interop/agents/harnesses/docs/agents/harnesses/adapters/compare.md)
 and [Switch Harnesses](../../../../../../agent/docs/agents/harnesses/use/README.md)
 explain the alternatives and transfer boundaries.
 
@@ -408,7 +408,7 @@ Harness among the rest:
 - The [`lnk agent`](../../../../../../agent/docs/agents/README.md#agents) commands, on the
   [Agents](../../../../../../agent/docs/agents/README.md) page.
 - [Compare
-  Harnesses](../../../../../../../../interop/agents/harnesses/docs/agents/harnesses/compare.md),
+  Harnesses](../../../../../../../../interop/agents/harnesses/docs/agents/harnesses/adapters/compare.md),
   Link Harness beside the others.
 - [Agents
   Security](../../../../../../agent/docs/agents/harnesses/use/security.md#link-harness),

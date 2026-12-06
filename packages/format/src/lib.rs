@@ -45,12 +45,13 @@ mod words;
 pub use block::*;
 pub use command::{Command, Word};
 pub use out::{
-    Activity, Answer, Bar, Captured, Done, HandOver, INNER, Live, Notes, OnStop, Out, Question,
-    Steps, select_json, set_invocation,
+    Activity, Answer, Bar, Captured, Done, HAND_UP, HandOver, INNER, Live, Notes, OnStop, Out,
+    Question, Steps, select_json, set_invocation,
 };
 pub use record::Record;
 pub use report::{
-    Exit, Kind, MODULE_CODES, NotInstalled, Refused, Refuser, Report, Usage, child_failed, refused,
+    Exit, Kind, MODULE_CODES, NotInstalled, Refused, Refuser, Report, Usage, child_failed,
+    child_said, refused,
 };
 pub use state::{State, Tone, words_are_lowercase};
 pub use stop::stopping;

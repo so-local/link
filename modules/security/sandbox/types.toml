@@ -178,8 +178,9 @@ build writes under the folders it writes, such as Rust's build scripts.
 properties.developer_tools = { type = "boolean", description = """
 `true`: Xcode's and the Command Line Tools' programs.
 
-They're read only and may run, so git and compilers run, on macOS; it
-means nothing elsewhere.
+They're read only and may run, so git and compilers run, on macOS, with
+`/bin/sh`, which xcrun starts Xcode's xcodebuild through; it means
+nothing elsewhere.
 """, examples = [true] }
 properties.macos = { shape = "commands", description = "macOS's own keys for this section: each one given replaces the section's there." }
 properties.linux = { shape = "commands", description = "Linux's own keys for this section: each one given replaces the section's there." }

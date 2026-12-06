@@ -485,3 +485,28 @@ fn a_command_denied_is_refused_to_the_harness_too() {
     ok(&world.lnk(&["-a", "a", "permission", "remove", "--commands.allow", &id]));
     assert!(!runs(), "its harness ran {id}, denied");
 }
+
+/// `--files.write .`, typed in the home folder as a person types the
+/// README's grants, asks for the whole of Home beside Link's default
+/// `work`, which it holds: refused, as the person's to change, with the
+/// command that makes room for it, never a bug's footer offering `lnk
+/// issue create`. Typed next, that command lets `.` in.
+#[test]
+fn writing_the_whole_of_home_is_refused_with_a_next_step() {
+    let world = World::new("home-write");
+    ok(&world.start("a", &["create", "a", "--harness", "plain"]));
+    let whole = ["-a", "a", "permission", "add", "--files.write", "."];
+    let refused = world.lnk_in(&world.home, &whole);
+    let said = failed(&refused);
+    assert_eq!(refused.status.code(), Some(3), "{said}");
+    assert!(
+        said.contains("Next") && said.contains("lnk agent permission remove --files.write work"),
+        "{said}"
+    );
+    assert!(!said.contains("Report it"), "{said}");
+    assert!(!said.contains(".rs:"), "{said}");
+    let room = ["-a", "a", "permission", "remove", "--files.write", "work"];
+    ok(&world.lnk_in(&world.home, &room));
+    let granted = ok(&world.lnk_in(&world.home, &whole));
+    assert!(granted.contains("now include --files.write ."), "{granted}");
+}

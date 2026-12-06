@@ -245,7 +245,7 @@ boot volume's cryptexes: never `/System/Volumes/Data`, a second path to
 start with it then `-`, `.` or `_`, never another sandbox's that starts
 the same, and the locale and region are read from the system's
 `Library` and your own alone. `--commands.developer_tools`: Xcode and its settings, read
-only, and its programs and the Command Line Tools' may run.
+only, and its programs, the Command Line Tools' and `/bin/sh` may run.
 
 #### Services every sandbox gets
 
@@ -266,6 +266,16 @@ and Seatbelt can't tell theirs from another's.
 Seatbelt's reports in the system log, the kernel's alone (process 0,
 sender `Sandbox`): a line any other program writes in Seatbelt's words
 is never read as a program a sandbox ran.
+
+#### A Program That Sandboxes Itself
+
+A program that starts its own Seatbelt sandbox can't run inside a
+sandbox's, since Seatbelt applies no profile inside another. Chromium is
+one. Link Browser therefore runs Chromium on macOS with no wall of the
+sandbox's, beside a proxy `lnk sandbox wrap` gives a program with no wall
+(`unwalled`), and holds Chromium to that proxy by its own flags.
+[Browser Security](../../../../../agents/tools/browser-tool/docs/agents/tools/browser/security.md#what-macos-gives-up)
+says what that keeps and loses.
 
 ## An agent's ways out
 
@@ -551,6 +561,29 @@ A session reads nothing of the home folder it runs with but what its
 specification opens, never Link's settings or an agent's folder (`~/Link/Agents`,
 `~/Link/Archive`), even with `--files.read ~`, and has no network unless its
 specification opens one.
+
+## Which bubblewrap runs
+
+On Linux the sandbox is made by bubblewrap (`bwrap`), and the launcher
+starts it outside any sandbox, so a `bwrap` someone else put in its way
+would run with everything the launcher can reach. So the sandbox never
+takes the `bwrap` first on `PATH`, where another program may have put a
+folder of its own. It looks only in a fixed list of places, in order:
+the system's (`/usr/bin`, `/bin`), `/usr/local/bin`, NixOS's
+`/run/current-system/sw/bin`, Nix's default profile
+`/nix/var/nix/profiles/default/bin`, and Homebrew on Linux's
+`/home/linuxbrew/.linuxbrew/bin`.
+
+### When a place counts
+
+A place counts only when no one but its owners could have put its
+`bwrap` there: the program, every link on the way and every folder it
+passes through are root's, or for Homebrew's alone root's or yours, and
+none is written by anyone else. The sandbox runs the real program the
+links lead to. Where no place counts, the refusal names every place
+looked in and why each was passed over.
+[File Security](../../../../../../packages/files/docs/more/libraries/files/files/security.md#bubblewraps-places)
+has the rules in full.
 
 ## Backend Guarantees
 

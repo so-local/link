@@ -16,3 +16,4 @@
 - [`guest.rs`](src/guest.rs): explicit Linux guest selection and lifecycle
 - [`protocol.rs`](src/protocol.rs): one bounded JSON exchange with a child program
 - [`service.rs`](src/service.rs): installing and running a service
+- [`service/detached.rs`](src/service/detached.rs): a service run as a detached process where there is no user manager
