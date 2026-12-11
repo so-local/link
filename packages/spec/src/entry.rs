@@ -234,7 +234,7 @@ pub fn try_run<T: clap::Parser>(
         json();
         return Err(Refused::Retired(Box::new(report)));
     }
-    let arguments = args.iter().skip(1).cloned().collect();
+    let arguments: Vec<OsString> = args.iter().skip(1).cloned().collect();
     let words = leading_words(&command, &args);
     let binding = program.binding(&words);
     // Built once, for both the external command's boundary and the replay.
@@ -280,7 +280,12 @@ pub fn try_run<T: clap::Parser>(
                     json();
                     Refused::Retired(Box::new(report))
                 }
-                None => Refused::Usage(e),
+                None => match stray_value(namespace, &words, &arguments, &e)
+                    .or_else(|| named_as_a_word(&command, namespace, &words, &args, &e))
+                {
+                    Some(said) => Refused::Usage(usage(said)),
+                    None => Refused::Usage(e),
+                },
             },
         )?;
     link_format::select_json(asks_json(&matches));
@@ -301,6 +306,118 @@ pub fn try_run<T: clap::Parser>(
         arguments,
         replay,
     })
+}
+
+/// What to type instead, when `error` is a word that follows a field
+/// flag's value on the command line as `given` (`--internet.hosts a b`):
+/// another value, where the flag takes one each time, repeated for more
+/// (Specifications and Command Lines). None otherwise.
+fn stray_value(
+    namespace: Option<&str>,
+    words: &[String],
+    given: &[OsString],
+    error: &clap::Error,
+) -> Option<String> {
+    if error.kind() != clap::error::ErrorKind::UnknownArgument {
+        return None;
+    }
+    let clap::error::ContextValue::String(word) =
+        error.get(clap::error::ContextKind::InvalidArg)?
+    else {
+        return None;
+    };
+    if word.starts_with('-') {
+        return None;
+    }
+    let given: Vec<&str> = given.iter().map(|a| a.to_str()).collect::<Option<_>>()?;
+    let at = given.iter().position(|g| g == word)?;
+    // Back over the words before it to the flag they follow.
+    let (before, flag) = given[..at]
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, g)| g.starts_with('-'))?;
+    let (flag, inline) = match flag.split_once('=') {
+        Some((flag, _)) => (flag, true),
+        None => (*flag, false),
+    };
+    // A field flag is its key path, dotted; its value is the word after
+    // it, or after its `=`, so the stray word is one more.
+    let values = at - before - 1 + usize::from(inline);
+    if !flag.starts_with("--") || !flag.contains('.') || values == 0 {
+        return None;
+    }
+    let typed = std::iter::once("lnk")
+        .chain(namespace)
+        .chain(words.iter().map(String::as_str))
+        .collect::<Vec<_>>()
+        .join(" ");
+    Some(format!(
+        "{typed} takes one value after {flag}, so {word} is a word it doesn't take: give each value its own {flag}, as {flag} {word}"
+    ))
+}
+
+/// What to type instead, when `error` is a word `lnk <namespace> <words>`
+/// takes no place for and the command names what it acts on with a flag
+/// named for its namespace (`lnk agent start personal-assistant`, for `lnk
+/// agent start --agent personal-assistant`), or, its flag typed already
+/// (`args`), that the command takes no such word: none otherwise.
+fn named_as_a_word(
+    command: &clap::Command,
+    namespace: Option<&str>,
+    words: &[String],
+    args: &[OsString],
+    error: &clap::Error,
+) -> Option<String> {
+    let namespace = namespace?;
+    if error.kind() != clap::error::ErrorKind::UnknownArgument {
+        return None;
+    }
+    let clap::error::ContextValue::String(word) =
+        error.get(clap::error::ContextKind::InvalidArg)?
+    else {
+        return None;
+    };
+    if word.starts_with('-') {
+        return None;
+    }
+    // Its own arguments, and those a command above it gives every one.
+    let mut at = command;
+    let mut globals: Vec<&clap::Arg> = at.get_arguments().filter(|a| a.is_global_set()).collect();
+    for name in words {
+        at = at.find_subcommand(name)?;
+        globals.extend(at.get_arguments().filter(|a| a.is_global_set()));
+    }
+    let takes_a_word = at.get_arguments().any(|a| a.is_positional());
+    let flag = at.get_arguments().chain(globals).find(|a| {
+        a.get_id() == namespace && a.get_long() == Some(namespace) && !a.is_positional()
+    })?;
+    if takes_a_word || !flag.get_action().takes_values() {
+        return None;
+    }
+    let typed = std::iter::once(namespace)
+        .chain(words.iter().map(String::as_str))
+        .collect::<Vec<_>>()
+        .join(" ");
+    // Its flag typed already: the word is something else it doesn't take
+    // (a path, for a command that takes a request).
+    let long = format!("--{namespace}");
+    let short = flag.get_short().map(|short| format!("-{short}"));
+    let named = args.iter().filter_map(|arg| arg.to_str()).any(|arg| {
+        arg == long
+            || arg.starts_with(&format!("{long}="))
+            || short
+                .as_deref()
+                .is_some_and(|short| arg.starts_with(short) && !arg.starts_with("--"))
+    });
+    if named {
+        return Some(format!(
+            "lnk {typed} takes no word like {word}: lnk {typed} --help lists the flags it takes"
+        ));
+    }
+    Some(format!(
+        "lnk {typed} names its {namespace} with --{namespace}, not as a word: lnk {typed} --{namespace} {word}"
+    ))
 }
 
 /// `command` with the field flags of `schema` in the help of its

@@ -6,7 +6,9 @@
 //! and empty lists. Reference data a skill reads sits beside the skill,
 //! and a Home's guides (`readymades.toml`) describe its files. Each
 //! readymade agent's tools are the ones `readymades.toml` pins, and each
-//! archive folder carries the workspace's license files, unchanged.
+//! archive folder carries the workspace's license files, unchanged. Each
+//! names one of the jobs its folder's `agents.toml` lists and a picture drawn as
+//! its `[picture]` says.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -30,8 +32,136 @@ pub struct Rules {
     /// The workspace's license files, from its root, each copied into
     /// every archive folder.
     pub licenses: Vec<String>,
+    /// The file in the archives' folder that lists the jobs an
+    /// `archive.toml` may name.
+    pub jobs: String,
+    /// What a readymade's picture holds.
+    pub picture: Picture,
     /// Each readymade agent's tools, by its name.
     pub tools: BTreeMap<String, Tools>,
+}
+
+/// What a readymade's picture holds.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Picture {
+    /// The SVG's view box.
+    pub view_box: String,
+    /// The only elements it may hold.
+    pub elements: Vec<String>,
+    /// Its largest size, in bytes.
+    pub max_bytes: usize,
+}
+
+/// The listing fields of an `archive.toml` this check reads.
+#[derive(Debug, Deserialize)]
+struct Listing {
+    #[serde(default)]
+    job: String,
+    #[serde(default)]
+    needs: Vec<String>,
+    picture: Option<String>,
+}
+
+/// Every readymade archive under the workspace's `root` whose job isn't
+/// one `rules` (a `readymades.toml`) lists, that names no need or no
+/// picture, or whose picture isn't drawn as its `[picture]` says: none
+/// when each is listed as local.link shows it.
+pub fn listing_problems(root: &Path, rules: &Path) -> Vec<String> {
+    let rules = match read_rules(rules) {
+        Ok(rules) => rules,
+        Err(err) => return vec![err],
+    };
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Jobs {
+        jobs: Vec<String>,
+    }
+    let jobs_file = root.join(&rules.archives).join(&rules.jobs);
+    let jobs: Jobs = match std::fs::read_to_string(&jobs_file)
+        .map_err(|err| err.to_string())
+        .and_then(|text| toml::from_str(&text).map_err(|err| err.to_string()))
+    {
+        Ok(jobs) => jobs,
+        Err(err) => return vec![format!("{} isn't read: {err}", jobs_file.display())],
+    };
+    let mut found = Vec::new();
+    for archive in folders(&root.join(&rules.archives)) {
+        let manifest = archive.join("archive.toml");
+        if !manifest.is_file() {
+            continue;
+        }
+        let name = archive
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let listing: Listing = match std::fs::read_to_string(&manifest)
+            .map_err(|err| err.to_string())
+            .and_then(|text| toml::from_str(&text).map_err(|err| err.to_string()))
+        {
+            Ok(listing) => listing,
+            Err(err) => {
+                found.push(format!("{name}: archive.toml isn't read: {err}"));
+                continue;
+            }
+        };
+        if !jobs.jobs.contains(&listing.job) {
+            found.push(format!(
+                "{name}: its job {:?} isn't one {} lists, {:?}",
+                listing.job, rules.jobs, jobs.jobs
+            ));
+        }
+        if listing.needs.is_empty() {
+            found.push(format!("{name}: archive.toml names no `needs`"));
+        }
+        let Some(picture) = listing.picture else {
+            found.push(format!("{name}: archive.toml names no `picture`"));
+            continue;
+        };
+        match std::fs::read_to_string(archive.join(&picture)) {
+            Ok(svg) => found.extend(
+                drawing(&svg, &rules.picture)
+                    .into_iter()
+                    .map(|problem| format!("{name}: {picture} {problem}")),
+            ),
+            Err(err) => found.push(format!("{name}: {picture} isn't read: {err}")),
+        }
+    }
+    found
+}
+
+/// What in `svg` breaks `rules`: none when it is drawn as they say.
+pub fn drawing(svg: &str, rules: &Picture) -> Vec<String> {
+    let mut found = Vec::new();
+    if svg.len() > rules.max_bytes {
+        found.push(format!("is {} bytes, over {}", svg.len(), rules.max_bytes));
+    }
+    if !svg.contains(&format!("viewBox=\"{}\"", rules.view_box)) {
+        found.push(format!("has no viewBox=\"{}\"", rules.view_box));
+    }
+    let mut rest = svg;
+    while let Some(at) = rest.find('<') {
+        rest = &rest[at + 1..];
+        if rest.starts_with('/') || rest.starts_with('?') || rest.starts_with('!') {
+            continue;
+        }
+        let tag: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric())
+            .collect();
+        if !rules.elements.contains(&tag) {
+            found.push(format!(
+                "holds a <{tag}>, where a picture holds only {:?}",
+                rules.elements
+            ));
+        }
+    }
+    let closed = svg.trim_end().ends_with("</svg>");
+    if !svg.trim_start().starts_with("<svg") || !closed {
+        found.push("isn't one <svg> element".into());
+    }
+    found
 }
 
 /// A readymade agent's tools, as its archive holds them.
@@ -44,6 +174,11 @@ pub struct Tools {
     pub commands: Vec<String>,
     /// The tools its sandbox file names (`[tools] names`).
     pub named: Vec<String>,
+    /// Whether its spec selects a memory engine (`memory = "<engine>"`),
+    /// which searches its files and its past conversations, a teammate's
+    /// among them.
+    #[serde(default)]
+    pub memory: bool,
 }
 
 /// `rules` (a `readymades.toml`), read.
@@ -96,6 +231,12 @@ pub fn tool_problems(root: &Path, rules: &Path) -> Vec<String> {
                                 "{name}: {what} {ships:?}, where readymades.toml pins {says:?}"
                             ));
                         }
+                    }
+                    if tools.memory != pinned.memory {
+                        found.push(format!(
+                            "{name}: its spec's memory is {}, where readymades.toml pins {}",
+                            tools.memory, pinned.memory
+                        ));
                     }
                 }
                 Err(err) => found.push(format!("{name}: {err}")),
@@ -184,6 +325,7 @@ fn shipped(folder: &Path) -> Result<Tools, String> {
         enabled,
         commands: strings("commands", "allow"),
         named: strings("tools", "names"),
+        memory: spec.contains_key("memory"),
     })
 }
 

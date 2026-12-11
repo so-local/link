@@ -43,6 +43,11 @@ comes where the harness lists its conversations (`lnk agent chat list`), as
 Link Harness does. `lnk agent chat show <name> --status` is refused the same
 way.
 
+#### Name a Chat as the List Prints It
+
+`--chat` takes a conversation by its name, or as `lnk agent chat list`
+prints it, `link:<name>`.
+
 #### Open a Chat with a Message
 
 `lnk agent chat -m "What can you do?"` opens the same live chat with
@@ -55,7 +60,9 @@ here can read it, as they can read `lnk agent chat send --message`'s.
 
 `lnk agent chat send` is for a program, such as a script or another
 agent, that sends one message and reads one answer with no conversation
-after it. The command takes `--message` or piped stdin and prints the answer.
+after it. The command takes the message after it, as in `lnk agent chat
+send "Plan this week"`, or `--message`, or piped stdin, and prints the
+answer.
 It exits nonzero for empty input, a stopped or failing agent, or no answer.
 Empty input shows how to give a message. The default thread is `link:main`.
 `--chat <name>` selects another conversation, and a new name starts one.
@@ -112,8 +119,11 @@ to `cli`, your terminal on this computer. Connect the service first, with
 ### Send a Message to the Terminal
 
 A message to `cli` shows in an open `lnk agent chat`, or waits for the
-next one under "While you were away:". The agent knows the message is waiting
-and can tell you so. Local Link refuses a message for a service that isn't
+next one under "While you were away:", which shows only what you haven't
+seen: an answer a chat already printed never shows there again. An
+agent's replies to its teammates never show there, since they went to
+those teammates. The agent
+knows the message is waiting and can tell you so. Local Link refuses a message for a service that isn't
 connected, and tells the agent which places it can reach.
 
 ### Send a Message from a Script
@@ -145,10 +155,23 @@ lnk agent chat show link:main
 lnk agent chat export --format sqlite
 ```
 
+### Where Link Harness Keeps a Chat
+
 Link Harness keeps each chat in its files, as a log you can `cat`, as a
 smaller file, or in a database. The specification's `[storage] conversations` [says
 which](../../../../harnesses/link/docs/agents/harnesses/link/conversations.md#keep-them-smaller-or-in-a-database), for a new chat.
-`lnk agent chat show` prints a chat however the chat is kept. `lnk agent chat
+
+### Show a Chat
+
+`lnk agent chat show` prints a chat however the chat is kept. A bare
+name is a Link chat's, as `lnk agent chat send --chat` takes it, so `lnk
+agent chat show g3` prints `link:g3`. With no chat named, it prints `link:main`, the chat `lnk agent chat send` talks in,
+or the one chat the agent has when it has none with you, such as a team's. An agent with
+several chats and none with you is told to name one.
+
+### Move Old Chats to Another Way
+
+`lnk agent chat
 export --format <way>`, with the agent stopped, rewrites the old ones in
 that way. Set the specification's `[storage] conversations` to the same way, so
 new ones start that way too.
@@ -171,7 +194,7 @@ Owner controls use `--chat <name>` to select a conversation, and Local Link forw
 
 ### Fork a Conversation
 
-`lnk agent chat fork` creates a fresh thread from the history before the owner message that `--before` selects. `lnk agent chat list` identifies saved threads. A fork keeps some restrictions of its source, and sequence numbers order the history. [Link Harness Conversations](../../../../harnesses/link/docs/agents/harnesses/link/conversations.md) explains both.
+`lnk agent chat fork` creates a fresh thread from the history before the owner message that `--before` selects, and says the new thread's name. `lnk agent chat list` shows saved threads as a table, and as the harness's JSON document only with `--json`. A fork keeps some restrictions of its source, and sequence numbers order the history. [Link Harness Conversations](../../../../harnesses/link/docs/agents/harnesses/link/conversations.md) explains both.
 
 ## Understand Conversation Details
 

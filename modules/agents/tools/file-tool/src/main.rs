@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use anyhow::{Context, bail};
 use link_file_tool::cli::{self, Command};
 use link_file_tool::{
-    BridgedTeams, Bridges, Files, Offer, Team, apply, serve, serve_bridged, serve_teamed,
+    BridgedTeams, Bridges, Files, Offer, Team, Yours, apply, serve, serve_bridged, serve_teamed,
 };
 use link_format::{Done, Out, Product, Prose, Report, Sentence, Usage, cmd, phrase, sentence};
 
@@ -69,7 +69,30 @@ fn files_of(given: cli::FileToolApplyArgs) -> anyhow::Result<Files> {
             .chain(given.whole.then(|| ".".to_string()))
             .collect(),
         teams,
+        yours: yours_of(&given.your_read, &given.your_write),
     })
+}
+
+/// The owner's folders granted, each by its path (`~/` is their home).
+fn yours_of(read: &[String], write: &[String]) -> Vec<Yours> {
+    let home = link_files::home_dir();
+    let root = |path: &String| match path.strip_prefix("~/") {
+        Some(rest) => home.join(rest),
+        None => PathBuf::from(path),
+    };
+    let one = |paths: &[String], write: bool| -> Vec<Yours> {
+        paths
+            .iter()
+            .map(|p| Yours {
+                root: root(p),
+                write,
+            })
+            .collect()
+    };
+    one(write, true)
+        .into_iter()
+        .chain(one(read, false))
+        .collect()
 }
 
 /// The files bridge, as agent `agent` of `account` bound in the keyring
@@ -138,6 +161,8 @@ fn try_main(_out: &mut Out) -> anyhow::Result<Done> {
             if given.whole {
                 offer.write.push(".".into());
             }
+            offer.your_write = given.your_write.clone();
+            offer.your_read = given.your_read.clone();
             offer.team_write = given.team_write.clone();
             offer.team_read = given.team_read.clone();
             offer.team_bridge = given.team_bridge.clone();

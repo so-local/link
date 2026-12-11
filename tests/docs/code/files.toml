@@ -119,8 +119,8 @@ reader = "the owning package's tests"
 [[kind]]
 id = "release-input"
 title = "Release inputs"
-paths = ["scripts/"]
-purpose = "What sealing a release reads, such as accepted advisories"
+paths = ["scripts/", "agents/readymade/agents.toml"]
+purpose = "What sealing a release reads, such as accepted advisories and the readymade agents' jobs"
 reader = "`link-bundle`"
 
 [[kind]]

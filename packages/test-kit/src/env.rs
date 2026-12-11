@@ -97,6 +97,20 @@ pub fn clean<'a>(command: &'a mut Command, home: &Path) -> &'a mut Command {
     command.envs(crate::keychain::isolated(home))
 }
 
+/// Gives this process Ctrl-C (SIGINT) and SIGQUIT their default action,
+/// for a test whose own code starts a child that is sent Ctrl-C, or whose
+/// fake traps it, as a shell without job control starts each job it puts
+/// in the background with both ignored and a child inherits that. Call it
+/// before the child starts; a test that wants one ignored sets it after.
+pub fn own_stops_default() {
+    #[cfg(unix)]
+    // SAFETY: signal is async-signal-safe and sets only these two.
+    unsafe {
+        libc::signal(libc::SIGINT, libc::SIG_DFL);
+        libc::signal(libc::SIGQUIT, libc::SIG_DFL);
+    }
+}
+
 /// Gives the child Ctrl-C (SIGINT) and SIGQUIT their default action, as
 /// it gets nothing else of how the test was started: a shell without job
 /// control starts each job it puts in the background with both ignored,
@@ -117,6 +131,17 @@ fn default_stops(command: &mut Command) {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_process_that_inherited_ignored_ctrl_c_takes_it_back_to_default() {
+        // SAFETY: reads the disposition, setting it as it was found.
+        unsafe {
+            libc::signal(libc::SIGINT, libc::SIG_IGN);
+            own_stops_default();
+            let seen = libc::signal(libc::SIGINT, libc::SIG_DFL);
+            assert_eq!(seen, libc::SIG_DFL);
+        }
+    }
 
     #[test]
     fn a_child_has_its_own_home_and_nothing_of_the_user() {

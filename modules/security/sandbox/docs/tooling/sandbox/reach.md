@@ -8,8 +8,10 @@ sandbox run` and a key of a specification.
 
 Nothing runs that `[commands]` does not name, whether the grants come
 from a file or field flags. The program given to `run` must be named,
-or the run is refused before it starts. A grant always says what it lets
-run, so no entry stands for every program: `allow = ["*"]` is refused.
+or the run is refused before it starts. `allow = ["*"]`, alone in
+`allow`, lets any program run, one the sandbox wrote in a folder it
+writes too. Every other grant runs nothing from a folder it writes but
+a build folder.
 
 ```sh
 lnk sandbox learn --spec app.toml -- npm test
@@ -33,7 +35,11 @@ A toolchain names a language's or a task's programs in one word:
 `--commands.toolchains rust` or `toolchains = ["rust", "git"]`. It
 stands for its programs found on `PATH` (Cargo, rustc, and
 rust-analyzer for Rust), and the folders where those keep the programs
-they start themselves (rustup's toolchains, the compiler's own).
+they start themselves (rustup's toolchains, the compiler's own, and the
+helper a JDK starts every child process with).
+
+#### List the Toolchains
+
 The sandbox specification's
 [toolchains field](../../config/specs/sandbox.md#toolchains) lists every
 toolchain and what each one grants. A name it doesn't list is refused
@@ -49,16 +55,37 @@ in `~/.rustup/toolchains`. The sandbox reads the folder each program is
 found in and each declared folder in the home folder. Only the program a
 link resolves to runs, and nothing there is written.
 
+#### Your Git Identity
+
+The git toolchain carries your git identity, and nothing else of your
+git settings, so a commit made in the sandbox is yours. The sandbox reads
+`user.name` and `user.email` from `$XDG_CONFIG_HOME/git/config` (else
+`~/.config/git/config`) and then `~/.gitconfig`, as `git config --global`
+writes them, and sets git's author and committer variables
+(`GIT_AUTHOR_NAME`, `GIT_COMMITTER_EMAIL` and the rest) for the program
+it runs. Neither file is granted, so a credential helper, an alias or any
+other setting there never reaches the sandbox.
+
 #### Build folders
 
 A toolchain also runs what its builds make, in each folder the sandbox
 writes that is a project of its kind. Rust's build scripts and tests run
 from `target/` beside `Cargo.toml`, a package's commands from
-`node_modules/` beside `package.json`, and a virtual environment's from
-`.venv/` beside `pyproject.toml` or `requirements.txt`. A folder of
+`node_modules/` beside `package.json`, a virtual environment's from
+`.venv/` beside `pyproject.toml` or `requirements.txt`, and a C or C++
+program from `build/` beside `CMakeLists.txt` or a `Makefile`. A folder of
 another kind gets no build folder. A build folder is made as the sandbox
 starts, since a folder that isn't there can't be granted, and never
 through a link.
+
+##### Go's Scratch Folder
+
+Go keeps no build folder of its own: `go test` and `go run` link what
+they run in Go's scratch folder, `/tmp` unless `GOTMPDIR` names another,
+and nothing runs from `/tmp`. So a Go project gets `.go-build/` beside
+its `go.mod`, and the sandbox sets `GOTMPDIR` to `.go-build/tmp/` in it,
+for the first Go project found. The leading dot keeps it out of
+`go test ./...`.
 
 ##### Installer build folders
 
@@ -134,7 +161,40 @@ path>`), or an HTTP proxy on this machine's loopback
 
 It's for a machine whose traffic leaves only through a filtering proxy
 of its own network: that one is handed each host's name, which it
-resolves, so this machine looks up no name the sandbox asks for.
+resolves, so this machine looks up no name the sandbox asks for. Its
+address is a loopback's or your network's, `http://<address>:<port>`.
+
+### Your machine's own proxy
+
+With no `--upstream`, a machine whose owner set `HTTPS_PROXY` (an
+`http://<address or name>:<port>` with no login) leaves through that proxy
+as an HTTP proxy upstream, so a company's network with no DNS of its own
+works. `--upstream direct` is this machine's own network, which is that proxy
+where there is one.
+
+#### Tools Follow Your Proxy
+
+An agent leaves the same way, and so does every tool Link starts
+for it, since a tool's server is started with your proxy and certificate
+authority variables as the agent's start had them, as is the bridge that
+starts a tool one server serves for every agent, such as the browser.
+Change your proxy and start the agent again, and its tools leave through
+the new one.
+
+#### Proxies Left Unused
+
+A proxy that wants a login, or one that isn't HTTP,
+isn't used, and the traffic leaves from this machine as before.
+
+### Your Proxy's Certificate Authority
+
+A program inside trusts the proxy's certificate authority through
+`SSL_CERT_FILE`, the one file of authorities the sandbox lets it read. The
+other variables your shell names that same file with (`CURL_CA_BUNDLE`,
+`REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS` and `PIP_CERT`) are kept too,
+so curl, Python and Node trust it as well. Your proxy's own variables
+stay outside: the program inside sees only Link's proxy, which leaves
+through yours.
 
 ### A program that ignores `HTTPS_PROXY`
 
@@ -252,7 +312,8 @@ lnk sandbox tool add scheduler --add schedule --ask-if schedule.recurring --ask-
 
 A tool with `--shared` runs one server for every session, where any
 other starts one each, and stops once none has been open for the
-sandbox's `shared_idle`: a team's memory is one.
+sandbox's `shared_idle`, or at once once the last agent it served
+stops: a team's memory is one.
 
 ### `--env`
 

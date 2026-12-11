@@ -36,11 +36,16 @@ with those tools on.
 
 | Readymade agent | Tools on |
 |---|---|
-| [Starter](../../../../../../../agents/docs/agents/readymade/starter.md) | File, Scheduler, and Link MCP |
+| [Start Me](../../../../../../../agents/docs/agents/readymade/start-me.md) | File, Scheduler, and Link MCP |
 | Fitness Coach | File and Scheduler |
 | Personal | File, Scheduler, and Browser, with Link Memory |
-| Coder | Run, File, Scheduler, Link MCP, and Code |
+| Vibe Coder | Run, File, Scheduler, Link MCP, and Code |
 | Researcher | File and Scheduler |
+
+### Questions From a Sandboxed Agent
+
+An agent running in its sandbox is not offered the question tool. It asks
+its questions in plain chat, and you answer there.
 
 ### Offered at the First Start
 
@@ -105,10 +110,18 @@ removes Web for every agent.
 ### Add Web on a New Machine
 
 An agent's sandbox file can name Web on a machine where Web was never
-added, such as one you imported the agent to. The agent then starts
-without Web and says so, with `lnk agent tool add web --agent <agent>`
-as the step that adds Web here. A tool of your own that was removed
-since says instead how to forget the tool.
+added, such as one you imported the agent to. Its start then adds Web
+here, as `lnk agent tool add web` does, asking for a search key only in
+a terminal, so the agent starts with what it names. Where Web can't be
+added, the agent starts without it and says so once, with `lnk agent
+tool add web --agent <agent>` as the step. A tool of your own that was
+removed since says instead how to forget the tool.
+
+### What the Tool List Says
+
+`lnk agent tool list` says on only for a tool the agent is handed at its
+start. Run is off when the agent's sandbox file allows no shell for its
+calls to run in, and its start says so.
 
 ### Add a Tool of Your Own
 

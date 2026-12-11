@@ -8,6 +8,12 @@
 use super::*;
 use std::sync::Mutex;
 
+/// What memory says of document `path`, whose text it hasn't read, and
+/// `why`: a search's notice, and a read's whole answer.
+pub(crate) fn name_only(path: &str, why: &str) -> String {
+    format!("{path} is found by its name only: {why}")
+}
+
 /// What an index shares with every call made of it, whichever
 /// connection reads: its file, search by meaning, the agent's files, the
 /// vectors kept between searches, and how far indexing has got.
@@ -128,9 +134,7 @@ impl Reader {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })? {
             let (path, why) = row?;
-            status
-                .notices
-                .push(format!("{path} is found by its name only: {why}"));
+            status.notices.push(name_only(&path, &why));
         }
         Ok(status)
     }
@@ -158,11 +162,9 @@ impl Reader {
                     ..Status::default()
                 });
             }
-            State::Starting => {
+            State::Starting(model) => {
                 return Ok(Status {
-                    semantic: Some(
-                        "Search is by words only while the embedding model starts.".into(),
-                    ),
+                    semantic: Some(semantic::starting(&model)),
                     ..Status::default()
                 });
             }

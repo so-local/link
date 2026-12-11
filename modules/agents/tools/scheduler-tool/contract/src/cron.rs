@@ -365,6 +365,31 @@ mod tests {
         );
     }
 
+    /// A daily 08:00 in Lisbon stays at 08:00 on the wall as its clocks go
+    /// forward (2027-03-28 01:00 UTC) and back (2027-10-31 01:00 UTC): an
+    /// hour earlier in UTC in summer, which UTC-only scheduling got wrong.
+    #[test]
+    fn eight_in_lisbon_holds_across_summer_time() {
+        let at = |text: &str| text.parse::<jiff::Timestamp>().unwrap().as_second() as u64;
+        let eight = Cron::in_zone("0 8 * * *", "Europe/Lisbon").unwrap();
+        assert_eq!(
+            eight.next_after(at("2027-03-27T12:00:00Z")),
+            Some(at("2027-03-28T07:00:00Z"))
+        );
+        assert_eq!(
+            eight.next_after(at("2027-03-28T07:00:00Z")),
+            Some(at("2027-03-29T07:00:00Z"))
+        );
+        assert_eq!(
+            eight.next_after(at("2027-10-30T12:00:00Z")),
+            Some(at("2027-10-31T08:00:00Z"))
+        );
+        assert_eq!(
+            eight.next_after(at("2027-12-07T00:00:00Z")),
+            Some(at("2027-12-07T08:00:00Z"))
+        );
+    }
+
     /// The shortest gap is read from the minute and hour fields.
     #[test]
     fn the_shortest_gap_between_firings() {

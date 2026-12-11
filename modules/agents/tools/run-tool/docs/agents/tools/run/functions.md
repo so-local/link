@@ -9,20 +9,20 @@ A word in braces is a fill, which the program gives when it offers its functions
 
 ## `command`
 
-Runs a shell command (sh -c) in your files folder, in a sandbox of its own, and gives what it printed and its exit status. Each call starts afresh in your files folder: cd within the command to work elsewhere. The programs it may start, the shell among them: {which}. It reads your files folder and writes only the folders you may write; what else it reaches is your sandbox file's. A command running past its timeout ({timeout}s unless 'timeout' says less) is stopped with SIGKILL, with what it started that stayed in its process group. Of each of its output and its errors, at most {output} bytes are kept, their start and their end.
+Runs a shell command (sh -c) in your files folder, in a sandbox of its own, and gives what it printed and its exit status. Each call starts afresh in your files folder: cd within the command to work elsewhere. The programs it may start, the shell among them: {which}. It reads your files folder and writes only the folders you may write; what else it reaches is your sandbox file's. A command running past its timeout ({timeout}s unless 'timeout' says less) is stopped with SIGKILL, with what it started that stayed in its process group. What a call starts ends with it, so a server outlives it only in the background. A server's ports are its own sandbox's, which no other call or tool reaches, and a port your [localhost] ports names is this machine's, which a server can't listen on. Of each of its output and its errors, at most {output} bytes are kept, their start and their end.
 
 It is offered only while the program says `shell`. It changes state (`readOnlyHint` false), only adds (`destructiveHint` false), and changes more each time it's called (`idempotentHint` false). It says nothing of reaching beyond the machine, so MCP's default, that it may, holds. Its call's title shows `command` and `description`.
 
 - `command`, string, required: The command, as the shell reads it: pipes, redirections, && and quoting work
 - `description`, string: What it does, in a few words ('Lists the work folder')
-- `run_in_background`, boolean: Run it in the background: it answers at once with its id, for a build, a test suite, a server and its tests, a download. It runs on after your turn, at most {longest}, and when it ends you're told, in this conversation, how it ended and its output's end. Its output is '{folder}/<id>.out' in your files folder: read it with task__read, stop it with task__stop. At most {most} run at once
+- `run_in_background`, boolean: Run it in the background: it answers at once with its id, or with how it ended when it ended within moments (refused, or failed before it did anything), for a build, a test suite, a download, or a server with what reaches it in the same command: its tests, or a browser on it that shows on your desktop. It runs on after your turn, at most {longest}, and when it ends you're told, in this conversation, how it ended and its output's end. Its output is '{folder}/<id>.out' in your files folder: read it with task__read, stop it, and everything it started, with task__stop. At most {most} run at once
 - `timeout`, integer, at least 1: How long it may run before it's stopped, in milliseconds; left out, or past the most, the most ({timeout}s, or in the background as run_in_background says)
 
 <!-- json: link_actions::tools::Offered -->
 ```json
 {
   "name": "command",
-  "description": "Runs a shell command (sh -c) in your files folder, in a sandbox of its own, and gives what it printed and its exit status. Each call starts afresh in your files folder: cd within the command to work elsewhere. The programs it may start, the shell among them: {which}. It reads your files folder and writes only the folders you may write; what else it reaches is your sandbox file's. A command running past its timeout ({timeout}s unless 'timeout' says less) is stopped with SIGKILL, with what it started that stayed in its process group. Of each of its output and its errors, at most {output} bytes are kept, their start and their end.",
+  "description": "Runs a shell command (sh -c) in your files folder, in a sandbox of its own, and gives what it printed and its exit status. Each call starts afresh in your files folder: cd within the command to work elsewhere. The programs it may start, the shell among them: {which}. It reads your files folder and writes only the folders you may write; what else it reaches is your sandbox file's. A command running past its timeout ({timeout}s unless 'timeout' says less) is stopped with SIGKILL, with what it started that stayed in its process group. What a call starts ends with it, so a server outlives it only in the background. A server's ports are its own sandbox's, which no other call or tool reaches, and a port your [localhost] ports names is this machine's, which a server can't listen on. Of each of its output and its errors, at most {output} bytes are kept, their start and their end.",
   "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -35,7 +35,7 @@ It is offered only while the program says `shell`. It changes state (`readOnlyHi
         "type": "string"
       },
       "run_in_background": {
-        "description": "Run it in the background: it answers at once with its id, for a build, a test suite, a server and its tests, a download. It runs on after your turn, at most {longest}, and when it ends you're told, in this conversation, how it ended and its output's end. Its output is '{folder}/<id>.out' in your files folder: read it with task__read, stop it with task__stop. At most {most} run at once.",
+        "description": "Run it in the background: it answers at once with its id, or with how it ended when it ended within moments (refused, or failed before it did anything), for a build, a test suite, a download, or a server with what reaches it in the same command: its tests, or a browser on it that shows on your desktop. It runs on after your turn, at most {longest}, and when it ends you're told, in this conversation, how it ended and its output's end. Its output is '{folder}/<id>.out' in your files folder: read it with task__read, stop it, and everything it started, with task__stop. At most {most} run at once.",
         "type": "boolean"
       },
       "timeout": {

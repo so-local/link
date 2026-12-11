@@ -96,11 +96,20 @@ cp "$RELEASE/$name" "$out"
 
     /// `install.sh` run with `envs`, its stand-ins first on the PATH.
     fn run(&self, envs: &[(&str, &str)]) -> Output {
+        self.run_under(None, envs)
+    }
+
+    /// [`Installing::run`], from a shell whose umask is `umask`, where
+    /// one is given.
+    fn run_under(&self, umask: Option<&str>, envs: &[(&str, &str)]) -> Output {
         let path =
             std::env::join_paths([self.bin.as_path(), Path::new("/usr/bin"), Path::new("/bin")])
                 .unwrap();
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("install.sh");
         let mut command = link_test_kit::env::command("sh", &self.home);
+        if let Some(umask) = umask {
+            command.args(["-c", &format!("umask {umask} && exec sh \"$@\""), "sh"]);
+        }
         command
             .arg(script)
             .env("PATH", path)
@@ -157,6 +166,24 @@ fn it_installs_and_gives_each_shell_its_own_path_line() {
     );
     let other = installing.run(&[("SHELL", "/bin/dash")]);
     assert!(said(&other).contains("~/.profile"), "{}", said(&other));
+}
+
+/// Under a umask that lets a group write, as Debian's 0002 does, the
+/// folders it makes are written by their owner alone, so `lnk` trusts
+/// what it later keeps in them.
+#[test]
+fn its_folders_are_written_by_their_owner_alone_whatever_the_umask() {
+    use std::os::unix::fs::PermissionsExt;
+    let installing = Installing::new("install-script-umask");
+    let output = installing.run_under(Some("0002"), &[]);
+    assert!(output.status.success(), "{}", said(&output));
+    for folder in [".lnk", ".lnk/exec", ".lnk/exec/bin"] {
+        let mode = std::fs::metadata(installing.home.join(folder))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o022, 0, "{folder} is {mode:o}");
+    }
 }
 
 /// Installed over an older install, it says its modules are another

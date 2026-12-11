@@ -123,6 +123,7 @@ fn job(id: &str, due: u64) -> Job {
         answer: AnswerTo::Chat,
         due,
         cron: None,
+        zone: None,
         hops: 1,
         created: due,
         tries: 0,
@@ -162,6 +163,7 @@ fn jobs_at_the_store_bridge_fire_as_in_the_folder() {
     let (driver, seen) = recording();
     let every = Job {
         cron: Some("* * * * *".into()),
+        zone: None,
         ..job("aaaaaaaaaar1", 600)
     };
     store.put(&every).unwrap();

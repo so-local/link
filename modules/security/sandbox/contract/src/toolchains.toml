@@ -3,15 +3,28 @@
 # a grant always says what it lets run; its names and what each means are
 # declared once, as the `toolchain` type in the module's `types.toml`, and
 # this file has a table for each, no more and no fewer. A toolchain's
-# `programs` are found on PATH, as `allow`'s are,
-# and those this machine lacks are left out. Its `folders` are where those
+# `programs` are found on PATH, as `allow`'s are, then in its `installs`,
+# the folders its standard install puts them in, which a PATH may not
+# name (Go's `/usr/local/go/bin`), and those this machine lacks are left
+# out; an agent's run and code tools find programs there too. Its `folders` are where those
 # programs keep the programs they run themselves (rustup's toolchains,
 # a compiler's own), each one this machine has. Its `builds` are folders
 # a build writes its own programs to (build scripts, tests, a package's
 # commands), each beside the project file that makes it, in a folder the
-# sandbox writes: Rust's `target/` only where `Cargo.toml` is.
+# sandbox writes or one below it: Rust's `target/` only where `Cargo.toml`
+# is, C's `build/` only where `CMakeLists.txt` or a `Makefile` is. A
+# project in a folder of the folder written is found as deep as
+# `constants.rs`' `PROJECT_DEPTH`, and only the outermost of nested ones
+# (a workspace, not each of its members) has its build folder. A build's
+# `variables` each name a folder inside its build folder, made with it,
+# that the sandboxed program's environment points at: Go's own scratch
+# (`GOTMPDIR`), where `go test` links the test it runs, would otherwise be
+# in `/tmp`, which runs nothing. The first project found sets each one.
+# Its `identity`, where it has one, is what it carries of the owner's own
+# settings into the sandboxed program's environment, by name, and only that.
 
 [shell]
+installs = []
 programs = [
   "sh", "bash", "dash", "zsh", "ls", "cat", "head", "tail", "wc", "sort", "uniq", "cut",
   "tr", "grep", "sed", "awk", "find", "diff", "mkdir", "cp", "mv", "rm",
@@ -24,44 +37,85 @@ folders = []
 builds = []
 
 [git]
+installs = []
 programs = ["git", "ssh"]
 folders = ["/usr/lib/git-core/", "/usr/libexec/git-core/"]
 builds = []
+# The owner's own identity, which their commits carry, and nothing else of
+# their git settings: each of `keys` read from `files` in git's own order,
+# a later file's winning, and each variable it names set to it in the
+# sandboxed program's environment. No credential or other setting is read.
+identity.files = ["$XDG_CONFIG_HOME/git/config", "~/.gitconfig"]
+identity.keys = { "user.name" = ["GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"], "user.email" = ["GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"] }
 
 [rust]
+installs = []
+# A toolchain that compiles to machine code runs binutils whole, as its
+# builds do: as and ld, ar and ranlib, which indexes the library ar made,
+# gcc's wrappers of them for link-time optimization, and nm, strip, objcopy,
+# objdump, readelf and size, which read or trim what a build made.
 programs = [
   "cargo", "rustc", "rustup", "rustdoc", "rustfmt", "cargo-clippy",
-  "clippy-driver", "rust-analyzer", "cc", "c++", "ld", "ar",
+  "clippy-driver", "rust-analyzer", "cc", "c++",
+  "as", "ld", "ar", "ranlib", "gcc-ar", "gcc-nm", "gcc-ranlib", "nm", "strip", "objcopy",
+  "objdump", "readelf", "size",
 ]
-folders = ["~/.rustup/toolchains/", "/usr/lib/gcc/", "/usr/libexec/gcc/"]
+# rustup's toolchains, and the sysroot of a Rust its standalone installer
+# (/usr/local) or a distribution's package (/usr) installed: each keeps
+# its own linker and helpers in lib/rustlib.
+folders = ["~/.rustup/toolchains/", "/usr/local/lib/rustlib/", "/usr/lib/rustlib/", "/usr/lib/gcc/", "/usr/libexec/gcc/"]
 builds = [{ folder = "target/", beside = "Cargo.toml" }]
 
 [node]
+installs = []
 programs = ["node", "npm", "npx", "corepack", "pnpm", "yarn", "bun", "typescript-language-server"]
 folders = []
 builds = [{ folder = "node_modules/", beside = "package.json" }]
 
 [python]
-programs = ["python3", "python", "pip", "pip3", "uv", "uvx", "poetry", "tox", "pyright-langserver"]
+installs = []
+programs = [
+  "python3", "python", "pip", "pip3", "uv", "uvx", "poetry", "tox", "pyright-langserver",
+  "mypy", "pytest", "ruff", "black",
+]
 folders = ["~/.local/share/uv/python/"]
 builds = [{ folder = ".venv/", beside = "pyproject.toml" }, { folder = ".venv/", beside = "requirements.txt" }]
 
 [go]
+installs = ["/usr/local/go/bin/", "/usr/lib/go/bin/"]
 programs = ["go", "gofmt", "gopls", "golangci-lint"]
 folders = ["/usr/local/go/", "/usr/lib/go/"]
-builds = []
+# Go writes no build folder of its own: its scratch, where `go test` and
+# `go run` link what they run, is pointed into one beside `go.mod`, whose
+# leading dot keeps it out of `./...`.
+builds = [{ folder = ".go-build/", beside = "go.mod", variables = { GOTMPDIR = "tmp/" } }]
 
 [c]
-programs = ["cc", "c++", "gcc", "g++", "clang", "clang++", "clangd", "make", "cmake", "ctest", "ninja", "valgrind", "ld", "ar", "as"]
+installs = []
+# Binutils whole, as the rust table says.
+programs = [
+  "cc", "c++", "gcc", "g++", "clang", "clang++", "clangd", "make", "cmake", "ctest", "ninja",
+  "valgrind",
+  "as", "ld", "ar", "ranlib", "gcc-ar", "gcc-nm", "gcc-ranlib", "nm", "strip", "objcopy",
+  "objdump", "readelf", "size",
+]
 folders = ["/usr/lib/gcc/", "/usr/libexec/gcc/"]
-builds = []
+builds = [{ folder = "build/", beside = "CMakeLists.txt" }, { folder = "build/", beside = "Makefile" }]
 
 [desktop]
+installs = []
 programs = ["Xvfb", "xkbcomp", "sh"]
 folders = []
 builds = []
 
 [jvm]
+installs = []
 programs = ["java", "javac", "jar", "kotlin", "kotlinc", "gradle", "mvn", "jdtls", "kotlin-language-server"]
-folders = []
+# Where JDKs install, each keeping the helper Java runs to start every
+# child process (lib/jspawnhelper) beside its java: Linux's packages
+# (/usr/lib/jvm), the Mac's own and Homebrew's, and SDKMAN's.
+folders = [
+  "/usr/lib/jvm/", "/Library/Java/JavaVirtualMachines/", "/opt/homebrew/Cellar/openjdk/",
+  "/usr/local/Cellar/openjdk/", "~/.sdkman/candidates/java/",
+]
 builds = [{ folder = "build/", beside = "build.gradle" }, { folder = "build/", beside = "build.gradle.kts" }, { folder = "target/", beside = "pom.xml" }]

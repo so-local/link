@@ -366,3 +366,70 @@ fn a_version_that_parted_goes_beside() {
         "telegram:42~openclaw"
     );
 }
+
+#[test]
+fn the_owners_files_in_a_workspace_come_into_the_files_folder_but_not_the_harnesss_own() {
+    let root = link_test_kit::TempDir::new("carried-workspace");
+    let (workspace, files) = (root.join("workspace"), root.join("files"));
+    std::fs::create_dir_all(workspace.join("notes")).unwrap();
+    std::fs::create_dir_all(workspace.join("skills/qa")).unwrap();
+    std::fs::create_dir_all(&files).unwrap();
+    std::fs::write(workspace.join("notes/qa.md"), "theirs\n").unwrap();
+    std::fs::write(workspace.join("SOUL.md"), "its own\n").unwrap();
+    std::fs::write(workspace.join("plan.md"), "older\n").unwrap();
+    std::fs::write(files.join("plan.md"), "newer\n").unwrap();
+    let own = ["SOUL.md".to_string(), "skills".to_string()];
+    assert_eq!(brought(&workspace, &own, &files).unwrap(), ["notes"]);
+    assert_eq!(
+        std::fs::read_to_string(files.join("notes/qa.md")).unwrap(),
+        "theirs\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(files.join("plan.md")).unwrap(),
+        "newer\n"
+    );
+    assert!(!files.join("SOUL.md").exists() && !files.join("skills").exists());
+    assert!(brought(&workspace, &own, &files).unwrap().is_empty());
+}
+
+/// A conversation a harness held without a chat (Hermes's or DeepSeek's
+/// `qa-session`, or `native:hermes:<digest>` as the hub exports one no
+/// chat holds) comes in as one of the owner's Link chats, so the owner
+/// goes on with it on whichever harness takes it: the latest is
+/// `link:main`, the chat a message goes to when none is named, and each
+/// other one is the Link chat of its name, at most 64 characters and the
+/// same every switch. One that names a chat keeps it.
+#[test]
+fn a_conversation_held_without_a_chat_comes_in_as_the_owners_link_chat() {
+    let session =
+        |id: &str| Session::of_messages(id.to_string().into(), None, &[said(By::User, "remember")]);
+    let ids = |coming: asp::State| -> Vec<String> {
+        coming
+            .sessions
+            .unwrap()
+            .iter()
+            .map(|s| s.session_id.0.to_string())
+            .collect()
+    };
+    let digest = "ab".repeat(32);
+    let native = format!("native:hermes:{digest}");
+    let mut coming = asp::State {
+        sessions: Some(vec![
+            session("qa-session"),
+            session("telegram:42"),
+            session(&native),
+        ]),
+        ..asp::State::default()
+    };
+    chats(&mut coming);
+    assert_eq!(ids(coming), ["link:qa-session", "telegram:42", "link:main"]);
+
+    // With link:main among them already, each keeps a chat of its own name.
+    let mut coming = asp::State {
+        sessions: Some(vec![session("link:main"), session(&native)]),
+        ..asp::State::default()
+    };
+    chats(&mut coming);
+    let hub = format!("link:hermes-{}", &digest[..57]);
+    assert_eq!(ids(coming), ["link:main", hub.as_str()]);
+}

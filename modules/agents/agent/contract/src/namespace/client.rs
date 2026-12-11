@@ -343,10 +343,10 @@ mod tests {
                     keep.lock().unwrap().push((path.clone(), body));
                     let answer = match path.as_str() {
                         "/task/list" => json!({"structuredContent": {"results": {
-                            "run": {"structuredContent": {"commands": [
-                                {"id": "r1", "state": "running"}, {"id": "r2", "state": "exited"}]}},
-                            "schedule": {"structuredContent": {"jobs": [
-                                {"id": "a1", "kind": "task"}, {"id": "s1", "kind": "schedule"}]}}}}}),
+                            "run": {"commands": [
+                                {"id": "r1", "state": "running"}, {"id": "r2", "state": "exited"}]},
+                            "schedule": {"jobs": [
+                                {"id": "a1", "kind": "task"}, {"id": "s1", "kind": "schedule"}]}}}}),
                         _ => json!({}),
                     }
                     .to_string();

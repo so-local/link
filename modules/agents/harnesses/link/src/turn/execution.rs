@@ -159,12 +159,14 @@ impl Harness {
                         let latency_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
                         let (mut parts, mut media, mut left) =
                             (Vec::new(), BTreeMap::new(), Vec::new());
+                        let mut saved = Vec::new();
                         for (index, image) in answered
                             .media_sources
                             .iter()
                             .copied()
                             .zip(std::mem::take(&mut answered.media))
                         {
+                            saved.push(self.save_for_owner(turn.agent, turn.thread, &image));
                             let (kept, omission) = self.keep(turn.agent, turn.thread, vec![image]);
                             match kept.into_iter().next() {
                                 Some(part) => {
@@ -179,6 +181,7 @@ impl Harness {
                                 }
                             }
                         }
+                        left.extend(saved);
                         let text = if left.is_empty() {
                             answered.text.clone()
                         } else {

@@ -76,9 +76,11 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
         let account = cloud::account(&tunnel.cloud)
             .within(format!("no cloud account named {:?}", tunnel.cloud))?;
         let gcp = cli::Gcp::new(&account, Some(&tunnel.zone))?;
-        // ssh's own bytes flow through stdin and stdout.
+        // ssh's own bytes flow through stdin and stdout, and only gcloud's
+        // errors reach the person: its warnings (such as its advice to
+        // install NumPy) are noise on every `lnk box run`.
         let _ = out.hand_over();
-        gcp.cli.carry(&[
+        let carried = gcp.cli.carry(&[
             "compute",
             "start-iap-tunnel",
             &tunnel.id,
@@ -86,8 +88,20 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
             "--listen-on-stdin",
             &format!("--zone={}", tunnel.zone),
             "--verbosity",
-            "warning",
-        ])?;
+            "error",
+        ]);
+        // An instance deleted in the console: said in one line, as a fact
+        // to act on, not gcloud's words.
+        if carried.is_err()
+            && gcp.state(&tunnel.id).ok().as_deref() == Some(link_cloud_contract::GONE)
+        {
+            return Err(Report::error(sentence!(
+                "Google Cloud no longer has the instance {}.",
+                Foreign::new(&tunnel.id)
+            ))
+            .exit(Exit::Usage));
+        }
+        carried?;
         return Ok(Done::shown());
     }
     let command = parsed.word();
@@ -181,10 +195,9 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
             host_keys: cloud::carried(gcp.host_keys(id()?)?),
             ..Reply::default()
         },
-        "cleanup" => {
-            gcp.cleanup()?;
-            Reply::default()
-        }
+        // Link's firewall rules stay with the project's last box: deleting
+        // them could race a launch that found them. Nothing else is left.
+        "cleanup" => Reply::default(),
         "save-hostkeys" => {
             gcp.save_host_keys(id()?, request.host_keys())?;
             Reply::default()

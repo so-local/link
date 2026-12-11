@@ -140,8 +140,8 @@ line.
 ### One Session's Calls at the Server
 
 Run and Web each take up to 16 calls of one session at once, each on a
-thread of its own, and Link MCP takes up to 8. A Run call past the most
-is refused until one ends, and a Web call past it waits. Code answers
+thread of its own, and Link MCP takes up to 8. A Run or Web call past
+the most waits until one ends. Code answers
 every call on a thread of its own. File, Browser, Desktop, Memory, and
 Scheduler read one message at a time and answer it before reading the
 next, so calls sent at once still run in the order they arrived.
@@ -197,7 +197,8 @@ then is handled as `[turns] busy` says.
 
 Link Harness makes at most `[turns] rounds` rounds of calls, 8 in Link's
 specification, then asks the model once more and tells it to call
-nothing. Each answer makes at most `[turns] calls` calls, 16 in Link's,
+nothing, and why, so it answers in words with what it did and what's
+left. Each answer makes at most `[turns] calls` calls, 16 in Link's,
 and drops the rest. A call past the last round is answered as not
 called, too many calls in one turn.
 

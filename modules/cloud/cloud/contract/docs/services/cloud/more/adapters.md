@@ -3,6 +3,7 @@
 The commands a cloud adapter, `lnk-<kind>`, answers: what `lnk-aws` and
 `lnk-gcp` answer, [typed](../../../../../docs/services/cloud/more/protocol.md) in `link_cloud_contract`, which `lnk-cloud`,
 `lnk-box`, `lnk-storage` and `lnk-agent` call.
+How a controller keeps launch intent and passes account context is on [Cloud Controller Contracts](controller-contracts.md).
 
 ## Each command
 
@@ -35,83 +36,6 @@ at its first boot to set up the SSH certificates it trusts. An older
 [`lnk box`](../../../../../../../compute/box/docs/services/boxes/README.md#boxes)
 also gives a `spec.public_key`, which the box takes. The contract refuses
 the machine OS type's Debian and macOS labels before cloud allocation.
-
-## Controller contracts
-
-Controllers preserve launch intent before allocation and transfer connected
-account context through protected subprocess input, with versioned capabilities.
-
-### Durable launch intent
-
-A controller can set `LNK_RESOURCE_JOURNAL` to a private JSONL file. Before
-`call(kind, "launch", request)` invokes the adapter, the contract locks, appends
-and syncs an intent of only the adapter kind, account name, place, logical name,
-generated installation ID and owner, never credentials or cloud-init. Failure to
-preserve it refuses launch. A lost response keeps its intent, evidence of a
-possible allocation rather than success. Each line names its schema
-(`link_files::saved::line`), read by `ownership::parse_launch`.
-
-#### Reconciliation
-
-Match a provider's `lnk-machine` tag or label to that generated ID, with the
-same account, place, owner and logical name. Preserve every preexisting native
-identity and every foreign or concurrent resource; neither names nor discovery
-into a local registry establish ownership. Verify removal against the native
-inventory and retain unreadable inventory or failed removal as unknown.
-
-#### Capability discovery
-
-`lnk-box resource-journal-schema` is reserved program plumbing. With
-those exact arguments it returns the typed schema version, currently 1, without
-sign-in or allocation. It stays out of human help. A caller requiring the journal
-checks this response before starting paid work; ordinary successful help from an
-older binary does not establish support.
-
-#### Disposable job identities
-
-An adapter advertising `job_identities: true` also journals a self-removing VM's
-service account and exact conditional IAM grant. Before any IAM mutation it
-syncs `JobEvent::Intent` to `job-identities.jsonl` beside the machine journal:
-account, project, zone, installation ID, nonce, email, binding and the preexisting
-role, account and binding, with no credential. The account's `uniqueId` is
-synced before its grant; a lost response is recovered by the nonce in its
-description, never its email. Lines name their schema (`job::parse`).
-
-#### Shared job role
-
-Google Cloud's ordinary shared `lnkBoxEnd` role must already exist and grant
-only `compute.instances.delete`. Journaled jobs refuse a missing or malformed
-role and preserve its snapshot; they never create or delete that shared role.
-Cleanup removes only a proven new service account and its exact conditional
-member binding, preserving other members, conditions and native identities.
-
-#### Shared firewall rules
-
-Google Cloud's two firewall rules for boxes tagged `lnk-box`, `lnk-box-deny`
-and `lnk-box-ssh`, must also exist already: journaled jobs never make or
-delete them. `ownership/firewall.toml` declares them, with their actions,
-sources and priorities, for the adapter and a project's setup alike
-(`link_cloud_contract::ownership::firewall`).
-An older capability response without the flag does not provide this guarantee.
-
-### Connected context transfer
-
-`lnk-cloud account-input-schema` reports version 1 for protected connected
-account transfer. With exactly `account-input`, it reads a versioned
-`{version, account}` on stdin and validates the account identity before saving it
-through the ordinary private account/Keychain writer. It preserves every typed
-profile, project, zone, credential-file selector and guarded credential; it does
-not repeat sign-in with a context's defaults. Existing named accounts are never
-replaced. The acknowledgement names only version, account name and adapter kind.
-
-#### Credential boundary
-
-The input and `cloud env` output contain credentials: transfer them only between
-controlled processes, outside command capture, with no credential in arguments.
-Malformed input and storage errors return a generic refusal, without rendering
-the raw input or its parser errors. A caller checks the versioned capability
-before sending any credential-bearing input. These reserved arguments stay out
-of human menus.
 
 ## Sign in
 
@@ -292,7 +216,7 @@ cancelled first). Read by [`lnk box stop`](../../../../../../../compute/box/docs
 and for a stopped box whether its cloud stopped it taking a spot
 machine back rather than a person, when the adapter can tell (AWS by
 the instance's state reason; Google Cloud can't). Read by `lnk box list
---refresh`.
+--refresh` and `lnk box run`; `gone` is `link_cloud_contract::GONE`.
 
 ### `lnk-<kind> describe`
 
@@ -304,10 +228,12 @@ box spec show <box>`.
 
 ### `lnk-<kind> cleanup`
 
-`{}`: deletes what the adapter made for boxes (a firewall rule, an
-older `lnk box`'s key pairs) once its cloud says no Link box uses it;
-else nothing. On AWS it
-first cancels Link's spot requests whose box is gone. Read by `lnk box
+`{}`: deletes what the adapter made for boxes (AWS's security group,
+an older `lnk box`'s key pairs) once its cloud says no Link box uses it;
+else nothing. On AWS it first cancels Link's spot requests whose box is
+gone. Google Cloud's adapter deletes nothing: its two shared firewall
+rules stay with the project's last box, as
+[Its Firewall Rules](../../../../../../../../interop/cloud/gcp/docs/services/cloud/gcp.md#its-firewall-rules) says. Read by `lnk box
 delete`.
 
 ## Reach a box

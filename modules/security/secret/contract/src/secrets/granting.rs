@@ -149,10 +149,15 @@ pub const GRANTEE: link_core::answers::Question<String, GranteeAt> =
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum GranteeAt {
     /// Here, by its workload's ID, `<kind>:<id>`, acting as its
-    /// principal, `service:<id>`: a secret is granted to it here.
+    /// principal, `service:<id>`: a secret is granted to it here. While
+    /// it runs, `again` is the command that gives it a new grant now
+    /// (`lnk agent restart --agent main`): what runs was given its
+    /// secrets as it started.
     Here {
         workload: Workload,
         principal: Principal,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        again: Option<String>,
     },
     /// Of a kind the module keeps, but with no ID yet, and the command
     /// that gives it one.
@@ -265,6 +270,12 @@ pub(crate) fn test_grantee(service: &str, name: &str) -> Grantee {
 /// [`GRANTEE`] say: an error for one that isn't here, naming the machine
 /// it's on, where its secrets are given it.
 pub fn grantee(text: &str) -> anyhow::Result<Grantee> {
+    located(text).map(|(grantee, _)| grantee)
+}
+
+/// [`grantee`], with the command that gives it a new grant now while it
+/// runs ([`GranteeAt::Here`]'s `again`).
+pub fn located(text: &str) -> anyhow::Result<(Grantee, Option<String>)> {
     let (_, name) = named(text)?;
     let (mut on, mut unstarted) = (None, None);
     for answer in GRANTEE.ask(&text.to_string()) {
@@ -272,8 +283,9 @@ pub fn grantee(text: &str) -> anyhow::Result<Grantee> {
             Ok(GranteeAt::Here {
                 workload,
                 principal,
+                again,
             }) => {
-                return Grantee::of(workload, name, principal);
+                return Ok((Grantee::of(workload, name, principal)?, again));
             }
             Ok(GranteeAt::Unstarted { how }) => unstarted = Some(how),
             Ok(GranteeAt::On { place }) => on = Some(place),
@@ -289,6 +301,20 @@ pub fn grantee(text: &str) -> anyhow::Result<Grantee> {
         ),
         (None, None) => bail!("nothing here is {text}"),
     }
+}
+
+/// The machine the workload `text` names (`<kind>:<name>`) is on, by the
+/// name it's reached by, as the modules that answer [`GRANTEE`] say: none
+/// when it's here, or nowhere.
+pub fn away(text: &str) -> Option<String> {
+    named(text).ok()?;
+    GRANTEE
+        .ask(&text.to_string())
+        .into_iter()
+        .find_map(|answer| match answer.reply {
+            Ok(GranteeAt::On { place }) => Some(place),
+            _ => None,
+        })
 }
 
 /// `text`'s kind and name, `<kind>:<name>`.

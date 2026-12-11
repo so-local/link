@@ -34,6 +34,39 @@ states! {
     }
 }
 
+/// One thing an agent may do here: its flag, as `lnk agent permission add`
+/// takes it, which layer grants it, and whether Link's defaults hold it.
+pub(crate) struct Granted {
+    pub flag: String,
+    pub yours: bool,
+    pub harness: bool,
+    pub beyond: bool,
+}
+
+/// What `sandbox` (yours) and `grants` (its harness's) open here, yours
+/// first, each once.
+pub(crate) fn layers(sandbox: &Sandbox, grants: &Grants) -> Vec<Granted> {
+    let link = Sandbox::link().spec;
+    let here = Os::here();
+    let yours = sandbox.spec.on(here).unwrap_or_default();
+    let needed = grants.spec.on(here).unwrap_or_default();
+    let mut items = yours.items();
+    for item in needed.items() {
+        if !items.contains(&item) {
+            items.push(item);
+        }
+    }
+    items
+        .iter()
+        .map(|item| Granted {
+            flag: link_sandbox_client::flags::shown(item),
+            yours: yours.covers(item, here).unwrap_or(false),
+            harness: needed.covers(item, here).unwrap_or(false),
+            beyond: !link.covers(item, here).unwrap_or(false),
+        })
+        .collect()
+}
+
 /// `lnk agent show --permissions`: what agent `settings` may do here, both
 /// layers: what you grant it, whichever harness runs it, and what harness
 /// `name` said it needs, each thing it opens marked where it came from.
@@ -43,8 +76,6 @@ pub(crate) fn permissions(out: &mut Out, settings: &Settings, name: &str) -> Res
     let harness = Name::new("harness", name);
     let sandbox = sandbox_file::load_or_warn(agent);
     let grants = Grants::load_or_warn(name);
-    let link = Sandbox::link().spec;
-    let here = Os::here();
     out.block(Text(prose!(
         "What {} may do beyond the home and the own localhost ports of {}, while it runs it, \
          each as {} and {} take it back.",
@@ -53,38 +84,25 @@ pub(crate) fn permissions(out: &mut Out, settings: &Settings, name: &str) -> Res
         cmd!("lnk agent permission remove"),
         cmd!("lnk agent harness-permission remove")
     )));
-    let yours = sandbox.spec.on(here).unwrap_or_default();
-    let needed = grants.spec.on(here).unwrap_or_default();
     let mut table = Table::new(
         ["", "Grant", "From", "About"],
         sentence!("Nothing: no network, no folder beyond its own, no program."),
     );
-    let mut items = yours.items();
-    for item in needed.items() {
-        if !items.contains(&item) {
-            items.push(item);
-        }
-    }
-    for item in &items {
-        let (mine, its) = (
-            yours.covers(item, here).unwrap_or(false),
-            needed.covers(item, here).unwrap_or(false),
-        );
-        let permitted = match link.covers(item, here).unwrap_or(false) {
-            true => Permitted::Allowed,
-            false => Permitted::Beyond,
+    for granted in layers(&sandbox, &grants) {
+        let permitted = match granted.beyond {
+            false => Permitted::Allowed,
+            true => Permitted::Beyond,
         };
-        let from = match (mine, its) {
+        let from = match (granted.yours, granted.harness) {
             (true, true) => format!("yours, {name}'s"),
             (true, false) => "yours".into(),
             (false, _) => format!("{name}'s"),
         };
-        let flag = link_sandbox_client::flags::shown(item);
         table.row([
             Value::from(permitted),
-            Value::from(flag.clone()),
+            Value::from(granted.flag.clone()),
             Value::from(from),
-            Value::from(grants::about(&flag).to_string()),
+            Value::from(grants::about(&granted.flag).to_string()),
         ]);
     }
     out.block(table);

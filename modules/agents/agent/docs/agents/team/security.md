@@ -40,6 +40,12 @@ Who may put an agent on a team, and what a teammate's message may do.
   receiver's tools but `remember`, and the answer goes back to the
   teammate, so a teammate can ask for what the receiver can read or do,
   never have it note something for every conversation after.
+- A folder grant limits what a member reads, never what it says: a
+  member granted a folder a teammate isn't can put what it read there in
+  its answer to that teammate, who can pass it on. Messaging is the
+  team's, all or nothing, so what stays with the members granted a
+  folder is kept by their instructions, as Executive Suite's CFO gives
+  its finance figures only to the owner and the CEO.
 - Where the harness is sent others' messages (Link Harness), memory's
   `remember` writes the notes only in a conversation of the owner's, as
   the call names it (`_meta`, the same word the scheduler takes): never

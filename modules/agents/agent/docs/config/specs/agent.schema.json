@@ -561,7 +561,8 @@
           "type": "string"
         }
       },
-      "type": "object"
+      "type": "object",
+      "x-link-shorthand": "default"
     },
     "agent.agent-provider-model": {
       "additionalProperties": false,
@@ -953,7 +954,7 @@
           "type": "integer"
         },
         "hosts": {
-          "description": "Web's: the only hosts it fetches, as `[internet] hosts` names them: a\nname (`docs.rs`), `*.` and a name for every name under it, or an\naddress; each redirect is held to them too. Left out, it fetches any\npublic host, as Link's specification leaves it. Link Harness sends it with each\ncall.\n",
+          "description": "Web's: the only hosts it fetches, as `[internet] hosts` names them: a\nname (`docs.rs`), `*.` and a name for every name under it, or an\naddress; each redirect is held to them too. `\"*\"` alone, or left out, is\nany public host, as Link's specification leaves it, so\n`--tool.web.hosts '*'` widens a narrowed list back. Link Harness sends it\nwith each call.\n",
           "examples": [
             [
               "docs.rs",

@@ -1,0 +1,17 @@
+# What hacker may do on this machine, a reasonable start: write its files
+# folder and its own instructions and skills, run a shell and Python, and
+# reach any public host through its proxy. It reads none of your files
+# and none of your network's machines until you add them, as its README
+# shows. Whatever it reaches beyond these is a hole in the sandbox.
+schema = 1
+[files]
+write = [".", "instructions", "skills"]
+
+[commands]
+# A shell and Python: enough to write and run a probe.
+toolchains = ["shell", "python"]
+
+[internet]
+# Any public host: its model is hosted, and each probe of the proxy's
+# rules needs a host to ask for.
+hosts = ["*"]

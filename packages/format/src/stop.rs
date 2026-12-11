@@ -1,9 +1,11 @@
 //! Ctrl-C during a counted flow: the step it stopped at, a Next to start
-//! again, exit 130 and no record. A flow arms it at each step; a command
-//! that has finished, or lends the terminal to another program, disarms
-//! it, and Ctrl-C is what it was before: the system's, or the program's
-//! own. A Ctrl-C the process was started ignoring (a background job's) stays
-//! ignored.
+//! again, exit 130 and no record. A stop (SIGTERM, as `kill` sends) or a
+//! hang-up (SIGHUP, as a closed terminal sends) says the same, and ends
+//! with 128 and its number, as that signal would. A flow arms it at each
+//! step; a command that has finished, or lends the terminal to another
+//! program, disarms it, and each signal is what it was before: the
+//! system's, or the program's own. A signal the process was started
+//! ignoring (a background job's Ctrl-C, `nohup`'s hang-up) stays ignored.
 //!
 //! Work that undoes itself when stopped ([`cleanup`]) changes that, and says
 //! so at once: the first Ctrl-C writes what happens now, stops the progress
@@ -20,11 +22,11 @@ static SAYING: Mutex<Option<String>> = Mutex::new(None);
 /// The write end of the pipe the signal handler wakes the watcher through.
 static WAKE: AtomicI32 = AtomicI32::new(-1);
 static INSTALLED: Once = Once::new();
-/// What Ctrl-C did before this installed its own.
-static OLD: Mutex<Option<libc::sigaction>> = Mutex::new(None);
-
-/// Set when Ctrl-C was ignored at the start: nothing is installed.
-static IGNORED: AtomicBool = AtomicBool::new(false);
+/// The signals a flow answers: Ctrl-C, a stop and a hang-up.
+const SIGNALS: [libc::c_int; 3] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP];
+/// What each of [`SIGNALS`] did before this installed its own: none for
+/// one the process was started ignoring, which stays so.
+static OLD: Mutex<[Option<libc::sigaction>; 3]> = Mutex::new([None; 3]);
 
 /// While work undoes itself when stopped: what the first Ctrl-C says, and
 /// what a second says as it ends the process.
@@ -55,9 +57,6 @@ pub fn stopping() -> bool {
 /// Ctrl-C now writes `text` to stderr and ends the process with 130.
 pub(crate) fn arm(text: String) {
     INSTALLED.call_once(install);
-    if IGNORED.load(Ordering::Relaxed) {
-        return;
-    }
     *SAYING.lock().unwrap_or_else(|e| e.into_inner()) = Some(text);
 }
 
@@ -66,22 +65,25 @@ pub(crate) fn disarm() {
     *SAYING.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
-extern "C" fn interrupted(_: libc::c_int) {
-    let byte = 1u8;
+extern "C" fn interrupted(signal: libc::c_int) {
+    // Every one of SIGNALS fits a byte.
+    let byte = signal as u8;
     // SAFETY: write is async-signal-safe, and the byte is on the stack.
     unsafe { libc::write(WAKE.load(Ordering::Relaxed), (&raw const byte).cast(), 1) };
 }
 
 fn install() {
     // SAFETY: sigaction with no new action only reads the current one.
-    let old = unsafe {
+    let olds = SIGNALS.map(|signal| unsafe {
         let mut old: libc::sigaction = std::mem::zeroed();
-        libc::sigaction(libc::SIGINT, std::ptr::null(), &mut old);
+        libc::sigaction(signal, std::ptr::null(), &mut old);
         old
-    };
-    if old.sa_sigaction == libc::SIG_IGN {
-        // The process was started with Ctrl-C ignored: it stays so.
-        IGNORED.store(true, Ordering::Relaxed);
+    });
+    // A signal the process was started ignoring stays so.
+    let taken: Vec<usize> = (0..SIGNALS.len())
+        .filter(|&at| olds[at].sa_sigaction != libc::SIG_IGN)
+        .collect();
+    if taken.is_empty() {
         return;
     }
     // Made close-on-exec as it's made: a child another thread starts
@@ -99,32 +101,35 @@ fn install() {
     if watcher.is_err() {
         return;
     }
-    // SAFETY: the handler only writes a byte to the pipe.
-    unsafe {
-        let mut action: libc::sigaction = std::mem::zeroed();
-        action.sa_sigaction = interrupted as extern "C" fn(libc::c_int) as usize;
-        action.sa_flags = libc::SA_RESTART;
-        libc::sigemptyset(&mut action.sa_mask);
-        libc::sigaction(libc::SIGINT, &action, std::ptr::null_mut());
+    let mut kept = OLD.lock().unwrap_or_else(|e| e.into_inner());
+    for at in taken {
+        // SAFETY: the handler only writes a byte to the pipe.
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = interrupted as extern "C" fn(libc::c_int) as usize;
+            action.sa_flags = libc::SA_RESTART;
+            libc::sigemptyset(&mut action.sa_mask);
+            libc::sigaction(SIGNALS[at], &action, std::ptr::null_mut());
+        }
+        kept[at] = Some(olds[at]);
     }
-    *OLD.lock().unwrap_or_else(|e| e.into_inner()) = Some(old);
 }
 
-/// Waits for the handler's byte: during [`cleanup`], the first says what
-/// happens now and the work goes on undoing itself; else it ends the
-/// process.
+/// Waits for the handler's byte, the signal that came: during [`cleanup`],
+/// the first says what happens now and the work goes on undoing itself;
+/// else it ends the process, as that signal would.
 fn watch(read: libc::c_int) {
-    loop {
-        if !woken(read) {
+    let signal = loop {
+        let Some(signal) = woken(read) else {
             return;
-        }
+        };
         let cleanup = CLEANUP.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let Some((now, again)) = cleanup else {
-            break;
+            break signal;
         };
         if STOPPING.swap(true, Ordering::SeqCst) {
             write_all(&again);
-            std::process::exit(i32::from(crate::Exit::Interrupted.code()));
+            std::process::exit(i32::from(exit_of(signal).code()));
         }
         write_all(&now);
         // No question waits on its answer now: it reads no.
@@ -132,37 +137,49 @@ fn watch(read: libc::c_int) {
             // SAFETY: dup2 on descriptors this process holds.
             unsafe { libc::dup2(null.into_raw_fd(), libc::STDIN_FILENO) };
         }
-    }
+    };
     let text = SAYING.lock().unwrap_or_else(|e| e.into_inner()).take();
     match text {
         Some(text) => {
             write_all(&text);
-            std::process::exit(i32::from(crate::Exit::Interrupted.code()));
+            std::process::exit(i32::from(exit_of(signal).code()));
         }
         None => {
+            let at = SIGNALS.iter().position(|&s| s == signal);
             // SAFETY: back to what it was, then the signal again.
             unsafe {
-                match OLD.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-                    Some(old) => libc::sigaction(libc::SIGINT, old, std::ptr::null_mut()),
-                    None => libc::signal(libc::SIGINT, libc::SIG_DFL) as libc::c_int,
+                match at.and_then(|at| OLD.lock().unwrap_or_else(|e| e.into_inner())[at]) {
+                    Some(old) => libc::sigaction(signal, &old, std::ptr::null_mut()),
+                    None => libc::signal(signal, libc::SIG_DFL) as libc::c_int,
                 };
-                libc::raise(libc::SIGINT);
+                libc::raise(signal);
             }
         }
     }
 }
 
-/// Whether the handler's byte came: false once the pipe is gone.
-fn woken(read: libc::c_int) -> bool {
+/// How the process ends on `signal` during a flow: as a shell says that
+/// signal ended it, 128 and its number.
+fn exit_of(signal: libc::c_int) -> crate::Exit {
+    match signal {
+        libc::SIGHUP => crate::Exit::HungUp,
+        libc::SIGTERM => crate::Exit::Stopped,
+        _ => crate::Exit::Interrupted,
+    }
+}
+
+/// The signal the handler's byte names, once it comes: none once the pipe
+/// is gone.
+fn woken(read: libc::c_int) -> Option<libc::c_int> {
     let mut byte = 0u8;
     loop {
         // SAFETY: read fills the one byte it is given.
         let n = unsafe { libc::read(read, (&raw mut byte).cast(), 1) };
         if n > 0 {
-            return true;
+            return Some(libc::c_int::from(byte));
         }
         if n == 0 || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
-            return false;
+            return None;
         }
     }
 }

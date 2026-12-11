@@ -18,7 +18,8 @@ use crate::connecting::connection_module;
 use crate::shared;
 mod tools;
 pub(crate) use tools::{
-    defined_tools, forget_defined_tools, hand_grants, memory_env, reach_now, team_tools, tools_for,
+    defined_tools, forget_defined_tools, hand_grants, memory_env, reach_now, say_gone_once,
+    team_tools, tools_for,
 };
 
 mod bound;
@@ -303,7 +304,10 @@ pub(crate) fn run_inside(
     let mut handed = link_sandbox_client::Handed::default();
     // Who its proxy's calls are proved as, held until the command ends.
     let mut _bound = None;
-    let argv = match settings.proxy_of(name) {
+    let argv = match settings
+        .proxy_of(name)
+        .map(|upstream| link_sandbox_contract::net::owner_if_direct(&upstream))
+    {
         None => {
             sealed_need_proxy(settings, "it runs without its proxy here")?;
             boxed.wrap(command, &profile, &[], &[], true, &[])?

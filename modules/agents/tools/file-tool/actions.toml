@@ -25,6 +25,8 @@ agent's instructions/, skills/ and chats/ in its own folder
 {"ok": ...} or {"error": "..."}. Each --team-folder <name>=<folder> is at
 teams/<name>/ of a call's paths, reaching only the folders of it
 --team-write and --team-read name (<name>/<folder>, or <name>/. for all).
+Each --your-write and --your-read is a folder of the owner's, by its path
+(~/Downloads or /srv/docs), reached by that path in a call.
 """
 role = "plumbing"
 output = "applied"
@@ -37,6 +39,8 @@ team-read = { type = "array", items = { type = "string", pattern = "^[^/]+/" }, 
 team-write = { type = "array", items = { type = "string", pattern = "^[^/]+/" }, description = "A folder of a team it writes, <name>/<folder> (repeatable)" }
 whole = { type = "boolean", description = "Write the whole files folder" }
 write = { type = "array", items = { type = "string" }, description = "A folder it writes in (repeatable)" }
+your-read = { type = "array", items = { type = "string" }, description = "A folder of the owner's it reads, as ~/<folder> or an absolute path (repeatable)" }
+your-write = { type = "array", items = { type = "string" }, description = "A folder of the owner's it writes, as ~/<folder> or an absolute path (repeatable)" }
 
 [actions."file-tool.file-tool.bridge"]
 description = """
@@ -79,8 +83,8 @@ and --no-diffs the diff a write or edit answers with. Each --team-bridge
 <team> is a team whose folder is kept elsewhere: a call at teams/<team>/
 goes through the files bridge at --socket instead, proved as --as of the Link
 account --account with its key in the keyring at --keyring, as bridge's are.
---write, --whole, --team-write and --team-read repeat apply's grants, which
-its instructions say to the model.
+--write, --whole, --team-write, --team-read, --your-write and --your-read
+repeat apply's grants, which its instructions say to the model.
 """
 role = "plumbing"
 output = "served"
@@ -99,6 +103,8 @@ team-read = { type = "array", items = { type = "string", pattern = "^[^/]+/" }, 
 team-write = { type = "array", items = { type = "string", pattern = "^[^/]+/" }, description = "A folder of a team it writes, <name>/<folder>, as apply's, said in its instructions (repeatable)" }
 whole = { type = "boolean", description = "It writes the whole files folder, as apply's --whole, said in its instructions" }
 write = { type = "array", items = { type = "string" }, description = "A folder it writes in, as apply's --write, said in its instructions (repeatable)" }
+your-read = { type = "array", items = { type = "string" }, description = "A folder of the owner's it reads, as apply's, said in its instructions (repeatable)" }
+your-write = { type = "array", items = { type = "string" }, description = "A folder of the owner's it writes, as apply's, said in its instructions (repeatable)" }
 
 
 # The calls a model makes, as `serve` and `bridge` offer them (`tools/list`):

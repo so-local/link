@@ -57,12 +57,23 @@ since it last ran, and each chat follows its thread there. A message
 that arrives meanwhile, typed or held by a channel during the switch,
 waits for them.
 
+#### Conversations Without a Chat
+
+A conversation the old harness held without a chat, such as a Hermes or
+DeepSeek session of your own, becomes one of your Link chats. The latest
+one becomes `link:main`, where `lnk agent chat send` goes when you name no
+chat, so your next message goes on with it on any harness. Each other
+one becomes the Link chat of its name, such as `link:20261020_a1`, the
+same at every switch, which Link Harness's `lnk agent chat list` lists.
+
 #### Wait Out a Harness's Install
 
 The new harness's install and start, minutes for Hermes, count against
 no deadline: it has five minutes from when it first answers to take the
-conversations in. A failed or expired transfer refuses messages until a
-successful retry, so a timeout cannot start an empty conversation.
+conversations in. A try that fails while the harness answers says its
+error as it happens, each error once, and the next try follows a second
+later. A failed or expired transfer refuses messages until a successful
+retry, so a timeout cannot start an empty conversation.
 
 #### Carry Non-Text State
 

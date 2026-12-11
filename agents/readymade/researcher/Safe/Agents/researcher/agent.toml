@@ -5,6 +5,12 @@
 # set here.
 schema = 1
 
+# It thinks with Claude Haiku 5.5, Anthropic's current Haiku: reading pages and writing a cited report fits a quick model.
+# lnk agent model set changes it.
+[behavior.model]
+default = "anthropic/claude-haiku-5-5"
+
+
 # It reads your documents and writes its reports as files.
 [behavior.tool.file]
 enabled = true

@@ -155,10 +155,30 @@ impl Commands<'_, '_> {
                 core().program,
                 words.join(" "),
             );
-            arms.insert(
-                words.clone(),
-                format!("<::link_spec::Show as ::clap::FromArgMatches>::from_arg_matches(m).map(Command::{variant})"),
-            );
+            let show = "<::link_spec::Show as ::clap::FromArgMatches>::from_arg_matches(m)";
+            // The module-wide argument naming a thing of its kind names
+            // the thing to show (`--agent`, for the agent's); the rest
+            // are refused wherever given, as an action leaving them out.
+            let named = self.kind_arg(kind)?;
+            let left: Vec<&str> = module
+                .args
+                .keys()
+                .map(String::as_str)
+                .filter(|name| Some(*name) != named.as_deref())
+                .collect();
+            let read = match &named {
+                Some(name) => format!(
+                    "{show}.and_then(|show| ::link_actions::cli::named_once(command, &levels, {name:?}, show.thing.clone()).map(|thing| Command::{variant}(::link_spec::Show {{ thing, ..show }})))"
+                ),
+                None => format!("{show}.map(Command::{variant})"),
+            };
+            let read = match left.is_empty() {
+                true => read,
+                false => format!(
+                    "::link_actions::cli::left_out(command, &levels, &{left:?}).and_then(|()| {read})"
+                ),
+            };
+            arms.insert(words.clone(), read);
             let _ = writeln!(bindings, "        {words:?} => Some({}),", binding(rust));
         }
         if let Some(program) = &module.program {
@@ -352,6 +372,21 @@ impl Commands<'_, '_> {
              pub const PROGRAM: ::link_core::help::Declared = ::link_core::help::Declared {{\n    \
              binding,\n    namespace: NAMESPACE,\n    nexts: NEXTS,\n}};\n\n"
         );
+    }
+
+    /// The module-wide argument (`[args]`) that names a thing of spec
+    /// kind `kind`, a Link ID of that kind (`--agent`, `x-link-kind =
+    /// "agent"`), if one does.
+    fn kind_arg(&self, kind: &str) -> anyhow::Result<Option<String>> {
+        for (name, arg) in &self.types.module.args {
+            if let Node::String(text) = &self.types.catalog.resolve(&arg.schema)?.node
+                && text.format == Some(link_actions::schema::Format::LinkId)
+                && text.kind.as_deref() == Some(kind)
+            {
+                return Ok(Some(name.clone()));
+            }
+        }
+        Ok(None)
     }
 
     /// For each argument every action takes (`[args]`), an accessor on

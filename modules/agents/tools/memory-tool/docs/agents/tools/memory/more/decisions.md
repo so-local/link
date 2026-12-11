@@ -139,9 +139,13 @@ bound agent's key, and a parser is where a crafted file would get in.
 
 ### Where does the converter run?
 
-The service that serves many agents runs it in [`lnk sandbox run`](../../../../../../../../security/sandbox/docs/tooling/sandbox/guide.md#sandbox-guide), with
-nothing granted but its own program, so it reaches no network and no
-one's files. Extraction runs after the indexing that found a document,
+Inside memory's own sandbox, as a child. Memory, whether served for one
+agent or by the service for all of one owner's agents, runs in [`lnk sandbox run`](../../../../../../../../security/sandbox/docs/tooling/sandbox/guide.md#sandbox-guide),
+and no second sandbox starts inside a sandbox. So memory's sandbox
+grants the converter's program to be read and run, and the converter
+reaches what memory reaches: the agents' folders it reads and the state
+it writes.
+Extraction runs after the indexing that found a document,
 on a thread of its own, each document's text written in its own short
 transaction, so a slow parser never holds up indexing or a call.
 
@@ -190,9 +194,18 @@ current in the background, and a call answers from what's indexed, as
 
 `list {since}`, with `since` on `search` too: what was changed or first
 seen after a time, each `new` or `changed`, and what was removed. The
-index notes when it first saw each document, so a file copied in with an
-old date is new all the same, and keeps the paths and titles of what was
-deleted, the latest 10,000.
+index notes when it first saw each document, and keeps the paths and
+titles of what was deleted, the latest 10,000.
+
+### Why isn't a back-dated file new?
+
+A document whose own modification time is earlier than when the index
+first saw it counts from its own time: a note made and back-dated with
+`touch -d`, or a file copied in keeping an old date, was there by then,
+whether the index saw it before or after its time was set back. It's
+listed only once it changes again, and as `changed`. The time is the only
+witness memory has, since a copy that keeps a date and a note set back
+look alike on disk.
 
 ### What was there before
 

@@ -24,7 +24,7 @@
 use std::io::{BufRead, Write};
 
 use anyhow::{Context, bail, ensure};
-use link_connection_contract::AnswerTo;
+use link_connection_contract::{AnswerTo, access::Standing};
 use serde_json::{Value, json};
 
 use crate::constants::{COMMAND_LINE, HERE, LIST_CALL, NOWHERE, SCHEDULES_CALL};
@@ -41,7 +41,7 @@ mod sending;
 mod timing;
 use making::{message, schedule, task};
 use sending::send;
-use timing::link_time;
+use timing::{link_time, link_time_in};
 
 /// The protocol versions it speaks, newest first.
 const VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -115,7 +115,7 @@ pub fn answer(tool: &Tool, line: &str) -> Option<Value> {
                     "capabilities": {"tools": {}},
                     "serverInfo": {"name": "link-scheduler", "version": env!("CARGO_PKG_VERSION")},
                     "instructions": format!(
-                        "{} Your time zone is {}: a schedule's cron fires on that clock.",
+                        "{} Your time zone is {}: a schedule's cron fires on that clock, unless its 'zone' names another.",
                         match tool.teams.teammates.is_empty() {
                             true => "Start subagents for work that can run beside you, and \
                                 schedule messages to yourself for later. A subagent's answer, \
@@ -294,8 +294,11 @@ fn call(tool: &Tool, name: &str, arguments: &Value, meta: &Value) -> anyhow::Res
                 .map(|job| {
                     let mut listed = json!({"id": job.id, "kind": job.kind,
                         "thread": job.thread,
-                        "text": job.text.chars().take(limits().listed_text_max).collect::<String>(),
-                        "next": link_time(job.due), "cron": job.cron});
+                        "text": listed_text(&job.text),
+                        "next": link_time_in(job.due, job.zone.as_deref()), "cron": job.cron});
+                    if let Some(zone) = &job.zone {
+                        listed["zone"] = json!(zone);
+                    }
                     if !job.after.is_empty() {
                         listed["after"] = json!(job.after);
                     }
@@ -359,8 +362,11 @@ fn call(tool: &Tool, name: &str, arguments: &Value, meta: &Value) -> anyhow::Res
             let hops = made.hops.saturating_add(1);
             ensure!(
                 hops <= tool.caps.hops,
-                "Not sent: {hops} messages in a chain, past the cap of {} ([tool.scheduler] \
-                 hops). Answer from what you have.",
+                "Not sent: {hops} agents' messages in a chain since a person last spoke, past \
+                 the cap of {} ([tool.scheduler] hops). Tell your owner what you have so far \
+                 and that the chain stopped at its cap: their next message starts a new chain, \
+                 and a higher [tool.scheduler] hops in your specification lets a longer one \
+                 through.",
                 tool.caps.hops
             );
             // A subagent's work is outside the day's budget ([`Kind::counts`]).
@@ -393,8 +399,13 @@ fn call(tool: &Tool, name: &str, arguments: &Value, meta: &Value) -> anyhow::Res
             };
             let disposition = crate::interactions::prepare(&tool.store, &job, meta)?;
             tool.store.put(&job)?;
-            Ok(json!({"id": job.id, "kind": job.kind, "thread": job.thread,
-                "next": link_time(job.due), "cron": job.cron, "delegation": disposition}))
+            let mut made = json!({"id": job.id, "kind": job.kind, "thread": job.thread,
+                "next": link_time_in(job.due, job.zone.as_deref()), "cron": job.cron,
+                "delegation": disposition});
+            if let Some(zone) = &job.zone {
+                made["zone"] = json!(zone);
+            }
+            Ok(made)
         }
         _ => bail!("no tool {name:?}"),
     }
@@ -412,9 +423,26 @@ fn every(store: &Store) -> Vec<Job> {
         .collect()
 }
 
+/// A job's message as `list` shows it: the whole of it, or its first
+/// `listed_text_max` characters and an ellipsis, so a cut message says so.
+fn listed_text(text: &str) -> String {
+    let most = limits().listed_text_max;
+    match text.chars().nth(most) {
+        None => text.to_string(),
+        Some(_) => text
+            .chars()
+            .take(most)
+            .chain(std::iter::once('…'))
+            .collect(),
+    }
+}
+
 /// The jobs of the conversation a call was made in: those sent to it,
 /// the subagents it started, and theirs, waiting, being fired or ended
-/// and kept. A conversation never sees, nor cancels, another's.
+/// and kept. A conversation never sees, nor cancels, another's, but for
+/// the owner's schedules: a reminder the owner set in one chat is theirs
+/// in every chat they speak in, though never in a member's or a
+/// stranger's.
 fn mine(store: &Store, made: &Made) -> anyhow::Result<Vec<Job>> {
     let thread = made
         .thread
@@ -442,6 +470,7 @@ fn mine(store: &Store, made: &Made) -> anyhow::Result<Vec<Job>> {
         }
         threads.extend(started);
     }
+    let owner = made.standing == Some(Standing::Owner);
     // A message to a teammate is this conversation's when its answer
     // comes back here.
     Ok(all
@@ -449,9 +478,16 @@ fn mine(store: &Store, made: &Made) -> anyhow::Result<Vec<Job>> {
         .filter(|job| job.kind.is_models())
         .filter(|job| match (job.kind, &job.answer) {
             (Kind::Send, AnswerTo::Thread(back)) => threads.contains(back),
-            _ => threads.contains(&job.thread),
+            _ => threads.contains(&job.thread) || (owner && owners_schedule(job)),
         })
         .collect())
+}
+
+/// Whether `job` is a schedule the owner's conversation made, which every
+/// chat of the owner's lists, reads and deletes. One a specification
+/// plans is the specification's.
+fn owners_schedule(job: &Job) -> bool {
+    job.kind == Kind::Schedule && job.standing == Standing::Owner && job.portable.is_none()
 }
 
 fn result(id: Value, result: Value) -> Value {

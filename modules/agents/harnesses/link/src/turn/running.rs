@@ -3,15 +3,38 @@
 
 use super::*;
 
+/// The agent's answer to a message whose turn failed: its sender was told
+/// why, and the model reads it before the next message.
+const FAILED: &str = "(This turn failed before an answer; your owner was told why.)";
+
+/// What a turn says when its window, `window` tokens, is filled by the
+/// agent's instructions and tools, `fixed` tokens, and its answer's room:
+/// the smallest `[window] max` that fits, else that not even its model's
+/// own window, `own`, does.
+pub(crate) fn too_small(smallest: Option<u32>, window: u32, own: u32, fixed: usize) -> String {
+    match smallest {
+        Some(smallest) => format!(
+            "the window, {window} tokens, is too small for the agent's instructions and tools (about {fixed} tokens) and its answer: lnk agent restart --window.max {smallest} gives it the smallest that fits"
+        ),
+        None => format!(
+            "the agent's instructions and tools (about {fixed} tokens) and its answer don't fit its model's window of {own} tokens: lnk agent model set picks a model with a larger one"
+        ),
+    }
+}
+
 impl Harness {
     /// The turn, its lease taken as `holder`: `message` kept (none when
     /// it's written already, or there's none), a crashed turn's calls
     /// answered first, and answered. Its lease renewed while it runs,
     /// and let go after. With `[turns] busy` steer, a message steered in
     /// that the model didn't read gets another round, by this turn or
-    /// the next; one steered into a turn that failed is left to whoever
-    /// takes its lease once it lapses. Its measures kept whichever way
-    /// it ends.
+    /// the next, looked for again once its lease is let go, so one
+    /// steered in as it ends is never left; one steered into a turn that
+    /// failed is left to whoever takes its lease once it lapses. A turn
+    /// that told its answer goes on for a message steered in before it
+    /// summarized, its later answer kept for the chat as one nobody
+    /// waited for; one that came while it summarized has a turn of its
+    /// own. Its measures kept whichever way it ends.
     pub(super) async fn run(
         &self,
         agent: &Agent,
@@ -39,6 +62,9 @@ impl Harness {
             None => pieces,
         };
         let own = AtomicU64::new(0);
+        let looked = AtomicU64::new(0);
+        // Gone on after it told its answer: its caller has gone.
+        let mut untold = false;
         // Whether it may tell its answer before it ends (it summarizes
         // after): once told, its caller has what it waited for.
         let telling = told.lock().unwrap_or_else(|e| e.into_inner()).is_some();
@@ -62,6 +88,7 @@ impl Harness {
         let mut admit_queued = true;
         let answered = loop {
             own.store(0, Ordering::Relaxed);
+            looked.store(0, Ordering::Relaxed);
             let (cancel, cancelled) = watch::channel(false);
             let interaction = self
                 .interactions
@@ -86,15 +113,16 @@ impl Harness {
                 pieces,
                 cancelled,
                 own: &own,
+                looked: &looked,
                 measuring: measuring.as_ref(),
                 told,
                 whole: Default::default(),
                 written: &self.written,
                 cache: Default::default(),
             };
-            let result = tokio::select! {
-                result = self.once(&turn, message.take()) => result,
-                why = renewing.lost() => Err(why),
+            let (result, lost) = tokio::select! {
+                result = self.once(&turn, message.take()) => (result, false),
+                why = renewing.lost() => (Err(why), true),
             };
             drop(renewing);
             if let (Some(store), Some(binding)) = (&self.interactions, &binding) {
@@ -105,7 +133,9 @@ impl Harness {
                     admit_queued = false;
                     continue;
                 }
-                off_runtime(|| {
+                // Its answer given, what's noted of the work after it (a
+                // full disk) never turns the answer into a failure.
+                let noted = off_runtime(|| {
                     store.finish_work(
                         binding.token.expose(),
                         result
@@ -113,8 +143,17 @@ impl Harness {
                             .ok()
                             .map(|e| format!("{}:{}", thread.name(), e.seq)),
                     )
-                })?;
-                if off_runtime(|| store.reenter_redirect(binding.token.expose()))? {
+                })
+                .and_then(|()| off_runtime(|| store.reenter_redirect(binding.token.expose())));
+                let redirected = match noted {
+                    Ok(redirected) => redirected,
+                    Err(err) if result.is_ok() => {
+                        crate::warn!(crate::said::in_chat(agent, thread) => "noting its work's end: {err:#}");
+                        false
+                    }
+                    Err(err) => return Err(err),
+                };
+                if redirected {
                     admit_queued = true;
                     continue;
                 }
@@ -125,29 +164,45 @@ impl Harness {
                 Ok(answer) => answer.seen,
                 Err(_) => own.load(Ordering::Relaxed),
             };
-            let waiting = steer
-                && after > 0
-                && off_runtime(|| self.store.read_from(agent, thread, after + 1))
-                    .is_ok_and(|newer| newer.iter().any(|e| e.role == event::USER));
+            let newer = |after: u64| {
+                steer
+                    && after > 0
+                    && off_runtime(|| self.store.read_from(agent, thread, after + 1))
+                        .is_ok_and(|newer| newer.iter().any(|e| e.role == event::USER))
+            };
+            let waiting = newer(after);
             if result.is_err() && waiting {
                 // Its lease left to lapse: whoever takes it next answers.
                 self.compacting.release(agent, thread);
                 break result;
             }
+            // Failed, its lease still its own: its message is answered by
+            // the failure, which its sender is told, so the next turn
+            // asks the model with the message it's sent alone.
+            if result.is_err() && !lost {
+                let _ = off_runtime(|| self.write_failed(agent, thread));
+            }
             let _ = off_runtime(|| self.store.end_turn(agent, thread, holder));
             // A message from here on finds no turn running.
             self.compacting.release(agent, thread);
-            // A turn that told its answer answers nothing after it: what
-            // came meanwhile waits for a turn of its own, whose caller is
-            // there to hear it (this one's isn't).
+            // One steered in after the look above, before the lease was
+            // let go, found this turn running and was left to it: looked
+            // for again, now that a message finds none.
+            let waiting = waiting || newer(after);
+            // A turn that told its answer answers what was steered in
+            // before it summarized, whose sender left it to this turn;
+            // what came while it summarized waits for a turn of its own,
+            // whose caller is there to hear it, and that turn answers
+            // everything before it too.
             let handed = telling && told.lock().unwrap_or_else(|e| e.into_inner()).is_none();
             let again = waiting
-                && !handed
+                && !(handed && newer(looked.load(Ordering::Relaxed)))
                 && off_runtime(|| self.store.take_turn(agent, thread, holder))
                     .is_ok_and(|t| t != Took::Held);
             if !again {
                 break result;
             }
+            untold |= handed;
             if let (Some(store), Some(binding)) = (&self.interactions, &binding) {
                 off_runtime(|| store.continue_work(binding.token.expose()))?;
                 admit_queued = true;
@@ -156,7 +211,33 @@ impl Harness {
         if let Some(measuring) = measuring {
             measuring.end(answered.is_err());
         }
+        // Its caller went with the answer it told: this one is kept for
+        // the chat, as an answer nobody waited for is.
+        if untold
+            && let Ok(answer) = &answered
+            && answer.is_answer()
+        {
+            off_runtime(|| self.untaken(agent, thread, answer.seq));
+        }
         answered
+    }
+
+    /// Writes that the turn failed, as the agent's answer to every message
+    /// still to answer ([`FAILED`]): kept, and shown to the model.
+    fn write_failed(&self, agent: &Agent, thread: &Thread) -> anyhow::Result<()> {
+        let mut events = self.tail(agent, thread)?;
+        if !waiting(&events) {
+            return Ok(());
+        }
+        let mut failed = Event {
+            role: event::ASSISTANT.into(),
+            text: FAILED.into(),
+            failed: true,
+            at: event::now(),
+            seen: events.last().map_or(0, |e| e.seq),
+            ..Event::default()
+        };
+        self.append_next(agent, thread, &mut failed, &mut events)
     }
 
     /// The conversation's events from where its window's mark goes on (all
@@ -303,7 +384,7 @@ impl Harness {
         let window = opinions.window.clone().unwrap_or_default();
         let model = opinions.model_for(&config.model.provider);
         let known = limits::known(config.model_facts.as_ref(), &config.model);
-        let limits = self
+        let own = self
             .reported
             .of(
                 &self.client,
@@ -311,8 +392,8 @@ impl Harness {
                 known.as_ref(),
                 window.unknown.unwrap_or(1024),
             )
-            .await
-            .within(&opinions, &config.model.provider, &config.links());
+            .await;
+        let limits = own.within(&opinions, &config.model.provider, &config.links());
         let turns = opinions.turns.clone().unwrap_or_default();
         let fixed = window::text_tokens(instructions)
             + toolbox
@@ -324,6 +405,21 @@ impl Harness {
                         + window::text_tokens(&t.schema.to_string())
                 })
                 .sum::<usize>();
+        // A known window its instructions and tools fill leaves the
+        // conversation nothing: refused in Link's words, never sent for
+        // the provider to refuse. One assumed for a model nobody
+        // described is sent as it is: the model may well take more.
+        if self.budget.is_none()
+            && limits.source == limits::Source::Known
+            && limits.room(fixed) == 0
+        {
+            anyhow::bail!(too_small(
+                own.smallest(&opinions, &config.model.provider, fixed),
+                limits.window,
+                own.window,
+                fixed
+            ));
+        }
         let full = self.budget.unwrap_or_else(|| limits.budget(fixed));
         // Compacted, the conversation fills the spec's share of what the
         // window holds of it: the rest is room for the summary.

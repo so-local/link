@@ -41,7 +41,7 @@ lnk agent move gcp-1 --agent work
 lnk agent move aws --agent work --image web-ready
 ```
 
-A box's name is short for `--on gcp-1`, and a cloud account's name is short for `--cloud aws`. Local Link refuses a name that is both a box and a cloud account, and the refusal gives both strict forms to choose from.
+A box's name is short for `--on gcp-1`, and a cloud account's name is short for `--cloud aws`. Local Link refuses a name that is both a box and a cloud account, and the refusal gives both strict forms to choose from. The name after `move` is always the place, so the agent is named with `--agent`. A name there beside `--on`, `--cloud` or `--here` is refused, and the refusal gives the command with `--agent <name>`.
 
 ### Check What a Move Needs
 
@@ -77,6 +77,16 @@ connections'), sealed to the machine they go to. This computer notes
 each box [the keys went to](../../../../../security/secret/docs/config/secrets/README.md#copies-elsewhere), for [`lnk secret delete`](../../../../../security/secret/docs/config/secrets/README.md#an-agent-that-leaves).
 The harness is installed fresh where it lands.
 
+#### Secrets You Added Stay Behind
+
+A secret you gave the agent with [`lnk secret add`](../../../../../security/secret/docs/config/secrets/README.md#grant-access-to-a-secret)
+never goes with it. The secret stays on the machine the agent left,
+kept and still granted, so the agent has it again when it comes back.
+The move names each one and the two commands that add it on the box,
+[`lnk box run gcp-1 -- secret create`](../../../../../compute/box/docs/services/boxes/ssh.md#run-lnk-on-a-box) and then `secret add`. While the
+agent is away, [`lnk secret list`](../../../../../security/secret/contract/docs/config/secrets/more/contract.md#listed-for-lnk-secret-list) there says the same. Deleting the agent
+takes back every grant to it.
+
 ### Finish When the Agent Answers
 
 Once the agent answers on the new machine, the machine it left deletes its copy and
@@ -84,6 +94,12 @@ keeps its files for 30 days. That machine's
 [interaction store](../../../../../../packages/interactions/docs/more/libraries/interactions/interactions.md#a-subscriber-that-never-reads-again)
 forgets the agent's reader, as when it's deleted. If the agent doesn't answer, the old machine
 keeps its copy, stopped.
+
+### Back from a Box, Nothing Stays There
+
+Moved back here with `--here`, the agent leaves no note on the box, so
+the box's own `lnk agent list` no longer lists it. The bridges and
+shared tools on the box end once no agent there is left to use them.
 
 ### Move from Your Image with the Buckets
 
@@ -95,12 +111,15 @@ with the agent, so [`lnk storage push`](../../../../../storage/storage/docs/serv
 
 ### Chat with Your Agent on a Box
 
-On a box, chat with your agent through [`lnk box run`](../../../../../compute/box/docs/services/boxes/ssh.md#run-lnk-on-a-box),
-which runs `lnk agent chat send` there. The agent's `link` conversations came
-along. From this computer, `lnk agent chat send` itself names that
-command rather than send the message.
+On a box, chat with your agent from this computer as you would here.
+Each `lnk agent` command about an agent on a box runs there, as typed,
+through [`lnk box run`](../../../../../compute/box/docs/services/boxes/ssh.md#run-lnk-on-a-box):
+`chat send`, `chat list`, `chat show`, `log show`, `cron list` and the rest. The
+agent's `link` conversations came along. The two commands below do the
+same.
 
 ```sh
+lnk agent chat send --agent main --message "hi"
 lnk box run gcp-1 -- agent chat send --agent main --message "hi"
 ```
 
@@ -172,6 +191,12 @@ stays. Once there's something to undo, Ctrl-C says at once where the
 agent stays and which box goes. A second Ctrl-C quits and names what's
 left, such as [`lnk box delete gcp-1`](../../../../../compute/box/docs/services/boxes/lifecycle/delete.md#what-deletion-does). One move runs at a time.
 
+#### Read an Interrupted Move
+
+A stopped move ends saying it was interrupted, naming the agent: "work's
+move was interrupted (Ctrl-C, or its terminal closed)". It never blames
+the step the stop cut off.
+
 #### See Why Your Agent Didn't Start on the Box
 
 A move whose agent doesn't start on the box says why in the box's own
@@ -188,6 +213,10 @@ computer off or asleep too long). The next
 `lnk agent move` or `lnk agent start` of the agent on this computer finishes
 or takes back the move. It finishes the move when the agent answers where it went.
 Otherwise it takes the move back and removes the copy there.
+This holds whichever way the move went, to a box or home from one, and
+whatever step it was cut at, from the copy to just after it switched.
+Typing the same move again finishes it, and the agent is listed on one
+machine throughout.
 
 ### Recover from a Box That Stops Answering
 
@@ -195,6 +224,18 @@ Local Link removes the agent's copy on a box that stopped answering once
 the box answers again. The agent may have started on a box that
 doesn't answer. Then it stays stopped here, so it never answers in both places.
 On a box that's gone, the agent answers here.
+
+#### Box Deleted in Your Cloud
+
+A box deleted in its cloud's console after a move finished took the
+agent with it. The next command about the agent says so in one line,
+"main was on your box b1, which its cloud no longer has", and names
+`lnk agent restore --agent main`. The restore brings the agent back
+here when `lnk agent backup` saved it to its bucket. From a bucket that
+holds only its files, pushed with `lnk storage push`, it puts them back
+in `~/Link/Agents/main/home` and stops: the agent comes back only from
+a backup. A push from the box leaves no record here, so the line says
+both.
 
 ### Try a Move Again
 

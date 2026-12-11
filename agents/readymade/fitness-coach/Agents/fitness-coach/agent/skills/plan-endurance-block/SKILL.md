@@ -22,21 +22,41 @@ timeline asks of them.
 
 1. Add the goal race to `races.csv` if absent:
    `date,name,sport,distance_km,priority,goal_time,result_time,notes`
-2. Weeks available = from the next Monday to the race. A marathon needs
-   12 to 20 weeks; with fewer, plan the best shorter block and say so.
-   If they have more, start with extra base weeks.
-3. Starting weekly distance = the average of the last 4 weeks, rounded.
+2. Get today's date in their zone (`date` with `TZ` set to `time_zone`).
+   Week 1 starts on the first Monday after today, never today's week and
+   never a Monday already past, even when that leaves fewer weeks than
+   they asked for. Weeks available = from that Monday to the race. A
+   marathon needs 12 to 20 weeks; with fewer, plan the best shorter
+   block and say so in one line. If they have more, start with extra
+   base weeks.
+3. Starting weekly distance = the average of the last 4 full weeks
+   (Monday to Sunday, not counting the week still running), rounded.
+   Compute it from `sessions.csv` with Python in your run tool, never in
+   your head or from a guess, and show the figures in your reply: each
+   of the four weeks' distance, their sum and the average. Week 1 is at
+   or near that average (within a kilometre or two), never well under
+   it: a block that starts far below what they run is wrong, and a
+   figure you call their average must be the one you computed. Say
+   how many runs you counted, so they can correct a missing one.
 4. Phases for a marathon (scale for other distances): base 35%, build
    35%, peak 15%, taper 3 weeks (shorter races: 1 to 2 weeks).
-5. Weekly distance: increase by about 10% a week. Every fourth week is
-   a step-back week at 70 to 80% of the week before. Peak weekly
+5. Weekly distance: increase by at most 10% a week, never more. Every
+   fourth week is a step-back week at 70 to 80% of the week before, and
+   the week after it returns to the week before the step-back, never
+   above it. Before you write the rows, check each week against the
+   highest week before it: none is more than 10% above it. Peak weekly
    distance for a marathon is usually 55 to 90 km depending on
    experience (beginner 45 to 60, intermediate 60 to 80, advanced 80 to
    130, elite 160 or more), built from what they have already run.
    Never plan past what their days and minutes allow.
-6. Long run: about 30% of the week, growing about 10% a week, or about
-   2 km a week while it is under 20 km,
-   with a step-back every fourth week. Marathon peak long run 30 to
+6. Long run: about 30% of the week, with a step-back every fourth week.
+   It is capped like the week: week 1's is at most 10% over the longest
+   run in their history, and each later long run at most 10% over the
+   longest one planned or run before it, rounded down to the tenth of a
+   kilometre. Check every row against the cap before you write it, and
+   lower any over it. A cap they or their history give (a limit, an
+   injury, the longest run done) is never exceeded, whatever the table
+   below says. Marathon peak long run 30 to
    32 km, three weeks before the race, short of the full distance.
 7. Taper (marathon): weekly distance 80%, 60%, then 40% of peak in the
    last 3 weeks, keeping some intensity, with the long run 16 to 20 km,
@@ -66,11 +86,13 @@ timeline asks of them.
     and main lesson under Completed Blocks in `endurance/block.md`.
     Preserve that section and all earlier summaries. Do not add a notes
     column to the weekly review CSV.
-11. Write `endurance/block.md` with its exact header lines, the phases
+11. Before you save, read the rows back: every Monday date is after
+    today, every week is within 10% of the one before it, and every long
+    run is within its cap. Fix what fails, then write `endurance/block.md` with its exact header lines, the phases
     table and one row per week (`week` 1..n, Monday date, phase,
     `weekly_km`, `long_run_km`, `key_sessions`). Set `status: active`.
 
-Cycling and swimming blocks use the same phases and the 10% rule, in
+Cycling and swimming blocks use the same phases and the 10% limit, in
 hours instead of kilometres: leave `weekly_km` and `long_run_km` empty
 and give the hours in `key_sessions`.
 

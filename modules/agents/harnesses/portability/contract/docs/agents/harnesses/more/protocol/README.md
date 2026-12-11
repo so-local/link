@@ -29,6 +29,12 @@ and `state clear-schedules`. Each harness program lists the commands it answers
 under `[implements]` in its own `actions.toml`, and its command line is
 generated from that, so every program reads a command the same way.
 
+### Schedules of One Agent
+
+`state schedules` takes `--agent <name>` where an install's agents
+share one jobs file, as OpenClaw's do, so each agent's export holds its
+own jobs alone, and a job naming no agent is the install's own.
+
 ### Commands a Program Extends
 
 A harness program that takes more than the protocol's shape declares that command
@@ -227,21 +233,50 @@ agent `main` and nothing (`~/.openclaw/workspace{-agent}`). A `profile`
 path is another agent's whole home (`~/.hermes/profiles/{agent}`).
 [`lnk agent migrate`](../../../../../../../../agent/docs/agents/README.md#migrate-your-agent) makes each an agent of Link's.
 
-### `lnk-<name> written <home>`
+### Migrating an Install
+
+`lnk agent migrate` asks four commands of a harness that can be
+migrated: what wrote an install, the keys its own store keeps, its own
+program and service for a home outside Link, and its copy cleaned of
+the secrets Link took.
+
+#### `lnk-<name> written <home>`
 
 A JSON object naming the version that wrote the install whose home is
 `<home>`, or null when its state holds none: `{"version": "2026.9.6"}`.
 `lnk agent migrate` says it, and migrates the state whatever version
 wrote it.
 
-### `lnk-<name> clean <home>`
+#### `lnk-<name> secrets <home>`
+
+A JSON object naming each variable a store of the harness's own keeps
+in the install whose home is `<home>`, beside its `.env`-style
+`secrets` traces: `{"variables": [{"name": "DEEPSEEK_API_KEY",
+"value": "…"}]}`, each by the name its settings refer to it by. An
+adapter whose `contract` says `stored` answers it, as DeepSeek's does
+for `dsh`'s store of keys and OpenClaw's for its auth profile stores,
+each key by its provider's variable. `lnk agent migrate` makes each Link's as it
+would a `.env`'s, then takes it out of its copy with `clean`.
+
+#### `lnk-<name> native <home>`
+
+Installs the harness's own program, unless one is there, for a home
+outside Link, and turns on its service where the user has a service
+manager. Its JSON answer, also with `--check` before anything is done,
+names the program, whether it was there already, the service file, and
+`start`: the command that starts the harness by hand, where no service
+runs it. DeepSeek's runs no service anywhere, and Hermes's and
+OpenClaw's run none on a machine with no user service manager.
+
+#### `lnk-<name> clean <home>`
 
 Takes the secrets on its stdin, a JSON list of their values, out of the
 files of its own in the home `<home>` keeps them in, other than its
 `secrets` traces, which Link edits itself. An adapter whose `contract`
 says `forget` answers it. `lnk agent migrate` runs it on its copy of an
-install for each secret it takes, so the copy keeps none of them
-before the agent's first start.
+install for each secret it takes, then takes the secret out of every
+other file of the copy itself and checks no file holds it, so the copy
+keeps none of them before the agent's first start.
 
 ### `lnk-<name> uninstall --parts --json`
 

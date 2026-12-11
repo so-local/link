@@ -134,14 +134,23 @@ pub fn allowed(scheduler: &Tool) -> anyhow::Result<Vec<String>> {
 }
 
 /// What `asking.toml` names: the argument the owner's `[tool.scheduler]
-/// recurring` lets through, and the hint that names it.
+/// recurring` lets through, and the hint that names the command setting
+/// it ([`Asking::hint_for`]).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Asking {
     /// The calls' argument the setting governs (`recurring`).
     pub argument: String,
-    /// What lets a call asking by it through, for its refusal.
+    /// What lets a call asking by it through, for its refusal, `{agent}`
+    /// standing for the agent's name.
     pub hint: String,
+}
+
+impl Asking {
+    /// The hint for agent `agent`: the command its owner types.
+    pub fn hint_for(&self, agent: &str) -> String {
+        self.hint.replace("{agent}", agent)
+    }
 }
 
 /// `asking.toml`, read once.
@@ -168,16 +177,16 @@ pub fn ask_if(scheduler: &Tool) -> anyhow::Result<Vec<String>> {
 
 /// What `lnk sandbox tool add` serves its tool with, before its command:
 /// each call [`allowed`] (`--add`), and each [`ask_if`] (`--ask-if`)
-/// with the hint that names the setting letting them through
-/// (`--ask-if-hint`, [`Asking::hint`]).
-pub fn sandbox_flags(scheduler: &Tool) -> anyhow::Result<Vec<String>> {
+/// with the hint that names the command letting agent `agent`'s through
+/// (`--ask-if-hint`, [`Asking::hint_for`]).
+pub fn sandbox_flags(scheduler: &Tool, agent: &str) -> anyhow::Result<Vec<String>> {
     let mut flags = Vec::new();
     for call in allowed(scheduler)? {
         flags.extend(["--add".into(), call]);
     }
     let ask_if = ask_if(scheduler)?;
     if !ask_if.is_empty() {
-        flags.extend(["--ask-if-hint".into(), asking().hint.clone()]);
+        flags.extend(["--ask-if-hint".into(), asking().hint_for(agent)]);
     }
     for each in ask_if {
         flags.extend(["--ask-if".into(), each]);
@@ -294,26 +303,26 @@ mod tests {
         let whole = spec_of("schema = 1\n[tool.scheduler]\nrecurring = \"allow\"\nask = true\n");
         assert!(ask_if(&whole).unwrap().is_empty());
         assert!(!allowed(&whole).unwrap().contains(&"schedule".to_string()));
+        let hint = asking().hint_for("hacker");
         assert!(
-            asking()
-                .hint
-                .contains("[tool.scheduler] recurring = \"allow\"")
+            hint.contains("lnk agent start --agent hacker --tool.scheduler.recurring allow"),
+            "{hint}"
         );
-        assert!(!asking().hint.contains("--add"));
+        assert!(!hint.contains("--add") && !hint.contains("spec's") && !hint.contains(" = "));
         // What the sandbox is given: the ask and its hint by Link's spec,
         // neither with "allow".
-        let given = sandbox_flags(&link).unwrap();
+        let given = sandbox_flags(&link, "hacker").unwrap();
         let tail = &given[given.len() - 4..];
         assert_eq!(
             tail,
             [
                 "--ask-if-hint",
-                asking().hint.as_str(),
+                hint.as_str(),
                 "--ask-if",
                 "schedule.recurring"
             ]
         );
-        let given = sandbox_flags(&allow).unwrap();
+        let given = sandbox_flags(&allow, "hacker").unwrap();
         assert!(
             !given.iter().any(|flag| flag.starts_with("--ask-if")),
             "{given:?}"

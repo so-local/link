@@ -17,13 +17,22 @@ lnk bundle list
 
 ## Before You Begin
 
-Run `lnk bundle` from a checkout of Local Link's source with every tracked
-change committed or stashed. A file Git doesn't track, such as a log, is never
-built, so it doesn't stop a build. You also need
-Rust installed through `rustup`, Git, `tar`, `curl` and OpenSSH 8.1 or
-later, and `zstd` for an outside program from a Debian package. Building for another machine's target also needs Zig and `cargo
-zigbuild`, as the [dev boxes guide](../../../../../../scripts/docs/more/developing/setup/dev-boxes.md#before-you-begin)
+Run `lnk bundle` from the root of a checkout of Local Link's public source,
+the folder holding `core/cli/install.sh`, with every tracked change
+committed or stashed. A file Git doesn't track, such as a log, is never
+built, so it doesn't stop a build. You also need Rust installed through
+`rustup`, Git, `tar`, `curl` and OpenSSH 8.1 or later, and `zstd` for an
+outside program from a Debian package. Building for another machine's
+target also needs Zig and `cargo zigbuild`, as the
+[dev boxes guide](../../../../../../scripts/docs/more/developing/setup/dev-boxes.md#before-you-begin)
 sets up.
+
+### From Another Folder
+
+Run from a folder that isn't a Cargo workspace, such as the folder above
+the source, `lnk bundle create` refuses and names the public source's
+root when it's directly inside. From elsewhere, `--source` names that
+root.
 
 ## Prebuilt Bundles
 
@@ -47,6 +56,16 @@ module the release ships, for every target. It is a production build
 compiled to trust Local Link's signer, `link`, and signed by that signer.
 CI builds it one target per runner and [seals the parts](#build-in-ci), and
 the release workflow publishes it.
+
+#### What Every Release Keeps
+
+Every release keeps what 0.0.1, the oldest release that lasts, reads when it
+upgrades. That means Link's releases on `so-local/link-releases`, tagged
+`v<version>` and the latest marked. Each release holds `SHA256SUMS`, its
+`SHA256SUMS.sig` in the `link-release` namespace, `VERSION` and
+`ADVISORIES.toml`, and each program's archive keeps its name, for every
+target 0.0.1 installs on. The bundle's tests hold the release workflow and
+the seal to that record.
 
 ### prodbox
 

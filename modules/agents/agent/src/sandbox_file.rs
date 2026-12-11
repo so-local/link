@@ -186,17 +186,23 @@ pub fn beyond_defaults(sandbox: &Sandbox) -> Vec<String> {
         .collect()
 }
 
-/// What it has, in a line: each thing it opens as its flag
-/// (`--internet.hosts '*'`), then each team's folders it reaches.
-pub fn summary(sandbox: &Sandbox) -> String {
-    let mut parts: Vec<String> = sandbox
+/// Each thing it opens on this machine, as its flag (`--internet.hosts
+/// '*'`), Link's defaults among them.
+pub fn opens(sandbox: &Sandbox) -> Vec<String> {
+    sandbox
         .spec
         .on(Os::here())
         .unwrap_or_default()
         .items()
         .iter()
         .map(link_sandbox_client::flags::shown)
-        .collect();
+        .collect()
+}
+
+/// What it has, in a line: each thing it opens as its flag
+/// (`--internet.hosts '*'`), then each team's folders it reaches.
+pub fn summary(sandbox: &Sandbox) -> String {
+    let mut parts = opens(sandbox);
     if parts.is_empty() {
         parts.push("nothing beyond its harness's home".into());
     }

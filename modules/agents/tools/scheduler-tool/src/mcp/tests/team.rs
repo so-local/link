@@ -117,3 +117,26 @@ fn a_teammate_is_sent_a_message() {
     assert_eq!(past["isError"], true);
     assert!(past.to_string().contains("hops"), "{past}");
 }
+
+/// A send past the cap tells the model what its owner can do, as Newsroom
+/// met it: the next message starts a new chain, and a higher cap lets a
+/// longer one through. The owner's next ask, a message no agent sent,
+/// starts at none, so its first send goes.
+#[test]
+fn a_send_past_the_cap_says_what_the_owner_can_do() {
+    let (_dir, tool) = on_a_team(CAPS);
+    let past = ask(&tool, "send", json!({"to": "checker", "message": "x"}), 3);
+    assert_eq!(past["isError"], true);
+    let said = past.to_string();
+    for words in [
+        "past the cap of 3",
+        "since a person last spoke",
+        "Tell your owner",
+        "their next message starts a new chain",
+        "a higher [tool.scheduler] hops",
+    ] {
+        assert!(said.contains(words), "{words:?} isn't in {said}");
+    }
+    let again = ask(&tool, "send", json!({"to": "checker", "message": "x"}), 0);
+    assert_eq!(again["isError"], Value::Null, "{again}");
+}

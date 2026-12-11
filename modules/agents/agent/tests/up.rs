@@ -520,6 +520,9 @@ fn up_uses_a_local_model_without_a_key() {
     let (_, model) = start(&["--model.default", "claude-haiku-5-5"], None);
     assert_eq!(model["name"], "claude-haiku-5-5");
     assert_eq!(model["api_key"], "sk-ant-from-env");
+    // ... and `--model` alone is the same flag as `--model.default`.
+    let (_, model) = start(&["--model", "claude-haiku-5-5"], None);
+    assert_eq!(model["name"], "claude-haiku-5-5");
 }
 
 /// A plain SIGTERM to `lnk agent start --foreground` stops the harness

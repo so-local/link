@@ -104,8 +104,9 @@ Review those permissions before running work on that box.
   Link's is in its `authorized_keys`.
 - Nothing else is open. AWS security group `lnk-box` and Google Cloud
   firewall rule `lnk-box-ssh` allow only TCP 22. Link makes them the
-  first time and removes them with the last box in their region or
-  project.
+  first time. It removes the security group with the last box in its
+  region, and keeps Google Cloud's rules, which then match nothing, as
+  [Its Firewall Rules](../../../../../../interop/cloud/gcp/docs/services/cloud/gcp.md#its-firewall-rules) says.
 - Boxes go in the account's default VPC on AWS, and its default network
   on Google Cloud. That network's own rules let in every port from
   inside it, RDP and ping, so Link adds `lnk-box-deny` there, refusing

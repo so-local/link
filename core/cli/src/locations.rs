@@ -45,6 +45,12 @@ pub fn check(out: &mut Out) -> Result<(), Report> {
         "new" => make_new()?,
         path => {
             let made = folders::point_at(&expand(path)?).map_err(|err| {
+                if err
+                    .chain()
+                    .any(|e| e.downcast_ref::<link_files::fs::Untrusted>().is_some())
+                {
+                    return untrusted(err);
+                }
                 failed(
                     sentence!("Couldn't point Link at {}.", Foreign::new(path)),
                     err,
@@ -63,6 +69,13 @@ pub fn check(out: &mut Out) -> Result<(), Report> {
 /// owner and why, where reading them was refused for one: else the error
 /// as it is.
 fn untrusted(err: anyhow::Error) -> Report {
+    untrusted_in(err, link_files::try_home_dir().ok().as_deref())
+}
+
+/// [`untrusted`], with the home folder `home`: a folder written by
+/// others names the `chmod` that takes their write away, through all of
+/// it where it's Link's own, inside the home folder.
+fn untrusted_in(err: anyhow::Error, home: Option<&Path>) -> Report {
     use link_files::fs::{Distrust, Untrusted};
     let Some(refused) = err.chain().find_map(|e| e.downcast_ref::<Untrusted>()) else {
         return err.into();
@@ -78,9 +91,21 @@ fn untrusted(err: anyhow::Error) -> Report {
             Shown::new(&refused.folder)
         ),
     };
-    Report::error(sentence!("Link can't trust {}.", Shown::new(&refused.file)))
+    let report = Report::error(sentence!("Link can't trust {}.", Shown::new(&refused.file)))
         .why(why)
-        .exit(Exit::Refused)
+        .exit(Exit::Refused);
+    match refused.why {
+        Distrust::Owner => report,
+        Distrust::Written => {
+            let inside =
+                home.is_some_and(|home| refused.folder != home && refused.folder.starts_with(home));
+            let fix = match inside {
+                true => cmd!("chmod -R go-w {}", Shown::new(&refused.folder)),
+                false => cmd!("chmod go-w {}", Shown::new(&refused.folder)),
+            };
+            report.next(fix, phrase!("let only its owner write it"))
+        }
+    }
 }
 
 /// A new, empty Link folder at `~/Link`, refused where something is
@@ -148,6 +173,14 @@ pub fn set(out: &mut Out, location: &str, path: &Path) -> Result<Done, Report> {
         },
     );
     let unset = |err: anyhow::Error| {
+        // A folder on the way others may write: that folder, and its
+        // chmod, as every command says it.
+        if err
+            .chain()
+            .any(|e| e.downcast_ref::<link_files::fs::Untrusted>().is_some())
+        {
+            return untrusted(err);
+        }
         failed(
             sentence!(
                 "Couldn't set {} to {}.",
@@ -193,14 +226,27 @@ pub fn list(out: &mut Out) -> Result<Done, Report> {
         user_home: home,
         hidden: machine,
     };
-    let mut table = Table::new(["Location", "Path"], sentence!("No locations are mapped."));
+    let map = link_files::layout::Hidden::Map.at_default(&roots.hidden);
+    let mut table = Table::new(
+        ["Location", "Path", "Made"],
+        sentence!("No locations are mapped."),
+    );
     let mut json = serde_json::Map::new();
     for key in Entry::all() {
         let path = pinned.path(key, &roots);
         json.insert(key.name(), path.display().to_string().into());
-        table.row([Value::from(key.name()), Value::from(Shown::new(path))]);
+        let made = made(&path);
+        table.row([
+            Value::from(key.name()),
+            Value::from(Shown::new(path)),
+            Value::from(made),
+        ]);
     }
     out.block(table);
+    out.block(Note(sentence!(
+        "The map itself, which says where each location is, is {}.",
+        Shown::new(&map)
+    )));
     if out.is_json() {
         out.reply(&serde_json::Value::Object(json));
     }
@@ -215,6 +261,17 @@ pub fn list(out: &mut Out) -> Result<Done, Report> {
         ))
 }
 
+/// Whether a location is on disk yet, as `lnk location list` says it: a
+/// location is made by what first uses it, so a new install lists many
+/// that aren't there yet.
+fn made(path: &Path) -> &'static str {
+    if path.exists() {
+        "yes"
+    } else {
+        "when first used"
+    }
+}
+
 /// `path` with a leading `~` as the home folder, relative to here
 /// otherwise.
 fn expand(path: &str) -> anyhow::Result<PathBuf> {
@@ -224,4 +281,44 @@ fn expand(path: &str) -> anyhow::Result<PathBuf> {
         None if path == "~" => home,
         None => std::env::current_dir()?.join(path),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A location on disk is made; one that isn't yet says what makes it.
+    #[test]
+    fn a_location_says_whether_it_is_made() {
+        let dir = link_test_kit::TempDir::new("location-made");
+        assert_eq!(made(&dir), "yes");
+        assert_eq!(made(&dir.join("Boxes")), "when first used");
+    }
+    use link_files::fs::{Distrust, Untrusted};
+
+    /// A folder written by others, as a umask of 0002 leaves `~/.lnk`,
+    /// is refused with the command that fixes it, through all of
+    /// Link's folder; one outside Link's, such as the home folder
+    /// itself, only that folder.
+    #[test]
+    fn a_folder_written_by_others_names_the_chmod_that_fixes_it() {
+        let home = Path::new("/home/someone");
+        let refusal = |folder: &Path| {
+            let err = anyhow::Error::new(Untrusted {
+                file: home.join(".lnk/safe/link/map.toml"),
+                folder: folder.to_path_buf(),
+                owner: 1000,
+                why: Distrust::Written,
+            });
+            let (mut out, captured) = Out::capture(false, &["lnk", "up"]);
+            out.block(untrusted_in(err, Some(home)));
+            drop(out);
+            format!("{}{}", captured.stdout(), captured.stderr())
+        };
+        let link = refusal(&home.join(".lnk"));
+        assert!(link.contains("chmod -R go-w /home/someone/.lnk"), "{link}");
+        let own = refusal(home);
+        assert!(own.contains("chmod go-w /home/someone"), "{own}");
+        assert!(!own.contains("-R"), "{own}");
+    }
 }

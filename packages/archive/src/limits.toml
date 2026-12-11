@@ -9,3 +9,10 @@ max-manifest-bytes = 65536
 # manifest, a README and the license files that travel with it.
 root-files = ["archive.toml", "README.md", "LICENSE-MIT", "LICENSE-APACHE"]
 manifest = "archive.toml"
+# What a list of archives shows of one, beside its title and
+# description: its job and each thing it needs, each at most this many
+# characters on one line, at most this many needs, and a picture of one
+# of these kinds.
+max-listing-chars = 40
+max-needs = 8
+picture-extensions = ["svg", "png"]

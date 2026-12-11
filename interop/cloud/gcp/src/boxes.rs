@@ -6,11 +6,12 @@
 //! `ssh-keys` metadata holds no key of Link's but the one another
 //! computer adds while it trusts that computer's too. The host keys its
 //! first boot pinned are kept in its metadata too (`lnk-host-keys`). Link
-//! makes two more things per project, shared by its boxes and deleted
-//! with the last one: firewall rules for machines tagged `lnk-box`, one
-//! letting SSH in (`lnk-box-ssh`) and one refusing everything else
-//! (`lnk-box-deny`), ahead of the default network's own rules, which let
-//! in every port from inside the network, RDP and ping.
+//! makes two more things per project, shared by its boxes and never
+//! deleted: firewall rules for machines tagged `lnk-box`, one letting SSH
+//! in (`lnk-box-ssh`) and one refusing everything else (`lnk-box-deny`),
+//! ahead of the default network's own rules, which let in every port from
+//! inside the network, RDP and ping. With no box left they match nothing,
+//! and deleting them could race a launch that had found them.
 
 #[path = "attachments.rs"]
 mod attachments;
@@ -131,7 +132,11 @@ impl Gcp {
         let user_data = format!("user-data={}", user_data.path().display());
         // No key of the project's, nor OS Login's: only what its first
         // boot trusts (an older `lnk box`'s key, when it gives one).
-        let mut metadata = "enable-oslogin=FALSE,block-project-ssh-keys=TRUE".to_string();
+        // Its host keys published by Google's guest agent in its guest
+        // attributes, for `hostkeys` to read.
+        let mut metadata =
+            "enable-oslogin=FALSE,block-project-ssh-keys=TRUE,enable-guest-attributes=TRUE"
+                .to_string();
         let key = spec.public_key().trim();
         if !key.is_empty() {
             ensure!(!key.contains(['\n', '\r']), "that isn't one public key");
@@ -228,7 +233,9 @@ impl Gcp {
                 .as_str()
                 .within("Google returned no instance state")?
                 .to_lowercase()),
-            Err(err) if err.to_string().contains("was not found") => Ok("gone".into()),
+            Err(err) if err.to_string().contains("was not found") => {
+                Ok(link_cloud_contract::GONE.into())
+            }
             Err(err) => Err(err),
         }
     }
@@ -279,7 +286,8 @@ impl Gcp {
         Ok(())
     }
 
-    /// The host keys kept on it (`lnk-host-keys`), else those its first
+    /// The host keys kept on it (`lnk-host-keys`), else those Google's
+    /// guest agent published in its guest attributes, else those its first
     /// boot printed on the serial console.
     pub fn host_keys(&self, id: &str) -> anyhow::Result<Vec<String>> {
         let kept: Vec<String> = self
@@ -291,7 +299,44 @@ impl Gcp {
         if !kept.is_empty() {
             return Ok(kept);
         }
+        let published = self.published_host_keys(id);
+        if !published.is_empty() {
+            return Ok(published);
+        }
         self.console_host_keys(id)
+    }
+
+    /// The SSH host keys Google's guest agent on the box published in its
+    /// guest attributes (namespace `hostkeys`, one attribute per key type),
+    /// as the box asked at its making (`enable-guest-attributes`): each
+    /// apart, where the console's block shares its lines with the rest of
+    /// the boot's output. None while there are none yet, or they can't
+    /// be read.
+    fn published_host_keys(&self, id: &str) -> Vec<String> {
+        let Ok(attributes) = self.cli.json(&[
+            "compute",
+            "instances",
+            "get-guest-attributes",
+            id,
+            "--zone",
+            &self.zone,
+            "--query-path",
+            "hostkeys/",
+            "--format",
+            "json",
+        ]) else {
+            return Vec::new();
+        };
+        attributes
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|a| a["namespace"] == "hostkeys")
+            .filter_map(|a| {
+                let line = format!("{} {}", a["key"].as_str()?, a["value"].as_str()?);
+                link_cloud_contract::host_key(&line)
+            })
+            .collect()
     }
 
     /// Keeps `keys` on it, for another computer to pin.
@@ -451,34 +496,6 @@ impl Gcp {
         Ok(link_cloud_contract::host_keys(&String::from_utf8_lossy(
             &console,
         )))
-    }
-
-    /// Deletes the firewall rules, unless a Link box anywhere in the
-    /// project still uses it (asked of Google, not remembered).
-    pub fn cleanup(&self) -> anyhow::Result<()> {
-        // A journaled launch borrows project setup and never owns its rules.
-        if link_cloud_contract::ownership::job::journal().is_some() {
-            return Ok(());
-        }
-        let left = self.cli.json(&[
-            "compute",
-            "instances",
-            "list",
-            "--filter",
-            "labels.lnk-box:*",
-            "--format",
-            "json",
-        ])?;
-        if left.as_array().is_some_and(|l| !l.is_empty()) {
-            return Ok(());
-        }
-        for rule in firewall::rules().iter().rev() {
-            if self.find_firewall(&rule.name) {
-                self.cli
-                    .run(&["compute", "firewall-rules", "delete", &rule.name, "--quiet"])?;
-            }
-        }
-        Ok(())
     }
 
     fn find_firewall(&self, rule: &str) -> bool {

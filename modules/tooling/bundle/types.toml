@@ -75,7 +75,10 @@ description = """
 A folder of archives, each a folder with its `archive.toml`, packed
 into `link-<name>.tar.gz` by the bundle's own `lnk archive export`,
 with every module the bundle holds beside it, and sealed with the
-programs, repeated for more. It's none when none is given."""
+programs, repeated for more. The folder's `agents.toml` lists the jobs
+its archives name, and the bundle writes `agents.json` from every
+archive's `archive.toml`, with each one's picture as
+`link-<name>.svg`, beside them. It's none when none is given."""
 
 [bundle.properties.signer]
 type = "string"

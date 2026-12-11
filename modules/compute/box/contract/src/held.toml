@@ -1,0 +1,7 @@
+# The protocol of the question box.held: a box about to be deleted, and
+# what lives only on it that each module would lose with it. One line
+# from the asker, one back, each stating the version it speaks.
+name = "box held answers"
+current = 1
+oldest = 1
+upgrade = "lnk upgrade"

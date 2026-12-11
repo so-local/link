@@ -509,3 +509,27 @@ async fn a_link_that_names_no_port_is_given_up() {
     sandbox.write_u16(8080).await.unwrap();
     assert_eq!(crate::relay::port_named(&mut named, wait).await, Some(8080));
 }
+
+/// A plain request whose body is in chunks is refused, and the refusal
+/// says so in words a program prints: a program that sees only "Bad
+/// Request" has nothing to tell its owner.
+#[tokio::test]
+#[ignore = "known failure: the 400 for a chunked body names no reason"]
+async fn a_chunked_body_to_a_plain_host_is_refused_with_its_reason() {
+    let origin = echo().await;
+    let rules = Filter {
+        allowed: |_| true,
+        tcp: Vec::leak(vec![origin.to_string()]),
+        ..Filter::new(Upstream::Direct)
+    };
+    let chunked = format!(
+        "POST http://{origin}/up HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n\
+         5\r\nhello\r\n0\r\n\r\n"
+    );
+    let answer = through(rules, &chunked).await;
+    assert!(answer.starts_with("HTTP/1.1 400"), "{answer}");
+    assert!(
+        answer.to_ascii_lowercase().contains("chunk"),
+        "the refusal doesn't say why: {answer}"
+    );
+}

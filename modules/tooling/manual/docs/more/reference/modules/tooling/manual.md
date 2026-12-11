@@ -15,7 +15,7 @@ Read Link documentation offline. Without a path, show the front page and topic i
 lnk manual show [path] [--command <command>] [--commands] [--variables]
 ```
 
-- `--command`, string: Read one command reference, such as box create
+- `--command`, string: Read one command reference, such as box create, from the topic path names, else from whichever topic holds it
 - `--commands`, boolean: List the topic's commands
 - `path`, position 1, string: A canonical documentation path, such as agents/start
 - `--variables`, boolean: List the topic's environment variables

@@ -54,9 +54,9 @@ grant, which adding File asks for before saving it.
 
 A coding agent finds its way around a project by name and by content,
 then changes exactly the lines it means to. Start
-[Coder](../../../../../../../../agents/docs/agents/readymade/coder.md)
+[Vibe Coder](../../../../../../../../agents/docs/agents/readymade/vibe-coder.md)
 with your repository as its files folder and ask
-`Where is the date parser, and what calls it?`. Coder finds files
+`Where is the date parser, and what calls it?`. Vibe Coder finds files
 with [`glob`](functions.md#glob), finds lines with
 [`grep`](functions.md#grep), and reads the matches before it edits.
 

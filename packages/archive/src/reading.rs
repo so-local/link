@@ -145,7 +145,55 @@ impl Plan {
                 );
             }
         }
-        Ok(Self { things })
+        let plan = Self { things };
+        plan.listing(manifest)?;
+        Ok(plan)
+    }
+
+    /// Reads what a list shows of `manifest`: its job and needs short
+    /// single lines, and its picture a file of an admitted kind in one of
+    /// its things' folders.
+    fn listing(&self, manifest: &Manifest) -> anyhow::Result<()> {
+        let limits = limits();
+        let line = |what: &str, text: &str| -> anyhow::Result<()> {
+            ensure!(
+                !text.trim().is_empty()
+                    && !text.contains('\n')
+                    && text.chars().count() <= limits.max_listing_chars,
+                "archive.toml's {what} {text:?} isn't one line of at most {} characters",
+                limits.max_listing_chars
+            );
+            Ok(())
+        };
+        if !manifest.job.is_empty() {
+            line("job", &manifest.job)?;
+        }
+        ensure!(
+            manifest.needs.len() <= limits.max_needs,
+            "archive.toml names {} needs, more than {}",
+            manifest.needs.len(),
+            limits.max_needs
+        );
+        for need in &manifest.needs {
+            line("need", need)?;
+        }
+        if let Some(picture) = &manifest.picture {
+            check_path(picture).with_context(|| format!("archive.toml's picture {picture:?}"))?;
+            let kind = Path::new(picture)
+                .extension()
+                .map(|e| e.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            ensure!(
+                limits.picture_extensions.contains(&kind),
+                "archive.toml's picture {picture} isn't one of {}",
+                limits.picture_extensions.join(" or ")
+            );
+            ensure!(
+                self.admits(picture, false),
+                "archive.toml's picture {picture} isn't in one of its things' folders"
+            );
+        }
+        Ok(())
     }
 
     /// Each thing's folders, by their paths in the archive, each with its

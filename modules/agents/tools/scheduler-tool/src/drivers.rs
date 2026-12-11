@@ -343,6 +343,9 @@ mod tests {
         fn fire_to(&self, agent: &str, firing: &Firing) -> anyhow::Result<Fired> {
             (self.1)(agent, firing)
         }
+        fn reaches(&self, _: &str) -> bool {
+            true
+        }
     }
 
     const SCOUT: &str = "a1b2c3d4e5f6";
@@ -439,6 +442,36 @@ mod tests {
             assert!(store.jobs().is_empty(), "{:?}", store.jobs());
             assert_eq!(*theirs.lock().unwrap(), 1);
         }
+    }
+
+    /// A teammate whose turn ends with no answer still answers its asker:
+    /// a notice naming the teammate, so the asker never waits on silence.
+    /// A schedule's empty answer (nowhere to send it) sends nothing.
+    #[test]
+    fn a_teammate_without_an_answer_tells_its_asker() {
+        let (_dir, store) = store("send-empty");
+        let driver: Arc<dyn Driver> = Arc::new(Pair(
+            |_: &Firing| Ok(Fired::default()),
+            |_: &str, _: &Firing| {
+                Ok(Fired {
+                    answer: " \n".into(),
+                })
+            },
+        ));
+        store.put(&sent("aaaaaaaaaak4")).unwrap();
+        store.put(&job("aaaaaaaaaak5", 5)).unwrap();
+        assert_eq!(
+            fire_at(EVERY_DRIVER[0], &store, &driver, &CAPS, 5)
+                .fired
+                .len(),
+            2
+        );
+        let told = store.jobs();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(told[0].kind, Kind::Reply);
+        assert_eq!(told[0].thread, "telegram:42");
+        assert_eq!(told[0].text, crate::constants::no_answer(WRITER));
+        assert!(told[0].text.contains(WRITER), "{}", told[0].text);
     }
 
     /// A message to a teammate goes to its bridge, from this agent, its

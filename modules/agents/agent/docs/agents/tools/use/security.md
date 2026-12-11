@@ -108,11 +108,12 @@ Where an agent's memory runs, and what it reads and writes.
 - At most 32 MiB a file and the first 2 MiB of its text. A parser that
   fails, crashes or runs past its limits fails that file alone, found
   by its name.
-- Memory's service, which serves many agents, runs the converter in
-  [`lnk sandbox run`](../../../../../../security/sandbox/docs/tooling/sandbox/guide.md#sandbox-guide) with nothing granted, so a crafted PDF that takes
-  over the parser reaches no network and no one's files. A single
-  agent's memory already runs inside that agent's sandbox. With the
-  agent's sandbox off, the converter reaches what its user can.
+- The converter runs inside memory's own sandbox, [`lnk sandbox run`](../../../../../../security/sandbox/docs/tooling/sandbox/guide.md#sandbox-guide),
+  which grants its program to run, for one agent's memory and for
+  memory's service, so a crafted PDF that takes over the parser
+  reaches what memory reaches: the folders of the agents it serves,
+  their memory's state, and the port of the model it embeds with. With
+  the agent's sandbox off, the converter reaches what its user can.
 - Where an agent's machine keeps its conversations, its notes or its
   memory off its folder (`~/.lnk/safe/agents/policy.toml`'s `[storage]`: in SQLite, a
   bucket, or a box's store), or its files folder in a bucket on a
@@ -208,9 +209,10 @@ Where Link Web runs, and what it reaches.
   checked before a name is looked up. Link Harness and `lnk agent web
   fetch` send the agent's `[tool.web]` with each call, and a fetch that
   comes without it is refused, never made for any host.
-- With a proxy in the tool's environment (`--env HTTPS_PROXY`), the
-  proxy connects: the names are checked here, but the proxy resolves
-  them again and reaches what it reaches.
+- Behind your proxy (`HTTPS_PROXY`, handed to every tool's server as
+  you started the agent), the proxy connects: the names are checked here,
+  but the proxy resolves them again and reaches what it reaches. A
+  refusal by the proxy names the proxy's address.
 - A page is read up to 5 MB, and a page, its name's lookup, its
   redirects, and its body together, or a search, may take 30 seconds.
 - Nothing on a page runs: its HTML is read as text, and its scripts,
@@ -482,3 +484,15 @@ display's own.
   starts, and the tool sends it only to a server your user or root runs.
 - The tool runs `Xvfb` only from the system's folders, owned and
   written only by root, never from the `PATH`.
+
+### A browser in a run
+
+With the desktop, each `run` sandbox may also start the agent's
+browser, so the agent sees a page it built: the program
+`[tool.browser] program` names, and the Chromium found on the agent's
+`PATH`, with the launcher scripts that start it and the folder its
+program is in, never a folder of the system's programs. The browser
+runs with the `run` sandbox's grants, on the agent's display, with
+Chromium's own sandbox off (`--no-sandbox`), since that sandbox can't
+start inside Link's. A page it opens reaches what the `run` sandbox
+reaches, its network included, and nothing more.

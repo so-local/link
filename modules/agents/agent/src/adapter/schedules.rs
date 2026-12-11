@@ -3,17 +3,19 @@ use super::*;
 
 impl Adapter {
     /// Read native definitions before changing harness. The adapter alone knows
-    /// the file shape below the native home named by its traces.
+    /// the file shape below the native home named by its traces. Native
+    /// agent `agent`'s, where several share the root; else the install's own.
     pub fn native_schedules(
         &self,
         root: &Path,
+        agent: Option<&str>,
     ) -> anyhow::Result<link_harness_contract::asp::schedules::Schedules> {
-        let output = link_secretive::process::command(&self.program)
-            .args(["state", "schedules"])
-            .arg(root)
-            .env_clear()
-            .stdin(Stdio::null())
-            .output()?;
+        let mut command = link_secretive::process::command(&self.program);
+        command.args(["state", "schedules"]).arg(root);
+        if let Some(agent) = agent {
+            command.args(["--agent", agent]);
+        }
+        let output = command.env_clear().stdin(Stdio::null()).output()?;
         ensure!(
             output.status.success(),
             "native schedule export failed: {}",

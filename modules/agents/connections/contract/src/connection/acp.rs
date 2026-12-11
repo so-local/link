@@ -8,7 +8,7 @@ use agent_client_protocol::{JsonRpcNotification, JsonRpcResponse};
 use serde::{Deserialize, Serialize};
 
 pub(super) mod client;
-pub use client::{exported, imported};
+pub use client::{Answered, exported, imported};
 #[cfg(any(test, feature = "test-support"))]
 pub mod fake;
 
@@ -166,13 +166,12 @@ impl Said {
             anyhow::ensure!(crate::is_from(from), "that from isn't a sender");
         }
         if let Some(name) = &said.from_name {
-            let person = said
-                .from
-                .as_deref()
-                .is_some_and(|f| f.parse::<crate::access::ChatMember>().is_ok());
             anyhow::ensure!(
-                person && crate::is_person_name(name),
-                "that fromName isn't a person's name"
+                said.from
+                    .as_deref()
+                    .is_some_and(|from| crate::is_sender_name(from, name)),
+                "that fromName isn't its sender's name: a person's beside a chat member, a \
+                 teammate's beside an agent"
             );
         }
         if let Some(tools) = &said.tools {
@@ -252,6 +251,14 @@ mod tests {
         assert!(refused(serde_json::json!({"from": "nobody"})));
         assert!(refused(
             serde_json::json!({"from": "webhook:daily", "fromName": "Ada"})
+        ));
+        // A teammate's name is the name its team gives it, a reply's
+        // address, never a person's.
+        assert!(!refused(
+            serde_json::json!({"from": "agent:a1b2c3d4e5f6", "fromName": "cfo"})
+        ));
+        assert!(refused(
+            serde_json::json!({"from": "agent:a1b2c3d4e5f6", "fromName": "Ada Ng"})
         ));
         assert!(refused(serde_json::json!({"tools": ["not a tool"]})));
         assert!(refused(serde_json::json!({"teleport": true})));

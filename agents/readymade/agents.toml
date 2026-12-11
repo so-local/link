@@ -1,0 +1,5 @@
+# The readymade agents' jobs, in the order local.link's filters show
+# them: each agent's `archive.toml` names one in `job`, which the
+# readymade check holds, and the release's `agents.json` lists them in
+# this order, each job's agents together.
+jobs = ["Start Here", "Code", "Research", "Money", "Health", "Life", "Business", "Security"]

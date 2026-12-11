@@ -10,17 +10,17 @@ impl Adapter {
         if again {
             args.push("--again");
         }
-        let status = self
-            .run_with(boxed, &args)?
-            .status()
+        let ran = super::step::run_saying(self.run_with(boxed, &args)?, None)
             .within(format!("running lnk-{} link", self.name))?;
-        match status.code() {
+        match ran.status.code() {
             Some(0) => Ok(true),
             Some(link_harness_contract::harness::NOT_LINKED) => Ok(false),
             _ => bail!(
-                "linking {connection} on {} failed ({status}){}",
+                "linking {connection} on {} failed ({}){}{}",
                 self.name,
-                blocked_hint(boxed, &status)
+                ran.status,
+                blocked_hint(boxed, &ran.status),
+                ran.said()
             ),
         }
     }

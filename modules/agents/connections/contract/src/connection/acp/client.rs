@@ -317,6 +317,23 @@ fn lines(socket: Socket) -> impl sdk::ConnectTo<sdk::Client> {
     Lines::new(outgoing, incoming)
 }
 
+/// What the agent's harness answered instead of an answer, such as its
+/// model refusing or failing partway: the agent's outcome, never a fault
+/// of Link's, so a caller offers the owner to ask again.
+#[derive(Debug)]
+pub struct Answered {
+    /// Why, in the harness's words, cleaned for a terminal.
+    pub why: String,
+}
+
+impl std::fmt::Display for Answered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the agent answered: {}", self.why)
+    }
+}
+
+impl std::error::Error for Answered {}
+
 /// What the harness refused, in its words.
 fn refused(err: sdk::Error) -> anyhow::Error {
     let why = match &err.data {
@@ -324,7 +341,9 @@ fn refused(err: sdk::Error) -> anyhow::Error {
         Some(data) => data.to_string(),
         None => err.message.clone(),
     };
-    anyhow::anyhow!("the agent answered: {}", link_format::clean(&why))
+    anyhow::Error::new(Answered {
+        why: link_format::clean(&why),
+    })
 }
 
 /// A message's blocks: its text, then each part, an image's as an
@@ -378,9 +397,7 @@ fn said(from: Option<Speaker<'_>>, tools: Option<&[String]>) -> anyhow::Result<S
         said.from = Some(from.into());
         said.hops = hops;
         said.from_name = name
-            .filter(|name| {
-                from.parse::<crate::access::ChatMember>().is_ok() && crate::is_person_name(name)
-            })
+            .filter(|name| crate::is_sender_name(from, name))
             .map(str::to_string);
     }
     Ok(said)
@@ -424,6 +441,16 @@ mod tests {
         let said = said(Some(person), Some(&["memory__search".into()])).unwrap();
         assert_eq!(said.from.as_deref(), Some("member:telegram:42"));
         assert_eq!(said.from_name.as_deref(), Some("Zoë"));
+        // A teammate goes by its name on the team, the reply's address.
+        let teammate = |name| Speaker {
+            from: "agent:a1b2c3d4e5f6",
+            name: Some(name),
+            hops: 1,
+        };
+        let said = super::said(Some(teammate("cfo")), None).unwrap();
+        assert_eq!(said.from_name.as_deref(), Some("cfo"));
+        let said = super::said(Some(teammate("Zoë")), None).unwrap();
+        assert_eq!(said.from_name, None);
         let nobody = Speaker {
             from: "nobody",
             name: None,

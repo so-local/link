@@ -3,7 +3,7 @@
 Your agent can stop and ask you something before it goes on. The question can ask for a choice, some text, or a
 yes or no. The [bridge](../bridge.md) delivers each
 question to your chats, and `lnk agent question list` reads and answers
-questions from this machine's command line too.
+questions from this machine's command line too. A sandboxed agent is not offered the question tool and asks in plain chat instead.
 
 ## List and Answer Questions
 

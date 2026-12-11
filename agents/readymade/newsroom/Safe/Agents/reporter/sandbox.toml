@@ -1,0 +1,20 @@
+# What reporter may do on this machine: write its Home and its own
+# instructions and skills, write the newsroom's drafts, read its desk,
+# checks and briefings, reach any public host through its proxy, and
+# call Link Web.
+schema = 1
+[files]
+write = [".", "instructions", "skills"]
+
+[internet]
+# Any public host: a story's sources can be anywhere.
+hosts = ["*"]
+
+[tools]
+# Link Web: pages fetched, and a search where Web has a search key.
+# Where Web isn't added on this machine yet, its start adds it.
+names = ["web"]
+
+[teams.newsroom]
+write = ["drafts"]
+read = ["desk", "checks", "briefings"]

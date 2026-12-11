@@ -86,7 +86,7 @@ content before you share it, and export an agent prepared for its recipient.
 ## Import
 
 `lnk archive import <path>` takes a `.tar.gz` file on disk. It reads and
-checks the whole archive, offers each thing's name for you to keep or
+checks the whole archive, in a terminal offers each thing's name for you to keep or
 change, and moves the thing's state into place here. `--select` imports only
 the things you list. Import installs, connects and starts nothing. It ends
 with the setup command for each missing requirement, then the command that

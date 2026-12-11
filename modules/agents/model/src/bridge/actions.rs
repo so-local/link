@@ -344,15 +344,21 @@ async fn chatting<S: AsyncRead + AsyncWrite + Hangup + Unpin>(
     let answering = chat::client::answer(client, model, &prompt, &pieces, false, cancelled);
     tokio::pin!(answering);
     let mut sent = 0;
+    // Whether any of the answer's text went out to the caller.
+    let mut streamed = false;
     let answer = loop {
         tokio::select! {
             answer=&mut answering=>break answer,
         _=&mut gone=>anyhow::bail!("model caller left"),
-            Some(text)=events.recv()=>write_event(&mut write,&chat::Stream::Text{text},&mut sent,limit).await?,
+            Some(text)=events.recv()=>{
+                streamed = true;
+                write_event(&mut write,&chat::Stream::Text{text},&mut sent,limit).await?
+            }
         }
     };
     // The final text pieces can be queued when the answer resolves.
     while let Ok(text) = events.try_recv() {
+        streamed = true;
         write_event(&mut write, &chat::Stream::Text { text }, &mut sent, limit).await?;
     }
     let event = match answer {
@@ -377,27 +383,75 @@ async fn chatting<S: AsyncRead + AsyncWrite + Hangup + Unpin>(
             chat::Stream::Answer { answer }
         }
         Err(error) => {
-            let kind = if error.is::<chat::client::Unreached>() {
-                chat::Failure::Unreached
-            } else if error.is::<chat::client::TooLong>() {
-                chat::Failure::TooLong
-            } else if error.is::<chat::client::Overloaded>() {
-                chat::Failure::Overloaded
-            } else {
-                chat::Failure::Refused
-            };
+            let (kind, cut) = failure(&error, streamed);
             chat::Stream::Error {
                 kind,
-                message: failed(kind, backend),
+                message: match cut {
+                    true => cut_short(kind, backend),
+                    false => failed(kind, backend, model, agent),
+                },
             }
         }
     };
     write_event(&mut write, &event, &mut sent, limit).await
 }
+
+/// What kind of failure `error` is, and whether it cut an answer short:
+/// some of its text went out first (`streamed`). A cut short answer is
+/// never a refusal, since its request was answered: what stopped it is its
+/// provider failing partway, the stream dropping or its size.
+fn failure(error: &anyhow::Error, streamed: bool) -> (chat::Failure, bool) {
+    if let Some(cut) = error.downcast_ref::<chat::client::CutShort>() {
+        return (cut.kind, true);
+    }
+    let kind = if error.is::<chat::client::Unreached>() {
+        chat::Failure::Unreached
+    } else if error.is::<chat::client::TooLong>() {
+        chat::Failure::TooLong
+    } else if error.is::<chat::client::Unauthorized>() && !streamed {
+        chat::Failure::Unauthorized
+    } else if error.is::<chat::client::Overloaded>() || streamed {
+        chat::Failure::Overloaded
+    } else {
+        chat::Failure::Refused
+    };
+    (kind, streamed)
+}
+
+/// What an answer cut short as `kind` says, in Link's own words: that it
+/// stopped partway, what stopped it, and what to do.
+fn cut_short(kind: chat::Failure, backend: &Backend) -> String {
+    let why = match (kind, backend) {
+        (chat::Failure::Unreached, Backend::Local { port }) => {
+            format!("the model's runtime on port {port} stopped answering")
+        }
+        (chat::Failure::Unreached, Backend::Hosted { .. }) => {
+            "the connection to its provider dropped".into()
+        }
+        (chat::Failure::TooLong, _) => "it passed the most an answer may be".into(),
+        (
+            chat::Failure::Overloaded | chat::Failure::Unauthorized | chat::Failure::Refused,
+            Backend::Local { .. },
+        ) => "the model's runtime failed partway".into(),
+        (
+            chat::Failure::Overloaded | chat::Failure::Unauthorized | chat::Failure::Refused,
+            Backend::Hosted { .. },
+        ) => "its provider failed partway, busy or overloaded".into(),
+    };
+    format!("the answer was cut short: {why}: ask again")
+}
 /// What a chat that failed as `kind` says, in Link's own words, never the
 /// provider's or its client's, which may name a URL, a host path or a
-/// credential: what went wrong, and what shows or fixes it.
-fn failed(kind: chat::Failure, backend: &Backend) -> String {
+/// credential: what went wrong, and what shows or fixes it. A hosted
+/// model's refused key names the one command that hands over the right
+/// one, `lnk agent model set` with `model` and `agent`'s ID, last, so
+/// nothing but the sentence's end follows it.
+fn failed(
+    kind: chat::Failure,
+    backend: &Backend,
+    model: &chat::client::Model,
+    agent: &str,
+) -> String {
     match (kind, backend) {
         (chat::Failure::Unreached, Backend::Local { port }) => format!(
             "nothing answers on port {port}: start the model's runtime there, and lnk model runtime list shows what runs here"
@@ -407,9 +461,35 @@ fn failed(kind: chat::Failure, backend: &Backend) -> String {
         }
         (chat::Failure::TooLong, _) => "the prompt is longer than the model's window".into(),
         (chat::Failure::Overloaded, _) => "the model is busy or failing: try again shortly".into(),
-        (chat::Failure::Refused, Backend::Local { .. }) => {
+        (chat::Failure::Unauthorized | chat::Failure::Refused, Backend::Local { .. }) => {
             "the model's runtime refused the request: lnk model runtime list shows what it serves"
                 .into()
+        }
+        (chat::Failure::Unauthorized, Backend::Hosted { hosted })
+            if hosted.key == link_model_contract::route::HostedKey::Model =>
+        {
+            let route = model.name.as_deref().and_then(|name| {
+                link_model_contract::selection::Route::of_saved(&model.provider, name)
+            });
+            // Whose key it was, and the variable the right one goes in.
+            let (whose, variable) = match route.as_ref().map(|route| route.provider) {
+                Some(provider) => (
+                    format!("{}'s", provider.title()),
+                    provider.variable().unwrap_or("the provider's variable"),
+                ),
+                None => ("its provider's".to_string(), "the provider's variable"),
+            };
+            let route = route.map_or_else(|| "<model>".to_string(), |route| route.to_string());
+            let named = match agent.is_empty() {
+                true => String::new(),
+                false => format!(" --agent agent:{agent}"),
+            };
+            format!(
+                "its provider refused the agent's key, {whose}: with the right one in {variable}, run lnk agent model set {route}{named}"
+            )
+        }
+        (chat::Failure::Unauthorized, Backend::Hosted { .. }) => {
+            "its provider refused the fallback model's key: lnk agent show shows the fallback model".into()
         }
         (chat::Failure::Refused, Backend::Hosted { .. }) => {
             "its provider refused the request: lnk agent show shows whether the model answers, and lnk agent model set picks another".into()

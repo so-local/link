@@ -471,9 +471,11 @@ fn told(mut asked: PromptRequest, said: &Said) -> PromptRequest {
     let Some(from) = &said.from else {
         return asked;
     };
-    let from = match &said.from_name {
-        Some(name) => format!("{name:?} ({from})"),
-        None => from.clone(),
+    let from = match (&said.from_name, from.split_once(':')) {
+        // A teammate by its name on the team, the name a reply goes to.
+        (Some(name), Some(("agent", _))) => format!("your teammate {name}"),
+        (Some(name), _) => format!("{name:?} ({from})"),
+        (None, _) => from.clone(),
     };
     let hops = match said.hops {
         0 | 1 => String::new(),

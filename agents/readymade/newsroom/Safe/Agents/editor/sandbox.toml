@@ -1,0 +1,15 @@
+# What editor may do on this machine: write its Home and its own
+# instructions and skills, write the newsroom's desk and briefings, read
+# its drafts and checks, and reach its model through its proxy.
+schema = 1
+[files]
+write = [".", "instructions", "skills"]
+
+[internet]
+hosts = ["*"]
+
+# It sets the desk and publishes briefings. It reads drafts and checks,
+# and never writes either, so a check is never an edit.
+[teams.newsroom]
+write = ["desk", "briefings"]
+read = ["drafts", "checks"]

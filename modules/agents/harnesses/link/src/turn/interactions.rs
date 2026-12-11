@@ -64,13 +64,16 @@ impl Harness {
         self.append_next(agent, thread, &mut event, &mut events)?;
         Ok((event, true))
     }
+    /// Admits the owner's `message`, sent while retained work runs on
+    /// `thread`, to that work as `busy` says: the number its event will
+    /// have at least, once the work includes it; none when no work runs.
     pub(super) fn admit_busy_input(
         &self,
         agent: &Agent,
         thread: &Thread,
         message: &Event,
         busy: Busy,
-    ) -> anyhow::Result<Option<String>> {
+    ) -> anyhow::Result<Option<u64>> {
         let Some(store) = &self.interactions else {
             return Ok(None);
         };
@@ -94,6 +97,7 @@ impl Harness {
             Busy::Interrupt => "redirect",
         };
         off_runtime(|| {
+            let from = next_seq(&self.tail(agent, thread)?);
             link_interactions::owner::command(
                 store,
                 &sources::owner(),
@@ -102,9 +106,72 @@ impl Harness {
                 &format!("/work {verb} {}", message.text),
                 link_interactions::TransportEventId::new(link_files::random_token()?)
                     .map_err(anyhow::Error::msg)?,
-            )
+            )?;
+            Ok(Some(from))
         })
-        .map(Some)
+    }
+    /// The answer to the owner's `message`, admitted to the work running
+    /// on `thread` as an event numbered `from` or after: once that work
+    /// lets its lease go, the first answer that read it; a turn of its own
+    /// when none did (the work failed or ended first). Never a receipt:
+    /// its sender waits for what the agent says.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the message's own period of looking for its turn to end"
+    )]
+    pub(super) async fn admitted_answer(
+        &self,
+        agent: &Agent,
+        thread: &Thread,
+        (message, from): (&Event, u64),
+        pieces: &mpsc::Sender<String>,
+        begun: Option<tokio::sync::oneshot::Sender<()>>,
+    ) -> anyhow::Result<Asked> {
+        // Answered here, whichever turn answers it.
+        if let Some(begun) = begun {
+            let _ = begun.send(());
+        }
+        let holder = holder()?;
+        while off_runtime(|| self.store.take_turn(agent, thread, &holder))? == Took::Held {
+            tokio::time::sleep(LOOK_EVERY).await;
+        }
+        let answer = off_runtime(|| -> anyhow::Result<Option<Event>> {
+            let events = self.tail(agent, thread)?;
+            let Some(read) = events
+                .iter()
+                .find(|e| {
+                    e.role == event::USER
+                        && e.seq >= from
+                        && e.input.is_some()
+                        && e.text == message.text
+                })
+                .map(|e| e.seq)
+            else {
+                return Ok(None);
+            };
+            Ok(events
+                .into_iter()
+                .find(|e| finished(e) && e.seen >= read && e.seq > read))
+        });
+        let answer = match answer {
+            Ok(answer) => answer,
+            Err(err) => {
+                let _ = off_runtime(|| self.store.end_turn(agent, thread, &holder));
+                return Err(err);
+            }
+        };
+        if let Some(answer) = answer {
+            let _ = off_runtime(|| self.store.end_turn(agent, thread, &holder));
+            anyhow::ensure!(!answer.failed, "the turn it joined failed");
+            let _ = pieces.send(answer.text.clone()).await;
+            return Ok(Asked::Answered(Box::new(answer)));
+        }
+        // Still waiting in the work: a turn of its own includes it.
+        let told = std::sync::Mutex::new(None);
+        let answer = self
+            .run(agent, thread, &holder, None, (pieces, &told), Work::Answer)
+            .await?;
+        Ok(Asked::Answered(Box::new(answer)))
     }
     pub(super) fn owner_input(
         &self,
@@ -179,7 +246,7 @@ impl Harness {
                 .await
             {
                 Ok(answer) => {
-                    let _ = off_runtime(|| self.store.set_recovered(agent, &thread, answer.seq));
+                    let _ = off_runtime(|| self.keep_for_chat(agent, &thread, answer.seq));
                 }
                 Err(err) => {
                     crate::warn!(crate::said::in_chat(agent, &thread) => "continuing retained work: {err:#}")

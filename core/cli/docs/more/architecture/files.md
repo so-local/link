@@ -29,7 +29,7 @@ terminal (`said`): neither is offered again. Deleted, each is offered again.
 
 ## The core (`lnk`)
 
-The core separates the machine's Home locator from the settings a person edits. Both files are readable only by you; a moved Home keeps its settings and marker together.
+The core separates the map that says where `~/Link` is from the settings a person edits. Both files are readable only by you; a moved `~/Link` keeps its settings and marker together.
 
 ### `~/.lnk/safe/link/settings.toml` (600)
 
@@ -40,16 +40,19 @@ keep updated. The folder's location is held in the shared path map,
 
 ### `~/Link/Safe/Link/settings.toml` (600)
 
-Your output settings and the modules you add from outside Link live in Home. The machine's locator and installation notes remain in Hidden; editing a setting never changes Home's identity.
+Your output settings and the modules you add from outside Link live in `~/Link`. The machine's map and installation notes stay in `~/.lnk`; editing a setting never changes where `~/Link` is.
 
 
 ### `[modules.<name>]`
 
-Each module added from outside Link, with [`lnk mod add --url <url>`](../../../../../docs/more/modules/guide.md#add-or-remove-a-module), in Home's `Safe/Link/settings.toml`: its `source`, the repository, and the `signer` its releases must be signed with (`ssh-ed25519 <base64>`).
+Each module added from outside Link, with [`lnk mod add --url <url>`](../../../../../docs/more/modules/guide.md#add-or-remove-a-module), in `~/Link/Safe/Link/settings.toml`: its `source`, the repository, and the `signer` its releases must be signed with (`ssh-ed25519 <base64>`).
 
 ## `install.sh`
 
 The installer reads its environment, as [its own header](../../../install.sh) lists it.
+It runs with a umask of `022`, whatever the shell's, so the folders it
+makes, `~/.lnk` among them, are written by you alone: `lnk` reads no
+settings through a folder others can write.
 
 ### `--source`
 

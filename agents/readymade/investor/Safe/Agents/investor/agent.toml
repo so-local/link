@@ -1,0 +1,24 @@
+# investor: a financial analyst for one person. It reads price history,
+# charts and company filings with Python and writes each analysis as a
+# report in its files folder. It never places a trade. Only what differs
+# from Link's defaults, where every tool is off, is set here.
+schema = 1
+
+[behavior.model]
+default = "anthropic/claude-sonnet-5-5"   # an analysis is Python to write and numbers to check; Link's default is a small model
+
+[behavior.turns]
+rounds = 24   # fetching, charting and checking a company takes more rounds than Link's 8
+
+# It keeps your watchlist, portfolio and reports as plain files you can read.
+[behavior.tool.file]
+enabled = true
+
+# Every readymade agent can schedule: a weekly look at your watchlist when you ask for one.
+[behavior.tool.scheduler]
+enabled = true
+
+# Its analysis is Python: pandas for the numbers, matplotlib for the charts.
+[behavior.tool.run]
+enabled = true
+timeout = "5m"   # installing its libraries the first time takes longer than Link's 2 minutes

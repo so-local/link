@@ -93,6 +93,8 @@ access = ["set"]
 context = "runtime"
 
 [readers]
+"bridges::tools::server" = "The owner's network (`OwnerNetwork`), handed to each tool's server as this bridge was started with it."
+"bridges::shared::connect" = "The owner's network (`OwnerNetwork`), handed to the shared bridge's server as this bridge was started with it."
 "commands::run::run" = "The variables a run is given: those it keeps, its caller's (`--with-fd`) and its wrap's."
 "check::run::run_probes" = "The variables the wrapped program a probe runs is given, from its wrap."
 "bridges::open::launch" = "The desktop session's variables, given to the program opening a page."

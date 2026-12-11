@@ -60,7 +60,7 @@ pub(crate) fn folder_of(file: &Path) -> PathBuf {
 /// What each kind of entry is, by its `tag`: a passage's words, or a
 /// document's title.
 #[derive(Clone, Copy)]
-enum Tag {
+pub(super) enum Tag {
     Passage,
     Title,
 }
@@ -76,18 +76,18 @@ impl Tag {
 
 /// The fields of the words' schema.
 #[derive(Clone, Copy)]
-struct Fields {
+pub(super) struct Fields {
     /// What the entry is ([`Tag`]).
     tag: Field,
     /// A passage's ID, in the SQLite file.
     passage: Field,
     /// The document a passage or a title is of.
-    document: Field,
+    pub(super) document: Field,
     /// The document whose title it is, on a title alone: what a title is
     /// replaced by.
     titled: Field,
     /// A passage's words.
-    body: Field,
+    pub(super) body: Field,
     /// A title's words.
     title: Field,
 }
@@ -165,7 +165,7 @@ pub(crate) struct Words {
     /// Its `meta.json` as the reader last loaded it: when it changed and
     /// its length.
     seen: Mutex<Option<(Option<std::time::SystemTime>, u64)>>,
-    fields: Fields,
+    pub(super) fields: Fields,
     analyzer: TextAnalyzer,
     writing: Mutex<Writing>,
     /// Whether the words may differ from SQLite's passages: a commit of
@@ -498,7 +498,7 @@ impl Words {
 
     /// How many entries of `tag` the index holds, by the postings' count
     /// of the tag.
-    fn count(&self, searcher: &Searcher, tag: Tag) -> Result<u64> {
+    pub(super) fn count(&self, searcher: &Searcher, tag: Tag) -> Result<u64> {
         Ok(searcher.doc_freq(&Term::from_field_text(self.fields.tag, tag.as_str()))?)
     }
 
@@ -777,7 +777,7 @@ impl Writing {
 
 /// A query for `terms` in `field`: one term alone, or all of them
 /// (`every`), or any.
-fn query(field: Field, terms: &[String], every: bool) -> Box<dyn Query> {
+pub(super) fn query(field: Field, terms: &[String], every: bool) -> Box<dyn Query> {
     let term = |t: &String| {
         Box::new(TermQuery::new(
             Term::from_field_text(field, t),
@@ -801,9 +801,9 @@ fn query(field: Field, terms: &[String], every: bool) -> Box<dyn Query> {
 /// What BM25 weighs a passage's words by: how many passages hold each,
 /// beside how many passages there are (not titles), and the average
 /// passage's length.
-struct Stats<'a> {
-    searcher: &'a Searcher,
-    passages: u64,
+pub(super) struct Stats<'a> {
+    pub(super) searcher: &'a Searcher,
+    pub(super) passages: u64,
 }
 
 impl Bm25StatisticsProvider for Stats<'_> {

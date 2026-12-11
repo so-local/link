@@ -168,6 +168,64 @@ pub fn left(
     Ok(taken)
 }
 
+/// A switch away from harness `harness` of agent `agent`, whose
+/// contract names a workspace in its home
+/// ([`link_harness_contract::harness::traces::Workspace`]): the
+/// owner's files there, what isn't the harness's own, copied into the
+/// agent's files folder wherever it has none, where the next harness
+/// works. What came, by name.
+pub fn workspace_files(
+    agent: &crate::settings::Settings,
+    harness: &str,
+) -> anyhow::Result<Vec<String>> {
+    let adapter = crate::adapter::Adapter::find(harness)?;
+    let Some(workspace) = adapter.contract()?.workspace else {
+        return Ok(Vec::new());
+    };
+    brought(
+        &agent.box_of(harness).join(&workspace.folder),
+        &workspace.own,
+        &agent.files(),
+    )
+}
+
+/// Each entry of folder `from` but those named `own`, copied into `to`
+/// wherever it has none: by name.
+fn brought(from: &Path, own: &[String], to: &Path) -> anyhow::Result<Vec<String>> {
+    let Ok(entries) = std::fs::read_dir(from) else {
+        return Ok(Vec::new());
+    };
+    let mut came = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let target = to.join(&name);
+        if own.contains(&name) || target.symlink_metadata().is_ok() {
+            continue;
+        }
+        copy(&entry.path(), &target).within(format!("bringing {name} into the agent's files"))?;
+        came.push(name);
+    }
+    came.sort();
+    Ok(came)
+}
+
+/// File or folder `from` copied to `to`, links left out.
+fn copy(from: &Path, to: &Path) -> anyhow::Result<()> {
+    let meta = from.symlink_metadata()?;
+    if meta.is_dir() {
+        std::fs::create_dir_all(to)?;
+        for entry in std::fs::read_dir(from)?.flatten() {
+            copy(&entry.path(), &to.join(entry.file_name()))?;
+        }
+    } else if meta.is_file() {
+        if let Some(parent) = to.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::copy(from, to)?;
+    }
+    Ok(())
+}
+
 /// The conversations harness `to` doesn't hold as they stand: each
 /// thread's latest version that isn't the start of one `to` kept when
 /// it last left, or of a later version elsewhere; the latest keeping its
@@ -233,6 +291,49 @@ pub fn elsewhere(own: &Path, to: &str) -> anyhow::Result<asp::State> {
         omissions,
         ..asp::State::default()
     })
+}
+
+/// Each session of `coming` a harness held without a chat, named as one of
+/// the owner's Link chats, so the harness it comes to keeps it where a
+/// message reaches it and the owner goes on with it. The latest such, the
+/// last the harness gives, is `link:main`, where a message goes when it
+/// names no chat, unless a session holds `link:main` already. Each other
+/// is the Link chat of its name: Hermes's or DeepSeek's `qa-session` is
+/// `link:qa-session`, and a session the hub exports as
+/// `native:hermes:<digest>` is `link:hermes-<digest>`, cut to a Link chat's
+/// length and the same every switch. A session naming a connection's chat
+/// (`link:main`, `telegram:42`) keeps it.
+pub fn chats(coming: &mut asp::State) {
+    let (Ok(main), Some(sessions)) = (
+        crate::chat::thread(crate::chat::MAIN),
+        coming.sessions.as_mut(),
+    ) else {
+        return;
+    };
+    let unheld = |id: &str| id.starts_with("native:") || !id.contains(':');
+    let latest = match sessions.iter().any(|s| *s.session_id.0 == *main) {
+        true => None,
+        false => sessions.iter().rposition(|s| unheld(&s.session_id.0)),
+    };
+    for (at, session) in sessions.iter_mut().enumerate() {
+        let id = session.session_id.0.to_string();
+        if !unheld(&id) {
+            continue;
+        }
+        if Some(at) == latest {
+            session.session_id = main.clone().into();
+            continue;
+        }
+        let plain = match id.strip_prefix("native:") {
+            Some(native) => native.replace(':', "-"),
+            None => id,
+        };
+        let name: String = plain.chars().take(64).collect();
+        let chat = format!("link:{name}");
+        if chat.parse::<link_api::types::RemoteThread>().is_ok() {
+            session.session_id = chat.into();
+        }
+    }
 }
 
 /// Each session of `coming` for a thread `held` has a version of, that

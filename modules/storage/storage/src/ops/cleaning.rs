@@ -156,7 +156,9 @@ pub fn plan_clean(
                     cloud.name
                 ))
             })?;
-        checks.push(record(manifest, &cloud.name, &files, &results, None));
+        let checked = record(manifest, &cloud.name, &files, &results, None);
+        stamp(engine, manifest, cloud, &checked.same);
+        checks.push(checked);
         // What was proved now, kept for the next clean.
         for (path, found) in &results {
             let Ok(at) = files.binary_search_by(|l| l.path.as_str().cmp(path)) else {

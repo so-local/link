@@ -59,6 +59,7 @@ pub(super) fn task(
         answer: AnswerTo::Thread(parent),
         due: now(),
         cron: None,
+        zone: None,
         hops,
         created: now(),
         tries: 0,
@@ -184,7 +185,23 @@ pub(super) fn schedule(
         .map(|given| given.as_bool().context("'recurring' is true or false"))
         .transpose()?
         .unwrap_or(true);
+    let zone = arguments
+        .get("zone")
+        .map(|given| {
+            given
+                .as_str()
+                .map(str::to_string)
+                .context("'zone' is a time zone's name, such as Europe/Lisbon")
+        })
+        .transpose()?;
     let cron = Cron::parse(expression)?;
+    let cron = match &zone {
+        Some(zone) if link_agent_spec::is_zone(zone) => {
+            Cron::in_zone(expression, zone).map_err(|_| unknown_zone(zone))?
+        }
+        Some(zone) => return Err(unknown_zone(zone)),
+        None => cron,
+    };
     if recurring && let Some(interval) = tool.caps.interval {
         let gap = u64::from(cron.shortest_gap()) * 60;
         ensure!(
@@ -228,6 +245,7 @@ pub(super) fn schedule(
         answer,
         due,
         cron: recurring.then(|| expression.to_string()),
+        zone,
         hops,
         created: now(),
         tries: 0,
@@ -245,6 +263,15 @@ pub(super) fn schedule(
         description: None,
         outcome: None,
     })
+}
+
+/// What a zone's refusal says: the name, cleaned, and what a zone is.
+fn unknown_zone(zone: &str) -> anyhow::Error {
+    anyhow::anyhow!(
+        "Not scheduled: {:?} isn't a time zone this machine knows. 'zone' is an IANA name such \
+         as Europe/Lisbon or America/New_York.",
+        link_format::clean(zone)
+    )
 }
 
 /// `n` minutes, as a person writes them.

@@ -62,6 +62,7 @@ fn interruptions_at_each_persisted_stage_resume_without_two_firing_owners() {
         let handoff = Handoff {
             harness: "openclaw".into(),
             root: root.to_path_buf(),
+            agent: None,
             schedules,
             stage: Stage::Prepared,
             superseded: Vec::new(),

@@ -8,7 +8,7 @@
 //! spec (an agent's own folder, Link's hidden folders, a terminal) it
 //! sets on the result.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
@@ -61,6 +61,16 @@ pub struct Confinement {
     /// sandbox starts, since a folder that isn't there can't be granted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub builds: Vec<PathBuf>,
+    /// Variables of its program's environment, each naming a folder
+    /// inside one of `builds`, made with it: its toolchains' scratch
+    /// (Go's `GOTMPDIR`), so what a build runs from there runs.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub variables: BTreeMap<String, PathBuf>,
+    /// Variables of its program's environment set to what its toolchains
+    /// carry of the owner's own settings, by name and nothing else: git's
+    /// identity, which their commits carry.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub values: BTreeMap<String, String>,
     #[duplicate]
     pub net: Net,
 }
@@ -236,6 +246,8 @@ impl Confinement {
             commands: Programs::Only(Vec::new()),
             developer_tools: false,
             builds: Vec::new(),
+            variables: BTreeMap::new(),
+            values: BTreeMap::new(),
             net: Net::Closed,
         };
         if let Some(files) = &spec.files {
@@ -285,6 +297,12 @@ impl Confinement {
                     );
                     programs.extend(here.programs);
                     confinement.builds.extend(here.builds);
+                    for (name, folder) in here.variables {
+                        confinement.variables.entry(name).or_insert(folder);
+                    }
+                    for (name, value) in here.values {
+                        confinement.values.entry(name).or_insert(value);
+                    }
                     for dir in here.read {
                         if !confinement.read_home && !confinement.read.contains(&dir) {
                             confinement.read.push(dir);
@@ -471,6 +489,10 @@ pub(super) fn proxy(opened: Opened, at: ProxyAt) -> anyhow::Result<Proxy> {
                 tools: opened.tools,
                 desktop: desktop.clone(),
                 asking: at.asking.clone(),
+                network: link_sandbox_contract::owner_network::OwnerNetwork::here()
+                    .without_logins()
+                    .variables()
+                    .clone(),
             },
         )?);
     }

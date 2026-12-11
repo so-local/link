@@ -535,17 +535,14 @@ esac
 const TELLER: &str = r#"#!/bin/sh
 case "$1" in
   command) printf '{"argv":["/bin/sh","-c","env > \\"$HOME/env.txt\\""],"ports":[]}' ;;
+  configure) cat > "$HOME/told.json" ;;
   *) exit 0 ;;
 esac
 "#;
 
-/// A secret granted to an agent (`lnk secret add --to`) is sealed:
-/// its harness is told only a placeholder and where its service is on its
-/// proxy, which adds the value for its host alone. Without its own proxy
-/// (no sandbox here) the start is refused, naming it.
-#[test]
-fn a_sealed_secret_granted_to_an_agent_reaches_its_harness_as_a_placeholder() {
-    let world = World::new("sealed");
+/// Agent `main` in the teller harness, granted the sealed secret
+/// STRIPE_KEY for api.stripe.com: the secrets store as it now reads.
+fn stripe_key_granted(world: &World) -> String {
     common::write_adapter(&world.bin.join("lnk-teller"), TELLER).unwrap();
     ok(&world.start("main", &["create", "main", "--harness", "teller"]));
     let identity = crate::common::record(&world.home, "main", "identity.toml");
@@ -561,14 +558,43 @@ fn a_sealed_secret_granted_to_an_agent_reaches_its_harness_as_a_placeholder() {
         read(&store)
     );
     link_files::write_private(&store, kept.as_bytes()).unwrap();
+    kept
+}
+
+/// The teller harness's home, of agent `main`.
+fn teller_home(world: &World) -> std::path::PathBuf {
+    link_files::layout::Hidden::AgentData
+        .in_home(&world.home)
+        .join("main/harnesses/teller")
+}
+
+/// A sealed secret granted to an agent is named to its harness with how a
+/// program calls it (host, and header with `$<NAME>`), never its value.
+#[test]
+fn a_sealed_secret_granted_to_an_agent_is_named_to_its_harness_with_how_to_call_it() {
+    let world = World::new("sealed-named");
+    stripe_key_granted(&world);
+    ok(&world.start("main", &["start"]));
+    let told = read(&teller_home(&world).join("told.json"));
+    assert!(!told.contains("sk_live_granted"), "{told}");
+    let told: serde_json::Value = serde_json::from_str(&told).unwrap();
+    let sealed = r#"[{"name":"STRIPE_KEY","host":"api.stripe.com","header":"Authorization","value":"Bearer $STRIPE_KEY"}]"#;
+    let sealed: serde_json::Value = serde_json::from_str(sealed).unwrap();
+    assert_eq!(told["environment"]["sealed"], sealed);
+}
+
+/// A secret granted to an agent (`lnk secret add --to`) is sealed:
+/// its harness is told only a placeholder and where its service is on its
+/// proxy, which adds the value for its host alone. Without its own proxy
+/// (no sandbox here) the start is refused, naming it.
+#[test]
+fn a_sealed_secret_granted_to_an_agent_reaches_its_harness_as_a_placeholder() {
+    let world = World::new("sealed");
+    let kept = stripe_key_granted(&world);
     // Sandboxed or not, the harness gets the placeholder: the proxy
     // holds the value.
     ok(&world.start("main", &["start"]));
-    let env = read(
-        &link_files::layout::Hidden::AgentData
-            .in_home(&world.home)
-            .join("main/harnesses/teller/env.txt"),
-    );
+    let env = read(&teller_home(&world).join("env.txt"));
     assert!(!env.contains("sk_live_granted"), "{env}");
     let placeholder = env
         .lines()
@@ -589,6 +615,7 @@ fn a_sealed_secret_granted_to_an_agent_reaches_its_harness_as_a_placeholder() {
     let plain = kept
         .replace("sealed = { host = \"api.stripe.com\" }\n", "")
         .replace("secret.secret.pass", "secret.secret.read");
+    let store = world.home.join(".lnk/safe/secrets/secrets.toml");
     link_files::write_private(&store, plain.as_bytes()).unwrap();
     let out = world.start("main", &["start"]);
     assert!(!out.status.success());

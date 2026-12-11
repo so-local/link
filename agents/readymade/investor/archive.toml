@@ -1,0 +1,12 @@
+schema = 1
+title = "Investor"
+description = "A financial analyst that reads charts, trends, and company financials with Python, and never trades"
+job = "Money"
+needs = ["Anthropic"]
+picture = "Agents/investor/agent/picture.svg"
+
+[map]
+"link.agents" = "Agents"
+"link.agent-settings" = "Safe/Agents"
+
+["agent.investor"]

@@ -85,7 +85,8 @@ indirect dependents. For example, `remove sandbox` removes `agent` and
 stops its agents first. Recommendations are optional: `remove agent`
 keeps its harness adapters and connections, which recommend it, and
 keeps `sandbox`, which it requires. Removing a module stops what it runs
-and keeps its saved data.
+and keeps its saved data. On Linux it also ends any process still running
+its program, such as the browser tool's server an agent's sandbox started.
 
 ### A Module a Command Needs
 
@@ -176,27 +177,65 @@ why, and the check fails after naming what it did find.
 
 ### Your Yes
 
-`lnk upgrade` first asks the release's own programs what they will
-change in the files Link writes. Each tries its conversions without
+`lnk upgrade` first asks the release's programs what they will change
+in the files Link writes. Each tries its conversions without
 writing, so a file that won't convert stops the upgrade before anything
 is installed. It shows what it installs, each file it converts to the
 new release's shape and each setting that moves to its new owner, and
-asks once. A no installs nothing. History, such as conversations and
-logs, is never rewritten, and a specification you wrote is only offered for
+asks once. A no installs nothing and deletes its downloads. History
+(conversations and logs) is never rewritten, and a specification
+you wrote is only offered for
 [`lnk spec convert`](../../../modules/tooling/spec/docs/config/specs/guides/kinds/README.md#convert-a-file).
-With no terminal to ask on, the upgrade is refused unless `--yes` agrees
-ahead.
+Off a terminal, the upgrade is refused unless `--yes` agrees ahead.
 
 ```sh
 lnk upgrade --yes
 ```
 
-After your yes it installs the release, and each program then [makes
-only the changes you agreed to](../../../packages/files/docs/more/libraries/files/files/upgrades.md).
-A file holding a setting whose new owner isn't installed is kept as it
-was and named, and the other changes go on. An upgrade stopped partway
-finishes when `lnk upgrade` runs again, removing a renamed or removed
-module's old program it left.
+After your yes, your installed modules stop what they run, and the
+release's programs [make only the changes you agreed
+to](../../../packages/files/docs/more/libraries/files/files/upgrades.md)
+from the folder they were downloaded to. Only then is the release put in
+place. A file holding a setting whose new owner isn't installed is kept as
+it was and named, and the other changes go on.
+
+### When a Step Fails
+
+A step that fails leaves your `lnk`, its modules and every file as they
+were. That covers a download, a signature or checksum, a module that can't
+stop, and a change a program can't make. The upgrade says what stopped,
+for you to start it again. An upgrade interrupted partway, such as by a
+lost machine, finishes when `lnk upgrade` runs again, removing a renamed
+or removed module's old program it left.
+
+### What Still Runs
+
+An agent running while you upgrade keeps running the earlier release's
+programs until it starts again, unless the upgrade converted its files,
+which stops it first. Once the new programs are in place, `lnk upgrade`
+names each agent still running and the command that restarts it on
+the new ones:
+
+```sh
+lnk agent restart --agent main
+```
+
+Each module says what runs its program, [as it says what it
+keeps](../../../core/framework/docs/more/modules/protocol.md#what-runs-after-an-upgrade).
+
+### Going Back
+
+`lnk upgrade <version>` installs an older release only when you name
+its version, and a bare `lnk upgrade` never goes back. The older
+release reads only the shapes it knows. A file a newer release
+converted is refused by name, never read or changed, and the refusal
+names `lnk upgrade` to return to the newer release. The [downgrade
+rules](../../../core/framework/docs/more/modules/installation/releases.md#downgrades)
+say what each release checks.
+
+```sh
+lnk upgrade 0.0.1
+```
 
 ### Root's Copies
 
@@ -252,7 +291,8 @@ installed with Homebrew and to use `brew` to change it: `brew upgrade lnk` upgra
 
 `lnk uninstall` has each module stop and remove the background services
 it runs, such as your agents and your environments' services, and
-removes `lnk` and its modules. Everything Link kept stays
+removes `lnk` and its modules. Each agent stops as [`lnk agent stop`](../../../modules/agents/agent/docs/agents/harnesses/use/README.md#one-running-in-a-terminal) stops
+it, with its sandbox, its bridges and its tools' servers. Everything Link kept stays
 unless you pick it, so installing again picks it up.
 
 ```sh

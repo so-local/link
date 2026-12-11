@@ -147,7 +147,8 @@ your boxes, or between boxes.
 - **One place at a time:** the machine it left keeps a note of where it
   went, and `lnk agent start` refuses that agent's ID there, so two
   copies can't answer the same bot. A move between two boxes updates
-  this computer's note.
+  this computer's note. A box an agent left for your computer keeps no
+  note: its settings are gone, so nothing there can start it.
 - **One ID, one agent:** a machine refuses an arriving agent whose ID
   another agent there has, since its services, sockets and tools are
   keyed by it.
@@ -170,6 +171,8 @@ your boxes, or between boxes.
 - It sends the key in the move's first line, sealed to the box, and
   deletes the key the bucket had before. The box keeps it in its
   `rclone.conf` (600).
+- A cloud that can't make the key says why during the move, on your
+  computer, and the box then says its backups are off.
 - When the agent comes back to your computer, or
   goes to a cloud account that hosts agents, the key's user or service
   account is deleted; a move to another box replaces the key. A move to
@@ -240,6 +243,10 @@ and `lnk agent restore` are internal commands that help never offers.
   the encryption password with echo off, and adopts the buckets with a
   key reaching only them, as a box does. The model provider credential and bot token
   aren't in a bucket: they're asked again.
+- **A bucket of files alone:** with no backup of the agent's harness,
+  only files pushed with `lnk storage push`, the restore leaves those
+  files in the agent's files folder, restores no agent, and names `lnk
+  agent backup`, which saves the agent itself.
 - A harness backup restores only its declared state paths, through
   `~/Link/Agents/.restoring-<random>`. Its name selects an installed
   harness: `link`, `mini`, `openclaw`, `hermes`, `deepseek`, `claude`,

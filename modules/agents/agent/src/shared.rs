@@ -67,10 +67,14 @@ pub(crate) fn saved() -> link_files::upgrade::Saved {
 /// folders.
 pub fn sharing(contract: &Contract, boxed: &Boxed, proxied: bool) -> bool {
     let spec = boxed.spec(false);
-    let reads_home = spec
-        .files
-        .as_ref()
-        .is_some_and(|files| files.read.iter().flatten().any(|p| p == "~"));
+    let reads_home = spec.files.as_ref().is_some_and(|files| {
+        files
+            .read
+            .iter()
+            .chain(files.write.iter())
+            .flatten()
+            .any(|p| link_agent_contract::agent_sandbox::of_your_home(p))
+    });
     link_agent::machine_settings::shared_harness().unwrap_or(false)
         && cfg!(target_os = "linux")
         && contract.shared
@@ -536,6 +540,18 @@ fn together(
         add(&mut confinement.write_dot_files, &alone.write_dot_files);
         add(&mut confinement.hide, &alone.hide);
         add(&mut confinement.builds, &alone.builds);
+        for (name, folder) in &alone.variables {
+            confinement
+                .variables
+                .entry(name.clone())
+                .or_insert_with(|| folder.clone());
+        }
+        for (name, value) in &alone.values {
+            confinement
+                .values
+                .entry(name.clone())
+                .or_insert_with(|| value.clone());
+        }
         if let (Programs::Only(all), Programs::Only(its)) =
             (&mut confinement.commands, &alone.commands)
         {
@@ -579,6 +595,8 @@ mod tests {
                 )]),
                 developer_tools: false,
                 builds: Vec::new(),
+                variables: Default::default(),
+                values: Default::default(),
                 net: Net::Closed,
             },
             reached: Reached {

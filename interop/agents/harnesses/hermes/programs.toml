@@ -12,7 +12,11 @@ manifest = "manifest.json"
 extras = ["anthropic"]
 install-key-characters = 16
 max-document-bytes = 1048576
-runtime-env = { HERMES_DISABLE_LAZY_INSTALLS = "1" }
+# The guard bypass: its database guard takes a parent whose arguments name
+# a pytest program for a test run, and Link's sandbox, which grants the
+# Python toolchain's pytest by its path, is one (decisions.md, "Its
+# Database Guard").
+runtime-env = { HERMES_DISABLE_LAZY_INSTALLS = "1", HERMES_STATE_DB_GUARD_BYPASS = "1" }
 runtime-remove = ["HERMES_RUNTIME_DIR", "HERMES_INSTALL_ROOT", "HERMES_INSTALL_STATE_DIR"]
 # Folders in the staged payload, each by the variable its installer's tools
 # read: uv installs the Python that starts Hermes's package manager there, the

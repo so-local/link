@@ -96,6 +96,8 @@ fn a_projects_dot_files_are_read_only() {
         commands: Programs::Any,
         developer_tools: false,
         builds: Vec::new(),
+        variables: Default::default(),
+        values: Default::default(),
         net: Net::Closed,
     })
     .unwrap();

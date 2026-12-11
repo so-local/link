@@ -161,6 +161,12 @@ pub(crate) fn switching(id: &str) -> anyhow::Result<bool> {
             .any(|j| matches!(j.step, Step::Paused | Step::Switched)))
 }
 
+/// Whether a move of agent `id` is under way on this computer: its journal
+/// is here, until the move is over or taken back.
+pub(crate) fn under_way(id: &str) -> bool {
+    Journals::path(id).exists()
+}
+
 impl Journal {
     /// A move to a box taken back: the key made for that box revoked, and
     /// one made again where the agent stays, on a box
@@ -346,19 +352,22 @@ fn listed(to: &Option<String>) -> bool {
 /// before anything starts. Whether it went, or an error, before any of
 /// it, when this computer's note of the agent can't be read.
 /// `new_box_keyless`: moving from a box to another, no key reaching its
-/// buckets could be made for the new one.
+/// buckets could be made for the new one. `gone`: its copy where it was
+/// went already, a move cut just after it did, so `lnk agent left` isn't
+/// asked there again.
 pub(crate) fn went(
     out: &mut Out,
     journal: &Journal,
     source: &Source,
     machine: &moved::Place,
     new_box_keyless: bool,
+    gone: bool,
 ) -> anyhow::Result<bool> {
     let to = journal.to.machine().flatten();
     let hosted_target = journal.to.machine().is_none();
     let id = &journal.id;
     let note = moved::of_id(id)?;
-    if !source.left(out, &journal.name, id, &to, machine) {
+    if !gone && !source.left(out, &journal.name, id, &to, machine) {
         return Ok(false);
     }
     if let Some(from) = source.keys_at()
@@ -536,7 +545,10 @@ fn recover_one(out: &mut Out, mut journal: Journal, starting: bool) -> anyhow::R
         _ => None,
     };
     if let Some(machine) = answering {
-        if !went(out, &journal, &source, &machine, false)? {
+        // Cut once its copy where it was had gone, before the move heard
+        // it: nothing is left there to remove, so the rest goes on.
+        let gone = source.gone(&name, id);
+        if !went(out, &journal, &source, &machine, false, gone)? {
             return Err(link_format::refused(anyhow!(
                 "{name} answers on {to}, but its copy on {from} couldn't be removed: it stays \
                  stopped there, so it never answers in both, and the next lnk agent move or lnk \

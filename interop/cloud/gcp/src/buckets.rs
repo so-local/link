@@ -106,7 +106,8 @@ impl Gcp {
 
     /// A credential reaching only bucket `bucket`: its service account (made the
     /// first time) with the object role on it, and a new key, the
-    /// account's others deleted.
+    /// account's others deleted. IAM's key calls can take a moment to know
+    /// an account just made: they're tried again until they do.
     pub fn bucket_credential(&self, bucket: &str) -> anyhow::Result<BTreeMap<String, Secret>> {
         check_bucket(bucket)?;
         let email = self.account_email(bucket)?;
@@ -132,7 +133,7 @@ impl Gcp {
         self.delete_keys(&email)?;
         let file = crate::cli::private_file("key.json", "")?;
         let path = file.path().display().to_string();
-        self.cli.run(&[
+        self.cli.on_new_account(&[
             "iam",
             "service-accounts",
             "keys",
@@ -178,16 +179,34 @@ impl Gcp {
         ] {
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
             match self.cli.run(&args) {
-                Err(err) if !gone(&err) => return Err(err),
+                Err(err) if !gone(&err) && !self.no_account(&email, &err) => return Err(err),
                 _ => {}
             }
         }
         Ok(())
     }
 
-    /// Deletes the keys made for service account `email`.
+    /// Whether `err` refused a call on service account `email` that the
+    /// project doesn't have: IAM refuses a deleted account as it refuses
+    /// a missing permission, so the project's accounts say which it is.
+    fn no_account(&self, email: &str, err: &anyhow::Error) -> bool {
+        crate::cli::unknown_account(&err.to_string())
+            && self
+                .cli
+                .json(&[
+                    "iam",
+                    "service-accounts",
+                    "list",
+                    &format!("--filter=email={email}"),
+                    "--format=json",
+                ])
+                .is_ok_and(|listed| listed.as_array().is_some_and(Vec::is_empty))
+    }
+
+    /// Deletes the keys made for service account `email`, once IAM's key
+    /// calls know it.
     fn delete_keys(&self, email: &str) -> anyhow::Result<()> {
-        let keys = self.cli.json(&[
+        let keys = self.cli.json_on_new_account(&[
             "iam",
             "service-accounts",
             "keys",

@@ -46,6 +46,13 @@ fn id_of(named: &str) -> anyhow::Result<String> {
             )));
         }
     }
+    // The agent on the machine this runs on, as a move names it: none
+    // without its settings here, never one a note or another machine has.
+    if place == Some("here") && !Settings::path_of(name).exists() {
+        return Err(link_format::refused(anyhow!(
+            "no agent named {name} on this machine: lnk agent list says where each agent is"
+        )));
+    }
     // One that moved from here, by its note, which keeps its ID while
     // where it went doesn't answer.
     if let Some(id) = moved::of_name(name)?

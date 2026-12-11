@@ -77,7 +77,7 @@ fn engine(program: &Path) -> bool {
 
 /// Chromium on PATH, or Playwright's.
 fn installed_chromium() -> Option<PathBuf> {
-    if let Some(program) = link_browser_tool::find_chromium() {
+    if let Ok(program) = link_browser_tool::find_chromium() {
         return Some(program);
     }
     let playwright = std::env::var_os("PLAYWRIGHT_BROWSERS_PATH")?;

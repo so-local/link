@@ -352,7 +352,15 @@ impl WayIn {
             },
         };
         self.owe(&firing.thread, &owed)?;
-        let accepted = link_connection_contract::ask_occurrence(&self.endpoint, &firing).await?;
+        // A teammate's message goes with its name on the team they share,
+        // shown for it and the address a reply takes, never its ID alone.
+        let name = match firing.from.split_once(':') {
+            Some(("agent", sender)) => self.terms.teammate_name(sender, &self.teams()),
+            _ => None,
+        };
+        let accepted =
+            link_connection_contract::ask_occurrence(&self.endpoint, &firing, name.as_deref())
+                .await?;
         Ok(Taken {
             thread: firing.thread,
             owed,

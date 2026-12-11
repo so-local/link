@@ -47,8 +47,14 @@ fn each_feature_has_one_id_read_back() {
         }
     }
     assert!(serde_json::from_str::<Feature>("\"teleport\"").is_err());
-    assert_eq!(Feature::CodeSearch.table(), "[tool.file] enabled");
-    assert_eq!(Feature::Images.table(), "[connections] images");
+    // What turns it off is one group of its switches.
+    for feature in Feature::ALL {
+        let off: Vec<&str> = feature.off().iter().map(|(key, _)| *key).collect();
+        assert!(
+            feature.switches().iter().any(|group| group.to_vec() == off),
+            "{feature:?}: {off:?}"
+        );
+    }
 }
 
 /// An agent with no `extends` has every feature but the repository's
@@ -142,8 +148,8 @@ fn a_spec_asking_a_harness_for_what_it_doesnt_honor_is_refused() {
         ..Contract::new(true)
     };
     let asks = resolved("[commands]\ncreate = true\n[instructions]\npersona = \"me.md\"\n");
-    assert_eq!(stand_in.refused(&asks), Some(Feature::Commands));
-    assert_eq!(stand_in.refused(&resolved("")), None);
+    assert_eq!(stand_in.refused(&asks), set(&[Feature::Commands]));
+    assert!(stand_in.refused(&resolved("")).is_empty());
     let honors = Contract {
         features: Some(Honors::from([
             (Feature::Persona, Honor::Native),
@@ -151,7 +157,7 @@ fn a_spec_asking_a_harness_for_what_it_doesnt_honor_is_refused() {
         ])),
         ..Contract::new(true)
     };
-    assert_eq!(honors.refused(&asks), None);
+    assert!(honors.refused(&asks).is_empty());
 }
 
 /// An adapter before the list honors what its flags imply; a list
@@ -170,13 +176,13 @@ fn an_old_contract_keeps_its_meaning() {
         assert!(!honors.contains_key(&feature), "{feature:?}");
     }
     // Today's [instructions] stay its to take, and groups Link's.
-    assert_eq!(
-        old.refused(&resolved("[instructions]\npersona = \"me.md\"\n")),
-        None
+    assert!(
+        old.refused(&resolved("[instructions]\npersona = \"me.md\"\n"))
+            .is_empty()
     );
     assert_eq!(
         old.refused(&resolved("[commands]\ncreate = true\n")),
-        Some(Commands)
+        set(&[Commands])
     );
     let newer: Contract = serde_json::from_str(
         r#"{"version":1,"proxy":true,"features":{"lsp":"spec","teleport":"spec","persona":"somehow"}}"#,
@@ -185,4 +191,46 @@ fn an_old_contract_keeps_its_meaning() {
     assert_eq!(newer.honors(), Honors::from([(Lsp, Honor::Spec)]));
     let back: Contract = serde_json::from_str(&serde_json::to_string(&newer).unwrap()).unwrap();
     assert_eq!(back, newer);
+}
+
+/// Every feature a harness doesn't honor is refused at once, each with
+/// the keys of the agent's spec that keep it on and the word that turns
+/// each off: the narrowest, so turning off code search keeps reading
+/// files, and a connection's own key with `[connections]`'.
+#[test]
+fn each_refused_feature_names_what_turns_it_off() {
+    let plain = Contract {
+        features: Some(Honors::from([(Feature::FileRead, Honor::Native)])),
+        ..Contract::new(true)
+    };
+    let asks = resolved(
+        "[instructions]\nrepository = \"link\"\n[tool.file]\nenabled = true\n\
+         [connections]\nactivity = \"keep\"\n[connection.slack]\nimages = true\n",
+    );
+    let refused = plain.refused(&asks);
+    for feature in [
+        Feature::RepoInstructions,
+        Feature::CodeSearch,
+        Feature::Images,
+    ] {
+        assert!(refused.contains(&feature), "{feature:?}: {refused:?}");
+    }
+    assert_eq!(
+        Feature::RepoInstructions.kept_on(&asks),
+        [("instructions.repository".to_string(), "none")]
+    );
+    assert_eq!(
+        Feature::CodeSearch.kept_on(&asks),
+        [("tool.file.find".to_string(), "false")]
+    );
+    assert!(
+        Feature::Images
+            .kept_on(&asks)
+            .contains(&("connection.slack.images".to_string(), "false")),
+        "{:?}",
+        Feature::Images.kept_on(&asks)
+    );
+    // `off` turns activity off, as its words do.
+    let off = resolved("[connections]\nactivity = \"off\"\n");
+    assert!(!Feature::Activity.on(&off.spec));
 }

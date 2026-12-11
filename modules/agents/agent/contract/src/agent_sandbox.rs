@@ -5,7 +5,8 @@
 //!
 //! Its `[files]` names what the agent sees: a folder of Home (`work`), or
 //! of its own folder's instructions, skills or conversations, by name;
-//! `.` for all of Home, and in `read`, `"~"` for your whole home. Home
+//! `.` for all of Home, and in `read`, `"~"` for your whole home or
+//! `"~/Documents"` for one folder of it. Home
 //! itself it always reads. Laid out on a machine
 //! ([`AgentSandbox::resolve`]), those are folders there, so the file
 //! means the same after a move or a rename. Its `[teams.<team>]` names
@@ -74,6 +75,66 @@ pub fn check_tool(tool: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Whether `path`, a folder an agent's `[files]` names, is your own
+/// rather than its Home's: `"~"`, your whole home, a folder of it from
+/// `~` (`"~/Documents"`), or any folder by its absolute path
+/// (`"/srv/docs"`). A name of Home's is never one of these.
+pub fn of_your_home(path: &str) -> bool {
+    path == "~" || path.starts_with("~/")
+}
+
+/// Whether `path`, a folder the agent's sandbox file names, is your own
+/// rather than its Home's: [`of_your_home`]'s, or an absolute path
+/// (`"/srv/docs"`). Of the file as written, never of a spec laid out on
+/// a machine, where Home's own folders are absolute too.
+pub fn of_yours(path: &str) -> bool {
+    of_your_home(path) || path.starts_with('/')
+}
+
+/// An error unless `path`, a folder of your own an agent reads or writes
+/// (`how`: `"~/Documents"`, or `"/srv/docs"` by its absolute path), names
+/// one: each part a name, none `..`, and none in Link's own folders
+/// (`~/Link`, `~/.lnk`, or those parts anywhere in an absolute path),
+/// whose agents and settings no agent's grant reaches. Your whole home
+/// (`"~"`) may be read, never written.
+fn check_your_folder(path: &str, how: &str) -> anyhow::Result<()> {
+    let absolute = path.starts_with('/');
+    let Some(rest) = path.strip_prefix("~/").or(path.strip_prefix('/')) else {
+        ensure!(
+            path != "~" || how == "read",
+            "[files] {how} {:?}: write a folder of your home (\"~/Downloads\"), never all of it",
+            link_format::clean(path)
+        );
+        return Ok(());
+    };
+    let parts: Vec<&str> = rest.trim_end_matches('/').split('/').collect();
+    ensure!(
+        parts.iter().all(|part| !part.is_empty()
+            && *part != "."
+            && *part != ".."
+            && !part.chars().any(char::is_control)),
+        "[files] {how} {:?}: a folder of your home, from ~ (\"~/Documents\"), or its absolute \
+         path, with no . or .. in it",
+        link_format::clean(path)
+    );
+    let own = match absolute {
+        true => {
+            parts
+                .windows(2)
+                .any(|w| w[0] == "Link" && matches!(w[1], "Agents" | "Safe" | "Teams" | "Archive"))
+                || parts.contains(&".lnk")
+        }
+        false => matches!(parts.first(), Some(&"Link") | Some(&".lnk")),
+    };
+    ensure!(
+        !own,
+        "[files] {how} {:?}: Link's own folders hold agents' files and settings, which no \
+         agent's grant reaches",
+        link_format::clean(path)
+    );
+    Ok(())
+}
+
 impl TryFrom<Spec> for AgentSandbox {
     type Error = anyhow::Error;
 
@@ -138,6 +199,12 @@ impl AgentSandbox {
                 files.macos.is_none() && files.linux.is_none(),
                 "[files]: an agent's folders are the same on every OS"
             );
+            for read in files.read.iter().flatten() {
+                check_your_folder(read, "read")?;
+            }
+            for write in files.write.iter().flatten() {
+                check_your_folder(write, "write")?;
+            }
         }
         Folders {
             teams: BTreeMap::new(),
@@ -148,14 +215,6 @@ impl AgentSandbox {
             link_machine::machine::check_name(team).within(format!("[teams.{team}]"))?;
             folders.check(&format!("[teams.{team}]"))?;
         }
-        ensure!(
-            self.spec
-                .files
-                .iter()
-                .flat_map(|f| f.write.iter().flatten())
-                .all(|w| w != "~"),
-            "[files] write \"~\": an agent reads your home, never writes it whole"
-        );
         for os in [Os::Linux, Os::MacOs] {
             let spec = self.spec.on(os)?;
             if let Some(internet) = &spec.internet {
@@ -173,6 +232,16 @@ impl AgentSandbox {
             }
             for host in spec.lan.iter().flat_map(|l| l.hosts.iter().flatten()) {
                 link_sandbox_contract::net::check_lan(host)?;
+            }
+            // As its start reads them ([`link_sandbox_client`]'s confinement).
+            for host in spec
+                .browser
+                .iter()
+                .flat_map(|b| b.hosts.iter().flatten())
+                .filter(|h| *h != "*")
+            {
+                link_sandbox_contract::net::check_host(host)
+                    .map_err(|err| err.context("[browser] hosts"))?;
             }
             if let Some(localhost) = &spec.localhost {
                 if !localhost.models.as_ref().is_none_or(Vec::is_empty) {
@@ -209,16 +278,22 @@ impl AgentSandbox {
     }
 
     /// Its `[files]` as the folders of what the agent sees it writes and
-    /// only reads, `"~"` left out; its teams' beside them.
+    /// only reads, your home's left out ([`of_your_home`]); its teams'
+    /// beside them.
     pub fn folders(&self) -> Folders {
         let files = self.spec.files.clone().unwrap_or_default();
         Folders {
-            write: files.write.unwrap_or_default(),
+            write: files
+                .write
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|w| !of_yours(w))
+                .collect(),
             read: files
                 .read
                 .unwrap_or_default()
                 .into_iter()
-                .filter(|r| r != "~")
+                .filter(|r| !of_yours(r))
                 .collect(),
             teams: self.spec.teams.clone(),
         }
@@ -265,11 +340,36 @@ impl AgentSandbox {
             .any(|r| r == "~")
     }
 
+    /// The folders of your own it reads by name (`[files] read =
+    /// ["~/Documents"]` or an absolute path), as written; your whole home
+    /// (`"~"`) is [`AgentSandbox::reads_home`]'s.
+    pub fn your_folders(&self) -> Vec<String> {
+        self.spec
+            .files
+            .iter()
+            .flat_map(|f| f.read.iter().flatten())
+            .filter(|r| *r != "~" && of_yours(r))
+            .cloned()
+            .collect()
+    }
+
+    /// The folders of your own it writes by name (`[files] write =
+    /// ["~/Downloads"]` or an absolute path), as written.
+    pub fn your_written(&self) -> Vec<String> {
+        self.spec
+            .files
+            .iter()
+            .flat_map(|f| f.write.iter().flatten())
+            .filter(|w| of_yours(w))
+            .cloned()
+            .collect()
+    }
+
     /// The file, as kept: what it grants, and how to change it.
     pub fn text(&self, agent: &str) -> anyhow::Result<String> {
         Ok(format!(
             "# What {agent} may do on this machine, whichever harness runs it: a sandbox's spec,\n\
-             # its [files] the folders it sees (work, . for all of Home, ~ your home).\n\
+             # its [files] the folders it sees (work, . for all of Home, ~ your home, ~/Documents a folder of it).\n\
              # lnk agent show --permissions shows it; lnk agent permission add and deny change it.\n\n{}",
             link_spec::print_spec(&self.spec)?
         ))
@@ -325,6 +425,14 @@ impl AgentSandbox {
         let mut more = harness.files.clone().unwrap_or_default();
         if self.reads_home() {
             files.read.get_or_insert_default().push("~".into());
+        }
+        files
+            .read
+            .get_or_insert_default()
+            .extend(self.your_folders());
+        let written = self.your_written();
+        if !written.is_empty() {
+            files.write.get_or_insert_default().extend(written);
         }
         // A harness's folders are as it named them: absolute, or `~`.
         files.write = spec::union(&files.write, &more.write.take());
@@ -488,6 +596,72 @@ mod tests {
         read(
             "[network]\nmode = \"host\"\n[internet]\nhosts = [\"*\"]\n[localhost]\nports = [\"*\"]\n",
         );
+    }
+
+    /// A folder of your home, read beside the whole of its Home written,
+    /// is the file's to hold: it's no folder of Home, so `.` doesn't hold
+    /// it, and it's read where it is once laid out. Written, in Link's own
+    /// folders, or climbing out of your home, it's refused.
+    #[test]
+    fn a_folder_of_your_home_is_read() {
+        let sandbox = read("[files]\nwrite = [\".\", \"skills\"]\nread = [\"~/Documents\"]\n");
+        assert_eq!(sandbox.your_folders(), ["~/Documents"]);
+        assert!(sandbox.folders().read.is_empty());
+        assert!(sandbox.folders().held_by_whole().is_empty());
+        assert!(!sandbox.reads_home());
+        let folder = Folder::new(
+            Path::new("/a/main"),
+            std::path::Path::new("/nonexistent/data"),
+            None,
+        );
+        let spec = sandbox.resolve(&Spec::default(), &folder, Route::Direct);
+        let read = spec.files.unwrap().read.unwrap();
+        assert!(read.contains(&"~/Documents".to_string()), "{read:?}");
+        for refused in [
+            "[files]\nwrite = [\"~\"]\n",
+            "[files]\nwrite = [\"~/Link/Agents\"]\n",
+            "[files]\nread = [\"/srv/../etc\"]\n",
+            "[files]\nread = [\"/home/me/.lnk/safe\"]\n",
+            "[files]\nread = [\"~/Link/Agents\"]\n",
+            "[files]\nread = [\"~/.lnk\"]\n",
+            "[files]\nread = [\"~/../etc\"]\n",
+            "[files]\nread = [\"~/a//b\"]\n",
+        ] {
+            assert!(
+                AgentSandbox::parse(&format!("schema = 1\n{refused}")).is_err(),
+                "{refused}"
+            );
+        }
+    }
+
+    /// A folder of your own, by `~/` or its absolute path, may be written
+    /// and read beside the whole of Home written: it's no folder of Home,
+    /// so `.` doesn't hold it, nothing needs removing first, and the agent's
+    /// own folders keep working.
+    #[test]
+    fn a_folder_of_your_own_is_written_beside_the_whole_of_home() {
+        let sandbox = read(
+            "[files]\nwrite = [\".\", \"skills\", \"~/Downloads\", \"/srv/sort\"]\n\
+             read = [\"/srv/docs\", \"~/Documents\"]\n",
+        );
+        assert_eq!(sandbox.your_written(), ["~/Downloads", "/srv/sort"]);
+        assert_eq!(sandbox.your_folders(), ["/srv/docs", "~/Documents"]);
+        assert_eq!(sandbox.folders().write, [".", "skills"]);
+        assert!(sandbox.folders().read.is_empty());
+        assert!(sandbox.folders().held_by_whole().is_empty());
+        let folder = Folder::new(
+            Path::new("/a/main"),
+            std::path::Path::new("/nonexistent/data"),
+            None,
+        );
+        let files = sandbox
+            .resolve(&Spec::default(), &folder, Route::Direct)
+            .files
+            .unwrap();
+        let write = files.write.unwrap();
+        assert!(write.contains(&"~/Downloads".to_string()), "{write:?}");
+        assert!(write.contains(&"/srv/sort".to_string()), "{write:?}");
+        assert!(files.read.unwrap().contains(&"/srv/docs".to_string()));
     }
 
     /// Laid out on a machine: Home read, its folders written, a routed

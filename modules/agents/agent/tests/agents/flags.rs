@@ -60,3 +60,66 @@ fn a_starts_field_flags_are_lines_of_its_spec() {
         assert!(!out.status.success(), "{args:?}");
     }
 }
+
+/// A person who types `lnk agent --help` finds how to bring an agent in
+/// from another harness: the list names `migrate`, and its own help names
+/// the harnesses it brings in and the flag that removes the old install.
+#[test]
+fn the_help_names_migrate_its_harnesses_and_clean() {
+    let world = World::new("help-migrate");
+    let listed = ok(&world.lnk(&["--help"]));
+    assert!(listed.contains("migrate"), "{listed}");
+    let help = ok(&world.lnk(&["migrate", "--help"])).to_lowercase();
+    for named in [
+        "openclaw", "hermes", "deepseek", "--clean", "--from", "--to",
+    ] {
+        assert!(
+            help.contains(named),
+            "migrate --help doesn't name {named}: {help}"
+        );
+    }
+}
+
+/// Every `[window]` flag is its file key: a spec made of `--window.<key>
+/// <value>` alone and one made of the file's `<key> = <value>` print the
+/// same spec, so `--window.compact_at never` is `compact_at = "never"`
+/// and a number is a number, never a word.
+#[test]
+fn every_window_flag_is_its_file_key() {
+    let world = World::new("window-flags");
+    for (key, flag, file) in [
+        ("max", "8000", "8000"),
+        ("unknown", "4096", "4096"),
+        ("margin", "0.1", "0.1"),
+        ("answer", "0.2", "0.2"),
+        ("compact_at", "0.5", "0.5"),
+        ("compact_at", "never", "\"never\""),
+        ("save_notes", "true", "true"),
+        ("save_notes", "false", "false"),
+        ("past_price_jump", "true", "true"),
+    ] {
+        let path = world.home.join(format!("window-{key}.toml"));
+        std::fs::write(&path, format!("schema = 1\n[window]\n{key} = {file}\n")).unwrap();
+        let from_file = ok(&world.lnk(&[
+            "spec",
+            "show",
+            "--json",
+            "--spec",
+            &path.display().to_string(),
+        ]));
+        let from_flag =
+            ok(&world.lnk(&["spec", "show", "--json", &format!("--window.{key}"), flag]));
+        let (from_file, from_flag): (serde_json::Value, serde_json::Value) = (
+            serde_json::from_str(&from_file).unwrap(),
+            serde_json::from_str(&from_flag).unwrap(),
+        );
+        assert_eq!(
+            from_flag["window"], from_file["window"],
+            "--window.{key} {flag} against {key} = {file}"
+        );
+        assert!(
+            from_file["window"].get(key).is_some(),
+            "{key} = {file} printed nothing: {from_file}"
+        );
+    }
+}

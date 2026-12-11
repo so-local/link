@@ -75,8 +75,8 @@ impl Toolbox<'_> {
         let mut started = started.lock().await;
         let mut fresh = false;
         if matches!(*started, Started::Not) {
-            let starting = Session::start_new(&self.client, server, self.timeout);
-            *started = match tokio::time::timeout(self.timeout, starting).await {
+            let starting = Session::start_new(&self.client, server, self.limit);
+            *started = match tokio::time::timeout(self.limit, starting).await {
                 Ok(Ok(session)) => {
                     fresh = true;
                     let session = Arc::new(session);

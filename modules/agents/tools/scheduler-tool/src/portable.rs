@@ -134,6 +134,7 @@ pub fn install(store: &Store, definitions: &[Schedule], at: u64) -> anyhow::Resu
                 answer,
                 due,
                 cron: None,
+                zone: None,
                 hops: 1,
                 created: at,
                 tries: 0,

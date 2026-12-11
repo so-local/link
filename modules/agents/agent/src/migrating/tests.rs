@@ -51,7 +51,8 @@ fn rel(p: &str) -> Relative {
 /// An install is found by its home, each of its places there with its
 /// kind, relative to the home folder; the plan stops its service before
 /// copying the home once (its settings inside it go with it), adds each
-/// secret of its `.env`, and says what stays behind.
+/// secret of its `.env`, a bot's token among them, and says what stays
+/// behind.
 #[test]
 fn an_install_is_found_by_its_list_and_planned_step_by_step() {
     let home = link_test_kit::TempDir::new("migrating");
@@ -61,7 +62,7 @@ fn an_install_is_found_by_its_list_and_planned_step_by_step() {
     assert_eq!(found.agents.len(), 1);
     let own = found.own();
     assert_eq!(own.places.len(), 6);
-    let steps = plan(own, &home, true).unwrap();
+    let steps = plan(own, &home, true, &[]).unwrap();
     assert_eq!(
         steps,
         [
@@ -80,14 +81,18 @@ fn an_install_is_found_by_its_list_and_planned_step_by_step() {
             Step::Secret {
                 name: "BOT_TOKEN".into(),
             },
+            Step::Connection {
+                name: "TELEGRAM_BOT_TOKEN".into(),
+            },
         ]
     );
-    let words = words("otter", own, &steps, "main", &home.join("H"), &home).join("\n");
+    let words = words("otter", own, &steps, "main", &home.join("H"), &home, &[]).join("\n");
     for said in [
         "Making the agent main",
         "Leaving OTTER_KEY in the original's settings",
         "Stopping its own service",
         "Its telegram bot goes to Link's connection",
+        "Taking TELEGRAM_BOT_TOKEN out of the copy's settings",
         "auth.json, can't move",
         ".local/bin/otter stays where it is",
     ] {
@@ -115,8 +120,8 @@ fn stopping_the_original_service_names_the_command_that_turns_it_back_on() {
     install(&home);
     let found = find("otter", &otter(), &home, "501").unwrap();
     let own = found.own();
-    let steps = plan(own, &home, true).unwrap();
-    let words = words("otter", own, &steps, "main", &home.join("H"), &home);
+    let steps = plan(own, &home, true, &[]).unwrap();
+    let words = words("otter", own, &steps, "main", &home.join("H"), &home, &[]);
     let said = words
         .iter()
         .find(|w| w.contains("otter.service"))
@@ -147,8 +152,8 @@ fn agents_sharing_a_home_are_each_planned() {
     let found = find("otter", &claw(), &home, "501").unwrap();
     let names: Vec<_> = found.agents.iter().map(|a| a.name.as_deref()).collect();
     assert_eq!(names, [None, Some("work")]);
-    let own = plan(&found.agents[0], &home, true).unwrap();
-    let work = plan(&found.agents[1], &home, false).unwrap();
+    let own = plan(&found.agents[0], &home, true, &[]).unwrap();
+    let work = plan(&found.agents[1], &home, false, &[]).unwrap();
     assert!(matches!(&own[2], Step::Copy { leaving, .. }
         if *leaving == [rel(".otter/agents/work"), rel(".otter/workspace-work")]));
     assert_eq!(
@@ -185,6 +190,7 @@ fn agents_sharing_a_home_are_each_planned() {
         "work",
         &home.join("H"),
         &home,
+        &[],
     )
     .join("\n");
     assert!(
@@ -211,7 +217,7 @@ fn a_profile_is_an_agent_of_its_own() {
     assert_eq!(found.agents[0].leaving, [rel(".otter/profiles/kit")]);
     let kit = &found.agents[1];
     assert_eq!(kit.name.as_deref(), Some("kit"));
-    let steps = plan(kit, &home, false).unwrap();
+    let steps = plan(kit, &home, false, &[]).unwrap();
     assert_eq!(
         steps,
         [
@@ -416,8 +422,8 @@ fn a_hosted_models_key_is_each_agents_model_key() {
         std::fs::create_dir_all(home.join(".otter").join(dir)).unwrap();
     }
     let found = find("otter", &claw(), &home, "501").unwrap();
-    let own = plan(&found.agents[0], &home, true).unwrap();
-    let work = plan(&found.agents[1], &home, false).unwrap();
+    let own = plan(&found.agents[0], &home, true, &[]).unwrap();
+    let work = plan(&found.agents[1], &home, false, &[]).unwrap();
     let secrets = |steps: &[Step]| -> Vec<Step> {
         steps
             .iter()
@@ -442,6 +448,7 @@ fn a_hosted_models_key_is_each_agents_model_key() {
         "main",
         &home.join("H"),
         &home,
+        &[],
     )
     .join("\n");
     for line in [
@@ -451,4 +458,45 @@ fn a_hosted_models_key_is_each_agents_model_key() {
     ] {
         assert!(said.contains(line), "{line}: {said}");
     }
+}
+
+/// A store of the harness's own holds keys alone: a stored key Link knows
+/// no name of becomes the agent's model key where its value is a hosted
+/// model's, a second is left as the first's, and what's no key is left
+/// unknown, each after the `.env`'s.
+#[test]
+fn a_stored_key_is_a_model_key_by_its_value() {
+    let secret = |v: &str| link_secretive::Secret::new(v.to_string());
+    let env = [("SEARCH_KEY".to_string(), secret("s-1"))];
+    let stored = [
+        ("LNK_MODEL_CREDENTIAL".to_string(), secret("sk-ant-k1")),
+        ("SECOND".to_string(), secret("sk-ant-k2")),
+        ("TOKEN".to_string(), secret("plain")),
+    ];
+    let made = variables::made_with(&env, &stored);
+    assert_eq!(
+        made,
+        [
+            ("SEARCH_KEY".to_string(), Made::Left(Why::Unknown)),
+            (
+                "LNK_MODEL_CREDENTIAL".to_string(),
+                Made::Model {
+                    provider: "anthropic".into()
+                }
+            ),
+            (
+                "SECOND".to_string(),
+                Made::Left(Why::SecondModel {
+                    first: "LNK_MODEL_CREDENTIAL".into()
+                })
+            ),
+            ("TOKEN".to_string(), Made::Left(Why::Unknown)),
+        ]
+    );
+    // A .env's variable of no name Link knows stays unknown, key or not.
+    let env = [("LNK_MODEL_CREDENTIAL".to_string(), secret("sk-ant-k1"))];
+    assert_eq!(
+        variables::made(&env),
+        [("LNK_MODEL_CREDENTIAL".to_string(), Made::Left(Why::Unknown))]
+    );
 }

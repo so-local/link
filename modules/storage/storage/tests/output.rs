@@ -27,6 +27,37 @@ fn no_clouds_is_a_list_that_says_how_to_make_one() {
     assert_eq!(said(&json.stdout).trim(), "[]");
 }
 
+/// A cloud account connected for boxes (`lnk cloud connect gcp`) holds
+/// no storage until `lnk storage create` makes it: the empty list names
+/// that account and the one command, never "no clouds are connected".
+#[test]
+fn a_connected_cloud_account_with_no_storage_names_the_step_that_makes_it() {
+    let home = TempDir::new("storage-connected");
+    let lnk = home.join("lnk");
+    write_program(
+        &lnk,
+        "#!/bin/sh\n[ \"$*\" = 'cloud list --json' ] || exit 1\n\
+         echo '[{\"name\": \"gcp\", \"kind\": \"gcp\"}, {\"name\": \"work\", \"kind\": \"aws\"}]'\n",
+    )
+    .unwrap();
+    let program = std::env::var_os("LNK_TEST_STORAGE_PROGRAM")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_lnk-storage").into());
+    let out = env::command(program, &home)
+        .env("LNK_EXE", &lnk)
+        .arg("list")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", said(&out.stderr));
+    let (stdout, stderr) = (said(&out.stdout), said(&out.stderr));
+    assert!(!stdout.contains("No clouds are connected"), "{stdout}");
+    assert!(stdout.contains("gcp"), "{stdout}");
+    assert!(stderr.contains("lnk storage create gcp"), "{stderr}");
+    assert!(
+        stderr.contains("lnk storage create aws --cloud work"),
+        "{stderr}"
+    );
+}
+
 /// Each bucket is listed by its ID, `bucket:<id>`, beside its name; a
 /// file with a bucket that has none is refused, naming how to fix it.
 #[test]

@@ -277,17 +277,23 @@ impl Incoming {
             &tail,
             &settings.box_of(&name),
         )?;
+        // Its workspace where its spec names one (`[run] files`), a home's
+        // folder in this machine's home: its files land there.
+        if let Some(files) = self
+            .manifest
+            .spec
+            .as_deref()
+            .and_then(|text| link_agent_spec::parse(text).ok())
+            .and_then(|spec| spec.run?.files)
+        {
+            settings.files = Some(crate::transfer::workspace_here(&files));
+        }
         let files = settings.files();
         crate::layout::lay_out(settings)?;
         let incoming_home = self.staging.join("files");
         std::fs::create_dir_all(&incoming_home)?;
         if incoming_home.is_dir() {
-            settings.id = Some(crate::settings::ids::workload(self.manifest.agent.id())?);
-            settings.service =
-                service_after(self.manifest.agent.service.as_deref(), &settings.service);
-            if let Some(owner) = &self.manifest.agent.owner {
-                settings.owner = Some(owner.clone());
-            }
+            take_settings(settings, &self.manifest)?;
             if let Some(spec) = &self.manifest.spec {
                 link_files::create_private_dir(&crate::settings::config_of(&settings.name))?;
                 crate::settings::configuration::write_behavior(settings, spec)?;
@@ -317,11 +323,7 @@ impl Incoming {
             &state_of,
             |connection| crate::bridge::state(&agent, connection),
         )?;
-        settings.id = Some(crate::settings::ids::workload(self.manifest.agent.id())?);
-        settings.service = service_after(self.manifest.agent.service.as_deref(), &settings.service);
-        if let Some(owner) = &self.manifest.agent.owner {
-            settings.owner = Some(owner.clone());
-        }
+        take_settings(settings, &self.manifest)?;
         settings.harness = Some(name);
         settings.connections = connected;
         if let Some(spec) = &self.manifest.spec {
@@ -365,6 +367,19 @@ pub(super) fn remove_staging(staging: &Path) {
     }
     writable(staging);
     let _ = std::fs::remove_dir_all(staging);
+}
+
+/// What of `manifest`'s settings `settings`, the agent's here, take: its
+/// ID, its service, its owner, and its memory engine, so memory serves it
+/// here as it did where it came from.
+pub(super) fn take_settings(settings: &mut Settings, manifest: &Manifest) -> anyhow::Result<()> {
+    settings.id = Some(crate::settings::ids::workload(manifest.agent.id())?);
+    settings.service = service_after(manifest.agent.service.as_deref(), &settings.service);
+    if let Some(owner) = &manifest.agent.owner {
+        settings.owner = Some(owner.clone());
+    }
+    settings.memory = manifest.memory.clone();
+    Ok(())
 }
 
 /// The service an arriving agent acts as: the one its stream names, or,

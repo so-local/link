@@ -84,7 +84,16 @@ OpenClaw's extra skills folders.
 
 What those two files hold besides, unless it's still OpenClaw's
 template, and the workspace's skills come into your agent's folder
-wherever it has none.
+wherever it has none. The agent's name, kind and look in `IDENTITY.md`
+are part of its persona, so they go back into `SOUL.md`'s block alone.
+
+#### Your Files in Its Workspace
+
+OpenClaw works in its workspace, where every other harness works in
+your agent's files folder. So a switch away copies the files you keep in
+the workspace into the files folder, wherever it has none. OpenClaw's
+own files there stay: the ones it reads who the agent is from, its
+memory, its skills and its state.
 
 ### Its state, over ASP
 
@@ -96,7 +105,7 @@ cannot reconstruct native session state. The import reports this limit.
 
 #### Other State
 
-OpenClaw gives and takes its `SOUL.md`, `AGENTS.md`, skills and memory.
+OpenClaw gives and takes its `SOUL.md`, `IDENTITY.md`, `AGENTS.md`, skills and memory.
 It also gives the MCP servers you added to its settings, but not those
 Link added, so a switch names each one the next harness won't use.
 

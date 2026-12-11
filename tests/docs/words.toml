@@ -62,6 +62,11 @@ say = "interoperability, or the adapters"
 not = ["interop"]
 why = "\"Interop\" is a folder's name, not a word: a reader who never met it can't guess it, so prose spells it out"
 
+[[word]]
+say = "`~/Link` and `~/.lnk`, the two folders Link keeps"
+not = ["Home locator", "a moved Home", "live in Home", "in Home's", "remain in Hidden", "Home's identity"]
+why = "\"Home\" and \"Hidden\" name no location: Link keeps what's yours in `~/Link` and what it needs in `~/.lnk`"
+
 # The IAM Model's Words Retired: what IAM's pages never say, each phrase
 # in its retired sense alone, so a word that stays in another sense
 # ("public key", "assign", "a role someone is assigned") still reads.

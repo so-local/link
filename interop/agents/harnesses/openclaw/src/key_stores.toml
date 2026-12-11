@@ -1,0 +1,25 @@
+# Where OpenClaw keeps its auth profiles in its databases, read once into
+# `key_stores::Layout`. Each store is one JSON value ({version, profiles},
+# the shape auth-profiles.json held) in one cell: `table`'s `value`
+# column, in the row whose `key` column is `row`. `database` is a path in
+# OpenClaw's home, or with `each_agent` in each agent's folder
+# (agents/<agent>).
+
+# The shared store, every agent's that keeps none of its own: where its
+# onboarding writes the key it's given.
+[[store]]
+database = "state/openclaw.sqlite"
+each_agent = false
+table = "config_machine_state"
+key = "state_key"
+value = "value_json"
+row = "authProfiles.store"
+
+# An agent's own store.
+[[store]]
+database = "agent/openclaw-agent.sqlite"
+each_agent = true
+table = "auth_profile_store"
+key = "store_key"
+value = "store_json"
+row = "primary"

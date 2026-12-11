@@ -153,6 +153,40 @@ pub(super) fn reachable(out: &mut Out, name: Option<&str>) -> anyhow::Result<Str
     Ok(ip)
 }
 
+/// After SSH couldn't reach cloud box `name`: refused, saying so in one
+/// line, when its cloud says it's gone (deleted there, outside Link), and
+/// kept as gone, so what asks next finds it so without another try;
+/// nothing when its cloud still has it, or can't be asked.
+pub(super) fn refuse_gone(name: &str) -> anyhow::Result<()> {
+    let Some(mut machine) = Boxes::load()?.get(name).cloned() else {
+        return Ok(());
+    };
+    if machine.id.is_empty() || link_box::machine::is_here(name) {
+        return Ok(());
+    }
+    let state = call(&machine, "state").ok().and_then(|reply| reply.state);
+    if state.as_deref() != Some(link_cloud_contract::GONE) {
+        return Ok(());
+    }
+    machine.seen(link_cloud_contract::GONE.into(), None);
+    keep(&machine)?;
+    Err(gone(name))
+}
+
+/// Box `name` can't be reached: its cloud no longer has it.
+fn gone(name: &str) -> anyhow::Error {
+    let shown = Name::new("box", name);
+    said(
+        Report::error(sentence!(
+            "Couldn't reach {}: its cloud no longer has it.",
+            &shown
+        ))
+        .why(prose!("It was deleted in its cloud, outside Link."))
+        .next(cmd!("lnk box delete {}", &shown), "forget it here")
+        .exit(Exit::Usage),
+    )
+}
+
 /// Starts box `name` again; its address, once it takes SSH.
 pub(super) fn restart(out: &mut Out, name: &str) -> anyhow::Result<String> {
     if link_box::machine::is_here(name) {
@@ -265,6 +299,7 @@ fn address(machine: &Machine) -> anyhow::Result<String> {
             "Its cloud took the spot machine back; starting it says when its cloud starts it again itself."
         ))),
         (_, "stopped") => Err(stopped(prose!("It was stopped, not removed."))),
+        (_, state) if state == link_cloud_contract::GONE => Err(gone(&machine.name)),
         (Some(ip), _) => Ok(ip.clone()),
         (None, _) => Err(said(
             Report::error(sentence!(

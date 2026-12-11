@@ -16,6 +16,7 @@
 "interop/agents/harnesses/codex/src/main.rs" = "Codex's own config.toml, in its format"
 "interop/agents/harnesses/deepseek/src/main.rs" = "dsh's settings patch, in its format, handed to dsh as an argument"
 "interop/agents/harnesses/deepseek/src/standalone.rs" = "dsh's model patch outside Link, in its format, handed to dsh as an argument"
+"interop/agents/harnesses/deepseek/src/stored.rs" = "dsh's own store of keys in a copy of an install, in its format"
 "interop/agents/harnesses/openclaw/src/standalone.rs" = "OpenClaw's own config file outside Link, in its format"
 "modules/agents/harnesses/portability/conformance/src/kit.rs" = "the stand-in harness program its conformance tests run, with the model in its script"
 "modules/agents/harnesses/link/src/store/files.rs" = "a turn's lease, which never outlives the turn"

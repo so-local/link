@@ -1,6 +1,9 @@
 schema = 1
 title = "Researcher"
 description = "A research agent that searches the web and writes cited reports"
+job = "Research"
+needs = ["Anthropic", "Search key"]
+picture = "Agents/researcher/agent/picture.svg"
 
 [map]
 "link.agents" = "Agents"

@@ -12,7 +12,7 @@ use link_format::{
 };
 
 use crate::granting::restart_with;
-use crate::launching::up;
+use crate::launching::up_on;
 use crate::model::{first_run, set_fallback};
 use crate::{absolute, moving, tools};
 
@@ -69,7 +69,7 @@ pub(crate) async fn start(
     let run = spec.spec.run.clone().unwrap_or_default();
     agent.awake = !(starting.let_sleep || run.let_sleep.unwrap_or(false));
     if let Some(files) = run.files {
-        agent.files = Some(absolute(files)?);
+        agent.files = Some(absolute(link_agent::transfer::workspace_here(&files))?);
     }
     // Its programs found where yours are: the folders of your `PATH`.
     agent.programs = link_agent::programs::caller();
@@ -96,14 +96,13 @@ pub(crate) async fn start(
     };
     let before = model_of(agent);
     let first = agent.model.is_none();
-    // The model it thinks with: the one `--model.default` names, or the
-    // supplied spec's for an agent that has none yet.
-    let wanted = starting.given(&["model", "default"]).or_else(|| {
-        supplied
-            .as_ref()
-            .filter(|_| !had_model)
-            .and_then(|(own, _)| own.model.as_ref()?.default.clone())
-    });
+    // The model it thinks with: the one `--model.default` names, or for
+    // an agent that has none yet, the supplied spec's, else its own's (a
+    // readymade team's member names one).
+    let own = agent.own_spec()?;
+    let wanted = starting
+        .given(&["model", "default"])
+        .or_else(|| model_default(had_model, supplied.as_ref().map(|(s, _)| s), own.as_ref()));
     first_run(out, agent, wanted, Some(&spec)).await?;
     set_fallback(out, agent)?;
     if let Some(note) = agent.check_files()? {
@@ -128,6 +127,9 @@ pub(crate) async fn start(
         sandbox_file::initialize(&agent.name)?;
     }
     tools::offer(out, agent, first)?;
+    // What its sandbox file names that this machine hasn't defined, such
+    // as web for an agent just imported.
+    tools::provide(out, agent)?;
     agent.save()?;
     // Its environment, set up natively the first time, and its services
     // started with it: in the agent's sandboxes, or directly as it runs.
@@ -153,7 +155,14 @@ pub(crate) async fn start(
         )));
     }
     let name = agent.harness().to_string();
-    up(out, agent, &name, starting.foreground).await
+    up_on(
+        out,
+        agent,
+        &name,
+        starting.foreground,
+        starting.machine.as_deref(),
+    )
+    .await
 }
 
 /// The complete agent command, including hooks and harness installation, runs in the guest.
@@ -340,6 +349,21 @@ pub(crate) fn supplied(
     Ok(Some((spec, "its field flags".into())))
 }
 
+/// The model a start chooses for an agent unasked, when it has none yet
+/// (`had_model` false): the supplied spec's `[model] default`, else its
+/// own spec's, as an imported archive's member names one.
+fn model_default(
+    had_model: bool,
+    supplied: Option<&link_agent_spec::Spec>,
+    own: Option<&link_agent_spec::Spec>,
+) -> Option<String> {
+    if had_model {
+        return None;
+    }
+    let default = |spec: &link_agent_spec::Spec| spec.model.as_ref()?.default.clone();
+    supplied.and_then(default).or_else(|| own.and_then(default))
+}
+
 /// A new agent's own spec: Link's defaults, which its owner edits from
 /// there (`lnk agent spec show`).
 fn keep_defaults(agent: &mut Settings) -> anyhow::Result<()> {
@@ -412,6 +436,98 @@ pub(crate) async fn new(
     let done = started?;
     retired?;
     Ok(done)
+}
+
+/// `lnk agent create <name> --from <agent>`: another agent here, made from
+/// one of the agents Local Link makes, its archive read from their
+/// release, checked against the release's signature and imported under
+/// `name`, then started as an imported agent is.
+pub(crate) async fn new_from(
+    out: &mut Out,
+    name: &str,
+    from: &str,
+    harness: Option<String>,
+    starting: &Starting,
+) -> Result<Done, Report> {
+    use link_agent::released::{self, Agents, Holds};
+    link_agent::settings::check_new_name("agents", name)?;
+    let shown = Name::new("agent", name);
+    if Settings::path_of(name).exists() {
+        return Err(Report::error(sentence!(
+            "There is an agent named {} here already.",
+            &shown
+        ))
+        .exit(Exit::Usage)
+        .next(cmd!("lnk agent start --agent {}", &shown), "start it"));
+    }
+    let agents = Agents::latest().await?;
+    if !agents.has(from) {
+        return Err(Report::error(sentence!(
+            "Local Link makes no agent named {}.",
+            Name::new("agent", from)
+        ))
+        .why(prose!(
+            "The latest release holds {}.",
+            agents.names().join(", ")
+        ))
+        .exit(Exit::Usage)
+        .next(
+            cmd!("lnk agent create {} --from <agent>", &shown),
+            "start from one of them",
+        ));
+    }
+    let roots = link_archive::Roots::here()?;
+    let staging = roots.staging();
+    link_files::create_private_dir(&staging).within(format!("creating {}", staging.display()))?;
+    let dir = staging.join(link_files::layout::temporary_name());
+    link_files::create_private_dir(&dir).within(format!("creating {}", dir.display()))?;
+    let imported = async {
+        let archive = agents.save(from, &dir).await?;
+        match released::holds(&archive, from)? {
+            Holds::Agent => released::import(&archive, from, name).map(Some),
+            Holds::Team | Holds::Neither => Ok(None),
+        }
+    }
+    .await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let Some(imported) = imported? else {
+        return Err(Report::error(sentence!(
+            "{} is a team of agents, imported whole.",
+            Name::new("team", from)
+        ))
+        .exit(Exit::Usage)
+        .next(
+            cmd!(
+                "lnk archive import {}",
+                released::Released::get().asset(from)
+            ),
+            "import the team from its archive",
+        ));
+    };
+    out.block(Note(sentence!(
+        "A new agent, {}, made from {}.",
+        &shown,
+        Name::new("agent", from)
+    )));
+    let mut agent = Settings::resolve(Some(&imported.name))?;
+    // Its archive chose its tools: none are offered on top.
+    agent.tools_offered = true;
+    if let Some(harness) = harness {
+        Adapter::find_or_add(&harness)?;
+        agent.harness = Some(harness);
+        agent.save()?;
+    }
+    // Made, then refused its start: it's listed and stopped, and the report
+    // says what starts it.
+    start(out, &mut agent, starting).await.map_err(|report| {
+        match Settings::path_of(name).exists() {
+            true => report.next(
+                cmd!("lnk agent start --agent {}", &shown),
+                "start it, once it can",
+            ),
+            false => report,
+        }
+    })
 }
 
 /// Retires the IDs a create reserved for `agent` when its settings were
@@ -533,7 +649,9 @@ pub(crate) fn new_hosted(
 }
 
 /// `lnk agent create --on <box>`: the same, run on the box (`lnk box run`),
-/// its questions asked there. It runs `create` there.
+/// its questions asked there. It runs `create` there, handed this
+/// computer's model key on its input ([`crate::model::answered::to_hand`]),
+/// and is then reached from here by its name, as an agent moved there is.
 pub(crate) fn new_on(
     out: &mut Out,
     on: &str,
@@ -570,15 +688,18 @@ pub(crate) fn new_on(
             "move it once made",
         ));
     }
+    let key = crate::model::answered::to_hand(
+        out,
+        name,
+        starting.given(&["model", "default"]).as_deref(),
+    )?;
     moving::machines::ready_box(on, false, harness)?;
     let mut args: Vec<std::ffi::OsString> = ["box", "run", on, "--", "agent", "create", name]
         .map(Into::into)
         .to_vec();
-    if let Some(harness) = harness {
-        args.extend(["--harness".into(), harness.into()]);
-    }
-    // The spec's field flags, given there as here: a spec file is this
-    // machine's, refused above.
+    // The spec's field flags, given there as here, `--harness` among
+    // them (`--harness.name`): a spec file is this machine's, refused
+    // above.
     args.extend(starting.fields.args());
     if starting.no_sandbox {
         args.push("--no-sandbox".into());
@@ -589,14 +710,32 @@ pub(crate) fn new_on(
     if yes {
         args.push("--yes".into());
     }
+    if key.is_some() {
+        args.push("--key-on-stdin".into());
+    }
+    // Its summary names the box as this computer does, never "this
+    // computer", which the box is to itself.
+    args.extend(["--machine".into(), on.into()]);
     let mut run = link_core::lnk();
     run.args(&args);
-    // Never this machine's key: the box asks for its own.
+    // The key goes on the box's input alone, never in its environment.
     for var in settings::key_vars() {
         run.env_remove(var);
     }
+    if key.is_some() {
+        run.stdin(std::process::Stdio::piped());
+    }
     out.hand_over();
-    let status = run.status().within("running lnk box run")?;
+    let mut child = run.spawn().within("running lnk box run")?;
+    if let (Some(key), Some(mut stdin)) = (&key, child.stdin.take()) {
+        use std::io::Write;
+        stdin
+            .write_all(key.expose().as_bytes())
+            .and_then(|()| stdin.write_all(b"\n"))
+            // Not a refusal: writing to a program Link just started failed.
+            .within("handing the key to lnk box run")?;
+    }
+    let status = child.wait().within("running lnk box run")?;
     // Failed there: this command's failure, with the box's words, so it
     // has a record here for `lnk issue create`.
     if !status.success() {
@@ -606,11 +745,43 @@ pub(crate) fn new_on(
         )
         .into());
     }
+    // Where it is, as a move notes it: its ID is the box's to say, which
+    // the list learns when it next asks.
+    let to = crate::moved::Place {
+        name: on.to_string(),
+        ..Default::default()
+    };
+    crate::moved::Note::new(None, name, to).save()?;
     Ok(Done::shown())
 }
 
 #[cfg(test)]
 mod tests {
+    /// An agent with no model yet starts on the model its own spec names
+    /// (a readymade team's member), unasked; the supplied spec's comes
+    /// first, and an agent with a model keeps it.
+    #[test]
+    fn a_start_takes_its_own_specs_model_unasked() {
+        let spec = |model: &str| -> link_agent_spec::Spec {
+            toml::from_str(&format!("[model]\ndefault = \"{model}\"\n")).unwrap()
+        };
+        let own = spec("local/qa-standin");
+        let supplied = spec("anthropic/claude-haiku-5-5");
+        assert_eq!(
+            super::model_default(false, None, Some(&own)).as_deref(),
+            Some("local/qa-standin")
+        );
+        assert_eq!(
+            super::model_default(false, Some(&supplied), Some(&own)).as_deref(),
+            Some("anthropic/claude-haiku-5-5")
+        );
+        assert_eq!(super::model_default(true, None, Some(&own)), None);
+        assert_eq!(
+            super::model_default(false, None, Some(&link_agent_spec::Spec::default())),
+            None
+        );
+    }
+
     /// An agent's inputs in a guest go in a folder `mktemp -d` made new,
     /// read back as one: never a path named after the agent, nor one
     /// that ends a shell's quotes.

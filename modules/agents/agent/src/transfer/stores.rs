@@ -29,11 +29,7 @@ impl Stores {
         for collection in collections::CARRIED {
             let place = places.of(collection);
             let store: Box<dyn Store> = if place == link_store_contract::storage::FILE {
-                Box::new(link_store_contract::store::file::Folder::at(
-                    &folder.agent,
-                    &folder.data,
-                    &agent.id,
-                )?)
+                Box::new(on_file(&folder, collection, &agent.id)?)
             } else {
                 let dir = folder.state(Collection::Conversations);
                 link_files::create_private_dir(&dir)?;
@@ -59,6 +55,26 @@ impl Stores {
     }
     pub(super) fn kept(&self) -> Kept<'_> {
         Kept::new(self.agent.clone(), |c| &*self.stores[&c])
+    }
+}
+
+/// The file driver's store of `collection` for agent `id`: the agent's
+/// own folders, but for its schedule, the folder the scheduler keeps
+/// whole (`folder.of(Schedule)`, its `--state`), whose own `schedule/`
+/// holds the jobs and the day's count, as `lnk-scheduler-tool` keeps them
+/// there. Read anywhere else, a move would carry no job and land none
+/// the scheduler at the other end reads.
+pub(super) fn on_file(
+    folder: &link_agent_contract::folder::Folder,
+    collection: Collection,
+    id: &str,
+) -> anyhow::Result<link_store_contract::store::file::Folder> {
+    match collection {
+        Collection::Schedule => {
+            let state = folder.of(Collection::Schedule);
+            link_store_contract::store::file::Folder::at(&state, &state, id)
+        }
+        _ => link_store_contract::store::file::Folder::at(&folder.agent, &folder.data, id),
     }
 }
 

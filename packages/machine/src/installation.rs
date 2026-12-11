@@ -122,6 +122,48 @@ mod tests {
     }
 
     #[test]
+    fn many_first_runs_at_once_agree_on_one_identity() {
+        let root = link_test_kit::TempDir::under(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("target"),
+            "identity-many",
+        );
+        let path = root.join(FILE);
+        if !link_test_kit::gate::settings(&path) {
+            return;
+        }
+        const RUNS: usize = 8;
+        let starting = std::sync::Barrier::new(RUNS);
+        let identities: Vec<Installation> = std::thread::scope(|scope| {
+            let runs: Vec<_> = (0..RUNS)
+                .map(|n| {
+                    let (starting, path) = (&starting, &path);
+                    scope.spawn(move || {
+                        starting.wait();
+                        read_or_make(path, || {
+                            Ok(Installation {
+                                id: format!("{n:012}"),
+                                name: "other".into(),
+                            })
+                        })
+                        .unwrap()
+                    })
+                })
+                .collect();
+            runs.into_iter().map(|run| run.join().unwrap()).collect()
+        });
+        assert!(
+            identities.iter().all(|one| *one == identities[0]),
+            "{identities:?}"
+        );
+        assert_eq!(
+            link_files::saved::read_optional::<Installation>(&path)
+                .unwrap()
+                .unwrap(),
+            identities[0]
+        );
+    }
+
+    #[test]
     fn a_installation_is_made_once() {
         let dir = link_test_kit::TempDir::under(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("target"),

@@ -74,6 +74,17 @@ fn live_chat_and_one_message_have_distinct_commands() {
     assert_eq!(one.thread().unwrap(), "link:main");
     let selected = Chat::of(&parsed(&["chat", "start", "--chat", "work"])).unwrap();
     assert_eq!(selected.thread().unwrap(), "link:work");
+    // The chat as `chat list` and `chat start` print it names it too.
+    let printed = Chat::of(&parsed(&[
+        "chat",
+        "send",
+        "--chat",
+        "link:work",
+        "--message",
+        "hi",
+    ]))
+    .unwrap();
+    assert_eq!(printed.thread().unwrap(), "link:work");
     // Only a live chat continuing a named one needs it to exist: a
     // message in a new name starts that conversation.
     assert!(selected.existing);

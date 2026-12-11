@@ -76,10 +76,11 @@ written, and a file changed meanwhile is refused.
 
 ### Modules Stopped First
 
-Before any file changes, [`lnk upgrade`](../../../../../../../docs/more/modules/guide.md#upgrade) stops what each module runs, as
+Before any file changes, [`lnk upgrade`](../../../../../../../docs/more/modules/guide.md#upgrade) has each installed module stop what it runs, as
 [`lnk module remove`](../../../../../../../docs/more/modules/guide.md#add-or-remove-a-module) stops it, so no program of the older release reads
 or writes a file as it changes, and says what stopped for you to start
-again. A module that can't stop stops the upgrade's changes, with
+again. The older release's own programs stop, so stopping needs nothing
+of the new release. A module that can't stop stops the upgrade, with
 nothing changed.
 
 ### Writer Locks
@@ -260,8 +261,8 @@ those transfers by asking every program for a plan with none first.
 
 ### `transfer`
 
-The program runs each of its transfers, through the journal, once the
-release is in place and before any program converts a file.
+The program runs each of its transfers, through the journal, after your
+yes and before any program converts a file.
 
 ### `convert`
 
@@ -279,6 +280,13 @@ program asked to write by an asker stating no version refuses.
 ### Order
 
 [`lnk upgrade` downloads and checks the release](../../../../../../../docs/more/modules/guide.md#upgrade), asks for every plan,
-and shows the changes once with what it installs. Once
-the release is in place, every program runs its transfers, then every
-program its conversions.
+and shows the changes once with what it installs. After the yes, every
+program runs its transfers, then every program its conversions, from the
+folder it was downloaded to, and only then is the release put in place.
+
+### Put Back
+
+Before anything changes, `lnk upgrade` keeps a copy of each file the plan
+writes, the journal among them when a transfer runs, and of each program
+the release replaces. A step that fails after the yes puts each back, so
+the older release and every file are as they were.

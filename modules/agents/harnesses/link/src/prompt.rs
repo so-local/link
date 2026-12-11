@@ -570,6 +570,13 @@ pub fn environment(environment: Option<&Environment>, folder: &Folder) -> String
     for name in own {
         text.push_str(&line(name));
     }
+    // Chat carries only text, so a file reaches the owner by its path.
+    text.push_str(&format!(
+        "\nChat carries only text. To give your owner a file you made, keep it in your files \
+         and tell them its full path. An image or document a tool answers with is saved for \
+         them in {}, and the tool's answer names its file.\n",
+        folder.agent.join(crate::store::EXPORTS).display()
+    ));
     let commands = environment
         .map(|e| e.commands.as_slice())
         .unwrap_or_default();
@@ -590,6 +597,11 @@ pub fn environment(environment: Option<&Environment>, folder: &Folder) -> String
             code("run")
         )),
     }
+    // Called only from a program `run` starts: with no `run`, unnamed.
+    let sealed = environment.map(|e| e.sealed.as_slice()).unwrap_or_default();
+    if !sealed.is_empty() && !commands.is_empty() {
+        text.push_str(&sealed_section(sealed));
+    }
     for team in environment.map(|e| e.teams.as_slice()).unwrap_or_default() {
         text.push_str(&team_section(team, folders.teams.get(&team.name)));
     }
@@ -606,6 +618,27 @@ pub fn environment(environment: Option<&Environment>, folder: &Folder) -> String
         text.push_str(
             "\nEach message starts with when it came, its connection and who's speaking.\n",
         );
+    }
+    text
+}
+
+/// How the agent's programs call each sealed secret its owner gave it:
+/// at its address on the proxy with its header, never at the host
+/// straight, which gets nothing.
+fn sealed_section(sealed: &[link_harness_contract::harness::SealedSecret]) -> String {
+    let mut text = String::from(
+        "\nYour owner gave you secrets you never see. Link adds each one to a request your \
+         program makes at its address, in place of https://<host>, with the header below. \
+         A request straight to the host, or from the browser, goes without it:\n",
+    );
+    for secret in sealed {
+        text.push_str(&format!(
+            "- {} for {}: {} with {}\n",
+            secret.name,
+            secret.host,
+            code(format!("$LNK_SEALED_{}_URL/<path>", secret.name)),
+            code(format!("{}: {}", secret.header, secret.value))
+        ));
     }
     text
 }

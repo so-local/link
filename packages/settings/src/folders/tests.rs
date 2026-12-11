@@ -98,6 +98,37 @@ fn many_commands_finding_a_fresh_folder_at_once_agree_on_its_marker() {
     assert_eq!(names.len(), 1, "only the marker: {names:?}");
 }
 
+/// A Link folder moved under a folder others may write is refused for
+/// that folder, as untrusted, never said to have no marker, which is
+/// there: the cause the next command would say anyway.
+#[test]
+fn pointing_through_a_folder_others_write_says_so_not_that_no_marker_is_there() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = home("shared-parent");
+    std::fs::create_dir(home.join("Link")).unwrap();
+    find_in(&home, &home.join(".lnk")).unwrap();
+    if !link_test_kit::gate::settings(&Home::Marker.at(&home.join("Link"))) {
+        return;
+    }
+    let shared = home.join("Roomier");
+    std::fs::create_dir(&shared).unwrap();
+    // Group-writable: a folder others write.
+    let mode = std::fs::metadata(&shared).unwrap().permissions().mode();
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(mode | 0o020)).unwrap();
+    std::fs::rename(home.join("Link"), shared.join("Link")).unwrap();
+    let refused = point_in(&home, &home.join(".lnk"), &shared.join("Link")).unwrap_err();
+    let said = format!("{refused:#}");
+    assert!(!said.contains("isn't a Link folder"), "{said}");
+    assert!(
+        refused
+            .chain()
+            .any(|e| e.downcast_ref::<link_files::fs::Untrusted>().is_some()),
+        "{said}"
+    );
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(mode & !0o022)).unwrap();
+    point_in(&home, &home.join(".lnk"), &shared.join("Link")).unwrap();
+}
+
 #[test]
 fn a_moved_folder_is_lost_until_pointed_at_then_found_by_its_relative_place() {
     let home = home("moved");

@@ -10,6 +10,16 @@ use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 
 pub(crate) fn shown(agent: &Settings, instructions: bool) -> anyhow::Result<forms::Shown> {
+    shown_with(agent, instructions, false)
+}
+
+/// [`shown`], with `permissions` what the agent may do beyond its
+/// harness's home, here, as `lnk agent show --permissions` lists it.
+fn shown_with(
+    agent: &Settings,
+    instructions: bool,
+    permissions: bool,
+) -> anyhow::Result<forms::Shown> {
     let spec = agent.spec()?;
     let model = agent.model.as_ref();
     let opinions = spec.model_for(model.map_or("", |model| model.provider.as_str()));
@@ -24,21 +34,45 @@ pub(crate) fn shown(agent: &Settings, instructions: bool) -> anyhow::Result<form
         } else {
             None
         },
+        permissions: permissions.then(|| permitted(agent)).transpose()?,
+    })
+}
+
+/// What `agent` may do beyond its harness's home, here: its own grants
+/// and its harness's, read, never changed.
+fn permitted(agent: &Settings) -> anyhow::Result<forms::Permissions> {
+    let sandbox = link_agent::sandbox_file::load(&agent.name)?;
+    let grants = link_agent::grants::Grants::load(agent.harness())?;
+    Ok(forms::Permissions {
+        sandbox: agent.sandbox,
+        grants: crate::permissions::layers(&sandbox, &grants)
+            .into_iter()
+            .map(|granted| forms::Grant {
+                grant: granted.flag,
+                yours: granted.yours,
+                harness: granted.harness,
+                beyond_defaults: granted.beyond,
+            })
+            .collect(),
     })
 }
 pub(crate) fn context(agent: &Settings, action: &str, args: Value) -> anyhow::Result<Value> {
     let args = args.as_object().within("arguments must be an object")?;
     if action == "show" {
         ensure!(
-            args.keys().all(|k| k == "instructions"),
+            args.keys()
+                .all(|k| k == "instructions" || k == "permissions"),
             "unknown show argument"
         );
-        let instructions = args
-            .get("instructions")
-            .map(|v| v.as_bool().within("instructions must be boolean"))
-            .transpose()?
-            .unwrap_or(false);
-        return Ok(serde_json::to_value(shown(agent, instructions)?)?);
+        let flag = |name: &str| -> anyhow::Result<bool> {
+            Ok(args
+                .get(name)
+                .map(|v| v.as_bool().within(format!("{name} must be boolean")))
+                .transpose()?
+                .unwrap_or(false))
+        };
+        let shown = shown_with(agent, flag("instructions")?, flag("permissions")?)?;
+        return Ok(serde_json::to_value(shown)?);
     }
     ensure!(args.is_empty(), "this read takes no arguments");
     Ok(match action {
@@ -105,6 +139,14 @@ pub(crate) fn context(agent: &Settings, action: &str, args: Value) -> anyhow::Re
     })
 }
 fn message(args: Value, meta: &Value) -> anyhow::Result<forms::Send> {
+    message_of(args, meta).map_err(|err| match err.downcast::<Refused>() {
+        Ok(refused) => refused.into(),
+        Err(err) => Refused(format!("{err:#}")).into(),
+    })
+}
+
+/// [`message`], its errors as they're found.
+fn message_of(args: Value, meta: &Value) -> anyhow::Result<forms::Send> {
     let mut args = args
         .as_object()
         .within("arguments must be an object")?
@@ -173,12 +215,34 @@ fn owner_places(carried: Vec<String>) -> Vec<String> {
         .collect()
 }
 
+/// Where a send to the owner that names no connection goes.
+#[derive(Debug, PartialEq)]
+enum OwnerChat<'a> {
+    /// The conversation it was called in, a chat with the owner on this
+    /// connection (`link:main`, `telegram:42`).
+    Here(&'a str),
+    /// The owner's terminal ([`link_agent::chat::TERMINAL`]): the call
+    /// came from a conversation that names no connection, a teammate's
+    /// (`agent-<ID>`, `team-<ID>`) or a subagent's (`task-<ID>`), where
+    /// the owner reads nothing.
+    Terminal,
+}
+
+/// Where a send to the owner from conversation `thread`, naming no
+/// connection, reaches them.
+fn owner_chat(thread: &str) -> OwnerChat<'_> {
+    match thread.split_once(':') {
+        Some((connection, _)) => OwnerChat::Here(connection),
+        None => OwnerChat::Terminal,
+    }
+}
+
 /// What the `send` tool says of `connection`: where the owner can be
 /// messaged as it's listed. A connection connected later is taken too, as
 /// each send checks [`reachable`] again.
 fn places(agent: &Settings) -> String {
     format!(
-        "For to=owner: where to message them, one of {}. cli is their terminal on this computer (lnk agent chat), where it waits until they open it. Omit to answer here.",
+        "For to=owner: where to message them, one of {}. cli is their terminal on this computer (lnk agent chat), where it waits until they open it. Omit to answer here when this is a chat with them, else on cli.",
         reachable(agent).join(", ")
     )
 }
@@ -203,19 +267,30 @@ async fn send(agent: &Settings, args: Value, meta: Value) -> anyhow::Result<Valu
                 crate::bridge::send_connection(&current, connection, &request.message)?;
                 connection == link_agent::chat::TERMINAL
             }
-            None => {
-                crate::bridge::send_owner(&current, &request.thread, &request.message)?;
-                link_agent::chat::is_link(&request.thread)
-            }
+            None => match owner_chat(&request.thread) {
+                OwnerChat::Here(connection) => {
+                    crate::bridge::send_owner(&current, &request.thread, &request.message)?;
+                    connection == link_agent::chat::CONNECTION
+                }
+                OwnerChat::Terminal => {
+                    crate::bridge::send_connection(
+                        &current,
+                        link_agent::chat::TERMINAL,
+                        &request.message,
+                    )?;
+                    true
+                }
+            },
         };
         if let Some(from) = meta["link.local/from"]
             .as_str()
             .filter(|from| from.starts_with("schedule:"))
         {
-            let connection = request
-                .connection
-                .as_deref()
-                .unwrap_or_else(|| request.thread.split(':').next().unwrap_or_default());
+            let connection = match (&request.connection, owner_chat(&request.thread)) {
+                (Some(connection), _) => connection.as_str(),
+                (None, OwnerChat::Here(connection)) => connection,
+                (None, OwnerChat::Terminal) => link_agent::chat::TERMINAL,
+            };
             crate::bridge::sent_in_schedule(&current, &request.thread, from, connection)?;
         }
         return Ok(serde_json::to_value(forms::Sent {
@@ -227,10 +302,13 @@ async fn send(agent: &Settings, args: Value, meta: Value) -> anyhow::Result<Valu
             }],
         })?);
     }
-    ensure!(
-        request.connection.is_none(),
-        "connection selects where to message the owner, not a teammate"
-    );
+    if request.connection.is_some() {
+        return Err(Refused(format!(
+            "Not sent: connection selects where to message your owner, never a teammate. Send to {} again without it.",
+            request.to
+        ))
+        .into());
+    }
     // A teammate is reached through its scheduler, whose caps stop two
     // that keep answering each other: with none, say so and how to add it.
     let peer = crate::namespaces::file(agent, "agent-peer");
@@ -256,6 +334,35 @@ async fn send(agent: &Settings, args: Value, meta: Value) -> anyhow::Result<Valu
     )?)
 }
 
+/// `show`, as the agent's tools offer it (`agent__show`): what this agent
+/// runs, and with `permissions` what it may do beyond its harness's home.
+fn offered_show() -> Value {
+    json!({"name":"show","description":"What this agent runs: its name, harness and model; with instructions, the prompt its model gets; with permissions, what it may do beyond its harness's home here (its folders, hosts and programs), read-only and its own alone","inputSchema":{"type":"object","properties":{"instructions":{"type":"boolean"},"permissions":{"type":"boolean"}},"additionalProperties":false}})
+}
+
+/// The tools the agent context service offers `agent`: a sandboxed agent
+/// is not offered the question tool, and asks its questions in chat.
+fn offered_tools(agent: &Settings) -> Value {
+    let mut tools = json!({"tools":[{"name":"memory_show","description":"The notes this agent keeps","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},{"name":"tool_list","description":"The action namespaces granted to this agent","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},{"name":"send","description":"Send a message to the owner here or on another connected service, or to a teammate by name","inputSchema":{"type":"object","properties":{"to":{"type":"string"},"connection":{"type":"string","description":places(agent)},"message":{"type":"string","maxLength":16384}},"required":["to","message"],"additionalProperties":false}}]});
+    tools["tools"]
+        .as_array_mut()
+        .expect("tools array")
+        .insert(0, offered_show());
+    // A sandboxed harness attaches no work binding to its calls, so a
+    // question could never be authenticated: it asks in chat instead.
+    if !agent.sandbox {
+        tools["tools"]
+            .as_array_mut()
+            .expect("tools array")
+            .push(crate::question_mcp::offered());
+    }
+    tools["tools"]
+        .as_array_mut()
+        .expect("tools array")
+        .extend(crate::interaction_mcp::offered());
+    tools
+}
+
 pub(crate) async fn serve(name: Option<&str>, identity: &str) -> anyhow::Result<()> {
     let agent = Settings::resolve_without_keys(name)?;
     ensure!(agent.key() == identity, "agent context identity changed");
@@ -276,18 +383,7 @@ pub(crate) async fn serve(name: Option<&str>, identity: &str) -> anyhow::Result<
             Some("initialize") => Ok(
                 json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"agent-context","version":env!("CARGO_PKG_VERSION")}}),
             ),
-            Some("tools/list") => {
-                let mut tools = json!({"tools":[{"name":"show","description":"What this agent runs","inputSchema":{"type":"object","properties":{"instructions":{"type":"boolean"}},"additionalProperties":false}},{"name":"memory_show","description":"The notes this agent keeps","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},{"name":"tool_list","description":"The action namespaces granted to this agent","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},{"name":"send","description":"Send a message to the owner here or on another connected service, or to a teammate by name","inputSchema":{"type":"object","properties":{"to":{"type":"string"},"connection":{"type":"string","description":places(&agent)},"message":{"type":"string","maxLength":16384}},"required":["to","message"],"additionalProperties":false}}]});
-                tools["tools"]
-                    .as_array_mut()
-                    .expect("tools array")
-                    .push(crate::question_mcp::offered());
-                tools["tools"]
-                    .as_array_mut()
-                    .expect("tools array")
-                    .extend(crate::interaction_mcp::offered());
-                Ok(tools)
-            }
+            Some("tools/list") => Ok(offered_tools(&agent)),
             Some("tools/call") => {
                 let action = message["params"]["name"].as_str().unwrap_or_default();
                 let args = message["params"]
@@ -332,10 +428,20 @@ pub(crate) async fn serve(name: Option<&str>, identity: &str) -> anyhow::Result<
         let reply = match answer {
             Ok(answer) => json!({"jsonrpc":"2.0","id":id,"result":answer}),
             Err(err) => {
-                let message = err
-                    .downcast_ref::<Refused>()
-                    .map_or("context input was refused", |refused| refused.0.as_str());
-                json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":message}})
+                // Its input refused, by the reason it's told; anything
+                // else failed in Link, said as it did (never "refused",
+                // which would send the model to change what it sent).
+                let (code, message) = match err.downcast_ref::<Refused>() {
+                    Some(refused) => (-32602, refused.0.clone()),
+                    None => (
+                        -32603,
+                        format!(
+                            "it failed in Link, not for what you sent: {}",
+                            link_format::clean(&format!("{err:#}"))
+                        ),
+                    ),
+                };
+                json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
             }
         };
         let bytes = serde_json::to_vec(&reply)?;
@@ -357,6 +463,124 @@ pub(crate) async fn serve(name: Option<&str>, identity: &str) -> anyhow::Result<
 mod tests {
     use super::*;
 
+    fn names(agent: &Settings) -> Vec<String> {
+        offered_tools(agent)["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// A sandboxed agent's harness attaches no work binding to its calls,
+    /// so the question tool is left out and it asks in chat; an agent
+    /// running unsandboxed is offered it.
+    #[test]
+    fn a_sandboxed_agent_is_not_offered_the_question_tool() {
+        let mut agent = Settings::new("sandboxed-asks-in-chat");
+        agent.sandbox = true;
+        assert!(!names(&agent).contains(&"question_create".to_owned()));
+        agent.sandbox = false;
+        assert!(names(&agent).contains(&"question_create".to_owned()));
+    }
+
+    /// An agent reads its own sandbox permissions through `agent__show`:
+    /// its tool offers `permissions`, and the answer lists what its owner
+    /// granted it, as `lnk agent show --permissions` does.
+    #[test]
+    fn an_agent_reads_its_own_permissions_through_show() {
+        let offered = offered_show();
+        assert_eq!(
+            offered["inputSchema"]["properties"]["permissions"]["type"], "boolean",
+            "{offered}"
+        );
+        let agent = Settings::new("reads-own-permissions");
+        let granted = link_agent::sandbox_file::Sandbox::parse(
+            "schema = 1\n[internet]\nhosts = [\"api.example.com\"]\n",
+        )
+        .unwrap();
+        link_agent::sandbox_file::save(&agent.name, &granted).unwrap();
+        let answer = context(&agent, "show", json!({"permissions": true})).unwrap();
+        let permissions = &answer["permissions"];
+        assert_eq!(permissions["sandbox"], true, "{answer}");
+        let grants = permissions["grants"].as_array().expect("grants");
+        assert!(
+            grants.iter().any(|grant| grant["grant"]
+                .as_str()
+                .is_some_and(|flag| flag.contains("api.example.com"))
+                && grant["yours"] == true),
+            "{answer}"
+        );
+        // Without asking, the answer stays as it was.
+        let plain = context(&agent, "show", json!({})).unwrap();
+        assert!(plain.get("permissions").is_none(), "{plain}");
+    }
+
+    /// `agent__show` reads the calling agent alone: it takes no name, so
+    /// no agent reads another's permissions through it.
+    #[test]
+    fn show_refuses_to_name_another_agent() {
+        let offered = offered_show();
+        let properties = offered["inputSchema"]["properties"].as_object().unwrap();
+        assert!(!properties.contains_key("name") && !properties.contains_key("agent"));
+        assert_eq!(offered["inputSchema"]["additionalProperties"], false);
+        let agent = Settings::new("reads-only-its-own");
+        for args in [
+            json!({"permissions": true, "name": "other"}),
+            json!({"permissions": true, "agent": "other"}),
+        ] {
+            assert!(context(&agent, "show", args.clone()).is_err(), "{args}");
+        }
+    }
+
+    /// Nothing an agent calls changes its permissions: neither its own
+    /// context service nor Link MCP offers `agent permission add` or
+    /// `remove`, or any harness permission's change, as a tool.
+    #[test]
+    fn no_agent_tool_changes_permissions() {
+        let changes: Vec<_> = link_agent_contract::actions()
+            .into_iter()
+            .filter(|(path, _)| {
+                path.contains("permission") && (path.ends_with("add") || path.ends_with("remove"))
+            })
+            .collect();
+        assert_eq!(
+            changes.len(),
+            4,
+            "{:?}",
+            changes.iter().map(|(p, _)| p).collect::<Vec<_>>()
+        );
+        for (path, action) in changes {
+            assert!(
+                !action.allows(
+                    link_agent_contract::action_registry::Caller::Agent,
+                    link_agent_contract::action_registry::Surface::Tool,
+                ),
+                "{path} is an agent's tool"
+            );
+        }
+        let agent = Settings::new("changes-nothing");
+        for action in ["permission_add", "permission_remove", "permissions"] {
+            assert!(context(&agent, action, json!({})).is_err(), "{action}");
+        }
+    }
+
+    /// A send to the owner naming no connection answers in an owner's
+    /// chat it was called in, and reaches their terminal from a
+    /// teammate's or a subagent's conversation, which names none.
+    #[test]
+    fn the_owner_is_answered_on_their_terminal_from_a_teammates_conversation() {
+        assert_eq!(owner_chat("link:main"), OwnerChat::Here("link"));
+        assert_eq!(owner_chat("telegram:42"), OwnerChat::Here("telegram"));
+        for thread in [
+            "agent-a1b2c3d4e5f6",
+            "team-t4m9q2x7k1ab",
+            "task-a1b2c3d4e5f6",
+        ] {
+            assert_eq!(owner_chat(thread), OwnerChat::Terminal, "{thread}");
+        }
+    }
+
     #[test]
     fn the_owner_is_reached_on_their_terminal_and_each_connection_carried() {
         assert_eq!(owner_places(Vec::new()), ["cli"]);
@@ -369,6 +593,32 @@ mod tests {
             refused.downcast_ref::<Refused>().unwrap().0,
             "slack is not connected"
         );
+    }
+
+    /// A send's input it can't take is told to the model by its reason,
+    /// as its own to change, never a bare "refused": no conversation, an
+    /// empty message, a recipient missing.
+    #[test]
+    fn a_sends_input_is_refused_by_its_reason() {
+        let thread = json!({"link.local/thread": "link:main"});
+        for (args, meta, why) in [
+            (
+                json!({"to": "cfo", "message": "hi"}),
+                json!({}),
+                "a conversation is required",
+            ),
+            (
+                json!({"to": "cfo", "message": " "}),
+                thread.clone(),
+                "message must be",
+            ),
+            (json!({"message": "hi"}), thread.clone(), "to"),
+        ] {
+            let err = message(args, &meta).unwrap_err();
+            let told = &err.downcast_ref::<Refused>().expect("told its reason").0;
+            assert!(told.contains(why), "{told}");
+        }
+        assert!(message(json!({"to": "cfo", "message": "hi"}), &thread).is_ok());
     }
 
     #[test]

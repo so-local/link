@@ -41,22 +41,11 @@ pub fn create(spec: Merged, here: &Path, note: &dyn Fn(String)) -> anyhow::Resul
 }
 
 fn make(spec: Merged, here: &Path, note: &dyn Fn(String)) -> anyhow::Result<Made> {
-    let sources: Vec<PathBuf> = if spec.fields.source.as_deref().unwrap_or_default().is_empty() {
-        vec![here.to_path_buf()]
-    } else {
-        spec.fields.source.clone().unwrap_or_default()
-    };
-    let sources = sources
-        .iter()
-        .map(|s| {
-            s.canonicalize()
-                .with_context(|| format!("no source {}", s.display()))
-        })
-        .collect::<anyhow::Result<Vec<_>>>()?;
+    let sources = workspaces(spec.fields.source.as_deref().unwrap_or_default(), here)?;
     let first = sources[0].clone();
     let public = sources
         .iter()
-        .find(|s| s.join("core/cli/install.sh").is_file())
+        .find(|s| s.join(crate::constants::INSTALLER).is_file())
         .cloned();
     if !spec.fields.from.as_deref().unwrap_or_default().is_empty() {
         return parts(&spec, &first, public.as_deref(), note);
@@ -268,7 +257,7 @@ fn make(spec: Merged, here: &Path, note: &dyn Fn(String)) -> anyhow::Result<Made
             // An unsigned part is programs alone: the job sealing the
             // parts packs the archives (`parts`).
             for folder in spec.fields.archives.as_deref().unwrap_or_default() {
-                let packed = pack_archives(folder, &dist, &host, &out)?;
+                let packed = pack_archives(folder, &dist, &host, &out, &version)?;
                 note(format!("Packed {} archives to seal with it", packed.len()));
             }
             note(format!("Sealing and signing as {}", signer.name));
@@ -386,6 +375,7 @@ fn pack_archives(
     dist: &Path,
     host: &str,
     out: &Path,
+    version: &str,
 ) -> anyhow::Result<Vec<String>> {
     let bin = out.join(format!("packing-{}", std::process::id()));
     let packed = (|| {
@@ -418,7 +408,7 @@ fn pack_archives(
         names.sort();
         ensure!(!names.is_empty(), "{} holds no archive", folder.display());
         let mut made = Vec::new();
-        for name in names {
+        for name in &names {
             let packed = format!("link-{name}.tar.gz");
             ensure!(
                 !dist.join(&packed).exists(),
@@ -430,7 +420,7 @@ fn pack_archives(
                     "archive",
                     "export",
                     "--from",
-                    &folder.join(&name).to_string_lossy(),
+                    &folder.join(name).to_string_lossy(),
                     "--to",
                     &dist.join(&packed).to_string_lossy(),
                 ],
@@ -438,6 +428,7 @@ fn pack_archives(
             )?;
             made.push(packed);
         }
+        crate::index::write(folder, &names, dist, version)?;
         anyhow::Ok(made)
     })();
     let _ = std::fs::remove_dir_all(&bin);
@@ -514,7 +505,7 @@ fn parts(
     for folder in spec.fields.archives.as_deref().unwrap_or_default() {
         use link_actions::value::Words;
         let host = crate::cli::Target::here()?.word().to_string();
-        let packed = pack_archives(folder, &dist, &host, &out)?;
+        let packed = pack_archives(folder, &dist, &host, &out, &version)?;
         note(format!("Packed {} archives to seal with it", packed.len()));
     }
     let commit = run("git", &["rev-parse", "HEAD"], first)?
@@ -591,6 +582,56 @@ fn latest(out: &Path, dist: &Path) -> anyhow::Result<()> {
         std::fs::copy(dist.join(&name), latest.join(&name))?;
     }
     Ok(())
+}
+
+/// The workspaces a bundle's programs are found in: those `given`, else
+/// `here`, each made absolute. A folder that isn't a Cargo workspace is
+/// refused, naming the folder of Link's public source beneath it, if
+/// one is, and how to build from there.
+fn workspaces(given: &[PathBuf], here: &Path) -> anyhow::Result<Vec<PathBuf>> {
+    let defaulted = given.is_empty();
+    let sources = if defaulted {
+        vec![here.to_path_buf()]
+    } else {
+        given.to_vec()
+    };
+    let mut found = Vec::new();
+    for s in &sources {
+        let s = s
+            .canonicalize()
+            .with_context(|| format!("no source {}", s.display()))?;
+        if !s.join("Cargo.toml").is_file() {
+            let public = public_beneath(&s);
+            let fix = match (defaulted, &public) {
+                (true, Some(p)) => format!("run it there: cd {} && lnk bundle create", p.display()),
+                (true, None) => {
+                    "run it from that folder of your checkout, or name it with --source".to_string()
+                }
+                (false, Some(p)) => format!("name it with --source {}", p.display()),
+                (false, None) => "name that folder of your checkout with --source".to_string(),
+            };
+            return Err(link_format::refused(anyhow::anyhow!(
+                "{} isn't a Cargo workspace: lnk bundle create builds from the root of Link's public source, the folder holding {}{}, so {fix}",
+                s.display(),
+                crate::constants::INSTALLER,
+                public.map_or_else(String::new, |p| format!(", here {}", p.display())),
+            )));
+        }
+        found.push(s);
+    }
+    Ok(found)
+}
+
+/// The folder directly in `dir` that is the root of Link's public source,
+/// if one is.
+fn public_beneath(dir: &Path) -> Option<PathBuf> {
+    let mut roots: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.join(crate::constants::INSTALLER).is_file())
+        .collect();
+    roots.sort();
+    roots.into_iter().next()
 }
 
 /// The worktree a staging or dev build compiles, one per checkout, kept
@@ -729,6 +770,35 @@ fn checkout(
 mod tests {
     use super::*;
 
+    /// Run from a checkout's root, one folder above Link's public source,
+    /// `create` once failed reading a `Cargo.toml` that isn't there. Its
+    /// refusal names the folder it builds from and how to run it there.
+    #[test]
+    fn a_folder_that_is_no_workspace_names_the_one_to_build_from() {
+        let dir = link_test_kit::temp::TempDir::new("bundle-checkout-root");
+        let root = dir.path().canonicalize().unwrap();
+        let public = root.join("public");
+        std::fs::create_dir_all(public.join("core/cli")).unwrap();
+        std::fs::write(public.join(crate::constants::INSTALLER), "").unwrap();
+        std::fs::write(public.join("Cargo.toml"), "[workspace]\n").unwrap();
+
+        let refused = format!("{:#}", workspaces(&[], &root).unwrap_err());
+        assert!(
+            refused.contains(&format!("{} isn't a Cargo workspace", root.display())),
+            "{refused}"
+        );
+        assert!(
+            refused.contains(&format!("cd {} && lnk bundle create", public.display())),
+            "{refused}"
+        );
+        let given = format!(
+            "{:#}",
+            workspaces(std::slice::from_ref(&root), &public).unwrap_err()
+        );
+        assert!(given.contains("--source"), "{given}");
+        assert_eq!(workspaces(&[], &public).unwrap(), vec![public]);
+    }
+
     #[test]
     fn archives_are_packed_into_the_bundle_before_its_seal() {
         let dir = link_test_kit::temp::TempDir::new("bundle-archives");
@@ -742,7 +812,24 @@ mod tests {
         ] {
             std::fs::create_dir_all(folder).unwrap();
         }
-        std::fs::write(archives.join("fitness-coach/archive.toml"), "schema = 1\n").unwrap();
+        std::fs::create_dir_all(archives.join("fitness-coach/Agents/fitness-coach/agent")).unwrap();
+        std::fs::write(
+            archives.join("fitness-coach/Agents/fitness-coach/agent/picture.svg"),
+            "<svg/>",
+        )
+        .unwrap();
+        std::fs::write(
+            archives.join("fitness-coach/archive.toml"),
+            "schema = 1\ntitle = \"Fitness Coach\"\njob = \"Health\"\n\
+             picture = \"Agents/fitness-coach/agent/picture.svg\"\n\
+             [map]\n\"link.agents\" = \"Agents\"\n\"link.agent-settings\" = \"Safe/Agents\"\n[\"agent.fitness-coach\"]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            archives.join(crate::constants::JOBS),
+            "jobs = [\"Health\"]\n",
+        )
+        .unwrap();
         let host = "x86_64-unknown-linux-musl";
         // A stand-in lnk that writes what `archive export --to` names, if
         // the bundle's other program for this host is beside it.
@@ -756,9 +843,17 @@ mod tests {
         for program in ["lnk", "lnk-archive"] {
             crate::compile::pack(&programs.join(program), program, host, &dist).unwrap();
         }
-        let packed = pack_archives(&archives, &dist, host, root).unwrap();
+        let packed = pack_archives(&archives, &dist, host, root, "0.4.0").unwrap();
         assert_eq!(packed, ["link-fitness-coach.tar.gz"]);
         assert!(dist.join("link-fitness-coach.tar.gz").is_file());
+        assert!(
+            dist.join(crate::constants::INDEX).is_file(),
+            "the index is beside it"
+        );
+        assert!(
+            dist.join("link-fitness-coach.svg").is_file(),
+            "and its picture"
+        );
         assert!(
             !dist.join("link-notes.tar.gz").exists(),
             "no archive.toml, no archive"
@@ -770,7 +865,8 @@ mod tests {
             .collect();
         assert!(left.is_empty(), "{left:?}");
         // One the bundle lacks the programs for is refused, packing nothing.
-        let refused = pack_archives(&archives, &dist, "aarch64-apple-darwin", root).unwrap_err();
+        let refused =
+            pack_archives(&archives, &dist, "aarch64-apple-darwin", root, "0.4.0").unwrap_err();
         assert!(refused.to_string().contains("can't pack"), "{refused}");
     }
 

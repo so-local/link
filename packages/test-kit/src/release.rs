@@ -48,17 +48,22 @@ fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures")
 }
 
-/// A release of `version` in `dir`, signed with the tests' key.
-fn release(dir: &Path, version: &str) {
+/// A release of `version` in `dir`, holding `assets` too (each a name
+/// and its bytes), signed with the tests' key.
+fn release(dir: &Path, version: &str, assets: &[(&str, &[u8])]) {
     std::fs::create_dir_all(dir).unwrap();
     std::fs::write(dir.join("install.sh"), INSTALL).unwrap();
     std::fs::write(dir.join("VERSION"), format!("{version}\n")).unwrap();
     for archive in ARCHIVES {
         std::fs::write(dir.join(archive), format!("{archive} of {version}\n")).unwrap();
     }
+    for (name, bytes) in assets {
+        std::fs::write(dir.join(name), bytes).unwrap();
+    }
     let sums = link_secretive::process::command("sha256sum")
         .args(["install.sh", "VERSION"])
         .args(ARCHIVES)
+        .args(assets.iter().map(|(name, _)| name))
         .current_dir(dir)
         .output()
         .unwrap();
@@ -83,13 +88,23 @@ fn release(dir: &Path, version: &str) {
 /// where `ssh-keygen`, which signs them, isn't installed
 /// ([`crate::gate::installed`]).
 pub fn serve(name: &str, versions: &[&str]) -> Option<Releases> {
+    serve_with(name, versions, &[])
+}
+
+/// [`serve`], each release holding `assets` too, each a name and its
+/// bytes, listed in its signed `SHA256SUMS`: an agent's archive, say.
+pub fn serve_with(name: &str, versions: &[&str], assets: &[(&str, &[u8])]) -> Option<Releases> {
     if !crate::gate::installed("ssh-keygen") {
         return None;
     }
     let dir = TempDir::new(&format!("box-release-{name}"));
-    release(&dir.join("latest/download"), env!("CARGO_PKG_VERSION"));
+    release(
+        &dir.join("latest/download"),
+        env!("CARGO_PKG_VERSION"),
+        assets,
+    );
     for version in versions {
-        release(&dir.join(format!("download/v{version}")), version);
+        release(&dir.join(format!("download/v{version}")), version, assets);
     }
     let signers = dir.join("signers");
     let public = std::fs::read_to_string(fixtures().join("test-release-key.pub")).unwrap();

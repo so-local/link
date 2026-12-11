@@ -376,20 +376,12 @@ impl Server {
                 tool.name,
                 answer["error"]
             );
-            results.push((kind, answer["result"].clone()));
+            results.push((kind.clone(), answer["result"].clone()));
         }
         if results.len() == 1 {
             return Ok(results.remove(0).1);
         }
-        let mut content = Vec::new();
-        let mut combined = serde_json::Map::new();
-        let mut failed = false;
-        for (kind, result) in results {
-            failed |= result["isError"].as_bool().unwrap_or(false);
-            combined.insert(kind.clone(), result.clone());
-            content.push(json!({"type": "text", "text": format!("{kind}:\n{}", serde_json::to_string(&result)?)}));
-        }
-        Ok(json!({"content": content, "structuredContent":{"results":combined}, "isError": failed}))
+        Ok(joined(results))
     }
 
     async fn answer(&self, message: &Value) -> anyhow::Result<Value> {
@@ -513,10 +505,60 @@ pub async fn serve(file: &Path, by: super::By) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A broadcast's one answer: what each target answered, its typed copy
+/// (`structuredContent`) else its text, under its kind, so the answer holds
+/// no tool result inside another. Its text says each kind's text in turn.
+fn joined(results: Vec<(String, Value)>) -> Value {
+    let mut content = Vec::new();
+    let mut combined = serde_json::Map::new();
+    let mut failed = false;
+    for (kind, result) in results {
+        failed |= result["isError"].as_bool().unwrap_or(false);
+        let text = result["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|part| part["type"] == "text")
+            .filter_map(|part| part["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let said = match result
+            .get("structuredContent")
+            .filter(|typed| !typed.is_null())
+        {
+            Some(typed) => typed.clone(),
+            None => json!(text),
+        };
+        content.push(json!({"type": "text", "text": format!("{kind}:\n{text}")}));
+        combined.insert(kind, said);
+    }
+    json!({"content": content, "structuredContent": {"results": combined}, "isError": failed})
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use link_sandbox_client::namespace::{Action, Target};
+
+    /// A broadcast joins what each target answered, never its envelope:
+    /// a typed copy as it is, else its text.
+    #[test]
+    fn a_broadcast_joins_each_answer_never_a_tool_result_in_another() {
+        let run = json!({"content": [{"type": "text", "text": "r1 exit 0"}],
+            "structuredContent": {"commands": [{"id": "r1"}]}});
+        let schedule = json!({"content": [{"type": "text", "text": "no jobs"}]});
+        let joined = joined(vec![("run".into(), run), ("schedule".into(), schedule)]);
+        assert_eq!(
+            joined["structuredContent"],
+            json!({"results": {"run": {"commands": [{"id": "r1"}]}, "schedule": "no jobs"}})
+        );
+        assert_eq!(
+            joined["content"],
+            json!([{"type": "text", "text": "run:\nr1 exit 0"},
+                {"type": "text", "text": "schedule:\nno jobs"}])
+        );
+        assert_eq!(joined["isError"], false);
+    }
     #[test]
     fn question_schema_preserves_nested_validation_at_the_namespace_boundary() {
         let schema = serde_json::to_value(link_interactions::QuestionProposal::schema()).unwrap();

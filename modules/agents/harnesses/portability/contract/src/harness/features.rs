@@ -193,12 +193,65 @@ impl Feature {
         }
     }
 
-    /// Its first key, as a spec's table and key (`[tool.file] find`):
-    /// how a refusal names where to turn it off.
-    pub fn table(self) -> String {
-        let key = self.switches()[0][0];
-        let (table, key) = key.rsplit_once('.').unwrap_or(("", key));
-        format!("[{table}] {key}")
+    /// The keys that turn it off, each with the word that does: one
+    /// group of [`Feature::switches`], the one that turns off it alone
+    /// where there is one (`tool.file.find`, not all of `tool.file`). How
+    /// a refusal names the flags or commands that turn it off.
+    pub fn off(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Self::RepoInstructions => &[("instructions.repository", "none")],
+            Self::Persona => &[
+                ("instructions.persona", "none"),
+                ("instructions.owner", "none"),
+            ],
+            Self::Skills => &[("instructions.skills", "none")],
+            Self::Commands => &[
+                ("commands.help", "false"),
+                ("commands.status", "false"),
+                ("commands.create", "false"),
+                ("commands.stop", "false"),
+                ("commands.model", "false"),
+                ("commands.write", "false"),
+                ("commands.resume", "false"),
+                ("commands.fork", "false"),
+                ("commands.rename", "false"),
+                ("commands.export", "false"),
+                ("commands.queue", "false"),
+                ("commands.steer", "false"),
+                ("commands.compact", "false"),
+                ("commands.ask", "false"),
+                ("commands.skills", "false"),
+                ("commands.verbose", "false"),
+            ],
+            Self::Goals => &[("commands.goal", "false")],
+            Self::ModelFallback => &[("model.fallback", "false")],
+            Self::Images => &[("connections.images", "false")],
+            Self::Attachments => &[("connections.documents", "false")],
+            Self::Voice => &[("connections.voice", "false")],
+            Self::Groups => &[("connections.groups", "never")],
+            Self::Streaming => &[("connections.stream", "false")],
+            Self::Activity => &[("connections.activity", "off")],
+            Self::Subagents | Self::Schedules | Self::Proactive => {
+                &[("tool.scheduler.enabled", "false")]
+            }
+            Self::Shell => &[("tool.run.enabled", "false")],
+            Self::FileRead | Self::FileEdit => &[("tool.file.enabled", "false")],
+            Self::CodeSearch => &[("tool.file.find", "false")],
+            Self::Diffs => &[("tool.file.diffs", "false")],
+            Self::Lsp => &[("tool.code.enabled", "false")],
+        }
+    }
+
+    /// The keys of `resolved`, an agent's union, that keep it on, each
+    /// dotted as its flag (`tool.file.find`, `connection.slack.images`)
+    /// with the word that turns it off: [`Feature::off`]'s keys the spec
+    /// turns on.
+    pub fn kept_on(self, resolved: &Resolved) -> Vec<(String, &'static str)> {
+        let spec = toml::Value::try_from(&resolved.spec).unwrap_or(toml::Value::Boolean(false));
+        self.off()
+            .iter()
+            .flat_map(|(key, word)| on_at(&spec, key).into_iter().map(move |at| (at, *word)))
+            .collect()
     }
 
     /// Whether `spec`, an agent's union, turns it on.
@@ -319,25 +372,47 @@ impl super::Contract {
         self.features.clone().unwrap_or_else(|| of_flags(self))
     }
 
-    /// The first feature `resolved`, an agent's spec, chose to turn on
-    /// ([`Feature::chosen`]) that it doesn't honor: Link refuses
-    /// to start the agent on it, naming the feature.
-    pub fn refused(&self, resolved: &Resolved) -> Option<Feature> {
+    /// Every feature `resolved`, an agent's spec, chose to turn on
+    /// ([`Feature::chosen`]) that it doesn't honor: Link refuses to start
+    /// the agent on it, naming them all at once.
+    pub fn refused(&self, resolved: &Resolved) -> BTreeSet<Feature> {
         let honors = self.honors();
         Feature::chosen(resolved)
             .into_iter()
-            .find(|feature| !honors.contains_key(feature))
+            .filter(|feature| !honors.contains_key(feature))
+            .collect()
     }
 }
 
-/// Whether a spec's value turns a feature on: anything but none, never
-/// and false.
+/// Whether a spec's value turns a feature on: anything but none, never,
+/// off (`[connections] activity`) and false.
 fn is_on(value: &toml::Value) -> bool {
     match value {
         toml::Value::Boolean(on) => *on,
-        toml::Value::String(word) => !matches!(word.as_str(), "none" | "never" | ""),
+        toml::Value::String(word) => !matches!(word.as_str(), "none" | "never" | "off" | ""),
         _ => true,
     }
+}
+
+/// Where `spec` turns `key` on, each dotted: the key itself, and for a key
+/// of `[connections]`, each connection's of the same name
+/// (`connection.slack.images`).
+fn on_at(spec: &toml::Value, key: &str) -> Vec<String> {
+    let own = at(spec, key.split('.'))
+        .is_some_and(|value| is_on(&value))
+        .then(|| key.to_string());
+    let connections = key.strip_prefix("connections.").map(|leaf| {
+        spec.get("connection")
+            .and_then(toml::Value::as_table)
+            .into_iter()
+            .flat_map(|connections| connections.iter())
+            .filter(|(_, connection)| connection.get(leaf).is_some_and(is_on))
+            .map(|(name, _)| format!("connection.{name}.{leaf}"))
+            .collect::<Vec<_>>()
+    });
+    own.into_iter()
+        .chain(connections.into_iter().flatten())
+        .collect()
 }
 
 /// `key`'s values in `spec`: its own, and for a key of `[connections]`,

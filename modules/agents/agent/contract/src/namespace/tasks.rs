@@ -136,15 +136,11 @@ pub fn listed(answer: &Value) -> Vec<Listed> {
                 Some(_) => "run",
                 None => "schedule",
             };
-            json!({ provider: answer })
+            json!({ provider: structured })
         }
     };
     let mut all = Vec::new();
-    for command in results["run"]["structuredContent"]["commands"]
-        .as_array()
-        .into_iter()
-        .flatten()
-    {
+    for command in results["run"]["commands"].as_array().into_iter().flatten() {
         if let Some(id) = command["id"].as_str() {
             all.push(Listed {
                 work: Work::Commands,
@@ -154,11 +150,7 @@ pub fn listed(answer: &Value) -> Vec<Listed> {
             });
         }
     }
-    for job in results["schedule"]["structuredContent"]["jobs"]
-        .as_array()
-        .into_iter()
-        .flatten()
-    {
+    for job in results["schedule"]["jobs"].as_array().into_iter().flatten() {
         let work = match job["kind"].as_str() {
             Some("task") => Work::Agents,
             Some("schedule") => Work::Schedules,
@@ -234,8 +226,8 @@ mod tests {
         let schedule = json!({"structuredContent": {"jobs": [
             {"id": "a1", "kind": "task"}, {"id": "s1", "kind": "schedule"},
             {"id": "m1", "kind": "send"}]}});
-        let combined =
-            json!({"structuredContent": {"results": {"run": run, "schedule": schedule}}});
+        let combined = json!({"structuredContent": {"results": {
+            "run": run["structuredContent"], "schedule": schedule["structuredContent"]}}});
         let all = listed(&combined);
         let works: Vec<(Work, &str, bool)> = all
             .iter()

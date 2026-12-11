@@ -80,6 +80,7 @@ fn job(id: &str, due: u64) -> Job {
         answer: AnswerTo::Chat,
         due,
         cron: None,
+        zone: None,
         hops: 1,
         created: due,
         tries: 0,

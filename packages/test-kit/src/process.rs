@@ -144,6 +144,20 @@ impl ChildGroup {
         }
     }
 
+    /// Sends a hang-up (SIGHUP) to the still-owned leader alone, without
+    /// reaping it, as closing its terminal would. Observe its exit with
+    /// [`Self::try_status`] before final group cleanup.
+    pub fn hang_up(&self) {
+        if let Some(child) = &self.child {
+            let id = child.id() as libc::pid_t;
+            if id > 1 {
+                // SAFETY: a plain signal to the one unreaped process this
+                // guard owns.
+                unsafe { libc::kill(id, libc::SIGHUP) };
+            }
+        }
+    }
+
     /// Stops the group and reaps the direct child, once. Descendants that
     /// escaped into another group are outside this guard's ownership.
     /// Orphaned grandchildren are reaped by their adopter, not this guard.
@@ -621,14 +635,21 @@ mod tests {
                 )
                 .unwrap();
                 let grandchild: u32 = line.trim().parse().unwrap();
-                let owned = left_under(&home);
-                for pid in [leader.id(), grandchild] {
-                    assert!(
-                        owned
-                            .iter()
-                            .any(|line| line.starts_with(&format!("{pid} ")))
-                    );
-                }
+                // The grandchild may still be in its exec, its environment
+                // unreadable in /proc for that moment: both are seen once
+                // it has run.
+                crate::eventually(
+                    "the leader and its grandchild under the fixture's home",
+                    std::time::Duration::from_secs(10),
+                    || {
+                        let owned = left_under(&home);
+                        [leader.id(), grandchild].iter().all(|pid| {
+                            owned
+                                .iter()
+                                .any(|line| line.starts_with(&format!("{pid} ")))
+                        })
+                    },
+                );
                 panic!("exercise fixture cleanup during assertion unwinding");
             }));
         let panic = unwound.expect_err("the fixture must exercise unwinding");

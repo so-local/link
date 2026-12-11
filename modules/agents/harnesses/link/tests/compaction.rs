@@ -761,3 +761,179 @@ async fn a_conversation_compacts_before_its_models_price_jumps() {
         assert_eq!(past > 0, !compacts, "{name}: a call past the jump");
     }
 }
+
+/// `[window] compact_at` is the share of the window a conversation
+/// fills before what leaves it is summarized: at 0.5 the first summary
+/// comes with fewer messages than at 0.75, and in each case the
+/// conversation was past its share of the budget (the share, as the
+/// walk steps it) when it came, and within one message and answer of it
+/// before. Never is not asked here: its own test holds that.
+#[tokio::test]
+async fn compact_at_moves_where_the_first_summary_comes() {
+    let full = 1000usize;
+    let mut first = Vec::new();
+    for (name, at, share) in [("half", "0.5", 0.5f64), ("three-quarters", "0.75", 0.75)] {
+        let world = world(
+            name,
+            &format!("[window]\ncompact_at = {at}\n"),
+            vec![],
+            full,
+        )
+        .await;
+        let thread = Thread::new("telegram:42").unwrap();
+        let folder = world.folder("telegram-42");
+        let tokens = || -> usize {
+            common::events(&folder)
+                .into_iter()
+                .filter(|e| e["role"] == event::USER || e["role"] == event::ASSISTANT)
+                .map(|e| serde_json::from_value::<event::Event>(e).unwrap())
+                .map(|e| link_harness::window::tokens(&e))
+                .sum()
+        };
+        let walked = link_harness::window::steady(((full as f64) * share) as usize);
+        let mut made = None;
+        let mut before = 0;
+        for n in 1..=30 {
+            world.say(&thread, n, n).await;
+            if !summaries(&folder).is_empty() {
+                made = Some((n, tokens()));
+                break;
+            }
+            before = tokens();
+        }
+        let (n, at_summary) = made.unwrap_or_else(|| panic!("{name}: no summary in 30 messages"));
+        assert!(
+            before <= walked,
+            "{name}: compacted at message {n} though {before} tokens are within {walked}"
+        );
+        assert!(
+            at_summary > walked,
+            "{name}: compacted at message {n} with {at_summary} tokens, within {walked}"
+        );
+        first.push(n);
+    }
+    assert!(
+        first[0] < first[1],
+        "0.5 and 0.75 first compact at {first:?}"
+    );
+}
+
+/// `/chat:status` says the window a turn fills: Haiku 5.5's price jumps
+/// at 100,000 tokens, so its window stops there, whatever `max` says,
+/// unless `past_price_jump`; and `max` below it is the window.
+#[tokio::test]
+async fn the_status_names_the_window_a_turn_sends() {
+    for (name, own, window) in [
+        ("default", "", "100000"),
+        ("capped", "[window]\nmax = 1000000\n", "100000"),
+        ("small", "[window]\nmax = 8000\n", "8000"),
+        (
+            "past",
+            "[window]\nmax = 1000000\npast_price_jump = true\n",
+            "1000000",
+        ),
+    ] {
+        let world = world_on(name, own, "claude-haiku-5-5").await;
+        let thread = Thread::new("telegram:42").unwrap();
+        let (pieces, _heard) = tokio::sync::mpsc::channel(64);
+        let status = world
+            .harness
+            .turn(&world.agent, &thread, "/chat:status", pieces)
+            .await
+            .unwrap()
+            .text;
+        assert!(
+            status.contains(&format!(" of {window} tokens")),
+            "{name}: {status}"
+        );
+    }
+}
+
+/// A model that answers the owner's messages but, asked to summarize,
+/// sends nothing but its usage (a request that comes back empty, as a
+/// provider's can): the owner's message was answered, no summary is
+/// written, and the turn ends, so the next message is answered and not
+/// left queued behind a turn that never finishes. Every later turn
+/// tries again.
+#[tokio::test]
+async fn a_summary_that_comes_back_empty_never_leaves_a_turn_running() {
+    let root = TempDir::new("compaction-empty-summary");
+    let (port, asked) =
+        common::fake_model_with(axum::Router::new(), std::time::Duration::ZERO, |body, n| {
+            let messages = body["messages"].as_array().unwrap();
+            let text = messages.last().unwrap()["content"]
+                .as_str()
+                .unwrap_or_default();
+            let mut said = Vec::new();
+            if !text.starts_with("[Link: everything above") {
+                said.push(common::delta(json!({"content": format!("Answer {n}")})));
+            }
+            said.push(
+                json!({"id": "gen-1", "choices": [], "usage": {"prompt_tokens": 30,
+                "completion_tokens": 5}}),
+            );
+            said
+        })
+        .await;
+    let fake = Model {
+        provider: "local".into(),
+        name: Some("fake".into()),
+        base_url: Some(format!("http://127.0.0.1:{port}")),
+        ..Model::default()
+    };
+    let (home, files) = (root.join("home"), root.join("files"));
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&files).unwrap();
+    let own = link_agent_spec::parse("schema = 1\n").unwrap();
+    let known = link_agent_spec::Known {
+        name: "main".into(),
+    };
+    let spec = link_agent_spec::resolve(Some(&own), &[], &known).unwrap();
+    let agent = Agent::new("main").unwrap();
+    let mut agents = Agents::default();
+    agents.add(agent.clone(), home, common::flat(files));
+    Files::new(agents.clone())
+        .set_config(
+            &agent,
+            &Config {
+                model: fake,
+                defaults: spec.links(),
+                spec: Some(spec.spec),
+                ..Config::default()
+            },
+        )
+        .unwrap();
+    let harness = Harness::new(agents.clone(), Arc::new(Files::new(agents)))
+        .unwrap()
+        .with_budget(600);
+    let thread = Thread::new("telegram:42").unwrap();
+    let limit = link_test_kit::wait::scaled(std::time::Duration::from_secs(30));
+    for n in 1..=12 {
+        let text = format!("Message {n}: {}", "word ".repeat(80));
+        let (pieces, _heard) = tokio::sync::mpsc::channel(64);
+        let turn = harness.turn(&agent, &thread, &text, pieces);
+        let answer = tokio::time::timeout(limit, turn)
+            .await
+            .unwrap_or_else(|_| panic!("message {n}: its turn was still running after {limit:?}"))
+            .unwrap();
+        assert!(
+            answer.text.starts_with("Answer "),
+            "message {n}: {}",
+            answer.text
+        );
+    }
+    assert!(
+        asked.lock().unwrap().iter().any(summarizing),
+        "a summary was asked, or the window never filled"
+    );
+    let events = common::events(&root.join("files/chats/telegram-42"));
+    assert!(
+        events.iter().all(|e| e["role"] != event::SUMMARY),
+        "an empty answer was kept as a summary"
+    );
+    assert_eq!(
+        events.iter().filter(|e| e["role"] == "assistant").count(),
+        12,
+        "every message was answered"
+    );
+}

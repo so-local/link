@@ -110,3 +110,23 @@ fn an_unknown_topic_is_a_usage_failure_that_suggests_the_list() {
     assert!(result.stdout.is_empty());
     assert!(String::from_utf8_lossy(&result.stderr).contains("lnk manual"));
 }
+
+/// A command named with no topic, as an agent's manual tool may call it,
+/// is read from the topic that holds it; one no topic holds is a usage
+/// failure that suggests the list.
+#[test]
+fn a_command_named_alone_is_read_from_the_topic_that_holds_it() {
+    let dir = fixture("manual-command-alone");
+    let result = read(&dir, &["--command", "health"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let text = String::from_utf8_lossy(&result.stdout);
+    assert!(text.contains("Check the example engine"), "{text}");
+    let result = read(&dir, &["--command", "nowhere"]);
+    assert_eq!(result.status.code(), Some(2));
+    assert!(result.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("lnk manual"));
+}

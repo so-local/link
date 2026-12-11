@@ -59,6 +59,23 @@ pub fn restore(
     let files = settings_of.files();
     let made = !settings_of.dir().exists();
     link_files::create_private_dir(&settings_of.dir())?;
+    // Its ID, as its buckets' labels say, when they name one: the agent
+    // is here by it before its files are pulled, so its files folder is
+    // one of the folders storage pulls into, as this module answers them.
+    let known = match id {
+        Some(id) => Some(id.to_string()),
+        None => labelled_id(name),
+    };
+    let mut settings = settings_of;
+    if let Some(known) = &known {
+        if let Err(err) = not_another(known) {
+            if made {
+                let _ = std::fs::remove_dir_all(settings.dir());
+            }
+            return Err(err);
+        }
+        settle(&mut settings, known)?;
+    }
     // By its ID when it's known (two agents may have had the name), else
     // by its name: `lnk storage` finds its buckets by their labels.
     let mut restore = link_core::lnk();
@@ -67,7 +84,7 @@ pub fn restore(
         .arg(format!(
             "{}:{}",
             link_agent::owners::AGENT,
-            id.unwrap_or(name)
+            known.as_deref().unwrap_or(name)
         ))
         .arg("--folder")
         .arg(&files);
@@ -76,13 +93,21 @@ pub fn restore(
         .stdin(Stdio::inherit())
         .stderr(Stdio::inherit())
         .output()
-        .within("running lnk storage restore")?;
-    if !output.status.success() {
-        return Err(link_format::child_failed(
-            output.status,
-            anyhow::anyhow!("{name} couldn't be restored from its buckets (above)"),
-        ));
-    }
+        .within("running lnk storage restore");
+    let output = match output {
+        Ok(output) if output.status.success() => output,
+        failed => {
+            if known.is_some() {
+                settings.forget_keys_or_warn();
+                let _ = std::fs::remove_file(settings.path());
+            }
+            let output = failed?;
+            return Err(link_format::child_failed(
+                output.status,
+                anyhow::anyhow!("{name} couldn't be restored from its buckets (above)"),
+            ));
+        }
+    };
     let restored: serde_json::Value =
         // Not a refusal: lnk storage restore's own output is unreadable.
         serde_json::from_slice(&output.stdout).within("reading lnk storage restore")?;
@@ -98,12 +123,20 @@ pub fn restore(
     );
     let id = owner.id().to_string();
     link_machine::machine::check_id(&id)?;
-    if let Err(err) = not_another(&id) {
-        // What it pulled is the other agent's: not left here.
-        if made {
-            let _ = std::fs::remove_dir_all(settings_of.dir());
+    // Not a refusal: lnk storage restore restored another owner than the one asked.
+    ensure!(
+        known.as_deref().is_none_or(|known| known == id),
+        "lnk storage restore restored {owner}, not the agent asked for"
+    );
+    if known.is_none() {
+        if let Err(err) = not_another(&id) {
+            // What it pulled is the other agent's: not left here.
+            if made {
+                let _ = std::fs::remove_dir_all(settings.dir());
+            }
+            return Err(err);
         }
-        return Err(err);
+        settle(&mut settings, &id)?;
     }
     // A machine that's gone: it runs here from now on.
     if let Some(note) = moved::of_id(&id)? {
@@ -115,14 +148,6 @@ pub fn restore(
         )));
         note.remove();
     }
-    link_agent::settings::ids::restore(&id)?;
-    if let Some(service) = &settings_of.service {
-        link_agent::settings::ids::SERVICES.restore(service)?;
-    }
-    let mut settings = settings_of;
-    settings.id = Some(link_agent::settings::ids::workload(&id)?);
-    layout::lay_out(&settings)?;
-    settings.save()?;
     let restored = unpack_backup(&settings);
     match restored {
         Ok(harness) => {
@@ -147,6 +172,52 @@ pub fn restore(
     }
 }
 
+/// The ID of agent `name`'s buckets, as their labels in your cloud
+/// accounts say (`lnk storage find`), when they name exactly one: none
+/// when they name none or several, or can't be asked, which `lnk storage
+/// restore` then says.
+fn labelled_id(name: &str) -> Option<String> {
+    let found = link_core::lnk()
+        .args(["storage", "find", "--owner"])
+        .arg(format!("{}:{name}", link_agent::owners::AGENT))
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    let found: Vec<serde_json::Value> = serde_json::from_slice(&found.stdout).ok()?;
+    let mut ids: Vec<String> = found
+        .iter()
+        .filter_map(|b| {
+            b["owner"]
+                .as_str()?
+                .parse::<link_storage_contract::Owner>()
+                .ok()
+        })
+        .filter(|o| o.kind().as_str() == link_agent::owners::AGENT)
+        .map(|o| o.id().to_string())
+        .collect();
+    ids.sort();
+    ids.dedup();
+    match ids.as_slice() {
+        [one] if link_machine::machine::check_id(one).is_ok() => Some(one.clone()),
+        _ => None,
+    }
+}
+
+/// Agent `settings` here by its ID `id`, taken back, its folders laid
+/// out and its settings saved: listed from now on, so its files folder is
+/// one storage pulls into.
+fn settle(settings: &mut Settings, id: &str) -> anyhow::Result<()> {
+    link_agent::settings::ids::restore(id)?;
+    if let Some(service) = &settings.service {
+        link_agent::settings::ids::SERVICES.restore(service)?;
+    }
+    settings.id = Some(link_agent::settings::ids::workload(id)?);
+    layout::lay_out(settings)?;
+    settings.save()
+}
+
 /// Unpacks the harness's state from the files folder's backup
 /// (`Backups/<harness>.tar`) into its home, and the agent's own
 /// folder (`Backups/Agent.tar`, when the backup holds one); returns
@@ -162,16 +233,39 @@ pub fn restore(
 pub(crate) fn unpack_backup(settings: &Settings) -> anyhow::Result<String> {
     let folder = settings.files().join(BACKUP);
     let none = || format!("no backup of its harness in {}", folder.display());
-    let dir = open_backup_folder(&settings.files())
-        .within(format!("{} (a folder, not a link)", none()))?;
+    // Its files alone, pushed with `lnk storage push` and never backed up:
+    // they came back, and the agent itself only ever comes from a backup.
+    let files_only = || {
+        link_format::refused(anyhow!(
+            "Its files came back to {}, but its bucket holds no backup of the agent: an agent \
+             comes back only from the backup lnk agent backup makes while it lives",
+            settings.files().display()
+        ))
+    };
+    let dir = match open_backup_folder(&settings.files()) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Err(files_only()),
+        opened => opened.within(format!("{} (a folder, not a link)", none()))?,
+    };
     let names = dir.names().within(none())?;
+    let archived: Vec<&str> = names
+        .iter()
+        .filter_map(|n| n.to_str()?.strip_suffix(".tar"))
+        .filter(|n| {
+            ![OWN_ARCHIVE, DATA_ARCHIVE]
+                .iter()
+                .any(|own| own.strip_suffix(".tar") == Some(*n))
+        })
+        .collect();
+    if archived.is_empty() {
+        return Err(files_only());
+    }
     let harnesses: Vec<String> = settings::harnesses()
         .into_iter()
         .map(|(name, _)| name)
         .collect();
-    let harness = names
+    let harness = archived
         .iter()
-        .filter_map(|n| n.to_str()?.strip_suffix(".tar"))
+        .copied()
         .find(|h| harnesses.iter().any(|k| k == h))
         .ok_or_else(|| {
             link_format::refused(anyhow!(

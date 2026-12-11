@@ -94,7 +94,7 @@ async fn reached(
         let stream = tokio::time::timeout(CONNECT_TIMEOUT, connect_starting(&endpoint.reach))
             .await
             .map_err(|_| anyhow::anyhow!("reaching the agent: no answer on {port}"))?
-            .map_err(|err| anyhow::anyhow!("reaching the agent: {err}"))?;
+            .map_err(unreached)?;
         let (mut sender, connection) =
             hyper::client::conn::http1::handshake::<_, Body>(hyper_util::rt::TokioIo::new(stream))
                 .await
@@ -125,6 +125,31 @@ async fn reached(
         }
     };
     Ok((sender, endpoint))
+}
+
+/// That nothing listens at the agent's endpoint: its connection refused,
+/// or its socket not there, once a harness starting has had its time. The
+/// agent isn't running, so a caller names the start that runs it.
+#[derive(Debug)]
+pub struct Unreached(pub std::io::Error);
+
+impl std::fmt::Display for Unreached {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "reaching the agent: {}", self.0)
+    }
+}
+
+impl std::error::Error for Unreached {}
+
+/// A failed connection to the endpoint, an [`Unreached`] where nothing
+/// listens there.
+fn unreached(err: std::io::Error) -> anyhow::Error {
+    match err.kind() {
+        std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound => {
+            anyhow::Error::new(Unreached(err))
+        }
+        _ => anyhow::anyhow!("reaching the agent: {err}"),
+    }
 }
 
 /// `request` with what every request to the endpoint carries: its host,

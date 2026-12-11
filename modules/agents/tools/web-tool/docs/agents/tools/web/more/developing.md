@@ -79,4 +79,7 @@ lnk sandbox tool add web --add fetch --add search --env BRAVE_API_KEY -- lnk-web
 ```
 
 `--private-host` takes a name or an address, and can be given more than
-once. Adding the tool again replaces it, so give its key again too.
+once. Adding the tool again replaces it, so give its key again too. A
+fetch of a page on this computer or your network is refused with this
+command, the hosts the tool reaches already and its search kept, and the
+next fetch after it reaches the page.

@@ -5,7 +5,8 @@
 //! lnk-<module> uninstall --parts --json
 //!         prints [`Kept`]: what it keeps, by part (`agents`, `buckets`, ...),
 //!         each part's folders and files and its Keychain accounts, what
-//!         uninstalling stops, and what stays the user's elsewhere
+//!         uninstalling stops, what stays the user's elsewhere, and what
+//!         runs its program now (which `lnk upgrade` names to restart)
 //! lnk-<module> uninstall [--delete <part>]...
 //!         stops its background services, then deletes the parts named: run
 //!         for each installed module before its program goes (`lnk module
@@ -53,6 +54,21 @@ pub struct Kept {
     /// (a bot, an app).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub stays: String,
+    /// What runs this module's program now: an upgrade that replaced the
+    /// program names each, since it runs the earlier one until started
+    /// again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub running: Vec<Running>,
+}
+
+/// Something running a module's program, and how to start it again.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Running {
+    /// What runs, for the user, as a sentence's subject (`Your agent main`).
+    pub what: String,
+    /// The `lnk` command, its words after `lnk`, that starts it again
+    /// (`agent restart --agent main`).
+    pub restart: Vec<String>,
 }
 
 /// Something a module keeps, which `lnk uninstall` deletes only when the

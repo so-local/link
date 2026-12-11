@@ -16,6 +16,10 @@ pub fn supervise(state: &Path, id: &str) -> anyhow::Result<()> {
     supervise_with(state, id, None)
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "waits out the settle time its start may answer the ending in"
+)]
 pub fn supervise_with(
     state: &Path,
     id: &str,
@@ -27,6 +31,8 @@ pub fn supervise_with(
             libc::signal(signal, on_signal as *const () as libc::sighandler_t);
         }
     }
+    // When it began, for the settle time a start may answer its ending in.
+    let began = std::time::Instant::now();
     // Its lock: its input, held for its whole life.
     // SAFETY: descriptor 0, which it owns from here.
     let lock = unsafe { File::from_raw_fd(0) };
@@ -42,6 +48,17 @@ pub fn supervise_with(
     if record.state == State::Lost && ENDING_NOW.load(Ordering::SeqCst) {
         // The agent is stopping: told when it's back, by a sweep.
         return Ok(());
+    }
+    // One that ended within its start's settle time may be answered by the
+    // start itself (`ended_within`), which marks it told: past that time,
+    // and a tick more, the record is read again so it's told once.
+    let limits = link_run_tool_contract::limits();
+    let settled = limits.settle() + limits.tick();
+    if let Some(left) = settled.checked_sub(began.elapsed()) {
+        std::thread::sleep(left);
+    }
+    if let Ok(again) = load(state, id) {
+        record.told = again.told;
     }
     let _ = tell(state, &mut record);
     drop(lock);

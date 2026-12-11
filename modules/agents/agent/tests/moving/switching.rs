@@ -96,6 +96,138 @@ case "$1" in
 esac
 "#;
 
+/// A harness whose install fails on the box (its home in `there`), saying
+/// why on its stderr as bubblewrap does refusing the sandbox's launcher.
+const BOX_REFUSES: &str = r#"#!/bin/sh
+case "$1" in
+  install) case "$HOME" in */there/*)
+             echo "bwrap: execvp /usr/local/lib/lnk/lnk-sandbox: Permission denied" >&2; exit 1 ;; esac ;;
+  command) printf '{"argv":["/bin/true"],"ports":[]}' ;;
+  state) echo '{"include": ["~/.fake"], "exclude": []}' ;;
+  traces) echo '[]' ;;
+  *) exit 0 ;;
+esac
+"#;
+
+/// A move whose start on the box fails: the box's own reason reaches the
+/// move's report and its record, not only "installing failed", and the
+/// undo leaves the agent here whole, its settings and its identity, so
+/// `lnk agent start` works again at once.
+#[test]
+fn a_start_that_fails_on_the_box_says_why_and_leaves_the_agent_whole_here() {
+    let world = World::new("box-start-fails");
+    crate::common::write_adapter(&world.bin.join("lnk-refuses"), BOX_REFUSES).unwrap();
+    crate::common::write_agent(
+        &world.here,
+        "main",
+        &format!(
+            "id = \"agent:{ID}\"\nharness = \"refuses\"\nfiles = \"{}\"\n\n[model]\nprovider = \"anthropic\"\napi_key = \"sk-ant-test\"\n",
+            world.files(&world.here).display()
+        ),
+    );
+    // A box made for the move, as `lnk agent move gcp` made one.
+    let failed = world.lnk_agent(&["move", "--cloud", "azure", "--yes"]);
+    let said = text(&failed);
+    assert!(!failed.status.success(), "{said}");
+    assert!(said.contains("didn't start on your box azure-1"), "{said}");
+    assert!(said.contains("answers on this computer again"), "{said}");
+    // Here, whole: its settings and its identity both, and it starts.
+    assert!(world.here.join("Link/Safe/Agents/main/agent.toml").exists());
+    assert!(
+        world
+            .here
+            .join(".lnk/safe/agents/main/identity.toml")
+            .exists(),
+        "its identity is gone here after the undo: {said}"
+    );
+    let again = text(&world.lnk_agent(&["start", "-a", "main"]));
+    assert!(!again.contains("has no identity here"), "{again}");
+    ok(&world.lnk_agent(&["show", "-a", "main", "--json"]));
+    // The box's reason, in the move's report, not only on its way past,
+    // and in its record, which `lnk issue create` reads.
+    let report = said
+        .split("didn't start on your box azure-1")
+        .nth(1)
+        .unwrap_or_default();
+    let reason = "lnk-sandbox: Permission denied";
+    assert!(
+        report.contains(reason),
+        "the box's reason isn't in the move's report: {said}"
+    );
+    let logs = world.here.join(".lnk/data/logs");
+    let recorded = std::fs::read_dir(&logs)
+        .unwrap()
+        .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap_or_default())
+        .any(|record| record.contains("didn't start on") && record.contains(reason));
+    assert!(
+        recorded,
+        "the box's reason isn't in the move's record: {said}"
+    );
+}
+
+/// A harness whose install on the box says it began (`installing` in
+/// its home there), waits for the test to hang up the move (`hung-up`),
+/// then fails, as a start cut off by a closed terminal does.
+const BOX_HANGS_UP: &str = r#"#!/bin/sh
+case "$1" in
+  install) case "$HOME" in */there/*)
+             : > "$HOME/installing"
+             i=0
+             while [ ! -e "$HOME/hung-up" ] && [ "$i" -lt 600 ]; do sleep 0.05; i=$((i + 1)); done
+             exit 1 ;; esac ;;
+  command) printf '{"argv":["/bin/true"],"ports":[]}' ;;
+  state) echo '{"include": ["~/.fake"], "exclude": []}' ;;
+  traces) echo '[]' ;;
+  *) exit 0 ;;
+esac
+"#;
+
+/// A move hung up mid-switch (its terminal closed) is taken back, and its
+/// last line says the move was interrupted, naming the agent by its name:
+/// never that it didn't start on the box, and never its ID.
+#[test]
+fn a_move_hung_up_mid_switch_says_it_was_interrupted() {
+    let world = World::new("box-hang-up");
+    crate::common::write_adapter(&world.bin.join("lnk-hangs"), BOX_HANGS_UP).unwrap();
+    crate::common::write_agent(
+        &world.here,
+        "main",
+        &format!(
+            "id = \"agent:{ID}\"\nharness = \"hangs\"\nfiles = \"{}\"\n\n[model]\nprovider = \"anthropic\"\napi_key = \"sk-ant-test\"\n",
+            world.files(&world.here).display()
+        ),
+    );
+    let said_at = world.root.join("move.out");
+    let mut moving = world.lnk_agent_command(&["move", "--cloud", "azure", "--yes"]);
+    moving
+        .stdout(std::fs::File::create(&said_at).unwrap())
+        .stderr(std::fs::File::create(world.root.join("move.err")).unwrap());
+    let moving = link_test_kit::ChildGroup::spawn(&mut moving).unwrap();
+    // The harness's home on the box, where its install runs.
+    let there = world.there.join(".lnk/data/agents/main/harnesses/hangs");
+    link_test_kit::eventually(
+        "the start on the box",
+        std::time::Duration::from_secs(60),
+        || there.join("installing").exists().then_some(()),
+    );
+    moving.hang_up();
+    write(&there.join("hung-up"), "");
+    let status =
+        link_test_kit::eventually("the move's end", std::time::Duration::from_secs(60), || {
+            moving.try_status().ok().flatten()
+        });
+    let said = format!(
+        "{}{}",
+        std::fs::read_to_string(&said_at).unwrap(),
+        std::fs::read_to_string(world.root.join("move.err")).unwrap()
+    );
+    assert!(!status.success(), "{said}");
+    assert!(said.contains("answers on this computer again"), "{said}");
+    assert!(!said.contains("didn't start on"), "{said}");
+    assert!(!said.contains(ID), "{said}");
+    assert!(said.contains("main's move was interrupted"), "{said}");
+}
+
 /// A switch the other end refuses leaves the agent answering where it
 /// was, and the other end with nothing of it: no settings, no copy.
 #[test]

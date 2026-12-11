@@ -100,11 +100,32 @@ go. A sign-in (OAuth) stays: it can't be given another way.
 
 #### A migrated copy keeps no key Link took
 
-[`lnk agent migrate`](../../../../../../../../modules/agents/agent/docs/agents/README.md#migrate-your-agent) takes each key it moves into Link's secrets out of
-the copy's `auth-profiles.json` files at once, through the adapter's
-`clean`, so an agent never started keeps none either. A profile holding
-another key, or a sign-in, stays. A key an install had already moved into
-its agents' stores stays there until the first start logs it out.
+OpenClaw keeps the key its own onboarding is given in an auth profile
+store, one JSON value holding its profiles by name, and
+[`lnk agent migrate`](../../../../../../../../modules/agents/agent/docs/agents/README.md#migrate-your-agent) makes each API key or token there Link's, then takes it out of the copy before OpenClaw ever starts there:
+
+- **Where the stores are.** The shared store is in its state database
+  (`state/openclaw.sqlite`, the `authProfiles.store` row of
+  `config_machine_state`), an agent's own store in that agent's database
+  (`agents/<agent>/agent/openclaw-agent.sqlite`, table
+  `auth_profile_store`), and an older install's in `auth-profiles.json`.
+- **Migrate names each key.** The adapter's `secrets` reads every store,
+  and the plan names each key by its provider's variable, such as
+  `ANTHROPIC_API_KEY`, each value once. A database is read from a
+  private copy of its files with its write-ahead log, so a key the
+  running gateway left only in the log is read, and the original's files
+  stay as they were.
+- **Clean takes each key out of the stores.** The adapter's `clean`
+  takes each key Link moved into its secrets out of every store in the
+  copy's SQLite databases, backups among them: a profile holding one
+  goes. A profile holding another key, or a sign-in, stays.
+- **Migrate takes it out of every other file.** Its service's
+  `gateway.systemd.env` and its logs lose the key too, as
+  [No File of the Copy Keeps a Key Local Link Took](../../../../../../../../modules/agents/agent/docs/agents/migrate/README.md#no-file-of-the-copy-keeps-a-key-local-link-took)
+  says.
+- **No freed page keeps it.** Each database is then rebuilt with its log
+  folded in, so a backup OpenClaw's own startup makes copies only what's
+  left.
 
 ### It doesn't announce itself
 

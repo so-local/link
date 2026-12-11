@@ -49,6 +49,12 @@ pub(super) fn native(
             reused: program.is_some(),
             service: None,
             refused,
+            // It runs no service, wherever it runs.
+            start: Some(format!(
+                "DSH_HOME={} dsh --patch {}",
+                link_settings::folders::tilde(&home.join("home")),
+                link_settings::folders::tilde(&home.join(MODEL_PATCH))
+            )),
         };
         let line = serde_json::to_string(&answer).within("writing its answer")?;
         out.data(format!("{line}\n").as_bytes());
@@ -73,6 +79,7 @@ pub(super) fn native(
 /// Home `home` (`~/.deepseek`) set up as DeepSeek Harness runs on its own,
 /// reaching `model` at its provider with its key.
 pub(super) fn set_up(home: &Path, model: Option<&harness::Model>) -> Result<(), Report> {
+    own_skills(home).within("keeping the agent's skills")?;
     for link in ["link.patch.yml", "link-tools.json"] {
         let _ = std::fs::remove_file(home.join(link));
     }
@@ -98,6 +105,29 @@ pub(super) fn set_up(home: &Path, model: Option<&harness::Model>) -> Result<(), 
     let store = home.join("home/.credentials.yaml");
     std::fs::create_dir_all(home.join("home")).within("making dsh's home")?;
     write_private(&store, &credentials(&model.api_key)).within("writing the model's key")?;
+    Ok(())
+}
+
+/// The skills Link's patch layer had `dsh` scan from a folder of Link's,
+/// outside home `home`, copied into the home's own skills folder, which
+/// `dsh` scans on its own.
+fn own_skills(home: &Path) -> anyhow::Result<()> {
+    let Ok(text) = std::fs::read_to_string(home.join("link.patch.yml")) else {
+        return Ok(());
+    };
+    let rows: Value = serde_norway::from_str(&text).unwrap_or(Value::Null);
+    let to = home.join("home").join(&crate::state::LAYOUT.skills);
+    for row in rows.as_array().into_iter().flatten() {
+        let dirs = row
+            .pointer("/config/customSkillDirs")
+            .and_then(Value::as_array);
+        for dir in dirs.into_iter().flatten().filter_map(Value::as_str) {
+            let from = PathBuf::from(dir);
+            if !from.starts_with(home) {
+                link_harness_contract::harness::identity::own_skills(&from, &to)?;
+            }
+        }
+    }
     Ok(())
 }
 

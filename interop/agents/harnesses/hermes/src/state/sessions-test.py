@@ -1,6 +1,6 @@
-# Hermes's SessionDB standing in for `sessions.py`'s test: rows kept in
-# a JSON file between runs, `import_sessions` taking each new id and
-# skipping one it holds, as Hermes 0.23.0's hermes_state_portability.py
+# Hermes's storage interface standing in for `sessions.py`'s test: rows
+# kept in a JSON file between runs, the store's `maintenance.import_sessions`
+# taking each new id and skipping one it holds, as Hermes's SQLite store
 # does. The sessions asked for come from a file, on stdin.
 import json
 import os
@@ -19,10 +19,24 @@ def load():
         return {}
 
 
-class SessionDB:
-    def get_session_by_title(self, title):
-        return next((row for row in load().values() if row.get("title") == title), None)
+class Record:
+    def __init__(self, row):
+        self.session_id = row["id"]
 
+
+class Result:
+    def __init__(self, ok, errors):
+        self.ok = ok
+        self.errors = tuple(errors)
+
+
+class Sessions:
+    def get_by_title(self, title):
+        row = next((row for row in load().values() if row.get("title") == title), None)
+        return Record(row) if row else None
+
+
+class Maintenance:
     def import_sessions(self, sessions):
         rows = load()
         for session in sessions:
@@ -30,18 +44,30 @@ class SessionDB:
                 rows[session["id"]] = session
         with open(ROWS, "w") as file:
             json.dump(rows, file)
-        return {"ok": True, "errors": []}
+        return Result(True, [])
 
-    def import_foreign_history(self, origin, messages, *, title, cwd, profile):
-        rows = load()
-        made = "foreign-" + str(len(rows))
-        rows[made] = {"id": made, "source": origin["tool"], "title": title, "cwd": cwd,
-                      "messages": messages, "origin_json": json.dumps({"imported_from": origin})}
-        with open(ROWS, "w") as file:
-            json.dump(rows, file)
-        return {"session_id": made, "already_imported": False}
+    def export_all(self, source, include_compacted, include_inactive):
+        return tuple(load().values())
 
 
-module = types.ModuleType("hermes_state")
-module.SessionDB = SessionDB
-sys.modules["hermes_state"] = module
+class Store:
+    sessions = Sessions()
+    maintenance = Maintenance()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+assembly = types.ModuleType("persistence_assembly")
+assembly.open_persistence = lambda scope: Store()
+assembly.profile_scope = lambda: "default"
+sys.modules["persistence_assembly"] = assembly
+cli = types.ModuleType("hermes_cli")
+export = types.ModuleType("hermes_cli.session_export")
+export.to_legacy_export_dict = lambda row: row
+cli.session_export = export
+sys.modules["hermes_cli"] = cli
+sys.modules["hermes_cli.session_export"] = export

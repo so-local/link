@@ -302,8 +302,14 @@ pub(super) fn held_in(store: &Store, kept_by: &str) -> Vec<crate::uninstall::Hel
                             .join(", "),
                     };
                     let may = match &listed.sealed {
+                        // Only calls at its address on the proxy: one
+                        // straight to the host goes without it.
                         Some(sealing) => format!(
-                            "Added by the proxy to calls to {} alone, in {}: {}, for {to}",
+                            "Added by the proxy to calls made at {} for {} alone, in {}: {}, for {to}",
+                            match &listed.name {
+                                Some(name) => format!("$LNK_SEALED_{name}_URL"),
+                                None => "its address on the proxy".to_string(),
+                            },
                             sealing.host,
                             sealing.header,
                             sealing.format()

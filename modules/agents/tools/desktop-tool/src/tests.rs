@@ -184,3 +184,40 @@ fn xvfb_never_starts_unconfined() {
     .to_string();
     assert!(err.contains("only in a sandbox"), "{err}");
 }
+
+/// With no Xvfb in the system's folders, the start says so in one line:
+/// where it looked and the packages that bring it, never a bare failure.
+/// The test is the bare machine's, so one with Xvfb installed skips.
+#[test]
+fn no_xvfb_in_the_systems_folders_says_how_to_get_one() {
+    if system_xvfb().is_some() {
+        link_test_kit::gate::lacks(
+            "a machine with no Xvfb in the system's folders",
+            "this host has Xvfb, so the start would run it",
+            None,
+        );
+        return;
+    }
+    let dir = link_test_kit::TempDir::new("desktop-no-xvfb");
+    let auth = dir.join("auth");
+    // A display of the test's own, past any a person runs; nothing is
+    // started for it, so its socket and lock are never made.
+    let display = 4990;
+    auth::renew(&auth, display).unwrap();
+    let said = start(&Config {
+        display,
+        auth,
+        xvfb: None,
+        sandbox: vec!["lnk".into(), "sandbox".into(), "run".into()],
+    })
+    .err()
+    .map(|err| format!("{err:#}"))
+    .expect("a start with no Xvfb is refused");
+    assert!(said.contains("no Xvfb in the system's folders"), "{said}");
+    for folder in &limits().xvfb_folders {
+        assert!(said.contains(folder.as_str()), "{folder}: {said}");
+    }
+    assert!(said.contains("apt install xvfb"), "{said}");
+    assert!(said.contains("dnf install xorg-x11-server-Xvfb"), "{said}");
+    assert!(said.contains("--xvfb"), "{said}");
+}

@@ -156,10 +156,10 @@ mod tests {
                         }
                     }}}
                 },
-                "sponsors": {
+                "partners": {
                     "type": "object",
                     "additionalProperties": false,
-                    "properties": {"sponsors": {"type": "array", "items": {
+                    "properties": {"partners": {"type": "array", "items": {
                         "type": "object",
                         "required": ["since"],
                         "properties": {"since": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}}
@@ -184,13 +184,13 @@ mod tests {
             assert!(check_in(&table, "offers", &invalid).is_err(), "{invalid}");
         }
         assert!(check_in(&table, "unknown", valid).is_err());
-        let sponsor = r#"{"sponsors":[{"since":"2026-10-12"}]}"#;
-        assert!(check_in(&table, "sponsors", sponsor).is_ok());
+        let partner = r#"{"partners":[{"since":"2026-10-12"}]}"#;
+        assert!(check_in(&table, "partners", partner).is_ok());
         assert!(
             check_in(
                 &table,
-                "sponsors",
-                &sponsor.replace("2026-10-12", "tomorrow")
+                "partners",
+                &partner.replace("2026-10-12", "tomorrow")
             )
             .is_err()
         );

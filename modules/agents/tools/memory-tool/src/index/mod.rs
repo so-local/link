@@ -5,6 +5,7 @@
 #[cfg(target_os = "linux")]
 mod inotify;
 pub mod journal;
+mod newest;
 pub(crate) mod words;
 
 pub use journal::Journal;

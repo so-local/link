@@ -140,7 +140,7 @@ profile`) rather than reaching for your `~/.ssh` and `~/.gitconfig`.
 
 [`lnk agent harness set`](../../../../../../../../modules/agents/agent/docs/agents/harnesses/use/README.md#switch-in-one-command)
 asks Hermes's hub for state over the Agent State Protocol (ASP).
-The adapter reads and writes supported sessions through `SessionDB`,
+The adapter reads and writes supported sessions through its storage interface,
 and maps instructions, skills, and memory notes to native files.
 Imported historical records establish no Link authority and do not
 replay tool effects. Instructions and skills remain subject to the

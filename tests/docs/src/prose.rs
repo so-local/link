@@ -121,10 +121,10 @@ pub enum Block {
 }
 
 /// Whether `paragraph` is only a link the website makes a component of:
-/// one titled "button", "sponsors" or "offers".
+/// one titled "button", "partners" or "offers".
 fn component(paragraph: &str) -> bool {
     paragraph.starts_with('[')
-        && ["button", "sponsors", "offers"]
+        && ["button", "partners", "offers"]
             .iter()
             .any(|kind| paragraph.ends_with(&format!(" \"{kind}\")")))
         && paragraph.matches("](").count() == 1

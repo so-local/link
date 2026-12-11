@@ -6,6 +6,7 @@ use link_format::{Count, Note};
 
 use super::*;
 
+mod before;
 mod migrating;
 
 /// This program, its links resolved.
@@ -191,14 +192,16 @@ fn finish(out: &mut Out, exe: &Path, dir: &Path, yes: bool) -> Result<Option<Vec
         // finished though nothing else is planned.
         let roots = link_files::upgrade::roots().map_err(unfinished)?;
         if link_files::upgrade::under_way(&roots).map_err(unfinished)? {
-            migrating::apply(out, &programs, &spoken, &plan).map_err(unfinished)?;
+            migrating::apply(&programs, &spoken, &plan).map_err(unfinished)?;
         }
         return Ok(Some(plan));
     }
     if !migrating::agreed(out, None, &plan, yes)? {
         return Ok(None);
     }
-    migrating::apply(out, &programs, &spoken, &plan).map_err(unfinished)?;
+    let stopped = migrating::stop_readers(&programs[1..], &plan).map_err(unfinished)?;
+    let made = migrating::apply(&programs, &spoken, &plan).map_err(unfinished)?;
+    migrating::said(out, &made, &stopped);
     Ok(Some(plan))
 }
 
@@ -295,29 +298,106 @@ async fn install_from(
     if !migrating::agreed(out, Some(installing), &plan, yes)? {
         return Ok(None);
     }
+    // Nothing is put in place until every change is made: the older
+    // release's own programs stop what they run, the release's programs
+    // make the changes from the work folder, and each file they write
+    // and each program the release replaces is kept, so a step that
+    // fails puts everything back as it was.
+    let files = before::written(&plan)
+        .map(|mut files| {
+            files.push(link_core::update::file());
+            files
+        })
+        .and_then(|files| before::Before::keep(&files, &work.join("files")))
+        .map_err(refused)?;
+    let stopped = migrating::stop_readers(&older(dir, &fetched), &plan).map_err(refused)?;
     // The new release shows the notes of every release since this one.
     link_core::update::upgrading_from(&link_version::version());
-    put(out, &fetched, exe, dir, work).map_err(refused)?;
-    let programs: Vec<PathBuf> = std::iter::once(exe.to_path_buf())
-        .chain(
-            fetched
-                .selected
-                .iter()
-                .map(|module| dir.join(&fetched.incoming[module].component.program)),
-        )
-        .collect();
-    migrating::apply(out, &programs, &spoken, &plan).map_err(|err| {
-        failed(
+    let unchanged = |out: &mut Out, err: anyhow::Error| {
+        let back = files.restore();
+        migrating::say_stopped(out, &stopped);
+        let report = failed(
             sentence!(
-                "{} {} is installed, but its changes to your files didn't finish.",
+                "The upgrade failed; {} {} and your files are as they were.",
                 Product::new("lnk"),
-                Version::new(said.to_string())
+                Version::new(link_version::version().to_string())
             ),
-            err,
-        )
-        .next(cmd!("lnk upgrade"), phrase!("finish them"))
-    })?;
+            match back {
+                Ok(()) => err,
+                Err(back) => err.context(back),
+            },
+        );
+        report.next(cmd!("lnk upgrade"), phrase!("try the upgrade again"))
+    };
+    let made = migrating::apply(&programs, &spoken, &plan);
+    let made = match made {
+        Ok(made) => made,
+        Err(err) => return Err(unchanged(out, err)),
+    };
+    let replaced: Vec<PathBuf> = fetched
+        .selected
+        .iter()
+        .map(|module| dir.join(&fetched.incoming[module].component.program))
+        .chain(std::iter::once(exe.to_path_buf()))
+        .chain(fetched.renamed.iter().map(|(program, _)| dir.join(program)))
+        .chain(fetched.removed.iter().map(|(program, _)| dir.join(program)))
+        .collect();
+    let programs_before = before::Before::keep(&replaced, &work.join("programs"));
+    let put_all = programs_before.and_then(|kept| {
+        put(out, &fetched, exe, dir, work).map_err(|err| match kept.restore() {
+            Ok(()) => err,
+            Err(back) => err.context(back),
+        })
+    });
+    if let Err(err) = put_all {
+        return Err(unchanged(out, err));
+    }
+    migrating::said(out, &made, &stopped);
+    // What a module runs isn't stopped unless its files changed: one that
+    // runs something is asked what, as its removal would be.
+    let running: Vec<PathBuf> = fetched
+        .selected
+        .iter()
+        .filter(|module| fetched.incoming[*module].removal.is_some())
+        .map(|module| dir.join(&fetched.incoming[module].component.program))
+        .collect();
+    restarts(out, &running);
     Ok(Some((fetched.selected, plan)))
+}
+
+/// The older release's programs in `dir`, which stop what they run
+/// before any file changes: each of this release's modules installed,
+/// and each the incoming release renames or removes.
+fn older(dir: &Path, fetched: &Fetched) -> Vec<PathBuf> {
+    let mut programs: Vec<PathBuf> = registry::installed(&registry::REGISTRY, dir)
+        .into_iter()
+        .map(|module| dir.join(&registry::REGISTRY[module].component.program))
+        .collect();
+    for program in fetched
+        .renamed
+        .iter()
+        .map(|(program, _)| program)
+        .chain(fetched.removed.iter().map(|(program, _)| program))
+    {
+        let path = dir.join(program);
+        if path.is_file() && !programs.contains(&path) {
+            programs.push(path);
+        }
+    }
+    programs
+}
+
+/// Names each thing `programs`, just put in place, say still runs the
+/// program they replaced, with the command its module gives to start it
+/// again: it runs the earlier release's programs until then.
+fn restarts(out: &mut Out, programs: &[PathBuf]) {
+    for running in programs.iter().flat_map(|p| crate::installing::running(p)) {
+        out.block(Note(sentence!(
+            "{} still runs the earlier release's programs: {} starts it on the new ones.",
+            link_format::clean(&running.what),
+            lnk_command(&running.restart)
+        )));
+    }
 }
 
 /// A release downloaded into its work folder, not yet in place.
@@ -804,6 +884,50 @@ case \"$*\" in\nuninstall) echo mute >> '{}' ;;\n*) exit 1 ;;\nesac\n",
         assert!(said.contains("lnk module remove stuck"), "{said}");
         assert!(dir.join("lnk-mute").is_file());
         assert!(said.contains("lnk module remove mute"), "{said}");
+    }
+
+    /// What a module runs on the program an upgrade replaced is named once
+    /// the new one is in place, each with the command its module gives to
+    /// start it again: an agent still running the earlier release's
+    /// programs isn't left for its owner to guess. A module running
+    /// nothing, or not answering, adds nothing.
+    #[cfg(unix)]
+    #[test]
+    fn what_still_runs_the_earlier_programs_is_named_with_its_restart() {
+        let dir = link_test_kit::TempDir::new("upgrade-restarts");
+        let module = |name: &str, answer: &str| {
+            let script = format!(
+                "#!/bin/sh\ncase \"$*\" in\n\
+                 'uninstall --parts --json') echo '{answer}' ;;\n*) exit 1 ;;\nesac\n"
+            );
+            link_test_kit::write_program(&dir.join(name), script).unwrap();
+        };
+        module(
+            "lnk-agent",
+            r#"{"parts": [], "running": [{"what": "Your agent start-me", "restart": ["agent", "restart", "--agent", "start-me"]}]}"#,
+        );
+        module("lnk-quiet", r#"{"parts": []}"#);
+        link_test_kit::write_program(&dir.join("lnk-mute"), "#!/bin/sh\nexit 1\n").unwrap();
+        let programs = [
+            dir.join("lnk-agent"),
+            dir.join("lnk-quiet"),
+            dir.join("lnk-mute"),
+        ];
+        let (mut out, captured) = Out::capture(false, &["lnk", "upgrade"]);
+        restarts(&mut out, &programs);
+        out.finish(Ok(Done::success(sentence!("Installed."))));
+        let said = format!("{}{}", captured.stdout(), captured.stderr());
+        assert!(said.contains("Your agent start-me"), "{said}");
+        assert!(said.contains("earlier release"), "{said}");
+        assert!(
+            said.contains("lnk agent restart --agent start-me"),
+            "{said}"
+        );
+        let (mut out, captured) = Out::capture(false, &["lnk", "upgrade"]);
+        restarts(&mut out, &programs[1..]);
+        out.finish(Ok(Done::success(sentence!("Installed."))));
+        let said = format!("{}{}", captured.stdout(), captured.stderr());
+        assert!(!said.contains("earlier release"), "{said}");
     }
 
     /// A refusal naming a bridge release names the upgrade to it, not the

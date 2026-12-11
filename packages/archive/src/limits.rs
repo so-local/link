@@ -18,6 +18,12 @@ pub struct Limits {
     pub root_files: Vec<String>,
     /// Its own record, its first entry.
     pub manifest: String,
+    /// The most characters of its job and of each thing it needs.
+    pub max_listing_chars: usize,
+    /// The most things it may say it needs.
+    pub max_needs: usize,
+    /// The extensions its picture may have.
+    pub picture_extensions: Vec<String>,
 }
 
 /// The limits, from `limits.toml`.

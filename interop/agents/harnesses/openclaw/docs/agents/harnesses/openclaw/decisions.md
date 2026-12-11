@@ -27,6 +27,15 @@ and a context window of 32,768 tokens on both sides: OpenClaw's budget
 and Ollama's `num_ctx`. Ollama's default window, a few thousand tokens,
 is smaller than OpenClaw's own instructions.
 
+### A Hosted Model's API
+
+A hosted model is reached over its provider's own API, at Link's proxy: Anthropic's Messages API for an
+Anthropic model, and OpenAI's Responses API for an OpenAI model, as
+OpenClaw speaks to OpenAI by itself. An OpenAI reasoning model such as
+`openai/gpt-6.1-sol` refuses function tools with a reasoning effort over
+chat completions, so an agent with tools on it needs the Responses API.
+An OpenRouter model is reached over chat completions.
+
 ## How do your connections reach OpenClaw?
 
 Over the [Agent Client Protocol (ACP)](https://agentclientprotocol.com),

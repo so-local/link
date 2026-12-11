@@ -13,6 +13,7 @@ use link_test_kit::TempDir;
 mod answers;
 mod copies;
 mod keeper_guards;
+mod staying;
 
 const VALUE: &str = "sk_live_kept_value";
 

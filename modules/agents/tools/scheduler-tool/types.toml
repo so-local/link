@@ -33,6 +33,7 @@ properties.kind = { type = "string", description = "What it is: a schedule, a su
 properties.thread = { type = "string", description = "The conversation it goes to" }
 properties.next = { type = "string", description = "When it next fires, as a time" }
 properties.cron = { type = "string", description = "How often it repeats, as cron says; none when it fires once" }
+properties.zone = { type = "string", description = "The time zone its cron is in, where the job names one; next is shown in it" }
 properties.delegation = { x-link-any = true, description = "What became of a subagent's start where its harness retains delegations" }
 properties.warning = { type = "string", description = "Kept, but something after went wrong, such as the machine not told when the jobs are next due: it isn't to be made again" }
 
@@ -47,6 +48,7 @@ properties.thread = { type = "string", description = "The conversation it goes t
 properties.text = { type = "string", description = "Its message, its first 200 characters" }
 properties.next = { type = "string", description = "When it next fires" }
 properties.cron = { type = "string", description = "How often it fires, where it repeats" }
+properties.zone = { type = "string", description = "The time zone its cron is in, where the job names one; next is shown in it" }
 properties.after = { type = "array", items = { type = "string" }, description = "The jobs it waits on" }
 properties.description = { type = "string", description = "A subagent's short description, as its task call gave it" }
 properties.ended = { x-link-any = true, description = "How it ended: done, or why it failed or was cancelled" }
@@ -62,5 +64,6 @@ properties.thread = { type = "string", description = "The conversation it goes t
 properties.text = { type = "string", description = "Its message, its first 200 characters" }
 properties.next = { type = "string", description = "When it next fires" }
 properties.cron = { type = "string", description = "How often it fires, where it repeats" }
+properties.zone = { type = "string", description = "The time zone its cron is in, where the job names one; next is shown in it" }
 properties.after = { type = "array", items = { type = "string" }, description = "The jobs it waits on" }
 properties.ended = { x-link-any = true, description = "How it ended: done, or why it failed or was cancelled" }

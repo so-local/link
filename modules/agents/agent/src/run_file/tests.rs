@@ -179,10 +179,12 @@ fn dot_files_granted_reach_each_call() {
     assert!(dots("[files]\nwrite = [\".\"]\n").is_empty());
 }
 
-/// `file` never writes dot files, whatever the sandbox file grants
-/// `run` and `code`: its sandbox leaves `.git/hooks` read only.
+/// `file`'s sandbox gets the dot files the sandbox file grants, as
+/// `run`'s and `code`'s do, so it keeps no placeholder in a folder where
+/// they write them (the file tool refuses a dot file's path itself); and
+/// none where it grants none.
 #[test]
-fn the_file_tool_writes_no_dot_files() {
+fn the_file_tools_sandbox_has_the_granted_dot_files() {
     let folder = link_agent_contract::folder::Folder::new(
         Path::new("/home/u/Link/Agents/coder"),
         std::path::Path::new("/nonexistent/data"),
@@ -197,9 +199,15 @@ fn the_file_tool_writes_no_dot_files() {
             .iter()
             .any(|flag| flag == "--files.write_dot_files")
     };
-    assert!(!dots(Reach::Files));
+    assert!(dots(Reach::Files));
     assert!(dots(Reach::Folders));
     assert!(dots(Reach::Network { upstream: None }));
+    let plain = Sandbox::parse("schema = 1\n[files]\nwrite = [\".\"]\n").unwrap();
+    assert!(
+        !sandbox_flags(&plain, &folder, &teams, Reach::Files)
+            .iter()
+            .any(|flag| flag == "--files.write_dot_files")
+    );
 }
 
 /// Code's servers: those its `[commands]` allow and this machine has;
@@ -531,6 +539,8 @@ fn file_s_server_says_the_grants_its_apply_holds() {
         whole: false,
         team_write: Vec::new(),
         team_read: Vec::new(),
+        your_write: Vec::new(),
+        your_read: Vec::new(),
     };
     let apply = file_grants(&sandbox, &teams, &folder.home, &folder, &mut serve);
     assert!(apply.whole && serve.whole);
@@ -564,4 +574,42 @@ fn the_developer_tools_reach_run_and_code_where_granted() {
     }
     let off = Sandbox::parse("schema = 1\n[commands]\nallow = [\"*\"]\n").unwrap();
     assert!(developer_tools_flags(&off).is_empty());
+}
+
+/// A program `run` starts may open the agent's browser on its desktop:
+/// the launcher found on its PATH as typed, the engine it starts, and
+/// the engine's folder for its helpers, read and run there; nothing
+/// when no browser is here.
+#[test]
+fn a_desktop_lets_run_start_the_browser_as_typed() {
+    let dir = link_test_kit::TempDir::new("desktop-browser");
+    let engines = dir.join("chrome-linux64");
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&engines).unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+    let engine = engines.join("chrome");
+    link_test_kit::write_program_with_mode(&engine, b"\x7fELF\x02\x01\x01", 0o755).unwrap();
+    let launcher = bin.join("google-chrome");
+    let script = format!("#!/bin/sh\nexec {} \"$@\"\n", engine.display());
+    link_test_kit::write_program_with_mode(&launcher, script.as_bytes(), 0o755).unwrap();
+    let flags = desktop_browser(None, &bin.display().to_string());
+    let engine = std::fs::canonicalize(&engine).unwrap();
+    let folder = engine.parent().unwrap().display().to_string();
+    let pairs: Vec<(&str, &str)> = flags
+        .chunks(2)
+        .map(|pair| (pair[0].as_str(), pair[1].as_str()))
+        .collect();
+    for want in [
+        ("--commands.allow", launcher.display().to_string()),
+        ("--commands.allow", engine.display().to_string()),
+        ("--commands.allow", format!("{folder}/")),
+        ("--files.read", folder.clone()),
+    ] {
+        assert!(
+            pairs.contains(&(want.0, want.1.as_str())),
+            "{want:?} not in {flags:?}"
+        );
+    }
+    let empty = link_test_kit::TempDir::new("desktop-no-browser");
+    assert!(desktop_browser(None, &empty.display().to_string()).is_empty());
 }

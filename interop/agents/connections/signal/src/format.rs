@@ -113,4 +113,54 @@ mod tests {
             json!(["0:4:BOLD", "6:2:MONOSPACE", "10:17:MONOSPACE"])
         );
     }
+
+    /// An answer over 2,000 characters comes in more than one message, each
+    /// within the limit, and a code block is cut between its lines: the
+    /// lines of every message, in order, are the lines written. Each
+    /// message's styles lie inside its own text.
+    #[test]
+    fn a_long_answer_is_cut_within_signals_limit_between_lines() {
+        let lines: Vec<String> = (0..300)
+            .map(|n| format!("line {n:04} {}", "w".repeat(n % 30)))
+            .collect();
+        let pieces = pieces(&format!("```sh\n{}\n```", lines.join("\n")));
+        assert!(pieces.len() > 1, "{} message", pieces.len());
+        let mut sent = Vec::new();
+        for piece in &pieces {
+            assert!(
+                piece.text.chars().count() <= 2000,
+                "{}",
+                piece.text.chars().count()
+            );
+            let message = with(json!({}), piece);
+            let units = piece.text.encode_utf16().count();
+            for style in message["textStyle"].as_array().unwrap() {
+                let parts: Vec<usize> = style
+                    .as_str()
+                    .unwrap()
+                    .split(':')
+                    .take(2)
+                    .map(|n| n.parse().unwrap())
+                    .collect();
+                assert!(parts[0] + parts[1] <= units, "{style} past {units}");
+            }
+            sent.extend(piece.text.lines().map(str::to_string));
+        }
+        assert_eq!(sent, lines);
+    }
+
+    /// Prose over the limit is cut within it, and no word is cut.
+    #[test]
+    fn a_long_answer_of_prose_never_cuts_a_word() {
+        let words: Vec<String> = (0..1200).map(|n| format!("word{n}")).collect();
+        let paragraphs: Vec<String> = words.chunks(40).map(|c| c.join(" ")).collect();
+        let pieces = pieces(&paragraphs.join("\n\n"));
+        assert!(pieces.len() > 1);
+        let mut seen = Vec::new();
+        for piece in &pieces {
+            assert!(piece.text.chars().count() <= 2000);
+            seen.extend(piece.text.split_whitespace().map(str::to_string));
+        }
+        assert_eq!(seen, words);
+    }
 }

@@ -174,6 +174,29 @@ pub fn with_block(text: &str, body: Option<&str>) -> String {
     }
 }
 
+/// `text` with Link's block's lines gone and what it held kept in its
+/// place as the file's own: a harness's file written out of Link keeps
+/// who the agent is, with nothing of Link's around it. Unchanged when it
+/// holds no block.
+pub fn unmarked(text: &str) -> String {
+    let Some(start) = text.find(BEGIN) else {
+        return text.to_string();
+    };
+    let rest = &text[start + BEGIN.len()..];
+    let (body, after) = match rest.find(END) {
+        Some(end) => (&rest[..end], &rest[end + END.len()..]),
+        None => (rest, ""),
+    };
+    let parts: Vec<&str> = [text[..start].trim_end(), body.trim(), after.trim()]
+        .into_iter()
+        .filter(|p| !p.is_empty())
+        .collect();
+    match parts.is_empty() {
+        true => String::new(),
+        false => parts.join("\n\n") + "\n",
+    }
+}
+
 /// `text` without Link's block, trimmed: what the harness or its owner
 /// wrote. None when that's nothing.
 pub fn outside_block(text: &str) -> Option<String> {
@@ -222,6 +245,35 @@ pub fn write_outside(path: &Path, text: &str) -> anyhow::Result<()> {
         std::fs::create_dir_all(parent)?;
     }
     link_files::write_private(path, with_block(text, block.as_deref()).as_bytes())?;
+    Ok(())
+}
+
+/// Each skill folder in `from`, a folder Link copied the agent's skills
+/// to, copied into `to`, a harness's own skills folder, where none of its
+/// name is already: a harness written out of Link keeps the agent's skills
+/// as its own. Nothing where `from` holds none.
+pub fn own_skills(from: &Path, to: &Path) -> anyhow::Result<()> {
+    for entry in std::fs::read_dir(from).into_iter().flatten().flatten() {
+        let target = to.join(entry.file_name());
+        if entry.path().join("SKILL.md").is_file() && !target.exists() {
+            copy_folder(&entry.path(), &target)?;
+        }
+    }
+    Ok(())
+}
+
+/// Folder `from` copied whole to `to`, its files only this user's.
+fn copy_folder(from: &Path, to: &Path) -> anyhow::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)?.flatten() {
+        let (path, target) = (entry.path(), to.join(entry.file_name()));
+        let meta = path.symlink_metadata()?;
+        if meta.is_dir() {
+            copy_folder(&path, &target)?;
+        } else if meta.is_file() {
+            link_files::write_private(&target, &std::fs::read(&path)?)?;
+        }
+    }
     Ok(())
 }
 
@@ -390,6 +442,15 @@ mod tests {
         assert_eq!(with_block(&replaced, None), "Above.\n\nBelow.\n");
         assert_eq!(with_block(&format!("{BEGIN}\nonly\n{END}\n"), None), "");
         assert_eq!(outside_block(&format!("{BEGIN}\nonly\n{END}\n")), None);
+    }
+
+    #[test]
+    fn a_block_unmarked_keeps_what_it_held_as_the_files_own() {
+        let text = format!("# Mine\n\n{BEGIN}\nBe brief.\n{END}\n\nAfter.\n");
+        assert_eq!(unmarked(&text), "# Mine\n\nBe brief.\n\nAfter.\n");
+        assert_eq!(unmarked("no block\n"), "no block\n");
+        // Left open: what follows is the block's.
+        assert_eq!(unmarked(&format!("{BEGIN}\nBe brief.\n")), "Be brief.\n");
     }
 
     #[test]

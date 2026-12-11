@@ -1,0 +1,12 @@
+schema = 1
+title = "Personal Finance"
+description = "A budget keeper that reads your bank and card statements, sorts your spending, and checks it against your budget"
+job = "Money"
+needs = ["Anthropic", "Python"]
+picture = "Agents/personal-finance/agent/picture.svg"
+
+[map]
+"link.agents" = "Agents"
+"link.agent-settings" = "Safe/Agents"
+
+["agent.personal-finance"]

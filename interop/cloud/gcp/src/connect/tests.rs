@@ -128,3 +128,78 @@ fn the_metadata_settings_read() {
     assert_eq!(settings.host_variable, "GCE_METADATA_HOST");
     assert!(!settings.host.is_empty());
 }
+
+const SIGNED_IN: &str = "playground@my-project.iam.gserviceaccount.com";
+
+/// A folder holding `file`, written with `text`, and the file's path.
+fn written(file: &str, text: &str) -> (link_test_kit::TempDir, PathBuf) {
+    let dir = link_test_kit::TempDir::new("gcp-key");
+    let path = dir.join(file);
+    std::fs::write(&path, text).unwrap();
+    (dir, path)
+}
+
+fn key_of(email: &str) -> String {
+    serde_json::json!({
+        "type": "service_account",
+        "client_email": email,
+        "project_id": "my-project",
+        "private_key": "not a real key",
+    })
+    .to_string()
+}
+
+fn refusal(result: anyhow::Result<Who>) -> String {
+    match result {
+        Ok(_) => panic!("connected"),
+        Err(err) => format!("{err:#}"),
+    }
+}
+
+#[test]
+fn the_signed_in_service_accounts_named_key_connects() {
+    let (_dir, path) = written("key.json", &key_of(SIGNED_IN));
+    let Ok(Who::Service { email, project, .. }) = service_key(SIGNED_IN, Some(&path)) else {
+        panic!("not the service account");
+    };
+    assert_eq!(email, SIGNED_IN);
+    assert_eq!(project.as_deref(), Some("my-project"));
+}
+
+#[test]
+fn no_named_key_is_refused_naming_the_flag() {
+    let said = refusal(service_key(SIGNED_IN, None));
+    assert!(said.contains(SIGNED_IN), "{said}");
+    assert!(said.contains("--credential-file key.json"), "{said}");
+    assert!(!said.contains("GOOGLE_APPLICATION_CREDENTIALS"), "{said}");
+}
+
+#[test]
+fn another_accounts_key_is_refused_naming_the_variable() {
+    let other = "someone@other-project.iam.gserviceaccount.com";
+    let (_dir, path) = written("key.json", &key_of(other));
+    let said = refusal(service_key(SIGNED_IN, Some(&path)));
+    assert!(said.contains(other), "{said}");
+    assert!(
+        said.contains("--credential-file \"$GOOGLE_APPLICATION_CREDENTIALS\""),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_logins_credentials_are_not_a_service_accounts_key() {
+    let login = r#"{"type":"authorized_user","client_id":"x","refresh_token":"y"}"#;
+    let (_dir, path) = written("adc.json", login);
+    let said = refusal(service_key(SIGNED_IN, Some(&path)));
+    assert!(said.contains("not its key"), "{said}");
+}
+
+#[test]
+fn a_missing_or_broken_file_is_refused() {
+    let (dir, broken) = written("broken.json", "not json");
+    for path in [broken, dir.join("missing.json")] {
+        let said = refusal(service_key(SIGNED_IN, Some(&path)));
+        assert!(said.contains("isn't its key"), "{said}");
+        assert!(said.contains("--credential-file key.json"), "{said}");
+    }
+}

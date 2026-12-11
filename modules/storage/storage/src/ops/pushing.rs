@@ -98,6 +98,7 @@ pub(super) fn record(
                         differs: false,
                         class,
                         proven: None,
+                        stamp: None,
                     },
                 );
                 checked.same.push(path.clone());
@@ -120,6 +121,26 @@ pub(super) fn record(
         }
     }
     checked
+}
+
+/// Keeps how `cloud` lists each of `same`, the copies a check just
+/// proved the same as the files here ([`Copy::stamp`]). A listing that
+/// fails keeps none: those copies are then as one only seen in a
+/// listing, whose change nothing can tell.
+pub(super) fn stamp(engine: &dyn Engine, manifest: &mut Manifest, cloud: &Cloud, same: &[String]) {
+    if same.is_empty() {
+        return;
+    }
+    let stamps = engine.stamps(cloud, same).unwrap_or_default();
+    for path in same {
+        if let Some(copy) = manifest
+            .files
+            .get_mut(path)
+            .and_then(|entry| entry.clouds.get_mut(&cloud.name))
+        {
+            copy.stamp = stamps.get(path).cloned();
+        }
+    }
 }
 
 /// How `push` sends files.
@@ -234,6 +255,7 @@ pub fn push(
         };
         let class = one.upload.class.as_deref();
         let mut report = record(manifest, &one.cloud.name, &locals, &results, class);
+        stamp(engine, manifest, one.cloud, &report.same);
         report.failed = sent.failed.map(|e| e.to_string());
         report.unchanged = reports[at].unchanged;
         reports[at] = report;

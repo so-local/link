@@ -264,6 +264,29 @@ pub fn left_out(
     Ok(())
 }
 
+/// What a spec show names, once: the thing given as its word, or by
+/// the module-wide argument `name` naming a thing of its kind (`--agent`,
+/// before or after its command); a usage error when both are given.
+pub fn named_once(
+    command: &clap::Command,
+    matches: &[&clap::ArgMatches],
+    name: &str,
+    word: Option<String>,
+) -> Result<Option<String>, clap::Error> {
+    let given = matches.iter().rev().find_map(|m| {
+        (m.value_source(name) == Some(clap::parser::ValueSource::CommandLine))
+            .then(|| m.try_get_one::<String>(name).ok().flatten().cloned())
+            .flatten()
+    });
+    match (given, word) {
+        (Some(_), Some(_)) => Err(command.clone().error(
+            clap::error::ErrorKind::ArgumentConflict,
+            format!("name it once: as the argument, or with --{name}, not both"),
+        )),
+        (given, word) => Ok(word.or(given)),
+    }
+}
+
 pub fn globals(args: &[Arg]) -> Vec<clap::Arg> {
     args.iter()
         .filter(|a| a.global)

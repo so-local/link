@@ -47,6 +47,11 @@ pub struct Tools {
     pub desktop: Vec<(String, String)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asking: Option<Asking>,
+    /// How the owner's machine reaches the internet as the sandbox's
+    /// start decided it (`OwnerNetwork`), no login in it: what its tools'
+    /// servers leave through, never what the bridge was started with.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub network: std::collections::BTreeMap<String, String>,
 }
 
 /// What the open route's bridge is given: the only hosts a page may be

@@ -73,7 +73,7 @@ and [Grant the Server's Toolchain](../../../../code-tool/docs/agents/tools/code/
 say, so the same tests that pass for the agent pass for you. These tools work
 in [Link Harness](README.md#which-harness-has-which) alone, since other
 harnesses bring a shell and an editor of their own.
-[Coder](../../../../../../../agents/docs/agents/readymade/coder.md)
+[Vibe Coder](../../../../../../../agents/docs/agents/readymade/vibe-coder.md)
 is this use case as a readymade agent.
 
 ## Send a Digest on a Schedule
@@ -113,7 +113,7 @@ offers Local Link's commands as tools, so the agent reads the manual and
 checks its own state without a guess.
 
 ```sh
-lnk agent tool add mcp --agent starter
+lnk agent tool add mcp --agent start-me
 ```
 
 ### Ask for the Work
@@ -127,7 +127,7 @@ Ask in plain words, and name where the result goes.
 The agent reads the manual, checks its status, and answers with the
 exact commands. A command that changes something, such as starting or
 stopping a box, asks you first, as [When Link MCP Asks](../../../../mcp/docs/agents/tools/mcp/README.md#when-link-mcp-asks)
-says. [Starter](../../../../../../../agents/docs/agents/readymade/starter.md)
+says. [Start Me](../../../../../../../agents/docs/agents/readymade/start-me.md)
 starts with Link MCP on for this reason.
 
 ### Get the Most Value

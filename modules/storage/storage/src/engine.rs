@@ -50,6 +50,9 @@ pub struct Listed {
     pub size: u64,
     /// Its storage class, where the cloud has them.
     pub class: Option<String>,
+    /// What its listing says of it that changes whenever it's written
+    /// again ([`Engine::stamps`]).
+    pub stamp: Option<String>,
 }
 
 /// Options for sending files.
@@ -166,6 +169,20 @@ pub trait Engine {
     /// Everything in `cloud`, except Link's own objects.
     fn list(&self, cloud: &Cloud) -> anyhow::Result<Vec<Listed>>;
 
+    /// Of `files` in `cloud`, by path, what its listing says of each copy
+    /// that changes whenever it's written again (its modification time,
+    /// and its checksum where the listing has one without reading it),
+    /// reading no file: kept when a check proves a copy, a copy listed
+    /// with another since was changed behind Link's back. A file the
+    /// listing leaves out has none.
+    fn stamps(
+        &self,
+        _cloud: &Cloud,
+        _files: &[String],
+    ) -> anyhow::Result<std::collections::HashMap<String, String>> {
+        Ok(Default::default())
+    }
+
     /// Copies `files` from `cloud` into `root`. Without `replace`, a file
     /// here that differs from the copy is left as it is (and fails).
     fn download(
@@ -238,6 +255,13 @@ pub mod fake {
                 .borrow_mut()
                 .entry((cloud.into(), path.into()))
                 .or_default() += 1;
+        }
+
+        /// A copy's stamp: its write's number.
+        fn stamp(&self, cloud: &str, path: &str) -> Option<String> {
+            let writes = self.writes.borrow();
+            let n = writes.get(&(cloud.to_string(), path.to_string()))?;
+            Some(format!("write {n}"))
         }
 
         pub fn remove(&self, cloud: &str, path: &str) {
@@ -378,7 +402,20 @@ pub mod fake {
                     path: path.clone(),
                     size: contents.len() as u64,
                     class: class.clone(),
+                    stamp: self.stamp(&cloud.name, path),
                 })
+                .collect())
+        }
+
+        fn stamps(
+            &self,
+            cloud: &Cloud,
+            files: &[String],
+        ) -> anyhow::Result<std::collections::HashMap<String, String>> {
+            Ok(files
+                .iter()
+                .filter(|f| self.has(&cloud.name, f))
+                .filter_map(|f| Some((f.clone(), self.stamp(&cloud.name, f)?)))
                 .collect())
         }
 

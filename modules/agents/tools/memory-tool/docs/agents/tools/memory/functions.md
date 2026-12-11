@@ -129,7 +129,7 @@ It is always offered. It only reads (`readOnlyHint` true). It stays on the machi
 
 ## `read`
 
-Read a document in memory, by the path 'search' or 'list' gave, or a skill's file by its path ('skills/<name>/SKILL.md'), whole or some of its lines, up to a size: where it stops before the end, 'next' is the line to read from next.
+Read a document in memory, by the path 'search' or 'list' gave, or a skill's file by its path ('skills/<name>/SKILL.md'), whole or some of its lines, up to a size: where it stops before the end, 'next' is the line to read from next. A document found by its name only, such as a PDF or Word document whose text isn't read, answers why, as 'search' says, never its contents.
 
 It is always offered. It only reads (`readOnlyHint` true). It stays on the machine (`openWorldHint` false). Its call's title shows `path`.
 
@@ -142,7 +142,7 @@ It is always offered. It only reads (`readOnlyHint` true). It stays on the machi
 ```json
 {
   "name": "read",
-  "description": "Read a document in memory, by the path 'search' or 'list' gave, or a skill's file by its path ('skills/<name>/SKILL.md'), whole or some of its lines, up to a size: where it stops before the end, 'next' is the line to read from next.",
+  "description": "Read a document in memory, by the path 'search' or 'list' gave, or a skill's file by its path ('skills/<name>/SKILL.md'), whole or some of its lines, up to a size: where it stops before the end, 'next' is the line to read from next. A document found by its name only, such as a PDF or Word document whose text isn't read, answers why, as 'search' says, never its contents.",
   "inputSchema": {
     "additionalProperties": false,
     "properties": {

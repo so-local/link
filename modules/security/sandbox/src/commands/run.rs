@@ -8,6 +8,7 @@ use link_sandbox::opening::Opening;
 use link_sandbox::spec::{self};
 use link_sandbox_client::Programs;
 use link_sandbox_client::Wrapped;
+use link_sandbox_contract::owner_network::OwnerNetwork;
 
 use super::*;
 
@@ -96,6 +97,7 @@ pub(crate) fn run(
     // A proxy's line, its command's words as its arguments write them,
     // read back as the wrap wrote it.
     let words = cli::SandboxProxyArgs::default().argv();
+    let mut proxied = false;
     if let Some((exe, line)) = argv
         .split_first()
         .filter(|(_, line)| line.starts_with(&words))
@@ -107,10 +109,23 @@ pub(crate) fn run(
         }
         proxy.delete_routes = true;
         argv = std::iter::once(exe.clone()).chain(proxy.argv()).collect();
+        proxied = true;
     }
     let handed = link_sandbox::handed(policy)?;
     // The program writes to this terminal itself.
     let _hand = out.hand_over();
+    // The owner's network, carried to the proxy in front of the program
+    // in its one variable, since the proxy's own proxy variables point
+    // the program at it: the proxy hands it to its tools' servers, and
+    // never to the program, which keeps only the certificate authorities
+    // it may read ([`OwnerNetwork::sandboxed`]). A login in a proxy's
+    // address stays here.
+    let owner = OwnerNetwork::here();
+    let outside = match proxied {
+        true => Some(owner.clone().without_logins().carried()),
+        false => None,
+    };
+    let authorities = owner.sandboxed();
     // Only what it keeps and is given: none of this process's secrets.
     let start = |program: &str| {
         let mut child = link_secretive::process::command(program);
@@ -119,6 +134,8 @@ pub(crate) fn run(
             .envs(link_secretive::process::variables(|key| {
                 KEPT.contains(&key)
             }))
+            .envs(outside.iter().map(|(name, value)| (name, value)))
+            .envs(&authorities)
             .envs(&given)
             .envs(&env);
         if let Some(home) = home {

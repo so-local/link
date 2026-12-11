@@ -344,6 +344,57 @@ mod tests {
         assert!(code.contains("::probe_contract::Shown"), "{code}");
     }
 
+    /// A module whose every action takes the thing it acts on (`[args]`,
+    /// a Link ID of the spec's kind) reads that flag as the thing its
+    /// `spec show` prints, given before or after its words; a spec show
+    /// of another kind refuses it, as an action leaving it out does.
+    #[test]
+    fn a_spec_show_takes_the_module_wide_flag_naming_its_kind() {
+        let dir = TempDir::new("named");
+        std::fs::write(
+            dir.path().join("module.toml"),
+            "schema = 1\n[module]\nid = \"probe\"\nkind = \"module\"\nowner = \"probe\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("types.toml"),
+            "schema = 1\n[probe]\ntype = \"object\"\nadditionalProperties = false\n\
+             x-link-spec = { kind = \"probe\" }\nproperties.size = { type = \"string\" }\n\
+             [crew]\ntype = \"object\"\nadditionalProperties = false\n\
+             x-link-spec = { kind = \"crew\" }\nproperties.size = { type = \"string\" }\n\
+             [shown]\ntype = \"object\"\nadditionalProperties = false\n\
+             properties.name = { type = \"string\" }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("actions.toml"),
+            "schema = 1\n[args]\nprobe = { type = \"string\", format = \"link-id\", x-link-kind = \"probe\", description = \"The probe\" }\n\
+             [verbs]\nlook = { description = \"Look\", effect = \"find\" }\n[actions.\"probe.probe.look\"]\n\
+             description = \"Look\"\noutput = \"shown\"\n",
+        )
+        .unwrap();
+        for (file, kind) in [("schema.toml", "probe"), ("crew-schema.toml", "crew")] {
+            std::fs::write(
+                dir.path().join(file),
+                format!(
+                    "schema = 1\nkind = \"{kind}\"\ncurrent = 1\ncommand = \"lnk probe spec show\"\nabout = \"A {kind}.\"\n"
+                ),
+            )
+            .unwrap();
+        }
+        let code = super::generate(dir.path(), super::Parts::Program).unwrap();
+        assert!(
+            code.contains(
+                r#"::link_actions::cli::named_once(command, &levels, "probe", show.thing.clone())"#
+            ),
+            "{code}"
+        );
+        assert!(
+            code.contains(r#"::link_actions::cli::left_out(command, &levels, &["probe"]).and_then(|()| <::link_spec::Show"#),
+            "{code}"
+        );
+    }
+
     /// A module binding a kind a package owns shows it with its own
     /// `spec show`, the package owning no command; one binding another
     /// module's kind leaves it to its owner.

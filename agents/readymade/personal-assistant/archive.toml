@@ -1,0 +1,12 @@
+schema = 1
+title = "Personal Assistant"
+description = "A personal assistant that learns about you, keeps your lists and reminders, and plans your day"
+job = "Life"
+needs = ["Anthropic", "Browser"]
+picture = "Agents/personal-assistant/agent/picture.svg"
+
+[map]
+"link.agents" = "Agents"
+"link.agent-settings" = "Safe/Agents"
+
+["agent.personal-assistant"]

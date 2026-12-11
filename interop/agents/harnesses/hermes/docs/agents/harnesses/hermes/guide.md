@@ -72,7 +72,9 @@ At each start, what your agent remembers elsewhere, Link's notes and
 what OpenClaw remembered, becomes entries of Hermes's `MEMORY.md`,
 each opening `(from link)` or `(from openclaw)`, after its own and
 within 1,600 of its 2,200 characters, so its memory tool can still add.
-Those entries are never exported back.
+Those entries are never exported back. Moved out of Local Link to
+Hermes's own install, each keeps its fact and loses its opening, so
+Hermes remembers it as its own.
 
 #### When it reads them
 
@@ -104,7 +106,7 @@ separate one-way import that Link does not run.
 ### State over ASP
 
 Asked over ASP, as a switch asks, Hermes gives and takes its
-conversations through its own `SessionDB`, run by its own Python: one
+conversations through its own storage interface, run by its own Python: one
 that comes in becomes a session of `hermes acp`'s, once, so it's listed
 and goes on. Its `SOUL.md`, its own skills, its memory and the MCP
 servers you added to its `config.yaml` are carried both ways; its

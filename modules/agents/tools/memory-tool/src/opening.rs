@@ -200,7 +200,9 @@ impl Index {
     }
 
     /// Asks a walk when Link Document Converter has appeared since the
-    /// writer's last turn, so what was found by its name alone is read.
+    /// writer's last turn, so what was found by its name alone is read,
+    /// and starts the next batch of documents waiting for their text
+    /// once the last ends.
     pub(crate) fn notice_converter(&mut self) {
         let now = self.extractor.available();
         // Appeared, or there while a document is still marked as waiting
@@ -218,12 +220,14 @@ impl Index {
             self.common.journal.walk();
         }
         self.converter = now;
-        // A document its parser didn't start for, tried again a few times,
-        // at the writer's turns: not only after the next walk.
+        // A document waiting for its text, at the writer's turns, not only
+        // after the next walk: one behind the batches before it (never
+        // tried), or one its parser didn't start for, tried again a few
+        // times.
         let retried = || {
             self.db
                 .query_row(
-                    "SELECT count(*) FROM unread WHERE why = ?1 AND attempts BETWEEN 1 AND ?2",
+                    "SELECT count(*) FROM unread WHERE why = ?1 AND attempts <= ?2",
                     rusqlite::params![extract::PENDING, crate::limits::limits().extract_tries],
                     |row| row.get::<_, i64>(0),
                 )
@@ -270,7 +274,7 @@ impl Index {
                     .set(State::Off(semantic::no_such_model(model)));
                 return Ok(());
             }
-            _ => State::Starting,
+            _ => State::Starting(source.model().to_string()),
         };
         self.common.semantic.set(state);
         semantic::start(

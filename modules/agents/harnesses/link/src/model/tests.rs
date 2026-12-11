@@ -1,6 +1,8 @@
 use super::history::quoted;
 use super::*;
 
+mod responses;
+
 /// Who each sender is to the model: never the owner, and a webhook's
 /// post a stranger's.
 #[test]
@@ -14,6 +16,15 @@ fn each_sender_is_said_and_none_is_the_owner() {
         "a message you scheduled (a1b2c3d4e5f6), not from your owner"
     );
     assert_eq!(speaker("someone:else", None), "not from your owner");
+    // A teammate by its name on the team, the address a reply takes.
+    assert_eq!(
+        speaker("agent:p3g4dorecbur", Some("cfo")),
+        "from your teammate cfo, not your owner"
+    );
+    assert_eq!(
+        speaker("agent:p3g4dorecbur", None),
+        "from agent p3g4dorecbur, not your owner"
+    );
 }
 
 /// Parts aren't read here.

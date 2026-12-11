@@ -41,9 +41,15 @@ pub fn format_of(path: &str) -> Option<Format> {
 }
 
 /// Why a document is read by its name alone when Link Document Converter isn't
-/// installed: the module that reads it, named.
+/// installed: the module that reads it, named, and the restart a running
+/// agent's memory takes it at, since its sandbox grants only the programs
+/// there when it started.
 pub fn not_installed() -> String {
-    format!("reading it needs the {MODULE} module: 'lnk module add {MODULE}'")
+    format!(
+        "reading it needs the {MODULE} module: 'lnk module add {MODULE}', then \
+         'lnk agent restart --agent <agent>', since a running agent's memory runs only \
+         what was installed when it started"
+    )
 }
 
 /// What extracts a document's text: a program run as a child for each
@@ -95,17 +101,13 @@ impl Extractor {
     }
 
     /// The same, its program run in `sandbox`: for a process that isn't
-    /// confined itself, as the service serving every agent isn't.
+    /// confined itself. Memory, served for one agent or by the service
+    /// for many, runs in `lnk sandbox run` already, where no second
+    /// sandbox starts: there the program runs as a child, in memory's
+    /// own sandbox, which grants it to run.
     pub fn sandboxed(mut self, sandbox: Sandbox) -> Self {
         self.sandbox = Some(sandbox);
         self
-    }
-
-    /// What the service serving every agent extracts with: Link Document
-    /// Converter where it's installed, run in `lnk sandbox run` by `lnk`
-    /// with `home` as its HOME, since the service isn't confined itself.
-    pub fn for_service(lnk: PathBuf, home: PathBuf) -> Self {
-        Self::installed().sandboxed(Sandbox { lnk, home })
     }
 
     /// The program it runs, if it's there.
@@ -306,49 +308,5 @@ fn limit(command: &mut Command) {
             libc::setrlimit(libc::RLIMIT_CORE, &most(0));
             Ok(())
         });
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The service, serving every agent unconfined, runs each document's
-    /// parser in `lnk sandbox run`, never directly.
-    #[test]
-    fn the_services_extractor_is_sandboxed() {
-        let extractor = Extractor::for_service("/opt/lnk".into(), "/home/ada".into());
-        let sandbox = extractor.sandbox.as_ref().expect("sandboxed");
-        assert_eq!(
-            (sandbox.lnk.as_path(), sandbox.home.as_path()),
-            (
-                std::path::Path::new("/opt/lnk"),
-                std::path::Path::new("/home/ada")
-            )
-        );
-        let command = extractor.command(std::path::Path::new("/x/lnk-document-converter"));
-        assert_eq!(command.get_program(), "/opt/lnk");
-        let args: Vec<_> = command.get_args().collect();
-        assert_eq!(
-            args,
-            [
-                "sandbox",
-                "run",
-                "--files.read",
-                "/x/lnk-document-converter",
-                "--commands.allow",
-                "/x/lnk-document-converter",
-                "--",
-                "/x/lnk-document-converter"
-            ]
-        );
-        let envs: Vec<_> = command.get_envs().collect();
-        assert_eq!(
-            envs,
-            [(
-                std::ffi::OsStr::new("HOME"),
-                Some(std::ffi::OsStr::new("/home/ada"))
-            )]
-        );
     }
 }

@@ -174,9 +174,18 @@ pub(super) fn look_firing(
                 Ended::Done(fired) => {
                     how = Some(How::done(&fired.answer));
                     // A teammate's answer, back to where its message was
-                    // sent from.
-                    if !fired.answer.trim().is_empty() {
-                        send_back(&store, &job, hops, &fired.answer, "answer");
+                    // sent from; an empty one is a notice instead, so the
+                    // asker never waits on silence. A teammate this machine
+                    // doesn't reach answers with a message of its own, so
+                    // its empty return here says nothing.
+                    match fired.answer.trim().is_empty() {
+                        false => send_back(&store, &job, hops, &fired.answer, "answer"),
+                        true => {
+                            if let Some(peers) = job.to.as_ref().filter(|p| driver.reaches(&p.to)) {
+                                let notice = crate::constants::no_answer(&peers.to);
+                                send_back(&store, &job, hops, &notice, "notice");
+                            }
+                        }
                     }
                     job.moved_on(at)
                 }
@@ -476,6 +485,7 @@ mod tests {
             let (driver, seen) = recording();
             let every = Job {
                 cron: Some("* * * * *".into()),
+                zone: None,
                 ..job("aaaaaaaaaaa2", 600)
             };
             store.put(&every).unwrap();
@@ -494,6 +504,7 @@ mod tests {
             let (driver, seen) = recording();
             let every = Job {
                 cron: Some("* * * * *".into()),
+                zone: None,
                 ..job("aaaaaaaaaaa3", 600)
             };
             store.put(&every).unwrap();
@@ -561,6 +572,7 @@ mod tests {
             store
                 .put(&Job {
                     cron: Some("* * * * *".into()),
+                    zone: None,
                     ..job("aaaaaaaaaac2", at)
                 })
                 .unwrap();
@@ -732,6 +744,7 @@ mod tests {
                 }));
                 let every = Job {
                     cron: cron.map(str::to_string),
+                    zone: None,
                     ..job(id, 600)
                 };
                 store.put(&every).unwrap();
@@ -750,6 +763,7 @@ mod tests {
         let (driver, seen) = recording();
         let every = Job {
             cron: Some("* * * * *".into()),
+            zone: None,
             ..job("aaaaaaaaaai1", 600)
         };
         store.put(&every).unwrap();
@@ -936,6 +950,7 @@ mod tests {
         let (driver, seen) = recording();
         let every = Job {
             cron: Some("* * * * *".into()),
+            zone: None,
             ..job("aaaaaaaaaar1", 600)
         };
         store.put(&every).unwrap();

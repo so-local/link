@@ -159,7 +159,7 @@ pub(super) fn pull(
         print_checks(
             out,
             &reports,
-            "lnk storage pull --replace replaces the file here with the copy",
+            "lnk storage pull --replace takes the copy as it is",
         );
         restoring |= reports.iter().any(|r| !r.waiting.is_empty());
         all_same &= reports.iter().all(Checked::all_same);

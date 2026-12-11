@@ -294,20 +294,26 @@ pub enum Kept {
 /// Agent `agent` left this machine for `to`: its service, its owner
 /// delivery's reader of the interaction store, settings, harness homes (state, installs, keys), log, sockets, sandbox rules and
 /// its memory's and scheduler's tools go, its files folder is kept [`keep_days`] when it's its own (a folder
-/// you chose stays where it is), and a note says where it went. Returns
+/// you chose stays where it is), and a note says where it went, unless
+/// it's back with the computer this machine answers to (no `to`). Returns
 /// what to tell the user.
-pub fn leave(agent: &Settings, to: Place) -> anyhow::Result<Cleared> {
+pub fn leave(agent: &Settings, to: Option<Place>) -> anyhow::Result<Cleared> {
     // What it was granted, its teams' folders among it, read before its
     // sandbox file goes.
     let sandbox = crate::sandbox_file::of(&agent.name);
     let teams = sandbox.spec.teams.clone();
     // Its keys first: while they stay here it hasn't left, so nothing of
     // it goes, the move that called keeps its note of the copy it took,
-    // and `left` is tried again.
-    agent
-        .forget_keys()
+    // and `left` is tried again. What you gave it stays, granted.
+    let stayed = agent
+        .leave_keys()
         .within(format!("{}'s keys stay in your secrets", agent.name))?;
     let mut cleared = clear(agent, Kept::Files)?;
+    cleared.notes.extend(
+        stayed
+            .iter()
+            .map(|secret| stays_behind(secret, &agent.name, to.as_ref())),
+    );
     // A harness keeps credentials in its home (DeepSeek's
     // `.credentials.yaml`, OpenClaw's `auth-profiles.json`), and the
     // agent's configuration folder holds its own: while either stays, it
@@ -318,15 +324,47 @@ pub fn leave(agent: &Settings, to: Place) -> anyhow::Result<Cleared> {
         agent.name,
         cleared.left.join("; ")
     );
-    Note {
-        teams,
-        sandbox: Some(sandbox),
-        service: agent.service.clone(),
-        ..Note::new(agent.agent_id().map(str::to_string), &agent.name, to)
+    // Gone to a box or an account: noted. Back with the computer this
+    // machine answers to, it's nowhere this machine lists.
+    if let Some(to) = to {
+        Note {
+            teams,
+            sandbox: Some(sandbox),
+            service: agent.service.clone(),
+            ..Note::new(agent.agent_id().map(str::to_string), &agent.name, to)
+        }
+        .save()?;
     }
-    .save()?;
     cleared.left.extend(remove_settings(agent)?);
     Ok(cleared)
+}
+
+/// What a move says of `secret`, given to agent `name` by `lnk secret
+/// add`, which stays on the machine it left: still granted, for its
+/// return, and how to add it on the box it went to. With no `to`, the
+/// agent is going home from this box, so the secret stays on the box.
+fn stays_behind(secret: &link_secret_contract::Listed, name: &str, to: Option<&Place>) -> String {
+    let Some(to) = to else {
+        return format!(
+            "{} stays on this box, still given to {name} if it comes back here.",
+            secret.called()
+        );
+    };
+    let stays = format!(
+        "{} stays on this machine, still given to {name} for when it's back.",
+        secret.called()
+    );
+    match Some(to)
+        .filter(|to| !to.cloud)
+        .and_then(|to| Some((to, secret.add_there(&to.name, &format!("agent:{name}"))?)))
+    {
+        Some((to, [create, add])) => format!(
+            "{stays} To give it to {name} on {}, keep it there with {create}, then give it \
+             with {add}.",
+            to.name
+        ),
+        None => stays,
+    }
 }
 
 /// Deletes agent `agent` here (`lnk agent delete`): all [`leave`] does,
@@ -346,6 +384,14 @@ pub fn delete(agent: &Settings, kept: crate::deleted::Preserved) -> anyhow::Resu
             false => Kept::Nothing,
         },
     )?;
+    // Its keys go whatever a folder of its files did, every grant with
+    // them: a deleted agent is given nothing again. (A move takes back
+    // its own alone, in [`leave`].)
+    if let Err(err) = agent.forget_keys() {
+        cleared
+            .left
+            .push(format!("its keys, still in your secrets: {err:#}"));
+    }
     let days = match keep_days() {
         Some(days) => format!("for {days} days"),
         None => "until you delete it".into(),
@@ -503,7 +549,7 @@ fn own_tools(key: &str) -> Vec<String> {
 /// it's here until the caller removes it: its service, forgotten by the
 /// service manager, its owner delivery's reader of the interaction
 /// store, harness homes, log, sockets, sandbox rules, its
-/// memory's and scheduler's tools and its keys; of its folder, what `kept` says, put aside for
+/// memory's and scheduler's tools, never its keys (its caller's); of its folder, what `kept` says, put aside for
 /// [`keep_days`]: its Home, when it's its own, and its own folder
 /// (`agent/`) with it.
 fn clear(agent: &Settings, kept: Kept) -> anyhow::Result<Cleared> {
@@ -588,9 +634,6 @@ fn clear(agent: &Settings, kept: Kept) -> anyhow::Result<Cleared> {
     match remove_owned(&[link_files::layout::Hidden::AgentData.path()], &agent.name) {
         Ok(homes) => left.extend(homes),
         Err(err) => left.push(format!("{err:#}")),
-    }
-    if let Err(err) = agent.forget_keys() {
-        left.push(format!("its keys, still in your secrets: {err:#}"));
     }
     Ok(Cleared { notes, left })
 }

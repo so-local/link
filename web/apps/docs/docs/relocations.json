@@ -344,10 +344,13 @@
     "/more/guide": "/more",
     "/agents/ready-made": "/agents/readymade",
     "/agents/ready-made/coach": "/agents/readymade/fitness-coach",
-    "/agents/ready-made/onboarding": "/agents/readymade/starter",
-    "/agents/ready-made/personal": "/agents/readymade/personal",
-    "/agents/ready-made/programmer": "/agents/readymade/coder",
-    "/agents/ready-made/researcher": "/agents/readymade/researcher"
+    "/agents/ready-made/onboarding": "/agents/readymade/start-me",
+    "/agents/ready-made/personal": "/agents/readymade/personal-assistant",
+    "/agents/ready-made/programmer": "/agents/readymade/vibe-coder",
+    "/agents/ready-made/researcher": "/agents/readymade/researcher",
+    "/agents/readymade/coder": "/agents/readymade/vibe-coder",
+    "/agents/readymade/personal": "/agents/readymade/personal-assistant",
+    "/agents/readymade/starter": "/agents/readymade/start-me"
   },
   "fragments": {
     "/agents/connections/discord/guide#answer-it": "/agents/connections/discord/more/delivery#answer-it",

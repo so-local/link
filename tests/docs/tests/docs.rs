@@ -749,3 +749,126 @@ fn a_page_without_an_exception_holds_the_rules_number() {
         );
     }
 }
+
+/// The key advice says what the start does. A first start with several
+/// provider keys set asks which model the agent thinks with, so no page
+/// tells a person to unset keys, or says the start refuses them, to make
+/// it go.
+#[test]
+#[ignore = "known failure: models/agent/README.md says to unset all but the one key to use, and reference/variables.md says several keys are refused, while the start asks which model"]
+fn no_page_tells_a_person_to_unset_model_keys_the_start_asks_about() {
+    let root = here().join("../..");
+    let pages = [
+        "modules/agents/agent/docs/agents/models/agent/README.md",
+        "docs/more/reference/variables.md",
+    ];
+    for page in pages {
+        let text = std::fs::read_to_string(root.join(page)).unwrap();
+        let text = text
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase();
+        for stale in [
+            "unset all but",
+            "leave set only the one",
+            "to unset all but one",
+        ] {
+            assert!(
+                !text.contains(stale),
+                "{page} says \"{stale}\", but the start asks which model to use when several keys are set"
+            );
+        }
+    }
+    let start =
+        std::fs::read_to_string(root.join("modules/agents/agent/docs/agents/start/README.md"))
+            .unwrap();
+    assert!(
+        start.contains("The first start asks which model"),
+        "the start page no longer says the first start asks which model: update this check with it"
+    );
+}
+
+/// Every page's `lnk agent permission add --agent <readymade>
+/// --internet.hosts <host>` example changes that readymade's grants: a
+/// readymade whose sandbox already allows every host (`hosts = ["*"]`)
+/// answers that it has it already, so the example teaches a command that
+/// does nothing, and a person has to remove `"*"` first.
+#[test]
+#[ignore = "known failure: agents/readymade/fitness-coach/README.md and agents/docs/agents/readymade/README.md give `permission add --agent fitness-coach --internet.hosts api.anthropic.com`, whose sandbox already allows every host"]
+fn a_readymade_permission_example_changes_the_readymades_grants() {
+    fn pages(dir: &Path, found: &mut Vec<std::path::PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') || name == "target" || name == "node_modules" {
+                continue;
+            }
+            if path.is_dir() {
+                pages(&path, found);
+            } else if path.extension().is_some_and(|e| e == "md") {
+                found.push(path);
+            }
+        }
+    }
+    let root = here().join("../..");
+    let mut found = Vec::new();
+    for top in ["agents", "docs", "modules"] {
+        pages(&root.join(top), &mut found);
+    }
+    assert!(found.len() > 50, "the pages under {}", root.display());
+    let mut noops = Vec::new();
+    let mut examples = 0;
+    for page in found {
+        let text = std::fs::read_to_string(&page).unwrap_or_default();
+        for line in text.lines() {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            let Some(add) = words
+                .windows(3)
+                .position(|w| w == ["agent", "permission", "add"])
+            else {
+                continue;
+            };
+            let flag = |name: &str| {
+                words[add..]
+                    .windows(2)
+                    .find(|w| w[0] == name)
+                    .map(|w| w[1].trim_matches(['`', '\'', '"']))
+            };
+            let (Some(agent), Some(host)) = (flag("--agent"), flag("--internet.hosts")) else {
+                continue;
+            };
+            if host == "*" {
+                continue;
+            }
+            let sandboxes = std::fs::read_dir(root.join("agents/readymade"))
+                .unwrap()
+                .flatten()
+                .map(|d| {
+                    d.path()
+                        .join("Safe/Agents")
+                        .join(agent)
+                        .join("sandbox.toml")
+                })
+                .find(|p| p.exists());
+            let Some(sandbox) = sandboxes else { continue };
+            examples += 1;
+            let grants = std::fs::read_to_string(sandbox).unwrap();
+            if grants.contains("hosts = [\"*\"]") {
+                noops.push(format!("{}: {}", page.display(), line.trim()));
+            }
+        }
+    }
+    assert!(
+        examples > 0,
+        "no example names a readymade and a host: update this check"
+    );
+    assert!(
+        noops.is_empty(),
+        "examples that change nothing:\n{}",
+        noops.join("\n")
+    );
+}

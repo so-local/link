@@ -9,6 +9,18 @@ use anyhow::{Context, bail, ensure};
 
 use crate::{Writer, limits, reading::Plan};
 
+/// Archive folder `folder`'s `archive.toml`, read and checked as import
+/// reads an archive's.
+pub fn read_folder_manifest(folder: &Path) -> anyhow::Result<crate::Manifest> {
+    let manifest_path = folder.join(&limits().manifest);
+    let text = std::fs::read_to_string(&manifest_path)
+        .with_context(|| format!("reading {}", manifest_path.display()))?;
+    let manifest = link_files::saved::parse(&text)
+        .with_context(|| format!("reading {}", manifest_path.display()))?;
+    Plan::of(&manifest).with_context(|| format!("in {}", manifest_path.display()))?;
+    Ok(manifest)
+}
+
 /// Writes archive folder `folder` to a new archive at `out`: its
 /// `archive.toml` read and checked as import reads it, then its root
 /// files and each thing's folders. A file anywhere else in it is
@@ -16,23 +28,27 @@ use crate::{Writer, limits, reading::Plan};
 pub fn pack(folder: &Path, out: &Path) -> anyhow::Result<()> {
     let limits = limits();
     let manifest_path = folder.join(&limits.manifest);
-    let text = std::fs::read_to_string(&manifest_path)
-        .with_context(|| format!("reading {}", manifest_path.display()))?;
-    let manifest = link_files::saved::parse(&text)
-        .with_context(|| format!("reading {}", manifest_path.display()))?;
-    let plan = Plan::of(&manifest).with_context(|| format!("in {}", manifest_path.display()))?;
+    let manifest = read_folder_manifest(folder)?;
+    let plan = Plan::of(&manifest)?;
     let planned: Vec<(String, crate::Location)> = plan
         .folders()
         .map(|(at, location)| (at.to_string(), location))
         .collect();
     let folders: Vec<String> = planned.iter().map(|(at, _)| at.clone()).collect();
     unsaid(folder, folder, &folders)?;
+    if let Some(picture) = &manifest.picture {
+        ensure!(
+            folder.join(picture).is_file(),
+            "{}'s picture {picture} isn't in the folder",
+            manifest_path.display()
+        );
+    }
     if let Some(parent) = out.parent() {
         crate::reading::make_dirs(parent)?;
     }
     if out.symlink_metadata().is_ok() {
         bail!(
-            "{} is there already, and an archive never overwrites a file",
+            "{} is there already, and an archive never overwrites a file: name another with --to",
             out.display()
         );
     }
@@ -42,6 +58,8 @@ pub fn pack(folder: &Path, out: &Path) -> anyhow::Result<()> {
         let file = std::fs::File::create_new(&beside)
             .with_context(|| format!("creating {}", beside.display()))?;
         let mut writer = Writer::new(std::io::BufWriter::new(file));
+        let text = std::fs::read_to_string(&manifest_path)
+            .with_context(|| format!("reading {}", manifest_path.display()))?;
         writer.file(&limits.manifest, text.as_bytes())?;
         for root in limits.root_files.iter().filter(|f| **f != limits.manifest) {
             let path = folder.join(root);

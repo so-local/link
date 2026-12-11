@@ -1,6 +1,6 @@
 //! A harness set up and started for an agent, until it answers.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use link_agent::{
     adapter::{Adapter, Boxed},
@@ -22,7 +22,7 @@ use crate::connecting::connection_module;
 use crate::model::model_ready;
 use crate::permissions::{YES, answer_needs, beyond_lines, no_sandbox_warning};
 use crate::services::{bridge_job, on_stop, unsandboxed_argv, watch_measures};
-use crate::status::{AgentState, fields, ports_speak, small_model_warning};
+use crate::status::{AgentState, fields, small_model_warning};
 use crate::{memory, run_file, scheduler, screens, shared, stops};
 
 /// Installs, configures and starts harness `name` in its home, then waits
@@ -33,8 +33,20 @@ pub(crate) async fn up(
     name: &str,
     foreground: bool,
 ) -> Result<Done, Report> {
+    up_on(out, settings, name, foreground, None).await
+}
+
+/// [`up`], its summary naming the machine it runs on as `machine`, as the
+/// computer that made it there says it; none, this computer.
+pub(crate) async fn up_on(
+    out: &mut Out,
+    settings: &Settings,
+    name: &str,
+    foreground: bool,
+    machine: Option<&str>,
+) -> Result<Done, Report> {
     match launch(out, settings, name, foreground).await? {
-        Some(started) => started.answer(out, settings, name),
+        Some(started) => started.answer(out, settings, name, machine),
         None => Ok(Done::shown()),
     }
 }
@@ -50,7 +62,7 @@ pub(crate) async fn up_after(
     stopped: &mut StoppedUnlessStarted,
 ) -> Result<Done, Report> {
     match launch_after(out, settings, name, false, Some(stopped)).await? {
-        Some(started) => started.answer(out, settings, name),
+        Some(started) => started.answer(out, settings, name, None),
         None => Ok(Done::shown()),
     }
 }
@@ -68,7 +80,13 @@ pub(crate) struct Started {
 impl Started {
     /// Waits for it to answer, as [`up`] does: then the table `lnk agent
     /// status` shows, and what's next.
-    fn answer(self, out: &mut Out, settings: &Settings, name: &str) -> Result<Done, Report> {
+    fn answer(
+        self,
+        out: &mut Out,
+        settings: &Settings,
+        name: &str,
+        machine: Option<&str>,
+    ) -> Result<Done, Report> {
         let agent = Name::new("agent", &settings.name);
         let waiting = out.activity(phrase!("Waiting for {} to answer", &agent));
         let answered = answers_within(&self.health, &self.ports, self.wait, |_| {});
@@ -83,7 +101,7 @@ impl Started {
         self.timed.answered(settings);
         // Its harness answers; whether its model takes the key shows at
         // its first message, which a start doesn't send.
-        let state = fields(out, settings, None, AgentState::Running)?;
+        let state = fields(out, settings, machine, AgentState::Running)?;
         out.block(state);
         if let Some(small) = small_model_warning(settings) {
             out.block(small);
@@ -111,46 +129,6 @@ impl Started {
         }
         answered
     }
-}
-
-/// How long a start waits for its harness to answer: as long as its
-/// adapter says it may take (`Launch::wait_secs`), up to ten minutes.
-fn start_wait(launch: &link_harness_contract::harness::Launch) -> Duration {
-    launch.wait().min(Duration::from_secs(600))
-}
-
-/// Whether health check `health` succeeds within `wait`: every 2 s, and
-/// within half a second of one of `ports` answering. `polled` hears each
-/// poll's count, a poll every 250 ms.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "polls a starting agent until it answers"
-)]
-pub(crate) fn answers_within(
-    health: &link_agent::adapter::Step,
-    ports: &[u16],
-    wait: Duration,
-    mut polled: impl FnMut(u32),
-) -> bool {
-    let start = Instant::now();
-    let mut checked: Option<Instant> = None;
-    let mut polls = 0u32;
-    while start.elapsed() < wait {
-        let due = checked.is_none_or(|at| {
-            at.elapsed() >= Duration::from_secs(2)
-                || (at.elapsed() >= Duration::from_millis(500) && ports_speak(ports))
-        });
-        if due {
-            checked = Some(Instant::now());
-        }
-        if due && health.succeeds() {
-            return true;
-        }
-        polls += 1;
-        polled(polls);
-        std::thread::sleep(Duration::from_millis(250));
-    }
-    false
 }
 
 /// Sets agent `settings` up on harness `name` and starts it: in the
@@ -235,15 +213,14 @@ pub(crate) async fn launch_after(
     // says so itself.
     let mut steps = Steps::new(2);
     // Its harness's module and its tools' together, in one install,
-    // before each is needed alone below.
-    if link_core::RELEASED {
-        let mut needed = Vec::new();
-        if settings::known_harness(name) {
-            needed.push(settings::module_of(name));
-        }
-        needed.extend(crate::tools::spec_modules(settings));
-        link_core::modules::add_all(&needed, "Starting your agent")?;
+    // before each is needed alone below: from this lnk's release, or for
+    // a lnk built from source, built from its checkout.
+    let mut needed = Vec::new();
+    if settings::known_harness(name) {
+        needed.push(settings::module_of(name));
     }
+    needed.extend(crate::tools::spec_modules(settings));
+    link_core::modules::add_all(&needed, "Starting your agent")?;
     let adapter = Adapter::find_or_add(name)?;
     let contract = adapter.contract()?;
     // Refuse customized instructions a harness cannot take. Link's,
@@ -263,19 +240,11 @@ pub(crate) async fn launch_after(
         ))
         .next(cmd!("lnk agent spec show"), "see the spec"));
     }
-    // A feature its spec turns on that this harness doesn't honor.
-    if let Some(feature) = contract.refused(&settings.spec()?) {
-        return Err(Report::error(sentence!(
-            "Its spec turns on {}, which {} doesn't honor.",
-            feature.id().to_string(),
-            &harness
-        ))
-        .why(prose!(
-            "Turn it off ({} in {}), or run a harness that honors it.",
-            feature.table().to_string(),
-            Path::new(Settings::path_of(&settings.name))
-        ))
-        .next(cmd!("lnk agent spec show"), "see the spec"));
+    // The features its spec turns on that this harness doesn't honor.
+    let resolved = settings.spec()?;
+    let unhonored = contract.refused(&resolved);
+    if !unhonored.is_empty() {
+        return Err(unhonored::refusal(&agent, &harness, &resolved, &unhonored));
     }
     let refit;
     // Its block of ports as long as this harness takes: Link Harness
@@ -428,6 +397,11 @@ pub(crate) async fn launch_after(
                 .why(Sentence::adopt(&format!("{err:#}")))
                 .next(cmd!("lnk agent start"), "try again"),
         );
+    }
+    // Run turned on with no shell its sandbox file allows: said.
+    if let Some(said) = crate::tools::run_without_shell(settings, contract.folders && boxed.sandbox)
+    {
+        out.block(said);
     }
     // Its namespaces, made from the tools just defined: `task run` is
     // offered only once `run` is.
@@ -602,8 +576,14 @@ pub(crate) async fn launch_after(
     });
 
     let mut env = boxed.env();
+    // The owner's way to the internet, decided here once: a service in
+    // the background starts with nothing else, and every tool it starts
+    // reads it. Link's own proxy, set below, is the harness's.
+    link_agent::adapter::service_network(&mut env);
     env.extend(launch.env.clone());
-    let proxy = settings.proxy_of(name);
+    let proxy = settings
+        .proxy_of(name)
+        .map(|upstream| link_sandbox_contract::net::owner_if_direct(&upstream));
     if boxed.sandbox && proxy.is_none() && !settings.hosts_of(name).is_empty() {
         out.block(Note(sentence!(
             "The list of hosts of {} applies only behind its proxy, and {}.",
@@ -899,9 +879,13 @@ pub(crate) async fn launch_after(
     }))
 }
 
+mod answers;
 mod binding;
 mod guards;
 mod next;
+mod unhonored;
+pub(crate) use answers::answers_within;
+use answers::start_wait;
 use guards::BindingUntilStarted;
 pub(crate) use guards::StoppedUnlessStarted;
 use next::running_next;

@@ -39,6 +39,7 @@ mod defined;
 mod dispatch;
 mod environment;
 mod following;
+mod forgotten;
 mod granting;
 mod inspecting;
 mod launching;
@@ -132,6 +133,11 @@ fn main() -> std::process::ExitCode {
             }
             _ => parsed,
         };
+        let mut parsed = parsed;
+        // A message given after `lnk agent chat send` is its --message.
+        if let link_agent::cli::Command::ChatSend(send) = &mut parsed.command.command {
+            send.given_text();
+        }
         if let link_agent::cli::Command::Answer(question) = &parsed.command.command {
             crate::answering::answer(question)?;
             return Ok(link_format::Done::shown());
@@ -207,6 +213,37 @@ mod tests {
     pub(crate) fn own_config() -> std::sync::MutexGuard<'static, ()> {
         static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
         ONE.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// What a person types first parses as they mean it: a message after
+    /// `chat send` is its `--message`, `chat show` names no chat (its
+    /// `link:main`), and a bare `log` is `log show`.
+    #[test]
+    fn the_short_forms_a_person_types_parse() {
+        use clap::Parser;
+        use link_agent::cli::Command;
+        let parsed = |line: &str| {
+            link_agent::cli::Cli::try_parse_from(
+                std::iter::once("lnk-agent").chain(line.split_whitespace()),
+            )
+            .unwrap_or_else(|err| panic!("{line}: {err}"))
+            .command
+        };
+        let Command::ChatSend(mut send) = parsed("chat send hello") else {
+            panic!("chat send isn't a send");
+        };
+        send.given_text();
+        assert_eq!(send.message.as_deref(), Some("hello"));
+        assert!(
+            link_agent::cli::Cli::try_parse_from(["lnk-agent", "chat", "send", "-m", "a", "b"])
+                .is_err(),
+            "a message given twice is refused"
+        );
+        let Command::ChatShow(show) = parsed("chat show") else {
+            panic!("chat show isn't a show");
+        };
+        assert_eq!(show.chat, None);
+        assert!(matches!(parsed("log"), Command::LogShow(_)));
     }
 
     /// An agent's memory runs on the current thread's runtime; any other

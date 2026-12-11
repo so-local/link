@@ -143,8 +143,10 @@ least first, so the provider's cache holds up to the first that changed:
    (MCP's `instructions`), under the tool's name. It changes at a start.
 4. **Environment**: where its files are, which of their folders it may
    change, its teams and teammates, the connections it's reached on,
-   and, with no `run`, that it can't run programs. It changes at a
-   start.
+   and, with no `run`, that it can't run programs. With `run`, it names
+   each sealed secret granted to the agent, its host, and how a program
+   calls it: at `$LNK_SEALED_<NAME>_URL` with the header carrying
+   `$<NAME>`, never straight at the host. It changes at a start.
 5. **Repository**: in the repository it works in, each folder's
    `AGENTS.md`, else its `CLAUDE.md`, from Home up to the repository's
    root, the nearest first. It changes when one is edited.
@@ -274,7 +276,9 @@ repeated by this startup retry.
 #### Turn and call limits
 
 A message makes at most eight rounds of calls by default, then answers
-with what it has. A call taking more than five minutes, including
+with what it has: the model is told it can call nothing more and asked
+to say in words what it did and what's left, so whoever asked, you or a
+teammate, always hears back. A call taking more than five minutes, including
 waiting for your approval, is cancelled and the model is told. Both
 limits are configurable in the specification. A long program can run in the
 background through [Link Run](../../../../../../tools/run-tool/docs/agents/tools/run/README.md),

@@ -2,8 +2,8 @@
 //! own programs (`link_files::upgrade`): each is asked what it will
 //! change before anything is installed, trying each conversion on what
 //! the release's transfers leave, the list is shown and agreed to once,
-//! and once the release is in place each runs its transfers, then its
-//! conversions, making only what was agreed. History is never rewritten,
+//! and then each runs its transfers, then its conversions, from the
+//! folder it was downloaded to, making only what was agreed. History is never rewritten,
 //! and a spec you wrote is offered for `lnk spec convert`, never
 //! rewritten here.
 
@@ -187,13 +187,12 @@ pub(super) fn offers(plan: &[Change]) -> impl Iterator<Item = (&PathBuf, &String
     })
 }
 
-/// Have `programs`, in place, make the changes of `agreed`, the plan
-/// the person agreed to: every transfer, then every conversion, so a
-/// record is taken in the schema it was written in. Each is asked in the
-/// version it spoke to the plan (`spoken`, in the same order). A file a
-/// step refuses is kept and named, and the rest go on. What they made.
+/// Have `programs` make the changes of `agreed`, the plan the person
+/// agreed to: every transfer, then every conversion, so a record is
+/// taken in the schema it was written in. Each is asked in the version
+/// it spoke to the plan (`spoken`, in the same order). A file a step
+/// refuses is kept and named, and the rest go on. What they made.
 pub(super) fn apply(
-    out: &mut Out,
     programs: &[PathBuf],
     spoken: &Spoken,
     agreed: &[Change],
@@ -202,7 +201,6 @@ pub(super) fn apply(
         programs.len() == spoken.0.len(),
         "the programs to change files aren't the ones that planned it"
     );
-    let stopped = stop_readers(programs, agreed)?;
     let mut made = Vec::new();
     for stage in [Stage::Transfer, Stage::Convert] {
         for (program, &version) in programs.iter().zip(&spoken.0) {
@@ -210,6 +208,12 @@ pub(super) fn apply(
             made.extend(ask(program, stage, Some(request))?.changes);
         }
     }
+    Ok(made)
+}
+
+/// Says what `made` changed and kept, and what stopped first for the
+/// person to start again.
+pub(super) fn said(out: &mut Out, made: &[Change], stopped: &[String]) {
     let changed = made
         .iter()
         .filter(|change| matches!(change, Change::Convert { .. } | Change::Transfer { .. }))
@@ -220,7 +224,7 @@ pub(super) fn apply(
             changed.to_string()
         )));
     }
-    for change in &made {
+    for change in made {
         if let Change::Kept { file, why, .. } | Change::Unread { file, why, .. } = change {
             out.block(Note(sentence!(
                 "Kept {} as it was: {}.",
@@ -229,8 +233,13 @@ pub(super) fn apply(
             )));
         }
     }
-    // What ran on the old shapes stopped first, and starts again on the new.
-    for stops in &stopped {
+    say_stopped(out, stopped);
+}
+
+/// What ran on the old shapes stopped first, and starts again once the
+/// person starts it.
+pub(super) fn say_stopped(out: &mut Out, stopped: &[String]) {
+    for stops in stopped {
         out.block(Note(format::Sentence::adopt(&link_format::clean(stops))));
     }
     if !stopped.is_empty() {
@@ -238,15 +247,14 @@ pub(super) fn apply(
             "They stopped so no older program read the files as they changed: start them again."
         )));
     }
-    Ok(made)
 }
 
-/// Stops what each module of `programs` runs (its services, as `lnk
-/// module remove` stops them), before files of `agreed` are converted
-/// under it: nothing still running reads or writes an older shape once
-/// they change. What each said it stopped, for the person to start again;
-/// none when `agreed` changes no file. The core, first, runs nothing.
-fn stop_readers(programs: &[PathBuf], agreed: &[Change]) -> anyhow::Result<Vec<String>> {
+/// Stops what each of `modules` runs (its services, as `lnk module
+/// remove` stops them), before files of `agreed` change: nothing still
+/// running reads or writes an older shape once they change. What each
+/// said it stopped, for the person to start again; none when `agreed`
+/// changes no file.
+pub(super) fn stop_readers(modules: &[PathBuf], agreed: &[Change]) -> anyhow::Result<Vec<String>> {
     let writes = agreed
         .iter()
         .any(|change| matches!(change, Change::Convert { .. } | Change::Transfer { .. }));
@@ -254,7 +262,7 @@ fn stop_readers(programs: &[PathBuf], agreed: &[Change]) -> anyhow::Result<Vec<S
         return Ok(Vec::new());
     }
     let mut stopped = Vec::new();
-    for program in programs.iter().skip(1) {
+    for program in modules {
         let said = crate::installing::stop_outside(program).with_context(|| {
             format!(
                 "stopping what {} runs before its files change; nothing was changed",
@@ -299,7 +307,7 @@ mod tests {
         let log = |name: &str| format!("echo {name} >> '{}'", stopped.display());
         module("lnk-busy", "Your workers stop: main.", &log("busy"));
         module("lnk-quiet", "", &log("quiet"));
-        let programs = [dir.join("lnk"), dir.join("lnk-busy"), dir.join("lnk-quiet")];
+        let programs = [dir.join("lnk-busy"), dir.join("lnk-quiet")];
         let convert = Change::Convert {
             file: dir.join("settings.toml"),
             kind: "settings".into(),
@@ -312,8 +320,7 @@ mod tests {
         assert_eq!(said, ["Your workers stop: main."]);
         assert_eq!(std::fs::read_to_string(&stopped).unwrap(), "busy\nquiet\n");
         module("lnk-stuck", "", "exit 1");
-        let refused =
-            stop_readers(&[dir.join("lnk"), dir.join("lnk-stuck")], &[convert]).unwrap_err();
+        let refused = stop_readers(&[dir.join("lnk-stuck")], &[convert]).unwrap_err();
         assert!(
             format!("{refused:#}").contains("nothing was changed"),
             "{refused:#}"

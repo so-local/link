@@ -19,8 +19,8 @@ Which sandbox runs each harness, and how it's made.
   whatever a specification says (Link's settings among them), is the [sandbox's
   security](../../../../../security/sandbox/confine/docs/tooling/sandbox/wall/README.md#the-sandbox-on-macos).
 - A harness's specification writes its home and the files folder, the agent's
-  Home (the harness itself only, not its installer); one that keeps to
-  Link's layout writes only its conversations and the folders its
+  Home (the harness itself only, not its installer).
+- A harness's specification that keeps to Link's layout writes only its conversations, its `exports/` and the folders its
   agent's sandbox file names, of Home and of the agent's own folder, and
   reads the rest of Home, its instructions and skills, and on macOS
   `/tmp/<name>*`, where a harness may keep locks.

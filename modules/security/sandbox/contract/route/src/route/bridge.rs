@@ -24,6 +24,7 @@ use serde::de::DeserializeOwned;
 
 use super::Bridge;
 use link_sandbox_binding::{Identity, Keyring, Limits};
+use link_sandbox_contract::owner_network::OwnerNetwork;
 
 /// How long a proxy waits for a bridge it started to listen.
 pub const START_WAIT: Duration = Duration::from_secs(10);
@@ -233,17 +234,20 @@ pub async fn reach(bridge: &Bridge) -> anyhow::Result<tokio::net::UnixStream> {
 /// of its own where systemd runs Link's services ([`unit`]), else in its
 /// own process group, waited for on a thread so it's never left a
 /// zombie. Either way nothing is on its standard streams but, in a unit,
-/// its log, its environment is its own: the system's `PATH`, and
-/// Link's settings as [`Bridge::start`] hands them, and so is its
-/// working folder ([`folder`]).
+/// its log, its environment is its own: the system's `PATH`, Link's
+/// settings as [`Bridge::start`] hands them and the owner's network, and
+/// so is its working folder ([`folder`]).
 fn start(bridge: &Bridge) -> anyhow::Result<()> {
     let Some((program, args)) = bridge.start.split_first() else {
         bail!("nothing starts the bridge at {}", bridge.socket.display());
     };
     let dir = folder(bridge)?;
     link_files::create_private_dir(dir).with_context(|| format!("creating {}", dir.display()))?;
-    let environment = environment(args);
-    if let Some(unit) = unit(bridge, &environment) {
+    let owner = OwnerNetwork::here();
+    // A proxy with a login in its address is left out of a unit, whose
+    // settings are written where others may read them.
+    let in_unit = environment(args, &owner.clone().without_logins());
+    if let Some(unit) = unit(bridge, &in_unit) {
         let started = link_secretive::process::command("systemd-run")
             .args(&unit)
             .env_clear()
@@ -262,7 +266,7 @@ fn start(bridge: &Bridge) -> anyhow::Result<()> {
             return Ok(());
         }
     }
-    spawn(program, args, environment, dir)
+    spawn(program, args, environment(args, &owner), dir)
 }
 
 /// [`start`] where no unit runs it: `program` with `args`, in `dir`, in
@@ -311,9 +315,12 @@ fn folder(bridge: &Bridge) -> anyhow::Result<&Path> {
 /// `PATH`, its settings as `installation_dir` reads them (`LNK_INSTALLATION_DIR`)
 /// and the home they're in, the runtime folder of the proxy that starts
 /// it (`XDG_RUNTIME_DIR`), so the files' locks and the owners present
-/// that it reads are the ones every other program here uses, and in a
-/// debug build a test's own (a CA, names it resolves).
-fn environment(args: &[String]) -> Vec<(String, std::ffi::OsString)> {
+/// that it reads are the ones every other program here uses, the owner's
+/// network `owner` ([`OwnerNetwork`]), so what it starts (a shared tool's
+/// hub, the browser's sandbox) leaves through the owner's proxy as every
+/// other way out does, and in a debug build a test's own (a CA, names it
+/// resolves).
+fn environment(args: &[String], owner: &OwnerNetwork) -> Vec<(String, std::ffi::OsString)> {
     let mut environment = vec![("PATH".to_string(), crate::desktop::SYSTEM_PATH.into())];
     if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") {
         environment.push(("XDG_RUNTIME_DIR".into(), runtime));
@@ -336,6 +343,12 @@ fn environment(args: &[String]) -> Vec<(String, std::ffi::OsString)> {
             settings.into_os_string(),
         ));
     }
+    environment.extend(
+        owner
+            .variables()
+            .iter()
+            .map(|(name, value)| (name.clone(), value.into())),
+    );
     if cfg!(debug_assertions) {
         environment.extend(
             link_secretive::process::variables(|name| name.starts_with("LNK_TEST_"))
@@ -453,6 +466,40 @@ mod tests {
         );
     }
 
+    /// A bridge is handed the owner's network, which the proxy starting
+    /// it reads and a shared tool's hub it starts inherits: the browser's
+    /// sandbox then leaves through the owner's proxy. Only the network's
+    /// variables, never another of the starter's.
+    #[test]
+    fn a_bridge_is_handed_the_owners_network() {
+        let owner = OwnerNetwork::of([
+            (
+                "HTTPS_PROXY".to_string(),
+                "http://127.0.0.1:3128".to_string(),
+            ),
+            ("SSL_CERT_FILE".to_string(), "/etc/ca.pem".to_string()),
+            ("ANTHROPIC_API_KEY".to_string(), "sk-ant-x".to_string()),
+        ]);
+        let handed = environment(&[], &owner);
+        let value = |name: &str| {
+            handed
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, v)| v.to_str().unwrap().to_string())
+        };
+        assert_eq!(
+            value("HTTPS_PROXY").as_deref(),
+            Some("http://127.0.0.1:3128")
+        );
+        assert_eq!(value("SSL_CERT_FILE").as_deref(), Some("/etc/ca.pem"));
+        assert_eq!(value("ANTHROPIC_API_KEY"), None);
+        assert!(
+            environment(&[], &OwnerNetwork::default())
+                .iter()
+                .all(|(name, _)| name != "HTTPS_PROXY")
+        );
+    }
+
     /// A bridge serves past its look while anyone is bound, however long
     /// its idle, and ends at its next look once no one is: nothing of a
     /// stopped agent's lasts until its idle.
@@ -506,7 +553,13 @@ mod tests {
         };
         let folder = folder(&bridge).unwrap();
         std::fs::create_dir_all(folder).unwrap();
-        spawn(&bridge.start[0], &[], environment(&[]), folder).unwrap();
+        spawn(
+            &bridge.start[0],
+            &[],
+            environment(&[], &OwnerNetwork::default()),
+            folder,
+        )
+        .unwrap();
         let worked_in = link_test_kit::eventually(
             "the bridge saying where it works",
             Duration::from_secs(10),

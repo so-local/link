@@ -7,7 +7,7 @@ sex = ""                  # "female", "male" or "" (used only by the calorie for
 height_cm = 0
 weight_kg = 0.0           # latest; the history is body/measurements.csv
 units_note = ""           # anything about units they prefer; files stay metric
-time_zone = ""             # IANA name, e.g. "Europe/Lisbon"; scheduler setup must match separately
+time_zone = ""             # IANA name, e.g. "Europe/Lisbon"; passed as zone to every schedule
 
 # Experience: "none", "beginner", "intermediate", "advanced" or "elite" per area.
 [experience]
@@ -50,6 +50,7 @@ goal = ""                 # "lose", "maintain" or "gain"
 [preferences]
 tone = ""                 # how they like to be coached
 check_in_style = ""       # e.g. "short", "ask me only if I miss a session"
+check_ins_chat = ""       # the chat that created the check-ins; only it can cancel them
 sports = []               # what they train: "running", "cycling", "swimming", "lifting", "team"
 
 # One [[goals]] block per goal they name, added by the onboard skill;

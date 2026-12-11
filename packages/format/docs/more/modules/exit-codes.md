@@ -22,7 +22,9 @@ module's own, then the sandbox's and an interrupt's, as a shell's.
 | 13 | a webhook was refused |
 | 126 | the sandbox couldn't run the program |
 | 127 | the sandbox couldn't find the program |
+| 129 | its terminal closed while it ran its steps |
 | 130 | it was stopped with Ctrl-C |
+| 143 | it was told to stop while it ran its steps |
 
 ## A Program's Own Code
 
@@ -35,3 +37,12 @@ and passes through untouched, so it can be any number, these included.
 The list is `link-format`'s `Exit`, and a module's own code is declared
 there once with its meaning, so two modules can't give one number two
 meanings. A test holds this page's table to that list.
+
+## A Full Disk
+
+A write a full disk refused is the machine's to free, so its report
+exits 2. The report says "This machine's disk is full." first, then
+what couldn't be written and to free some space and try again. It reads
+the system's error, or its words where another process, such as your
+secrets' keeper, said it. A command run on a box through [`lnk box run`](../../../../../modules/compute/box/docs/services/boxes/ssh.md#run-lnk-on-a-box)
+prints the box's report, so a full box says so in its own words.

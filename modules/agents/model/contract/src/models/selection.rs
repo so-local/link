@@ -56,13 +56,25 @@ pub enum Provider {
 
 impl Provider {
     /// The first part of a full model name, and a hosted provider's id.
-    pub fn id(self) -> &'static str {
+    pub const fn id(self) -> &'static str {
         match self {
             Provider::Local => "local",
             Provider::Anthropic => "anthropic",
             Provider::OpenAi => "openai",
             Provider::OpenRouter => "openrouter",
             Provider::Declared { name, .. } => name,
+        }
+    }
+
+    /// The variable a person sets its key in, read by `lnk agent start`,
+    /// `create` and `model set`: none for this machine's runtime, or a
+    /// provider a module adds, whose key its module keeps.
+    pub const fn variable(self) -> Option<&'static str> {
+        match self {
+            Provider::Anthropic => Some("ANTHROPIC_API_KEY"),
+            Provider::OpenAi => Some("OPENAI_API_KEY"),
+            Provider::OpenRouter => Some("OPENROUTER_API_KEY"),
+            Provider::Local | Provider::Declared { .. } => None,
         }
     }
 

@@ -100,6 +100,44 @@ pub fn bridge_unit(agent: &str) -> String {
     format!("lnk-bridge-{}.service", crate::settings::key_of(agent))
 }
 
+/// Its systemd unit starting it again each time its user's systemd
+/// starts ([`link_service::start_at_boot`]).
+pub fn boot_unit(agent: &str) -> String {
+    format!("lnk-boot-{}.service", crate::settings::key_of(agent))
+}
+
+/// What [`boot_unit`] runs: `lnk agent start` of agent `agent`, by its
+/// ID, as its owner's start did, its output in its log, `job`'s. A boot
+/// clears the runtime folder, and with it the sockets and files its
+/// start made beside its service (its sandbox's network, its `/etc`
+/// files), which its service alone doesn't make again.
+fn boot_job(agent: &str, job: &Job) -> anyhow::Result<Job> {
+    let target = match crate::settings::Settings::load_without_keys(agent)
+        .ok()
+        .and_then(|settings| settings.agent_id().map(str::to_string))
+    {
+        Some(id) => format!("{}:{id}", crate::settings::ids::KIND),
+        None => agent.to_string(),
+    };
+    let lnk = link_core::lnk()
+        .get_program()
+        .to_string_lossy()
+        .into_owned();
+    Ok(Job {
+        argv: vec![
+            lnk,
+            "agent".into(),
+            "start".into(),
+            "--agent".into(),
+            target,
+            "--yes".into(),
+        ],
+        env: link_service::handed_env(),
+        workdir: link_files::home_dir(),
+        log: job.log.clone(),
+    })
+}
+
 /// Whether `service` (a launchd label or systemd unit) could be one of
 /// Link's own: they all start `link.` or `lnk-`.
 pub fn is_links(service: &str) -> bool {
@@ -115,6 +153,8 @@ pub fn start(agent: &str, job: &Job, bridge: Option<&Job>) -> anyhow::Result<()>
     if let Some(bridge) = bridge {
         services.push((bridge_label.as_str(), bridge_unit.as_str(), bridge));
     }
+    // Enabled before the start, whose reload of systemd reads it too.
+    service::start_at_boot(&boot_unit(agent), &boot_job(agent, job)?)?;
     service::start_all(&services)?;
     service::keep_after_logout("Your agent");
     Ok(())
@@ -125,6 +165,7 @@ pub fn start(agent: &str, job: &Job, bridge: Option<&Job>) -> anyhow::Result<()>
 pub fn stop(agent: &str) -> anyhow::Result<()> {
     // Both, then systemd reloaded once for them.
     stop_before_start(agent)?;
+    service::forget_at_boot(&boot_unit(agent))?;
     service::reload();
     remove_calendar(agent);
     Ok(())
@@ -134,7 +175,7 @@ pub fn stop(agent: &str) -> anyhow::Result<()> {
 /// [`stop`]ped for good by its delete or move: none stays on its list of
 /// failed services ([`service::forget`]).
 pub fn forget(agent: &str) {
-    service::forget(&[&unit_name(agent), &bridge_unit(agent)]);
+    service::forget(&[&unit_name(agent), &bridge_unit(agent), &boot_unit(agent)]);
 }
 
 /// Where a start that had the machine's calendar wake agent `agent`'s

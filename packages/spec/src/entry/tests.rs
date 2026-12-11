@@ -790,3 +790,103 @@ fn a_command_line_makes_its_command_tree_once() {
     assert!(matches!(parsed.command.0.command, Command::Start { ref name, .. } if name == "main"));
     assert_eq!(TREES.with(std::cell::Cell::get) - before, 1);
 }
+
+/// A word after a field flag's value is another value, which the flag
+/// takes one of each time: the refusal says to give it its own flag,
+/// never that the word names the agent.
+#[test]
+fn a_word_after_a_field_flags_value_says_to_repeat_the_flag() {
+    let command = clap::Command::new("lnk-agent")
+        .subcommand(clap::Command::new("permission").subcommand(clap::Command::new("add")));
+    // `given` as typed, and `left` what the split of its field flags
+    // leaves for the parser.
+    let said = |given: &[&str], left: &[&str]| {
+        let typed = ["lnk-agent", "permission", "add"].iter().chain(left);
+        let error = command
+            .clone()
+            .try_get_matches_from(typed)
+            .expect_err("refused");
+        let given: Vec<std::ffi::OsString> = ["permission", "add"]
+            .iter()
+            .chain(given)
+            .map(Into::into)
+            .collect();
+        let words = ["permission".to_string(), "add".to_string()];
+        stray_value(Some("agent"), &words, &given, &error)
+    };
+    assert_eq!(
+        said(
+            &["--internet.hosts", "a.example.com", "b.example.com"],
+            &["b.example.com"]
+        )
+        .as_deref(),
+        Some(
+            "lnk agent permission add takes one value after --internet.hosts, so b.example.com is a word it doesn't take: give each value its own --internet.hosts, as --internet.hosts b.example.com"
+        )
+    );
+    assert!(
+        said(
+            &["--internet.hosts=a.example.com", "b.example.com"],
+            &["b.example.com"]
+        )
+        .is_some_and(|s| s.ends_with("as --internet.hosts b.example.com"))
+    );
+    // A runtime flag's value is no field's: the word is another refusal.
+    assert_eq!(said(&["--chat", "x", "y"], &["--chat", "x", "y"]), None);
+}
+
+#[test]
+fn a_word_where_the_namespace_flag_names_it_says_the_flag_to_type() {
+    // The agent each command acts on, as `[args]` gives every command.
+    let command = clap::Command::new("lnk-agent")
+        .arg(
+            clap::Arg::new("agent")
+                .long("agent")
+                .short('a')
+                .global(true),
+        )
+        .subcommand(clap::Command::new("start"))
+        .subcommand(clap::Command::new("log").subcommand(clap::Command::new("show")))
+        .subcommand(clap::Command::new("show").arg(clap::Arg::new("name")));
+    let said = |typed: &[&str], words: &[&str]| {
+        let error = command
+            .clone()
+            .try_get_matches_from(typed)
+            .expect_err("refused");
+        let words: Vec<String> = words.iter().map(|w| w.to_string()).collect();
+        let args: Vec<std::ffi::OsString> = typed.iter().map(Into::into).collect();
+        named_as_a_word(&command, Some("agent"), &words, &args, &error)
+    };
+    assert_eq!(
+        said(&["lnk-agent", "start", "personal-assistant"], &["start"]).as_deref(),
+        Some(
+            "lnk agent start names its agent with --agent, not as a word: lnk agent start --agent personal-assistant"
+        )
+    );
+    assert!(
+        said(&["lnk-agent", "log", "show", "pa"], &["log", "show"])
+            .is_some_and(|s| s.ends_with("lnk agent log show --agent pa"))
+    );
+    // A flag mistyped is clap's own refusal, and so is a word where the
+    // command takes one already.
+    assert_eq!(
+        said(&["lnk-agent", "start", "--agnet", "pa"], &["start"]),
+        None
+    );
+    assert_eq!(said(&["lnk-agent", "show", "a", "b"], &["show"]), None);
+    // Its agent named already, a word is something else it doesn't take
+    // (`lnk agent file read -a ceo notes.md`): never "names its agent".
+    for typed in [
+        &["lnk-agent", "start", "-a", "ceo", "notes.md"][..],
+        &["lnk-agent", "start", "--agent", "ceo", "notes.md"][..],
+        &["lnk-agent", "start", "--agent=ceo", "notes.md"][..],
+    ] {
+        assert_eq!(
+            said(typed, &["start"]).as_deref(),
+            Some(
+                "lnk agent start takes no word like notes.md: lnk agent start --help lists the flags it takes"
+            ),
+            "{typed:?}"
+        );
+    }
+}

@@ -293,9 +293,8 @@ pub fn bridged(
             if media_of(&bytes).is_some() {
                 return given(bytes, &path, span);
             }
-            let content =
-                String::from_utf8(bytes).with_context(|| format!("{path} isn't text (UTF-8)"))?;
-            let read = lines(&content, &path, span);
+            let (content, decoded) = crate::contents::text_or_refused(bytes, &path)?;
+            let read = crate::contents::lines_of(&content, &path, span, decoded);
             if span.offset == 1 {
                 seen.page(&path, content);
             }
@@ -477,7 +476,7 @@ fn find_in(
             skipped.large += 1;
             continue;
         }
-        let Ok(content) = String::from_utf8(bytes) else {
+        let Some((content, _)) = crate::contents::decoded(bytes) else {
             skipped.binary += 1;
             continue;
         };

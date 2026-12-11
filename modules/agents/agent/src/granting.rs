@@ -233,7 +233,7 @@ pub(crate) async fn allow_or_deny(
             return Ok(Done::shown());
         }
         sandbox_file::save(&agent, &sandbox)?;
-        restart_agent(out, settings).await?;
+        restart_agent_now(out, settings).await?;
         return Ok(
             Done::success(sentence!("The grants of {} are written anew.", &shown))
                 .changed("Its sandbox file", kept),
@@ -255,7 +255,7 @@ pub(crate) async fn allow_or_deny(
         [Route::Direct, Route::Proxied].map(|route| settings.spec_of(settings.harness(), route));
     let still = still_granted(&held, &given, Os::here());
     if !allow && !still.is_empty() {
-        restart_agent(out, settings).await?;
+        restart_agent_now(out, settings).await?;
         return Err(Report::error(sentence!(
             "{} still runs with {} as the grant of {}.",
             &shown,
@@ -277,22 +277,68 @@ pub(crate) async fn allow_or_deny(
     if allow && proxied {
         unproxied_note(out, settings);
     }
-    restart_agent(out, settings).await?;
+    if allow {
+        for host in browser_hosts_here(&given) {
+            out.block(Note(sentence!(
+                "{} is on this machine or its network, which {} opens only for https pages \
+                 of the internet in your browser: the agent's own browser opens a page there \
+                 once its port or host is granted, as {} or {} does.",
+                Foreign::new(&host),
+                cmd!("--browser.hosts"),
+                cmd!("lnk agent permission add --localhost.ports <port>"),
+                cmd!("lnk agent permission add --lan.hosts <host>")
+            )));
+        }
+    }
+    restart_agent_now(out, settings).await?;
     Ok(done)
+}
+
+/// The hosts `given`'s `[browser] hosts` names on this machine or its
+/// network (`localhost`, `127.0.0.1`, `192.168.1.20`): no page there opens
+/// in your browser by them, and the agent's own browser reaches one only
+/// by its port (`[localhost] ports`) or host (`[lan] hosts`).
+fn browser_hosts_here(given: &Spec) -> Vec<String> {
+    let hosts = given
+        .browser
+        .as_ref()
+        .and_then(|browser| browser.hosts.clone())
+        .unwrap_or_default();
+    hosts
+        .into_iter()
+        .filter(|host| {
+            let bare = host.trim_matches(['[', ']']).trim_end_matches('.');
+            let bare = bare.to_ascii_lowercase();
+            bare == "localhost"
+                || bare.ends_with(".localhost")
+                || bare
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(link_sandbox_contract::net::forbidden)
+        })
+        .collect()
 }
 
 /// What `lnk agent permission add` or `remove` says when the grants it
 /// would make, `sandbox`, are ones an agent's sandbox file can't hold
 /// (`err`): refused, as the person's to change, with nothing changed,
 /// and what to type instead. A folder of Home named beside `.`, which
-/// holds it, is removed first.
-fn cant_hold(sandbox: &AgentSandbox, err: &anyhow::Error) -> Report {
+/// holds it, is removed first, when `before` (the file as it is) grants
+/// it already: one only the refused flags name is no grant to remove.
+fn cant_hold(sandbox: &AgentSandbox, before: &AgentSandbox, err: &anyhow::Error) -> Report {
     let mut report = Report::refusal(
         Refuser::Policy("the agent's sandbox file".into()),
         sentence!("The agent's sandbox file can't hold that, so nothing changed."),
     )
     .why(Sentence::adopt(&format!("{err:#}.")));
+    let held = before.folders();
     for (folder, write) in sandbox.folders().held_by_whole() {
+        let granted = match write {
+            true => &held.write,
+            false => &held.read,
+        };
+        if !granted.iter().any(|g| g == folder) {
+            continue;
+        }
         let folder = Foreign::new(folder);
         let remove = match write {
             true => cmd!("lnk agent permission remove --files.write {}", folder),
@@ -327,7 +373,20 @@ fn changed(
         false => sandbox.spec.without(given),
     };
     if let Err(err) = sandbox.check() {
-        return Err(cant_hold(&sandbox, &err));
+        let refused = cant_hold(&sandbox, before, &err);
+        // A page of this machine or its network opens by its port or host.
+        return Err(match allow && !browser_hosts_here(given).is_empty() {
+            true => refused
+                .next(
+                    cmd!("lnk agent permission add --localhost.ports <port>"),
+                    "open a page of this machine in the agent's own browser",
+                )
+                .next(
+                    cmd!("lnk agent permission add --lan.hosts <host>"),
+                    "open one of your network",
+                ),
+            false => refused,
+        });
     }
     Ok(sandbox)
 }
@@ -364,6 +423,21 @@ fn harness_remove(items: &[Spec], harness: &str) -> link_format::Command {
 /// say so (or gave `--yes`): in a terminal, said, since only its terminal
 /// restarts it, and otherwise, how to restart it later.
 pub(crate) async fn restart_agent(out: &mut Out, settings: &mut Settings) -> Result<(), Report> {
+    restart_asking(out, settings, true).await
+}
+
+/// [`restart_agent`] for a command whose help says it restarts a running
+/// agent (`permission add` and `remove`, `model set`): restarted, never
+/// asked, so the change holds at once.
+pub(crate) async fn restart_agent_now(
+    out: &mut Out,
+    settings: &mut Settings,
+) -> Result<(), Report> {
+    restart_asking(out, settings, false).await
+}
+
+/// [`restart_agent`], asking first only if `ask`.
+async fn restart_asking(out: &mut Out, settings: &mut Settings, ask: bool) -> Result<(), Report> {
     let agent = Name::new("agent", &settings.name);
     if service::foreground_running(&settings.name) {
         out.block(Report::warning(sentence!(
@@ -378,7 +452,7 @@ pub(crate) async fn restart_agent(out: &mut Out, settings: &mut Settings) -> Res
     settings.save()?;
     // Asked first: a change shouldn't restart what you're talking to
     // unawares. `--yes` restarts it; with no terminal to ask, it waits.
-    let yes = crate::permissions::YES.load(std::sync::atomic::Ordering::Relaxed);
+    let yes = !ask || crate::permissions::YES.load(std::sync::atomic::Ordering::Relaxed);
     if !restart_now(out, &agent, yes)? {
         out.block(Note(sentence!(
             "{} runs as it was until it restarts: {} restarts it.",
@@ -676,6 +750,48 @@ pub(crate) async fn restart_with(out: &mut Out, agent: &mut Settings) -> Result<
 mod tests {
     use super::*;
 
+    /// A page on this machine or its network named for your browser is
+    /// one it never opens, so `permission add` names the grant that opens
+    /// it in the agent's own browser: its port, or its host.
+    #[test]
+    fn a_browser_host_here_is_named_for_its_port_grant() {
+        let binding = link_spec::Binding::of::<Spec>();
+        let given = |flag: &str| {
+            let args = ["lnk-agent", "permission", "add", "--browser.hosts", flag]
+                .map(std::ffi::OsString::from);
+            let fields = link_spec::split(args, Some(&binding), None).unwrap().0;
+            link_spec::over(&Spec::default(), &fields).unwrap()
+        };
+        assert_eq!(browser_hosts_here(&given("127.0.0.1")), ["127.0.0.1"]);
+        assert_eq!(browser_hosts_here(&given("localhost")), ["localhost"]);
+        assert_eq!(browser_hosts_here(&given("192.168.1.20")), ["192.168.1.20"]);
+        assert!(browser_hosts_here(&given("github.com")).is_empty());
+        assert!(browser_hosts_here(&given("*")).is_empty());
+    }
+
+    /// A browser host the agent's start would refuse is refused at
+    /// `permission add`, by the same check, with why and the grant that
+    /// opens a page here: `localhost` is no host, and `127.0.0.1` is one.
+    #[test]
+    fn a_browser_host_its_start_refuses_is_refused_when_added() {
+        let binding = link_spec::Binding::of::<Spec>();
+        let given = |flag: &str| {
+            let args = ["lnk-agent", "permission", "add", "--browser.hosts", flag]
+                .map(std::ffi::OsString::from);
+            let fields = link_spec::split(args, Some(&binding), None).unwrap().0;
+            link_spec::over(&Spec::default(), &fields).unwrap()
+        };
+        let before = AgentSandbox::none();
+        let Err(refused) = changed(&before, &given("localhost"), true) else {
+            panic!("--browser.hosts localhost was taken");
+        };
+        let said = format!("{refused:?}");
+        assert!(said.contains("isn't a host"), "{said}");
+        assert!(said.contains("--localhost.ports"), "{said}");
+        assert!(changed(&before, &given("127.0.0.1"), true).is_ok());
+        assert!(changed(&before, &given("github.com"), true).is_ok());
+    }
+
     /// A change restarts a running agent only when you say so: `--yes`,
     /// or yes in a terminal. With no terminal, it isn't restarted.
     #[test]
@@ -714,8 +830,8 @@ mod tests {
     }
 
     /// The README's permission example, typed as it stands against
-    /// Starter, the agent a fresh first start makes: each command changes
-    /// what Starter may reach, never answering that it has it already.
+    /// Start Me, the agent a fresh first start makes: each command changes
+    /// what Start Me may reach, never answering that it has it already.
     #[test]
     fn the_readmes_permission_example_changes_starters_grants() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
@@ -732,7 +848,7 @@ mod tests {
             .expect("its example");
         let typed: Vec<&str> = block.lines().filter(|l| !l.trim().is_empty()).collect();
         assert!(!typed.is_empty(), "the example types nothing: {block:?}");
-        let starter = read("agents/readymade/starter/Safe/Agents/starter/sandbox.toml");
+        let starter = read("agents/readymade/start-me/Safe/Agents/start-me/sandbox.toml");
         let mut sandbox = sandbox_file::Sandbox::parse(&starter).unwrap();
         let binding = link_spec::Binding::of::<Spec>();
         for line in typed {
@@ -756,7 +872,7 @@ mod tests {
                 .unwrap_or_else(|refused| panic!("{line}: refused: {refused:?}"));
             assert!(
                 after != sandbox,
-                "{line}: Starter has this already, so it changes nothing: {:?}",
+                "{line}: Start Me has this already, so it changes nothing: {:?}",
                 sandbox.spec
             );
             sandbox = after;

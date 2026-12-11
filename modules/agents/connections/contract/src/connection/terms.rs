@@ -163,6 +163,20 @@ impl Terms {
         })
     }
 
+    /// Agent `sender`'s name (its ID) on the first of `teams` it shares
+    /// with this one, as that team's file names the member: the name a
+    /// message from it is shown by ([`crate::acp::Said::from_name`]) and
+    /// a reply to it is addressed to. None for an agent on no team with
+    /// this one, which the way in refuses anyway.
+    pub fn teammate_name<S, T>(&self, sender: &str, teams: &[Team<S, T>]) -> Option<String> {
+        teams
+            .iter()
+            .filter(|team| team.has(&self.me.agent))
+            .find_map(|team| team.member(sender))
+            .map(|(name, _)| name.clone())
+            .filter(|name| crate::is_name(name))
+    }
+
     /// The tools a stranger's message is given: those it asked for that
     /// the spec gives strangers, or all of those when it asked for none;
     /// never one more.
@@ -288,6 +302,25 @@ mod tests {
                 .caller(&caller(MATE), &mate, &[] as &[Team<()>])
                 .is_err()
         );
+    }
+
+    /// A teammate is named as the team it shares with this agent names
+    /// it, the name a reply goes to; an agent sharing no team, or one
+    /// on a team without this one, has no name here.
+    #[test]
+    fn a_teammate_goes_by_its_name_on_the_shared_team() {
+        let (terms, teams) = (terms(), teams());
+        assert_eq!(terms.teammate_name(MATE, &teams).as_deref(), Some("bo"));
+        assert_eq!(terms.teammate_name(OTHER, &teams), None);
+        assert_eq!(terms.teammate_name(MATE, &[] as &[Team<()>]), None);
+        let elsewhere = Terms {
+            me: Identity {
+                agent: OTHER.into(),
+                ..terms.me.clone()
+            },
+            ..terms.clone()
+        };
+        assert_eq!(elsewhere.teammate_name(MATE, &teams), None);
     }
 
     /// A stranger's message: its own conversation, answered nowhere, its

@@ -89,10 +89,18 @@ having received text alone.
 
 ### Failure Kinds
 
-The shared failure vocabulary is `unreached`, `too_long`, `overloaded`, and
-`refused`. These distinguish connection or initial-response failure, a prompt
-outside the window, provider capacity failure, and other refusals. The caller
+The shared failure vocabulary is `unreached`, `too_long`, `overloaded`,
+`unauthorized`, and `refused`. These distinguish connection or
+initial-response failure, a prompt outside the window, provider capacity
+failure, a key the provider refused (HTTP 401), and other refusals. The caller
 decides whether a fallback or another user action is appropriate.
+
+### Answers Cut Short
+
+A failure after some text went out is `CutShort`, carrying the kind of what
+stopped it (its provider failing partway, the stream dropping, or its size),
+and never `Unreached`, `TooLong` or `Overloaded`, which say nothing went out.
+A caller that falls back on those never asks again and repeats text it showed.
 
 ## Use the Provider Client
 

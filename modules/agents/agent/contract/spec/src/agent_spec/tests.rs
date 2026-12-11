@@ -1,6 +1,7 @@
 //! The spec's tests: Link's own, a spec's values, teams and access.
 
 mod connections;
+mod readymades;
 mod teams;
 
 /// Run by the release after it refreshes the file: whatever the
@@ -303,6 +304,7 @@ fn values_are_checked() {
         "[tool.memory]\nfetch = \"24 KB\"",
         "[tool.memory]\nhosts = [\"docs.rs\"]",
         "[tool.web]\nhosts = [\"not a host\"]",
+        "[tool.web]\nhosts = [\"*\", \"docs.rs\"]",
         "[tools]\nfetch = \"24 KB\"",
         "[tool.memory]\nkeep = \"soon\"",
         "[connections]\npace = \"0s\"",
@@ -819,6 +821,9 @@ fn web_hosts_are_the_specs() {
         ["docs.rs", "*.example.org", "10.0.0.2"]
     );
     assert_eq!(crate::link().tool("web").hosts, None);
+    // `*` alone widens it back to every public host.
+    let every = parse("[tool.web]\nhosts = [\"*\"]\n").unwrap();
+    assert_eq!(every.tool("web").hosts.unwrap(), ["*"]);
 }
 
 /// `[tool.browser] program` names the browser's program by its absolute
@@ -885,70 +890,5 @@ fn a_tools_key_follows_history() {
         under
             .iter()
             .any(|site| site.shown() == "behavior.tool" && site.keys)
-    );
-}
-
-/// Each readymade agent's spec fits how it runs: a run or code tool's
-/// own timeout is within the `[tools]` timeout every call waits for, its
-/// own or Link's, which the agent refuses to serve the tool past; and an
-/// awake one with the scheduler lets its recurring schedules through.
-#[test]
-fn every_readymade_agents_spec_fits_how_it_runs() {
-    let agents =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../../agents/readymade");
-    let link = crate::link();
-    let calls = |spec: &Spec| spec.tools.as_ref().and_then(|tools| tools.timeout);
-    let mut seen = 0;
-    for agent in std::fs::read_dir(&agents).unwrap() {
-        let Ok(owners) = std::fs::read_dir(agent.unwrap().path().join("Safe/Agents")) else {
-            continue;
-        };
-        for owner in owners {
-            let path = owner.unwrap().path().join("agent.toml");
-            let mut file: toml::Table =
-                toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-            let mut behavior = match file.remove("behavior") {
-                Some(toml::Value::Table(behavior)) => behavior,
-                _ => toml::Table::new(),
-            };
-            behavior.insert("schema".into(), 1.into());
-            let spec = parse(&toml::to_string(&behavior).unwrap())
-                .unwrap_or_else(|err| panic!("{}: {err:#}", path.display()));
-            let all = calls(&spec).or(calls(&link)).unwrap();
-            for name in ["run", "code"] {
-                let own = spec
-                    .tool
-                    .get(name)
-                    .and_then(|tool| tool.timeout)
-                    .or(link.tool(name).timeout);
-                if let Some(own) = own {
-                    assert!(
-                        millis(&own) <= millis(&all),
-                        "{}: [tool.{name}] timeout {own} is above [tools] timeout {all}",
-                        path.display()
-                    );
-                }
-            }
-            // An awake one with the scheduler makes its recurring
-            // schedules itself (a fitness coach's check-ins, a morning brief),
-            // often with no one there to answer: they start without asking.
-            let scheduler = spec.tool("scheduler");
-            if file.get("awake").and_then(toml::Value::as_bool) == Some(true)
-                && scheduler.enabled == Some(true)
-            {
-                assert_eq!(
-                    scheduler.recurring,
-                    Some(SchedulerRecurring::Allow),
-                    "{}: its recurring schedules would ask, with no one to answer",
-                    path.display()
-                );
-            }
-            seen += 1;
-        }
-    }
-    assert!(
-        seen >= 4,
-        "{seen} readymade agents found in {}",
-        agents.display()
     );
 }

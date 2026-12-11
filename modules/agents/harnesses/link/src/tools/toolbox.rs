@@ -13,8 +13,13 @@ pub struct Toolbox<'a> {
     listed: &'a Listed,
     kept: &'a Kept,
     agent: Agent,
-    /// How long a server has to start, or to list its tools.
+    /// How long a server has to list its tools after a call.
     timeout: std::time::Duration,
+    /// How long a call's server has to start a session
+    /// ([`super::start_limit`]): a turn waits [`Self::timeout`] for a
+    /// tool to be offered, but a call it makes waits for the start it
+    /// needs, which on a fresh machine queues behind its other tools'.
+    limit: std::time::Duration,
     /// The agent's opinions: what's kept of each tool's answer, and how
     /// long a kept session lives.
     opinions: link_agent_spec::Spec,
@@ -123,6 +128,7 @@ impl<'a> Toolbox<'a> {
             kept,
             agent: agent.clone(),
             timeout,
+            limit,
             opinions,
             servers: Vec::new(),
             said: Vec::new(),

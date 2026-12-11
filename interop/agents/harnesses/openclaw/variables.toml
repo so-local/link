@@ -43,7 +43,7 @@ context = "runtime"
 
 [[uses]]
 name = "PATH"
-access = ["forward"]
+access = ["read", "forward"]
 context = "runtime"
 
 [[uses]]

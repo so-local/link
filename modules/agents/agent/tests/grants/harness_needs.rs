@@ -307,7 +307,7 @@ fn a_harness_names_risks_of_its_own() {
     assert!(!configured().contains("allowed"), "{}", configured());
     // A risk is the harness's: never granted to an agent.
     let refused = failed(&world.lnk(&["permission", "add", "bridge"]));
-    assert!(refused.contains("unexpected argument"), "{refused}");
+    assert!(refused.contains("not as a word"), "{refused}");
     // The harness's, given back by name; a risk it never named, refused.
     ok(&world.lnk(&["harness-permission", "add", "bridge", "--harness", "needy"]));
     let back = ok(&world.start("main", &["start"]));

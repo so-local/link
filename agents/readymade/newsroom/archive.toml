@@ -1,0 +1,24 @@
+schema = 1
+title = "Newsroom"
+description = "A newsroom of four agents, led by an editor you talk to, that briefs you on the world from primary sources and publishes only what its fact checker passed"
+job = "Research"
+needs = ["Anthropic", "Search key"]
+picture = "Agents/editor/agent/picture.svg"
+
+[map]
+"link.agents" = "Agents"
+"link.agent-settings" = "Safe/Agents"
+"link.teams" = "Teams"
+"link.team-specs" = "Safe/Teams"
+
+["team.newsroom"]
+with = { editor = "agent.editor", reporter = "agent.reporter", fact-checker = "agent.fact-checker", analyst = "agent.analyst" }
+
+
+["agent.editor"]
+
+["agent.reporter"]
+
+["agent.fact-checker"]
+
+["agent.analyst"]

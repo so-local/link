@@ -173,4 +173,41 @@ mod tests {
         }
         assert_eq!(plain(&pieces[0]).lines().next(), Some("x = 1 # 😀"));
     }
+
+    /// An answer over 4,096 characters comes in more than one message, and
+    /// a message is cut between a code block's lines, never inside one:
+    /// the lines of every piece, in order, are the lines written.
+    #[test]
+    fn a_long_code_block_is_cut_between_lines_never_inside_one() {
+        let lines: Vec<String> = (0..700)
+            .map(|n| format!("line {n:04} = \"{}\"", "w".repeat(n % 40)))
+            .collect();
+        let pieces = pieces(&format!("```py\n{}\n```", lines.join("\n")));
+        assert!(pieces.len() > 1, "{} piece", pieces.len());
+        let sent: Vec<String> = pieces
+            .iter()
+            .flat_map(|piece| plain(piece).lines().map(str::to_string).collect::<Vec<_>>())
+            .collect();
+        assert_eq!(sent, lines);
+        for piece in &pieces {
+            assert!(piece.out.encode_utf16().count() <= 4096);
+            assert!(piece.out.starts_with("<pre><code"), "{}", &piece.out[..40]);
+            assert!(piece.out.ends_with("</code></pre>"));
+        }
+    }
+
+    /// Prose over the limit is cut within it too, and no word is cut.
+    #[test]
+    fn a_long_answer_of_prose_is_cut_within_the_limit_without_cutting_a_word() {
+        let words: Vec<String> = (0..2500).map(|n| format!("word{n}")).collect();
+        let paragraphs: Vec<String> = words.chunks(50).map(|c| c.join(" ")).collect();
+        let pieces = pieces(&paragraphs.join("\n\n"));
+        assert!(pieces.len() > 1);
+        let mut seen = Vec::new();
+        for piece in &pieces {
+            assert!(piece.out.encode_utf16().count() <= 4096);
+            seen.extend(plain(piece).split_whitespace().map(str::to_string));
+        }
+        assert_eq!(seen, words);
+    }
 }

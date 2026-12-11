@@ -45,12 +45,21 @@ The front page and the general guides are the manual module's own
 pages. The `--commands` and `--variables` views come from the same
 declarations as `--help` and [`lnk variable list`](../../../../../../core/cli/docs/config/variables.md#list-a-commands-variables).
 
+### Commands Without a Topic
+
+**A command named with no topic is found in whichever topic holds it.**
+`lnk man --command "agent start"` reads the registry's commands for the
+one of that whole name and shows its reference, as an agent's manual
+tool may call it with a command alone.
+
 ## Fix a Failed Lookup
 
 A topic that doesn't exist, or a path that isn't a canonical
 documentation path, exits with the usage code and suggests `lnk man` to
-list the topics. A reference flag with no topic, or two reference flags at
-once, exits with the usage code and the command's usage before anything is
-read. A `--command` name that matches no command, or more than one, exits
-with the usage code and suggests `--commands` to list the topic's
-commands.
+list the topics. `--commands` or `--variables` with no topic, or two
+reference flags at once, exits with the usage code and the command's usage
+before anything is read. A `--command` name that matches no command of
+its topic, or more than one, exits with the usage code and suggests
+`--commands` to list the topic's commands. With no topic, a name no topic
+holds, or one several hold, exits with the usage code and suggests `lnk
+man` to list the topics.

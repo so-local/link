@@ -53,8 +53,9 @@
 //!                     can't be reached (`LNK_BOX_SSH=tunnel`); no request
 //!                     on stdin, which is the tunnel's, and no reply
 //! lnk-<kind> cleanup  {account, place, spec} -> {}: what the adapter made for
-//!                     boxes (a firewall rule, a key pair), if its cloud says no
-//!                     Link box uses it any more; else nothing
+//!                     boxes (AWS: its security group, a key pair), if its cloud
+//!                     says no Link box uses it any more; else nothing. Google
+//!                     Cloud's shared firewall rules always stay
 //! lnk-<kind> list     {account, owner, places} -> {"boxes"}: every box tagged
 //!                     `lnk-owner=<owner>`, in `places` (none: everywhere);
 //!                     with no owner, every box tagged `lnk-owner` at all,
@@ -180,6 +181,10 @@ pub use names::{
     image_name, image_tags, links_ssh_key, machine_name,
 };
 pub use spec::{Arch, Attach, MachineSize, OSES, Os, Spec};
+
+/// The state `lnk-<kind> state` answers for a box its cloud no longer
+/// has (deleted there, by Link or outside it).
+pub const GONE: &str = "gone";
 
 /// The clouds Link has adapters for, with what they are.
 pub const KNOWN: &[(&str, &str)] = &[("aws", "Amazon Web Services"), ("gcp", "Google Cloud")];

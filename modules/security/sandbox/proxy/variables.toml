@@ -17,3 +17,4 @@ context = "runtime"
 
 [readers]
 "run::run_at" = "The variables the proxy's program is given, from its wrap."
+"run::command" = "The owner's network (`OwnerNetwork`), removed from the proxy's program but for the certificate authorities it may read."

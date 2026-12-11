@@ -420,8 +420,9 @@ impl Help {
             words.push(name.to_string());
             at = sub;
         }
-        if let Some(declared) = self.nexts().remove(&self.typed(&words.join(" "))) {
-            link_format::nexts::declare(declared);
+        let typed = self.typed(&words.join(" "));
+        if let Some(declared) = self.nexts().remove(&typed) {
+            link_format::nexts::declare(&typed, declared);
         }
     }
 

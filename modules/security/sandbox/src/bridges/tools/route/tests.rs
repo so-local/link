@@ -157,8 +157,9 @@ async fn a_tool_taken_back_since_is_refused() {
 }
 
 /// A sandbox whose grants couldn't be learned is refused with the
-/// keeper's own reason and the steps that help, never as a tool it
-/// isn't granted: that reason is what reaches the agent's log.
+/// keeper's own reason alone, never as a tool it isn't granted and never
+/// with a step for another cause (an upgrade, for a keeper that was
+/// only busy): that reason is what reaches the agent's log.
 #[tokio::test]
 async fn an_unanswered_grant_says_why() {
     let head = format!(
@@ -179,7 +180,7 @@ async fn an_unanswered_grant_says_why() {
         answer.contains("the agent module couldn't answer"),
         "{answer}"
     );
-    assert!(answer.contains("lnk upgrade"), "{answer}");
+    assert!(!answer.contains("lnk upgrade"), "{answer}");
     assert!(!answer.contains("granted now"), "{answer}");
 }
 

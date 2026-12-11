@@ -29,7 +29,24 @@ pub(crate) fn mcp_shared(
         Some(runtime) => runtime,
         None => link_files::layout::Root::Runtime.try_path()?,
     };
-    link_sandbox::bridges::shared::serve(&runtime, &dir, &name, &defined, settings.shared_idle)?;
+    // The agents' keyring beside those settings: the hub ends with the
+    // last agent bound.
+    let keys = dir
+        .ancestors()
+        .find(|hidden| link_files::layout::Hidden::Sandboxes.at(hidden) == dir)
+        .map(|hidden| {
+            link_sandbox_binding::Keyring::at(
+                &link_files::layout::Hidden::AgentCredentials.at(hidden),
+            )
+        });
+    link_sandbox::bridges::shared::serve(
+        &runtime,
+        &dir,
+        &name,
+        &defined,
+        settings.shared_idle,
+        keys,
+    )?;
     Ok(Done::shown())
 }
 

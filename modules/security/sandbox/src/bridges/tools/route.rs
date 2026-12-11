@@ -49,6 +49,9 @@ pub struct Tools {
     /// Who makes its calls: the model, unless the owner's own command
     /// line started it ([`super::By`]).
     pub by: super::By,
+    /// The owner's network its tools' servers leave through, as the
+    /// sandbox's start decided it.
+    pub network: link_sandbox_contract::owner_network::OwnerNetwork,
     sessions: Mutex<Vec<(String, Arc<Session>)>>,
     /// Its servers starting at once: the settings' `tool_starts`, its own,
     /// so one sandbox starting many never keeps another's waiting.
@@ -64,6 +67,7 @@ impl Tools {
             named,
             desktop: Vec::new(),
             asking: None,
+            network: link_sandbox_contract::owner_network::OwnerNetwork::here(),
             by: super::By::Model,
             sessions: Default::default(),
             starting: tokio::sync::Semaphore::new(crate::settings::get().tool_starts),
@@ -453,8 +457,8 @@ pub(super) async fn start(
         ));
     };
     let session = match tool.shared {
-        true => Session::connect(&tools.runtime, &tools.dir, tool).await,
-        false => Session::start(tool, Some(&tools.sandbox)),
+        true => Session::connect(&tools.runtime, &tools.dir, tool, &tools.network).await,
+        false => Session::start(tool, Some(&tools.sandbox), &tools.network),
     };
     let session = session.map_err(|err| ("502 Bad Gateway", format!("{err:#}")))?;
     match tokio::time::timeout(START_TIMEOUT, session.request(message)).await {
@@ -544,9 +548,10 @@ async fn answer<S: AsyncWrite + Verdicts + Unpin>(
 
 /// Refuses the call, `why`: its verdict `call`, refused, then `status`.
 /// One connection refused because what its sandbox may reach couldn't
-/// be learned (`why`, the keeper's own words): the tool named, the reason
-/// given, and the steps that help, so the agent's log says what happened
-/// rather than that the tool isn't granted.
+/// be learned (`why`, the keeper's own words, which name the step that
+/// helps): the tool named and that reason alone, never a step guessed for
+/// another cause, so the agent's log says what happened rather than that
+/// the tool isn't granted.
 pub async fn unanswered<S>(mut client: S, head: &[u8], why: &str) -> anyhow::Result<()>
 where
     S: AsyncRead + AsyncWrite + Verdicts + Unpin,
@@ -556,8 +561,7 @@ where
     call.to = tool.clone();
     let said = format!(
         "{tool} wasn't checked: Link couldn't learn what this sandbox may reach, so it reaches \
-         nothing. {why}. A module from another build is brought to this one by lnk upgrade; a \
-         keeper that didn't answer by lnk agent restart."
+         nothing: {why}."
     );
     refuse(&mut client, &mut call, "403 Forbidden", &said).await
 }

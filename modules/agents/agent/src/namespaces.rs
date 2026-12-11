@@ -27,6 +27,55 @@ pub(crate) fn handed(agent: &Settings) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The tool of `lnk agent tool add` that serves a kind of provider: none
+/// for the context, which every agent has.
+fn tool_of(kind: Kind) -> Option<&'static str> {
+    match kind {
+        Kind::Run => Some("run"),
+        Kind::Schedule => Some("scheduler"),
+        Kind::File => Some("file"),
+        Kind::Code => Some("code"),
+        Kind::Context => None,
+    }
+}
+
+/// Why the owner's command `path` (`cron list`) can't reach `agent`'s
+/// namespace, which its start defines only with the tool serving it:
+/// that tool is off, and `lnk agent tool add` adds it, or it's on since
+/// the agent last started, and a restart brings it. None while the
+/// namespace is defined, or for a command no tool serves.
+pub(crate) fn unserved(agent: &Settings, path: &str) -> Option<link_format::Report> {
+    use link_format::{Exit, Name, Report, cmd, prose, sentence};
+    let (namespace, action) = path.split_once(' ')?;
+    if DIRECT.contains(&namespace) || file(agent, namespace).is_file() {
+        return None;
+    }
+    let declared = namespaces::declared().get(namespace)?.get(action)?;
+    let tool = declared
+        .targets
+        .iter()
+        .chain(&declared.otherwise)
+        .find_map(|target| tool_of(target.kind))?;
+    let who = Name::new("agent", &agent.name);
+    Some(match crate::tools::has(agent, tool) {
+        false => Report::error(sentence!("{}'s {} tool is off.", &who, tool))
+            .why(prose!("This command reaches only an agent with the tool."))
+            .next(
+                cmd!("lnk agent tool add {} --agent {}", tool, &who),
+                "add it",
+            )
+            .exit(Exit::Usage),
+        true => Report::error(sentence!(
+            "{}'s {} tool comes with its next start.",
+            &who,
+            tool
+        ))
+        .why(prose!("It was added after the agent last started."))
+        .next(cmd!("lnk agent restart --agent {}", &who), "restart it")
+        .exit(Exit::Usage),
+    })
+}
+
 /// The tool serving each kind of provider for `agent` on this machine.
 fn provider(agent: &Settings, kind: Kind) -> Option<String> {
     match kind {

@@ -1,5 +1,9 @@
 schema = 1
 
+[defines.LNK_OWNER_NETWORK]
+type = "string"
+description = "How the owner's machine reaches the internet, decided once in the owner's terminal and carried, as JSON of its proxy and certificate authority variables, to the proxy in front of a sandbox, whose own proxy variables point its program at it"
+
 [[uses]]
 name = "LNK_TEST_MACHINE_KIND"
 access = ["read"]
@@ -14,3 +18,92 @@ context = "runtime"
 name = "LNK_TEST_WORKERS_SETTINGS"
 access = ["read"]
 context = "runtime"
+
+
+[[uses]]
+name = "XDG_CONFIG_HOME"
+access = ["read"]
+context = "runtime"
+
+[[uses]]
+name = "HTTPS_PROXY"
+access = ["read", "forward"]
+context = "runtime"
+
+[[uses]]
+name = "https_proxy"
+access = ["read", "forward"]
+context = "runtime"
+
+[[uses]]
+name = "HTTP_PROXY"
+access = ["read", "forward"]
+context = "runtime"
+
+[[uses]]
+name = "http_proxy"
+access = ["read", "forward"]
+context = "runtime"
+
+[[uses]]
+name = "ALL_PROXY"
+access = ["read", "forward"]
+context = "runtime"
+
+[[uses]]
+name = "all_proxy"
+access = ["read", "forward"]
+context = "runtime"
+
+[[uses]]
+name = "NO_PROXY"
+access = ["read", "forward"]
+context = "runtime"
+
+[[uses]]
+name = "no_proxy"
+access = ["read", "forward"]
+context = "runtime"
+
+[[uses]]
+name = "npm_config_https_proxy"
+access = ["read", "forward"]
+context = "runtime"
+
+[[uses]]
+name = "npm_config_noproxy"
+access = ["read", "forward"]
+context = "runtime"
+
+[[uses]]
+name = "SSL_CERT_FILE"
+access = ["read", "forward"]
+context = "runtime"
+
+[[uses]]
+name = "NODE_EXTRA_CA_CERTS"
+access = ["read", "forward"]
+context = "runtime"
+
+[[uses]]
+name = "REQUESTS_CA_BUNDLE"
+access = ["read", "forward"]
+context = "runtime"
+
+[[uses]]
+name = "CURL_CA_BUNDLE"
+access = ["read", "forward"]
+context = "runtime"
+
+[[uses]]
+name = "PIP_CERT"
+access = ["read", "forward"]
+context = "runtime"
+
+[[uses]]
+name = "LNK_OWNER_NETWORK"
+access = ["read"]
+context = "runtime"
+
+[readers]
+"owner_network::here" = "The owner's network: each variable `owner_network.toml` names, read once to decide how the machine reaches the internet."

@@ -10,3 +10,20 @@ pub const MOST_INFO: u64 = 4096;
 /// bubblewrap leaves its first process running
 /// (`link_secretive::process::end_left`).
 pub const BUBBLEWRAP: &str = "bwrap";
+
+/// How often a proxy in front of a program reaps what the program's
+/// descendants left to it, their subreaper
+/// (`link_secretive::process::reap_adopted`): a child ended and left a
+/// zombie for this long has nothing waiting for it.
+pub const REAP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// How deep below a folder a sandbox writes a toolchain's project is
+/// found, for its build folder (`toolchains.toml`): a project in a folder
+/// of an agent's Home (`ledger/Cargo.toml`), or one a level further
+/// (`work/ledger/Cargo.toml`), and one more.
+pub const PROJECT_DEPTH: usize = 3;
+
+/// The most folders looked in for a toolchain's projects under one
+/// folder written: past it, a large folder's deeper projects aren't
+/// found, and its start stays quick.
+pub const PROJECT_FOLDERS: usize = 2000;

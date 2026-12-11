@@ -111,7 +111,9 @@ Each of its output and its errors keeps its start and its end, half of
 them once. Its structured value has the exit, the sizes and the time,
 not the text again, and a background `read` likewise. Calls on one
 session run at once, each on a thread of its own, at most
-`calls_at_once` of the contract's `limits.toml`.
+`calls_at_once` of the contract's `limits.toml`. One past them waits
+until one ends, or until its caller cancels it, and one with a held
+call's ID is refused at once.
 
 ### Its output's clamp
 

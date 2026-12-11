@@ -110,6 +110,12 @@ pub fn check_host(pattern: &str) -> anyhow::Result<()> {
     if pattern.parse::<std::net::IpAddr>().is_ok() {
         return Ok(());
     }
+    // Several written as one: each is an item of its own.
+    anyhow::ensure!(
+        !pattern.contains([',', ' ']),
+        "{pattern:?} isn't one host: each host is an item of its own, its flag given once for each \
+         (--internet.hosts a.com --internet.hosts b.com) or a list in the file (hosts = [\"a.com\", \"b.com\"])"
+    );
     let name = pattern.strip_prefix("*.").unwrap_or(pattern);
     let plain = name.contains('.')
         && name.len() <= 253
@@ -214,8 +220,8 @@ pub enum Upstream {
     /// A SOCKS5 proxy on a Unix socket of this machine, one only its user
     /// reaches.
     Socks5Unix(PathBuf),
-    /// An HTTP proxy on this machine's loopback, asked `CONNECT
-    /// <name>:<port>`: it resolves each name itself, and refuses what this
+    /// An HTTP proxy, on this machine's loopback or your network, asked
+    /// `CONNECT <name>:<port>`: it resolves each name itself, and refuses what this
     /// proxy would (private, loopback and metadata addresses), so no name
     /// a sandbox asks for is looked up on this machine. A machine whose
     /// traffic leaves only through a filtering proxy of its network.
@@ -235,7 +241,7 @@ impl Upstream {
 
     /// `direct`, `socks5://127.0.0.1:<port>`, `socks5://<socket>` with
     /// the socket's absolute path (`socks5:///home/me/...`), or
-    /// `http://127.0.0.1:<port>`.
+    /// `http://<address>:<port>`.
     pub fn parse(text: &str) -> anyhow::Result<Self> {
         if text == "direct" {
             return Ok(Self::Direct);
@@ -246,15 +252,15 @@ impl Upstream {
                 .parse()
                 .within(format!("{text:?} isn't an address and port"))?;
             anyhow::ensure!(
-                addr.ip().is_loopback(),
-                "the HTTP upstream must be on this machine's loopback, not {addr}"
+                !addr.ip().is_unspecified() && !addr.ip().is_multicast() && addr.port() != 0,
+                "{addr} isn't where an HTTP upstream is"
             );
             return Ok(Self::Http(addr));
         }
         let rest = text.strip_prefix("socks5://").with_context(|| {
             format!(
                 "{text:?}: an upstream is direct, socks5://127.0.0.1:<port>, \
-                 socks5://<a socket's absolute path> or http://127.0.0.1:<port>"
+                 socks5://<a socket's absolute path> or http://<address>:<port>"
             )
         })?;
         if rest.starts_with('/') {
@@ -277,6 +283,87 @@ impl Upstream {
         );
         Ok(Self::Socks5(addr))
     }
+}
+
+/// Where this machine's own network leaves from, which is the proxy its
+/// owner set (`HTTPS_PROXY`, as `proxy` reads it) on a machine that
+/// reaches the internet only through one: [`Upstream::Http`], handed each
+/// name to resolve itself, as a machine with no DNS of its own needs.
+/// [`Upstream::Direct`] where none is set, or where it isn't one a
+/// proxy can use: `http://<address or name>:<port>` with no login, whose
+/// name resolves here, is. A login in its address is never carried on a
+/// command line, so a proxy that wants one isn't used.
+pub fn owner_upstream(proxy: Option<&str>) -> Upstream {
+    use std::net::ToSocketAddrs;
+    let Some(proxy) = proxy.map(str::trim).filter(|p| !p.is_empty()) else {
+        return Upstream::Direct;
+    };
+    let rest = match proxy.strip_prefix("http://") {
+        Some(rest) => rest,
+        None if proxy.contains("://") => return Upstream::Direct,
+        None => proxy,
+    };
+    let rest = rest.trim_end_matches('/');
+    if rest.contains(['@', '/']) {
+        return Upstream::Direct;
+    }
+    let found = rest
+        .parse::<SocketAddr>()
+        .ok()
+        .or_else(|| rest.to_socket_addrs().ok()?.next());
+    match found {
+        Some(addr) if Upstream::parse(&format!("http://{addr}")).is_ok() => Upstream::Http(addr),
+        _ => Upstream::Direct,
+    }
+}
+
+/// `upstream`, as a command line says it, but where it says `direct` on
+/// a machine whose owner set a proxy, that proxy
+/// ([`crate::owner_network::OwnerNetwork::upstream`]): `direct` is this
+/// machine's own network, and that network's way out is the proxy.
+pub fn owner_if_direct(upstream: &str) -> String {
+    match upstream {
+        "direct" => crate::owner_network::OwnerNetwork::here().upstream().text(),
+        upstream => upstream.to_string(),
+    }
+}
+
+/// Whether `no_proxy` (the `NO_PROXY` variable's words) says `host` is
+/// reached without the proxy: `*`, a name, or a name's domain
+/// (`example.com`, `.example.com` and `*.example.com` each cover the
+/// name and every name under it), or an address or a network
+/// (`10.0.0.0/8`) that `host` is.
+pub fn proxy_bypassed(host: &str, no_proxy: &str) -> bool {
+    let host = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    let ip = host.parse::<IpAddr>().ok();
+    no_proxy
+        .split([',', ' '])
+        .map(|e| e.trim().trim_end_matches('.').to_ascii_lowercase())
+        .filter(|e| !e.is_empty())
+        .any(|entry| {
+            if entry == "*" {
+                return true;
+            }
+            if let Some((net, bits)) = entry.split_once('/') {
+                return match (ip, net.parse::<IpAddr>(), bits.parse::<u32>()) {
+                    (Some(IpAddr::V4(ip)), Ok(IpAddr::V4(net)), Ok(bits)) if bits <= 32 => {
+                        let mask = u32::MAX.checked_shl(32 - bits).unwrap_or(0);
+                        u32::from(ip) & mask == u32::from(net) & mask
+                    }
+                    (Some(IpAddr::V6(ip)), Ok(IpAddr::V6(net)), Ok(bits)) if bits <= 128 => {
+                        let mask = u128::MAX.checked_shl(128 - bits).unwrap_or(0);
+                        u128::from(ip) & mask == u128::from(net) & mask
+                    }
+                    _ => false,
+                };
+            }
+            let domain = entry.trim_start_matches("*.").trim_start_matches('.');
+            host == domain || (ip.is_none() && host.ends_with(&format!(".{domain}")))
+        })
 }
 
 #[cfg(test)]
@@ -349,6 +436,9 @@ mod tests {
         ] {
             assert!(check_host(bad).is_err(), "{bad:?}");
         }
+        // Several written as one are said to be several, each its own item.
+        let said = format!("{:#}", check_host("a.com,b.com").unwrap_err());
+        assert!(said.contains("each host is an item of its own"), "{said}");
     }
 
     #[test]
@@ -409,7 +499,73 @@ mod tests {
             Upstream::parse("http://127.0.0.1:3128").unwrap(),
             Upstream::Http("127.0.0.1:3128".parse().unwrap())
         );
-        assert!(Upstream::parse("http://10.0.0.1:3128").is_err());
+        assert_eq!(
+            Upstream::parse("http://10.0.0.1:3128").unwrap(),
+            Upstream::Http("10.0.0.1:3128".parse().unwrap())
+        );
+        assert!(Upstream::parse("http://0.0.0.0:3128").is_err());
         assert!(Upstream::parse("https://127.0.0.1:3128").is_err());
+    }
+
+    /// The owner's proxy is where a machine with none of its own DNS
+    /// leaves from: an address or a name with a port, never a login or
+    /// another scheme.
+    #[test]
+    fn the_owners_proxy_is_the_upstream_where_it_can_be() {
+        let at = |text| Upstream::Http(text);
+        assert_eq!(owner_upstream(None), Upstream::Direct);
+        assert_eq!(owner_upstream(Some("")), Upstream::Direct);
+        assert_eq!(
+            owner_upstream(Some("http://127.0.0.1:3128")),
+            at("127.0.0.1:3128".parse().unwrap())
+        );
+        assert_eq!(
+            owner_upstream(Some("http://10.1.2.3:8080/")),
+            at("10.1.2.3:8080".parse().unwrap())
+        );
+        assert_eq!(
+            owner_upstream(Some("127.0.0.1:3128")),
+            at("127.0.0.1:3128".parse().unwrap())
+        );
+        for unusable in [
+            "http://me:pass@127.0.0.1:3128",
+            "https://127.0.0.1:3128",
+            "socks5://127.0.0.1:1080",
+            "http://127.0.0.1",
+        ] {
+            assert_eq!(
+                owner_upstream(Some(unusable)),
+                Upstream::Direct,
+                "{unusable}"
+            );
+        }
+    }
+
+    /// `NO_PROXY` as curl reads it: a name covers its domain, a network
+    /// its addresses, `*` everything, and nothing else.
+    #[test]
+    fn no_proxy_words_cover_names_domains_and_networks() {
+        let list = "localhost, .corp.example,intranet.test 10.0.0.0/8,::1";
+        for bypassed in [
+            "localhost",
+            "corp.example",
+            "wiki.corp.example",
+            "INTRANET.test.",
+            "10.20.30.40",
+            "[::1]",
+        ] {
+            assert!(proxy_bypassed(bypassed, list), "{bypassed}");
+        }
+        for proxied in [
+            "www.sec.gov",
+            "notcorp.example",
+            "11.0.0.1",
+            "intranet.test.evil.com",
+            "1.2.3.4",
+        ] {
+            assert!(!proxy_bypassed(proxied, list), "{proxied}");
+        }
+        assert!(proxy_bypassed("www.sec.gov", "*"));
+        assert!(!proxy_bypassed("www.sec.gov", ""));
     }
 }

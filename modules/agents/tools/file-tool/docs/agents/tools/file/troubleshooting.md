@@ -47,10 +47,13 @@ Your agent's Home, kept off this machine and reached through the files
 bridge, is at its cap, which Home and memory's index share: remove
 files from Home to make room.
 
-## "isn't text (UTF-8)"
+## "isn't text"
 
-File reads text, images and PDFs, and writes text only; `run` works on
-other files.
+File reads text, in UTF-8 or windows-1252, images and PDFs, and writes
+text only; `run` works on other files. A file holding bytes no text file
+does, such as a NUL, isn't text in either. `edit` and `write` change
+only UTF-8 text, so a windows-1252 file `read` gives is written whole as
+UTF-8.
 
 ## Your agent has no `file`
 

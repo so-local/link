@@ -17,32 +17,62 @@ settings = "Safe/Agents"
 # folder holds a copy of every one beside its `archive.toml`, the same
 # bytes, so a released archive carries its license.
 licenses = ["LICENSE-MIT", "LICENSE-APACHE"]
+# The file in the archives' folder listing the jobs a readymade's
+# `archive.toml` may name in `job`, which the release's index reads too.
+jobs = "agents.toml"
+
+# What a readymade's picture, the `picture` its `archive.toml` names,
+# holds: an SVG with this view box, only these elements and no text,
+# style, image or script, under this many bytes.
+[picture]
+view-box = "0 0 512 512"
+elements = ["svg", "rect", "circle", "ellipse", "path", "g"]
+max-bytes = 4096
 
 # Each readymade agent's tools: those its spec turns on
 # (`[behavior.tool.<name>] enabled = true`), the programs its sandbox file
-# allows (`[commands] allow`) and the tools it names (`[tools] names`).
+# allows (`[commands] allow`), the tools it names (`[tools] names`), and
+# whether its spec selects a memory engine (`memory = "link"`), so it
+# searches its files and past conversations. A team's member has memory:
+# asked what it told a teammate, it finds the conversation.
 # What an agent comes with changes here, on purpose, or not at all.
 [tools.fitness-coach]
 enabled = ["file", "scheduler"]
 commands = []
 named = []
 
-[tools.coder]
-enabled = ["code", "file", "mcp", "run", "scheduler"]
+[tools.vibe-coder]
+enabled = ["browser", "code", "desktop", "file", "mcp", "run", "scheduler"]
 commands = []
 named = []
 
-[tools.personal]
+[tools.personal-assistant]
 enabled = ["browser", "file", "scheduler"]
 commands = []
 named = ["web"]
+memory = true
 
 [tools.researcher]
 enabled = ["file", "scheduler"]
 commands = []
 named = ["web"]
 
-[tools.starter]
+[tools.hacker]
+enabled = ["file", "mcp", "run", "scheduler"]
+commands = []
+named = []
+
+[tools.investor]
+enabled = ["file", "run", "scheduler"]
+commands = []
+named = ["web"]
+
+[tools.personal-finance]
+enabled = ["file", "run", "scheduler"]
+commands = []
+named = []
+
+[tools.start-me]
 enabled = ["file", "mcp", "scheduler"]
 commands = []
 named = []
@@ -53,28 +83,55 @@ named = []
 enabled = ["file", "scheduler"]
 commands = []
 named = ["web"]
+memory = true
 
 [tools.coo]
 enabled = ["file", "scheduler"]
 commands = []
 named = ["web"]
+memory = true
 
 [tools.cfo]
 enabled = ["file", "run", "scheduler"]
 commands = []
 named = []
+memory = true
 
 [tools.cto]
 enabled = ["code", "file", "run", "scheduler"]
 commands = []
 named = []
+memory = true
 
 [tools.cmo]
 enabled = ["browser", "file", "run", "scheduler"]
 commands = ["curl"]
 named = ["web"]
+memory = true
 
 [tools.cdo]
 enabled = ["browser", "file", "scheduler"]
+commands = []
+named = ["web"]
+memory = true
+
+# Newsroom's four members.
+[tools.editor]
+enabled = ["file", "scheduler"]
+commands = []
+named = []
+
+[tools.reporter]
+enabled = ["file", "scheduler"]
+commands = []
+named = ["web"]
+
+[tools.fact-checker]
+enabled = ["file", "scheduler"]
+commands = []
+named = ["web"]
+
+[tools.analyst]
+enabled = ["file", "run", "scheduler"]
 commands = []
 named = ["web"]

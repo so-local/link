@@ -101,7 +101,7 @@ pub(crate) fn endpoints(
     // Owner reads load settings without provider credentials. Describing
     // the client endpoint must not rebuild the credential-bearing backend
     // grant; the running proxy authenticates and enforces that grant.
-    if agent.model.is_some() && agent.proxy_of(agent.harness()).is_some() {
+    if models_unreachable(agent).is_none() {
         endpoints.urls.insert(
             "model".into(),
             link_model_contract::route::actions::url(agent.proxy_port(), &secret, false),
@@ -115,6 +115,47 @@ pub(crate) fn endpoints(
     }
     Ok(endpoints)
 }
+/// Why the owner's `model` commands (`lnk agent model list`) can't reach
+/// agent `agent`'s models, in Link's words with what fixes it, or none
+/// when [`endpoints`] grants them: its proxy carries them, so an agent
+/// with no model yet, or on the machine's network as it is, has none.
+pub(crate) fn models_unreachable(agent: &Settings) -> Option<link_format::Report> {
+    unreachable(
+        &agent.name,
+        agent.model.is_some(),
+        agent.proxy_of(agent.harness()).is_some(),
+    )
+}
+
+/// [`models_unreachable`] for agent `name`, whether it has a model
+/// (`model`) and whether a proxy of its own carries its calls (`proxied`).
+fn unreachable(name: &str, model: bool, proxied: bool) -> Option<link_format::Report> {
+    use link_format::{Name, Report, cmd, prose, sentence};
+    let agent = Name::new("agent", name);
+    match (model, proxied) {
+        (true, true) => None,
+        (false, _) => Some(
+            Report::error(sentence!("{} has no model yet.", &agent))
+                .why(prose!(
+                    "Its models are reached through the model it thinks with, which none is \
+                     set for."
+                ))
+                .next(cmd!("lnk agent model set <model>"), "choose its model"),
+        ),
+        (true, false) => Some(
+            Report::error(sentence!(
+                "{} runs on this machine's network as it is, with no proxy to reach its \
+                 models through.",
+                &agent
+            ))
+            .why(prose!(
+                "Its sandbox's [network] mode is host, which gives it no proxy of its own."
+            ))
+            .next(cmd!("lnk agent show"), "see how it runs"),
+        ),
+    }
+}
+
 pub(crate) async fn serve(started: &link_sandbox_route::bridge::Started) -> anyhow::Result<()> {
     let limits = link_sandbox_binding::Limits {
         name: "the agent action bridge",
@@ -609,5 +650,25 @@ mod thread_tests {
         assert_eq!(bare.to_string(), "namespace refused action");
         let ok = json!({"structuredContent": {"sent": []}});
         assert_eq!(answer(&json!({"id": 1, "result": ok})).unwrap(), ok);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// `lnk agent model list` on an agent with no model yet, or on the
+    /// machine's network, says why in Link's words, never "action is
+    /// outside the grant", and names what fixes it.
+    #[test]
+    fn model_commands_say_why_they_cant_reach_its_models() {
+        let said = |report: link_format::Report| serde_json::to_string(&report).unwrap();
+        assert!(super::unreachable("cdo", true, true).is_none());
+        let none = said(super::unreachable("cdo", false, true).unwrap());
+        assert!(none.contains("no model yet"), "{none}");
+        assert!(none.contains(r#""model","set""#), "{none}");
+        let host = said(super::unreachable("cdo", true, false).unwrap());
+        assert!(host.contains("network"), "{host}");
+        for report in [none, host] {
+            assert!(!report.contains("outside the grant"), "{report}");
+        }
     }
 }

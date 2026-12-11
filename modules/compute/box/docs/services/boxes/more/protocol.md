@@ -74,8 +74,10 @@ each connected account has tagged as yours. `--here` asks no cloud;
 
 `created` is when this computer made it, in Unix seconds, 0 for one
 found in a cloud; `found` is `"here"`, or `"cloud"` for one found just
-now. `id` is the cloud's instance id, which is the cloud's and not
-Link's. `resource` is the box as Link names it, `box:<its installation ID>`,
+now. `id` is the name the cloud's own commands take for the instance:
+its instance ID on AWS (`i-...`), and on Google Cloud the instance's
+name (`lnk-<its installation ID>`), never Compute Engine's numeric ID.
+`resource` is the box as Link names it, `box:<its installation ID>`,
 null for a box from before IDs until Link reaches it.
 
 #### `stopped_by_cloud`
@@ -93,6 +95,15 @@ isn't 0, made on this computer) and `lnk agent list` (which to ask).
 ## The question it asks
 
 What `lnk box` asks of the modules above it, in its own types.
+
+### `box.held`
+
+Before `lnk box delete` deletes a box from its cloud, it [asks each
+module that answers `box.held`](../../../../../../../core/framework/docs/more/modules/protocol.md#questions) what lives only on the box,
+naming the box by its name and installation ID, in its envelope and its
+protocol. Each answers with what it would lose with the box, a sentence
+each naming what brings it home, and `lnk box delete` refuses while any
+answer names something. A module that can't answer is passed over.
 
 ### `box.removed`
 

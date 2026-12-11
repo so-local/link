@@ -799,6 +799,8 @@ mod tests {
             read_home: false,
             developer_tools: false,
             builds: Vec::new(),
+            variables: Default::default(),
+            values: Default::default(),
             tmp_prefix: None,
             terminal: false,
             commands: Programs::Any,

@@ -15,17 +15,27 @@ use link_format::{
     sentence,
 };
 
-/// Agent `agent` written out as an install of `to`, switched to it first
-/// when `switch`. Passing from an install of `through`, the agent under
-/// Link goes once it's out, and its record names that install as kept.
-pub(crate) fn leave(
+/// What a move of agent `agent` out of Link as `to` does, said before it
+/// starts: the plan its stage between two installs shows with the stage
+/// in, before the one question of the whole move. Nothing is done.
+pub(crate) fn preview(out: &mut Out, agent: &str, to: &str, switch: bool) -> Result<(), Report> {
+    planned(out, agent, to, switch, true, true).map(|_| ())
+}
+
+/// The plan of a move of agent `agent` out of Link as `to`, switched to
+/// it first when `switch`: its journal, whether it resumes one, and each
+/// step's words. Refused where `to` can't take it; said when `say`. The
+/// agent needn't be under Link yet: a move between two installs plans
+/// this stage `ahead`, before the agent comes in, whose move in, begun
+/// or not, ends before this stage starts.
+fn planned(
     out: &mut Out,
     agent: &str,
     to: &str,
     switch: bool,
-    through: Option<&str>,
-    yes: bool,
-) -> Result<Done, Report> {
+    say: bool,
+    ahead: bool,
+) -> Result<(Journal, bool, Vec<String>), Report> {
     let home = link_files::try_home_dir()?;
     let uid = link_service::user_id().unwrap_or_default();
     let shown = Name::new("agent", agent);
@@ -38,7 +48,9 @@ pub(crate) fn leave(
         ))
         .exit(Exit::Usage));
     }
-    let (mut journal, resumed) = match Journal::load(agent)? {
+    let mut notes = Vec::new();
+    let begun = Journal::load(agent)?.filter(|j| j.leaving() || !ahead);
+    let (journal, resumed) = match begun {
         Some(journal) if journal.leaving() => (journal, true),
         Some(_) => {
             return Err(Report::error(sentence!(
@@ -72,45 +84,82 @@ pub(crate) fn leave(
                 home: dest.home.clone(),
                 profile: dest.profile.clone(),
             });
-            match check.reused {
-                true => out.block(Note(sentence!(
+            notes.push(match check.reused {
+                true => sentence!(
                     "{}'s program at {} is used as it is.",
                     product(),
                     Path::new(&check.program)
-                ))),
-                false => out.block(Note(sentence!(
+                ),
+                false => sentence!(
                     "{}'s own program is installed at {}.",
                     product(),
                     Path::new(&check.program)
-                ))),
+                ),
+            });
+            // No service runs it here: how a person starts it.
+            if let Some(start) = &check.start {
+                notes.push(sentence!(
+                    "No service runs {} here: start it with {}.",
+                    product(),
+                    link_format::Command::typed(start.split_whitespace().map(str::to_string))
+                ));
             }
             (Journal::plan(agent, to, steps), false)
         }
     };
-    let settings = Settings::load_without_keys(agent)?;
+    // Not under Link yet, passing between two installs: as it will be.
+    let settings = Settings::load_without_keys(agent).unwrap_or_else(|_| Settings::new(agent));
     let harness_home = settings.box_of(to);
     if resumed {
         let done = journal.entries.iter().filter(|e| e.done).count();
-        out.block(Note(sentence!(
+        notes.push(sentence!(
             "Its move to {} stopped partway ({} of {} steps done): carrying on.",
             product(),
             done,
             journal.entries.len()
-        )));
+        ));
     }
     let words: Vec<String> = journal
         .entries
         .iter()
         .map(|e| step_words(&e.step, agent, to, &harness_home, &home))
         .collect();
-    for line in &words {
-        out.block(Note(Sentence::adopt(line)));
+    if say {
+        for note in notes {
+            out.block(Note(note));
+        }
+        for line in &words {
+            out.block(Note(Sentence::adopt(line)));
+        }
+        // What it can't take, said before anything is done.
+        for limit in limits(agent, to, &settings) {
+            out.block(Note(Sentence::adopt(&limit)));
+        }
     }
-    // What it can't take, said before anything is done.
-    for limit in limits(agent, to, &settings) {
-        out.block(Note(Sentence::adopt(&limit)));
-    }
-    if !resumed && !out.ask(Question::confirm(sentence!("Go ahead?"), false).yes(yes))? {
+    Ok((journal, resumed, words))
+}
+
+/// Agent `agent` written out as an install of `to`, switched to it first
+/// when `switch`. Passing from an install of `through`, the agent under
+/// Link goes once it's out, and its record names that install as kept;
+/// its plan was said, and the whole move answered, with the stage in.
+pub(crate) fn leave(
+    out: &mut Out,
+    agent: &str,
+    to: &str,
+    switch: bool,
+    through: Option<&str>,
+    yes: bool,
+) -> Result<Done, Report> {
+    let home = link_files::try_home_dir()?;
+    let shown = Name::new("agent", agent);
+    let product = || Product::new(name_of(to));
+    let adapter = Adapter::find_or_add(to)?;
+    let (mut journal, resumed, words) = planned(out, agent, to, switch, through.is_none(), false)?;
+    if !resumed
+        && through.is_none()
+        && !out.ask(Question::confirm(sentence!("Go ahead?"), false).yes(yes))?
+    {
         out.block(Note(sentence!("Nothing changed.")));
         return Ok(Done::shown());
     }
@@ -232,8 +281,8 @@ fn limits(agent: &str, to: &str, settings: &Settings) -> Vec<String> {
     ];
     if to == "openclaw" || to == "deepseek" {
         lines.push(format!(
-            "{name} keeps the complete history beside its own sessions and sends the latest of it \
-             with the next message."
+            "{name} takes no conversations from elsewhere: those it didn't hold itself stay \
+             with {agent} under Link."
         ));
     }
     if to == "openclaw" {
@@ -243,11 +292,10 @@ fn limits(agent: &str, to: &str, settings: &Settings) -> Vec<String> {
         lines.push(
             "DeepSeek has no memory of its own: the agent's memory stays in its files.".into(),
         );
-        lines.push(
-            "DeepSeek Harness runs no service: start dsh with DSH_HOME set to ~/.deepseek/home \
-             and --patch ~/.deepseek/model.patch.yml, which holds the agent's model."
-                .into(),
-        );
+        lines.push(format!(
+            "DeepSeek takes tool servers only from Link, with each session: {agent}'s stay with \
+             it under Link."
+        ));
     }
     lines
 }
@@ -274,7 +322,8 @@ fn step_words(
             tilde(&to.under(home))
         ),
         Step::Native { home: at, .. } => format!(
-            "Setting {name} up to run {} on its own, and turning its service on.",
+            "Setting {name} up to run {} on its own, and turning its service on where one runs \
+             it.",
             tilde(&at.under(home))
         ),
         other => format!("{other:?}"),

@@ -142,6 +142,15 @@ at `_link/recover` with the crashed turns', and the bridge, asking
 every half minute while the harness runs, sends it to the chat once.
 The message is never asked again, so no call is made twice.
 
+#### Answered After It Was Told
+
+A turn that summarizes after its answer tells that answer first, and
+its caller goes with it. A message steered in before it summarizes,
+which its last round didn't read, is still that turn's to answer: its
+sender found the turn running and left the message there. So the turn
+goes on once it has summarized, and keeps the later answer for the
+bridge, as an answer nobody took.
+
 ### What goes through Link Harness's store?
 
 Everything it reads and writes: its settings (`config.json`, written by
@@ -1005,14 +1014,14 @@ machine can take it.
 #### Starting a tool
 
 A turn waits 30 seconds for a tool to start and list its calls. A
-start still going then isn't thrown away. It goes on apart from the
-turn, for at most three minutes in all, and the turns after wait for
-that same start rather than begin another. On a busy machine, where
-several agents start at once, a slow start is finished once and serves
-the next turn. Past three minutes it's given up on and its connection
-closed, so the tool bridge can end it, and a session it started is
-ended too. A tool that fails to start after it was listed is still
-offered, and a call to it is answered as unavailable.
+start still going then goes on apart from the turn, for at most three
+minutes in all, and the turns after wait for that same start rather
+than begin another. A call to a tool with no session open waits as
+long for its own start. On a busy machine, or a box an agent just moved
+to, a slow start is finished once. Past three minutes it's given up on,
+its connection closed and a session it started ended. A tool that fails
+to start after it was listed is still offered, and a call to it is
+answered as unavailable.
 
 #### Waiting for the grant
 
@@ -1057,7 +1066,9 @@ starting isn't a failure, and is offered once its start is done.
 ### How many calls does a turn make?
 
 The specification’s `[turns] rounds` bounds tool-call rounds, eight in Link’s
-defaults. The model is then asked once more and told to call nothing.
+defaults. The model is then asked once more, offered no call, with an
+unkept note saying why and asking for an answer in words. Told nothing,
+a model can answer with nothing, and a teammate waiting never hears back.
 `[tools] answer`, or the tool’s own `answer`, bounds retained tool text,
 32 KiB by default. A message that steers a running turn is answered
 even past the last tool round.

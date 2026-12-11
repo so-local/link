@@ -263,6 +263,11 @@ fn runtime_invocations_refuse_ambient_executable_store_overrides() {
         value("HERMES_DISABLE_LAZY_INSTALLS"),
         Some(std::ffi::OsStr::new("1"))
     );
+    // Its database guard never takes the sandbox for a test run.
+    assert_eq!(
+        value("HERMES_STATE_DB_GUARD_BYPASS"),
+        Some(std::ffi::OsStr::new("1"))
+    );
     assert_eq!(value("HERMES_RUNTIME_DIR"), None);
     assert_eq!(value("HERMES_INSTALL_ROOT"), None);
 }

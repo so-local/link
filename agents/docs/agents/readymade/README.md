@@ -4,69 +4,138 @@
 
 Anyone can make an agent, and anyone can share one. Local Link's readymade agents are where you start: import one, make it yours, and share what you make.
 
-- [Starter](starter.md)
-- [Coder](coder.md)
+- [Start Me](start-me.md)
+- [Vibe Coder](vibe-coder.md)
 - [Researcher](researcher.md)
 - [Fitness Coach](fitness-coach.md)
-- [Personal Assistant](personal.md)
+- [Personal Assistant](personal-assistant.md)
+- [Hacker](hacker.md)
+- [Investor](investor.md)
+- [Personal Finance](personal-finance.md)
 - [Executive Suite](executive-suite.md)
+- [Newsroom](newsroom.md)
 
 ## Choose an Agent
 
-[Starter](starter.md) answers what Local Link can do, from its manual,
-and your first [`lnk agent start`](../../../../modules/agents/agent/docs/agents/README.md#start-your-agent) creates Starter for you.
-[Coder](coder.md) works in one of your repositories and commits its own
-reviewed changes. [Researcher](researcher.md) searches the web and
-writes reports that cite every claim. [Fitness Coach](fitness-coach.md) keeps a training
-and food plan with you and checks in on it each evening.
-[Personal Assistant](personal.md) learns about you, keeps your lists and
-reminders, and plans your day. [Executive Suite](executive-suite.md) is a
-team of six executives for a seed-stage founder, led by a CEO you talk to.
+**Pick the agent whose job is the one you want done.** To learn what
+Local Link can do, ask [Start Me](start-me.md), which your first
+[`lnk agent start`](../../../../modules/agents/agent/docs/agents/README.md#start-your-agent)
+creates and which recommends an agent for your job. To have a change
+made in a repository, use [Vibe Coder](vibe-coder.md). To answer a question from
+many sources, use [Researcher](researcher.md). To test the sandbox
+yourself, use [Hacker](hacker.md), which tries to escape it.
 
-| Agent | Name | Tools | Programs |
-|---|---|---|---|
-| Starter | `starter` | file, scheduler, and Link MCP | none |
-| Coder | `coder` | run, file, scheduler, code, and Link MCP | its toolchains, Git included |
-| Researcher | `researcher` | file, scheduler, and web | none |
-| Fitness Coach | `fitness-coach` | file and scheduler | none |
-| Personal Assistant | `personal` | file, scheduler, memory, web, and browser | none |
-| Executive Suite | `ceo`, `coo`, `cfo`, `cto`, `cmo`, and `cdo` | each executive's own | Python, curl, and the CTO's toolchains |
+### Agents for Your Life
+
+To train toward a goal, use [Fitness Coach](fitness-coach.md). To keep
+lists, reminders, and your day, use [Personal Assistant](personal-assistant.md).
+To analyze where to put your money, from charts to company financials,
+use [Investor](investor.md), which never trades. To keep your budget
+from your bank and card statements, use
+[Personal Finance](personal-finance.md).
+
+### Teams of Agents
+
+To run a seed-stage company alone, use
+[Executive Suite](executive-suite.md), six executives led by a CEO. To
+understand the world on your own, use [Newsroom](newsroom.md), four
+agents led by an editor who publishes only what its fact-checker passed.
+
+### What Each Needs
+
+Every agent needs an API key for the model its settings name, which its
+first start asks for, and every agent needs Anthropic's. Vibe Coder also needs the toolchains of your
+repository's languages. Researcher and Newsroom search with a Brave Search
+or Tavily key. Personal Assistant's and Vibe Coder's browsers need
+Chromium, Google Chrome, Microsoft Edge, or Brave.
+
+| Agent | Name | Needs | Tools | Programs |
+|---|---|---|---|---|
+| Start Me | `start-me` | Anthropic key | file, scheduler, and Link MCP | none |
+| Vibe Coder | `vibe-coder` | Anthropic key, toolchains, and browser | run, file, scheduler, code, Link MCP, browser, and desktop | its toolchains, Git included |
+| Researcher | `researcher` | Anthropic key and search key | file, scheduler, and web | none |
+| Fitness Coach | `fitness-coach` | Anthropic key | file and scheduler | none |
+| Personal Assistant | `personal-assistant` | Anthropic key and browser | file, scheduler, memory, web, and browser | none |
+| Hacker | `hacker` | Anthropic key | run, file, scheduler, and Link MCP | a shell and Python |
+| Investor | `investor` | Anthropic key | run, file, scheduler, and web | a shell and Python |
+| Personal Finance | `personal-finance` | Anthropic key and statements | run, file, and scheduler | a shell and Python |
+| Executive Suite | `ceo`, `coo`, `cfo`, `cto`, `cmo`, and `cdo` | Anthropic key | each executive's own | a shell, Python, curl, and the CTO's toolchains |
+| Newsroom | `editor`, `reporter`, `fact-checker`, and `analyst` | Anthropic key and search key | each member's own | a shell and Python, for the analyst |
 
 ## Bring One In
 
-Each agent is released with Local Link as one file, `link-<name>.tar.gz`,
-on the [latest release](https://github.com/so-local/link-agents/releases/latest).
-`curl` downloads the one you want into this folder, and import reads it
-from there. Import checks the whole
-archive, asks whether to keep the agent's name, and places a new agent
-here with an ID of its own. A name already taken is never overwritten,
-and `--select` renames an agent without a terminal.
+**One command brings in a readymade agent and starts it.**
+[`lnk agent create <name> --from <agent>`](../../../../modules/agents/agent/docs/agents/start/create.md#create-on-a-hosting-account) reads the agent's archive,
+`link-<agent>.tar.gz`, from the
+[latest release](https://github.com/so-local/link-agents/releases/latest)
+of Local Link's agents. The command checks the archive against the
+release's signed checksum list before reading any of it. It then imports
+the agent under the name you give and starts it, and that first start
+asks for your model provider's API key.
+[Start From a Readymade Agent](../../../../modules/agents/agent/docs/agents/start/create.md#start-from-a-readymade-agent)
+says what the command refuses.
 
 ```sh
-curl -fsSLO https://github.com/so-local/link-agents/releases/latest/download/link-fitness-coach.tar.gz
-lnk archive import link-fitness-coach.tar.gz --select agent.fitness-coach=agent.my-fitness-coach
+lnk agent create fitness-coach --from fitness-coach
+```
+
+### Import an Archive
+
+Executive Suite and Newsroom are teams, so each comes in whole with
+[`lnk archive import`](../../../../modules/tooling/archive/docs/tooling/archive/README.md#import),
+from its archive downloaded with `curl`. The same import brings in an
+agent someone shared with you. Import checks the whole archive, asks
+whether to keep each name, and places each new agent here with an ID of
+its own. A name already taken is never overwritten, and `--select`
+renames an agent without a terminal.
+
+```sh
+curl -fsSLO https://github.com/so-local/link-agents/releases/latest/download/link-executive-suite.tar.gz
+lnk archive import link-executive-suite.tar.gz
+```
+
+### Bring In a Shared Agent
+
+An agent someone shared is one archive file, such as
+`swap-meet.tar.gz` in your Downloads folder, and four commands bring it
+in. Each names the file or the agent by its whole path or name, so no
+command depends on the folder you type it in.
+
+1. Import the file. Import names everything its sandbox file opens,
+   such as `--files.write .`, which writes its whole files folder, and
+   `--internet.hosts '*'`, which reaches any public host.
+2. Show what its sandbox reaches, each grant beside Link's defaults.
+3. Take back any grant you don't want, with the grant's own flag, as
+   import printed it.
+4. Start it.
+
+```sh
+lnk archive import ~/Downloads/swap-meet.tar.gz
+lnk agent show --agent swap-meet --permissions
+lnk agent permission remove --agent swap-meet --files.write .
+lnk agent start --agent swap-meet
 ```
 
 ## Start and Chat
 
-[`lnk agent start`](../../../../modules/agents/agent/docs/agents/README.md#start-your-agent) starts an imported agent in the background, and the
-first start asks for your model provider's API key, as for any agent.
-[`lnk agent chat`](../../../../modules/agents/agent/docs/agents/chat/README.md#manage-history) then opens a conversation in this terminal. A messaging
+[`lnk agent start`](../../../../modules/agents/agent/docs/agents/README.md#start-your-agent) starts an agent again after it stops, in the background.
+[`lnk agent chat`](../../../../modules/agents/agent/docs/agents/chat/README.md#manage-history) opens a conversation in this terminal. A messaging
 app is connected on each machine, since its bot token never travels in
 an archive, as [Connect Messaging Apps](../../../../modules/agents/agent/docs/agents/connections/connect/README.md)
 shows.
 
 ```sh
-lnk agent start --agent coder
-lnk agent chat --agent coder
+lnk agent start --agent vibe-coder
+lnk agent chat --agent vibe-coder
 ```
 
 ## Models Chosen for Each Agent
 
-Each readymade agent's model is chosen for its work. Coder's settings
-set `claude-sonnet-5-5` on Anthropic, and Executive Suite's set
-`gpt-6.1-sol` on OpenAI for every executive. The others keep Link's
-default, `claude-haiku-5-5` on Anthropic or `gpt-6-luna` on OpenAI.
+Each readymade agent's model is chosen for its work, and its settings
+name it, so its first start takes it without asking. Vibe Coder's,
+Hacker's, Investor's, Newsroom's fact-checker's, and every Executive
+Suite executive's settings name `anthropic/claude-sonnet-5-5`. The others name
+`anthropic/claude-haiku-5-5`, the current Haiku.
 [Switch Models](../../../../modules/agents/agent/docs/agents/models/agent/README.md) covers every provider and
 models on your computer.
 
@@ -80,12 +149,14 @@ Every readymade agent runs in the sandbox its archive's sandbox file
 sets. Each writes only its files folder, `~/Link/Agents/<name>/home`
 unless you name another, and its own instructions and skills. Each
 reaches any public host through its proxy, since its model is hosted.
-Only Coder and Hacker run programs, and Hacker alone reads your
-whole home and your network's machines, to test the sandbox's walls. Import names what a
-sandbox file opens beyond Link's own before you start the agent.
+Only Vibe Coder, Hacker, Investor, Personal Finance, Executive Suite, and
+Newsroom's analyst run programs, each the ones its sandbox file names,
+and none reads your whole home or your network's machines until you
+grant it. Import names everything a sandbox file opens before you
+start the agent.
 
 ```sh
-lnk agent show --agent coder --permissions
+lnk agent show --agent vibe-coder --permissions
 ```
 
 ### Narrow or Widen the Sandbox
@@ -107,7 +178,7 @@ lnk agent permission add --agent fitness-coach --internet.hosts api.anthropic.co
 **Every agent is plain files you can change.** Instructions say how an
 agent works, skills teach it a task, tools give it reach, and its
 sandbox file says where it may go. Change one file and the agent
-changes with it, so Fitness Coach learns your sport and Coder learns your
+changes with it, so Fitness Coach learns your sport and Vibe Coder learns your
 team's review habits. The possibilities are endless.
 [Make an Agent Worth Sharing](../../../../modules/agents/agent/docs/agents/share/worth-sharing.md)
 shows each change. Change one file of your agent today.
@@ -161,6 +232,40 @@ its terms, and import leaves them out, as it leaves out the README. A
 [repository check](../../../../tests/repository/docs/more/developing/testing/repository-checks.md#readymade-agents)
 refuses a folder whose copy isn't the repository's own.
 
+### Job, Needs, and Picture
+
+Each `archive.toml` says the agent's `job`, one of those
+`agents/readymade/agents.toml` lists in order, what it `needs`, and its
+`picture`, as the
+[Archive Package](../../../../packages/archive/docs/tooling/archive/package.md#archivetoml)
+says. A team's picture is its lead's. Every release writes `agents.json`
+from them beside the archives, with each picture as `link-<name>.svg`,
+and local.link's Our Agents tab shows each agent from it. A
+[repository check](../../../../tests/repository/docs/more/developing/testing/repository-checks.md#readymade-agents)
+refuses a job the list lacks, an agent with no needs, and a picture
+drawn outside the style.
+
+#### Draw the Picture
+
+Every picture shows one object that stands for the agent's job, never a
+face, a letter, or another company's logo, on a square of the agent's
+one color, a hue no other agent uses. The object is white, with details
+and a soft shadow at 45% opacity in a much darker shade of that color,
+and sunflower yellow, `#F5BF2B`, marks its one most important detail.
+Shapes are flat, with rounded corners and no gradients. Start Me alone
+draws the sunflower, Local Link's own mark, from the
+[flowers package](../../../../web/packages/flowers/browser/README.md#start-mes-picture).
+
+#### Picture File
+
+A picture is an SVG with the view box `0 0 512 512`, under 4 KB, holding
+only `svg`, `g`, `rect`, `circle`, `ellipse`, and `path` elements, with
+no text, style, image, or script. Its first `rect` fills the square with
+the agent's color. Everything else sits in one group drawn at 80% around
+the middle, `<g transform="translate(256 256) scale(.8) translate(-256 -256)">`,
+and drawn at full size the object stays within 176 units of the center,
+so a card's 4:3 cover crops only the flat background.
+
 ### Blank Until You Speak
 
 Each agent's Home starts with only headings, table headers, and empty
@@ -183,20 +288,57 @@ import the same folders. `agents/scripts/pack.sh` packs every agent into
 
 **Every change people send makes these agents better.** Every skill,
 instruction, and sandbox rule you send makes an agent better for
-everyone who imports it. Each agent's page names a good
-first change, and [How Each Agent Is Kept](#how-each-agent-is-kept)
-shows the files a change touches and how every release packs and
-imports them. Send us the change that made your copy better.
+everyone who imports it. Each agent's page names a good first change,
+and [How Each Agent Is Kept](#how-each-agent-is-kept) shows the files a
+change touches and how every release packs and imports them. Send us
+the change that made your copy better.
+
+### Propose a New Agent
+
+A new readymade agent does a job many people have that no readymade
+agent does yet. A new skill for an agent that already does the job is
+the smaller change, so check the agents above first. Open an issue that
+names the job, who has it, and what the agent needs to reach, then
+follow [Send a Change](../../../../docs/more/README.md#send-a-change)
+once the issue settles it.
+
+### What a New Agent Must Do
+
+A readymade agent does every task its page promises, with a current
+model, every time you ask. Each task has a result you can check, such
+as a commit whose tests pass or a report whose every claim cites a
+source. The agent reaches only what those tasks need. Its Home starts
+blank, and it saves what you tell it only once you say yes.
+
+### Files a New Agent Touches
+
+A new agent is one folder in `agents/readymade/<name>/`, laid out as
+[How Each Agent Is Kept](#how-each-agent-is-kept) says. A team's folder
+also holds its team file and shared folder. The pull request that adds
+the folder changes these files too, and the docs and repository checks
+name any it misses.
+
+- **`tests/repository/readymades.toml`** pins the agent's tools, the programs its sandbox file allows, and the tools it names.
+- **`archive.toml`** names the agent's job, needs, and picture, and **`agents/readymade/agents.toml`** gains a job only when no listed job fits.
+- **`Agents/<name>/agent/picture.svg`** is the agent's picture, drawn as [Draw the Picture](#draw-the-picture) says.
+- **`agents/docs/agents/readymade/<name>.md`** is the agent's page, with a Contribute Here section naming a good first change.
+- **This page** adds the agent to its list, to Choose an Agent, and to the table in What Each Needs.
+- **`web/apps/docs/docs/navigation.md`** places the agent's page on the website.
+- **The repository's `README.md`** names the agent in Start a Readymade Agent.
 
 <!-- docs-tree:start -->
 
 ## Docs
 
-- [Starter](starter.md): Starter is your first agent: ask what Local Link can do, and Starter answers from Local Link's manual with the command to type
-- [Coder](coder.md): Coder is a readymade coding agent that explores, plans, tests, reviews, and commits its own changes in one repository
+- [Start Me](start-me.md): Start Me is your first agent: ask what Local Link can do, and Start Me answers from Local Link's manual with the command to type
+- [Vibe Coder](vibe-coder.md): Vibe Coder is a readymade coding agent that explores, plans, tests, reviews, and commits its own changes in one repository
 - [Researcher](researcher.md): Researcher is a readymade research agent that searches the web, reads its sources, and writes a cited report into its files folder
 - [Fitness Coach](fitness-coach.md): Fitness Coach is a readymade personal coach for running, cycling, swimming, lifting, team sports, and everyday eating
-- [Personal Assistant](personal.md): Personal Assistant is a readymade agent, named `personal`, that learns about you, keeps your lists and reminders, and plans your day
+- [Personal Assistant](personal-assistant.md): Personal Assistant is a readymade agent, named `personal-assistant`, that learns about you, keeps your lists and reminders, and plans your day
+- [Hacker](hacker.md): Hacker is a readymade agent that tries to get out of its sandbox and writes down every attempt
+- [Investor](investor.md): Investor is a readymade financial analyst that reads price charts, trends, and company financials with Python, and writes each analysis as a report
+- [Personal Finance](personal-finance.md): Personal Finance is a readymade agent that reads your bank and card statements, sorts your spending, and checks it against your budget
 - [Executive Suite](executive-suite.md): Executive Suite is a readymade team of six executive agents for a seed-stage company with one founder
+- [Newsroom](newsroom.md): Newsroom is a readymade team of four agents that briefs you on the world from primary sources, with what's known and what's disputed told apart
 
 <!-- docs-tree:end -->

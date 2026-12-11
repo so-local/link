@@ -29,6 +29,7 @@ mod native;
 mod schedules;
 mod step;
 mod steps;
+mod stored;
 pub use boxing::Boxed;
 use boxing::health_confinement;
 pub use home::{AGENT_ENV, measures_of};
@@ -37,6 +38,7 @@ pub use step::Step;
 mod programs;
 use launches::blocked_hint;
 pub use launches::check_launch;
+pub use steps::service_network;
 use steps::{hand, installed_module, machine_network, needs_of, offline_spec, step_spec};
 
 pub struct Adapter {
@@ -307,17 +309,19 @@ impl Adapter {
                 link_format::ask_aside(asked).map_err(|r| anyhow::anyhow!("{}", r.headline))
             })?;
         }
-        let status = self
+        let mut install = self
             .program_step_with(boxed, &self.program, &["install"], "install", write, runs)?
-            .command()
-            .env(link_files::layout::exec_variable(), &installation.staged)
-            .status()
-            .within(format!("running lnk-{} install", self.name))?;
-        if !status.success() {
+            .command();
+        install.env(link_files::layout::exec_variable(), &installation.staged);
+        let ran =
+            step::run_saying(install, None).within(format!("running lnk-{} install", self.name))?;
+        if !ran.status.success() {
             bail!(
-                "installing {} failed ({status}){}",
+                "installing {} failed ({}){}{}",
                 self.name,
-                blocked_hint(boxed, &status)
+                ran.status,
+                blocked_hint(boxed, &ran.status),
+                ran.said()
             );
         }
         installation.publish()
@@ -325,18 +329,18 @@ impl Adapter {
 
     /// Hands the harness the settings (on stdin: they hold secrets).
     pub fn configure(&self, boxed: &Boxed, settings: &Settings) -> anyhow::Result<()> {
-        let mut child = self
-            .run(boxed, "configure")?
-            .stdin(Stdio::piped())
-            .spawn()
-            .within(format!("running lnk-{} configure", self.name))?;
-        hand(&mut child, &serde_json::to_vec(settings)?)?;
-        let status = child.wait()?;
-        if !status.success() {
+        let ran = step::run_saying(
+            self.run(boxed, "configure")?,
+            Some(&serde_json::to_vec(settings)?),
+        )
+        .within(format!("running lnk-{} configure", self.name))?;
+        if !ran.status.success() {
             bail!(
-                "configuring {} failed ({status}){}",
+                "configuring {} failed ({}){}{}",
                 self.name,
-                blocked_hint(boxed, &status)
+                ran.status,
+                blocked_hint(boxed, &ran.status),
+                ran.said()
             );
         }
         Ok(())
@@ -397,17 +401,17 @@ impl Adapter {
         if again {
             args.push("--again");
         }
-        let status = self
-            .run_program(boxed, &program, &args, "link")?
-            .status()
+        let ran = step::run_saying(self.run_program(boxed, &program, &args, "link")?, None)
             .within(format!("running lnk-{connection} cli link"))?;
-        match status.code() {
+        match ran.status.code() {
             Some(0) => Ok(true),
             Some(link_harness_contract::harness::NOT_LINKED) => Ok(false),
             _ => bail!(
-                "linking {connection} on {} failed ({status}){}",
+                "linking {connection} on {} failed ({}){}{}",
                 self.name,
-                blocked_hint(boxed, &status)
+                ran.status,
+                blocked_hint(boxed, &ran.status),
+                ran.said()
             ),
         }
     }

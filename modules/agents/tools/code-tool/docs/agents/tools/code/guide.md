@@ -5,9 +5,9 @@ Put Code to work on the errors, names, and callers of a project, answered by its
 ## Fix the Errors in a File
 
 A build fails, or an editor shows red lines, and you want them gone.
-Start [Coder](../../../../../../../../agents/docs/agents/readymade/coder.md)
+Start [Vibe Coder](../../../../../../../../agents/docs/agents/readymade/vibe-coder.md)
 with your project as its files folder and ask
-`What's wrong in the main file of work/app, and fix it`. Coder calls
+`What's wrong in the main file of work/app, and fix it`. Vibe Coder calls
 [`diagnostics`](functions.md#diagnostics), which starts `rust-analyzer`
 in the crate and answers with each error and its line, then edits the
 file with File and asks again until the list is empty.
@@ -28,7 +28,7 @@ the agent has opened a few files, and the answer covers them all.
 ## Find Every Caller Before a Rename
 
 Renaming a function by text search misses calls through other names and
-hits unrelated words. Ask Coder
+hits unrelated words. Ask Vibe Coder
 `Where is parse_date defined, and what calls it?`. The agent uses
 [`definition`](functions.md#definition) to find where the name is
 defined and [`references`](functions.md#references) to list every place
@@ -52,7 +52,7 @@ name, ask for one folder at a time, so each answer lists every place.
 
 Link knows seven languages, listed under [What Code Works On](README.md#what-code-works-on).
 A project in another one, such as Zig, needs its server named once. Ask
-Coder `Add the zls language server for Zig to my specification`, or
+Vibe Coder `Add the zls language server for Zig to my specification`, or
 write the TOML that [Change or Add a Language](README.md#change-or-add-a-language)
 shows. Each key is its own, so a specification that names only a
 program keeps Link's file types and root files.
@@ -73,7 +73,7 @@ well as types.
 ## Check Code the Agent Wrote
 
 A model's edit can look right and still break the build. After
-Coder changes several files, ask `Check everything you changed`.
+Vibe Coder changes several files, ask `Check everything you changed`.
 The agent calls `diagnostics` on each file and reports what the
 compiler's own server says, not what the model expects.
 

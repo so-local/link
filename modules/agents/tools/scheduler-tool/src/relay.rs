@@ -251,6 +251,7 @@ impl TeamRelay {
             answer: AnswerTo::Nowhere,
             due: at,
             cron: None,
+            zone: None,
             hops: message.hops,
             created: at,
             tries: 0,

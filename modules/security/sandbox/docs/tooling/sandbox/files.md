@@ -155,11 +155,11 @@ tool's, so a sandbox with more tools than that keeps a session of each.
 
 `tool_idle` is how long a tool's session stays, its server with it,
 with no call (`"5m"`), and `shared_idle` how long a shared tool's server
-stays up with no session open (`"10m"`). A sandbox whose caller the
-keyring binds no more (it stopped) has its tool sessions ended within a
-second, whatever `tool_idle` says: no one is left to call them, and a
-tool kept for it, such as its memory session, would keep what it reaches
-running, the bridge among them.
+stays up with no session open (`"10m"`). Once the keyring binds a
+sandbox's caller no more (it stopped), its tool sessions end within a
+second, whatever `tool_idle` says, so none keeps the bridge running. A
+shared tool's server that served an agent ends once no session is open
+and the keyring binds no one, whatever `shared_idle` says.
 
 ## On Linux
 

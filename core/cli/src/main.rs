@@ -37,6 +37,7 @@ mod account_setup;
 mod installing;
 mod offers;
 mod running;
+mod running_programs;
 mod upgrading;
 use installing::{add, add_modules, add_options, goes_with, install_dir, missing, remove, up};
 use offers::{offer, offer_goes_with, typed_unasked};

@@ -173,9 +173,9 @@ cargo build --workspace --bins
 `./target/debug/lnk up --source .` builds every module supported on your
 host into `target/debug`, and `./target/debug/lnk mod add <module>`
 builds one there. A `lnk` built from source never installs a released module of Link's
-tools on its own. Without `lnk-scheduler-tool`, `lnk-run-tool` or
-`lnk-file-tool` built next to it, an agent starts without that tool
-and says so.
+tools. A tool it needs and doesn't have, such as `lnk-browser-tool` for
+[`lnk agent tool add browser`](../../../../modules/agents/agent/docs/agents/README.md#tools) or `lnk-mcp` for an agent's first start, is
+built from its checkout the same way, and said as it's built.
 
 ## Switch Between Them
 

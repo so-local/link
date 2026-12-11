@@ -281,3 +281,101 @@ fn is_sandbox_spec(text: &str) -> bool {
     ];
     toml::from_str::<toml::Table>(text).is_ok_and(|t| SECTIONS.iter().any(|s| t.contains_key(*s)))
 }
+
+/// Every key of a box specification has a flag that means the same:
+/// a spec made of the file's key alone and one made of its flag alone
+/// are one spec, a cloud's own table's keys included
+/// (`--machine.gcp.size`), so no parameter is reachable by only one of
+/// the two.
+#[test]
+fn every_box_spec_flag_is_its_file_key() {
+    let dir = link_test_kit::temp::TempDir::new("box-spec-flags");
+    let cases: &[(&str, &[&str])] = &[
+        ("[machine]\ncpus = 4\n", &["--machine.cpus", "4"]),
+        (
+            "[machine]\ncpus = { min = 2, max = 8 }\n",
+            &["--machine.cpus", "{min=2,max=8}"],
+        ),
+        (
+            "[machine]\nmemory = \"8 GB\"\n",
+            &["--machine.memory", "8 GB"],
+        ),
+        ("[machine]\ngpus = 1\n", &["--machine.gpus", "1"]),
+        (
+            "[machine]\ngpus = { min = 1, model = \"nvidia-l4\" }\n",
+            &["--machine.gpus", "{min=1,model='nvidia-l4'}"],
+        ),
+        (
+            "[machine]\narch = \"arm64\"\n",
+            &["--machine.arch", "arm64"],
+        ),
+        (
+            "[machine.disk]\nmin = \"40 GB\"\n",
+            &["--machine.disk.min", "40 GB"],
+        ),
+        (
+            "[machine]\nos = \"ubuntu-24.04\"\n",
+            &["--machine.os", "ubuntu-24.04"],
+        ),
+        ("[machine]\nspot = true\n", &["--machine.spot", "true"]),
+        (
+            "[machine.tags]\nproject = \"research\"\n",
+            &["--machine.tags.project", "research"],
+        ),
+        (
+            "[machine.aws]\nsize = \"m7i.xlarge\"\n",
+            &["--machine.aws.size", "m7i.xlarge"],
+        ),
+        (
+            "[machine.gcp]\nsize = \"e2-standard-4\"\n",
+            &["--machine.gcp.size", "e2-standard-4"],
+        ),
+        ("[machine.gcp]\ncpus = 4\n", &["--machine.gcp.cpus", "4"]),
+        (
+            "[machine.gcp]\nspot = true\n",
+            &["--machine.gcp.spot", "true"],
+        ),
+        (
+            "[machine.gcp.tags]\ncost = \"ci\"\n",
+            &["--machine.gcp.tags.cost", "ci"],
+        ),
+        ("deadline = \"4h\"\n", &["--deadline", "4h"]),
+        ("name = \"web\"\n", &["--spec.name", "web"]),
+        ("version = 3\n", &["--spec.version", "3"]),
+        ("[lnk]\nversion = \"0.0.0\"\n", &["--lnk.version", "0.0.0"]),
+        (
+            "[isolation]\nno_sandbox = true\n",
+            &["--isolation.no_sandbox", "true"],
+        ),
+    ];
+    let binding = link_spec::Binding::of::<BoxSpec>();
+    let mut refused = Vec::new();
+    for (i, (body, flags)) in cases.iter().enumerate() {
+        let file = dir.path().join(format!("box-{i}.toml"));
+        std::fs::write(&file, format!("schema = 1\n{body}")).unwrap();
+        let (none, _) = link_spec::split(
+            std::iter::once("lnk".to_string()).map(Into::into),
+            Some(&binding),
+            None,
+        )
+        .unwrap();
+        let from_file = match BoxSpec::made(Some(&file), &none, None) {
+            Ok(made) => made.spec,
+            Err(e) => {
+                refused.push(format!("{body}: the file is refused: {e:#}"));
+                continue;
+            }
+        };
+        let args = std::iter::once("lnk".to_string())
+            .chain(flags.iter().map(|f| f.to_string()))
+            .map(Into::into);
+        let from_flag = link_spec::split(args, Some(&binding), None)
+            .and_then(|(parsed, _)| BoxSpec::made(None, &parsed, None));
+        match from_flag {
+            Ok(made) if made.spec == from_file => {}
+            Ok(made) => refused.push(format!("{flags:?} makes {:?}, not {body}", made.spec)),
+            Err(e) => refused.push(format!("{flags:?}: the flag is refused: {e:#}")),
+        }
+    }
+    assert!(refused.is_empty(), "{}", refused.join("\n"));
+}

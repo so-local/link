@@ -176,6 +176,8 @@ fn an_exported_agent_is_imported_as_a_new_agent_without_its_secrets() {
         settings.contains("files = \"Agents/mine/home\""),
         "{settings}"
     );
+    // Its archive chose its tools: its first start offers none on top.
+    assert!(settings.contains("tools_offered = true"), "{settings}");
     assert_eq!(
         std::fs::read_to_string(there.join("Link/Agents/mine/home/notes.txt")).unwrap(),
         "notes"
@@ -261,7 +263,7 @@ fn what_an_archive_grants_is_said_and_an_unknown_control_file_refused() {
     std::fs::write(control.join(".DS_Store"), "").unwrap();
     std::fs::write(
         control.join("sandbox.toml"),
-        "schema = 1\n[network]\nmode = \"host\"\n",
+        "schema = 1\n[network]\nmode = \"host\"\n[files]\nwrite = [\".\"]\n",
     )
     .unwrap();
     // Exported from a machine where it ran without its sandbox.
@@ -280,7 +282,10 @@ fn what_an_archive_grants_is_said_and_an_unknown_control_file_refused() {
     ));
     let path = here.join("Link/Archive/coder.tar.gz").display().to_string();
     let imported = ok(&archive(&there, &there_lnk, &["import", &path]));
-    assert!(imported.contains("opens more than Link's"), "{imported}");
+    assert!(imported.contains("Its sandbox file opens"), "{imported}");
+    // The grant `.` never runs into a full stop, as `--files.write ..`.
+    assert!(imported.contains("--files.write ."), "{imported}");
+    assert!(!imported.contains("--files.write .."), "{imported}");
     assert!(
         imported.contains("lnk agent permission remove --agent coder"),
         "{imported}"

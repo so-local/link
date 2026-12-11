@@ -46,8 +46,10 @@ team. The agents it brought stay imported.
 
 ### Start the Team
 
-Import ends with the command that starts the whole team, and each
-member's model provider's key is asked for at its first start.
+Import ends with the command that starts the whole team. Each member
+starts on the model its own specification names, with the tools its
+archive chose, and a model provider's key is asked for once, at the
+first member's start.
 `lnk agent team start research` starts every member.
 
 <!-- docs-tree:start -->

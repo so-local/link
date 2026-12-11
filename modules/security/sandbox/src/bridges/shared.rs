@@ -13,8 +13,10 @@
 //! once, and passes each session's messages on with ids of its own, so
 //! answers go back to the session that asked. A lock beside the socket
 //! keeps it to one hub. It stops, and its server with it, once no
-//! session has been open for the sandbox's `shared_idle`, and when its
-//! server ends: the next session starts both again.
+//! session has been open for the sandbox's `shared_idle`, or at once
+//! when none is open and the agents' keyring, having bound one while it
+//! ran, binds no one; and when its server ends: the next session starts
+//! both again.
 //!
 //! What a call may do is still each proxy's: its tool's rules are asked
 //! there, before a call reaches the hub.
@@ -26,6 +28,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use link_format::WithinExt;
+use link_sandbox_contract::owner_network::OwnerNetwork;
 
 use crate::bridges::tools::Tool;
 pub use hub::serve;
@@ -53,12 +56,20 @@ pub fn socket(runtime: &Path, dir: &Path, tool: &Tool) -> anyhow::Result<PathBuf
 }
 
 /// What `tool` is named and its server runs as, its command, folder and
-/// environment, as 16 hex digits: the same for the proxy and the hub, one program.
+/// environment, and the owner's network it leaves through
+/// ([`OwnerNetwork`]), as 16 hex digits: the same for the proxy and the
+/// hub, one program. An owner who changed their proxy and restarted gets
+/// a hub of their new network, never the one an earlier start left.
 /// Signed with this machine's own secret ([`machine_secret`]), never a
 /// hash anyone can make: its environment holds tokens (`--env`), and a
 /// socket's name is seen by every user of the machine, so an unkeyed
 /// one would let a weak token be guessed from it, offline.
 pub fn key(dir: &Path, tool: &Tool) -> anyhow::Result<String> {
+    keyed(dir, tool, &OwnerNetwork::here().without_logins())
+}
+
+/// [`key`], for the owner's network `network`.
+fn keyed(dir: &Path, tool: &Tool, network: &OwnerNetwork) -> anyhow::Result<String> {
     let secret = machine_secret(dir)?;
     // Each part with its length before it, so no two tools read alike.
     let mut message = link_secretive::Secret::new(Vec::<u8>::new());
@@ -74,6 +85,10 @@ pub fn key(dir: &Path, tool: &Tool) -> anyhow::Result<String> {
     for (name, value) in &tool.env {
         part(name.as_bytes());
         part(value.expose().as_bytes());
+    }
+    for (name, value) in network.variables() {
+        part(name.as_bytes());
+        part(value.as_bytes());
     }
     let tag = secret.sign(message.expose());
     Ok(tag[..8].iter().map(|b| format!("{b:02x}")).collect())
@@ -131,10 +146,14 @@ pub async fn connect(
     runtime: &Path,
     dir: &Path,
     tool: &Tool,
+    network: &OwnerNetwork,
 ) -> anyhow::Result<tokio::net::UnixStream> {
-    let socket = socket(runtime, dir, tool)?;
+    let network = network.clone().without_logins();
+    let key = keyed(dir, tool, &network)?;
+    let socket = link_files::layout::Runtime::SharedTools
+        .at(runtime)
+        .join(format!("{key}.sock"));
     link_files::create_private_dir(socket.parent().expect("a shared tool has a runtime folder"))?;
-    let key = key(dir, tool)?;
     anyhow::ensure!(
         socket.as_os_str().len() <= SOCKET_MAX,
         "tool {}'s socket, {}, is too long a path for one",
@@ -158,14 +177,17 @@ pub async fn connect(
             runtime.as_os_str().to_owned(),
         ])
         .collect();
-    if !in_unit(&exe, &args, &tool.name, &key, &log_path) {
+    if !in_unit(&exe, &args, &tool.name, &key, &log_path, &network) {
         let log = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(&log_path)
             .within(format!("opening tool {}'s log", tool.name))?;
         let mut hub = link_secretive::process::ours(exe);
+        // The owner's network it leaves through, carried: the one the
+        // sandbox's start decided, never this proxy's own.
         hub.args(&args)
+            .envs([network.carried()])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(log);
@@ -193,7 +215,14 @@ pub async fn connect(
 /// Starts the hub, `exe` with `args`, in a systemd user unit of its own
 /// (`lnk-tool-<name>-<key>`), where systemd runs Link's services on
 /// Linux: whether it did.
-fn in_unit(exe: &Path, args: &[std::ffi::OsString], name: &str, key: &str, log: &Path) -> bool {
+fn in_unit(
+    exe: &Path,
+    args: &[std::ffi::OsString],
+    name: &str,
+    key: &str,
+    log: &Path,
+    network: &OwnerNetwork,
+) -> bool {
     if !cfg!(target_os = "linux")
         || !link_service::managed()
         || std::env::var_os("XDG_RUNTIME_DIR").is_none()
@@ -205,6 +234,18 @@ fn in_unit(exe: &Path, args: &[std::ffi::OsString], name: &str, key: &str, log: 
         .arg(format!("--unit=lnk-tool-{name}-{key}"))
         .arg(format!("--property=StandardError=append:{}", log.display()));
     run.args(link_service::setenv_args());
+    // The owner's network, which a unit gets nothing of otherwise: the
+    // tool's server leaves through the owner's proxy as every other does.
+    // A proxy with a login in its address is left out, since a unit's
+    // settings are written where others may read them.
+    let (carried, decided) = network.carried();
+    run.args(
+        network
+            .variables()
+            .iter()
+            .map(|(name, value)| format!("--setenv={name}={value}")),
+    )
+    .arg(format!("--setenv={carried}={decided}"));
     run.arg("--")
         .arg(exe)
         .args(args)
@@ -341,6 +382,24 @@ mod tests {
         let at = socket(mac, &one, &long).unwrap();
         assert!(at.as_os_str().len() <= SOCKET_MAX, "{}", at.display());
 
+        // Another owner's network, a proxy changed and restarted, is
+        // another hub, leaving through the new proxy.
+        let office = OwnerNetwork::of([(
+            "HTTPS_PROXY".to_string(),
+            "http://127.0.0.1:18080".to_string(),
+        )]);
+        let moved = OwnerNetwork::of([(
+            "HTTPS_PROXY".to_string(),
+            "http://127.0.0.1:18081".to_string(),
+        )]);
+        assert_ne!(
+            keyed(&one, &tool, &office).unwrap(),
+            keyed(&one, &tool, &moved).unwrap()
+        );
+        assert_eq!(
+            keyed(&one, &tool, &office).unwrap(),
+            keyed(&one, &tool, &office).unwrap()
+        );
         // A token changed with `--env` is a tool defined again.
         tool.env.insert(
             "GH_TOKEN".into(),

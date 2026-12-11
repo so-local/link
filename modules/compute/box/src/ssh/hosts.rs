@@ -55,11 +55,18 @@ pub fn alias(machine: &crate::state::Machine) -> Option<String> {
 
 /// The box Link last saw at `ip`, if any.
 pub(super) fn at(ip: &str) -> Option<crate::state::Machine> {
-    crate::state::Boxes::load()
-        .ok()?
-        .boxes
+    at_in(crate::state::Boxes::load().ok()?.boxes, ip)
+}
+
+/// Of `boxes`, the one Link last saw at `ip`: one its cloud still has
+/// before one deleted there, whose last address the cloud hands the next
+/// box.
+fn at_in(boxes: Vec<crate::state::Machine>, ip: &str) -> Option<crate::state::Machine> {
+    let (gone, live): (Vec<_>, Vec<_>) = boxes
         .into_iter()
-        .find(|m| m.ip.as_deref() == Some(ip))
+        .filter(|m| m.ip.as_deref() == Some(ip))
+        .partition(|m| m.state == link_cloud_contract::GONE);
+    live.into_iter().chain(gone).next()
 }
 
 /// The keys `file` holds for `host`, each `<type> <key>`: read here, as
@@ -230,6 +237,34 @@ fn forget_in(file: &std::path::Path, ip: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A box at `ip` in state `state`, as `boxes.toml` keeps it.
+    fn machine(name: &str, id: &str, ip: &str, state: &str) -> crate::state::Machine {
+        toml::from_str(&format!(
+            "name = \"{name}\"\naccount = \"gcp\"\nkind = \"gcp\"\nplace = \"us-central1-a\"\n\
+             id = \"{id}\"\nsize = \"e2-small\"\nip = \"{ip}\"\nstate = \"{state}\"\ncreated = 1\n"
+        ))
+        .unwrap()
+    }
+
+    /// A box deleted in its cloud keeps its last address in the list,
+    /// which the cloud hands the next box: that new box is the one at
+    /// the address, so its keys are pinned under its own alias, never
+    /// the gone box's.
+    #[test]
+    fn the_box_at_a_reused_address_is_the_live_one_not_the_gone_one() {
+        let ip = "192.0.2.9";
+        let boxes = vec![
+            machine("gcp-1", "lnk-old", ip, link_cloud_contract::GONE),
+            machine("img-b", "lnk-new", ip, "starting"),
+        ];
+        let found = at_in(boxes.clone(), ip).unwrap();
+        assert_eq!(found.name, "img-b");
+        assert_eq!(alias(&found).as_deref(), Some("lnk-gcp-lnk-new"));
+        // Alone at its address, a gone box is still the one there, so
+        // what's pinned for it is forgotten with it.
+        assert_eq!(at_in(boxes[..1].to_vec(), ip).unwrap().name, "gcp-1");
+    }
 
     /// A box's keys are read from the file as `ssh-keygen -F` reads
     /// them, plain or hashed, and adopted under its alias, with no

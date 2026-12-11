@@ -184,16 +184,18 @@ pub fn naming(agent: &str) -> [&str; 2] {
 }
 
 /// `lnk agent <args>` about agent `agent`, where it is: here, or on a box
-/// through `lnk box run`.
+/// through `lnk box run`. It names the agent on the machine it runs on
+/// (`<agent>@here`), so a machine without it refuses: a note there of
+/// where the agent went never hands the move's own stop, left or pause on
+/// to that place, which would act on the agent the move is to keep.
 fn lnk_at(at: &Option<String>, agent: &str, args: &[&str]) -> Command {
     let mut command = link_core::lnk();
-    match at {
-        Some(name) => command
-            .args(["box", "run", name, "--", "agent"])
-            .args(naming(agent)),
-        None => command.arg("agent").args(naming(agent)),
-    };
-    command.args(args);
+    if let Some(name) = at {
+        command.args(["box", "run", name, "--"]);
+    }
+    command
+        .args(["agent", "-a", &format!("{agent}@here")])
+        .args(args);
     command
 }
 

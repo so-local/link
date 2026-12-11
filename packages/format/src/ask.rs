@@ -370,14 +370,27 @@ fn shown<A>(q: &Question<A>, ctx: &Ctx) -> String {
     out
 }
 
-/// The report for a question no one can answer here: the command again,
-/// answered by its flag or its variable.
+/// The report for a question no one can answer here: the question itself
+/// and what answers it with no terminal (its variable, or its flag), in
+/// its headline, so a caller keeping only that still says what was
+/// needed; its why, the question's own; and the command again, answered
+/// by its flag.
 fn unasked<A>(out: &Out, q: &Question<A>) -> Report {
-    let mut r = Report::error(crate::sentence!(
-        "Couldn't ask a question this needs answered."
-    ))
-    .why(Prose(q.prompt.spans().to_vec()))
-    .exit(Exit::Usage);
+    let mut said = vec![crate::Span::Text(
+        "Couldn't ask a question this needs answered: ".to_owned(),
+    )];
+    said.extend(q.prompt.spans().iter().cloned());
+    match (q.variable, q.flag) {
+        (Some(variable), _) => said.push(crate::Span::Text(format!(
+            " Set {variable} to answer it without a terminal."
+        ))),
+        (None, Some(flag)) => {
+            said.push(crate::Span::Text(format!(" {flag} answers it.")));
+        }
+        (None, None) => {}
+    }
+    let mut r = Report::error(Sentence(said)).exit(Exit::Usage);
+    r.why = q.why.clone();
     if let Some(flag) = q.flag {
         let argument = if flag == "--yes" && matches!(q.asking, Asking::Confirm(_)) {
             flag.to_owned()
@@ -385,17 +398,6 @@ fn unasked<A>(out: &Out, q: &Question<A>) -> Report {
             format!("{flag} <answer>")
         };
         r = r.next(out.typed().and(&argument), "answer it with a flag");
-    }
-    if let Some(variable) = q.variable {
-        r.why = Some(Prose(
-            [
-                q.prompt.spans().to_vec(),
-                vec![crate::Span::Text(format!(
-                    " {variable} answers it without a terminal."
-                ))],
-            ]
-            .concat(),
-        ));
     }
     r
 }
@@ -466,6 +468,32 @@ mod tests {
             r.next.0[0].command.text(),
             "lnk agent start --model.default <answer>"
         );
+    }
+
+    #[test]
+    fn no_terminal_names_the_question_and_what_answers_it_in_its_headline() {
+        // A caller that keeps only a report's headline still says what
+        // was needed, and how to give it with no terminal.
+        let (mut out, _) = Out::capture(false, &["lnk-agent", "start"]);
+        let q = Question::<Secret<String>>::hidden(sentence!("What is your OpenAI API key?"))
+            .why(prose!("Your agent's model is OpenAI's."))
+            .variable("LNK_TEST_FORMAT_NEVER_SET");
+        let r = out.ask(q).unwrap_err();
+        let headline = r.headline.to_string();
+        assert!(
+            headline.contains("What is your OpenAI API key?"),
+            "{headline}"
+        );
+        assert!(headline.contains("LNK_TEST_FORMAT_NEVER_SET"), "{headline}");
+        let q = Question::choose(sentence!("Which model should it think with?"), vec![])
+            .flag("--model.default");
+        let r = out.ask(q).unwrap_err();
+        let headline = r.headline.to_string();
+        assert!(
+            headline.contains("Which model should it think with?"),
+            "{headline}"
+        );
+        assert!(headline.contains("--model.default"), "{headline}");
     }
 
     #[test]

@@ -72,8 +72,11 @@ pub fn steady(budget: usize) -> usize {
 /// at or after each multiple of half the budget, counting from the start.
 /// The window starts at the first drop point whose rest fits, moved on to
 /// a message of the owner's (never a tool's answer, whose call would be
-/// left out). As events are added, it moves only when the
-/// rest outgrows the budget, and then by about half of it.
+/// left out). Where no message of the owner's follows, as when one turn's
+/// calls answer more than the budget holds, it starts at the message that
+/// turn answers, and holds the turn whole past the budget. As events are
+/// added, it moves only when the rest outgrows the budget, and then by
+/// about half of it.
 pub fn start(events: &[Event], budget: usize) -> usize {
     match events.first() {
         Some(first) => walk(events, &Mark::at(first, budget)).0,
@@ -177,16 +180,20 @@ pub fn walk(events: &[Event], mark: &Mark) -> (usize, Mark) {
     let mut before = mark.before; // tokens before event `i`
     let mut next_drop = mark.next;
     let mut start = events.len() - 1;
-    let mut resume = mark.clone();
+    // Each drop point passed, by index, with the mark that goes on from it.
+    let mut passed: Vec<(usize, Mark)> = Vec::new();
     for (i, size) in sizes.iter().enumerate() {
         if before >= next_drop {
-            resume = Mark {
-                seq: events[i].seq,
-                at: events[i].at.clone(),
-                before,
-                next: next_drop,
-                ..mark.clone()
-            };
+            passed.push((
+                i,
+                Mark {
+                    seq: events[i].seq,
+                    at: events[i].at.clone(),
+                    before,
+                    next: next_drop,
+                    ..mark.clone()
+                },
+            ));
             // The first drop point after `before`, however far.
             let steps = (before - next_drop) / step + 1;
             next_drop = steps
@@ -200,10 +207,21 @@ pub fn walk(events: &[Event], mark: &Mark) -> (usize, Mark) {
         }
         before = before.saturating_add(*size);
     }
-    // A window starts with the owner speaking.
+    // A window starts with the owner speaking: their next message, else,
+    // where the drop point fell inside a turn whose own calls outgrew the
+    // budget, the message that turn answers, whole. A window starting at
+    // a tool's answer would send it without its call, and the model would
+    // be asked with neither the question nor the answers.
     let start = (start..events.len())
         .find(|i| events[*i].role == event::USER)
+        .or_else(|| (0..start).rev().find(|i| events[*i].role == event::USER))
         .unwrap_or(start);
+    // Walked on from next time, never from past where the window starts.
+    let resume = passed
+        .into_iter()
+        .rev()
+        .find(|(i, _)| *i <= start)
+        .map_or_else(|| mark.clone(), |(_, resume)| resume);
     (start, resume)
 }
 
@@ -351,6 +369,47 @@ mod tests {
         );
     }
 
+    /// One turn's calls answering more than the budget holds: the window
+    /// keeps the question that turn answers, and the call, never the
+    /// answers alone; a mark walked on from there finds it again.
+    #[test]
+    fn a_turn_past_the_budget_keeps_its_question() {
+        let mut events: Vec<Event> = (1..=3).flat_map(|n| turn(n, 10)).collect();
+        events.push(Event {
+            seq: 7,
+            ..Event::user("Read this long page.")
+        });
+        events.push(Event {
+            seq: 8,
+            role: event::ASSISTANT.into(),
+            calls: (0..12)
+                .map(|n| event::Call {
+                    id: format!("c{n}"),
+                    name: "web__fetch".into(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Event::default()
+        });
+        for n in 0..12 {
+            events.push(Event {
+                seq: 9 + n,
+                role: event::TOOL.into(),
+                call: Some(format!("c{n}")),
+                text: "part ".repeat(100),
+                ..Event::default()
+            });
+        }
+        let budget = 400;
+        let first = start(&events, budget);
+        assert_eq!(events[first].seq, 7, "{:?}", events[first]);
+        let (walked, mark) = walk(&events, &Mark::at(&events[0], budget));
+        assert_eq!(walked, first);
+        assert!(mark.seq <= 7, "{mark:?}");
+        let from = events.iter().position(|e| e.seq == mark.seq).unwrap();
+        assert_eq!(from + walk(&events[from..], &mark).0, first);
+    }
+
     #[test]
     fn a_message_bigger_than_the_budget_is_sent_alone() {
         let mut events: Vec<Event> = (1..=3).flat_map(|n| turn(n, 10)).collect();
@@ -359,5 +418,31 @@ mod tests {
             ..Event::user(&"x".repeat(10_000))
         });
         assert_eq!(start(&events, 100), 6);
+    }
+
+    /// A turn whose own call and result are more than the budget starts
+    /// at its question, never at the result, whose call it'd leave out.
+    #[test]
+    fn a_turn_past_the_budget_keeps_its_question_and_call() {
+        let mut events: Vec<Event> = (1..=3).flat_map(|n| turn(n, 10)).collect();
+        events.push(Event {
+            seq: 7,
+            ..Event::user("write it")
+        });
+        events.push(Event {
+            seq: 8,
+            role: event::ASSISTANT.into(),
+            text: "word ".repeat(2_000),
+            ..Event::default()
+        });
+        events.push(Event {
+            seq: 9,
+            role: event::TOOL.into(),
+            text: "written".into(),
+            ..Event::default()
+        });
+        for budget in [1, 100, 1_000] {
+            assert_eq!(start(&events, budget), 6, "{budget}");
+        }
     }
 }

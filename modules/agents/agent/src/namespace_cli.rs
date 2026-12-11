@@ -88,3 +88,20 @@ pub(crate) fn command(command: &Command) -> Option<(String, &Option<String>)> {
         MemoryShow => "memory show",
     )
 }
+
+/// The agent `named` and where it went, for a namespace's `command`
+/// (`cron list`, `task list`) about an agent that moved to a box: run
+/// there, where its tools are, as `chat send` is. None for any other.
+pub(crate) fn on_a_box<'a>(
+    command: &Command,
+    named: Option<&'a str>,
+) -> anyhow::Result<Option<(&'a str, link_agent::moved::Note)>> {
+    let Some(name) = named.filter(|_| self::command(command).is_some()) else {
+        return Ok(None);
+    };
+    if link_agent::settings::Settings::path_of(name).exists() {
+        return Ok(None);
+    }
+    let note = link_agent::moved::of_name(name)?.filter(|note| !note.to.cloud);
+    Ok(note.map(|note| (name, note)))
+}

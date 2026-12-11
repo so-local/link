@@ -349,6 +349,12 @@ pub fn under_way(roots: &Roots) -> anyhow::Result<bool> {
     journal::under_way(roots)
 }
 
+/// Where the transfers' journal is in `roots`, which an upgrade keeps
+/// with the files its transfers write, to put back if a step fails.
+pub fn journal(roots: &Roots) -> anyhow::Result<PathBuf> {
+    journal::path(roots)
+}
+
 /// The roots of this user's map: their home folder and `~/.lnk`.
 pub fn roots() -> anyhow::Result<Roots> {
     Ok(Roots {

@@ -347,7 +347,34 @@ impl Session {
 
     /// `method` with `params`: its result, once more in a new session if
     /// the server ended this one; the id it was last sent with, in `sent`.
+    /// Its sandbox's bridge answering busy did nothing, so it's asked again
+    /// every `busy_retry_ms` (`start.toml`) while the caller waits, never
+    /// past a start's limit: a team's agents calling at once, as one user,
+    /// wait their turn rather than fail.
     pub(super) async fn request(
+        &self,
+        method: &str,
+        params: Value,
+        sent: &AtomicU64,
+    ) -> anyhow::Result<Value> {
+        let deadline = tokio::time::Instant::now() + start_limit();
+        loop {
+            match self.request_once(method, params.clone(), sent).await {
+                Err(err) if is_busy(&err) => {
+                    let next = tokio::time::Instant::now()
+                        + std::time::Duration::from_millis(START.busy_retry_ms);
+                    if next >= deadline {
+                        return Err(err);
+                    }
+                    tokio::time::sleep_until(next).await;
+                }
+                answered => return answered,
+            }
+        }
+    }
+
+    /// [`Session::request`], once, a busy bridge's answer its error.
+    async fn request_once(
         &self,
         method: &str,
         params: Value,

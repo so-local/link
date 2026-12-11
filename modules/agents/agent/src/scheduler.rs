@@ -142,19 +142,9 @@ fn ways_in(agent: &Settings) -> Flags {
 }
 
 /// The scheduler's program, its module installed first if it's missing
-/// (`lnk module add`); for a `lnk` built from source, only one built
-/// beside it, never a release's of another version.
+/// ([`crate::run_file::program`]).
 pub fn program() -> anyhow::Result<PathBuf> {
-    if let Some(program) = link_core::find_module(MODULE) {
-        return Ok(program);
-    }
-    if !link_core::RELEASED {
-        bail!(
-            "lnk-{MODULE} isn't beside lnk: this lnk is built from source, so build Link's tools \
-             too (docs/more/developing/install.md in its source)"
-        );
-    }
-    link_core::modules::add(MODULE, "Starting your agent")
+    crate::run_file::program(MODULE)
 }
 
 /// Defines the agent's scheduler as its tool, for a harness that reads
@@ -228,7 +218,10 @@ pub fn define(agent: &Settings, from: bool) -> anyhow::Result<Option<String>> {
     let mut add: Vec<String> = vec!["sandbox".into(), "tool".into(), "add".into(), tool.clone()];
     // `list` only reads; the rest ask you first unless allowed, and a
     // recurring schedule unless let through, as the agent's spec says.
-    add.extend(link_scheduler_tool_contract::sandbox_flags(&scheduler)?);
+    add.extend(link_scheduler_tool_contract::sandbox_flags(
+        &scheduler,
+        &agent.name,
+    )?);
     add.push("--".into());
     match agent.sandbox {
         true => {

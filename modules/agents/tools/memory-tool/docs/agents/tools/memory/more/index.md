@@ -89,9 +89,14 @@ found as one from its last
 ## Search by Words
 
 A search ranks passages, and a document ranks by its best passage, whose
-first line is the result's `line`. Which passages hold each word is kept
-in Tantivy, beside the SQLite file, so a search reads only the part of a
-word's passages that can still reach its best, however many hold it.
+first line is the result's `line`. A conversation is shown at its latest
+passage within a tenth of that best score, because a conversation only
+grows and its later turns say what's true now. A fact the person changed
+is found where it changed, never where it was first said
+(`a_conversation_is_found_where_it_last_says_it`). Which passages hold
+each word is kept in Tantivy, beside the SQLite file, so a search reads
+only the part of a word's passages that can still reach its best,
+however many hold it.
 
 ### Tantivy
 

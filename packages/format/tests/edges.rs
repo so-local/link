@@ -186,6 +186,36 @@ fn ctrl_c_ends_a_flow_at_its_step() {
     assert!(!records.exists() || std::fs::read_dir(&records).unwrap().next().is_none());
 }
 
+/// A stop (SIGTERM, as `kill` sends) or a hang-up (SIGHUP, as a closed
+/// terminal sends) of a counted flow says where it stopped and what to type
+/// to start again, as Ctrl-C does, and ends as that signal would.
+#[test]
+fn a_stop_or_a_hang_up_ends_a_flow_at_its_step() {
+    use std::os::unix::process::CommandExt;
+    for signal in [libc::SIGTERM, libc::SIGHUP] {
+        let home = TempDir::new("flow-stopped");
+        let ready = home.join("ready");
+        let mut command = env::command(std::env::current_exe().unwrap(), home.path());
+        command
+            .args(["--ignored", "--exact", CHILD, "--nocapture"])
+            .env(READY, &ready)
+            .stderr(std::process::Stdio::piped())
+            .process_group(0);
+        let mut child = Child(command.spawn().unwrap());
+        wait::appears("the flow's second step", &ready, Duration::from_secs(30));
+        // SAFETY: a plain signal to the one process the guard owns.
+        unsafe { libc::kill(child.0.id() as libc::pid_t, signal) };
+        let status = wait::exited("the flow ending", &mut child.0, Duration::from_secs(30));
+        assert_eq!(status.code(), Some(128 + signal), "{signal}: {status:?}");
+        let stderr = std::io::read_to_string(child.0.stderr.take().unwrap()).unwrap();
+        assert!(
+            stderr.contains("Stopped at step 2 of 3: Pulling qwen3:8b."),
+            "{signal}: {stderr}"
+        );
+        assert!(stderr.contains("start again"), "{signal}: {stderr}");
+    }
+}
+
 #[test]
 fn a_secret_flags_value_never_reaches_a_record() {
     let home = TempDir::new("secret-record");

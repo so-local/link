@@ -1,4 +1,5 @@
-"""Hermes's sessions for Link's ASP, through its own SessionDB.
+"""Hermes's sessions for Link's ASP, through its own storage interface:
+the store `persistence_assembly` opens for the profile Hermes works on.
 
 `export` prints every session, each message its owner or Hermes said;
 `import` takes sessions on stdin, each into a session of ACP's, once,
@@ -13,7 +14,8 @@ import json
 import sys
 import uuid
 
-from hermes_state import SessionDB
+from hermes_cli.session_export import to_legacy_export_dict
+from persistence_assembly import open_persistence, profile_scope
 
 
 def message(raw):
@@ -40,30 +42,30 @@ def mint(session):
 
 
 def main():
-    db = SessionDB()
-    if sys.argv[1] == "export":
-        sessions = []
-        for session in db.export_all(include_compacted=True, include_inactive=True):
-            messages = [message(m) for m in session.get("messages") or []]
-            sessions.append({"id": session["id"], "title": session.get("title"), "messages": messages})
-        json.dump(sessions, sys.stdout)
-    elif sys.argv[1] == "import":
-        taken = {}
-        for session in json.load(sys.stdin):
-            made = mint(session)
-            title = session.get("title")
-            held = db.get_session_by_title(title) if title else None
-            if held and held["id"] != made:
-                # Titles are unique in a profile; the id's tail keeps it readable.
-                title = f"{title} ({made[-12:]})"
-            result = db.import_sessions([{
-                "id": made, "source": "acp", "title": title,
-                "cwd": session["cwd"], "messages": session["messages"],
-            }])
-            if not result["ok"]:
-                raise SystemExit(f"Hermes refused session {session['id']}: {result['errors']}")
-            taken[session["id"]] = made
-        json.dump(taken, sys.stdout)
-
+    with open_persistence(profile_scope()) as store:
+        if sys.argv[1] == "export":
+            sessions = []
+            for export in store.maintenance.export_all(None, True, True):
+                session = to_legacy_export_dict(export)
+                messages = [message(m) for m in session.get("messages") or []]
+                sessions.append({"id": session["id"], "title": session.get("title"), "messages": messages})
+            json.dump(sessions, sys.stdout)
+        elif sys.argv[1] == "import":
+            taken = {}
+            for session in json.load(sys.stdin):
+                made = mint(session)
+                title = session.get("title")
+                held = store.sessions.get_by_title(title) if title else None
+                if held and held.session_id != made:
+                    # Titles are unique in a profile; the id's tail keeps it readable.
+                    title = f"{title} ({made[-12:]})"
+                result = store.maintenance.import_sessions([{
+                    "id": made, "source": "acp", "title": title,
+                    "cwd": session["cwd"], "messages": session["messages"],
+                }])
+                if not result.ok:
+                    raise SystemExit(f"Hermes refused session {session['id']}: {list(result.errors)}")
+                taken[session["id"]] = made
+            json.dump(taken, sys.stdout)
 
 main()

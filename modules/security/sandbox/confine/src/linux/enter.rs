@@ -29,7 +29,7 @@ pub fn enter(
     // wall so, where the watch forks, only the program it runs carries the
     // wall, not the watcher that supervises it.
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-    filter(only, argv)?;
+    filter(only, written(wall), argv)?;
     file_wall(wall)?;
     let err = link_secretive::process::carried(&argv[0])
         .args(&argv[1..])
@@ -60,6 +60,14 @@ pub(crate) fn baseline() -> (Vec<PathBuf>, Vec<PathBuf>) {
     (read, write)
 }
 
+/// The folders the sandbox writes, where no program runs: the fresh
+/// writable baseline, and `wall`'s write grants where there's one.
+fn written(wall: Option<&crate::Wall>) -> Vec<PathBuf> {
+    let (_, mut write) = baseline();
+    write.extend(wall.into_iter().flat_map(|wall| wall.write.iter().cloned()));
+    write
+}
+
 /// Install the second file wall for `wall`, where the kernel has Landlock:
 /// read only the system [`baseline`] and its read grants, read and write
 /// only the ephemeral baseline and its write grants. A no-op without
@@ -79,7 +87,7 @@ fn file_wall(wall: Option<&crate::Wall>) -> anyhow::Result<()> {
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
-fn filter(only: Option<&[PathBuf]>, argv: &[String]) -> anyhow::Result<()> {
+fn filter(only: Option<&[PathBuf]>, written: Vec<PathBuf>, argv: &[String]) -> anyhow::Result<()> {
     {
         if let Some(programs) = only {
             // Programs are listed: close the ways around the list a program
@@ -112,7 +120,10 @@ fn filter(only: Option<&[PathBuf]>, argv: &[String]) -> anyhow::Result<()> {
                 unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
                 Some(Watch::Learn(file))
             }
-            (None, Some(programs)) => Some(Watch::Refusals(programs.to_vec())),
+            (None, Some(programs)) => Some(Watch::Refusals {
+                programs: programs.to_vec(),
+                written,
+            }),
             (None, None) => None,
         };
         // Programs listed, on a kernel that can (Linux 6.3 and newer):
@@ -128,7 +139,7 @@ fn filter(only: Option<&[PathBuf]>, argv: &[String]) -> anyhow::Result<()> {
             Some(Watch::Learn(_)) => {
                 Some(crate::linux::seccomp::listen(seal).context("watching what it runs")?)
             }
-            Some(Watch::Refusals(_)) => match crate::linux::seccomp::listen(seal) {
+            Some(Watch::Refusals { .. }) => match crate::linux::seccomp::listen(seal) {
                 Ok(listener) => Some(listener),
                 Err(err) => {
                     if seal {

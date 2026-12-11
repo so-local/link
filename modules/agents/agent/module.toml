@@ -9,7 +9,7 @@
 next = ["agent.agent.start", "agent.agent.create", "agent.agent.list", "agent.agent.connect", "agent.agent.move", "agent.agent.migrate", "agent.question.list", "agent.harness.set", "agent.model.set", "agent.memory.start", "agent.webhook.create"]
 guest_service = true
 "requires" = [{ "dependency" = "sandbox" }, { "dependency" = "model" }]
-answers = ["archive.check", "archive.running", "archive.carry", "archive.missing", "archive.adopt", "storage.folders", "storage.home", "storage.owner", "measure.agents", "measure.inventory", "sandbox.grants", "box.removed", "secret.copies", "secret.grantee", "secret.token"]
+answers = ["archive.check", "archive.running", "archive.carry", "archive.missing", "archive.adopt", "storage.folders", "storage.home", "storage.owner", "measure.agents", "measure.inventory", "sandbox.grants", "box.held", "box.removed", "secret.copies", "secret.grantee", "secret.token"]
 
 ["module"]
 id = "agent"

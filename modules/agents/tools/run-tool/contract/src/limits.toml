@@ -15,7 +15,7 @@ output_most = 1048576
 # output that is text (an invalid byte is shown as three).
 answer_room = 3072
 
-# The most calls one session runs at once; one past it is refused.
+# The most calls one session runs at once; one past it waits for one to end.
 calls_at_once = 16
 
 # The most bytes of a call's command: a guard on what the model writes,
@@ -35,6 +35,11 @@ drain_ms = 1000
 # How long `stop` waits for a background command's supervisor to record
 # its end, in milliseconds.
 stop_wait_ms = 10000
+
+# How long a background start waits to see whether its command ended at
+# once, in milliseconds: one the sandbox refused, or that failed before
+# doing anything, is answered with its ending, never as running.
+settle_ms = 500
 
 # How often a background command's supervisor looks at its command, a
 # stop asked, and the signals it was sent, in milliseconds.

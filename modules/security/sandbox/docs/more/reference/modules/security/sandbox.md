@@ -65,7 +65,7 @@ lnk sandbox check [--ready] [--upstream <upstream>] [--yes] [--spec <file>] [fie
 ```
 
 - `--ready`, boolean: Only make sure the sandbox can run on this machine, trying nothing from inside
-- `--upstream`, string: Where its internet traffic leaves from: direct, a SOCKS5 upstream on this machine (socks5://127.0.0.1:<port>, or socks5://<socket> with a Unix socket's absolute path), or an HTTP proxy on its loopback (http://127.0.0.1:<port>), handed each host's name [default: direct]
+- `--upstream`, string: Where its internet traffic leaves from: direct, a SOCKS5 upstream on this machine (socks5://127.0.0.1:<port>, or socks5://<socket> with a Unix socket's absolute path), or an HTTP proxy (http://<address>:<port>), handed each host's name [default: direct, or the proxy `HTTPS_PROXY` names]
 - `--yes`, boolean: Say yes to what it would ask
 
 It reads the [`sandbox` specification](../../../../config/specs/sandbox.md), from a file or its field flags. It answers `sandbox.ended`.
@@ -79,7 +79,7 @@ lnk sandbox learn [-- <commands>...] [--upstream <upstream>] [--yes] [--spec <fi
 ```
 
 - `commands`, after `--`, list of string, required: The command, after `--`
-- `--upstream`, string: Where its internet traffic leaves from: direct, a SOCKS5 upstream on this machine (socks5://127.0.0.1:<port>, or socks5://<socket> with a Unix socket's absolute path), or an HTTP proxy on its loopback (http://127.0.0.1:<port>), handed each host's name [default: direct]
+- `--upstream`, string: Where its internet traffic leaves from: direct, a SOCKS5 upstream on this machine (socks5://127.0.0.1:<port>, or socks5://<socket> with a Unix socket's absolute path), or an HTTP proxy (http://<address>:<port>), handed each host's name [default: direct, or the proxy `HTTPS_PROXY` names]
 - `--yes`, boolean: Say yes to what it would ask
 
 It reads the [`sandbox` specification](../../../../config/specs/sandbox.md), from a file or its field flags. It answers `sandbox.ended`.
@@ -103,7 +103,7 @@ lnk sandbox run [-- <commands>...] [--upstream <upstream>] [--yes] [--spec <file
 ```
 
 - `commands`, after `--`, list of string, required: The command, after `--`
-- `--upstream`, string: Where its internet traffic leaves from: direct, a SOCKS5 upstream on this machine (socks5://127.0.0.1:<port>, or socks5://<socket> with a Unix socket's absolute path), or an HTTP proxy on its loopback (http://127.0.0.1:<port>), handed each host's name [default: direct]
+- `--upstream`, string: Where its internet traffic leaves from: direct, a SOCKS5 upstream on this machine (socks5://127.0.0.1:<port>, or socks5://<socket> with a Unix socket's absolute path), or an HTTP proxy (http://<address>:<port>), handed each host's name [default: direct, or the proxy `HTTPS_PROXY` names]
 - `--yes`, boolean: Say yes to what it would ask
 
 It reads the [`sandbox` specification](../../../../config/specs/sandbox.md), from a file or its field flags. It answers `sandbox.ended`.

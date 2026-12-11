@@ -3,6 +3,7 @@
 
 use super::*;
 use link_format::WithinExt;
+use link_sandbox_contract::owner_network::OwnerNetwork;
 
 /// What `lnk-<name> needs` said, exiting `ok` with `stdout`: nothing for
 /// an adapter without the command (an error exit, or no answer); else
@@ -117,36 +118,28 @@ pub(super) fn hand(child: &mut std::process::Child, input: &[u8]) -> std::io::Re
     }
 }
 
-/// How this machine reaches the internet, passed to unsandboxed setup
-/// commands. Sandboxed setup gets Link's own proxy environment instead.
-const MACHINE_NETWORK_ENV: &[&str] = &[
-    "HTTPS_PROXY",
-    "https_proxy",
-    "HTTP_PROXY",
-    "http_proxy",
-    "ALL_PROXY",
-    "all_proxy",
-    "NO_PROXY",
-    "no_proxy",
-    "SSL_CERT_FILE",
-    "NODE_EXTRA_CA_CERTS",
-    "REQUESTS_CA_BUNDLE",
-    "CURL_CA_BUNDLE",
-    "PIP_CERT",
-    "npm_config_https_proxy",
-    "npm_config_noproxy",
-];
-
 /// An unsandboxed install or configure step runs on the machine's network
-/// as it is: its ordinary proxy and CA settings are kept, as a command run
-/// directly in the user's terminal would have them. Model keys and other
-/// process secrets stay absent from the cleared environment `env`.
+/// as it is: its owner's proxy and certificate authorities
+/// ([`OwnerNetwork`]), as a command run directly in the user's terminal
+/// would have them. Sandboxed setup gets Link's own proxy environment
+/// instead. Model keys and other process secrets stay absent from the
+/// cleared environment `env`.
 pub(super) fn machine_network(env: &mut BTreeMap<String, String>) {
-    for name in MACHINE_NETWORK_ENV {
-        if let Some(value) = std::env::var_os(name) {
-            env.insert((*name).into(), value.to_string_lossy().into_owned());
-        }
-    }
+    env.extend(OwnerNetwork::here().variables().clone());
+}
+
+/// How the owner's machine reaches the internet, handed to the agent's
+/// background service, which starts with only what Link gives it: the
+/// tools it starts (the web tool, the run tool's sandbox, the browser)
+/// leave through the owner's proxy, as the terminal that started it
+/// does. A proxy address with a login in it is left out: the service's
+/// definition is written where others may read it.
+pub fn service_network(env: &mut BTreeMap<String, String>) {
+    let owner = OwnerNetwork::here().without_logins();
+    env.extend(owner.variables().clone());
+    // Carried too, for the proxy in front of its harness, whose own proxy
+    // variables point the harness at it.
+    env.extend([owner.carried()]);
 }
 
 #[cfg(test)]

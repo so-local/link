@@ -29,6 +29,7 @@ fn the_owners_sections_say_who_wrote_them() {
         },
         commands: Vec::new(),
         teams: Vec::new(),
+        sealed: Vec::new(),
     };
     assert_eq!(yours("standing", " \n", None), "");
     let owners = yours(
@@ -373,6 +374,7 @@ fn the_environment_says_the_folders_and_connections() {
         },
         commands: vec!["sh".into(), "python3".into()],
         teams: Vec::new(),
+        sealed: Vec::new(),
     };
     let text = super::environment(Some(&environment), &main_folder());
     assert!(
@@ -401,6 +403,13 @@ fn the_environment_says_the_folders_and_connections() {
         text.contains("- work/: anything else you make; you may change it"),
         "{text}"
     );
+    assert!(
+        text.contains(
+            "An image or document a tool answers with is saved for them in \
+             /f/main/agent/exports, and the tool's answer names its file."
+        ),
+        "{text}"
+    );
     assert!(text.contains("on Telegram, Slack."), "{text}");
     assert!(!text.contains("can't run programs"), "{text}");
 
@@ -417,4 +426,35 @@ fn the_environment_says_the_folders_and_connections() {
         )),
         "{text}"
     );
+}
+
+/// A sealed secret is named with how to call it, never its value: at
+/// `$LNK_SEALED_<NAME>_URL` with its header; the host straight gets none.
+#[test]
+fn the_environment_says_how_to_call_a_sealed_secret() {
+    let environment = Environment {
+        commands: vec!["*".into()],
+        sealed: vec![link_harness_contract::harness::SealedSecret {
+            name: "STRIPE_KEY".into(),
+            host: "api.stripe.com".into(),
+            header: "Authorization".into(),
+            value: "Bearer $STRIPE_KEY".into(),
+        }],
+        ..Default::default()
+    };
+    let text = super::environment(Some(&environment), &main_folder());
+    for said in [
+        "STRIPE_KEY for api.stripe.com",
+        &super::code("$LNK_SEALED_STRIPE_KEY_URL/<path>"),
+        &super::code("Authorization: Bearer $STRIPE_KEY"),
+        "straight to the host",
+    ] {
+        assert!(text.contains(said), "{said:?} in {text}");
+    }
+    // No run: nothing to call it with, so it isn't named.
+    let none = Environment {
+        commands: Vec::new(),
+        ..environment
+    };
+    assert!(!super::environment(Some(&none), &main_folder()).contains("STRIPE_KEY"));
 }

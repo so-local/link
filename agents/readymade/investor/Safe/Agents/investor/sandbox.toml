@@ -1,0 +1,22 @@
+# What investor may do on this machine: write its files folder, where its
+# prices, charts and reports go, and its own instructions and skills, run
+# Python, reach any public host through its proxy, and call Link Web. It
+# holds no broker's or data provider's secret, and it places no trade.
+schema = 1
+[files]
+write = [".", "instructions", "skills"]
+
+[commands]
+# A shell, which each call runs in, and Python and its virtual
+# environment, for its analysis libraries.
+toolchains = ["shell", "python"]
+
+[internet]
+# Any public host: its model, the SEC's filings, and whichever data
+# source you choose.
+hosts = ["*"]
+
+[tools]
+# Link Web: news and pages fetched, and a search where Web has a search key.
+# Where Web isn't added on this machine yet, its start adds it.
+names = ["web"]

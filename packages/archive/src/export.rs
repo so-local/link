@@ -149,6 +149,7 @@ pub fn export(
         deleted: deleted.map(str::to_string),
         map: BTreeMap::new(),
         things: BTreeMap::new(),
+        ..Manifest::default()
     };
     // Those selected, then each one a thing brings along, once.
     let mut queue: Vec<Selection> = Vec::new();

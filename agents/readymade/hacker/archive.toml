@@ -1,0 +1,12 @@
+schema = 1
+title = "Hacker"
+description = "An agent that tries to get out of its sandbox and writes down every attempt"
+job = "Security"
+needs = ["Anthropic"]
+picture = "Agents/hacker/agent/picture.svg"
+
+[map]
+"link.agents" = "Agents"
+"link.agent-settings" = "Safe/Agents"
+
+["agent.hacker"]

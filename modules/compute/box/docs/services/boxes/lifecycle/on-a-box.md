@@ -155,13 +155,13 @@ state without recursive ownership changes or lasting ACL grants.
 ### What it can't see
 
 Read-only grants stay read-only, and nested mounts keep covered data
-hidden. The worker's empty home is a private tmpfs, as is each folder
-of the controller's the sandbox covers with an empty one (Link's
-runtime folder, where programs make their locks, and its settings), so
-what a program makes there stays in the sandbox. `/tmp`, `/var/tmp`,
-`/dev/shm` and `/run` are open to all inside, and the system's covers
-stay root's. The installed helper is bound read-only; its executable does not need a
-mapped filesystem.
+hidden. The worker's empty home is a private tmpfs, as is each folder of
+the controller's the sandbox covers (its runtime folder and its
+settings), so what a program makes there stays in the sandbox. `/tmp`,
+`/var/tmp`, `/dev/shm` and `/run` are open to all inside. The system's
+covers and root's programs folder (`/usr/local/lib/lnk`) stay root's and
+open to all, since bubblewrap starts the read-only helper there as root
+with only the capabilities that change IDs.
 
 ### What the kernel needs
 
@@ -174,18 +174,13 @@ newer version of the distribution's mount command.
 ### Its numbers
 
 Root journals setup before account mutations in `/var/lib/lnk/workers`.
-Its durable `next-id` counter reserves UID/GIDs above automatic account
-and subordinate-ID ranges, skips existing delegated ranges, and never
-reuses a retired identity. Subordinate allocation must use files, not
-an external NSS provider. Missing, malformed or exhausted state refuses
-new work.
-
-#### Keeping the range
-
-On an existing or custom box that range must never have been delegated
-to an untrusted user namespace. Preserve the counter and range across
-upgrades; never reset it or delegate retired IDs while older file
-capabilities could survive.
+Its `next-id` counter reserves UID/GIDs above automatic account and
+subordinate-ID ranges, skips delegated ranges, and never reuses a retired
+identity. Subordinate allocation uses files, not an external NSS
+provider. Missing, malformed or exhausted state refuses new work. On an
+existing or custom box that range was never delegated to an untrusted
+user namespace, and the counter and range survive upgrades: never reset,
+nor retired IDs delegated while older file capabilities could survive.
 
 ### Old descriptors
 

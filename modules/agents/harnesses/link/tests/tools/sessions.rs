@@ -258,3 +258,41 @@ async fn a_start_past_a_turns_wait_serves_the_next_turn() {
     assert!(answer.ends_with("on Friday."), "{answer}");
     assert_eq!(seen.lock().unwrap().sessions, ["s1"], "one start");
 }
+
+/// A call to a tool offered as listed before, with no session, starts
+/// one with as long as a tool's start may take in all, never only as
+/// long as a turn waits: on a fresh machine (an agent just moved to a
+/// box), where its tools' first starts queue behind each other's, the
+/// call is answered once its start is done, never "took too long".
+#[tokio::test]
+async fn a_calls_slow_start_is_waited_for_as_long_as_a_start_takes() {
+    let (url, seen) = fake_tool(false).await;
+    let world = world("slow-call-start", false, Vec::new()).await;
+    let (endpoint, _server) = serve_limited(
+        &world.root,
+        // A tool whose session ends with its turn, as web's does.
+        vec![("LNK_TOOL_MEMORY".into(), url)],
+        std::time::Duration::from_millis(300),
+        std::time::Duration::from_secs(60),
+    )
+    .await;
+    let answer = ask(&endpoint, "telegram:42", "What did I say?").await;
+    assert!(answer.ends_with("on Friday."), "{answer}");
+
+    // The next turn's session starts slower than a turn waits for one.
+    let held = Arc::new(tokio::sync::Semaphore::new(0));
+    seen.lock().unwrap().held = Some(held.clone());
+    let release = tokio::spawn(async move {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the start must outlast the turn's 300 ms wait for a start: \
+                      elapsed time is what's tested"
+        )]
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        held.add_permits(1);
+    });
+    let answer = ask(&endpoint, "telegram:42", "And when?").await;
+    release.await.unwrap();
+    assert!(!answer.contains("took too long"), "{answer}");
+    assert!(answer.ends_with("on Friday."), "{answer}");
+}

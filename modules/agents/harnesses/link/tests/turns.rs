@@ -4,6 +4,8 @@
 
 use crate::common;
 
+mod room;
+
 use std::sync::{Arc, Mutex};
 
 use axum::{Json, Router};

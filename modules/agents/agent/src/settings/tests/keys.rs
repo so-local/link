@@ -42,6 +42,34 @@ fn a_hosted_models_key_comes_from_its_providers_variable_or_the_saved_one() {
     assert_eq!(key_for_provider_in("openrouter", None, env), None);
 }
 
+/// With only OpenRouter's variable set, a model of OpenAI's or Anthropic's
+/// has no key, so it's asked for rather than sent through OpenRouter; a
+/// saved OpenRouter key serves no other provider either.
+#[test]
+fn only_openrouters_key_never_serves_another_providers_model() {
+    let only_openrouter =
+        |var: &str| (var == "OPENROUTER_API_KEY").then(|| "sk-or-env".to_string());
+    let openrouter = Model {
+        actions_url: None,
+        provider: "openrouter".into(),
+        api_key: "sk-or-saved".to_string().into(),
+        name: Some("openai/gpt-6.1-sol".into()),
+        base_url: None,
+    };
+    for provider in ["openai", "anthropic"] {
+        assert_eq!(key_for_provider_in(provider, None, only_openrouter), None);
+        assert_eq!(
+            key_for_provider_in(provider, Some(&openrouter), only_openrouter),
+            None,
+            "{provider} took an OpenRouter key"
+        );
+    }
+    assert_eq!(
+        key_for_provider_in("openrouter", None, only_openrouter),
+        Some("sk-or-env".to_string().into())
+    );
+}
+
 #[test]
 fn providers_come_from_the_key() {
     assert_eq!(provider_of("sk-ant-api03-x"), Some("anthropic"));

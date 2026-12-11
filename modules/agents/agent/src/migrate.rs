@@ -17,18 +17,24 @@ use link_format::{
     Version, WithinExt, cmd, prose, sentence,
 };
 
+/// The rest of a move between two installs, said for the agent passing
+/// through before the one question of the whole move.
+pub(crate) type Onward<'a> = &'a dyn Fn(&mut Out, &str) -> Result<(), Report>;
+
 /// An install of `harness` (else the one found) brought under Link, the
-/// install's own agent `named`; its other agents keep their names. In
-/// `passing`, only the agent `named` (else the install's own) comes, on
-/// its way to another install: no bot handed over, nothing started. The
-/// agents brought in, with what's said once it's done.
+/// install's own agent `named`; its other agents keep their names.
+/// `passing` on, only the agent `named` (else the install's own) comes,
+/// on its way to another install: the rest of the move said before the
+/// question, no bot handed over, nothing started. The agents brought in,
+/// with what's said once it's done.
 pub(crate) fn bring_in(
     out: &mut Out,
     named: Option<&str>,
     harness: Option<&str>,
     yes: bool,
-    passing: bool,
+    onward: Option<Onward>,
 ) -> Result<(Done, Vec<String>), Report> {
+    let passing = onward.is_some();
     let home = link_files::try_home_dir()?;
     link_files::try_installation_dir()?;
     let found = found(harness, &home)?;
@@ -106,6 +112,11 @@ pub(crate) fn bring_in(
         link_machine::machine::check_name(agent)?;
         let shown = Name::new("agent", agent);
         let from = &found.agents[at];
+        // The keys its harness's own store keeps, beside its `.env`.
+        let stored = match from.home() {
+            Some(place) => adapter.stored(&place.at.under(&home))?,
+            None => Vec::new(),
+        };
         // Begun before: resumed, the plan it wrote.
         let (journal, resumed) = match Journal::load(agent)? {
             Some(journal) => (journal, true),
@@ -127,7 +138,7 @@ pub(crate) fn bring_in(
                 .next(cmd!("lnk agent migrate --agent <name>"), "name another"));
             }
             None => {
-                let mut steps = migrating::plan(from, &home, service)?;
+                let mut steps = migrating::plan(from, &home, service, &stored)?;
                 let adapter = link_agent::adapter::Adapter::find(&found.harness)?;
                 if adapter
                     .contract()?
@@ -136,14 +147,18 @@ pub(crate) fn bring_in(
                     .contains(&link_harness_contract::asp::Kind::Schedules)
                     && let Some(place) = from.home()
                 {
-                    let schedules = adapter.native_schedules(&place.at.under(&home))?;
+                    let schedules =
+                        adapter.native_schedules(&place.at.under(&home), from.name.as_deref())?;
                     if schedules.source_revision.is_some() {
                         let before_secrets = steps
                             .iter()
                             .position(|step| {
                                 matches!(
                                     step,
-                                    Step::Secret { .. } | Step::Model { .. } | Step::Sealed { .. }
+                                    Step::Secret { .. }
+                                        | Step::Model { .. }
+                                        | Step::Sealed { .. }
+                                        | Step::Connection { .. }
                                 )
                             })
                             .unwrap_or(steps.len());
@@ -151,6 +166,7 @@ pub(crate) fn bring_in(
                             before_secrets,
                             Step::Schedules {
                                 at: place.lands.clone(),
+                                agent: from.name.clone(),
                                 names: schedules
                                     .carried
                                     .iter()
@@ -182,12 +198,20 @@ pub(crate) fn bring_in(
             )));
         }
         let steps: Vec<_> = journal.entries.iter().map(|e| e.step.clone()).collect();
-        let words = migrating::words(&found.harness, from, &steps, agent, &harness_home, &home);
+        let words = migrating::words(
+            &found.harness,
+            from,
+            &steps,
+            agent,
+            &harness_home,
+            &home,
+            &stored,
+        );
         for line in &words {
             out.block(Note(Sentence::adopt(line)));
         }
         // Each variable whole, where it goes: a name may say less than its use.
-        let handed = migrating::handed(from, &home, agent);
+        let handed = migrating::handed(from, &home, agent, &stored);
         if !handed.is_empty() {
             out.block(Note(sentence!(
                 "Its variables, what Link makes of each, and where it's sent: check each goes where you expect."
@@ -207,7 +231,12 @@ pub(crate) fn bring_in(
         out.block(Note(sentence!("Nothing to bring in.")));
         return Ok((Done::shown(), Vec::new()));
     }
-    if !passing && !out.ask(Question::confirm(sentence!("Go ahead?"), false).yes(yes))? {
+    if let Some(onward) = onward {
+        for (_, journal, _) in &runs {
+            onward(out, &journal.agent)?;
+        }
+    }
+    if !out.ask(Question::confirm(sentence!("Go ahead?"), false).yes(yes))? {
         out.block(Note(sentence!("Nothing changed.")));
         return Ok((Done::shown(), Vec::new()));
     }
@@ -218,10 +247,14 @@ pub(crate) fn bring_in(
         let plan = journal.clone();
         let agent = journal.agent.clone();
         let mut said = journal.entries.iter().filter(|e| e.done).count();
+        // A counted flow: Ctrl-C, a stop or a hang-up says the step it
+        // stopped at and the command that carries on.
+        let mut steps = link_format::Steps::resumed(said, journal.entries.len());
         let ran = journal.run(|step| {
             if stop == Some(said_all) {
                 anyhow::bail!("stopped before step {said_all}, as LNK_TEST_MIGRATE_STOP says");
             }
+            out.step(&mut steps, migrating::step_phrase(&words[said]));
             migrating::run(step, &plan, &home)?;
             out.block(Note(Sentence::adopt(&format!("Done: {}", words[said]))));
             said += 1;
@@ -241,11 +274,33 @@ pub(crate) fn bring_in(
                     .next(cmd!("lnk agent delete {}", &agent), "clear what it did"),
             );
         }
+        // Then no file of the copy may hold a secret Link took: one Link
+        // can't take out stops the migration, each file said.
+        let held = migrating::left_in_copy(&plan, &home)
+            .within("checking the copy holds no secret Link took")?;
+        if !held.is_empty() {
+            let mut table = Table::new(["File", "Holds"], sentence!("No file holds one."));
+            for (file, name) in &held {
+                table.row([link_settings::folders::tilde(file), name.clone()]);
+            }
+            out.now(table);
+            let agent = Name::new("agent", &agent);
+            return Err(Report::error(sentence!(
+                "The migration of {} stopped: {} a secret Link took.",
+                &agent,
+                Count::new(held.len() as u64, "file of its copy holds", "files of its copy hold")
+            ))
+            .why(sentence!(
+                "Link can't take a secret out of a file in a form it can't edit, such as a binary, and leaves no secret in the copy."
+            ))
+            .next(cmd!("lnk agent delete {}", &agent), "clear what it did"));
+        }
         // Finished: what it kept is recorded, for --clean now or later.
         kept_install(&agent, &found.harness, &found.agents[*at])
             .save()
             .within("recording what the migration kept")?;
     }
+    out.flow_over();
     let brought: Vec<String> = runs.iter().map(|(_, j, _)| j.agent.clone()).collect();
     if passing {
         return Ok((Done::shown(), brought));
@@ -617,12 +672,14 @@ pub(crate) fn run(
             .exit(Exit::Usage),
         })?;
     let mut done = match stages.as_slice() {
-        [Stage::In { harness }] => bring_in(out, named, Some(harness), yes, false)?.0,
+        [Stage::In { harness }] => bring_in(out, named, Some(harness), yes, None)?.0,
         [.., Stage::Out { harness: to }] => {
             let switch = stages.iter().any(|s| matches!(s, Stage::Switch { .. }));
             match stages.first() {
                 Some(Stage::In { harness: from }) => {
-                    let (_, brought) = bring_in(out, named, Some(from), yes, true)?;
+                    let onward =
+                        |out: &mut Out, agent: &str| leaving::preview(out, agent, to, switch);
+                    let (_, brought) = bring_in(out, named, Some(from), yes, Some(&onward))?;
                     let Some(agent) = brought.first() else {
                         return Ok(Done::shown());
                     };

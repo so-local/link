@@ -10,6 +10,10 @@ impl Rclone {
     /// they name sign in as.
     pub(super) fn command(&self, args: &[&str]) -> anyhow::Result<Command> {
         let mut command = link_secretive::process::command(&self.program);
+        // Ended with this process, however it ends (killed outright too):
+        // never left sending on its own. Each run is started and waited
+        // for on one thread.
+        link_secretive::process::ends_with_parent(&mut command, libc::SIGTERM);
         let sign_ins = self.sign_ins_for(args)?;
         for (key, _) in std::env::vars_os() {
             let name = key.to_string_lossy();

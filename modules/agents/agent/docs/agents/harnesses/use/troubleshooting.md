@@ -31,3 +31,11 @@ ahead in a script.
 
 Run `lnk agent harness-permission add` with the flags its start shows, such as
 `--network.mode host`, or a risk's name; or run `lnk agent harness reset --harness <name>` to be asked again on its next start.
+
+## A harness's step failed
+
+Installing, configuring or linking a harness runs its adapter's step,
+which writes what it's doing on your terminal. When the step fails,
+the error names its exit status and ends with the last lines the step
+wrote there, so a reason such as the sandbox refusing a program reaches
+the error, its record and [`lnk issue create`](../../../../../../../core/cli/docs/tooling/issue.md#report-a-bug).

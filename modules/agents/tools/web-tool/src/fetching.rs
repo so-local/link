@@ -2,6 +2,7 @@
 //! its kind.
 
 use super::*;
+use link_sandbox_contract::owner_network::OwnerNetwork;
 
 impl Web {
     /// Whether `host` is one you named, its addresses fetched wherever
@@ -42,7 +43,16 @@ impl Web {
         let bare = host.trim_start_matches('[').trim_end_matches(']');
         let addresses: Vec<SocketAddr> = match bare.parse::<IpAddr>() {
             Ok(ip) => vec![SocketAddr::new(ip, port)],
-            Err(_) => resolved(bare, port, left)?,
+            Err(_) => match resolved(bare, port, self.lookup(url, left)) {
+                Ok(found) => found,
+                // A machine that reaches the internet only through its
+                // owner's proxy has no DNS of its own, which is that
+                // proxy's to ask: the name goes to it as it is, and the
+                // proxy says what it is. A name this machine does
+                // resolve is checked below, as any is.
+                Err(_) if self.proxied(url) => return Ok(Vec::new()),
+                Err(err) => return Err(err),
+            },
         };
         ensure!(
             !addresses.is_empty(),
@@ -57,13 +67,48 @@ impl Web {
             if link_sandbox_contract::net::forbidden(ip)
                 || link_sandbox_contract::net::this_machine(ip)
             {
+                let host = link_format::clean(bare);
+                let provider = self.search.as_ref().map(|search| search.provider);
+                let key = provider
+                    .map(|p| format!(", {} holding its search key", p.key_env()))
+                    .unwrap_or_default();
                 bail!(
-                    "{} is on this machine or its networks ({ip}), which this tool never reaches",
-                    link_format::clean(bare)
+                    "{host} is on this machine or its networks ({ip}), which this tool reaches \
+                     only on a host its owner names, with \"{}\"{key}: Web is defined again \
+                     with the private hosts it reaches now kept, and the next fetch reaches it",
+                    reaching(provider, &self.private_hosts, &host)
                 );
             }
         }
         Ok(addresses)
+    }
+
+    /// The proxy `url` is fetched through, as its HTTP client takes it:
+    /// the owner's network this program was started with
+    /// ([`OwnerNetwork::proxy_for`]), shown without any login in it. None
+    /// where it's fetched directly.
+    fn proxy(&self, url: &Url) -> Option<String> {
+        let proxy = OwnerNetwork::here()
+            .proxy_for(url.scheme(), url.host_str().unwrap_or_default())?
+            .to_string();
+        Some(shown_proxy(&proxy))
+    }
+
+    /// Whether `url` is fetched through its owner's proxy ([`Web::proxy`]).
+    fn proxied(&self, url: &Url) -> bool {
+        self.proxy(url).is_some()
+    }
+
+    /// How long a lookup of `url`'s host here may take of `left`: all of
+    /// it, but behind a proxy, which resolves the names itself, only
+    /// `lookup-seconds`, so a machine with no DNS answering slowly doesn't
+    /// spend the fetch.
+    fn lookup(&self, url: &Url, left: Duration) -> Duration {
+        if self.proxied(url) {
+            left.min(crate::limits().lookup())
+        } else {
+            left
+        }
     }
 
     /// [`Web::fetch`], or, for a part after the first (`again`), the
@@ -122,7 +167,14 @@ impl Web {
                 )
                 .send()
                 .map_err(|err| anyhow::anyhow!("{}", without_url(&err)))
-                .with_context(|| format!("fetching {}", link_format::clean(url.as_str())))?;
+                .with_context(|| match self.proxy(&url) {
+                    Some(proxy) => format!(
+                        "fetching {} through your proxy {proxy}, which refused it or \
+                         couldn't reach it",
+                        link_format::clean(url.as_str())
+                    ),
+                    None => format!("fetching {}", link_format::clean(url.as_str())),
+                })?;
             let status = response.status();
             if status.is_redirection() {
                 let to = response
@@ -145,15 +197,31 @@ impl Web {
                 url.set_fragment(None);
                 continue;
             }
-            ensure!(
-                status.is_success(),
-                "{} answered {status}",
-                link_format::clean(url.as_str())
-            );
+            if !status.is_success() {
+                match self.proxy(&url) {
+                    Some(proxy) => bail!(
+                        "{} answered {status} through your proxy {proxy}, which may have \
+                         refused it",
+                        link_format::clean(url.as_str())
+                    ),
+                    None => bail!("{} answered {status}", link_format::clean(url.as_str())),
+                }
+            }
             return read_page(url, response, deadline);
         }
         bail!("more than {} redirects", limits.redirects)
     }
+}
+
+/// A proxy's address as a person may see it: its login, if any, left out.
+fn shown_proxy(proxy: &str) -> String {
+    let (scheme, rest) = proxy.split_once("://").unwrap_or(("", proxy));
+    let rest = rest.rsplit_once('@').map_or(rest, |(_, at)| at);
+    let shown = match scheme {
+        "" => rest.to_string(),
+        scheme => format!("{scheme}://{rest}"),
+    };
+    link_format::clean(shown.trim_end_matches('/'))
 }
 
 /// An error unless `url`'s host is one of `hosts`, the agent's spec's
@@ -166,12 +234,48 @@ fn listed(url: &Url, hosts: Option<&[String]>) -> anyhow::Result<()> {
     };
     let host = url.host_str().unwrap_or_default();
     let bare = host.trim_start_matches('[').trim_end_matches(']');
-    ensure!(
-        link_sandbox_contract::net::host_allowed(bare, hosts),
-        "{} isn't a host the agent's spec lets this tool fetch ([tool.web] hosts)",
-        link_format::clean(bare)
-    );
-    Ok(())
+    let bare = link_format::clean(bare);
+    if link_sandbox_contract::net::host_allowed(&bare, hosts) {
+        return Ok(());
+    }
+    Err(link_format::refused(anyhow::anyhow!(
+        "{bare} isn't a host the agent's spec lets this tool fetch ([tool.web] hosts: {}): its \
+         owner adds it with \"lnk agent start --agent <agent> {}\", every host it fetches now \
+         named again, since the flag's hosts replace the list",
+        hosts.join(", "),
+        hosts
+            .iter()
+            .map(String::as_str)
+            .chain([bare.as_str()])
+            .map(|host| format!("--tool.web.hosts {}", quoted(host)))
+            .collect::<Vec<_>>()
+            .join(" ")
+    )))
+}
+
+/// A host as a shell takes it: quoted where it holds a `*`.
+fn quoted(host: &str) -> String {
+    if host.contains('*') {
+        format!("'{host}'")
+    } else {
+        host.to_string()
+    }
+}
+
+/// The command that defines Web again reaching `host` on this machine
+/// or its networks, as its developing page gives it: its search kept
+/// (`provider`), and each private host it reaches now (`private`) named
+/// again, since a definition replaces the one before.
+fn reaching(provider: Option<Provider>, private: &[String], host: &str) -> String {
+    let mut words = vec!["lnk sandbox tool add web --add fetch".to_string()];
+    if let Some(provider) = provider {
+        words.push(format!("--add search --env {}", provider.key_env()));
+    }
+    words.push("-- lnk-web-tool serve".into());
+    for named in private.iter().map(String::as_str).chain([host]) {
+        words.push(format!("--private-host {}", quoted(named)));
+    }
+    words.join(" ")
 }
 
 /// The addresses name `host` resolves to at `port`, looked up within
@@ -189,7 +293,7 @@ fn resolved(host: &str, port: u16, left: Duration) -> anyhow::Result<Vec<SocketA
         Err(_) => bail!(
             "{} didn't resolve in {}s",
             link_format::clean(host),
-            crate::limits().timeout().as_secs()
+            left.as_secs().max(1)
         ),
     }
 }
@@ -434,6 +538,21 @@ fn meta_charset(body: &[u8]) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// A refusal names the proxy it came through, never the login in
+    /// its address.
+    #[test]
+    fn a_proxy_is_shown_without_its_login() {
+        assert_eq!(
+            shown_proxy("http://me:pw@10.0.0.1:3128/"),
+            "http://10.0.0.1:3128"
+        );
+        assert_eq!(
+            shown_proxy("http://127.0.0.1:3128"),
+            "http://127.0.0.1:3128"
+        );
+        assert_eq!(shown_proxy("proxy.corp:8080"), "proxy.corp:8080");
+    }
+
     /// A session's fetches share one client, its connections kept, and a
     /// host is connected to at the addresses it was checked at, never
     /// resolved again.
@@ -625,6 +744,61 @@ mod tests {
                 Some(&hosts)
             )
             .is_ok()
+        );
+    }
+
+    /// A page on this machine, refused, names the command that lets Web
+    /// reach it, the private hosts it reaches already and its search
+    /// kept: the one way in, as its developing page gives it.
+    #[test]
+    fn a_refusal_of_this_machine_names_the_command_that_reaches_it() {
+        let web = Web::default();
+        let refused = |web: &Web, url: &str| {
+            format!(
+                "{:#}",
+                web.addresses(&Url::parse(url).unwrap(), crate::limits().timeout(), None)
+                    .unwrap_err()
+            )
+        };
+        let said = refused(&web, "http://127.0.0.1:8000/terms.html");
+        assert!(
+            said.contains("\"lnk sandbox tool add web --add fetch -- lnk-web-tool serve --private-host 127.0.0.1\""),
+            "{said}"
+        );
+        let web = Web {
+            private_hosts: vec!["nas.lan".into()],
+            ..Web::default()
+        };
+        let said = refused(&web, "http://192.168.1.9/");
+        assert!(
+            said.contains("serve --private-host nas.lan --private-host 192.168.1.9\""),
+            "{said}"
+        );
+        assert_eq!(
+            reaching(Some(Provider::Tavily), &[], "10.0.0.2"),
+            "lnk sandbox tool add web --add fetch --add search --env TAVILY_API_KEY -- lnk-web-tool serve --private-host 10.0.0.2"
+        );
+    }
+
+    /// A host off the spec's list, refused, names the start that adds it
+    /// with every host kept, since `--tool.web.hosts` replaces the list.
+    #[test]
+    fn a_refusal_of_an_unlisted_host_names_every_host_kept() {
+        let hosts = ["docs.rs".to_string(), "*.example.org".to_string()];
+        let said = format!(
+            "{:#}",
+            listed(
+                &Url::parse("https://www.thekitchn.com/a").unwrap(),
+                Some(&hosts)
+            )
+            .unwrap_err()
+        );
+        assert!(said.contains("[tool.web] hosts"), "{said}");
+        assert!(
+            said.contains(
+                "\"lnk agent start --agent <agent> --tool.web.hosts docs.rs --tool.web.hosts '*.example.org' --tool.web.hosts www.thekitchn.com\""
+            ),
+            "{said}"
         );
     }
 

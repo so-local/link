@@ -123,6 +123,11 @@ pub(super) fn configure(settings: &Settings) -> Result<(), Report> {
         return Err(Report::error(sentence!("OpenClaw isn't installed."))
             .next(cmd!("lnk agent start"), "install it by starting the agent"));
     }
+    // An older install's config, which this release's `config set`
+    // refuses until its doctor has taken it in: the doctor first.
+    if prefix().join("openclaw.json").is_file() {
+        doctor()?;
+    }
     let model = &settings.model;
     // Link's bridge carries every connection: the sections of OpenClaw's
     // channels that are plugins of their own are unset, Telegram's off
@@ -191,31 +196,14 @@ pub(super) fn configure(settings: &Settings) -> Result<(), Report> {
     // while the gateway is stopped. Once per install of this release
     // (an upgrade migrates it again), until it succeeds.
     // Silent: its report is long, and shows only if doctor fails.
-    let doctored = doctored();
-    if std::fs::read_to_string(&doctored).ok().as_deref() != Some(VERSION) {
-        match harness::run_quiet(openclaw().args(["doctor", "--fix", "--non-interactive"])) {
-            Ok(()) => link_files::write_private(&doctored, VERSION.as_bytes())
-                .within("recording its doctor")?,
-            Err(err) => link_format::aside(
-                Report::warning(sentence!("The OpenClaw doctor reported a problem."))
-                    .why(sentence!(
-                        "The system said: {}.",
-                        Foreign::new(&err.to_string())
-                    ))
-                    .next(
-                        cmd!("lnk agent start"),
-                        "start anyway; it runs the doctor again",
-                    ),
-            ),
-        }
-    }
+    doctor()?;
     // A hosted model's key is Link's to give, through its proxy: OpenClaw's
     // own copy of it goes, once doctor has taken an older install's
     // profiles in.
     let hosted = providers
         .iter()
         .any(|(name, entry)| *name == model.provider && *name != "ollama" && entry.is_some());
-    if hosted && std::fs::read_to_string(&doctored).ok().as_deref() == Some(VERSION) {
+    if hosted && std::fs::read_to_string(doctored()).ok().as_deref() == Some(VERSION) {
         forget_keys(&model.provider);
     }
     match model_id(model) {
@@ -303,12 +291,14 @@ fn forget_keys(provider: &str) {
     }
 }
 
-/// Secrets `values` taken out of each agent's auth profiles files in
-/// home `home` (a copy of an install): each profile holding one goes, and
-/// a file left with none goes with it. Its store's profiles are taken
-/// out by configure ([`forget_keys`]), which runs OpenClaw.
+/// Secrets `values` taken out of a copy of an install in home `home`,
+/// before OpenClaw starts there: every SQLite database of its keeps none
+/// ([`crate::key_stores::forget`]), and in each agent's auth profiles
+/// files each profile holding one goes, and a file left with none goes
+/// with it.
 pub(super) fn forget_values(home: &Path, values: &[link_secretive::Secret]) -> anyhow::Result<()> {
     let values: Vec<&str> = values.iter().map(|v| v.expose().as_str()).collect();
+    crate::key_stores::forget(&home.join(".openclaw"), &values)?;
     let agents = std::fs::read_dir(home.join(".openclaw/agents"))
         .into_iter()
         .flatten()
@@ -332,6 +322,58 @@ pub(super) fn forget_values(home: &Path, values: &[link_secretive::Secret]) -> a
         }
     }
     Ok(())
+}
+
+/// `secrets <root>`: each key OpenClaw keeps in an auth profile store in
+/// its home `root`, as the contract's `stored` JSON: its databases' stores
+/// ([`crate::key_stores`], where its own onboarding writes the key it's
+/// given), then each agent's `auth-profiles.json`. An API key's or a
+/// token's, never a sign-in's, named by its provider's variable
+/// (`ANTHROPIC_API_KEY`), each value once. Link makes each its own, as a
+/// `.env`'s, and takes it out of the copy with `clean` ([`forget_values`]).
+pub(super) fn stored(root: &Path) -> anyhow::Result<String> {
+    let mut stores = crate::key_stores::stores(root)?;
+    let mut files: Vec<PathBuf> = std::fs::read_dir(root.join("agents"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path().join("agent/auth-profiles.json"))
+        .filter(|file| file.is_file())
+        .collect();
+    files.sort();
+    for file in files {
+        let text = std::fs::read_to_string(&file).within(format!("reading {}", file.display()))?;
+        stores.push(serde_json::from_str(&text).within(format!("reading {}", file.display()))?);
+    }
+    let mut variables: Vec<serde_json::Value> = Vec::new();
+    for store in &stores {
+        for profile in store["profiles"]
+            .as_object()
+            .into_iter()
+            .flat_map(|p| p.values())
+        {
+            let held = match profile["type"].as_str() {
+                Some("api_key") => &profile["key"],
+                Some("token") => &profile["token"],
+                _ => continue,
+            };
+            let (Some(value), Some(provider)) = (held.as_str(), profile["provider"].as_str())
+            else {
+                continue;
+            };
+            if value.trim().is_empty() || variables.iter().any(|v| v["value"] == value) {
+                continue;
+            }
+            let name = format!(
+                "{}_API_KEY",
+                provider.to_ascii_uppercase().replace('-', "_")
+            );
+            variables.push(serde_json::json!({"name": name, "value": value}));
+        }
+    }
+    Ok(serde_json::to_string(
+        &serde_json::json!({ "variables": variables }),
+    )?)
 }
 
 /// Profiles file `text` without the profiles holding any of `values`, as
@@ -478,6 +520,31 @@ fn denied(prefix: &Path) -> Vec<String> {
 /// OpenClaw's own tool that sets a schedule on its cron.
 const NATIVE_CRON_TOOL: &str = "cron";
 
+/// `openclaw doctor --fix`, once per install of this release, until it
+/// succeeds: it migrates an older install's config and state database.
+/// Silent: its report is long, and shows only if doctor fails.
+fn doctor() -> Result<(), Report> {
+    let doctored = doctored();
+    if std::fs::read_to_string(&doctored).ok().as_deref() != Some(VERSION) {
+        match harness::run_quiet(openclaw().args(["doctor", "--fix", "--non-interactive"])) {
+            Ok(()) => link_files::write_private(&doctored, VERSION.as_bytes())
+                .within("recording its doctor")?,
+            Err(err) => link_format::aside(
+                Report::warning(sentence!("The OpenClaw doctor reported a problem."))
+                    .why(sentence!(
+                        "The system said: {}.",
+                        Foreign::new(&err.to_string())
+                    ))
+                    .next(
+                        cmd!("lnk agent start"),
+                        "start anyway; it runs the doctor again",
+                    ),
+            ),
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -546,6 +613,56 @@ mod tests {
         );
         assert!(!agent.join("auth-profiles.json.1.bak").exists());
         assert!(agent.join("auth-profiles.json.2.bak").exists());
+    }
+
+    /// The keys OpenClaw's onboarding keeps in its agents' auth profiles
+    /// are named by their provider's variable, each value once; a sign-in,
+    /// a backup file and an empty key aren't.
+    #[test]
+    fn its_profiles_keys_are_named_by_their_providers_variable() {
+        let home = link_test_kit::TempDir::new("openclaw-stored");
+        let root = home.join(".openclaw");
+        let write = |agent: &str, name: &str, profiles: serde_json::Value| {
+            let folder = root.join("agents").join(agent).join("agent");
+            std::fs::create_dir_all(&folder).unwrap();
+            let file = json!({"version": 1, "profiles": profiles});
+            std::fs::write(folder.join(name), file.to_string()).unwrap();
+        };
+        let key = |provider: &str, key: &str| json!({"type": "api_key", "provider": provider, "key": key});
+        write(
+            "main",
+            "auth-profiles.json",
+            json!({
+                "anthropic:default": key("anthropic", "sk-ant-one"),
+                "anthropic:me": {"type": "oauth", "provider": "anthropic", "access": "a"},
+                "openai:empty": key("openai", " "),
+            }),
+        );
+        write(
+            "ops",
+            "auth-profiles.json",
+            json!({"a:d": key("anthropic", "sk-ant-one")}),
+        );
+        write(
+            "ops",
+            "auth-profiles.json.1.bak",
+            json!({"a:d": key("openai", "sk-old")}),
+        );
+        write(
+            "sales",
+            "auth-profiles.json",
+            json!({"or": {"type": "token", "provider": "openrouter", "token": "sk-or-two"}}),
+        );
+        let said: serde_json::Value = serde_json::from_str(&stored(&root).unwrap()).unwrap();
+        assert_eq!(
+            said,
+            json!({"variables": [
+                {"name": "ANTHROPIC_API_KEY", "value": "sk-ant-one"},
+                {"name": "OPENROUTER_API_KEY", "value": "sk-or-two"},
+            ]})
+        );
+        let none = link_test_kit::TempDir::new("openclaw-stored-none");
+        assert_eq!(stored(&none).unwrap(), r#"{"variables":[]}"#);
     }
 
     /// A change to what configure never reads (a teammate added, a

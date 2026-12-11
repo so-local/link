@@ -28,11 +28,32 @@ server with no monitor, 1280 by 800 pixels. Programs that
 draw on that display, and the display works on a box with no screen
 and never touches yours.
 
+### Browser Started by Run
+
+A program Run starts shows on the desktop, a browser among them, so the
+agent opens a page it built, or a server it started, and sees it as you
+would. With Desktop, Run may start the agent's browser as it's typed,
+such as `google-chrome --no-sandbox page.html`, with no command allowed
+by hand.
+
+#### Which Browser Run Starts
+
+The browser Run may start is the program Browser names
+(`[tool.browser] program`), and the Chromium found on the agent's
+`PATH`, with the launcher scripts that start it and its own folder,
+where its helpers are. It runs inside Run's sandbox and draws on the
+agent's display alone, never on your screen. `--no-sandbox` turns off
+Chromium's own sandbox, which can't start inside Link's.
+
 ### What Desktop Needs
 
 Desktop needs the `desktop` module and `Xvfb`. On Ubuntu or Debian, a
 box among them, `sudo apt-get install -y xvfb` installs `Xvfb`, and on
-Fedora `sudo dnf install -y xorg-x11-server-Xvfb` does. A browser on
+Fedora `sudo dnf install -y xorg-x11-server-Xvfb` does. Installing
+takes root, so you run the command, on a box from
+[`lnk box ssh`](../../../../../../../compute/box/docs/services/boxes/ssh.md#open-a-shell-on-a-box):
+the agent's sandbox runs no program as root, and a move doesn't install
+`Xvfb` on the box. A browser on
 the desktop is [Browser's](../../../../../browser-tool/docs/agents/tools/browser/README.md#browser-on-ubuntu-and-boxes),
 which needs Google Chrome's Debian package on Ubuntu, never Chromium's
 snap.
@@ -121,7 +142,9 @@ explains the fence.
 folder of sockets, and only from the system's folders, never from your
 `PATH`. Each program Run starts gets `DISPLAY` and `XAUTHORITY` for the
 display, and its sandbox reaches that display's socket and cookie, and
-nothing more of `/tmp/.X11-unix`.
+nothing more of `/tmp/.X11-unix`. Its sandbox also runs and reads
+[the agent's browser](#browser-started-by-run), and nothing more of a
+folder of the system's programs.
 
 ### Display as a Door
 

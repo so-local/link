@@ -35,6 +35,37 @@ fn a_chat_goes_to_the_box_the_agent_is_on() {
     );
 }
 
+/// `lnk agent model set` for an agent on a box goes where it is, as the
+/// words of its refused key name it: the key in its provider's variable
+/// here is handed to the box on its input, never on a command line there,
+/// and the box keeps it as the agent's model key, while nothing here does.
+#[test]
+fn a_model_set_hands_the_key_to_the_box_the_agent_is_on() {
+    let world = World::new("model-set");
+    an_agent_here(&world);
+    ok(&world.lnk_agent(&["move", "--on", "b1", "--no-start"]));
+    let id = format!("agent:{ID}");
+    let set = world
+        .lnk_agent_command(&["model", "set", "anthropic/claude-haiku-5-5", "--agent", &id])
+        .env("ANTHROPIC_API_KEY", "sk-ant-right")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    ok(&set);
+    let ran = std::fs::read_to_string(world.root.join("ran-there")).unwrap();
+    assert_eq!(
+        ran.lines().last().unwrap(),
+        "box run b1 -- agent -a main model set anthropic/claude-haiku-5-5 --key-on-stdin"
+    );
+    assert!(!ran.contains("sk-ant-right"), "{ran}");
+    let model = link_agent_identity::own::OwnSecret::Model.to_use().unwrap();
+    assert_eq!(
+        crate::common::kept_key(&world.there, "main", &model).as_deref(),
+        Some("sk-ant-right")
+    );
+    assert!(crate::common::kept_key(&world.here, "main", &model).is_none());
+}
+
 /// A harness with no endpoint is refused by `lnk agent chat send` while it
 /// runs too: its plan holds an empty endpoint, never an address.
 #[test]

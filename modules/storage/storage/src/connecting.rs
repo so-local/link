@@ -565,6 +565,36 @@ pub(super) fn list_clouds(out: &mut Out) -> Ran {
         out.block(Section::new(heading_of(account)).with(table));
     }
     let empty = clouds.clouds.is_empty();
+    // A cloud account connected for boxes holds no storage until `lnk
+    // storage create` makes it there: each named, with its command.
+    let connected = match empty {
+        true => connected_accounts(),
+        false => Vec::new(),
+    };
+    if !connected.is_empty() {
+        let mut done = Done::shown();
+        for (name, kind) in &connected {
+            out.block(Text(prose!(
+                "Your cloud account {} holds no storage yet.",
+                Name::new("cloud", name.clone())
+            )));
+            done = match name == kind {
+                true => done.next(
+                    cmd!("lnk storage create {}", Name::new("cloud", kind.clone())),
+                    phrase!("make storage in it"),
+                ),
+                false => done.next(
+                    cmd!(
+                        "lnk storage create {} --cloud {}",
+                        Value::from(kind.clone()),
+                        Name::new("cloud", name.clone())
+                    ),
+                    phrase!("make storage in it"),
+                ),
+            };
+        }
+        return Ok(done);
+    }
     if empty {
         out.block(Text(prose!("No clouds are connected yet.")));
     }
@@ -578,6 +608,30 @@ pub(super) fn list_clouds(out: &mut Out) -> Ran {
             phrase!("see what they hold"),
         ),
     })
+}
+
+/// Your `lnk cloud` accounts that can hold storage (aws, gcp), each its
+/// name and kind (`lnk cloud list --json`); none when that can't say,
+/// such as with no cloud module, which this never installs.
+fn connected_accounts() -> Vec<(String, String)> {
+    #[derive(serde::Deserialize)]
+    struct Account {
+        name: String,
+        kind: String,
+    }
+    link_core::lnk()
+        .args(["cloud", "list", "--json"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| serde_json::from_slice::<Vec<Account>>(&o.stdout).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|a| [Kind::Aws, Kind::Gcp].iter().any(|k| k.name() == a.kind))
+        .map(|a| (a.name, a.kind))
+        .collect()
 }
 
 /// `value` with every field that has no value left out, as its declared

@@ -141,6 +141,14 @@ impl Settings {
         Self::load_with(name, false)
     }
 
+    /// Agent `name`'s settings and records alone, no secret read on any
+    /// system, for an answer no key changes (what it may reach, asked at
+    /// each of its tool calls): never a call to your secrets' keeper,
+    /// which a box's agents keep busy. Its keys are left empty.
+    pub fn load_without_secrets(name: &str) -> anyhow::Result<Self> {
+        Self::load_as(name, Loading::NoSecrets)
+    }
+
     fn load_with(name: &str, keys: bool) -> anyhow::Result<Self> {
         Self::load_as(
             name,
@@ -200,7 +208,7 @@ impl Settings {
         for u in settings.uses() {
             settings.set_key(&u, Secret::default());
         }
-        if keys || !link_keychain::available() {
+        if loading != Loading::NoSecrets && (keys || !link_keychain::available()) {
             let given = link_secret_contract::for_service(
                 settings.service_id()?,
                 link_secret_contract::Which::Own,
@@ -350,6 +358,17 @@ impl Settings {
             return Ok(());
         };
         link_secret_contract::forget(service)
+    }
+
+    /// Takes back its own secrets as it leaves this machine for another
+    /// (`link_secret_contract::leave`): what `lnk secret add --to` gave it
+    /// stays here, granted, and is returned, for the move to say so. An
+    /// error when its own stay.
+    pub fn leave_keys(&self) -> anyhow::Result<Vec<link_secret_contract::Listed>> {
+        let Some(service) = self.service.as_deref() else {
+            return Ok(Vec::new());
+        };
+        link_secret_contract::leave(service)
     }
 
     /// [`Settings::forget_keys`], what stays said as a warning: for a
@@ -508,6 +527,8 @@ impl Settings {
         // Where its traffic went is the machine's it came from: here, it's
         // this machine's default.
         settings.upstream = Defaults::load()?.upstream;
+        // Its archive chose its tools: none are offered on top.
+        settings.tools_offered = true;
         // A webhook's secret never comes with it, so its webhooks are made
         // anew here.
         for webhook in std::mem::take(&mut settings.webhooks).into_keys() {
@@ -618,6 +639,8 @@ enum Loading {
     /// As `lnk agent delete` removes it: no keys, and its identity may be
     /// gone.
     Removal,
+    /// No secret read anywhere, for an answer no key changes.
+    NoSecrets,
 }
 
 impl Loading {

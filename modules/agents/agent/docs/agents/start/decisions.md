@@ -37,7 +37,7 @@ Each has a name you type and a random ID, kept in `machine.toml` and the
 agent's settings. An agent's ID is 12 random characters that never
 change. Names are what people say; IDs keep two machines' or two users'
 agents of one name apart, with no registry to hand out numbers. The
-first `lnk agent start` creates `starter`, its archive's name, so a
+first `lnk agent start` creates `start-me`, its archive's name, so a
 first agent says what it's for. No
 agent or box is named `here`, `home` or `all`, Link's own words where a
 command takes a name, so `lnk agent move here` always means this
@@ -217,7 +217,7 @@ said.
 
 A harness's sandbox can make Home read only and write only some of its
 folders only if the harness writes nowhere else there. Link Harness
-writes only `chats/` of the agent's own folder, and says so in
+writes only `chats/` and `exports/` of the agent's own folder, and says so in
 its contract (`folders`); a harness from outside Link works in the whole
 of Home, so its sandbox writes all of it and never reaches the agent's
 own folder, and a start says your `[files]` holds only for Link's tools

@@ -2,7 +2,7 @@
 
 > Start Small, Keep Your Choices
 
-Your first `lnk agent start` creates [Starter](../../../../../../agents/docs/agents/readymade/starter.md), an agent that
+Your first `lnk agent start` creates [Start Me](../../../../../../agents/docs/agents/readymade/start-me.md), an agent that
 answers what Local Link can do. Start more agents, blank or from an
 archive someone shared, and each keeps its settings for later starts.
 
@@ -26,7 +26,7 @@ provider bills you.
 
 A start installs only what your agent runs, in one go. That is its
 harness and the modules of the tools its specification turns on that
-aren't here yet. Starter's are Link Harness, Link File, Link Scheduler,
+aren't here yet. Start Me's are Link Harness, Link File, Link Scheduler,
 and Link MCP. A messaging app's module comes with `lnk agent connect`,
 and a cloud's with `lnk agent move`.
 
@@ -51,6 +51,11 @@ lnk agent start
 lnk agent start --model.default local/qwen3
 ```
 
+`--model local/qwen3` is short for `--model.default local/qwen3`, which
+`lnk agent create` takes as well. Where there is no terminal to answer the
+model's question, `lnk agent create <name>` is refused and makes no agent,
+and its report names the command that makes it with a model.
+
 ### Answer the First-Start Questions
 
 The first start asks which model your agent
@@ -61,20 +66,22 @@ Brave Search or Tavily key for its search. Browser needs Chromium or Google
 Chrome on this computer. Desktop needs Linux's `Xvfb`. Later starts reuse what
 you chose.
 
-### Ask Starter About Local Link
+### Ask Start Me About Local Link
 
-On a computer with no agent, `lnk agent start` creates Starter from
+On a computer with no agent, `lnk agent start` creates Start Me from
 the archive the agent module carries, so it needs no download. Ask
-Starter "What can you do?" or "How do I start another agent?", and
+Start Me "What can you do?" or "How do I start another agent?", and
 it answers from Local Link's offline manual with the command to type.
-Starter reads the manual through [Link MCP](../../../../tools/mcp/docs/agents/tools/mcp/README.md),
+Start Me reads the manual through [Link MCP](../../../../tools/mcp/docs/agents/tools/mcp/README.md),
 which any agent gets with `lnk agent tool add mcp`.
 
 ### Start Several Agents
 
 Once you have several agents, `--agent <name>` starts one, and `--all`
 starts every one. A start that names neither lists your agents and asks
-which.
+which. Every agent command but `lnk agent show` names its agent with
+`--agent`, and one given the name as a word, as in `lnk agent start
+personal-assistant`, says the command to type instead.
 
 ```sh
 lnk agent start --all
@@ -152,7 +159,17 @@ launchd keeps it running and starts it at your next login after reboot.
 On native Linux it enables the user service. `lnk agent stop` removes
 that automatic startup as well as stopping it now. `restart` applies
 stop and start to an existing agent; it keeps its saved model, files
-and tool configuration. `--agent <name>` selects another agent.
+and tool configuration. Its field flags change its specification as
+`start`'s do, so `lnk agent restart --run.files <dir>` moves its
+workspace. `--agent <name>` selects another agent.
+
+### Start Again After a Reboot
+
+On native Linux, a start in the background also enables
+`lnk-boot-<id>.service`, which runs `lnk agent start` for the agent each
+time your systemd starts. A boot clears the sockets and files a start
+makes beside the service, so a running agent comes back whole after a
+reboot, on a box too. `lnk agent stop` removes it with the service.
 
 ### Stop an Agent in a Terminal
 
@@ -177,7 +194,26 @@ A stop ends everything started for the agent, however it runs (in a
 terminal, as a background service, or woken when a message comes):
 its harness, its bridge and connections, its scheduler's runner and the
 calendar's wake, and its background commands. Nothing of it fires a
-job or answers a message until it starts again.
+job or answers a message until it starts again. What every agent here
+shares (the sandbox's and other modules' bridges, and shared tools such
+as the browser) ends with the last agent stopped, and that stop returns
+only once they have, waiting up to 15 seconds.
+
+## Reach the Internet Through Your Proxy
+
+A background agent leaves through your proxy, as the terminal that started
+it does. A company's network often reaches the internet only through an
+HTTPS proxy, set as `HTTPS_PROXY` with its certificate authority in
+`SSL_CERT_FILE`. The start reads those variables once and hands them to
+the agent's service, which gets nothing else from your shell.
+
+### Every Tool Reads One Decision
+
+Every tool the agent starts leaves through your proxy: the web tool's
+fetches, the run tool's sandbox and the browser. A refusal by your proxy
+names the proxy's address, never a name that doesn't resolve. A proxy
+whose address holds a login isn't handed on, since the service's
+definition is written where others may read it.
 
 ## Start From an Archive
 

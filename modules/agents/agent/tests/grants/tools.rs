@@ -131,16 +131,20 @@ fn run_and_file_are_made_from_the_agents_sandbox_file() {
     );
 
     // A harness of its own files: neither. It honors none of the tools'
-    // features, so a switch is refused while its spec turns them on, and
-    // goes once they're removed.
+    // features, so a switch is refused while its spec turns them on,
+    // naming them all at once and the command that turns each off, never
+    // a file to edit; it goes once those commands ran.
     let refused = world.lnk(&["harness", "set", "plain", "--yes", "--foreground"]);
     assert!(!refused.status.success());
-    assert!(
-        String::from_utf8_lossy(&refused.stderr).contains("which plain doesn't honor"),
-        "{}",
-        String::from_utf8_lossy(&refused.stderr)
-    );
+    let said = String::from_utf8_lossy(&refused.stderr);
+    assert!(said.contains("which plain doesn't honor"), "{said}");
+    for feature in ["shell", "file-read", "lsp"] {
+        assert!(said.contains(feature), "{feature}: {said}");
+    }
+    assert!(!said.contains("agent.toml"), "{said}");
     for tool in ["run", "file", "code"] {
+        let command = format!("lnk agent tool remove {tool} --agent main");
+        assert!(said.contains(&command), "{command}: {said}");
         ok(&world.lnk(&["-a", "main", "tool", "remove", tool]));
     }
     ok(&world.lnk(&["harness", "set", "plain", "--yes", "--foreground"]));
@@ -317,4 +321,29 @@ fn a_solo_agents_scheduler_acts_as_the_agent() {
         defined(&world, &format!("scheduler-{id}")).is_some(),
         "acts as the agent whose tool it is: {scheduler:?}"
     );
+}
+
+/// `lnk agent cron list` for an agent without the scheduler tool says
+/// the tool is off and the command that adds it, never a file the
+/// namespace didn't find; added but not yet started with, it names the
+/// restart that brings it.
+#[test]
+fn schedules_without_the_scheduler_name_the_tool() {
+    let world = World::new("cron-off");
+    if world.skips() {
+        return;
+    }
+    ok(&world.start("main", &["create", "main", "--harness", "tidy"]));
+    let listed = world.lnk(&["-a", "main", "cron", "list"]);
+    assert!(!listed.status.success());
+    let said = text(&listed);
+    assert!(said.contains("lnk agent tool add scheduler"), "{said}");
+    assert!(!said.contains("No such file"), "{said}");
+    ok(&world.lnk(&["-a", "main", "tool", "add", "scheduler", "--yes"]));
+    let listed = world.lnk(&["-a", "main", "cron", "list"]);
+    let said = text(&listed);
+    if !listed.status.success() {
+        assert!(said.contains("lnk agent restart"), "{said}");
+        assert!(!said.contains("No such file"), "{said}");
+    }
 }

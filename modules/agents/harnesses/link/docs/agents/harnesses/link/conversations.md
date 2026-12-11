@@ -208,13 +208,48 @@ and goes on to answer it too, the reply coming on your first message.
 where it is, keeps it marked interrupted, cancels the tools still
 running, and answers your new message.
 
+### Where a Joining Message Sits
+
+A message that joins while the answer is written is kept before that
+answer in the conversation, since it came first. The model is shown it
+after the answer, as the last thing it reads, so it meets the message
+as new. Shown before the answer, the message would read as one the
+agent had answered already.
+
+### Messages That Come as the Answer Ends
+
+A message that joins just as the answer ends is never left behind.
+Once the turn lets its lease go, it looks again for a message it
+didn't read, and goes on to answer it. A teammate's reply that comes
+as its lead finishes is answered the same way, with nothing more from
+you.
+
+### Messages While Retained Work Runs
+
+Where the machine's coordinator keeps the agent's work, a message you
+send while that work runs is handed to it, as `[turns] busy` says. Your
+send waits for the work to let its lease go, and prints the first answer
+that read your message. A message the work never read is answered in a
+turn of its own. Your send never ends with a receipt in place of an
+answer.
+
+### After a Failed Turn
+
+A turn that fails, its model refusing its key or out of reach, answers
+your message with the failure, and the chat says why. The conversation
+keeps the failure as the agent's answer, so the next turn shows the
+model your failed message, then the failure, then your new message.
+The model answers the new message, and never the one whose turn failed.
+
 ### After a crash
 
 After a crash or restart, the harness attempts to resume turns whose
 leases have lapsed. A recovered answer is kept for the bridge to send
 to the chat. If the bridge stops while the harness remains available,
 the harness can finish the turn and retain its answer for delivery
-after the bridge returns. Delivery still depends on the model, tools,
+after the bridge returns. An answer is kept for the chat only when it
+answered a message a person sent. One that read only teammates' messages
+went back to those teammates as their reply, and never shows you. Delivery still depends on the model, tools,
 storage, and connection recovering.
 
 ## See what it costs
@@ -256,6 +291,22 @@ runtime says it runs with](../../../../../../model/docs/agents/models/more/detai
 and a model nobody described gets 32,768
 tokens. A `[window] max` you set is used as you set it, whatever Link
 knows.
+
+### A Window Too Small
+
+A turn sends the agent's instructions and tools' descriptions first,
+and keeps room for the answer. A known window those fill, the model's
+own or a `[window] max` you set, is refused before the model is asked,
+and the message names the smallest `--window.max` that leaves room for
+a conversation. The 32,768 tokens given a model nobody described are a
+guess, so a turn that fills them is still sent: the model may take more.
+
+### Where a turn starts
+
+Each turn starts the conversation at a message of yours. A turn whose
+own tool calls outgrow the window still sends your message, the calls,
+and their results together, so the model never gets a result without its
+call.
 
 ### Past three quarters
 

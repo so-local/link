@@ -11,6 +11,33 @@ pub struct Shown {
     pub answer: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub instructions: Option<link_harness_contract::harness::identity::Identity>,
+    /// With `permissions`, what this agent may do beyond its harness's
+    /// home, here: its own alone, read-only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<Permissions>,
+}
+/// What an agent may do beyond its harness's home, here, as `lnk agent
+/// show --permissions` lists it.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Permissions {
+    /// Whether it runs in its sandbox: with none, it reaches what its
+    /// operating system user does, whatever `grants` say.
+    pub sandbox: bool,
+    pub grants: Vec<Grant>,
+}
+/// One thing an agent may do, as `lnk agent permission add` takes it.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Grant {
+    /// Its flag and value, as `--internet.hosts api.openai.com`.
+    pub grant: String,
+    /// Whether its owner granted it (`lnk agent permission add`).
+    pub yours: bool,
+    /// Whether its harness said it needs it (`lnk agent harness-permission`).
+    pub harness: bool,
+    /// Whether it's beyond what Link's defaults allow every agent.
+    pub beyond_defaults: bool,
 }
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -70,6 +97,9 @@ pub struct Schedule {
     pub prompt: String,
     pub thread: String,
     pub cron: String,
+    /// The IANA time zone the cron is read in; none: the scheduler's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zone: Option<String>,
     #[serde(default)]
     pub recurring: Option<bool>,
     #[serde(default)]
@@ -83,6 +113,9 @@ pub struct Scheduled {
     pub thread: String,
     pub next: String,
     pub cron: Option<String>,
+    /// The time zone its cron is in, where the job names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zone: Option<String>,
     /// What became of a subagent's start where its harness retains
     /// delegations.
     #[serde(default, skip_serializing_if = "Option::is_none")]

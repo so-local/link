@@ -56,7 +56,10 @@ An adapter for another cloud lets Local Link run boxes and keep buckets
 there, beside Amazon Web Services and Google Cloud.
 [Cloud Adapters](../../../contract/docs/services/cloud/more/adapters.md)
 defines every command a cloud adapter answers, along with the ownership
-rules for its resources.
+rules for its resources. A controller that calls an adapter keeps its
+launch intent and passes account context as
+[Cloud Controller Contracts](../../../contract/docs/services/cloud/more/controller-contracts.md)
+says.
 
 <!-- docs-tree:start -->
 

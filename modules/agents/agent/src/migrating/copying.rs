@@ -76,7 +76,7 @@ pub fn rewrite(to: &Path, pairs: &[(PathBuf, PathBuf)]) -> anyhow::Result<usize>
 
 /// Whether `path` is a database itself, not its log or journal: it's
 /// copied by SQLite, which carries those in it.
-fn is_main_database(path: &Path) -> bool {
+pub(super) fn is_main_database(path: &Path) -> bool {
     use std::io::Read;
     let mut head = [0u8; 16];
     std::fs::File::open(path)

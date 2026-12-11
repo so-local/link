@@ -80,6 +80,22 @@ pub enum Why {
 /// What Link makes of each variable of `env`, bringing it in, an install's `.env`, in
 /// its order.
 pub fn made(env: &[(String, link_secretive::Secret)]) -> Vec<(String, Made)> {
+    made_with(env, &[])
+}
+
+/// What Link makes of each variable an install holds, bringing it in: its
+/// `.env`'s `env`, then `stored`, those a store of its harness's own keeps.
+/// A store holds keys alone, so a stored key whose name Link doesn't know
+/// is a hosted model's key where its value is one, as its provider's
+/// variable would be. A stored key the `.env` holds too is said once, as
+/// the `.env`'s.
+pub fn made_with(
+    env: &[(String, link_secretive::Secret)],
+    stored: &[(String, link_secretive::Secret)],
+) -> Vec<(String, Made)> {
+    let stored_from = env.len();
+    let all: Vec<&(String, link_secretive::Secret)> = env.iter().chain(stored).collect();
+    let env = all;
     let set = |name: &str| {
         env.iter()
             .find(|(n, v)| n == name && !v.expose().trim().is_empty())
@@ -92,8 +108,26 @@ pub fn made(env: &[(String, link_secretive::Secret)]) -> Vec<(String, Made)> {
     };
     let mut model: Option<String> = None;
     let mut found = Vec::new();
-    for (name, value) in env {
+    for (at, (name, value)) in env.iter().map(|v| (&v.0, &v.1)).enumerate() {
+        // A store's copy of a key its `.env` holds too is that one.
+        if at >= stored_from && env[..stored_from].iter().any(|(_, v)| v == value) {
+            continue;
+        }
+        // Whose hosted model's key the value is, if any's.
+        let key_of = crate::settings::provider_of(value.expose());
         let made = match known().get(name) {
+            None if at >= stored_from => match key_of {
+                None => Made::Left(Why::Unknown),
+                Some(_) if model.is_some() => Made::Left(Why::SecondModel {
+                    first: model.clone().unwrap_or_default(),
+                }),
+                Some(provider) => {
+                    model = Some(name.clone());
+                    Made::Model {
+                        provider: provider.to_string(),
+                    }
+                }
+            },
             None => Made::Left(Why::Unknown),
             Some(Variable::Setting) => Made::Setting,
             Some(Variable::Connection { connection, .. }) => Made::Connection {
@@ -106,7 +140,7 @@ pub fn made(env: &[(String, link_secretive::Secret)]) -> Vec<(String, Made)> {
             Some(Variable::Model { provider, unless }) => {
                 if let Some(why) = elsewhere(unless) {
                     Made::Left(why)
-                } else if crate::settings::provider_of(value.expose()) != Some(provider.as_str()) {
+                } else if key_of != Some(provider.as_str()) {
                     Made::Left(Why::NotItsKey)
                 } else if let Some(first) = &model {
                     Made::Left(Why::SecondModel {
@@ -230,5 +264,23 @@ mod tests {
             })
         );
         assert_eq!(made[1].1, Made::Setting);
+    }
+
+    /// A key a harness's own store keeps is the agent's model key, as a
+    /// `.env`'s would be; the same key in the `.env` too is said once.
+    #[test]
+    fn a_stored_key_is_made_once() {
+        let stored = env(&[("ANTHROPIC_API_KEY", "sk-ant-1")]);
+        assert_eq!(
+            made_with(&[], &stored),
+            [(
+                "ANTHROPIC_API_KEY".to_string(),
+                Made::Model {
+                    provider: "anthropic".into()
+                }
+            )]
+        );
+        let both = made_with(&env(&[("ANTHROPIC_API_KEY", "sk-ant-1")]), &stored);
+        assert_eq!(both.len(), 1, "{both:?}");
     }
 }

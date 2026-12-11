@@ -1,0 +1,35 @@
+# The variables that say how an owner's machine reaches the internet: the
+# proxy a corporate network gives and the certificate authority it re-signs
+# TLS with. Read once by `owner_network.rs`, which decides the owner's
+# network from them, and every way out reads that one decision.
+
+# The variable that carries the decision, once made, to Link's own
+# programs: a proxy in front of a sandbox, whose own proxy variables point
+# its program at it, reads the owner's network from this one alone.
+carried = "LNK_OWNER_NETWORK"
+
+# Where requests leave from: a proxy's address, by the scheme it carries.
+# The first set of `https`'s or `http`'s pair wins, else `all`'s.
+https = ["HTTPS_PROXY", "https_proxy"]
+http = ["HTTP_PROXY", "http_proxy"]
+all = ["ALL_PROXY", "all_proxy"]
+
+# The hosts reached without the proxy (`NO_PROXY`'s words).
+bypass = ["NO_PROXY", "no_proxy"]
+
+# The same, as npm spells them, handed on for an install step's npm.
+npm = ["npm_config_https_proxy", "npm_config_noproxy"]
+
+# The variable naming the one file of certificate authorities a sandboxed
+# program may read.
+sandbox_reads = "SSL_CERT_FILE"
+
+# The files of certificate authorities programs trust, as each program
+# family names one.
+authorities = [
+    "SSL_CERT_FILE",
+    "NODE_EXTRA_CA_CERTS",
+    "REQUESTS_CA_BUNDLE",
+    "CURL_CA_BUNDLE",
+    "PIP_CERT",
+]

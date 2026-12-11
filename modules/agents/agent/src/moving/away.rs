@@ -54,7 +54,8 @@ pub fn move_to(
     let _moving = moving_lock(&id, &found.name)?;
     // One that ended before it finished, finished or taken back first:
     // the agent may be elsewhere by then.
-    if recover(out, &id, false)? {
+    let recovered = recover(out, &id, false)?;
+    if recovered {
         found = find(named)?;
         if found.id.as_deref() != Some(id.as_str()) {
             return Err(Report::error(sentence!(
@@ -170,12 +171,13 @@ pub fn move_to(
         && !found.runs_agents
         && from == to
     {
-        return Err(Report::error(sentence!(
-            "{} is on {} already.",
-            &agent,
-            Foreign::new(&place(&to))
-        ))
-        .exit(Exit::Usage));
+        // The earlier move it finished took it there: this move is done.
+        let on = Foreign::new(&place(&to));
+        return if recovered {
+            Ok(Done::success(sentence!("{} runs on {} now.", &agent, on)))
+        } else {
+            Err(Report::error(sentence!("{} is on {} already.", &agent, on)).exit(Exit::Usage))
+        };
     }
     // From a cloud account that hosts it: the account says whether it may
     // go now, before anything is made for it.
@@ -329,10 +331,7 @@ pub fn move_to(
     let mut steps = Steps::new(1);
 
     // A box has no account of yours: credentials reaching only its buckets.
-    let bucket_credentials = match &to {
-        Some(_) => bucket_credentials(&id),
-        None => None,
-    };
+    let bucket_credentials = to.as_ref().and_then(|_| bucket_credentials(&id));
     // A box starts with lnk alone: the harness, its sandbox, and for
     // backups the storage module, before the agent comes.
     if let Some(box_name) = &to {
@@ -447,7 +446,7 @@ pub fn move_to(
         journal.reached(Step::Switched)?;
         guard.check()?;
         if !no_start && !target.is_hosted() {
-            settle_and_start_during(out, &name, &id, &from_place, &to, Some(source.move_id()))?;
+            settle_and_start_during(out, &name, &from_place, &to, Some(source.move_id()))?;
         }
         guard.check()?;
         switched = Some(started.elapsed());
@@ -467,6 +466,12 @@ pub fn move_to(
         journal.reached(Step::Answered)
     })();
     if let Err(err) = moved {
+        // A stop (Ctrl-C, or its terminal closed) is what ended it, whatever
+        // the step it cut off said: never a failure there.
+        let err = match guard.check() {
+            Err(_) => anyhow!("{name}'s move was interrupted (Ctrl-C, or its terminal closed)"),
+            Ok(()) => err,
+        };
         let ended = target.abort(out);
         // Its copy there removed, and it answering where it was, before
         // anything is said.
@@ -593,7 +598,7 @@ pub fn move_to(
             .ok()
             .and_then(|[flag, owner]| super::buckets::bucket_run(&["export", &flag, &owner]))
             .is_some();
-    let _went = went(out, &journal, &source, &machine, new_box_keyless)?;
+    let _went = went(out, &journal, &source, &machine, new_box_keyless, false)?;
     Ok(Done::success(sentence!(
         "{} runs on {} now{}.",
         &agent,
@@ -633,8 +638,7 @@ pub(crate) fn take_back(
             .ok()
             .map(|m| m.name),
     };
-    // Started there already: stopped first, as only a stopped agent can
-    // have left.
+    // Started there already: stopped first, as only a stopped one can have left.
     let _ = lnk_at(to, name, &["stop", "--agent-id", id])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -652,6 +656,10 @@ pub(crate) fn take_back(
         && let Ok(machine) = link_machine::installation::installation()
     {
         left.args(["--machine-id", &machine.id]);
+    }
+    // Quiet: its refusal there, where it may not be at all, unsaid.
+    if quiet {
+        left.stderr(Stdio::null());
     }
     let removed = left
         .stdin(Stdio::null())

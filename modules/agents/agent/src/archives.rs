@@ -269,19 +269,18 @@ pub fn missing(thing: &Thing) -> anyhow::Result<Missing> {
     if is_team(thing) {
         return teams::missing(thing);
     }
-    let (settings, _) = settings_in(folder(thing, Home::AgentSettings)?, &thing.name)?;
+    let (settings, text) = settings_in(folder(thing, Home::AgentSettings)?, &thing.name)?;
     let start = format!("lnk agent start --agent {}", thing.name);
     let mut needs = Vec::new();
-    match &settings.model {
-        None => needs.push(Need {
-            what: "A model".into(),
+    let default =
+        settings::configuration::behavior_spec(&text)?.and_then(|spec| spec.model?.default);
+    let held =
+        |provider: &str| settings::key_for_provider(provider, settings.model.as_ref()).is_some();
+    if let Some(what) = model_need(settings.model.as_ref(), default.as_deref(), held) {
+        needs.push(Need {
+            what,
             setup: start.clone(),
-        }),
-        Some(model) if settings::key_var(&model.provider).is_some() => needs.push(Need {
-            what: format!("Its model provider's credential ({})", model.provider),
-            setup: start.clone(),
-        }),
-        Some(_) => {}
+        });
     }
     for connection in settings.connections() {
         needs.push(Need {
@@ -290,6 +289,27 @@ pub fn missing(thing: &Thing) -> anyhow::Result<Missing> {
         });
     }
     Ok(Missing { needs })
+}
+
+/// What an imported agent lacks to think, as its start will ask it: a
+/// model, when neither its settings (`saved`) nor its spec's `[model]
+/// default` names one, else its hosted provider's credential, unless this
+/// machine `held` one. None when its start asks nothing for its model.
+fn model_need(
+    saved: Option<&link_harness_contract::harness::Model>,
+    default: Option<&str>,
+    held: impl Fn(&str) -> bool,
+) -> Option<String> {
+    let provider = match (saved, default) {
+        (Some(model), _) => model.provider.clone(),
+        (None, Some(name)) => match link_model_contract::selection::Route::parse(name) {
+            Ok(route) => route.provider.id().to_string(),
+            Err(_) => return Some("A model".into()),
+        },
+        (None, None) => return Some("A model".into()),
+    };
+    (settings::key_var(&provider).is_some() && !held(&provider))
+        .then(|| format!("Its model provider's credential ({provider})"))
 }
 
 /// `archive.adopt`: a new agent, with an ID of its own, from the files
@@ -307,23 +327,33 @@ pub fn adopt(asked: &Adopt) -> anyhow::Result<Adopted> {
     );
     // What it was granted where it came from, said before it starts: a
     // team's folder aside, which it reaches only while it's on that team,
-    // as its team's import puts it.
+    // as its team's import puts it. A comma follows the grants, never a
+    // full stop, which `--files.write .` would run into.
     let mut granted = crate::sandbox_file::load(&asked.thing.name)?;
     granted.spec.teams.clear();
-    let beyond = crate::sandbox_file::beyond_defaults(&granted);
+    // Everything it opens, Link's defaults among them: the internet
+    // they open too is said, never left for the person to know.
+    let opens = crate::sandbox_file::opens(&granted);
     let (_, mut notes) = Settings::adopt(&asked.thing.name, &asked.was)?;
-    if !beyond.is_empty() {
+    if !opens.is_empty() {
         notes.push(format!(
-            "Its sandbox file opens more than Link's does: {}. lnk agent permission remove --agent {} takes \
-             each back before it starts",
-            beyond.join(", "),
+            "Its sandbox file opens {}: lnk agent permission remove --agent {} \
+             takes each back before it starts",
+            opens.join(", "),
             asked.thing.name
         ));
     }
-    Ok(Adopted {
-        notes,
-        next: format!("lnk agent start --agent {}", asked.thing.name),
-    })
+    // An agent that works in a repository sees only the folder its start
+    // names, and an empty one of its own until then.
+    let (_, text) = settings_in(settings_dir, &asked.thing.name)?;
+    let in_repository = settings::configuration::behavior_spec(&text)?
+        .and_then(|spec| spec.instructions?.repository)
+        .is_some_and(|source| source != "none");
+    let mut next = format!("lnk agent start --agent {}", asked.thing.name);
+    if in_repository {
+        next.push_str(" --run.files <folder>");
+    }
+    Ok(Adopted { notes, next })
 }
 
 #[cfg(test)]

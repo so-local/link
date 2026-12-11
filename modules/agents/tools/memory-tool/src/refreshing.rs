@@ -487,15 +487,22 @@ impl Index {
             let text = String::from_utf8_lossy(&body);
             let id = match id {
                 Some(id) => {
+                    // Its time set back before memory first saw it, as
+                    // `touch -d` does: it says it was there then, so it's
+                    // new no later than that.
                     tx.execute(
-                        "UPDATE documents SET size = ?2, modified = ?3 WHERE id = ?1",
+                        "UPDATE documents SET size = ?2, modified = ?3, added = min(added, ?3)
+                         WHERE id = ?1",
                         params![id, file.size, file.modified],
                     )?;
                     *id
                 }
                 None => {
+                    // First seen now, unless its own time says it was there
+                    // before, as a note made and back-dated while memory
+                    // wasn't looking does.
                     let added = if queue.walked {
-                        queue.now
+                        queue.now.min(file.modified)
                     } else {
                         file.modified
                     };
@@ -585,7 +592,8 @@ impl Index {
     /// at a time, their bytes read now, extracted by a thread of their
     /// own over the index's file, which writes each one's text as it
     /// comes, so no call waits on a parser. One batch at a time: the next
-    /// starts at the first refresh after it ends. An index in memory
+    /// starts at the writer's first turn after it ends
+    /// ([`Index::notice_converter`]), or a refresh's. An index in memory
     /// extracts them here, after its refresh.
     pub(super) fn extract_pending(&mut self) -> Result<()> {
         if self.extracting() {

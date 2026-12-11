@@ -27,6 +27,7 @@ fn manifest_for(phase: Phase) -> Manifest {
         fallback: None,
         connected: BTreeMap::new(),
         sandbox: None,
+        memory: None,
         spec: None,
         schedules: Vec::new(),
         state: match switch {
@@ -771,4 +772,21 @@ fn a_stream_without_a_service_keeps_the_local_one() {
         Some("service:fedcba654321")
     );
     assert_eq!(service_after(None, &None), None);
+}
+
+/// Its memory engine crosses with a switch, and the agent where it lands
+/// takes it: memory serves it there as it did where it came from.
+#[test]
+fn a_switch_carries_its_memory_engine() {
+    let mut manifest = manifest_for(Phase::Switch);
+    manifest.memory = Some("link".into());
+    let read = read_manifest(serde_json::to_value(&manifest).unwrap()).unwrap();
+    let mut settings = Settings::new("main");
+    receiving::take_settings(&mut settings, &read).unwrap();
+    assert_eq!(settings.memory.as_deref(), Some("link"));
+    // One that keeps none where it came from keeps none here.
+    let mut none = Settings::new("main");
+    none.memory = Some("link".into());
+    receiving::take_settings(&mut none, &manifest_for(Phase::Switch)).unwrap();
+    assert_eq!(none.memory, None);
 }

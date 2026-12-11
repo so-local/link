@@ -74,6 +74,26 @@ pub struct Written {
     pub version: Option<String>,
 }
 
+/// The variables a store of the harness's own keeps in an install's home,
+/// beside its `.env`-style [`Kind::Secrets`] files (`lnk-<name> secrets
+/// <its home>`): a store of keys, each by the name the harness's settings
+/// refer to it by. Link makes each its own as it would a `.env`'s.
+/// The adapter writes it as JSON itself: a secret is never serialized.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Stored {
+    pub variables: Vec<StoredVariable>,
+}
+
+/// One variable of a harness's own store.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StoredVariable {
+    /// Its name, as the harness's settings refer to it.
+    pub name: String,
+    pub value: link_secretive::Secret,
+}
+
 /// What of a harness's home stays Link's when it's written as the
 /// harness's own install, outside Link (the contract's `native`): an
 /// adapter that declares it answers `lnk-<name> native <home>`.
@@ -83,6 +103,21 @@ pub struct Native {
     /// Files and folders of its home that are Link's own, relative to the
     /// home, left out of the install (`.hermes/link.env`).
     pub leave: Vec<String>,
+}
+
+/// Where a harness works inside its home, where it doesn't work in the
+/// agent's files folder as other harnesses do (the contract's
+/// `workspace`): a switch away from it brings the owner's files there,
+/// what isn't [`Workspace::own`], into the agent's files folder, where the
+/// next harness works.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Workspace {
+    /// The folder, relative to its home (`.openclaw/workspace`).
+    pub folder: String,
+    /// What in it is the harness's own, by name: carried over ASP, as its
+    /// persona and memory are, or made again.
+    pub own: Vec<String>,
 }
 
 /// The harness's own program and service for a home outside Link, as
@@ -100,6 +135,11 @@ pub struct NativeInstall {
     /// Why it can't install for that home, in words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<String>,
+    /// How a person starts it by hand, where no service runs it (a
+    /// harness that runs none, or a machine with no service manager of
+    /// the user's): a command line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<String>,
 }
 
 impl Kind {

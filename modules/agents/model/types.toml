@@ -197,7 +197,7 @@ properties.interrupted = { type = "boolean", description = "Whether it was stopp
 
 [failure]
 description = "Why a chat failed"
-enum = ["unreached", "too_long", "overloaded", "refused"]
+enum = ["unreached", "too_long", "overloaded", "unauthorized", "refused"]
 
 [stream]
 description = "A model chat's stream: text as it comes, then one completed response, or an error, each told apart by its event"

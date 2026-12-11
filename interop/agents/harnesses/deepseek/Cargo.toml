@@ -19,6 +19,8 @@ axum = { version = "0.8", features = ["ws"] }
 bytes = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
+# dsh's store of keys is YAML (Hermes reads its settings with it too).
+serde_norway = "0.9"
 tokio = { version = "1", features = ["full"] }
 futures-util = { version = "0.3", features = ["sink"] }
 

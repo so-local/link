@@ -31,7 +31,7 @@ pub(crate) fn show(
     out.block(Section::new("Harness").with(harness));
     out.block(Section::new("Connections").with(status::phone_rows(Fields::new(), agent)));
     out.block(Section::new("Memory").with(memory(agent)));
-    let sandbox = status::sandbox_rows(Fields::new(), agent, |fields| grants(fields, agent));
+    let sandbox = status::sandbox_rows(Fields::new(), agent, on, |fields| grants(fields, agent));
     out.block(Section::new("Sandbox").with(sandbox));
     out.block(Section::new("Who").with(who(agent)));
     if let Some(usage) = usage(agent) {

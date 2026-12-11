@@ -9,13 +9,14 @@ proxy, in Local Link's [sandbox](../../../../../../security/sandbox/docs/tooling
 
 What you grant is your agent's own and follows it to any harness.
 `lnk agent permission add` and `remove` save the change. A running background agent restarts
-with your terminal confirmation or `--yes`; otherwise it uses the saved
-change at its next start. Restart a foreground agent from its own terminal.
+with it at once, and a stopped one uses it at its next start. Restart a
+foreground agent from its own terminal.
 `lnk agent show --permissions` marks each grant as yours or [its harness's](#allow-what-a-harness-needs).
 
 ```sh
 lnk agent show --permissions
 lnk agent permission add --files.read '~'
+lnk agent permission add --files.read '~/Documents'
 lnk agent permission remove --internet.hosts '*'
 lnk agent permission add --internet.hosts api.anthropic.com
 lnk agent permission add --internet.tcp github.com:22
@@ -87,7 +88,8 @@ write = ["drafts"]
 ### What Each Section Grants
 
 `[files]` is what the agent sees: the folders it may write, and those it
-only reads, where `"~"` is your whole home, read only. `[internet]` is
+only reads, where `"~"` is your whole home and `"~/Documents"` one folder
+of it, read only, never Link's own `~/Link` or `~/.lnk`. `[internet]` is
 reached through its proxy, and `["*"]` is any public host. `[localhost]
 ports` are this machine's ports it reaches, such as a service's.
 `[commands]` is what its run tool may start, `["*"]` for any.
@@ -142,7 +144,11 @@ list, its proxy lets it reach only those. Keep its model's host and its
 connections' on it, which are `api.telegram.org`, `slack.com` and
 `*.slack.com`, `discord.com` and `*.discord.gg`, and `*.signal.org`.
 `"*"` is any public host: `remove --internet.hosts '*'`, then `add
---internet.hosts` for each, keeps it to a list.
+--internet.hosts` for each, keeps it to a list. Web fetches pages from
+outside the sandbox, so `--internet.hosts` never narrows what it reads:
+`lnk agent start --tool.web.hosts`, as
+[Web's `[tool.web] hosts`](../../../../../tools/web-tool/docs/agents/tools/web/README.md#toolweb-hosts)
+says, does.
 
 ### Ports beyond HTTPS and HTTP
 
@@ -164,7 +170,11 @@ you didn't allow by name ask you first.
 With a limit (`--internet.per_minute`), its proxy takes at most that many calls
 a minute and answers the rest with a 429 until the minute has room.
 `[browser] hosts` (`--browser.hosts`), off by default, opens a page in
-your browser, asking you each time.
+your browser, asking you each time. Each is a host as `[internet] hosts`
+takes it, so `permission add` refuses `localhost`, as the agent's start
+would. A host of this machine or your network opens no page by it, and
+`permission add` says so: the agent's own browser opens one at a port
+or host granted below.
 
 ### This Machine's Ports
 

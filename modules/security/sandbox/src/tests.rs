@@ -17,6 +17,8 @@ pub(crate) fn bare(write: &[&str], read: &[&str]) -> Confinement {
         commands: link_sandbox_client::Programs::Any,
         developer_tools: false,
         builds: Vec::new(),
+        variables: Default::default(),
+        values: Default::default(),
         net: Net::Closed,
     }
 }

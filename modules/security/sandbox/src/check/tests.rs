@@ -88,6 +88,8 @@ fn sandbox(grants: &[Grant], proxied: bool) -> Confinement {
         commands: Programs::Any,
         developer_tools: grants.contains(&DeveloperTools),
         builds: Vec::new(),
+        variables: Default::default(),
+        values: Default::default(),
         net: match (proxied || grants.contains(&Open), grants.contains(&Network)) {
             (true, _) => Net::Proxied {
                 proxy,

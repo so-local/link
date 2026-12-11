@@ -111,8 +111,35 @@ pub(super) fn given(bytes: Vec<u8>, path: &str, span: Span) -> anyhow::Result<Va
         return Ok(json!({"path": path, "media": media, "bytes": bytes.len(),
             "data": base64::engine::general_purpose::STANDARD.encode(&bytes)}));
     }
-    let text = String::from_utf8(bytes).with_context(|| format!("{path} isn't text (UTF-8)"))?;
-    lines(&text, path, span)
+    let (text, decoded) = text_or_refused(bytes, path)?;
+    lines_of(&text, path, span, decoded)
+}
+
+/// `bytes` as text: UTF-8 as it is; else, where no byte is a control
+/// character a text file doesn't hold, decoded from windows-1252, the
+/// encoding most text was written in before UTF-8 (and what ISO 8859-1
+/// is read as on the web), with `true`. None for bytes that aren't text.
+pub(crate) fn decoded(bytes: Vec<u8>) -> Option<(String, bool)> {
+    let bytes = match String::from_utf8(bytes) {
+        Ok(text) => return Some((text, false)),
+        Err(err) => err.into_bytes(),
+    };
+    // NUL and the controls but tab, the line ends, form feed and escape.
+    let binary = |b: &u8| *b < 0x20 && !matches!(b, b'\t' | b'\n' | 0x0b | 0x0c | b'\r' | 0x1b);
+    if bytes.iter().any(binary) {
+        return None;
+    }
+    let (text, _, _) = encoding_rs::WINDOWS_1252.decode(&bytes);
+    Some((text.into_owned(), true))
+}
+
+/// [`decoded`], or an error that file `path` isn't text.
+pub(super) fn text_or_refused(bytes: Vec<u8>, path: &str) -> anyhow::Result<(String, bool)> {
+    decoded(bytes).with_context(|| {
+        format!(
+            "{path} isn't text: it holds bytes no text file does, neither UTF-8 nor windows-1252"
+        )
+    })
 }
 
 /// Writes `content` to file `name` in `dir` whole: beside it first, on
@@ -188,6 +215,18 @@ pub(super) fn unchanged(dir: &Dir, name: &OsStr, path: &str, expect: &str) -> an
 /// the numbered text, so it's checked against what the model was given;
 /// the source it names is the file as it is, which the stale check reads.
 pub(super) fn lines(content: &str, path: &str, span: Span) -> anyhow::Result<Value> {
+    lines_of(content, path, span, false)
+}
+
+/// [`lines`] of `content`, `decoded` from windows-1252 where it's true
+/// ([`decoded`]): a first line says so, and its receipt names the text
+/// as not the file's own bytes.
+pub(super) fn lines_of(
+    content: &str,
+    path: &str,
+    span: Span,
+    decoded: bool,
+) -> anyhow::Result<Value> {
     let from = span.offset;
     // A last line without its end counts.
     let total =
@@ -242,6 +281,11 @@ pub(super) fn lines(content: &str, path: &str, span: Span) -> anyhow::Result<Val
         };
         text = format!("[{path}: lines {from} to {to} of {lines}{clipped}{next}]\n{text}");
     }
+    let mut transformations = vec![link_files::reading::TextTransform::Numbered];
+    if decoded {
+        text = format!("[{path} isn't UTF-8: read as windows-1252]\n{text}");
+        transformations.push(link_files::reading::TextTransform::LossyUtf8);
+    }
     let receipt = link_files::reading::ReadReceipt {
         path: path.into(),
         source: link_files::reading::ReadSnapshot::Whole {
@@ -253,7 +297,7 @@ pub(super) fn lines(content: &str, path: &str, span: Span) -> anyhow::Result<Val
         },
         text_prefix_bytes: text.len() as u64 - selected.bytes,
         text: selected,
-        transformations: vec![link_files::reading::TextTransform::Numbered],
+        transformations,
     };
     receipt.validate(&text)?;
     Ok(
@@ -337,6 +381,7 @@ mod tests {
             ),
             write: vec![],
             teams: vec![],
+            yours: vec![],
         };
         let long = format!("{}\n", "x".repeat(limits().read_max + 10));
         let many: String = (1..=3000).map(|n| format!("line {n}\n")).collect();

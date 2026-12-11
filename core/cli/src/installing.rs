@@ -451,6 +451,7 @@ pub(super) fn remove(out: &mut Out, names: &[&str]) -> Result<Done, Report> {
         let path = dir.join(format!("lnk-{name}"));
         if path.is_file() {
             let kept = stop_outside(&path).map_err(|err| stopping(name, err))?.kept;
+            crate::running_programs::end(&path);
             std::fs::remove_file(&path).within(format!("removing {}", path.display()))?;
             removed.push(name);
             if !kept.is_empty() {
@@ -486,6 +487,7 @@ pub(super) fn remove(out: &mut Out, names: &[&str]) -> Result<Done, Report> {
                         }
                         false => Vec::new(),
                     };
+                    crate::running_programs::end(&path);
                     std::fs::remove_file(&path).within(format!("removing {}", path.display()))?;
                     removed.push(module);
                     if !kept.is_empty() {
@@ -596,6 +598,12 @@ fn parts(program: &std::path::Path) -> Option<link_core::uninstall::Kept> {
         .ok()
         .filter(|o| o.status.success())
         .and_then(|o| serde_json::from_slice::<link_core::uninstall::Kept>(&o.stdout).ok())
+}
+
+/// What runs module `program` now (`uninstall --parts --json`'s
+/// `running`), none when it doesn't answer.
+pub(super) fn running(program: &std::path::Path) -> Vec<link_core::uninstall::Running> {
+    parts(program).map(|kept| kept.running).unwrap_or_default()
 }
 
 /// Tells module `program` it's going (`uninstall`: it stops its

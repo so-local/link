@@ -46,7 +46,9 @@ pub struct Event {
     /// A tool's: the name the call was made by (`memory__search`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool: Option<String>,
-    /// A tool's: it failed, or was refused, and `text` says why.
+    /// A tool's: it failed, or was refused, and `text` says why. The
+    /// agent's: its turn failed, and `text` says so in Link's words, the
+    /// answer to the messages before it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub failed: bool,
     /// When it was written, UTC (`2026-09-29T14:03:07Z`).
@@ -153,10 +155,13 @@ impl Event {
         }
     }
 
-    /// Whether it's the agent's answer: its text, and no call still to
-    /// make.
+    /// Whether it's the agent's answer: its text, no call still to make,
+    /// and not a failed turn's.
     pub fn is_answer(&self) -> bool {
-        self.role == ASSISTANT && self.calls.is_empty() && !self.text.trim().is_empty()
+        self.role == ASSISTANT
+            && self.calls.is_empty()
+            && !self.failed
+            && !self.text.trim().is_empty()
     }
 
     /// Its role as people read it: a command's is the owner's, who typed

@@ -3,12 +3,16 @@
 # Only what differs from Link's defaults, where every tool is off, is
 # set here.
 schema = 1
+# Its memory searches its files and its past conversations, those with
+# its teammates too, so it finds what it told whom. Where memory can't
+# be served, it starts without it and says so.
+memory = "link"
 
-# Every executive thinks with GPT-6.1 Sol, OpenAI's current flagship: one
-# model for the whole suite, chosen for this team (Link's default is a
-# small one). lnk agent model set changes it for one executive.
+# Every executive thinks with Claude Sonnet 5.5, Anthropic's current
+# Sonnet: one model for the whole suite, chosen for this team (Link's
+# default is a small one). lnk agent model set changes it for one executive.
 [behavior.model]
-default = "openai/gpt-6.1-sol"
+default = "anthropic/claude-sonnet-5-5"
 
 # A browser of its own, to read and check pages. It needs Chromium,
 # Google Chrome, Microsoft Edge or Brave on the machine it runs on.
