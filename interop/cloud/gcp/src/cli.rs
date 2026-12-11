@@ -105,11 +105,24 @@ impl Cli {
     /// [`Cli::run`] for a change to the project's IAM policy: tried again
     /// while it `waits` (a new account IAM doesn't know yet, another
     /// change made at the same time).
+    pub fn grant(&self, args: &[&str]) -> anyhow::Result<Vec<u8>> {
+        self.retried(args, waits)
+    }
+
+    /// [`Cli::run`] for a call on a service account's keys right after
+    /// the account was made: tried again while IAM doesn't know the
+    /// account yet ([`unknown_account`]).
+    pub fn on_new_account(&self, args: &[&str]) -> anyhow::Result<Vec<u8>> {
+        self.retried(args, unknown_account)
+    }
+
+    /// [`Cli::run`], tried again, backing off for about a minute, while
+    /// what it failed with `waits`.
     #[expect(
         clippy::disallowed_methods,
         reason = "backs off while Google Cloud makes a new account known"
     )]
-    pub fn grant(&self, args: &[&str]) -> anyhow::Result<Vec<u8>> {
+    fn retried(&self, args: &[&str], waits: fn(&str) -> bool) -> anyhow::Result<Vec<u8>> {
         for wait in [1, 2, 4, 8, 16, 30] {
             match self.run(args) {
                 Err(err) if waits(&err.to_string()) => {
@@ -121,18 +134,37 @@ impl Cli {
         self.run(args)
     }
 
-    /// Runs it with `args` on this program's own stdin, stdout and
-    /// stderr, carrying what flows through them (a tunnel's bytes), until
-    /// it ends; an error when it fails.
+    /// Runs it with `args` on this program's own stdin and stdout,
+    /// carrying what flows through them (a tunnel's bytes), until it ends;
+    /// an error when it fails, saying the last line it wrote to its
+    /// stderr, which is held, never passed on (a traceback is no one's
+    /// to read).
     pub fn carry(&self, args: &[&str]) -> anyhow::Result<()> {
-        let status = self
+        use std::io::BufRead;
+        let mut child = self
             .command(args)
             .stdin(Stdio::inherit())
-            .status()
+            .stderr(Stdio::piped())
+            .spawn()
             .within(format!("running {}", self.program.display()))?;
+        // Read as it comes, so it never fills its pipe and stops.
+        let last = child.stderr.take().map(|stderr| {
+            std::thread::spawn(move || {
+                std::io::BufReader::new(stderr)
+                    .lines()
+                    .map_while(Result::ok)
+                    .filter(|line| !line.trim().is_empty())
+                    .last()
+            })
+        });
+        let status = child
+            .wait()
+            .within(format!("running {}", self.program.display()))?;
+        let last = last.and_then(|reading| reading.join().ok()).flatten();
         if !status.success() {
+            let said = last.map_or_else(|| status.to_string(), |l| link_format::clean(l.trim()));
             bail!(
-                "{} {} ended: {status}",
+                "{} {} ended: {said}",
                 self.program.display(),
                 args.join(" ")
             );
@@ -142,7 +174,16 @@ impl Cli {
 
     /// [`Cli::run`], its output read as JSON.
     pub fn json(&self, args: &[&str]) -> anyhow::Result<serde_json::Value> {
-        let output = self.run(args)?;
+        self.read_json(self.run(args)?, args)
+    }
+
+    /// [`Cli::on_new_account`], its output read as JSON.
+    pub fn json_on_new_account(&self, args: &[&str]) -> anyhow::Result<serde_json::Value> {
+        self.read_json(self.on_new_account(args)?, args)
+    }
+
+    /// `output`, of `args`, read as JSON: null when it's empty.
+    fn read_json(&self, output: Vec<u8>, args: &[&str]) -> anyhow::Result<serde_json::Value> {
         if output.iter().all(u8::is_ascii_whitespace) {
             return Ok(serde_json::Value::Null);
         }
@@ -335,6 +376,14 @@ fn first_zone(cli: &Cli, region: &str) -> anyhow::Result<String> {
 fn waits(text: &str) -> bool {
     (text.contains("Service account") && text.contains("does not exist"))
         || text.contains("concurrent policy changes")
+}
+
+/// Whether a call on a service account failed with `text` because IAM
+/// doesn't know the account: one it never had (`NOT_FOUND`), or one
+/// deleted or not yet known everywhere, which it refuses as it refuses a
+/// missing permission, "(or it may not exist)".
+pub fn unknown_account(text: &str) -> bool {
+    text.contains("Unknown service account") || text.contains("(or it may not exist)")
 }
 
 #[cfg(test)]

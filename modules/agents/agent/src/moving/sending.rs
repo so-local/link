@@ -17,6 +17,7 @@ use link_format::{Done, Foreign, Name, Note, Out, Report, Sentence, cmd, phrase,
 use link_harness_contract::harness::State;
 use link_secretive::Duplicate;
 
+use super::away::{There, there};
 use super::backups::start_again_during;
 use super::buckets::bucket_run;
 use super::receiving::Target;
@@ -193,11 +194,14 @@ impl Source {
             .stdout(Stdio::null())
             .status()
             .within("pausing your agent")?;
-        ensure!(
-            paused.success(),
-            "couldn't pause {agent} on {}",
-            place(from)
-        );
+        // Its own words are above (a full disk says so there): a refusal
+        // there is this move's refusal too.
+        if !paused.success() {
+            return Err(link_format::child_failed(
+                paused,
+                anyhow!("couldn't pause {agent} on {} (above)", place(from)),
+            ));
+        }
         Ok(())
     }
 
@@ -342,6 +346,16 @@ impl Source {
         }
     }
 
+    /// Whether agent `agent` (`id`) is gone from where it was: that
+    /// machine answers, listing no agent of that ID. An account that
+    /// hosts it says so only as it's told the move is over.
+    pub(crate) fn gone(&self, agent: &str, id: &str) -> bool {
+        match self {
+            Source::Machine(from, _) => matches!(there(from, agent, id), There::Absent),
+            Source::Hosted { .. } => false,
+        }
+    }
+
     /// The agent answers on `machine` (`to`) now: where it was deletes its
     /// copy. An account that hosts it hands over what came for it while it
     /// was paused there (`agent-left`), and it's given them where it went
@@ -356,21 +370,17 @@ impl Source {
     ) -> bool {
         match self {
             Source::Machine(from, move_id) => {
-                let slot = if machine.cloud { "--cloud" } else { "--on" };
-                let mut left = lnk_at(
-                    from,
-                    agent,
-                    &[
-                        "left",
-                        slot,
-                        &machine.name,
-                        "--move",
-                        move_id,
-                        "--agent-id",
-                        id,
-                    ],
-                );
-                if let Some(machine_id) = &machine.id {
+                // Here, this computer: the box it left answers to it, so
+                // it keeps nothing of the agent.
+                let here = to.is_none() && !machine.cloud;
+                let slot: &[&str] = match (here, machine.cloud) {
+                    (true, _) => &["--here"],
+                    (false, true) => &["--cloud", &machine.name],
+                    (false, false) => &["--on", &machine.name],
+                };
+                let mut left = lnk_at(from, agent, &["left"]);
+                left.args(slot).args(["--move", move_id, "--agent-id", id]);
+                if let (false, Some(machine_id)) = (here, &machine.id) {
                     left.args(["--machine-id", machine_id]);
                 }
                 let left = left.stdin(Stdio::null()).status();
@@ -807,17 +817,16 @@ pub fn print_have(out: &mut Out, id: &str) -> anyhow::Result<()> {
 }
 
 /// `lnk agent left`: agent `settings` answers on machine `to` now, so
-/// this machine deletes its copy and keeps a note of where it went.
-pub fn left(out: &mut Out, settings: &Settings, to: moved::Place) -> anyhow::Result<Done> {
+/// this machine deletes its copy and keeps a note of where it went; with
+/// no `to`, it's back with the computer this machine answers to, and
+/// nothing of it stays here, a note among it. What every agent here
+/// shared ends with the last ([`crate::stopping::helpers_ended`]).
+pub fn left(out: &mut Out, settings: &Settings, to: Option<moved::Place>) -> anyhow::Result<Done> {
     ensure!(
         !service::running_anywhere(&settings.name),
         "{} runs here: it can't have left",
         settings.name
     );
-    let place = match link_machine::installation::installation() {
-        Ok(machine) => machine.name,
-        Err(_) => "here".into(),
-    };
     let mut cleared = moved::leave(settings, to)?;
     crate::services::on_stop(&settings.name, false);
     // A copy of it that came here for a move that never switched.
@@ -848,11 +857,18 @@ pub fn left(out: &mut Out, settings: &Settings, to: moved::Place) -> anyhow::Res
     }
     crate::removing::left_behind(out, &Name::new("agent", &settings.name), &cleared.left);
     moved::prune();
-    Ok(Done::success(sentence!(
-        "{} deleted {}'s settings, state and keys.",
-        Foreign::new(&place),
-        Name::new("agent", &settings.name)
-    )))
+    crate::stopping::helpers_ended();
+    Ok(left_done(&settings.name))
+}
+
+/// What `left` says once agent `name`'s copy is gone. The machine it left
+/// is said in plain words: `left` may run there through a relay, and that
+/// machine's own installation name is one the person may never have seen.
+fn left_done(name: &str) -> Done {
+    Done::success(sentence!(
+        "Deleted {}'s settings, state and keys from the machine it left.",
+        Name::new("agent", name)
+    ))
 }
 
 #[cfg(test)]

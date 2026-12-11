@@ -17,11 +17,22 @@ use super::configuring::{
 use super::{COMMIT, INSTALLER, TRACES};
 
 /// What of a harness home under Link stays Link's: its endpoint's key,
-/// its threads, and Link's own hidden state.
+/// its threads and imports, Link's own hidden state, and the copies of its settings
+/// Hermes backed up while Link ran it, which hold Link's, and its
+/// gateway's lock and state of that run. The original
+/// install keeps its own.
 pub(super) const LEAVE: &[&str] = &[
     ".hermes/link.env",
     ".hermes/link-threads.json",
+    // Which session each conversation from elsewhere became: Link's
+    // record, for a switch back.
+    ".hermes/link-imports.json",
     ".hermes/.lnk",
+    ".hermes/backups",
+    // Its gateway's lock and state, of the run under Link, which a run
+    // outside makes again.
+    ".hermes/gateway.lock",
+    ".hermes/gateway_state.json",
 ];
 
 /// `native <home> [--profile <name>] [--check]`.
@@ -34,14 +45,21 @@ pub(super) fn native(
     let folder = link_files::home_dir();
     let program = place(Kind::Program, &folder).within("finding where Hermes's program goes")?;
     let reused = program.is_file();
+    // Its gateway's service where the user has a manager to run it; else
+    // the gateway run by hand.
+    let manager = link_service::user_manager();
     let installed = |service: Option<PathBuf>| NativeInstall {
         program: program.display().to_string(),
         reused,
         service: service.map(|s| s.display().to_string()),
         refused: None,
+        start: (!manager).then(|| by_hand(home, &program)),
     };
     if check {
-        return answer(out, &installed(service_of(&folder, profile)));
+        return answer(
+            out,
+            &installed(service_of(&folder, profile).filter(|_| manager)),
+        );
     }
     let mut input = String::new();
     std::io::Read::read_to_string(&mut std::io::stdin(), &mut input)
@@ -64,19 +82,42 @@ pub(super) fn native(
         )
         .within("installing Hermes's own program")?;
     }
-    harness::run_quiet(
-        link_secretive::process::command(&program)
-            .env("HERMES_HOME", home)
-            .args(["gateway", "install"]),
-    )
-    .within("turning Hermes's gateway service on")?;
+    if manager {
+        harness::run_quiet(
+            link_secretive::process::command(&program)
+                .env("HERMES_HOME", home)
+                .args(["gateway", "install"]),
+        )
+        .within("turning Hermes's gateway service on")?;
+    }
     Ok(Done::shown())
+}
+
+/// How a person runs home `home`'s gateway with Hermes's `program`, where
+/// no service manager of theirs runs it.
+fn by_hand(home: &Path, program: &Path) -> String {
+    format!(
+        "HERMES_HOME={} {} gateway run",
+        link_settings::folders::tilde(home),
+        link_settings::folders::tilde(program)
+    )
 }
 
 /// Home `home`'s settings put back as Hermes runs on its own, reaching
 /// `model` at its provider with its key.
 pub(super) fn set_up(home: &Path, model: Option<&harness::Model>) -> anyhow::Result<()> {
     use serde_norway::{Mapping, Value};
+    // What it remembered from elsewhere, labelled so under Link: its own.
+    for file in ["memories/MEMORY.md", "memories/USER.md"] {
+        let at = home.join(file);
+        if let Ok(text) = std::fs::read_to_string(&at) {
+            let own = super::identity::owned(&text);
+            if own != text {
+                link_files::write_private(&at, own.as_bytes())
+                    .within(format!("writing {}", at.display()))?;
+            }
+        }
+    }
     let path = home.join("config.yaml");
     // Link's tools, listed in link-tools.json, go with the list.
     let tools = home.join("link-tools.json");
@@ -91,6 +132,28 @@ pub(super) fn set_up(home: &Path, model: Option<&harness::Model>) -> anyhow::Res
     let root = config
         .as_mapping_mut()
         .within(format!("reading {} as a mapping", path.display()))?;
+    // The skills Link had it read from a folder of Link's: its own.
+    if let Some(dirs) = root
+        .get_mut("skills")
+        .and_then(Value::as_mapping_mut)
+        .and_then(|skills| skills.get_mut("external_dirs"))
+        .and_then(Value::as_sequence_mut)
+    {
+        let mut kept = Vec::new();
+        for dir in dirs.drain(..) {
+            match dir.as_str().map(PathBuf::from) {
+                Some(from) if !from.starts_with(home) => {
+                    link_harness_contract::harness::identity::own_skills(
+                        &from,
+                        &home.join("skills"),
+                    )
+                    .within(format!("copying the skills in {}", from.display()))?;
+                }
+                _ => kept.push(dir),
+            }
+        }
+        *dirs = kept;
+    }
     // ACP's toolset was Link's choice; its own cron is its own again.
     if let Some(platforms) = root
         .get_mut("platform_toolsets")

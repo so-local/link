@@ -114,8 +114,10 @@ process can be, so code waiting on it never waits on a real one.
 ### Signals and Sessions
 
 A process inherits the signals its parent ignores: a run under `nohup`
-ignores SIGHUP, and one a script backgrounds ignores SIGINT, so a test
-that signals a child sets them back to default first. A child that
+ignores SIGHUP, and one a script backgrounds ignores SIGINT. A test that
+signals a child, or whose fake traps Ctrl-C, calls `env::own_stops_default`
+first: without it, the test waits out its deadline in a backgrounded
+run, and only there. A child that
 needs its own session uses `ChildGroup::spawn_session`. A process `ps`
 reports can already be a zombie, ended but unreaped, which signal zero
 still finds, so `process::left_under` checks for running ones.

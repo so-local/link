@@ -562,8 +562,39 @@ impl Settings {
             // Its `run`'s programs, named where it's defined.
             commands: Vec::new(),
             teams: self.team_places()?,
+            sealed: self.sealed_described()?,
         });
         Ok(handed)
+    }
+
+    /// The sealed secrets granted to it ([`Settings::sealed_variables`]),
+    /// as its prompt names them: name, host and header, never a value.
+    /// An agent not yet saved acts as no service, so it has none.
+    fn sealed_described(
+        &self,
+    ) -> anyhow::Result<Vec<link_harness_contract::harness::SealedSecret>> {
+        if self.service.is_none() {
+            return Ok(Vec::new());
+        }
+        Ok(self
+            .sealed_variables()?
+            .into_iter()
+            .filter_map(|(name, wired)| {
+                let rule = wired.named.rule;
+                let header = rule.header?;
+                let variable = format!("${name}");
+                let secret = match &header.basic {
+                    None => variable,
+                    Some(user) => format!("<base64 of {user}:{variable}>"),
+                };
+                Some(link_harness_contract::harness::SealedSecret {
+                    name,
+                    host: rule.host,
+                    header: header.name,
+                    value: header.value.replace("{secret}", &secret),
+                })
+            })
+            .collect())
     }
 
     /// What a harness's `needs` reads (`link_harness_contract::harness::Needs`): its

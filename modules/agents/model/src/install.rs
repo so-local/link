@@ -317,8 +317,29 @@ async fn install_linux(out: &mut Out) -> anyhow::Result<()> {
         .status()
         .within("running Ollama's installer")?;
     let _ = std::fs::remove_dir_all(&dir);
-    ensure!(status.success(), "Ollama's installer failed ({status})");
+    ensure!(
+        status.success(),
+        "{}",
+        installer_failed(
+            &status.to_string(),
+            std::io::IsTerminal::is_terminal(&std::io::stdin())
+        )
+    );
     Ok(())
+}
+
+/// What Ollama's installer failing says: with no terminal, that its
+/// password question had none to ask on, and what to run instead.
+fn installer_failed(status: &str, terminal: bool) -> String {
+    match terminal {
+        true => format!("Ollama's installer failed ({status})"),
+        false => format!(
+            "Ollama's installer failed ({status}): it asks for your password with sudo, and \
+             there's no terminal to ask it on. Run this command again in a terminal, or install \
+             Ollama yourself from {} and run it again",
+            download_url("linux")
+        ),
+    }
 }
 
 fn writable(dir: &Path) -> bool {
@@ -569,6 +590,22 @@ fn run(command: &mut std::process::Command) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An installer that failed with no terminal says why and what to
+    /// run; with one, only that it failed.
+    #[test]
+    fn a_failed_installer_with_no_terminal_says_what_to_run() {
+        let said = installer_failed("exit status: 1", false);
+        assert!(
+            said.contains("sudo") && said.contains("in a terminal"),
+            "{said}"
+        );
+        assert!(said.contains("ollama.com"), "{said}");
+        assert_eq!(
+            installer_failed("exit status: 1", true),
+            "Ollama's installer failed (exit status: 1)"
+        );
+    }
 
     /// What `lnk uninstall` may delete names the models, which keep no
     /// secret, and the runtimes added; the app is a part only where it is,

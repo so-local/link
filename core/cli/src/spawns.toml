@@ -22,7 +22,7 @@ most = 3
 
 [[command]]
 args = ["storage", "list"]
-most = 3
+most = 4
 
 [[command]]
 args = ["storage", "list", "--tree"]

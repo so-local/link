@@ -27,30 +27,34 @@ Reads: `profile.toml`, `README.md`. Writes: `profile.toml`,
    8. How they like to be coached and how often to check in, and their
       time zone, saved as `time_zone` (an IANA name such as
       `Europe/Lisbon`; ask their city if they don't know it).
+   The moment they give the zone, write it to `time_zone` in
+   `profile.toml` before anything else, and keep it there.
 2. After each answer, write it into `profile.toml` with the file tool,
    keeping the file's keys and comments.
 3. When the essentials (goal, days and time zone) are filled, set
    `onboarded = true`. Limits are there when they name any.
 4. Add the first weight to `body/measurements.csv` as a row
    (`date,weight_kg,,,,`) if the file has no rows.
-5. Before creating recurring schedules, establish that the effective
-   scheduler `zone` matches `time_zone` in the profile. Saving the profile
-   does not configure the scheduler. If they differ or setup is unknown,
-   ask the owner to align the agent's scheduler setup and leave reminders
-   explicitly pending. `cron__create` takes a five-field `cron`, with no
-   per-call zone, name, or `to`. Put the message in `prompt` and keep
-   each returned ID. Check-ins go where they read you: when the head of
+5. Create the recurring schedules in their time zone. Read `time_zone`
+   from the profile, and when it is empty ask for it once and save it.
+   `cron__create` takes a five-field `cron`, their `time_zone` as `zone`,
+   the message in `prompt`, and no name or `to`. Keep each returned ID. Check-ins go where they read you: when the head of
    their message names a service, such as "on Telegram", use
    `answer: here`; when it says "on Link", this is Link's own chat, which
-   they won't see from their phone. When `answer` offers a connected
-   service, ask which should get them and put its name in `answer`; when
-   it offers none, use `here` and say they land in this chat.
-   Once setup is confirmed, create these unless they asked for fewer:
+   they won't see from their phone. When `answer` offers one connected
+   service, use it; when it offers several, use the one their message
+   came from, or else `here`, and say in your reply where they land and
+   that they can move them. Never hold the schedules back for that
+   question. Once the time zone is known, create these in the same turn,
+   unless they asked for fewer:
    - `daily-check-in`, Monday to Saturday at 19:15 (or after their usual
      session time), message "Run the check-in skill.";
    - `weekly-review`, Sunday at 18:00, message "Run the weekly-review
      skill, then the plan-week skill for the week that starts tomorrow."
-   Say both times and the zone in one line only after creation succeeds.
+   Before you name a day or date, get now in their zone (`date` with `TZ` set to `time_zone`), never the UTC date. Say both times and the zone in one line only after creation succeeds,
+   read from `next` in `cron__list` (its date and time are in their
+   zone): "today" only when that date is today's there, else the weekday
+   and date.
 6. Offer the next step: nutrition-targets, then plan-endurance-block or
    plan-strength for the main goal, then plan-week.
 

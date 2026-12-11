@@ -24,15 +24,17 @@ fail = ["archive.archive.import"]
 [actions."archive.archive.export".args]
 all = { type = "boolean", description = "Every thing here of every kind that exports", x-link-cli = { conflicts = ["from"] } }
 from = { type = "string", x-link-path = true, description = "An archive kept as a folder, archive.toml at its top, to write as one .tar.gz [default name: the folder's]" }
-select = { type = "string", description = "The things to export, comma-separated, each as <kind>.<name>: agent.coder,agent.work", x-link-cli = { conflicts = ["all", "from"] } }
+select = { type = "string", description = "The things to export, comma-separated, each as <kind>.<name>: agent.vibe-coder,agent.work", x-link-cli = { conflicts = ["all", "from"] } }
 to = { type = "string", x-link-path = true, description = "The archive to write, a new .tar.gz file [default: in `~/Link/Archive`]" }
 
 [actions."archive.archive.import"]
 description = """
 Import the things in an archive on disk, each as a new one
 
-Checks the whole archive, asks whether to rename each thing, moves it
-into place and names what it still needs. Nothing is installed,
+Checks the whole archive, moves each thing into place under its own name
+or the one `--select` gives, and names what it still needs. With a
+terminal it asks whether to rename each thing, and without one it asks
+nothing and refuses a name already taken. Nothing is installed,
 connected or started.
 """
 role = "primary"

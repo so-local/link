@@ -6,7 +6,7 @@ use link_agent::{
     settings::{self, Settings, ids},
 };
 use link_format::{
-    Done, Money, Name, Out, Path, Report, Sentence, Size, Table, Value, cmd, sentence, states,
+    Done, Money, Name, Note, Out, Path, Report, Sentence, Size, Table, Value, cmd, sentence, states,
 };
 
 use crate::permissions::{beyond_defaults, granted_spec};
@@ -208,6 +208,7 @@ pub(crate) fn gather(here_only: bool, ask_clouds: bool) -> anyhow::Result<Gather
             unreached,
             answered,
             unreadable: Vec::new(),
+            forgotten: Vec::new(),
         });
     }
     let boxes = boxes(ask_clouds);
@@ -247,6 +248,8 @@ pub(crate) fn gather(here_only: bool, ask_clouds: bool) -> anyhow::Result<Gather
             .map(|asked| asked.join().unwrap_or((false, None)))
             .collect()
     });
+    // Each box that answered, with its own agents.
+    let mut answered_boxes: Vec<(String, Vec<serde_json::Value>)> = Vec::new();
     for (b, (bare, listed)) in boxes.iter().zip(answers) {
         let name = b.name.clone();
         let mut miss = |error: String| {
@@ -263,10 +266,15 @@ pub(crate) fn gather(here_only: bool, ask_clouds: bool) -> anyhow::Result<Gather
             continue;
         }
         if bare {
+            answered_boxes.push((name, Vec::new()));
             continue;
         }
         match listed {
             Some(listed) => {
+                answered_boxes.push((
+                    name.clone(),
+                    listed["agents"].as_array().cloned().unwrap_or_default(),
+                ));
                 // The box by the name you know it by, whatever it calls itself.
                 agents.extend(
                     listed["agents"]
@@ -331,6 +339,7 @@ pub(crate) fn gather(here_only: bool, ask_clouds: bool) -> anyhow::Result<Gather
         unreadable: unread,
     } = moved::listed()?;
     let unreadable = unread.iter().map(|err| format!("{err:#}")).collect();
+    let mut forgotten = Vec::new();
     for mut note in notes {
         let listed = agents.iter().find(|a| match &note.id {
             Some(id) => workload_of(a).as_ref() == Some(id),
@@ -345,6 +354,17 @@ pub(crate) fn gather(here_only: bool, ask_clouds: bool) -> anyhow::Result<Gather
                 }
             }
             (Some(_), Some(_)) => {}
+            // Its box answers without it (deleted there): its note goes,
+            // rather than an agent that's gone listed.
+            (None, _)
+                if !note.to.cloud
+                    && answered_boxes.iter().any(|(name, agents)| {
+                        *name == note.to.name && crate::forgotten::gone(&note, agents)
+                    })
+                    && crate::forgotten::forget(&note).is_ok() =>
+            {
+                forgotten.push((note.name.clone(), note.to.name.clone()));
+            }
             (None, _) => agents.push(moved_json(&note)),
         }
     }
@@ -353,6 +373,7 @@ pub(crate) fn gather(here_only: bool, ask_clouds: bool) -> anyhow::Result<Gather
         unreached,
         answered,
         unreadable,
+        forgotten,
     })
 }
 
@@ -366,6 +387,9 @@ pub(crate) struct Gathered {
     /// Why each note of an agent that moved away couldn't be read, naming
     /// its file: the rest are listed all the same.
     pub unreadable: Vec<String>,
+    /// Each agent this computer's note put on a box that answered without
+    /// it, by its name and the box's: its note forgotten.
+    pub forgotten: Vec<(String, String)>,
 }
 
 /// Each agent this machine moved to a cloud account that runs agents,
@@ -419,6 +443,7 @@ pub(crate) fn list_agents(
         unreached,
         answered,
         unreadable,
+        forgotten,
     } = gather(here, refresh)?;
     if json {
         let mut listed =
@@ -448,6 +473,14 @@ pub(crate) fn list_agents(
             ))
             .why(Sentence::adopt(&link_format::clean(why))),
         );
+    }
+    // The agents a box no longer has, their notes here forgotten.
+    for (name, on) in &forgotten {
+        out.block(Note(sentence!(
+            "{} is no longer on your box {}, so this computer forgot it.",
+            Name::new("agent", link_format::clean(name)),
+            Name::new("box", link_format::clean(on))
+        )));
     }
     // Measures are only read for agents to show them beside.
     let measured = match agents.is_empty() {

@@ -114,6 +114,16 @@ pub struct Files {
     pub folder: link_agent_contract::folder::Folder,
     pub write: Vec<String>,
     pub teams: Vec<Team>,
+    /// The owner's own folders it's granted, outside its files folder,
+    /// reached by their path (`~/Downloads`, `/srv/docs`).
+    pub yours: Vec<Yours>,
+}
+
+/// A folder of the owner's, granted by its absolute path: written, or
+/// only read.
+pub struct Yours {
+    pub root: PathBuf,
+    pub write: bool,
 }
 
 impl Files {

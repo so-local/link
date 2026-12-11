@@ -80,6 +80,11 @@ lnk storage list
 lnk storage show aws
 ```
 
+A cloud account you connected for boxes, as with [`lnk cloud connect gcp`](../../../../../cloud/cloud/docs/services/cloud/guide.md#connect-a-cloud-account),
+holds no storage until `lnk storage create` makes it there. With no
+storage yet, `lnk storage list` names each such account and the
+command that makes its storage, such as `lnk storage create gcp`.
+
 ### AWS and Google Cloud
 
 On AWS and Google Cloud a storage cloud is a cloud account from
@@ -214,6 +219,10 @@ lnk storage push photos/2019
 lnk storage push photos --cloud aws -- --bwlimit 10M --transfers 8
 ```
 
+Ctrl-C stops a push and names the command to type again. The push typed
+again skips what was already sent and checked. A push killed outright
+ends the rclone it started too, on Linux.
+
 ### Back up an owner's folder
 
 Another module can say a folder here is one it keeps, such as a group's
@@ -264,19 +273,34 @@ pull reach it too, from and to its folder here, but [through that module](../../
 `pull` copies each file from the cheapest cloud that has it and checks
 it. Downloading from AWS or Google Cloud costs about $90 per TB, so it
 asks before an archive restore or more than 1 GB of charged downloads.
-It doesn't overwrite a file here that differs, unless you pass
-`--replace`.
+It brings back every file missing here, and doesn't overwrite a file
+here that differs from the cloud's copy unless you pass `--replace`,
+which puts the cloud's copy in its place.
 
 ```sh
 lnk storage pull 'photos/2019/**/*.jpg'
 lnk storage pull photos/2019 --cloud gcp
 ```
 
+### Copies Changed in a Cloud
+
+A copy written again in the cloud since it was checked is no longer
+what you pushed. `pull` never brings such a copy back as good. It names
+the file as differing and writes nothing here. `--replace` takes the
+copy as it is, once you choose it.
+
+```sh
+lnk storage pull photos/2019 --replace
+```
+
 ### See what's where
 
 Each file gets one mark per cloud: `✓` checked, `A` checked in an
-archive tier, `?` not checked, `≠` differs, `✗` missing. `tree` works
-offline, and `--refresh` finds files pushed from another machine.
+archive tier, `?` not checked, `≠` differs from the file here (as when
+it changed since its push, or the copy was written again in the cloud
+since it was checked), `✗` missing. `tree` works
+offline, and `--refresh` finds files pushed from another machine and
+copies changed in a cloud behind Link's back.
 
 ```sh
 lnk storage list --tree --level 2

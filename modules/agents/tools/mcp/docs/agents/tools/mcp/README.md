@@ -14,8 +14,8 @@ lnk agent tool add mcp
 ```
 
 Start your agent and add Link MCP, which is off by default and on in
-the [Starter](../../../../../../../../agents/docs/agents/readymade/starter.md)
-and Coder readymade agents. Then ask your agent
+the [Start Me](../../../../../../../../agents/docs/agents/readymade/start-me.md)
+and Vibe Coder readymade agents. Then ask your agent
 what it can do, or how to turn on a capability.
 
 <!-- tool:works-on -->

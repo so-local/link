@@ -199,8 +199,8 @@ fn a_given_program_is_started_and_none_keeps_the_search() {
     let custom = PathBuf::from("/opt/custom/chrome");
     assert_eq!(chosen(Some(custom.clone())).unwrap(), custom);
     match find_chromium() {
-        Some(found) => assert_eq!(chosen(None).unwrap(), found),
-        None => {
+        Ok(found) => assert_eq!(chosen(None).unwrap(), found),
+        Err(_) => {
             let refused = format!("{:#}", chosen(None).unwrap_err());
             assert!(refused.contains("[tool.browser] program"), "{refused}");
         }
@@ -681,4 +681,89 @@ fn a_key_is_pressed_as_playwright_names_it() {
     }
     let refused = format!("{:#}", pressed("Super+a").unwrap_err());
     assert!(refused.contains("Control"), "{refused}");
+}
+
+/// A tunnel its proxy refused, to a host the agent's grants allow (any
+/// host, or one listed), was refused past this machine: the words say so
+/// and never ask for a grant the agent has; a host the grants don't name
+/// is the grants' refusal.
+#[test]
+fn a_refusal_past_the_grants_never_blames_them() {
+    use crate::tab::unreached;
+    let tunnel = "net::ERR_TUNNEL_CONNECTION_FAILED";
+    let any = ["*".to_string()];
+    let listed = ["*.nypl.org".to_string()];
+    for grants in [&any[..], &listed[..]] {
+        let said = unreached(tunnel, "www.nypl.org", grants, None);
+        assert!(said.contains("refused past this machine"), "{said}");
+        assert!(said.contains("grants allow this host"), "{said}");
+        assert!(!said.contains("reaches only the internet hosts"), "{said}");
+    }
+    let said = unreached(tunnel, "example.com", &listed, None);
+    assert!(
+        said.contains("reaches only the internet hosts its agent reaches"),
+        "{said}"
+    );
+    assert_eq!(
+        unreached("net::ERR_NAME_NOT_RESOLVED", "x.org", &any, None),
+        "no such host"
+    );
+}
+
+/// Behind its owner's proxy (or a route), a refusal past the grants
+/// names that proxy as what refused, never the agent's grants nor a name
+/// that doesn't resolve.
+#[test]
+fn a_refusal_past_the_grants_names_the_proxy_it_left_through() {
+    use crate::tab::unreached;
+    let any = ["*".to_string()];
+    let said = unreached(
+        "net::ERR_TUNNEL_CONNECTION_FAILED",
+        "duckduckgo.com",
+        &any,
+        Some("http://127.0.0.1:3128"),
+    );
+    assert!(said.contains("http://127.0.0.1:3128"), "{said}");
+    assert!(said.contains("refused past this machine"), "{said}");
+    assert!(!said.contains("resolve"), "{said}");
+}
+
+/// A page on this machine or its network, refused, names the grant that
+/// opens it, as its owner types it: the port of this machine, or the
+/// host of the network, never a flag of the browser's own command line
+/// alone, which an agent's owner never types.
+#[test]
+fn a_private_page_refused_names_the_owners_grant() {
+    let refusal = |url| format!("{:#}", guard::allowed(url, &[]).unwrap_err());
+    let here = refusal("http://127.0.0.1:8765/");
+    assert!(
+        here.contains("lnk agent permission add --localhost.ports 8765"),
+        "{here}"
+    );
+    let named = refusal("http://localhost/");
+    assert!(
+        named.contains("lnk agent permission add --localhost.ports 80"),
+        "{named}"
+    );
+    let lan = refusal("http://192.168.1.20:8080/");
+    assert!(
+        lan.contains("lnk agent permission add --lan.hosts 192.168.1.20"),
+        "{lan}"
+    );
+}
+
+/// A page on this machine, refused, says that a server the agent started
+/// with its run tool is that command's own, which no grant lets this
+/// browser reach, and where it's seen instead: a browser started in the
+/// same background command, on its desktop. A host of the network is
+/// never the agent's own.
+#[test]
+fn a_page_here_refused_says_the_agents_own_server_is_seen_from_its_run_command() {
+    let refusal = |url| format!("{:#}", guard::allowed(url, &[]).unwrap_err());
+    let here = refusal("http://127.0.0.1:8765/");
+    for words in ["your run tool", "background", "desktop"] {
+        assert!(here.contains(words), "{words:?} isn't in {here}");
+    }
+    let lan = refusal("http://192.168.1.20:8080/");
+    assert!(!lan.contains("your run tool"), "{lan}");
 }

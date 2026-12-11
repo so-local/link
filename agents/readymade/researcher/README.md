@@ -24,8 +24,11 @@ Anthropic, the current Haiku.
 
 ## Bring Researcher In
 
-Download `link-researcher.tar.gz` from Local Link's
-[latest release](https://github.com/so-local/link-agents/releases/latest), then import it from the folder you saved it in.
+`lnk agent create researcher --from researcher`
+reads `link-researcher.tar.gz` from Local Link's
+[latest release](https://github.com/so-local/link-agents/releases/latest),
+checks it against the release's signature, imports it, and starts it.
+To bring it in from its archive file instead, download it and import it.
 Import checks the whole
 archive, asks whether to keep the name `researcher`, and places the agent in
 `~/Link/Agents/researcher/`, with its settings in `~/Link/Safe/Agents/researcher/`.
@@ -44,14 +47,14 @@ lnk archive export --from agents/readymade/researcher
 
 ## Start Researcher and Chat
 
-Add Link's web tool, which installs the `web-tool` module and asks for a
-search key. Without the key, Researcher reads only the URLs and
-documents you give it. Start Researcher and ask a question, such as
+Bring Researcher in, then add Link's web tool, which installs the
+`web-tool` module and asks for a search key. Without the key, Researcher
+reads only the URLs and documents you give it. Then ask a question, such as
 `Compare heat pumps and gas boilers for a cold climate, with sources`.
 
 ```sh
+lnk agent create researcher --from researcher
 lnk agent tool add web --agent researcher
-lnk agent start --agent researcher
 lnk agent chat --agent researcher
 ```
 

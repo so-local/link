@@ -773,3 +773,26 @@ fn unreadable_state_names_its_file_and_why() {
     );
     assert_eq!(std::fs::read(&path).unwrap(), unreadable);
 }
+
+/// A change that can't be written says which file, so a full disk or a
+/// folder in the way is named, never a bare system error.
+#[test]
+fn a_change_that_cant_be_written_names_its_file() {
+    let dir = link_test_kit::TempDir::new("interaction-unwritable");
+    let store = Store::at(dir.join("store"));
+    store
+        .create(source(), owner(), draft("first"), 100)
+        .unwrap();
+    // A folder where its next state is written: removing it fails.
+    let blocked = store.dir().join(constants::TEMP_FILE);
+    std::fs::create_dir(&blocked).unwrap();
+    std::fs::write(blocked.join("held"), "").unwrap();
+    let err = store
+        .create(source(), owner(), draft("second"), 101)
+        .unwrap_err();
+    let said = format!("{err:#}");
+    assert!(
+        said.starts_with("writing ") && said.contains(constants::STATE_FILE),
+        "{said}"
+    );
+}

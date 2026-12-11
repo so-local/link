@@ -26,6 +26,10 @@ pub(crate) fn answer(question: &str) -> anyhow::Result<()> {
             let asked = secrets::COPIES.input()?;
             secrets::COPIES.answer(&copies(&asked))
         }
+        q if q == HELD.name => {
+            let asked = HELD.input()?;
+            HELD.answer(&held(&asked)?)
+        }
         q if q == REMOVED.name => {
             let gone = REMOVED.input()?;
             REMOVED.answer(&released(&gone))
@@ -105,23 +109,24 @@ pub(crate) fn answer(question: &str) -> anyhow::Result<()> {
 /// the agent's own harness or one with grants here, else the agent's own.
 fn reach_now(asked: &grants::Asked) -> anyhow::Result<grants::Granted> {
     link_machine::machine::check_id(&asked.agent)?;
-    for name in link_agent::settings::names()? {
-        let Ok(settings) = link_agent::settings::Settings::load_without_keys(&name) else {
-            continue;
-        };
-        if settings.agent_id() != Some(asked.agent.as_str()) {
-            continue;
-        }
-        let harness = asked
-            .sandbox
-            .strip_prefix(&format!("{name}-"))
-            .and_then(|rest| harness_of(rest, settings.harness()))
-            .unwrap_or_else(|| settings.harness().to_string());
-        return Ok(grants::Granted::Agent(crate::confine::reach_now(
-            &settings, &harness,
-        )));
-    }
-    Ok(grants::Granted::NotMine)
+    // Found by its identity alone; only its own settings are read, and
+    // with no secret: a failure to read them is said, never taken for an
+    // agent this module doesn't keep.
+    let Some(name) = link_agent::settings::names()?
+        .into_iter()
+        .find(|name| link_agent::settings::id_of(name).as_deref() == Some(asked.agent.as_str()))
+    else {
+        return Ok(grants::Granted::NotMine);
+    };
+    let settings = link_agent::settings::Settings::load_without_secrets(&name)?;
+    let harness = asked
+        .sandbox
+        .strip_prefix(&format!("{name}-"))
+        .and_then(|rest| harness_of(rest, settings.harness()))
+        .unwrap_or_else(|| settings.harness().to_string());
+    Ok(grants::Granted::Agent(crate::confine::reach_now(
+        &settings, &harness,
+    )))
 }
 
 /// Of a sandbox's name past its agent's (`claude`, `claude-run`), the
@@ -147,6 +152,72 @@ const REMOVED: link_core::answers::Question<
     link_box_contract::REMOVED_PROTOCOL,
 );
 
+/// `lnk box delete`'s question before it deletes ([`link_box_contract::HELD`]),
+/// in Box's types.
+const HELD: link_core::answers::Question<link_box_contract::BoxIdentity, link_box_contract::Held> =
+    link_core::answers::Question::new(link_box_contract::HELD, link_box_contract::HELD_PROTOCOL);
+
+/// Whether this computer's note puts its agent on box `on`: by its name,
+/// and its installation ID where both know it.
+fn noted_on(note: &link_agent::moved::Note, on: &link_box_contract::BoxIdentity) -> bool {
+    !note.to.cloud
+        && note.to.name == on.name
+        && match (&note.to.id, on.machine_id.is_empty()) {
+            (Some(noted), false) => *noted == on.machine_id,
+            _ => true,
+        }
+}
+
+/// Box `asked`, about to be deleted: each agent this computer's note puts
+/// on it lives only there, said with the move that brings it home first;
+/// one the box answers it no longer has (deleted there) doesn't. A box
+/// that doesn't answer is asked nothing more, its agents taken as there;
+/// one its cloud no longer has names the restore from its bucket instead,
+/// and what it gives back: this computer can't tell whether that bucket
+/// holds a backup of the agent or only its files, pushed from the box.
+/// A note this computer can't read is an error, never taken as no agent.
+fn held(asked: &link_box_contract::BoxIdentity) -> anyhow::Result<link_box_contract::Held> {
+    let notes: Vec<_> = link_agent::moved::notes()?
+        .into_iter()
+        .filter(|note| noted_on(note, asked))
+        .collect();
+    // The box asked once, only for a box a note puts an agent on.
+    let agents = match notes.is_empty() {
+        true => None,
+        false => crate::forgotten::agents_on(&asked.name),
+    };
+    // A box its cloud no longer has, as `lnk box` keeps it: what lived
+    // there comes back from its bucket, never by a move.
+    let lost = agents.is_none()
+        && !notes.is_empty()
+        && crate::moving::machines::boxes(true).is_ok_and(|boxes| {
+            boxes
+                .iter()
+                .any(|b| b.name == asked.name && b.state == link_cloud_contract::GONE)
+        });
+    let lives = notes
+        .into_iter()
+        .filter(|note| {
+            !agents
+                .as_deref()
+                .is_some_and(|agents| crate::forgotten::gone(note, agents))
+        })
+        .map(|note| match lost {
+            true => format!(
+                "Your agent {} was on {}, which its cloud no longer has: lnk agent restore \
+                 --agent {} brings it back here when lnk agent backup saved it there; when only \
+                 lnk storage push did, only its files come back.",
+                note.name, asked.name, note.name
+            ),
+            false => format!(
+                "Your agent {} lives on {}: lnk agent move here --agent {} brings it home first.",
+                note.name, asked.name, note.name
+            ),
+        })
+        .collect();
+    Ok(link_box_contract::Held { lives })
+}
+
 /// Box `gone` deleted: each agent this computer's note puts there (by its
 /// name, and its installation ID where both know it) went with it, so the key
 /// made for that box to reach its buckets is revoked (`lnk storage
@@ -168,36 +239,11 @@ fn released(gone: &link_box_contract::BoxIdentity) -> link_box_contract::Release
         }
     };
     for note in notes {
-        let on_it = !note.to.cloud
-            && note.to.name == gone.name
-            && match (&note.to.id, gone.machine_id.is_empty()) {
-                (Some(noted), false) => *noted == gone.machine_id,
-                _ => true,
-            };
-        if !on_it {
-            continue;
-        }
-        if let Some(id) = &note.id
-            && link_core::find_module("storage").is_some()
+        if noted_on(&note, gone)
+            && let Err(stays_on) = crate::forgotten::forget(&note)
         {
-            let revoked = link_agent::owners::agent_flag(id).is_ok_and(|owner| {
-                link_core::lnk()
-                    .args(["storage", "revoke"])
-                    .args(owner)
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .status()
-                    .is_ok_and(|s| s.success())
-            });
-            if !revoked {
-                stays.push(format!(
-                    "The key {} had to reach {}'s buckets may still work: lnk storage revoke --owner agent:{id} revokes it.",
-                    gone.name, note.name
-                ));
-                continue;
-            }
+            stays.push(stays_on);
         }
-        note.remove();
     }
     link_box_contract::Released { stays }
 }
@@ -370,6 +416,10 @@ fn grantee_at(named: &str) -> anyhow::Result<GranteeAt> {
             (Some(agent), Some(service)) => GranteeAt::Here {
                 workload: link_id::Workload::of(link_agent::settings::ids::KIND, &agent)?,
                 principal: secrets::service_principal(&service)?,
+                // Its secrets were given as it started: a restart gives it
+                // a new grant now.
+                again: (status["running"] == true)
+                    .then(|| format!("lnk agent restart --agent {name}")),
             },
             _ => GranteeAt::Unstarted {
                 how: "start it once (lnk agent start)".into(),

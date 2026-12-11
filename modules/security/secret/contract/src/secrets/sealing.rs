@@ -95,6 +95,25 @@ impl Sealing {
         }
     }
 
+    /// The flags `lnk secret create` keeps it by, as a shell reads them:
+    /// `--internet-host <host>`, then its header, format and Basic user
+    /// where they aren't the defaults.
+    pub fn flags(&self) -> String {
+        let mut flags = format!("--internet-host {}", self.host);
+        if !self.header.eq_ignore_ascii_case("authorization") {
+            flags.push_str(&format!(" --header {}", self.header));
+        }
+        if let Some(format) = &self.format {
+            // Printable ASCII with no quote of its own ([`Sealing::new`]
+            // checks the first), so single quotes hold it whole.
+            flags.push_str(&format!(" --format '{}'", format.replace('\'', "'\\''")));
+        }
+        if let Some(user) = &self.basic {
+            flags.push_str(&format!(" --basic-user {user}"));
+        }
+        flags
+    }
+
     /// The proxy's rule for it: its header, for its one host, on any path
     /// and the methods a call makes; what the proxy adds it by.
     pub fn rule(&self) -> crate::secrets::route::SecretRule {
@@ -145,6 +164,29 @@ mod tests {
                 .unwrap()
                 .format(),
             "Bearer {}"
+        );
+    }
+
+    /// Its flags keep it again as it is: only what isn't a default.
+    #[test]
+    fn its_flags_are_create_s() {
+        assert_eq!(
+            Sealing::new("httpbin.org", None, None, None)
+                .unwrap()
+                .flags(),
+            "--internet-host httpbin.org"
+        );
+        assert_eq!(
+            Sealing::new("api.x.com", Some("X-Api-Key"), Some("Key {}"), None)
+                .unwrap()
+                .flags(),
+            "--internet-host api.x.com --header X-Api-Key --format 'Key {}'"
+        );
+        assert_eq!(
+            Sealing::new("github.com", None, None, Some("x-access-token"))
+                .unwrap()
+                .flags(),
+            "--internet-host github.com --basic-user x-access-token"
         );
     }
 }

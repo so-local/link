@@ -337,7 +337,12 @@ fn it_fetches_a_page_as_markdown_in_parts() {
         "http://169.254.169.254/latest/meta-data/".into(),
     ] {
         let (text, failed) = web.call("fetch", json!({"url": url}), json!({}));
-        assert!(failed && text.contains("never reaches"), "{url}: {text}");
+        assert!(
+            failed
+                && text.contains("on this machine or its networks")
+                && text.contains("--private-host"),
+            "{url}: {text}"
+        );
     }
     let (text, failed) = web.call("fetch", json!({"url": "file:///etc/passwd"}), json!({}));
     assert!(failed && text.contains("only http"), "{text}");
@@ -648,6 +653,118 @@ fn a_file_it_doesnt_read_is_refused_before_its_body() {
     );
     assert!(failed && text.contains("application/pdf"), "{text}");
     assert!(started.elapsed() < std::time::Duration::from_secs(10));
+}
+
+/// A paper at a PDF link is refused, and the refusal says what a person
+/// can do: it names the type and says to download the file into the
+/// agent's files folder, where its file tool reads it, never an empty
+/// page. Dogfood round Dec 8 2026: the refusal names the type only, so
+/// the reader of a research report is left with no way on.
+#[test]
+#[ignore = "known failure: the refusal names the type but doesn't say to download the PDF into the files folder"]
+fn a_pdf_link_is_refused_with_the_way_on() {
+    let pdfs = fake(vec![(
+        "/paper.pdf",
+        200,
+        vec![("Content-Type", "application/pdf".into())],
+        "%PDF-1.7 a paper".into(),
+    )]);
+    let mut web = Server::start(&["--private-host", "127.0.0.1"], &[]);
+    let (text, failed) = web.call(
+        "fetch",
+        json!({"url": format!("http://127.0.0.1:{}/paper.pdf", pdfs.port)}),
+        json!({}),
+    );
+    assert!(failed, "a PDF was read as a page: {text}");
+    assert!(text.contains("application/pdf"), "{text}");
+    let lower = text.to_ascii_lowercase();
+    assert!(
+        lower.contains("download") && lower.contains("files"),
+        "the refusal doesn't say to download the PDF into the files folder: {text}"
+    );
+}
+
+/// A machine that reaches the internet only through its owner's proxy
+/// has no DNS of its own: a name it can't resolve goes to the proxy as it
+/// is, and the proxy's answer is the page. A name this machine does
+/// resolve to its own address is refused as it is without a proxy, and a
+/// name `NO_PROXY` lists is looked up here and never sent.
+#[test]
+fn a_name_only_the_owners_proxy_resolves_is_fetched_through_it() {
+    // `.invalid` is never resolved: only the proxy knows this page.
+    let page = "http://only-the-proxy-knows.invalid/page";
+    let proxy = fake(vec![
+        (
+            "http://only-the-proxy-knows.invalid/page",
+            200,
+            vec![("Content-Type", "text/plain".into())],
+            "from the proxy".into(),
+        ),
+        (
+            "http://refused-by-the-proxy.invalid/page",
+            502,
+            vec![("Content-Type", "text/plain".into())],
+            "no such host".into(),
+        ),
+    ]);
+    let at = format!("http://127.0.0.1:{}", proxy.port);
+    let mut web = Server::start(&[], &[("HTTP_PROXY", at.clone())]);
+    let (text, error) = web.call("fetch", json!({"url": page}), json!({}));
+    assert!(!error && text.contains("from the proxy"), "{text}");
+    let asked = proxy.asked.lock().unwrap().clone();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert!(
+        asked[0].starts_with("GET http://only-the-proxy-knows.invalid/page "),
+        "the proxy was handed the name: {asked:?}"
+    );
+
+    // The proxy's refusal names the proxy, never a name that doesn't
+    // resolve.
+    let (text, error) = web.call(
+        "fetch",
+        json!({"url": "http://refused-by-the-proxy.invalid/page"}),
+        json!({}),
+    );
+    assert!(
+        error && text.contains(&format!("through your proxy {at}")),
+        "{text}"
+    );
+    assert!(!text.contains("resolve"), "{text}");
+    assert_eq!(proxy.asked.lock().unwrap().len(), 2);
+
+    // A name this machine resolves to itself is refused, the proxy never
+    // asked: the owner's proxy doesn't make this machine fetchable.
+    let (text, error) = web.call(
+        "fetch",
+        json!({"url": "http://localhost:9/page"}),
+        json!({}),
+    );
+    assert!(error && text.contains("this machine"), "{text}");
+    assert_eq!(proxy.asked.lock().unwrap().len(), 2);
+
+    // A name `NO_PROXY` lists isn't sent to it: it's looked up here, and
+    // this machine can't.
+    let mut skipping = Server::start(
+        &[],
+        &[
+            ("HTTP_PROXY", at.clone()),
+            ("NO_PROXY", "only-the-proxy-knows.invalid".into()),
+        ],
+    );
+    let (text, error) = skipping.call("fetch", json!({"url": page}), json!({}));
+    assert!(
+        error && text.contains("isn't a name that resolves"),
+        "{text}"
+    );
+    assert_eq!(proxy.asked.lock().unwrap().len(), 2);
+
+    // Without a proxy the name is one this machine can't resolve.
+    let mut bare = Server::start(&[], &[]);
+    let (text, error) = bare.call("fetch", json!({"url": page}), json!({}));
+    assert!(
+        error && text.contains("isn't a name that resolves"),
+        "{text}"
+    );
 }
 
 /// `meta` as Link Harness sends it: with the agent's `[tool.web]`, an

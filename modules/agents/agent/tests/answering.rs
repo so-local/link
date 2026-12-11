@@ -12,6 +12,8 @@ use link_test_kit::TempDir;
 /// is signed in, and this module's own list and status.
 struct World {
     dir: TempDir,
+    /// Where your secrets' keeper answers, for a test that has one.
+    keeper: Option<PathBuf>,
 }
 
 /// The version a question's own protocol declares current, from the
@@ -80,7 +82,7 @@ printf '{"protocol": 1, "answer": '; cat "$here/whoami.json"; echo '}'
 "#,
         )
         .unwrap();
-        World { dir }
+        World { dir, keeper: None }
     }
 
     /// `question` asked with `input`, in its envelope at the version its
@@ -102,14 +104,17 @@ printf '{"protocol": 1, "answer": '; cat "$here/whoami.json"; echo '}'
         question: &str,
         asked: serde_json::Value,
     ) -> Result<serde_json::Value, String> {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_lnk-agent"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_lnk-agent"));
+        command.env_clear().env(
+            "XDG_RUNTIME_DIR",
+            link_test_kit::env::made_runtime(&self.dir.join("home")),
+        );
+        if let Some(keeper) = &self.keeper {
+            command.env(link_secret_contract::keeper::TEST_KEEPER, keeper);
+        }
+        let mut child = command
             .args(["--link-answer", question])
-            .env_clear()
             .env("HOME", self.dir.join("home"))
-            .env(
-                "XDG_RUNTIME_DIR",
-                link_test_kit::env::made_runtime(&self.dir.join("home")),
-            )
             .env("PATH", "/usr/bin:/bin")
             .env("LNK_EXE", self.dir.join("lnk"))
             .env("LNK_SERVICES", "off")
@@ -304,6 +309,47 @@ fn an_asker_below_the_oldest_protocol_is_refused_by_name() {
     );
 }
 
+/// A box about to be deleted (`box.held`): each agent this computer's
+/// note puts on it lives only there, said with the move that brings it
+/// home; an agent on another box, or on a box made again under the name,
+/// isn't, and nothing is changed.
+#[test]
+fn a_box_about_to_go_names_the_agents_living_on_it() {
+    let world = World::new("box-held");
+    let moved = link_files::layout::Hidden::Moved.in_home(&world.path("home"));
+    std::fs::create_dir_all(&moved).unwrap();
+    let note = |id: &str, name: &str, to: &str, machine: &str| {
+        std::fs::write(
+            moved.join(format!("{id}.toml")),
+            format!(
+                "schema = 1\nid = \"{id}\"\nname = \"{name}\"\nat = 1\n\n[to]\nname = \"{to}\"\nresource = \"box:{machine}\"\n"
+            ),
+        )
+        .unwrap();
+    };
+    note("a1b2c3d4e5f6", "main", "b1", "b0x1a2w3s4b5");
+    note("c3d4e5f6a1b2", "other", "b2", "b0x2a2w3s4b5");
+    note("d4e5f6a1b2c3", "again", "b1", "b0x9a9w9s9b9");
+    let held = world
+        .ask(
+            "box.held",
+            serde_json::json!({"name": "b1", "machine_id": "b0x1a2w3s4b5"}),
+        )
+        .unwrap();
+    let lives = held["lives"].as_array().unwrap();
+    assert_eq!(lives.len(), 1, "{held}");
+    assert!(
+        lives[0]
+            .as_str()
+            .unwrap()
+            .contains("lnk agent move here --agent main"),
+        "{held}"
+    );
+    for kept in ["a1b2c3d4e5f6", "c3d4e5f6a1b2", "d4e5f6a1b2c3"] {
+        assert!(moved.join(format!("{kept}.toml")).exists(), "{kept}");
+    }
+}
+
 /// A box deleted (`box.removed`): each agent this computer's note puts on
 /// it went with it, so the key that box had for its buckets is revoked and
 /// the note ends; one whose key won't go keeps its note and is said; an
@@ -353,4 +399,42 @@ fn a_deleted_boxs_agents_lose_their_bucket_keys_and_notes() {
     for kept in ["b2c3d4e5f6a1", "c3d4e5f6a1b2", "d4e5f6a1b2c3"] {
         assert!(moved.join(format!("{kept}.toml")).exists(), "{kept}");
     }
+}
+
+/// What an agent may reach now (`sandbox.grants`), asked at each of its
+/// tool calls, is answered from its settings alone: never by asking your
+/// secrets' keeper, which no grant needs and which a box's six agents
+/// keep busy, so a keeper that doesn't answer never makes an agent
+/// unknown here and its tools refused. Another agent is never read.
+#[test]
+fn an_agents_reach_is_answered_with_no_keeper() {
+    let mut world = World::new("reach");
+    for (name, id) in [("ceo", "jaf321v5i61o"), ("cfo", "fulixu2v8qks")] {
+        let safe = world.path("home/.lnk/safe/agents").join(name);
+        std::fs::create_dir_all(&safe).unwrap();
+        std::fs::write(
+            safe.join("identity.toml"),
+            format!("schema = 1\nid = \"{id}\"\n"),
+        )
+        .unwrap();
+        std::fs::create_dir_all(world.path("home/Link/Agents").join(name).join("home")).unwrap();
+    }
+    // A keeper that never answers: nothing listens at its socket.
+    world.keeper = Some(world.path("keeper.sock"));
+    let reach = world
+        .ask(
+            "sandbox.grants",
+            serde_json::json!({"agent": "fulixu2v8qks", "sandbox": "cfo-link"}),
+        )
+        .unwrap();
+    assert!(reach.get("agent").is_some(), "{reach}");
+    assert_eq!(
+        world
+            .ask(
+                "sandbox.grants",
+                serde_json::json!({"agent": "a1b2c3d4e5f6", "sandbox": "x-link"}),
+            )
+            .unwrap(),
+        serde_json::json!("not_mine")
+    );
 }

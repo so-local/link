@@ -19,7 +19,7 @@ use link_files::layout::map::{self, Entry};
 pub use link_files::layout::Root as Folder;
 
 mod rewriting;
-pub use rewriting::{is_database, rewrite_arrived, rewrite_paths, rewrite_tree};
+pub use rewriting::{is_database, rewrite_arrived, rewrite_paths, rewrite_texts, rewrite_tree};
 
 /// `text` with each path in folder `was`, whole (`/a/b` in `/a/b/c`, not
 /// in `/a/bc`), in folder `now` instead.
@@ -344,11 +344,15 @@ fn point_in(home: &Path, machine: &Path, dir: &Path) -> anyhow::Result<PathBuf> 
     let dir = dir
         .canonicalize()
         .within(format!("finding {}", dir.display()))?;
-    let id = marker_id(&dir).within(format!(
-        "{} isn't a Link folder: it has no {}",
-        dir.display(),
-        Home::Marker.relative()
-    ))?;
+    // Read with its error kept: a folder on the way others may write is
+    // refused as untrusted, never taken for a missing marker.
+    let id = link_files::layout::read_marker(&dir)?
+        .map(|marker| marker.id)
+        .within(format!(
+            "{} isn't a Link folder: it has no {}",
+            dir.display(),
+            Home::Marker.relative()
+        ))?;
     anyhow::ensure!(
         dir.starts_with(home),
         "{} isn't in your home folder",

@@ -184,21 +184,10 @@ pub fn start_engine(
 /// install`) on a yes; without a terminal, or refused, it says memory
 /// searches by words only, and what adds meaning.
 fn offer_meaning(out: &mut Out, agent: &mut Settings) -> Result<(), Report> {
-    let model = agent
-        .spec()?
-        .tool("memory")
-        .model
-        .clone()
-        .unwrap_or_else(|| "qwen3-embedding".into());
-    if model == "none" || agent.meaning_offered {
+    let Some((model, here)) = meaning(agent)? else {
         return Ok(());
-    }
-    let here = link_core::find_module("model").is_some()
-        && crate::model::local_runtimes()
-            .ok()
-            .and_then(|runtimes| crate::model::find_local(&runtimes, &model))
-            .is_some();
-    if here {
+    };
+    if here || agent.meaning_offered {
         return Ok(());
     }
     let shown = Name::new("model", &model);
@@ -236,6 +225,41 @@ fn offer_meaning(out: &mut Out, agent: &mut Settings) -> Result<(), Report> {
         );
     }
     Ok(())
+}
+
+/// The embedding model memory searches by meaning with (its spec's
+/// `[tool.memory] model`) and whether a runtime on this machine has it;
+/// none when the agent's spec turns meaning off (`none`).
+fn meaning(agent: &Settings) -> Result<Option<(String, bool)>, Report> {
+    let model = agent
+        .spec()?
+        .tool("memory")
+        .model
+        .clone()
+        .unwrap_or_else(|| "qwen3-embedding".into());
+    if model == "none" {
+        return Ok(None);
+    }
+    let here = link_core::find_module("model").is_some()
+        && crate::model::local_runtimes()
+            .ok()
+            .and_then(|runtimes| crate::model::find_local(&runtimes, &model))
+            .is_some();
+    Ok(Some((model, here)))
+}
+
+/// What `lnk agent memory show` says of how memory searches: by words
+/// and meaning when the embedding model is here, by words alone, and
+/// what turns meaning on, when it isn't or the agent's spec says `none`.
+fn search_said(agent: &Settings) -> Result<String, Report> {
+    Ok(match meaning(agent)? {
+        None => "by words only: its specification sets [tool.memory] model = \"none\"".into(),
+        Some((model, true)) => format!("by words and by meaning, with {model}"),
+        Some((model, false)) => format!(
+            "by words only: no model runtime on this machine has {model}; run \
+             lnk model install {model} in a terminal and meaning turns on by itself"
+        ),
+    })
 }
 
 /// `lnk agent memory stop`. Whether it had one, and how it ended.
@@ -298,6 +322,7 @@ pub fn status(out: &mut Out, agent: &Settings, harness: &str) -> Result<Done, Re
             .row("Engine", Product::new(about(engine)))
             .row("Over", Where::new(agent.files()))
             .row("Kept in", Where::new(agent.memory_state(engine)))
+            .row("Searches", search_said(agent)?)
             .row("Reached", reach),
     );
     Ok(Done::shown())

@@ -1,0 +1,10 @@
+# Who you are as an investor. The investor fills these in only from what
+# you say, and asks before it changes one.
+goals = ""
+horizon = ""
+risk = ""
+currency = ""
+# Where prices come from, as you chose: files you download, or a source you name.
+prices = ""
+# The SEC asks each program reading its filings for a contact address.
+sec_contact = ""

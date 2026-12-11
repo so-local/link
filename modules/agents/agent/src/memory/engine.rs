@@ -222,7 +222,7 @@ pub(crate) fn confined(
     env: &[String],
     argv: &[String],
 ) -> Vec<String> {
-    confined_writing(program, state, &[], read, &Network::Closed, env, argv)
+    confined_writing(program, &[], state, &[], read, &Network::Closed, env, argv)
 }
 
 /// What a confined engine reaches of the network.
@@ -283,10 +283,17 @@ impl Network {
 /// [`super::embedding::serve`] fills in or drops.
 pub(super) const MODELS_FLAG: &str = "--localhost.linux.models";
 
-/// [`confined`], writing `write` too, each a folder inside one of `read`,
-/// and reaching `network`.
+/// [`confined`], running the other modules' programs `run` too (Link
+/// Document Converter's, which the engine runs for each document's
+/// text), writing `write`, each a folder inside one of `read`, and
+/// reaching `network`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each is one grant of the sandbox, named where it's given"
+)]
 pub(super) fn confined_writing(
     program: &Path,
+    run: &[&Path],
     state: &Path,
     write: &[&Path],
     read: &[&Path],
@@ -303,10 +310,16 @@ pub(super) fn confined_writing(
         "--commands.allow".into(),
         program.display().to_string(),
     ];
+    for path in run {
+        args.extend(["--commands.allow".into(), path.display().to_string()]);
+    }
     for path in std::iter::once(state).chain(write.iter().copied()) {
         args.extend(["--files.write".into(), path.display().to_string()]);
     }
-    for path in std::iter::once(program).chain(read.iter().copied()) {
+    for path in std::iter::once(program)
+        .chain(run.iter().copied())
+        .chain(read.iter().copied())
+    {
         args.extend(["--files.read".into(), path.display().to_string()]);
     }
     args.extend(network.flags());
@@ -416,6 +429,7 @@ mod tests {
         let flags = |network: Network| {
             confined_writing(
                 Path::new("/p"),
+                &[],
                 Path::new("/state"),
                 &[],
                 &[],
@@ -442,5 +456,36 @@ mod tests {
             ]
         );
         assert_eq!(flags(Network::Host), ["--network.mode", "host"]);
+    }
+
+    /// The other modules' programs an engine runs, Link Document
+    /// Converter's, are read and allowed to run in its sandbox: the engine
+    /// runs them there, since no sandbox starts inside another.
+    #[test]
+    fn the_programs_an_engine_runs_may_run_in_its_sandbox() {
+        let converter = Path::new("/home/me/.lnk/exec/bin/lnk-document-converter");
+        let args = confined_writing(
+            Path::new("/p"),
+            &[converter],
+            Path::new("/state"),
+            &[],
+            &[],
+            &Network::Closed,
+            &[],
+            &["serve".into()],
+        );
+        let given = |flag: &str| -> Vec<String> {
+            args.windows(2)
+                .take_while(|w| w[0] != "--")
+                .filter(|w| w[0] == flag)
+                .map(|w| w[1].clone())
+                .collect()
+        };
+        let converter = converter.display().to_string();
+        assert_eq!(
+            given("--commands.allow"),
+            ["/usr/bin/env", "/p", &converter]
+        );
+        assert_eq!(given("--files.read"), ["/p", &converter]);
     }
 }

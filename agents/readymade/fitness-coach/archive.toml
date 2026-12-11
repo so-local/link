@@ -1,6 +1,9 @@
 schema = 1
 title = "Fitness Coach"
 description = "A personal coach that keeps a fitness plan with you and checks in on it"
+job = "Health"
+needs = ["Anthropic"]
+picture = "Agents/fitness-coach/agent/picture.svg"
 
 [map]
 "link.agents" = "Agents"

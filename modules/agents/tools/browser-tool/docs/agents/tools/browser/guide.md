@@ -8,7 +8,7 @@ You want a table for two, a form filled, or a booking checked, and the site need
 
 > "Find me a table for two at Tasca do Chico on Friday, and show me a screenshot before booking."
 
-The agent [opens and reads the page](README.md#browser-functions), works it by the [numbers a read gives](README.md#read-by-numbers), and takes a [`screenshot`](functions.md#screenshot) for you. Browser's grants add no booking confirmation of their own, and Personal Assistant [asks before it books](../../../../../../../../agents/docs/agents/readymade/personal.md#browser), so put any other approval step in the request. For the best result, name the site and the last step the agent may take. Ask the agent to read the page again after any change, since [the numbers belong to the last read](README.md#read-by-numbers). A drop-down takes [`select`](functions.md#select), and a menu that opens on hover takes [`hover`](functions.md#hover).
+The agent [opens and reads the page](README.md#browser-functions), works it by the [numbers a read gives](README.md#read-by-numbers), and takes a [`screenshot`](functions.md#screenshot) for you. Browser's grants add no booking confirmation of their own, and Personal Assistant [asks before it books](../../../../../../../../agents/docs/agents/readymade/personal-assistant.md#browser), so put any other approval step in the request. For the best result, name the site and the last step the agent may take. Ask the agent to read the page again after any change, since [the numbers belong to the last read](README.md#read-by-numbers). A drop-down takes [`select`](functions.md#select), and a menu that opens on hover takes [`hover`](functions.md#hover).
 
 ## Reach a Site Behind a Sign-In
 

@@ -86,10 +86,10 @@ const SUMMARY_MAX: usize = 4;
 const PAGES_MAX: usize = 16;
 
 /// How long a turn waits for a server to start a session and list its
-/// tools, before it's left out of the turn: at its first listing, at each
-/// start after, and at each listing after a call, which keeps what it
-/// listed before. A first listing still going then goes on, within
-/// [`start_limit`], for the turns after.
+/// tools, before it's left out of the turn: at its first listing, and
+/// at each listing after a call, which keeps what it listed before. A
+/// first listing still going then goes on, within [`start_limit`], for
+/// the turns after; a call's own start has [`start_limit`] too.
 pub const OPEN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// How long a call may take when no spec says: Link's (`[tools] timeout`).

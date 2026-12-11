@@ -18,6 +18,9 @@ serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
 
+[dependencies.link-archive]
+workspace = true
+
 [dependencies.link-core]
 workspace = true
 
@@ -42,6 +45,12 @@ link-actions-build.workspace = true
 anyhow.workspace = true
 
 [dev-dependencies.link-test-kit]
+workspace = true
+
+[dev-dependencies.link-version]
+workspace = true
+
+[dev-dependencies.tokio]
 workspace = true
 
 [lib]

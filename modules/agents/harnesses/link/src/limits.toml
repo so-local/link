@@ -1,0 +1,6 @@
+# The smallest window Link Harness names when the one an agent was given
+# holds less than its instructions and tools: one that leaves `least`
+# tokens of the conversation besides them, its answer and its margin,
+# rounded up to a step of `step` tokens.
+least = 2048
+step = 1000

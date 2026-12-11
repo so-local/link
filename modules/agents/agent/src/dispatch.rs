@@ -1,7 +1,5 @@
 //! `lnk agent ...`, each command sent to what runs it.
 
-use std::io::Write;
-
 use link_agent::cli::{self, Chat, Command, Starting};
 use link_agent::{
     adapter::Adapter,
@@ -10,20 +8,20 @@ use link_agent::{
 };
 use link_agent_contract::moving::Phase;
 use link_format::{
-    Done, Exit, Foreign, Name, Note, Out, Path, Report, Table, Text, Value, WithinExt, cmd, prose,
+    Done, Exit, Foreign, Name, Note, Out, Path, Report, Table, Value, WithinExt, cmd, prose,
     sentence,
 };
 
 use crate::confine::run_inside;
 use crate::connecting::{connect, disconnect, list_shares, share, speaks, unshare, webhook};
-use crate::conversations::{conversation, conversation_command, conversations_move, skill_add};
+use crate::conversations::{chat_fork, chat_list, conversation, conversations_move, skill_add};
 use crate::creating::{new, new_on, route, route_default, start};
 use crate::granting::{
     Given, allow_need, allow_or_deny, deny_need, reset, restart_agent, restart_with,
 };
 use crate::inspecting::{check_sandbox, show};
 use crate::launching::up;
-use crate::listing::{list_agents, moved_json};
+use crate::listing::list_agents;
 use crate::permissions::{
     Asks, YES, agents_running, grant_needs, harness_permissions, keyed, pending_needs,
 };
@@ -72,6 +70,12 @@ pub(crate) async fn try_main(
     // The agent an ID names, by its name from here on: the name this
     // machine's commands keep its files under.
     let named = named.map(|named| by_id(&named)).transpose()?;
+    // `name@machine`, as the move's help gives it: the agent where it is.
+    // A move reads where it goes itself.
+    let named = match &command {
+        Command::AgentMove(_) => named,
+        _ => named.map(at_machine).transpose()?,
+    };
     if let Command::AgentDelete(delete) = &mut command {
         delete.name = by_id(&delete.name)?;
     }
@@ -103,15 +107,37 @@ pub(crate) async fn try_main(
         Command::QuestionList(args) => {
             return crate::questions_cli::run(out, named.as_deref(), args);
         }
+        // An agent that moved to a box: set where it runs, its key handed
+        // over from here.
+        Command::ModelSet(args)
+            if chat.is_none()
+                && let Some(name) = named.as_deref()
+                && !Settings::path_of(name).exists()
+                && let Some(note) = moved::of_name(name)?.filter(|note| !note.to.cloud) =>
+        {
+            return crate::model::set_there(
+                out,
+                name,
+                &note.to.name,
+                args,
+                &without_agent(&arguments),
+            );
+        }
         Command::ModelSet(args) if chat.is_none() => {
             return crate::model::set(out, named.as_deref(), args).await;
         }
         _ => {}
     }
+    if let Some((name, note)) = crate::namespace_cli::on_a_box(&command, named.as_deref())? {
+        return moved_away(out, &command, chat.as_ref(), name, &note, &arguments);
+    }
     if let Some((path, request)) = crate::namespace_cli::command(&command) {
         let agent = Settings::resolve_without_keys(named.as_deref())?;
         let input = crate::namespace_cli::read(request)?;
         let answer = if path.starts_with("model ") {
+            if let Some(unreachable) = crate::action_routes::models_unreachable(&agent) {
+                return Err(unreachable);
+            }
             let endpoints = crate::action_routes::endpoints(&agent)?;
             if agent.proxy_is_here() {
                 link_agent_contract::namespace::client::call(&endpoints, &path, input).await?
@@ -125,11 +151,10 @@ pub(crate) async fn try_main(
                 .await?
             }
         } else {
-            // Every conversation's work: the owner's view, said only here.
-            let meta = match &command {
-                Command::TaskList(args) if args.all => serde_json::json!({"link.local/all": true}),
-                _ => serde_json::json!({}),
-            };
+            if let Some(unserved) = crate::namespaces::unserved(&agent, &path) {
+                return Err(unserved);
+            }
+            let meta = owners_view(&command, &path, &input);
             crate::action_routes::execute_with(
                 &agent,
                 &path,
@@ -262,6 +287,12 @@ pub(crate) async fn try_main(
                     .map_err(|why| Report::error(sentence!("{}", why)).exit(Exit::Usage))?;
             }
             let starting = Starting::create(args, &fields);
+            // Made on this box by another computer, its model key handed.
+            if args.key_on_stdin {
+                crate::model::answered::hand_created(
+                    starting.given(&["model", "default"]).as_deref(),
+                )?;
+            }
             let name = &args.name;
             let harness = harness.as_deref();
             let slots = cli::slots(&args.on, &args.cloud, &args.zone, args.here, &args.place);
@@ -278,25 +309,44 @@ pub(crate) async fn try_main(
                     out, cloud, name, from, harness, &starting, args.yes,
                 );
             }
-            // An agent to start from is, here, its archive, imported.
-            if let Some(from) = &args.from {
-                return Err(Report::error(sentence!(
-                    "Only a cloud that hosts agents makes an agent from another."
-                ))
-                .why(prose!(
-                    "Here, import {}'s archive, then start it.",
-                    Name::new("agent", from)
-                ))
-                .exit(Exit::Usage)
-                .next(
-                    cmd!("lnk archive import"),
-                    "bring an agent in from its archive",
-                ));
-            }
             let on = match &target {
                 Some(link_workplace::Target::On(machine)) => Some(machine.as_str()),
                 _ => None,
             };
+            // An agent to start from is, here, its archive from Local
+            // Link's release, imported. Elsewhere it's made here and moved.
+            if let Some(from) = &args.from {
+                if let Some(on) = on {
+                    return Err(Report::error(sentence!(
+                        "An agent made from another is made here, then moved."
+                    ))
+                    .exit(Exit::Usage)
+                    .next(
+                        cmd!(
+                            "lnk agent create {} --from {}",
+                            Name::new("agent", name),
+                            from
+                        ),
+                        "make it here",
+                    )
+                    .next(
+                        cmd!(
+                            "lnk agent move --agent {} --on {}",
+                            Name::new("agent", name),
+                            on
+                        ),
+                        "then move it",
+                    ));
+                }
+                return crate::creating::new_from(
+                    out,
+                    name,
+                    from,
+                    harness.map(str::to_string),
+                    &starting,
+                )
+                .await;
+            }
             if let Some(guest) = crate::machine::create(name, on, &starting)? {
                 return crate::creating::new_in_guest(
                     out, &guest, name, harness, &starting, args.yes,
@@ -309,6 +359,19 @@ pub(crate) async fn try_main(
         }
         Command::AgentList(args) => return list_agents(out, args.json, args.here, args.refresh),
         Command::AgentDelete(args) => {
+            // An agent on a box, with no settings here: deleted there, and
+            // its note here with it.
+            if !Settings::path_of(&args.name).exists()
+                && let Some(note) = moved::of_name(&args.name)?.filter(|note| !note.to.cloud)
+            {
+                return crate::forgotten::delete_on_box(
+                    out,
+                    &args.name,
+                    &note,
+                    args.yes,
+                    args.delete_files,
+                );
+            }
             // A partial move out undone leaves the agent under Link as it
             // was: nothing more is deleted.
             let leaving =
@@ -368,6 +431,7 @@ pub(crate) async fn try_main(
         // Wherever the agent is.
         Command::AgentMove(args) => {
             let slots = cli::slots(&args.on, &args.cloud, &args.zone, args.here, &args.place);
+            crate::slots::place_beside_another(&slots, named.as_deref())?;
             let Some(to) = crate::slots::target(&slots)? else {
                 return Err(Report::error(sentence!(
                     "Where to? Give one of {}, {} or {}.",
@@ -493,7 +557,7 @@ pub(crate) async fn try_main(
             .next(cmd!("lnk agent start --agent <name>"), "start one of them")
             .next(cmd!("lnk agent start --all"), "start every one"));
         }
-        // The first start on a machine with no agent creates Starter
+        // The first start on a machine with no agent creates Start Me
         // from the archive carried in, then starts it.
         Command::AgentStart(_)
             if named.is_none() && settings::names()?.is_empty() && settings::away()?.is_empty() =>
@@ -508,6 +572,14 @@ pub(crate) async fn try_main(
             agent.tools_offered = true;
             agent
         }
+        // An agent named that moved to a box: its note says where, and
+        // it has no settings here.
+        _ if let Some(name) = named.as_deref()
+            && !Settings::path_of(name).exists()
+            && let Some(note) = moved::of_name(name)?.filter(|note| !note.to.cloud) =>
+        {
+            return moved_away(out, &command, chat.as_ref(), name, &note, &arguments);
+        }
         // Show and the log read no key: no Keychain read on a Mac. They
         // never save, so the keys they lack are never written back.
         Command::AgentShow(_) | Command::LogShow(_) | Command::StateExport(_) => {
@@ -519,77 +591,7 @@ pub(crate) async fn try_main(
     if !agent.path().exists()
         && let Some(note) = moved::of_name(&agent.name)?
     {
-        match &command {
-            // Its entry, where it went: as the list gives it.
-            Command::AgentShow(args) if args.json => {
-                link_actions::answer::reply::<link_agent_spec::declared::LifeAgentEntry>(
-                    out,
-                    &moved_json(&note),
-                )?;
-                return Ok(Done::shown());
-            }
-            Command::AgentShow(_) if note.to.cloud => {
-                out.block(Text(prose!(
-                    "{} runs on {}.",
-                    Name::new("agent", &agent.name),
-                    note.place()
-                )));
-                return Ok(Done::shown());
-            }
-            Command::AgentShow(_) => {
-                // What it shows where it runs, its place as this computer
-                // says it.
-                let shown = ["show".to_string(), "--on".into(), note.place()];
-                out.hand_over();
-                let status = link_core::lnk()
-                    .args(["box", "run", &note.to.name, "--", "agent"])
-                    .args(moving::naming(&agent.name))
-                    .args(&shown)
-                    .status()
-                    .within("running lnk box run")?;
-                return Ok(Done::passed(status.code().unwrap_or(1)));
-            }
-            // A chat goes where the agent is: nothing new on the box.
-            // The message, if given, on its stdin.
-            _ if let Some(chat) = chat.as_ref()
-                && !note.to.cloud =>
-            {
-                let mut there = link_core::lnk();
-                there
-                    .args(["box", "run", &note.to.name, "--", "agent"])
-                    .args(moving::naming(&agent.name))
-                    .args(chat.args());
-                if chat.piped() {
-                    there.stdin(std::process::Stdio::piped());
-                }
-                let mut child = there.spawn().within("running lnk box run")?;
-                if let (true, Some(message), Some(mut stdin)) =
-                    (chat.piped(), chat.message(), child.stdin.take())
-                {
-                    stdin
-                        .write_all(message.as_bytes())
-                        // Not a refusal: writing to a program Link just started failed.
-                        .within("handing the message to lnk box run")?;
-                }
-                let status = child.wait().within("running lnk box run")?;
-                return Ok(Done::passed(status.code().unwrap_or(1)));
-            }
-            _ => {
-                return Err(Report::error(sentence!(
-                    "{} runs on {}.",
-                    Name::new("agent", &agent.name),
-                    note.place()
-                ))
-                .next(
-                    cmd!(
-                        "lnk agent move here --agent {}",
-                        Name::new("agent", &agent.name)
-                    ),
-                    "bring it back",
-                )
-                .next(cmd!("lnk agent create <name>"), "make another here"));
-            }
-        }
+        return moved_away(out, &command, chat.as_ref(), &agent.name, &note, &arguments);
     }
     // An agent that isn't there yet: said, rather than a new one acted
     // on or shown.
@@ -644,6 +646,28 @@ pub(crate) async fn try_main(
             if let Some(id) = agent.agent_id() {
                 moving::journal::check_start(id, &agent.name, args.during_move.as_deref())?;
             }
+            // A move of it cut off earlier, finished or taken back first:
+            // finished, it answers where it went, which is this start's
+            // success, never a refusal.
+            if args.during_move.is_none()
+                && let Some(id) = agent.agent_id().map(str::to_string)
+            {
+                moving::journal::recover_before_start(out, &id)?;
+                if let Some(note) = moved::of_id(&id)? {
+                    return Ok(Done::success(sentence!(
+                        "{} runs on {}, where its move finished.",
+                        Name::new("agent", &agent.name),
+                        note.place()
+                    ))
+                    .next(
+                        cmd!(
+                            "lnk agent move here --agent {}",
+                            Name::new("agent", &agent.name)
+                        ),
+                        "bring it back",
+                    ));
+                }
+            }
             // Moved out of Link: its own install's service off first.
             crate::migrate::come_back(out, &agent.name)?;
             return start(out, &mut agent, &Starting::start(&args, &fields)).await;
@@ -656,31 +680,26 @@ pub(crate) async fn try_main(
             return stopping::stop(&agent);
         }
         Command::StateExport(_) => return crate::state_export::run(out, &agent).await,
-        Command::AgentRestart(_) => return stopping::restart(out, &mut agent).await,
+        Command::AgentRestart(_) => return stopping::restart(out, &mut agent, &fields).await,
         Command::LogShow(args) if args.live => return live::run(out, &agent),
         Command::LogShow(args) => return logs(out, &agent, args.follow),
-        Command::ChatShow(args) => return conversation(out, &agent, &args.chat, args.json),
+        // No chat named: the one with its owner, or the one it has.
+        Command::ChatShow(args) => {
+            // A bare name is a Link chat's, as `chat send --chat` takes it:
+            // `g3` is `link:g3`.
+            let chat = match &args.chat {
+                Some(chat) if !chat.contains(':') => link_agent::chat::thread(chat)?,
+                Some(chat) => chat.clone(),
+                None => crate::conversations::default_chat(&agent)?,
+            };
+            return conversation(out, &agent, &chat, args.json);
+        }
         Command::ChatExport(cli::ChatExportArgs {
             format: Some(format),
             ..
         }) => return conversations_move(out, &agent, &format),
-        Command::ChatList(_) => {
-            return conversation_command(out, &agent, &["conversations", "list", "--json"], false);
-        }
-        Command::ChatFork(args) => {
-            return conversation_command(
-                out,
-                &agent,
-                &[
-                    "conversations",
-                    "fork",
-                    &args.chat,
-                    "--before",
-                    &args.before.to_string(),
-                ],
-                true,
-            );
-        }
+        Command::ChatList(_) => return chat_list(out, &agent),
+        Command::ChatFork(args) => return chat_fork(out, &agent, &args.chat, args.before),
         Command::AgentConnect(args) => {
             connections::check_name(&args.connection)?;
             // A secret by its ID is passed on an agent a cloud hosts;
@@ -895,25 +914,24 @@ pub(crate) async fn try_main(
             }
             let slots = cli::slots(&args.on, &args.cloud, &args.zone, args.here, &args.place);
             crate::slots::no_zone(&slots)?;
-            let (name, runs_agents) = match slots.target().map_err(crate::slots::refused)? {
-                Some(link_workplace::Target::On(machine)) => (machine, false),
-                Some(link_workplace::Target::Cloud { cloud, .. }) => (cloud, true),
-                _ => {
-                    return Err(Report::error(sentence!(
-                        "Where it went is --on <machine> or --cloud <cloud>."
-                    ))
-                    .exit(Exit::Usage));
-                }
+            let to = match slots.target().map_err(crate::slots::refused)? {
+                Some(link_workplace::Target::On(machine)) => Some((machine, false)),
+                Some(link_workplace::Target::Cloud { cloud, .. }) => Some((cloud, true)),
+                Some(link_workplace::Target::Here) => None, // back with the computer it answers to
+                _ => Err(Report::error(sentence!(
+                    "Where it went is --on <machine>, --cloud <cloud> or --here."
+                ))
+                .exit(Exit::Usage))?,
             };
             let done = moving::sending::left(
                 out,
                 &agent,
-                moved::Place {
+                to.map(|(name, cloud)| moved::Place {
                     id: args.machine_id,
                     name,
-                    cloud: runs_agents,
-                    owner: None,
-                },
+                    cloud,
+                    ..Default::default()
+                }),
             )?;
             // Gone from here: no move holds it here any more.
             if let Some(id) = &id {
@@ -966,11 +984,5 @@ mod harnesses;
 mod showing;
 use showing::show_agent;
 
-/// The name of the agent `named` names: by its ID, `agent:<id>`, the agent
-/// here that has it; else `named`, a name.
-fn by_id(named: &str) -> anyhow::Result<String> {
-    match named.starts_with(&format!("{}:", settings::ids::KIND)) {
-        true => crate::naming::name_of(named),
-        false => Ok(named.to_string()),
-    }
-}
+mod away;
+use away::{at_machine, by_id, moved_away, owners_view, without_agent};

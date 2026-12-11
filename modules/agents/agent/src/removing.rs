@@ -107,11 +107,17 @@ pub(crate) fn uninstall(args: &link_core::uninstall::Flags) -> anyhow::Result<()
     if !names.is_empty() {
         kept.parts[0].about += &format!(" ({})", names.join(", "));
         kept.stops = format!("Your agents stop: {}.", names.join(", "));
+        kept.running = running(&names, &crate::service::running_anywhere_each(&names));
     }
+    // Each as `lnk agent stop` stops it: its service, a start in a
+    // terminal, and everything started for it (its key on the bridges,
+    // its background commands, its environment's services), until the
+    // helpers every agent shared have ended with the last.
     let stop = || {
         for name in &names {
-            service::stop_foreground(name)?;
-            service::stop(name)?;
+            let agent = Settings::load_without_keys(name)?;
+            crate::stopping::stop(&agent)
+                .map_err(|report| anyhow::anyhow!("{}", report.headline))?;
         }
         Ok(())
     };
@@ -468,6 +474,23 @@ fn foreground_refusal(name: &str) -> Report {
         .next(cmd!("lnk agent stop --agent {}", &shown), "stop it")
 }
 
+/// Of `names`, each `running` says runs (in the same order), with the
+/// restart that starts it again on this program: an upgrade that put this
+/// program in place names them, since each runs the one it replaced.
+fn running(names: &[String], running: &[bool]) -> Vec<link_core::uninstall::Running> {
+    names
+        .iter()
+        .zip(running)
+        .filter(|(_, running)| **running)
+        .map(|(name, _)| link_core::uninstall::Running {
+            what: format!("Your agent {name}"),
+            restart: ["agent", "restart", "--agent", name.as_str()]
+                .map(Into::into)
+                .to_vec(),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -491,6 +514,24 @@ mod tests {
                 suggestion.command.text()
             );
         }
+    }
+
+    /// Each agent running when asked runs the program an upgrade replaced,
+    /// so it's named with the restart that starts it on the new one; a
+    /// stopped agent isn't.
+    #[test]
+    fn a_running_agent_is_named_with_its_restart() {
+        let names = ["start-me".to_string(), "idle".to_string()];
+        let running = running(&names, &[true, false]);
+        assert_eq!(
+            running,
+            [link_core::uninstall::Running {
+                what: "Your agent start-me".into(),
+                restart: ["agent", "restart", "--agent", "start-me"]
+                    .map(Into::into)
+                    .to_vec(),
+            }]
+        );
     }
 
     /// Every location that holds a harness's home, with the keys a

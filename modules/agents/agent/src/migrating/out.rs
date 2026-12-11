@@ -116,6 +116,36 @@ pub fn write(
     let target = to.under(home);
     copy_checked(&from.under(harness_home), &target, &leaving)?;
     rewrite(&target, moves)?;
+    unmark(&target)
+}
+
+/// Each file under `root` holding Link's block of who the agent is, its
+/// block's lines gone and what it held kept as the file's own
+/// ([`identity::unmarked`]): outside Link, nothing writes it again.
+fn unmark(root: &Path) -> anyhow::Result<()> {
+    use link_harness_contract::harness::identity;
+    let mut left = vec![root.to_path_buf()];
+    while let Some(at) = left.pop() {
+        let Ok(meta) = at.symlink_metadata() else {
+            continue;
+        };
+        if meta.is_dir() {
+            for entry in std::fs::read_dir(&at)?.flatten() {
+                left.push(entry.path());
+            }
+            continue;
+        }
+        if !meta.is_file() || meta.len() > identity::TEXT_MAX as u64 {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&at) else {
+            continue;
+        };
+        if text.contains(identity::BEGIN) {
+            link_files::write_private(&at, identity::unmarked(&text).as_bytes())
+                .within(format!("writing {}", at.display()))?;
+        }
+    }
     Ok(())
 }
 

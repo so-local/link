@@ -104,6 +104,13 @@ pulls its files into `<folder>`. The name may be its ID's id instead,
 which picks one when owners of two IDs have the name, and a name they
 share is refused.
 
+#### Its Folder
+
+Files are pulled only into one of Link's folders, so the module that
+keeps the owner lists `<folder>` as the owner's, by its ID, in its answer
+to `storage.folders` before it asks. It finds that ID first with `lnk
+storage find`.
+
 #### What it prints
 
 `{"owner", "buckets": {"<cloud>": "<bucket>"}, "labels": {"<cloud>":

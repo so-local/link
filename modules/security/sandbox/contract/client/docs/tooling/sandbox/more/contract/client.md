@@ -288,14 +288,14 @@ through a pidfd), the stop goes to bubblewrap, ending the sandbox.
 ### Nothing Outlives Bubblewrap
 
 Bubblewrap ended that way can leave the sandbox's first process running,
-and SIGKILL is the only stop that process takes from outside its
-namespace. Every process in front of a sandbox (the placeholder stage,
-`lnk sandbox run`, the proxy and the box worker) is its child's
-subreaper, so what bubblewrap leaves becomes its child. Once bubblewrap
-has ended, it kills and reaps each bubblewrap process left to it,
-and the sandbox's whole namespace ends with its first process. A
-program the sandbox started to outlive it, such as a shared tool's
-server, goes on.
+which takes no stop from outside its namespace but SIGKILL. Every
+process in front of a sandbox (the placeholder stage, `lnk sandbox run`,
+the proxy and the box worker) is its child's subreaper, so what
+bubblewrap leaves becomes its child, killed and reaped once bubblewrap
+ends. A program the sandbox started to outlive it, such as a shared
+tool's server, goes on. The proxy, which runs for days, also reaps each
+child left a zombie (ended, unreaped) for a second while its program
+runs, since nothing else waits for one.
 
 ## Other commands
 

@@ -33,6 +33,8 @@ mod startup;
 mod tab;
 pub(crate) use fencing::by_page;
 pub use guard::Private;
+pub(crate) use link_browser_tool_contract::find::chromium_program;
+pub use link_browser_tool_contract::find::find_chromium;
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -43,13 +45,14 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, bail, ensure};
 use link_connection_contract::access::Standing;
+use link_sandbox_contract::owner_network::OwnerNetwork;
 use serde_json::{Value, json};
 
 use crate::cdp::Cdp;
 use crate::challenge::Password;
 use crate::tab::{Page, Tab};
+use link_browser_tool_contract::constants;
 pub use link_browser_tool_contract::wall::Wall;
-mod constants;
 
 /// What the tool is told when it's defined.
 #[derive(Clone, Debug)]
@@ -251,12 +254,15 @@ impl Browser {
             let tab = Tab::new(&engine.cdp, who.owner)?;
             self.tabs.insert(who.clone(), tab);
         }
+        let way_out = self.way_out();
         let tab = self.tabs.get_mut(who).expect("just made");
         tab.used = now;
         Ok(Page {
             cdp: &engine.cdp,
             tab,
             sandbox: &engine.sandbox,
+            internet: &self.config.internet_hosts,
+            way_out,
         })
     }
 
@@ -454,8 +460,10 @@ impl Browser {
                  No page was opened. Next: remove the agent's route, or browse on Linux"
             );
         }
+        // No route: this machine's own way out, its owner's proxy where
+        // it has one.
         let at = link_sandbox_client::ProxyAt {
-            upstream: "direct".into(),
+            upstream: link_sandbox_contract::net::owner_if_direct("direct"),
             ..Default::default()
         };
         let unwalled = link_sandbox_client::Unwalled::of(&self.spec(), name, at)?;
@@ -485,6 +493,19 @@ impl Browser {
             .envs(&wrapped.env);
         handing.handed.hand_to(&mut command);
         Ok((command, password))
+    }
+
+    /// The proxy past this machine the browser's proxy leaves through:
+    /// the agent's route, else the owner's proxy ([`OwnerNetwork`]);
+    /// none where it leaves directly.
+    fn way_out(&self) -> Option<String> {
+        match self.route() {
+            Some(route) => Some(route.to_string()),
+            None => match OwnerNetwork::here().upstream() {
+                link_sandbox_contract::net::Upstream::Direct => None,
+                upstream => Some(upstream.text()),
+            },
+        }
     }
 
     /// The agent's route, when it leaves through one: none for none, or
@@ -807,7 +828,7 @@ fn supported(product: &str, program: &Path) -> Result<()> {
 
 /// Whether `folder` is among the system's programs the sandbox reads.
 fn system(folder: &Path) -> bool {
-    ["/usr", "/bin", "/sbin", "/lib", "/lib64"]
+    constants::SYSTEM_ROOTS
         .iter()
         .any(|root| folder.starts_with(root))
 }
@@ -818,42 +839,9 @@ fn system(folder: &Path) -> bool {
 fn chosen(given: Option<PathBuf>) -> Result<PathBuf> {
     let program = match given {
         Some(program) => program,
-        None => find_chromium().context(
-            "no Chromium here: install Chromium or Google Chrome, or name its program in the \
-             agent's spec ([tool.browser] program) or with lnk-browser-tool serve --chromium",
-        )?,
+        None => find_chromium()?,
     };
     Ok(chromium_program(program))
-}
-
-/// Resolve a distribution launcher to its engine, preserving other programs.
-fn chromium_program(program: PathBuf) -> PathBuf {
-    let real = std::fs::canonicalize(&program).unwrap_or_else(|_| program.clone());
-    for (launcher, engine) in constants::PACKAGED_CHROMIUMS {
-        if std::fs::canonicalize(launcher).is_ok_and(|path| path == real)
-            && Path::new(engine).is_file()
-        {
-            return PathBuf::from(engine);
-        }
-    }
-    program
-}
-
-/// Chromium on this machine: on PATH, or where a Mac keeps it.
-pub fn find_chromium() -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    for name in constants::CHROMIUMS {
-        for dir in std::env::split_paths(&path) {
-            let program = dir.join(name);
-            if program.is_file() {
-                return Some(chromium_program(program));
-            }
-        }
-    }
-    constants::MAC_CHROMIUMS
-        .iter()
-        .map(PathBuf::from)
-        .find(|p| p.is_file())
 }
 
 /// Of `text`, the part from byte `start`, at most `most` bytes, cut at a

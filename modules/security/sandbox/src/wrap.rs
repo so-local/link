@@ -12,7 +12,7 @@ mod namespaced;
 mod reaching;
 mod routed;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use anyhow::ensure;
@@ -144,6 +144,44 @@ fn wrap_as(
         );
         std::fs::create_dir_all(build).within(format!("making {}", build.display()))?;
     }
+    // Its toolchains' scratch, each a folder inside one of its builds,
+    // made with it, and named to its program by its variable.
+    let mut variables = BTreeMap::new();
+    for (name, folder) in &confinement.variables {
+        ensure!(
+            confinement
+                .builds
+                .iter()
+                .any(|build| folder.starts_with(build)),
+            "{name}: {} isn't inside a build folder",
+            folder.display()
+        );
+        std::fs::create_dir_all(folder).within(format!("making {}", folder.display()))?;
+        variables.insert(name.clone(), folder.display().to_string());
+    }
+    let mut wrapped = wrap_built(confinement, argv, learning, secrets, files)?;
+    for (name, value) in variables {
+        wrapped.env.entry(name).or_insert(value);
+    }
+    // What its toolchains carry of the owner's own settings (git's
+    // identity), never over what its caller set.
+    for (name, value) in &confinement.values {
+        wrapped
+            .env
+            .entry(name.clone())
+            .or_insert_with(|| value.clone());
+    }
+    Ok(wrapped)
+}
+
+/// [`wrap_as`], its build folders made.
+fn wrap_built(
+    confinement: &Confinement,
+    argv: &[String],
+    learning: bool,
+    secrets: Secrets,
+    files: Files,
+) -> anyhow::Result<Wrapped> {
     crate::requirements::check(
         "lnk sandbox wrap",
         confinement.commands.requirement_policy(),

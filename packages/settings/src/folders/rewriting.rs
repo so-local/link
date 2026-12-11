@@ -231,6 +231,13 @@ pub fn rewrite_tree(path: &Path, was: &Path, now: &Path) -> anyhow::Result<usize
     })
 }
 
+/// Rewrite every bounded text file under `path` with `replace`, through no
+/// links, preserving their modes: databases and other binaries are left.
+/// How many files changed.
+pub fn rewrite_texts(path: &Path, replace: &dyn Fn(&str) -> String) -> anyhow::Result<usize> {
+    tree(path, replace)
+}
+
 /// Rewrite transferred-home paths through the same pinned traversal.
 pub fn rewrite_arrived(path: &Path, tail: &str, now: &Path) -> anyhow::Result<usize> {
     tree(path, &|text| {

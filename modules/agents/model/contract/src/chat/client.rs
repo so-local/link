@@ -80,6 +80,53 @@ impl std::fmt::Display for Overloaded {
 
 impl std::error::Error for Overloaded {}
 
+/// The model's provider refused the key it was sent, HTTP 401, before
+/// anything of an answer went out: a key the owner hands over again,
+/// never a request to change.
+#[derive(Debug)]
+pub struct Unauthorized(pub String);
+
+impl std::fmt::Display for Unauthorized {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unauthorized {}
+
+/// The answer stopped after some of its text went out, as `kind`: its
+/// provider failed partway ([`Failure::Overloaded`]), the stream dropped
+/// ([`Failure::Unreached`]) or it passed the most an answer may be
+/// ([`Failure::TooLong`]). Never [`Unreached`], [`TooLong`] or
+/// [`Overloaded`], which say nothing went out, so no caller asks again
+/// and repeats what was said.
+#[derive(Debug)]
+pub struct CutShort {
+    pub kind: Failure,
+    pub why: String,
+}
+
+impl std::fmt::Display for CutShort {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.why)
+    }
+}
+
+impl std::error::Error for CutShort {}
+
+/// `err`, which stopped an answer as `kind`: a [`CutShort`] once some of
+/// its text went out (`began`), else `err` as it was.
+fn stopped(began: bool, kind: Failure, err: anyhow::Error) -> anyhow::Error {
+    match began {
+        true => CutShort {
+            kind,
+            why: format!("the answer was cut short: {err:#}"),
+        }
+        .into(),
+        false => err,
+    }
+}
+
 /// Asks `model` to answer `prompt`, sending each piece of its text to
 /// `pieces` as it comes, the first after a blank line when `separate`
 /// (text went out before it this turn); the answer, as an event to keep
@@ -98,7 +145,8 @@ pub async fn answer(
 
 /// [`answer`], [`Unreached`] when the model's runtime refuses the
 /// connection or, with `first`, sends nothing back within it; [`TooLong`]
-/// when it refuses the prompt as past its window; [`Overloaded`] when its
+/// when it refuses the prompt as past its window; [`Unauthorized`] when
+/// its provider refuses the key; [`Overloaded`] when its
 /// provider answers 429 or a 5xx.
 pub async fn answer_within(
     client: &reqwest::Client,
@@ -165,6 +213,9 @@ pub async fn answer_within(
         if status.as_u16() == 429 || status.is_server_error() {
             return Err(Overloaded(said).into());
         }
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(Unauthorized(said).into());
+        }
         bail!(said);
     }
     let mut send = async |piece: String| {
@@ -184,10 +235,15 @@ pub async fn answer_within(
     if streamed {
         let mut lines = SseLines::default();
         let mut received = 0;
+        // Whether any of its text went out: a failure after is a cut short
+        // answer, by what stopped it.
+        let mut began = false;
         loop {
             // Asked to end: what it wrote so far is kept.
             let chunk = tokio::select! {
-                chunk = response.chunk() => chunk.within("reading the model's answer")?,
+                chunk = response.chunk() => chunk
+                    .within("reading the model's answer")
+                    .map_err(|err| stopped(began, Failure::Unreached, err))?,
                 _ = asked_to_end(&mut cancelled) => {
                     interrupted = true;
                     break;
@@ -197,7 +253,10 @@ pub async fn answer_within(
                 break;
             };
             received += chunk.len();
-            anyhow::ensure!(received <= 8 << 20, "model answer exceeds byte budget");
+            if received > 8 << 20 {
+                let err = anyhow!("model answer exceeds byte budget");
+                return Err(stopped(began, Failure::TooLong, err));
+            }
             for data in lines.push(&chunk) {
                 if data == "[DONE]" {
                     continue;
@@ -205,7 +264,13 @@ pub async fn answer_within(
                 let Ok(event) = serde_json::from_str::<Value>(&data) else {
                     continue;
                 };
-                if let Some(piece) = reply.take(&event, api)? {
+                // A provider's failure partway is its own, never a refusal
+                // of the request it already answered.
+                let taken = reply
+                    .take(&event, api)
+                    .map_err(|err| stopped(began, Failure::Overloaded, err))?;
+                if let Some(piece) = taken {
+                    began = true;
                     send(piece).await;
                 }
             }

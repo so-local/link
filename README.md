@@ -80,23 +80,25 @@ lnk agent connect signal
 
 ### Start a Readymade Agent
 
-**Start from an agent made for a job.** Local Link has six
-[readymade agents](agents/docs/agents/readymade/README.md). Your first
-start makes Starter. The other five are files on the agents'
+**Start from an agent made for a job.** Local Link has ten
+[readymade agents](agents/docs/agents/readymade/README.md), and
+[Choose an Agent](agents/docs/agents/readymade/README.md#choose-an-agent)
+matches each to the job it does. Your first start makes Start Me, which
+also recommends one. The other nine are on the agents'
 [latest release](https://github.com/so-local/link-agents/releases/latest):
-`coder`, `researcher`, `fitness-coach`, `personal`, and
-`executive-suite`. Download one, import it, and start it by its name.
+`vibe-coder`, `researcher`, `fitness-coach`, `personal-assistant`, `hacker`,
+`investor`, `personal-finance`, `executive-suite`, and `newsroom`. One command brings an agent in, checked against the
+release's signature, and starts it.
 
 ```sh
-curl -fsSLO https://github.com/so-local/link-agents/releases/latest/download/link-fitness-coach.tar.gz
-lnk archive import link-fitness-coach.tar.gz
-lnk agent start --agent fitness-coach
+lnk agent create fitness-coach --from fitness-coach
 lnk agent chat --agent fitness-coach
 ```
 
 Put another agent's name in place of `fitness-coach` to start it.
-[Executive Suite](agents/docs/agents/readymade/executive-suite.md) is a team
-of six, so its page starts it as a team.
+[Executive Suite](agents/docs/agents/readymade/executive-suite.md) and
+[Newsroom](agents/docs/agents/readymade/newsroom.md) are teams, so each
+one's page imports it as a team.
 
 ### Share Your Agent
 
@@ -112,7 +114,7 @@ To share an agent, stop it and export it as one file.
 
 ```sh
 lnk agent stop
-lnk archive export --select agent.starter
+lnk archive export --select agent.start-me
 ```
 
 ### Use Link Harness
@@ -264,7 +266,7 @@ nothing in a sandbox can read or change.
 
 **Every agent starts in the sandbox, whichever harness runs it.**
 [Permissions](modules/agents/agent/docs/tooling/sandbox/permissions/README.md)
-say what your agent may reach beyond its own folder. Starter reaches
+say what your agent may reach beyond its own folder. Start Me reaches
 every web host from its first start. Grant an endpoint beyond the web,
 such as GitHub over SSH, or a folder when the agent needs one, and take
 it back the same way.

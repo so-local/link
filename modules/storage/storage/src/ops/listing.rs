@@ -37,6 +37,13 @@ pub fn refresh(
             copy.checked = None;
             copy.proven = None;
         }
+        // Listed otherwise than when it was checked: written again since,
+        // it's no longer the copy that was checked.
+        if copy.stamp.is_some() && item.stamp.is_some() && copy.stamp != item.stamp {
+            copy.checked = None;
+            copy.proven = None;
+            copy.differs = true;
+        }
         copy.size = item.size;
         copy.class = item.class.clone();
     }
@@ -121,13 +128,21 @@ pub fn tree(
     let locals = files::walk(root, prefix)?;
     let here: std::collections::HashSet<&str> = locals.iter().map(|l| l.path.as_str()).collect();
     let mut rows = Vec::new();
-    let marks = |entry: Option<&Entry>| -> Vec<(String, Mark)> {
+    // A copy checked against what a file here was, before it changed,
+    // differs from what it is; so does one of another size.
+    let marks = |entry: Option<&Entry>, changed: Option<u64>| -> Vec<(String, Mark)> {
         clouds
             .iter()
             .map(|cloud| {
                 let mark = match entry.and_then(|e| e.clouds.get(&cloud.name)) {
                     None => Mark::Missing,
                     Some(copy) if copy.differs => Mark::Differs,
+                    Some(copy)
+                        if changed
+                            .is_some_and(|size| copy.checked.is_some() || copy.size != size) =>
+                    {
+                        Mark::Differs
+                    }
                     Some(copy) if copy.checked.is_none() => Mark::Unchecked,
                     Some(copy) if copy.class.as_deref().is_some_and(is_archive) => Mark::Archived,
                     Some(_) => Mark::Checked,
@@ -153,7 +168,7 @@ pub fn tree(
             path: local.path.clone(),
             size: local.size,
             here,
-            clouds: marks(entry),
+            clouds: marks(entry, (here == Here::Changed).then_some(local.size)),
         });
     }
     for (path, entry) in &manifest.files {
@@ -162,7 +177,7 @@ pub fn tree(
                 path: path.clone(),
                 size: entry.size,
                 here: Here::Offloaded,
-                clouds: marks(Some(entry)),
+                clouds: marks(Some(entry), None),
             });
         }
     }

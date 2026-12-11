@@ -134,6 +134,8 @@ impl Tab {
             cdp,
             tab: &mut tab,
             sandbox: "",
+            internet: &[],
+            way_out: None,
         }
         .attach(&target)?;
         Ok(tab)
@@ -165,6 +167,14 @@ pub(crate) struct Page<'a> {
     pub cdp: &'a Cdp,
     pub tab: &'a mut Tab,
     pub sandbox: &'a str,
+    /// The internet's hosts the agent reaches, as its `[internet] hosts`
+    /// name them (`*` any): what tells a refusal of its own grants from
+    /// one past them.
+    pub internet: &'a [String],
+    /// The proxy past this machine the browser's own proxy leaves
+    /// through: the agent's route, else its owner's proxy; none where
+    /// it leaves directly. What a refusal past the grants names.
+    pub way_out: Option<String>,
 }
 
 impl Page<'_> {
@@ -814,7 +824,14 @@ impl Page<'_> {
                 crate::paused_note(self.sandbox, &why)
             );
         }
-        format!("{url} wasn't opened: {}", unreached(error))
+        let host = url::Url::parse(url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_string))
+            .unwrap_or_default();
+        format!(
+            "{url} wasn't opened: {}",
+            unreached(error, &host, self.internet, self.way_out.as_deref())
+        )
     }
 }
 
@@ -925,17 +942,46 @@ fn gone(n: u64) -> String {
     format!("there's no [{n}] on the page now: 'read' it again for its numbers")
 }
 
-/// Why a page wasn't reached, in our words: Chromium's `error`.
-pub(crate) fn unreached(error: &str) -> &str {
+/// Why a page wasn't reached, in our words: Chromium's `error`, for a
+/// page of `host` by a browser that reaches `internet` (the agent's
+/// `[internet] hosts`), leaving through `way_out` past this machine.
+/// Its proxy refusing a host the agent's grants allow is that way out's
+/// refusal, named, or no such host: never the agent's grants, which
+/// another grant wouldn't change.
+pub(crate) fn unreached(
+    error: &str,
+    host: &str,
+    internet: &[String],
+    way_out: Option<&str>,
+) -> String {
     match error {
+        "net::ERR_TUNNEL_CONNECTION_FAILED" | "net::ERR_PROXY_CONNECTION_FAILED"
+            if !host.is_empty()
+                && (internet.iter().any(|h| h == "*")
+                    || link_sandbox_contract::net::host_allowed(host, internet)) =>
+        {
+            match way_out {
+                Some(proxy) => format!(
+                    "refused past this machine: the agent's grants allow this host, so the \
+                     proxy it goes out through, {}, refused it or found no such host; granting \
+                     it again changes nothing",
+                    link_format::clean(proxy)
+                ),
+                None => "refused past this machine: the agent's grants allow this host, so \
+                         this machine's network (a firewall in front of it) refused it, or the \
+                         host isn't there; granting it again changes nothing"
+                    .to_string(),
+            }
+        }
         "net::ERR_TUNNEL_CONNECTION_FAILED" | "net::ERR_PROXY_CONNECTION_FAILED" => {
             "refused: the browser reaches only the internet hosts its agent reaches, and \
              nothing on this machine or its network that wasn't named (--private-host), or \
              the host isn't there"
+                .to_string()
         }
-        "net::ERR_NAME_NOT_RESOLVED" => "no such host",
-        "net::ERR_CONNECTION_REFUSED" => "nothing answers there",
-        "net::ERR_ABORTED" => "it's a download, or the page stopped it, refused",
-        _ => error,
+        "net::ERR_NAME_NOT_RESOLVED" => "no such host".to_string(),
+        "net::ERR_CONNECTION_REFUSED" => "nothing answers there".to_string(),
+        "net::ERR_ABORTED" => "it's a download, or the page stopped it, refused".to_string(),
+        _ => error.to_string(),
     }
 }

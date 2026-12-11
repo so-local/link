@@ -32,6 +32,7 @@ pub struct Limits {
     pub redirects: usize,
     timeout_seconds: u64,
     connect_seconds: u64,
+    lookup_seconds: u64,
     /// How many results a search gives when not asked.
     pub results: usize,
     /// How many pages are kept for their next parts.
@@ -66,6 +67,11 @@ impl Limits {
     /// How long connecting may take.
     pub fn connect(&self) -> Duration {
         Duration::from_secs(self.connect_seconds)
+    }
+
+    /// How long looking a name up here may take behind a proxy.
+    pub fn lookup(&self) -> Duration {
+        Duration::from_secs(self.lookup_seconds)
     }
 
     /// How long a page is kept for its next parts.
@@ -110,6 +116,7 @@ mod tests {
         assert!(limits.fetch_bytes <= limits.fetch_max_bytes);
         assert!(limits.fetch_max_bytes as u64 <= limits.page_max_bytes);
         assert!(limits.connect() <= limits.timeout());
+        assert!(!limits.lookup().is_zero() && limits.lookup() <= limits.timeout());
         assert!(limits.redirects > 0 && limits.pages > 0 && limits.calls > 0);
         assert!(limits.conversions > 0 && limits.depth_max > 0 && limits.pinned_max > 0);
         assert!(!limits.page_kept().is_zero());

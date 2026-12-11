@@ -1,0 +1,16 @@
+# What personal-finance may do on this machine: write its files folder,
+# where your statements and budget go, and its own instructions and
+# skills, run Python to total them, and reach its hosted model through
+# its proxy. It holds no bank's secret and reaches no bank.
+schema = 1
+[files]
+write = [".", "instructions", "skills"]
+
+[commands]
+# A shell, which each call runs in, and Python, to read statements
+# and total spending exactly.
+toolchains = ["shell", "python"]
+
+[internet]
+# Its model is hosted: the proxy must let it through.
+hosts = ["*"]

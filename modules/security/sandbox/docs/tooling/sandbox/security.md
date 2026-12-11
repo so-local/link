@@ -110,7 +110,7 @@ any lookup.
 A name is dialed only at a private address this machine's resolver gives
 it: a public one is refused, and where it resolves to nothing (a machine
 without DNS, behind an HTTPS proxy alone) nothing is dialed. The
-machine's own proxy (`HTTPS_PROXY`) is never the sandbox's upstream.
+machine's own proxy (`HTTPS_PROXY`) is the sandbox's upstream unless `--upstream` says another, so a name is handed to it and a machine with no DNS of its own still reaches it.
 
 #### On a cloud's machine
 
@@ -209,6 +209,12 @@ under a folder the sandbox writes and never a link. Every other folder
 it writes, and `/tmp`, still runs nothing. The installer's build folder
 is temporary, until Link fetches and checks the runtimes installers
 download and publishes them read only before an install runs.
+
+##### Any Program
+
+With `[commands] allow = ["*"]`, any program runs, one the sandbox wrote
+in a folder it writes among them. Only a list of programs or toolchains
+keeps every folder it writes but a build folder from running anything.
 
 #### Hidden folders made first
 

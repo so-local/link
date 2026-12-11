@@ -76,6 +76,7 @@ pub(super) fn said<'a>(event: &'a Event, text: &'a str) -> Said<'a> {
         at: &event.at,
         calls: !event.calls.is_empty(),
         from: event.from.as_deref(),
+        from_name: event.from_name.as_deref(),
     }
 }
 

@@ -90,8 +90,8 @@ yes = { x-link-cli = { shared = "yes" } }
 description = """
 Delete a box and its disk
 
-What Link made for boxes there (a firewall rule, a key) goes too, once
-no Link box there uses it.
+What Link made for boxes there (AWS's security group, a key) goes too,
+once no Link box there uses it. Google Cloud's firewall rules for boxes stay.
 """
 role = "secondary"
 docs = "/services/boxes/lifecycle/delete#what-deletion-does"

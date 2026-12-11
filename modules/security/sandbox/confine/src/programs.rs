@@ -42,6 +42,26 @@ pub fn allows(programs: &[PathBuf], file: &Path) -> bool {
     })
 }
 
+/// The fix a refusal of `file` names: one in a folder the sandbox writes
+/// (`written`), or a temp folder, never runs, since it could be replaced
+/// by what the run writes, and no `[commands] allow` entry there is
+/// taken; it's built where programs are built to run instead, a
+/// toolchain's build folder. Any other is added to `[commands] allow`.
+pub fn fix(file: &Path, written: &[PathBuf]) -> &'static str {
+    let in_written = written
+        .iter()
+        .chain(&temp_folders())
+        .any(|folder| file.starts_with(folder));
+    match in_written {
+        true => {
+            "it's in a folder the sandbox writes, where no program runs, listed or not: build it \
+             into a toolchain's build folder (target/ beside Cargo.toml, build/ beside a \
+             Makefile or CMakeLists.txt) and run it from there"
+        }
+        false => "add it to [commands] allow",
+    }
+}
+
 /// What `lnk sandbox learn` found a run started.
 #[derive(Debug, Default, PartialEq)]
 pub struct Learned {

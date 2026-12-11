@@ -383,7 +383,6 @@ pub fn service(dir: &Path, generation: &str) -> anyhow::Result<()> {
         .flat_map(|r| {
             std::iter::once(r.folder.as_path())
                 .chain(r.reads.iter().map(PathBuf::as_path))
-                .chain(r.programs.iter().map(PathBuf::as_path))
                 .chain(r.store.drivers.iter().map(PathBuf::as_path))
         })
         .chain(bridges.iter().map(PathBuf::as_path))
@@ -403,9 +402,19 @@ pub fn service(dir: &Path, generation: &str) -> anyhow::Result<()> {
     let argv: Vec<String> = std::iter::once(program.display().to_string())
         .chain(serve_many(generation, &file, sockets.folder().to_path_buf()).argv())
         .collect();
+    // The other modules' programs its engines run, Link Document
+    // Converter's among them: run here, in this sandbox, which no second
+    // `lnk sandbox run` could start inside.
+    let mut programs: Vec<&Path> = records
+        .values()
+        .flat_map(|r| r.programs.iter().map(PathBuf::as_path))
+        .collect();
+    programs.sort();
+    programs.dedup();
     let status = link_core::lnk()
         .args(confined_writing(
             &program,
+            &programs,
             &run,
             &writes,
             &reads,

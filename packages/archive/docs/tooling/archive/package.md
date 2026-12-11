@@ -35,6 +35,9 @@ and an empty table per thing, keyed by its selection:
 schema = 1
 title = "Coder"
 description = "A coding agent that plans, reviews and commits its own changes"
+job = "Code"
+needs = ["Anthropic"]
+picture = "Agents/main/agent/picture.svg"
 
 [map]
 "link.agents" = "Agents"
@@ -42,6 +45,17 @@ description = "A coding agent that plans, reviews and commits its own changes"
 
 ["agent.main"]
 ```
+
+### What a Shared Archive Says
+
+A shared archive also says the `job` it does, in a word or two, what it
+`needs` beyond Link, each a short phrase a person reads before choosing,
+never a requirement Link checks, and its `picture`, a file in one of its
+things' folders. Each of these words is one line of at most 40
+characters, an archive names at most 8 needs, and a picture is an SVG or
+PNG that packing finds in the folder.
+
+### Where Its Paths Point
 
 The map gives each key its layout default, never this machine's path,
 so where you moved your folders never reaches the archive. Import

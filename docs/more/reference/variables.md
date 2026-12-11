@@ -161,6 +161,7 @@ Each variable with its type, its default, and the crate defining it.
 - `LD_AUDIT`, string, from `link-sandbox-confine`: Libraries the system's dynamic loader hands every symbol a program binds: never inherited by a confined program.
 - `LD_LIBRARY_PATH`, string, from `link-sandbox-confine`: Folders the system's dynamic loader searches for a program's libraries before its own: never inherited by a confined program.
 - `LD_PRELOAD`, string, from `link-sandbox-confine`: Libraries the system's dynamic loader loads into every program first, which a confined program never inherits, and `lnk sandbox check` sets to prove a loaded library stays inside the sandbox too.
+- `LNK_OWNER_NETWORK`, string, from `link-sandbox-contract`: How the owner's machine reaches the internet, decided once in the owner's terminal and carried, as JSON of its proxy and certificate authority variables, to the proxy in front of a sandbox, whose own proxy variables point its program at it
 - `LNK_PROXY_LISTENER_FD`, string, from `sandbox-client`: Proxy startup protocol: inherited TCP listener descriptor, validated against the requested loopback address before use.
 - `LNK_SANDBOX_OPEN`, string, from `sandbox-client`: Sandbox browser protocol: authenticated loopback proxy URL used by the browser-opening shim.
 - `LNK_TEST_BOOTSTRAP`, string, from `secret`: Debug builds only: permit the bootstrap test launcher to receive box credentials without root.

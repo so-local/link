@@ -1,0 +1,6 @@
+# How a model/chat call its sandbox's bridge answered busy (503 from
+# Link's sandbox: nothing done) is asked again, by `canonical.rs`: at most
+# `tries` more times, `step_ms` longer apart each time, about 5 seconds in
+# all, as the bridge's own callers do (link-sandbox-bridge's BUSY_TRIES).
+tries = 20
+step_ms = 25

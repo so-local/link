@@ -26,7 +26,9 @@ mod sealing;
 mod stored;
 pub use changing::{Added, LeftItem};
 use changing::{add_in, copied_in, gone_from_in, grant_in, owner};
-pub use granting::{Action, GRANTEE, Grant, Grantee, GranteeAt, Use, grantee, service_principal};
+pub use granting::{
+    Action, GRANTEE, Grant, Grantee, GranteeAt, Use, away, grantee, located, service_principal,
+};
 pub use removing::{
     COPIES, Copies, Copy, Reach, Reached, Removal, Removed, Removing, held, reach, remove,
 };
@@ -177,6 +179,22 @@ pub fn forget(id: &str) -> anyhow::Result<()> {
         .done()
 }
 
+/// Takes back the service whose ID is `id` its own secrets, when what
+/// acts as it leaves this machine for another, as [`forget`] does. What
+/// `lnk secret add --to` gave it stays, granted: never sent, and given it
+/// again if it comes back. Each such secret is returned, for the move to
+/// say it stayed and how to add it where the service went.
+pub fn leave(id: &str) -> anyhow::Result<Vec<Listed>> {
+    holder()?
+        .ask(Request::Leave { id: id.to_string() })?
+        .done()?;
+    let of = service_principal(id)?;
+    Ok(list()?
+        .into_iter()
+        .filter(|l| l.kept && l.to.iter().any(|g| g.principal == of && !g.r#as.is_own()))
+        .collect())
+}
+
 /// Notes `to` as where the service whose ID is `id` is given a copy of
 /// each of its own secrets, before its owner sends them there: those kept
 /// for it, and those it took when it left here before (from a box it went
@@ -280,10 +298,10 @@ fn keep_own_in(
     secrets.apply(store, changed)
 }
 
-/// [`forget`], in `store`.
-fn forget_in(store: &Store, id: &str) -> anyhow::Result<()> {
+/// [`forget`], in `store`; with `own_only`, [`leave`].
+fn forget_in(store: &Store, id: &str, own_only: bool) -> anyhow::Result<()> {
     let _locked = store.lock()?;
     let mut secrets = store.load()?;
-    let changed = secrets.forget(id)?;
+    let changed = secrets.forget(id, own_only)?;
     secrets.apply(store, changed)
 }

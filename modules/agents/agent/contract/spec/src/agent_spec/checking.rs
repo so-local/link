@@ -485,7 +485,14 @@ fn check_tool(table: &str, tool: &Tool, name: &str) -> anyhow::Result<()> {
     }
     if let Some(hosts) = &tool.hosts {
         ensure!(name == "web", "[{table}] hosts: only [tool.web] takes it");
-        for host in hosts {
+        // `*` alone is every public host, as `[internet] hosts` says it.
+        if hosts.iter().any(|host| host == "*") {
+            ensure!(
+                hosts.len() == 1,
+                "[{table}] hosts: \"*\" is every public host already: leave out the rest"
+            );
+        }
+        for host in hosts.iter().filter(|host| *host != "*") {
             link_sandbox_contract::net::check_host(host).within(format!("[{table}] hosts"))?;
         }
     }

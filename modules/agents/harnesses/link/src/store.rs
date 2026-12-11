@@ -297,8 +297,9 @@ pub trait Store: Send + Sync {
     }
 }
 
-/// The folder of the agent's own that `/chat:export` writes to.
-pub const EXPORTS: &str = "exports";
+/// The folder of the agent's own that `/chat:export` and an image saved
+/// for its owner are written to.
+pub const EXPORTS: &str = link_agent_contract::folder::EXPORTS;
 
 /// The folder of a conversation's parts, in its folder.
 pub const PARTS: &str = "parts";

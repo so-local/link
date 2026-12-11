@@ -10,4 +10,7 @@ description: Turn the company's goals into this week's priorities and each execu
 3. Write at most three priorities, each with the executive who owns it
    and what done looks like, as a new section of plan.md headed by the
    week's Monday.
-4. Message each executive their part.
+4. Message each executive and ask them to add their own part to
+   plan.md, under their role's heading. You write the priorities and
+   your own part only: each executive writes theirs, and the plan is
+   done when every part is in the file.

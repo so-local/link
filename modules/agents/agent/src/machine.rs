@@ -149,8 +149,14 @@ pub(crate) fn create(
         .or_else(|| previous.as_ref().map(|p| p.on.as_str()))
         .unwrap_or("here")
         .to_owned();
+    // Here is no cloud account: never looked for, so its refusal isn't left
+    // to be told as the words of a create it had no part in.
     let accepted = previous.as_ref().map_or_else(
-        || link_cloud_contract::account(&destination).is_some_and(|a| a.machine == Some(true)),
+        || {
+            destination != "here"
+                && link_cloud_contract::account(&destination)
+                    .is_some_and(|a| a.machine == Some(true))
+        },
         |p| p.on != "here",
     );
     let requested = if previous.is_none() {
@@ -277,6 +283,15 @@ pub(crate) fn create(
     Ok(Some(selector))
 }
 
+/// Whether an agent that moved to a place (a cloud account, `cloud`, or
+/// a machine) may be in a guest of this machine's, which only the box
+/// module here makes (`box`): a box the agent left for another machine,
+/// with no box module, never asks it, and its own lookup says where the
+/// agent went.
+fn guest_here(cloud: bool, r#box: bool) -> bool {
+    !cloud && r#box
+}
+
 pub(crate) fn captured(name: &str) -> anyhow::Result<Option<String>> {
     // A placement is saved only under a machine name, so an agent named
     // otherwise has none.
@@ -288,7 +303,9 @@ pub(crate) fn captured(name: &str) -> anyhow::Result<Option<String>> {
         return Ok(None);
     }
     if !path.exists() {
-        let Some(note) = moved::of_name(name)?.filter(|n| !n.to.cloud) else {
+        let Some(note) = moved::of_name(name)?
+            .filter(|n| guest_here(n.to.cloud, link_core::find_module("box").is_some()))
+        else {
             return Ok(None);
         };
         return match call(
@@ -666,6 +683,13 @@ mod tests {
     /// An environment alone sets an agent up natively: only a VM input, a
     /// cloud account that is one machine or the host owner's policy makes a
     /// VM box.
+    #[test]
+    fn a_machine_without_the_box_module_asks_it_of_no_agent_that_left() {
+        assert!(guest_here(false, true));
+        assert!(!guest_here(false, false));
+        assert!(!guest_here(true, true));
+    }
+
     #[test]
     fn an_environment_alone_makes_no_vm_box() {
         let env = InputReferences {

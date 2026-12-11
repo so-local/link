@@ -10,6 +10,7 @@
     "./background": "./src/background.tsx",
     "./brand": "./src/brand.tsx",
     "./card": "./src/card.ts",
+    "./command": "./src/command.tsx",
     "./look": "./src/look.ts",
     "./config": "./src/config.ts",
     "./docs": "./src/docs.ts",

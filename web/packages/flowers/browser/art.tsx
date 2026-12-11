@@ -1,10 +1,11 @@
 // The scene's vector artwork at one moment, with no state and no
 // effects: what FlowerScene draws and then animates in a browser, and
-// what a server draws once (HeadArt, a share card's sunflower).
+// what a server draws once (HeadArt, a share card's sunflower, and
+// StartMePicture, the readymade agent Start Me's picture).
 
 import type { CSSProperties } from "react";
 import { arc, arcPath, headRadius, leafPath, petalPaths, pose, resolveFlower, svgNumber as n, type FlowerSettings, type Plant, type SceneSettings } from "@link-flowers/shared";
-import { motionConstants as constants } from "@link-flowers/shared/settings";
+import { motionConstants as constants, pictureConstants as picture } from "@link-flowers/shared/settings";
 
 export interface SceneArtProps {
   id: string;
@@ -74,5 +75,22 @@ export function HeadArt({ size }: { size: number }) {
   return <svg xmlns="http://www.w3.org/2000/svg" viewBox={`${n(-half)} ${n(-half)} ${n(half * 2)} ${n(half * 2)}`} width={size} height={size}>
     {petals.map((p, i) => <path key={i} d={p.d} fill={p.fill} />)}
     <circle r={flower.petals.centerRadius} fill={flower.center.color} stroke={flower.center.outlineColor} strokeWidth={flower.center.outlineWidth} />
+  </svg>;
+}
+
+/** Start Me's picture: the sunflower's head on Start Me's sky blue, in the readymade agents' picture style, which its file in the agent's folder holds. */
+export function StartMePicture() {
+  const flower = resolveFlower();
+  const petals = petalPaths(flower);
+  const scale = picture.headRadius / headRadius(flower);
+  return <svg xmlns="http://www.w3.org/2000/svg" viewBox={`0 0 ${picture.size} ${picture.size}`}>
+    <rect width={picture.size} height={picture.size} fill={picture.sky} />
+    <g transform={`translate(${picture.size / 2} ${picture.size / 2}) scale(${picture.drawing}) translate(${-picture.size / 2} ${-picture.size / 2})`}>
+      <ellipse cx={picture.size / 2} cy={picture.shadowY} rx={picture.shadowWidth} ry={picture.shadowHeight} fill={picture.shade} opacity={picture.shadowOpacity} />
+      <g transform={`translate(${picture.size / 2} ${picture.headY}) scale(${n(scale)})`}>
+        {petals.map((p, i) => <path key={i} d={p.d} fill={p.fill} />)}
+        <circle r={flower.petals.centerRadius} fill={flower.center.color} stroke={flower.center.outlineColor} strokeWidth={flower.center.outlineWidth} />
+      </g>
+    </g>
   </svg>;
 }

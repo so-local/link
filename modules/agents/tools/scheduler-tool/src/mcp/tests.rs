@@ -1,6 +1,7 @@
 use super::*;
 
 mod standing;
+mod subagents;
 mod team;
 
 fn tool(name: &str, caps: Caps) -> (link_test_kit::TempDir, Tool) {
@@ -33,9 +34,20 @@ fn ask(tool: &Tool, name: &str, arguments: Value, hops: u32) -> Value {
 }
 
 fn ask_in(tool: &Tool, thread: &str, name: &str, arguments: Value, hops: u32) -> Value {
+    ask_as(tool, "owner", thread, name, arguments, hops)
+}
+
+fn ask_as(
+    tool: &Tool,
+    standing: &str,
+    thread: &str,
+    name: &str,
+    arguments: Value,
+    hops: u32,
+) -> Value {
     let line = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
         "name": name, "arguments": arguments,
-        "_meta": {"link.local/standing": "owner", "link.local/thread": thread, "link.local/hops": hops}}});
+        "_meta": {"link.local/standing": standing, "link.local/thread": thread, "link.local/hops": hops}}});
     answer(tool, &line.to_string()).unwrap()["result"].clone()
 }
 
@@ -204,7 +216,7 @@ fn a_conversations_compaction_is_its_harnesses_alone() {
 }
 
 /// A conversation lists and cancels its own jobs, and its subagents',
-/// never another's.
+/// never another's: a member's chat is its own.
 #[test]
 fn a_conversation_sees_only_its_own_jobs() {
     let (_dir, tool) = tool("mine", CAPS);
@@ -223,28 +235,30 @@ fn a_conversation_sees_only_its_own_jobs() {
         json!({"prompt": "Again.", "cron": "0 0 1 1 *", "recurring": false}),
         1,
     ));
-    let other = id(&ask_in(
+    let other = id(&ask_as(
         &tool,
+        "member",
         "slack:D42",
         "schedule",
         json!({"prompt": "Private.", "cron": "0 0 1 1 *", "recurring": false}),
         0,
     ));
-    let listed = |thread: &str| -> Vec<String> {
-        let mut ids: Vec<String> = ask_in(&tool, thread, "list", json!({}), 0)["structuredContent"]
-            ["jobs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|job| job["id"].as_str().unwrap().to_string())
-            .collect();
+    let listed = |thread: &str, standing: &str| -> Vec<String> {
+        let mut ids: Vec<String> =
+            ask_as(&tool, standing, thread, "list", json!({}), 0)["structuredContent"]["jobs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|job| job["id"].as_str().unwrap().to_string())
+                .collect();
         ids.sort();
         ids
     };
     let mut ours = vec![task.clone(), its.clone()];
     ours.sort();
-    assert_eq!(listed("telegram:42"), ours);
-    assert_eq!(listed("slack:D42"), std::slice::from_ref(&other));
+    assert_eq!(listed("telegram:42", "owner"), ours);
+    // The owner's schedule, its subagent's, is never the member's.
+    assert_eq!(listed("slack:D42", "member"), std::slice::from_ref(&other));
     let refused = ask(&tool, "cancel", json!({"id": other}), 0);
     assert_eq!(refused["isError"], true);
     assert!(tool.store.get(&other).is_some());
@@ -259,140 +273,6 @@ fn a_conversation_sees_only_its_own_jobs() {
         answer(&tool, &line.to_string()).unwrap()["result"]["isError"],
         true
     );
-}
-
-/// A subagent waits only on its own conversation's delegations, and
-/// its coordinator is where it was started from, never what the
-/// model says: another conversation's job, or a schedule, is refused.
-#[test]
-fn a_subagent_waits_on_its_own_conversations_work() {
-    let caps = Caps {
-        subagents: 10,
-        ..CAPS
-    };
-    let (_dir, tool) = tool("after", caps);
-    let id = |answer: &Value| {
-        answer["structuredContent"]["id"]
-            .as_str()
-            .unwrap()
-            .to_string()
-    };
-    let first = id(&ask(&tool, "task", json!({"prompt": "Draft it."}), 0));
-    let second = ask(
-        &tool,
-        "task",
-        json!({"prompt": "Review it.", "after": [first]}),
-        0,
-    );
-    assert_eq!(second["isError"], Value::Null, "{second}");
-    let second = tool.store.get(&id(&second)).unwrap();
-    assert_eq!(second.after, std::slice::from_ref(&first));
-    assert_eq!(second.parent, None);
-    // From the first's own conversation: it's the coordinator.
-    let child = ask_in(
-        &tool,
-        &format!("task-{first}"),
-        "task",
-        json!({"prompt": "Check."}),
-        0,
-    );
-    assert_eq!(
-        tool.store.get(&id(&child)).unwrap().parent,
-        Some(first.clone())
-    );
-    // Another conversation's, a schedule, or none at all: refused.
-    let theirs = id(&ask_in(
-        &tool,
-        "slack:D42",
-        "task",
-        json!({"prompt": "Theirs."}),
-        0,
-    ));
-    let later = id(&ask(
-        &tool,
-        "schedule",
-        json!({"prompt": "Later.", "cron": "0 0 1 1 *", "recurring": false}),
-        0,
-    ));
-    for after in [
-        json!([theirs]),
-        json!([later]),
-        json!(["zzzzzzzzzzzz"]),
-        json!("x"),
-    ] {
-        let refused = ask(&tool, "task", json!({"prompt": "No.", "after": after}), 0);
-        assert_eq!(refused["isError"], true, "{refused}");
-    }
-    // Listed with what it waits on, and with how it ended once it has.
-    let listed = ask(&tool, "list", json!({}), 0).to_string();
-    assert!(
-        listed.contains(&format!("\"after\":[\"{first}\"]")),
-        "{listed}"
-    );
-    assert_eq!(
-        ask(&tool, "cancel", json!({"id": first}), 0)["isError"],
-        Value::Null
-    );
-    let listed = ask(&tool, "list", json!({}), 0).to_string();
-    assert!(listed.contains("\"cancelled\""), "{listed}");
-    let read = ask(&tool, "read", json!({"id": second.id}), 0);
-    assert!(read.to_string().contains("didn't end done"), "{read}");
-}
-
-#[test]
-fn subagents_and_schedules() {
-    let (_dir, tool) = tool("calls", CAPS);
-    let started = ask(&tool, "task", json!({"prompt": "Find three sources."}), 0);
-    assert_eq!(started["isError"], Value::Null, "{started}");
-    let id = started["structuredContent"]["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let job = tool.store.get(&id).unwrap();
-    assert_eq!(job.thread, format!("task-{id}"));
-    assert_eq!(job.answer, AnswerTo::Thread("telegram:42".into()));
-    assert_eq!(job.hops, 1);
-    ask(&tool, "task", json!({"prompt": "Another."}), 0);
-    // At the cap: says so, and nothing more is started.
-    let third = ask(&tool, "task", json!({"prompt": "A third."}), 0);
-    assert_eq!(third["isError"], true);
-    assert!(third.to_string().contains("subagents"), "{third}");
-    assert_eq!(tool.store.jobs().len(), 2);
-
-    let later = ask(
-        &tool,
-        "schedule",
-        json!({"prompt": "Stretch.", "cron": "0 0 1 1 *", "recurring": false}),
-        0,
-    );
-    let id = later["structuredContent"]["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let job = tool.store.get(&id).unwrap();
-    // Once, at the cron's next match, keeping no cron.
-    let once = crate::cron::Cron::parse("0 0 1 1 *").unwrap();
-    assert_eq!(Some(job.due), once.next_after(now()));
-    assert_eq!(job.cron, None);
-    assert_eq!(job.answer, AnswerTo::Chat);
-    let daily = ask(
-        &tool,
-        "schedule",
-        json!({"prompt": "Brief me.", "cron": "0 6 * * *"}),
-        0,
-    );
-    assert_eq!(daily["structuredContent"]["cron"], "0 6 * * *");
-    let listed = ask(&tool, "list", json!({}), 0);
-    assert_eq!(
-        listed["structuredContent"]["jobs"]
-            .as_array()
-            .unwrap()
-            .len(),
-        4
-    );
-    let cancelled = ask(&tool, "cancel", json!({"id": id}), 0);
-    assert_eq!(cancelled["structuredContent"]["cancelled"], id.as_str());
-    assert!(tool.store.get(&id).is_none());
 }
 
 #[test]
@@ -447,134 +327,6 @@ fn scheduled_answers_can_select_an_owners_connection() {
     );
     assert_eq!(result["isError"], true, "{result}");
     assert_eq!(tool.store.jobs().len(), 4);
-}
-
-fn task_with(tool: &Tool, arguments: Value, tools: Option<Value>) -> Value {
-    let mut meta = json!({"link.local/standing": "owner", "link.local/thread": "telegram:42", "link.local/hops": 0});
-    if let Some(tools) = tools {
-        meta["link.local/tools"] = tools;
-    }
-    let line = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
-        "name": "task", "arguments": arguments, "_meta": meta}});
-    answer(tool, &line.to_string()).unwrap()["result"].clone()
-}
-
-/// A subagent runs on the model it's started with, a model or an
-/// alias, else on the one its parent's conversation runs on.
-#[test]
-fn a_subagent_runs_on_its_model_or_its_parents() {
-    let caps = Caps {
-        subagents: 10,
-        ..CAPS
-    };
-    let (_dir, tool) = tool("models", caps);
-    let call = |arguments: Value, model: Option<&str>| {
-        let mut meta = json!({"link.local/standing": "owner", "link.local/thread": "telegram:42", "link.local/hops": 0});
-        if let Some(model) = model {
-            meta["link.local/model"] = json!(model);
-        }
-        let line = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
-            "name": "task", "arguments": arguments, "_meta": meta}});
-        answer(&tool, &line.to_string()).unwrap()["result"].clone()
-    };
-    let started = |answer: Value| {
-        assert_eq!(answer["isError"], Value::Null, "{answer}");
-        let id = answer["structuredContent"]["id"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        tool.store.get(&id).unwrap()
-    };
-    let given = started(call(json!({"prompt": "Go.", "model": "high"}), Some("a")));
-    assert_eq!(given.firing().model.as_deref(), Some("high"));
-    let parents = started(call(json!({"prompt": "Go."}), Some("claude-opus-5-5")));
-    assert_eq!(parents.model.as_deref(), Some("claude-opus-5-5"));
-    assert_eq!(started(call(json!({"prompt": "Go."}), None)).model, None);
-    let refused = call(json!({"prompt": "Go.", "model": "two words"}), None);
-    assert_eq!(refused["isError"], true, "{refused}");
-}
-
-/// A subagent gets its parent's tools, or fewer, never more; from a
-/// harness that doesn't say its conversation's, all of them, and a
-/// list is refused rather than ignored.
-#[test]
-fn a_subagent_gets_its_parents_tools_or_fewer() {
-    let caps = Caps {
-        subagents: 10,
-        ..CAPS
-    };
-    let (_dir, tool) = tool("tools", caps);
-    let mine = json!(["memory__search", "scheduler__task", "web__fetch"]);
-    let started = |answer: &Value| {
-        assert_eq!(answer["isError"], Value::Null, "{answer}");
-        let id = answer["structuredContent"]["id"].as_str().unwrap();
-        tool.store.get(id).unwrap()
-    };
-    // Fewer: those named, each once.
-    let fewer = task_with(
-        &tool,
-        json!({"prompt": "Look.", "tools": ["memory__search", "memory__search"]}),
-        Some(mine.clone()),
-    );
-    let job = started(&fewer);
-    assert_eq!(job.tools, Some(vec!["memory__search".to_string()]));
-    assert_eq!(job.firing().tools, job.tools);
-    // None at all.
-    let none = task_with(
-        &tool,
-        json!({"prompt": "Think.", "tools": []}),
-        Some(mine.clone()),
-    );
-    assert_eq!(started(&none).tools, Some(Vec::new()));
-    // Left out: all of its parent's, a narrowed parent's too.
-    let all = task_with(&tool, json!({"prompt": "Go."}), Some(mine.clone()));
-    assert_eq!(
-        started(&all).tools,
-        Some(vec![
-            "memory__search".to_string(),
-            "scheduler__task".to_string(),
-            "web__fetch".to_string()
-        ])
-    );
-    // More than its parent's: refused, naming what isn't.
-    let jobs = tool.store.jobs().len();
-    let more = task_with(
-        &tool,
-        json!({"prompt": "Run it.", "tools": ["memory__search", "shell__run"]}),
-        Some(mine.clone()),
-    );
-    assert_eq!(more["isError"], true);
-    assert!(more.to_string().contains("shell__run"), "{more}");
-    for bad in [json!("memory__search"), json!([1])] {
-        let refused = task_with(
-            &tool,
-            json!({"prompt": "x", "tools": bad}),
-            Some(mine.clone()),
-        );
-        assert_eq!(refused["isError"], true, "{bad}");
-    }
-    // Said as something that isn't a list: no tools, never all.
-    let garbled = task_with(&tool, json!({"prompt": "Go."}), Some(json!("all")));
-    assert_eq!(started(&garbled).tools, Some(Vec::new()));
-    // A harness that doesn't say: all, and a list refused.
-    let today = task_with(&tool, json!({"prompt": "Go."}), None);
-    assert_eq!(started(&today).tools, None);
-    assert!(
-        !tool
-            .store
-            .get(today["structuredContent"]["id"].as_str().unwrap())
-            .map(|j| serde_json::to_string(&j).unwrap())
-            .unwrap()
-            .contains("tools")
-    );
-    let refused = task_with(
-        &tool,
-        json!({"prompt": "x", "tools": ["memory__search"]}),
-        None,
-    );
-    assert_eq!(refused["isError"], true);
-    assert!(refused.to_string().contains("fewer tools"), "{refused}");
-    assert_eq!(tool.store.jobs().len(), jobs + 2);
 }
 
 /// The declared calls as serve offers them: `send` only on a team,
@@ -793,70 +545,6 @@ fn a_schedules_here_is_where_its_answer_can_go() {
     }
 }
 
-/// Cancelling a subagent cancels the schedules it made, and once
-/// cancelled it starts nothing more; one that ended done still may, its
-/// children's answers coming in after its turn.
-#[test]
-fn a_cancelled_subagent_leaves_nothing_firing() {
-    let (_dir, tool) = tool("cancelled", CAPS);
-    let started = ask(&tool, "task", json!({"prompt": "Watch the build."}), 0);
-    let task = started["structuredContent"]["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let subagent = format!("task-{task}");
-    let later = json!({"prompt": "Look again.", "cron": "0 0 1 1 *", "recurring": false});
-    let made = ask_in(&tool, &subagent, "schedule", later.clone(), 1);
-    let schedule = made["structuredContent"]["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    assert_eq!(
-        tool.store.get(&schedule).unwrap().parent.as_deref(),
-        Some(task.as_str())
-    );
-    assert!(tool.store.cancel(&task).unwrap());
-    assert!(
-        tool.store.get(&schedule).is_none(),
-        "its schedule went with it"
-    );
-    for (name, arguments) in [
-        ("schedule", later.clone()),
-        ("task", json!({"prompt": "Look."})),
-    ] {
-        let refused = ask_in(&tool, &subagent, name, arguments, 1);
-        assert_eq!(refused["isError"], true, "{name}: {refused}");
-        assert!(refused.to_string().contains("cancelled"), "{refused}");
-    }
-    // A subagent that ended done still may: its children answer later.
-    let done = ask(&tool, "task", json!({"prompt": "Plan it."}), 0);
-    let done = done["structuredContent"]["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let job = tool.store.get(&done).unwrap();
-    assert!(tool.store.claim(&done));
-    tool.store
-        .finish(&done, crate::How::done("Planned."))
-        .unwrap();
-    assert!(
-        tool.store.get(&done).is_none() && tool.store.ended(&done).is_some(),
-        "{job:?}"
-    );
-    let more = ask_in(&tool, &format!("task-{done}"), "schedule", later.clone(), 1);
-    assert_ne!(more["isError"], true, "{more}");
-    let left = more["structuredContent"]["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    // Cancelled after it answered: what it left goes, and it starts no more.
-    let stopped = ask(&tool, "cancel", json!({"id": done}), 0);
-    assert_ne!(stopped["isError"], true, "{stopped}");
-    assert!(tool.store.get(&left).is_none(), "its schedule went with it");
-    let refused = ask_in(&tool, &format!("task-{done}"), "schedule", later, 1);
-    assert_eq!(refused["isError"], true, "{refused}");
-}
-
 /// A recurring schedule fires no more often than the spec's interval:
 /// one more often is refused when it's made.
 #[test]
@@ -888,15 +576,58 @@ fn a_schedule_repeats_no_more_often_than_the_interval() {
     assert_eq!(tool.store.jobs().len(), 2);
 }
 
+/// A reminder the owner set in one chat is theirs in every chat: a fresh
+/// chat lists it, reads it and deletes it, as the chat that set it does.
+/// A subagent the other chat started stays that chat's.
+#[test]
+fn the_owners_schedules_are_theirs_in_every_chat() {
+    let (_dir, tool) = tool("owners", CAPS);
+    let reminder = ask_in(
+        &tool,
+        "link:g3",
+        "schedule",
+        json!({"prompt": "Water the fig tree.", "cron": "0 9 10 12 *", "recurring": false}),
+        0,
+    )["structuredContent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    ask_in(
+        &tool,
+        "link:g3",
+        "task",
+        json!({"prompt": "Look it up."}),
+        0,
+    );
+    for name in ["schedules", "list"] {
+        let listed = ask_in(&tool, "link:g3b", name, json!({}), 0);
+        let ids: Vec<&str> = listed["structuredContent"]["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|job| job["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, [reminder.as_str()], "{name}: {listed}");
+    }
+    let read = ask_in(&tool, "link:g3b", "read", json!({"id": reminder}), 0);
+    assert_eq!(read["structuredContent"]["thread"], "link:g3", "{read}");
+    let gone = ask_in(&tool, "link:g3b", "unschedule", json!({"id": reminder}), 0);
+    assert_eq!(
+        gone["structuredContent"]["deleted"],
+        reminder.as_str(),
+        "{gone}"
+    );
+}
+
 /// The owner's command line lists every conversation's jobs
-/// (`link.local/all`), which a conversation's own list never shows
-///.
+/// (`link.local/all`), a member's among them, which the owner's chat's
+/// own list never shows.
 #[test]
 fn the_owners_list_shows_every_conversations_jobs() {
     let (_dir, tool) = tool("all", CAPS);
     let later = json!({"prompt": "Stretch.", "cron": "0 0 1 1 *", "recurring": false});
     ask_in(&tool, "telegram:42", "schedule", later.clone(), 0);
-    ask_in(&tool, "slack:C0TEAM", "schedule", later, 0);
+    ask_as(&tool, "member", "slack:C0TEAM", "schedule", later, 0);
     let mine = ask_in(&tool, "telegram:42", "list", json!({}), 0);
     assert_eq!(
         mine["structuredContent"]["jobs"].as_array().unwrap().len(),
@@ -913,6 +644,29 @@ fn the_owners_list_shows_every_conversations_jobs() {
         .collect();
     assert_eq!(threads.len(), 2, "{all}");
     assert!(threads.contains(&"telegram:42") && threads.contains(&"slack:C0TEAM"));
+}
+
+/// The owner's `cron list` is the schedules of every conversation, not
+/// only the main chat's: a schedule made in another chat is listed.
+#[test]
+fn the_owners_schedules_list_shows_every_conversations_schedules() {
+    let (_dir, tool) = tool("all-schedules", CAPS);
+    let later = json!({"prompt": "Probe.", "cron": "0 3 * * 1", "recurring": true});
+    ask_in(
+        &tool,
+        "link:2dc81ee7a5018b24689f2de5ba0a9a08",
+        "schedule",
+        later,
+        0,
+    );
+    let line = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+        "name": "schedules", "arguments": {}, "_meta": {"link.local/all": true}}});
+    let all = answer(&tool, &line.to_string()).unwrap()["result"].clone();
+    assert_eq!(
+        all["structuredContent"]["jobs"].as_array().unwrap().len(),
+        1,
+        "{all}"
+    );
 }
 
 /// `schedule` is CronCreate's shape: recurring by default, keeping its
@@ -948,25 +702,82 @@ fn a_schedule_recurs_unless_it_says_once() {
     assert!(job.due > now() && job.due <= now() + 60);
 }
 
-/// A subagent's description, as Agent's, is what `list` shows of it.
 #[test]
-fn a_subagents_description_is_listed() {
-    let (_dir, tool) = tool("described", CAPS);
-    let started = ask(
-        &tool,
-        "task",
-        json!({"description": "Find sources", "prompt": "Find three sources on tides."}),
-        0,
-    );
-    assert_ne!(started["isError"], true, "{started}");
-    let listed = &ask(&tool, "list", json!({}), 0)["structuredContent"]["jobs"][0];
-    assert_eq!(listed["description"], "Find sources", "{listed}");
-    let long = "x".repeat(limits().description_max + 1);
-    let refused = ask(
-        &tool,
-        "task",
-        json!({"description": long, "prompt": "Go."}),
-        0,
-    );
-    assert_eq!(refused["isError"], true, "{refused}");
+fn a_cut_message_ends_in_an_ellipsis_and_a_whole_one_does_not() {
+    let most = limits().listed_text_max;
+    let whole = "a".repeat(most);
+    assert_eq!(listed_text(&whole), whole);
+    let longer = format!("{whole}b");
+    assert_eq!(listed_text(&longer), format!("{whole}…"));
+}
+
+/// A schedule's own zone decides its first and later firings and is how
+/// its `next` reads: 08:00 in Lisbon is 07:00 UTC in summer and 08:00 in
+/// winter, a zone this machine doesn't know is refused naming it, and a
+/// recurring job moved on after firing keeps its zone.
+#[test]
+fn a_schedule_fires_and_reads_in_its_own_zone() {
+    let (_dir, tool) = tool("schedule-zone", CAPS);
+    let at = |text: &str| text.parse::<jiff::Timestamp>().unwrap().as_second() as u64;
+    let make = |zone: &str, cron: &str| {
+        let made = ask(
+            &tool,
+            "schedule",
+            json!({"prompt": "Check in.", "cron": cron, "zone": zone}),
+            0,
+        );
+        assert_eq!(made["isError"], Value::Null, "{made}");
+        made["structuredContent"].clone()
+    };
+    let summer = make("Europe/Lisbon", "0 8 15 7 *");
+    let winter = make("Europe/Lisbon", "0 8 15 1 *");
+    let new_york = make("America/New_York", "0 8 15 7 *");
+    for (made, zone, wall) in [
+        (&summer, "Europe/Lisbon", "-07-15T08:00:00+01:00"),
+        (&winter, "Europe/Lisbon", "-01-15T08:00:00+00:00"),
+        (&new_york, "America/New_York", "-07-15T08:00:00-04:00"),
+    ] {
+        assert_eq!(made["zone"], zone, "{made}");
+        let next = made["next"].as_str().unwrap();
+        assert!(next.ends_with(wall), "{next}");
+        // The listing says the same.
+        let listed = ask(&tool, "schedules", json!({}), 0);
+        let jobs = listed["structuredContent"]["jobs"].as_array().unwrap();
+        let job = jobs.iter().find(|job| job["id"] == made["id"]).unwrap();
+        assert_eq!(job["next"], made["next"], "{job}");
+        assert_eq!(job["zone"], zone, "{job}");
+    }
+    // The instant is the zone's: 08:00 in Lisbon in July is 07:00 UTC.
+    let job = tool.store.get(summer["id"].as_str().unwrap()).unwrap();
+    assert_eq!(job.zone.as_deref(), Some("Europe/Lisbon"));
+    assert_eq!(job.due % 86_400, 7 * 3600);
+    assert!(job.due > at("2026-01-01T00:00:00Z"));
+
+    // A recurring job keeps its zone when it moves on across the clocks'
+    // change: 08:00 in New York before and after (13:00 UTC, then 12:00).
+    let daily = make("Europe/Lisbon", "0 8 * * *");
+    let mut job = tool.store.get(daily["id"].as_str().unwrap()).unwrap();
+    job.zone = Some("America/New_York".into());
+    let moved = job.moved_on(at("2027-03-13T14:00:00Z")).unwrap();
+    assert_eq!(moved.zone.as_deref(), Some("America/New_York"));
+    assert_eq!(moved.due, at("2027-03-14T12:00:00Z"));
+    let moved = moved.moved_on(moved.due).unwrap();
+    assert_eq!(moved.due, at("2027-03-15T12:00:00Z"));
+
+    // A zone nobody has is refused by name, and nothing is made.
+    let before = tool.store.jobs().len();
+    for zone in ["Mars/Olympus", "../etc/passwd", ""] {
+        let refused = ask(
+            &tool,
+            "schedule",
+            json!({"prompt": "Nope.", "cron": "0 8 * * *", "zone": zone}),
+            0,
+        );
+        assert_eq!(refused["isError"], true, "{zone:?}: {refused}");
+        assert!(
+            refused.to_string().contains("isn't a time zone"),
+            "{refused}"
+        );
+    }
+    assert_eq!(tool.store.jobs().len(), before);
 }

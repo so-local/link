@@ -63,9 +63,15 @@ impl World {
         }
     }
 
-    #[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
     fn lnk(&self, args: &[&str]) -> Output {
-        Command::new(common::harness(&self.bin))
+        self.command(args).output().unwrap()
+    }
+
+    /// `lnk agent <args>` with no terminal, not yet run.
+    #[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(common::harness(&self.bin));
+        command
             .args(args)
             .env_clear()
             .env("HOME", &self.home)
@@ -78,9 +84,8 @@ impl World {
             .env("LNK_SERVICES", "off")
             .envs(link_test_kit::keychain::isolated(&self.home))
             .env("ANTHROPIC_API_KEY", "sk-ant-test-key")
-            .stdin(Stdio::null())
-            .output()
-            .unwrap()
+            .stdin(Stdio::null());
+        command
     }
 
     /// An agent of this team fixture, with a block held for its whole
@@ -433,10 +438,59 @@ fn a_team_is_made_changed_and_reached_as_granted() {
     ok(&world.lnk(&["team", "show", "press"]));
     ok(&world.lnk(&["team", "add", "press", "--member", "scout"]));
 
-    // Deleted: its members' grants go, its folder stays.
-    ok(&world.lnk(&["team", "delete", "press", "--yes"]));
+    // Deleted: its members' grants go, and its folder is put aside where
+    // the command says, never left where the team's name is taken.
+    let deleted = ok(&world.lnk(&["team", "delete", "press", "--yes"]));
     assert!(world.config("press.toml").is_empty());
     assert!(!read(&world.home.join("Link/Safe/Agents/scout/sandbox.toml")).contains("press"));
+    assert!(!world.teams().join("press").exists(), "{deleted}");
+    assert!(deleted.contains("team-press-"), "{deleted}");
+    let aside = std::fs::read_dir(world.home.join(".lnk/data/agents/move"))
+        .unwrap()
+        .flatten()
+        .find(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("team-press-")
+        })
+        .unwrap_or_else(|| panic!("{deleted}"));
+    assert!(aside.path().join("shared").is_dir());
+}
+
+/// A delete that can't ask refuses at once, naming `--yes`, though
+/// another team command holds the teams' lock: it never queues behind it.
+#[test]
+fn a_delete_that_cannot_ask_refuses_while_the_teams_lock_is_held() {
+    let world = World::new("delete-locked");
+    world.add("scout");
+    ok(&world.lnk(&["team", "create", "press", "--with", "scout"]));
+    let runtime = link_test_kit::env::runtime(&world.home)
+        .join(&link_files::layout::LAYOUT.runtime_root.folder);
+    let teams = link_files::layout::Home::TeamSpecs.at(&world.home.join("Link"));
+    let lock = link_files::lock_path_in(&runtime, &teams.join("control")).unwrap();
+    std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    let held = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock)
+        .unwrap();
+    held.lock().unwrap();
+    let mut child = world
+        .command(&["team", "delete", "press"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    link_test_kit::wait::exited(
+        "the refusal",
+        &mut child,
+        std::time::Duration::from_secs(20),
+    );
+    let mut said = String::new();
+    std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut said).unwrap();
+    assert!(said.contains("team delete press --yes"), "{said}");
     assert!(world.teams().join("press/shared").is_dir());
 }
 

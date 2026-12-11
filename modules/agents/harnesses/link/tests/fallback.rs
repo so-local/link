@@ -341,6 +341,62 @@ async fn without_a_fallback_an_off_model_fails_the_turn_as_before() {
     );
 }
 
+/// A turn that failed leaves its message answered by the failure: the
+/// next message, once the model answers again, is asked alone, the
+/// failed one before it with the failure after it, so the model answers
+/// the message sent, never the one whose turn failed.
+#[tokio::test]
+async fn the_message_after_a_failed_turn_is_answered_on_its_own() {
+    let port = off_port().await;
+    let root = TempDir::new("fallback-failed-then");
+    let (home, files) = (root.join("home"), root.join("files"));
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&files).unwrap();
+    let agent = Agent::with_identity("main", "aaaaaaaaaaa1", "alice@box").unwrap();
+    let mut agents = Agents::default();
+    agents.add(agent.clone(), home, common::flat(files));
+    let store = Arc::new(Files::new(agents.clone()));
+    let config = |model| Config {
+        model,
+        ..Config::default()
+    };
+    store
+        .set_config(&agent, &config(local("qwen3", port)))
+        .unwrap();
+    let harness = Harness::new(agents, store.clone()).unwrap();
+    let thread = Thread::new("telegram:42").unwrap();
+    let (pieces, _received) = tokio::sync::mpsc::channel::<String>(64);
+    harness
+        .ask(&agent, &thread, Event::user("Say one."), pieces, None)
+        .await
+        .unwrap_err();
+    // The model fixed (`lnk agent model set`): the next message.
+    let (fixed, asked) = model("Two.").await;
+    store
+        .set_config(&agent, &config(local("qwen3", fixed)))
+        .unwrap();
+    let (pieces, _received) = tokio::sync::mpsc::channel::<String>(64);
+    let answered = harness
+        .ask(&agent, &thread, Event::user("Say two."), pieces, None)
+        .await
+        .unwrap();
+    let Asked::Answered(answer) = answered else {
+        panic!("the next message was steered: {answered:?}");
+    };
+    assert_eq!(answer.text, "Two.");
+    let sent = asked.lock().unwrap()[0]["messages"].clone();
+    let messages = sent.as_array().unwrap();
+    let last = messages.last().unwrap();
+    assert_eq!(last["role"], "user", "{sent:#}");
+    let last = last["content"].to_string();
+    assert!(
+        last.contains("Say two.") && !last.contains("Say one."),
+        "the failed message is asked again with the next: {sent:#}"
+    );
+    // The failed message is still there, before the next, for context.
+    assert!(sent.to_string().contains("Say one."), "{sent:#}");
+}
+
 /// Its spec turning the fallback off (`[model] fallback = false`): an
 /// off model fails the turn, as with none, and the fallback is never
 /// asked.

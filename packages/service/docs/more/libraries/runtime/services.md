@@ -65,6 +65,17 @@ A guest supervisor and worker enter through the program's hidden `guest-service`
 on Linux. `stop` stops the service and removes it, so it doesn't start
 at login.
 
+### `start_at_boot` and `forget_at_boot`
+
+`start_at_boot` writes and enables a one-shot user unit that runs its job
+each time the user's systemd starts (a boot with lingering on, or a
+login), never at once: what a program does beside its service that a
+boot clears, such as the runtime folder's sockets and files, is done
+again. systemd reads it at the next reload. `forget_at_boot` disables
+it and removes its file without stopping it, since what it runs may be
+what calls it. On macOS, for a guest's driver, and for a user with no
+systemd of their own, neither does anything.
+
 ### `stop_before_start` and `reload`
 
 `stop_before_start` stops one, leaving systemd's reload to the `start`

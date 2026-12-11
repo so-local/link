@@ -126,3 +126,13 @@ export const motionConstants = {
   // A field fades in over revealTime ms once it has its real size.
   revealTime: 500,
 } as const;
+
+// Start Me's picture, the readymade agent drawn in the agents' one
+// picture style: the sunflower's head on Start Me's sky blue, with the
+// style's soft shadow in its shade, on a square of `size` units, the
+// drawing shrunk to `drawing` of its size around the square's middle, as
+// every readymade agent's is.
+export const pictureConstants = {
+  size: 512, drawing: .8, sky: "#7DB8E8", shade: "#2F6A9C", shadowOpacity: .45,
+  headRadius: 150, headY: 236, shadowY: 420, shadowWidth: 110, shadowHeight: 16,
+} as const;

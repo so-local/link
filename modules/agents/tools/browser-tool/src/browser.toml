@@ -154,6 +154,13 @@ challenges_kept = 256
 # What Chromium writes on the line that says why it stopped, which a
 # startup failure names before a crash's stack and registers bury it.
 causes = ["FATAL:", "Check failed", "Received signal", "ERROR:"]
+
+# What Link's sandbox writes refusing a program the browser started, and
+# the fix it ends with. The browser's sandbox is the tool's own, which an
+# agent's `[commands] allow` never reaches, so a startup failure drops
+# that fix and names the browser's program setting instead.
+refused = "lnk sandbox: refused "
+refused_fix = ": add it to [commands] allow"
 idle_ms = 1800000
 
 # Where browsers keep your own profiles, under your home: never one for

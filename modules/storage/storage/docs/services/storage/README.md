@@ -46,6 +46,8 @@ lnk storage list --tree --level 2
 Restore matching files from the cheapest cloud and verify them. The guide
 covers [selecting files](guide.md#get-files-back) and [safely removing a
 local copy](guide.md#free-up-space) after your backups are checked.
+`lnk storage clean` deletes your local copy of files only where every
+cloud holds a checked copy of them, and `lnk storage pull` brings them back.
 
 ```sh
 lnk storage pull 'photos/2019/**/*.jpg'

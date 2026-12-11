@@ -157,7 +157,7 @@ It is always offered. It changes state (`readOnlyHint` false), may overwrite or 
 
 ## `screenshot`
 
-See the desktop: an image of all of it. Its pixels are the [x, y] coordinates click, scroll and drag take.
+See the desktop: an image of all of it. Its pixels are the [x, y] coordinates click, scroll and drag take. A program your run tool starts shows here, a browser on a page you built or a server you started among them. Start a browser with `--no-sandbox`: Chromium's own sandbox can't start inside Link's.
 
 It is always offered. It only reads (`readOnlyHint` true). It stays on the machine (`openWorldHint` false). It takes no arguments.
 
@@ -165,7 +165,7 @@ It is always offered. It only reads (`readOnlyHint` true). It stays on the machi
 ```json
 {
   "name": "screenshot",
-  "description": "See the desktop: an image of all of it. Its pixels are the [x, y] coordinates click, scroll and drag take.",
+  "description": "See the desktop: an image of all of it. Its pixels are the [x, y] coordinates click, scroll and drag take. A program your run tool starts shows here, a browser on a page you built or a server you started among them. Start a browser with `--no-sandbox`: Chromium's own sandbox can't start inside Link's.",
   "inputSchema": {
     "additionalProperties": false,
     "properties": {},

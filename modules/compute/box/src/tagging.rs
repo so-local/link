@@ -3,7 +3,7 @@
 
 use super::*;
 use link_box::said::{Asks, usage};
-use link_format::{Question, Refuser, Table};
+use link_format::{Question, Refuser, Sentence, Table};
 
 /// A tag, `KEY=VALUE`.
 fn split(text: &str) -> anyhow::Result<(&str, &str)> {
@@ -208,6 +208,14 @@ pub(super) fn delete_id(
             sentence!("Didn't delete {}.", Value::from(id.to_string())),
         )));
     }
+    // The boxes this computer keeps for it, asked after as any deleted box
+    // is: what other modules gave each (an agent's note, a key to their
+    // storage) is taken back by them.
+    let kept: Vec<Machine> = Boxes::load()?
+        .boxes
+        .into_iter()
+        .filter(|b| b.account == cloud_name && b.id == id)
+        .collect();
     let account = account(cloud_name)?;
     cloud::call(
         &account.kind.clone(),
@@ -224,6 +232,9 @@ pub(super) fn delete_id(
             .boxes
             .retain(|b| !(b.account == cloud_name && b.id == id));
     })?;
+    for stay in kept.iter().flat_map(released) {
+        out.block(Report::warning(Sentence::adopt(&stay)));
+    }
     Ok(Done::success(sentence!(
         "Deleted the machine {}.",
         Value::from(id.to_string())

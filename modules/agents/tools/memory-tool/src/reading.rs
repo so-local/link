@@ -9,7 +9,8 @@ impl Reader {
     /// path though never indexed ([`tree::Files`]): its lines from `from` (the first
     /// is 1), `lines` of them or all, and no more than `tokens` of them.
     /// Whole lines, at least one: a longer line is cut at `tokens`, and
-    /// says so (`cut`). Where it stopped early, `next`.
+    /// says so (`cut`). Where it stopped early, `next`. A document whose
+    /// text memory hasn't read is refused with why, as status names it.
     pub fn read(
         &self,
         path: &str,
@@ -34,6 +35,17 @@ impl Reader {
             )
             .optional()?;
         if let Some((id, kind, title)) = found {
+            // Known by its name only: its notice, never its file's bytes,
+            // which in a PDF can hold words memory never read.
+            let unread: Option<String> = self
+                .db
+                .query_row("SELECT why FROM unread WHERE path = ?1", [path], |row| {
+                    row.get(0)
+                })
+                .optional()?;
+            if let Some(why) = unread {
+                bail!(crate::reader::name_only(path, &why));
+            }
             // Read, so its passages are embedded sooner.
             self.common.semantic.was_read(id);
             let most = crate::limits::limits().source_max_bytes.max(

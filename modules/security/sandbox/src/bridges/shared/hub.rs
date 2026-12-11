@@ -143,7 +143,9 @@ impl Hub {
 
 /// `lnk sandbox mcp-shared <name> <key>`: tool `name`'s hub, as it's
 /// defined with that key ([`key`]), for as long as a session uses it;
-/// nothing when another hub already runs it.
+/// nothing when another hub already runs it. With no session open, it
+/// ends after `idle`, or at once once `keys`, having bound an agent
+/// while it ran, binds no one: the last agent it served stopped.
 #[expect(
     clippy::disallowed_methods,
     reason = "polls its lock and idleness, and rests after a failed accept"
@@ -154,6 +156,7 @@ pub fn serve(
     name: &str,
     defined: &str,
     idle: Duration,
+    keys: Option<link_sandbox_binding::Keyring>,
 ) -> anyhow::Result<()> {
     let tool = crate::bridges::tools::load(dir, name)?;
     anyhow::ensure!(tool.shared, "tool {name} isn't shared: its proxy runs it");
@@ -221,10 +224,14 @@ pub fn serve(
     let watching = hub.clone();
     let idle_socket = socket.clone();
     std::thread::spawn(move || {
+        let mut served_an_agent = false;
         loop {
             std::thread::sleep(Duration::from_millis(200).min(idle));
             let since = watching.idle_since.lock().ok().and_then(|s| *s);
-            if since.is_some_and(|since| since.elapsed() >= idle) {
+            let bound = keys.as_ref().map(|keys| !keys.binds_no_one());
+            served_an_agent |= bound == Some(true);
+            let unbound = served_an_agent && bound == Some(false);
+            if since.is_some_and(|since| unbound || since.elapsed() >= idle) {
                 let _ = std::fs::remove_file(&idle_socket);
                 let _ = stop.send(());
                 return;
@@ -310,7 +317,11 @@ type Output = BufReader<std::process::ChildStdout>;
 
 /// `tool`'s server, started and initialized once.
 fn start_server(tool: &Tool) -> anyhow::Result<(Server, Hub, Output)> {
-    let mut command = crate::bridges::tools::server(tool);
+    // The owner's network the proxy that started it was handed, carried.
+    let mut command = crate::bridges::tools::server(
+        tool,
+        &link_sandbox_contract::owner_network::OwnerNetwork::here(),
+    );
     link_secretive::process::ends_with_parent(&mut command, libc::SIGKILL);
     let mut child = Server(
         command

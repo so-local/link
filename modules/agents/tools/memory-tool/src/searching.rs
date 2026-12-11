@@ -197,13 +197,13 @@ impl Reader {
         // A word no passage holds is no rarer word to rank by.
         let rarer = holding.iter().any(|n| *n > 0 && !common(*n));
         let mut any = Vec::new();
+        let asked: Vec<String> = terms
+            .iter()
+            .zip(&holding)
+            .filter(|(_, n)| !rarer || !common(**n))
+            .map(|(term, _)| term.clone())
+            .collect();
         if found_every.len() < RANKED && terms.len() > 1 && !stopped {
-            let asked: Vec<String> = terms
-                .iter()
-                .zip(&holding)
-                .filter(|(_, n)| !rarer || !common(**n))
-                .map(|(term, _)| term.clone())
-                .collect();
             let unfound = |document: i64| lets(document) && !found_every.contains(&document);
             let found = words.best(&searcher, &asked, false, &unfound, RANKED, deadline)?;
             scored(&found);
@@ -252,24 +252,39 @@ impl Reader {
                 }
             }
         }
-        // Each group, each document by its best passage, best first.
+        // Each group, each document by its best passage, best first: a
+        // conversation's shown where it last says it as well.
         let mut of = self.db.prepare_cached(
-            "SELECT p.line, d.modified, d.path, d.title
+            "SELECT p.line, d.modified, d.path, d.title, d.kind
              FROM passages p JOIN documents d ON d.id = p.document
              WHERE p.id = ?1 AND d.id = ?2",
         )?;
-        let mut group = |found: Vec<crate::index::words::Found>| -> Result<Vec<_>> {
+        let mut group = |found: Vec<crate::index::words::Found>,
+                         asked: (&[String], bool)|
+         -> Result<Vec<_>> {
             let mut ranked = Vec::with_capacity(found.len());
-            for found in found {
-                let row: Option<(i64, i64, String, String)> = of
+            for mut found in found {
+                let row: Option<(i64, i64, String, String, String)> = of
                     .query_row([found.passage, found.document], |row| {
-                        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                        Ok((
+                            row.get(0)?,
+                            row.get(1)?,
+                            row.get(2)?,
+                            row.get(3)?,
+                            row.get(4)?,
+                        ))
                     })
                     .optional()?;
                 // Gone since Tantivy's searcher was taken.
-                let Some((line, modified, path, title)) = row else {
+                let Some((mut line, modified, path, title, kind)) = row else {
                     continue;
                 };
+                if kind == Kind::Conversation.as_str()
+                    && found.score > 0.0
+                    && let Some((passage, at)) = self.newest_as_well(&searcher, asked, &found)?
+                {
+                    (found.passage, line) = (passage, at);
+                }
                 let ranked_as = Ranked {
                     score: found.score + weigh_title(&title),
                     modified,
@@ -287,8 +302,8 @@ impl Reader {
             by_recency(&mut ranked, |w| &w.3);
             Ok(ranked)
         };
-        let mut ranked = group(every.found)?;
-        let rest = group(any)?;
+        let mut ranked = group(every.found, (terms, true))?;
+        let rest = group(any, (&asked, false))?;
         ranked.extend(rest);
         beyond |= ranked.len() > RANKED;
         ranked.truncate(RANKED);
@@ -297,6 +312,40 @@ impl Reader {
             stopped,
             beyond,
         })
+    }
+
+    /// Of `found`'s document's passages that `asked` (its terms, and
+    /// whether each must match) matches within [`AS_WELL`] of its best,
+    /// the latest, and its line: a conversation only grows, so what it
+    /// says later is what's true now. None when its best is the latest.
+    fn newest_as_well(
+        &self,
+        searcher: &tantivy::Searcher,
+        (terms, every): (&[String], bool),
+        found: &crate::index::words::Found,
+    ) -> Result<Option<(i64, i64)>> {
+        let least = found.score - found.score.abs() * AS_WELL;
+        let words = &self.common.words;
+        let matching = words.matching(searcher, terms, every, found.document, least)?;
+        let mut at = self
+            .db
+            .prepare_cached("SELECT start, line FROM passages WHERE id = ?1 AND document = ?2")?;
+        let mut newest: Option<(i64, i64, i64)> = None;
+        for passage in matching {
+            let row: Option<(i64, i64)> = at
+                .query_row([passage, found.document], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })
+                .optional()?;
+            if let Some((start, line)) = row
+                && newest.is_none_or(|(_, s, _)| start > s)
+            {
+                newest = Some((passage, start, line));
+            }
+        }
+        Ok(newest
+            .filter(|(passage, _, _)| *passage != found.passage)
+            .map(|(passage, _, line)| (passage, line)))
     }
 
     /// The documents `filter` lets through, by their IDs; none when it

@@ -42,6 +42,17 @@ from your terminal, so they run only in a terminal. With no terminal,
 `connect` refuses before anything starts and names `--credential-file`
 and `--machine`, which need no sign-in.
 
+### When gcloud Is Signed In as a Service Account
+
+gcloud may already be signed in as a service account, as after `gcloud
+auth activate-service-account --key-file key.json`. Link acts as a
+service account through its key, and gcloud doesn't hand the key out.
+When `GOOGLE_APPLICATION_CREDENTIALS` names that account's key, the
+variable Google's libraries read it from, `connect` connects with that
+key as `--credential-file` would, says so, and needs no terminal. When
+the variable is unset, or names another account's key or a file that
+isn't a key, `connect` refuses and names `--credential-file`.
+
 ### Link's Own Sign-In Folder
 
 The second sign-in runs in a gcloud settings folder of Link's own
@@ -115,15 +126,34 @@ computer's certificates, and `remove-keys` takes Link's out again. The
 host keys its first boot pinned are kept in its metadata too,
 `lnk-host-keys`.
 
-### Its firewall rules
+### Its Host Keys
+
+It's made with `enable-guest-attributes=TRUE` in its metadata, so
+Google's guest agent on the box publishes its SSH host keys in its guest
+attributes, under `hostkeys/`, one attribute for each key type.
+`hostkeys` reads those keys before the serial console's block, since
+other boot output written to the console can land inside that block. A
+box with no keys kept and none published yet is read from its console.
+
+### Its Firewall Rules
 
 Link makes two firewall rules per project for machines tagged
-`lnk-box`, shared by its boxes and deleted with the last one:
-`lnk-box-ssh` lets SSH in, and `lnk-box-deny` refuses everything else,
-ahead of the default network's own rules, which let in every port from
-inside the network, RDP and ping. Both are declared once, in the cloud
-contract's `ownership/firewall.toml`, which a project's setup also reads
-to make them for journaled launches.
+`lnk-box`, shared by its boxes: `lnk-box-ssh` lets SSH in, and
+`lnk-box-deny` refuses everything else, ahead of the default network's
+own rules, which let in every port from inside the network, RDP and
+ping. Both are declared once, in the cloud contract's
+`ownership/firewall.toml`, which a project's setup also reads to make
+them for journaled launches.
+
+### Firewall Rule Lifetime
+
+Link makes the rules on a project's first launch and never deletes
+them, not even with the project's last box: a launch that found them
+could otherwise start its box after another computer's delete removed
+them, with nothing refusing the network's other ports. With no box
+carrying the tag, the rules match nothing. An owner who wants them gone
+deletes them with `gcloud compute firewall-rules delete lnk-box-ssh
+lnk-box-deny`, and the next box made there outside a job makes them again.
 
 ### A box that ends itself
 
@@ -140,6 +170,14 @@ before the exact VM-deletion grant. Lost replies leave durable cleanup evidence.
 Default-network launches also require the two existing Link firewall rules
 and preserve them during cleanup. The adapter explicitly advertises this
 job-identity capability.
+
+### Its Tunnel
+
+Whoever has `roles/iap.tunnelResourceAccessor` in the project can open
+an IAP tunnel to a box. They still meet the box's SSH, which takes only
+Link's certificates. gcloud's own error output is held, never passed on.
+A tunnel that fails says one line instead: that Google Cloud no longer
+has the instance when it's gone, else gcloud's last line.
 
 ### What it attaches
 
@@ -162,6 +200,23 @@ Only the project's own images are ever used or deleted.
 Bucket labels are Link's labels, and a key reaching only one bucket is
 a service account of its own (`lnk-<...>`) given
 `roles/storage.objectAdmin` on that bucket and nothing else.
+
+### When IAM Doesn't Know an Account
+
+IAM (Identity and Access Management), Google Cloud's service for
+accounts and permissions, can take a moment to know a service account
+it has just made. Until then its key calls answer "Unknown service
+account" or "denied on resource (or it may not exist)". The adapter
+tries the key calls again for about a minute until IAM knows the
+account.
+
+### When a Key Is Revoked Already
+
+IAM also refuses to delete an account deleted already, with the same
+"denied on resource (or it may not exist)". Revoking a key checks the
+project's service accounts when IAM says so. An account the project no
+longer has is revoked already, and an account still listed is a real
+refusal, said as IAM said it.
 
 ## Prices
 

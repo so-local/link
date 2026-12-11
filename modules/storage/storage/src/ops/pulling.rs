@@ -42,13 +42,19 @@ pub fn plan_pull(
             plan.here.push(path.clone());
             continue;
         }
+        // A copy that differs from the file as it was last here is read
+        // only when no copy matches it: it's what the cloud holds, and
+        // it lands only where no file is here or `--replace` says so,
+        // and, unless `--replace`, only while it's as a check last proved
+        // it ([`as_checked`]).
         let best = clouds
             .iter()
             .enumerate()
             .filter_map(|(i, cloud)| {
-                let copy = entry.clouds.get(&cloud.name).filter(|c| !c.differs)?;
+                let copy = entry.clouds.get(&cloud.name)?;
                 let restore = copy.class.as_deref().is_some_and(needs_restore);
-                Some(((restore, cloud.kind.read_order(), i), cloud, restore))
+                let order = (copy.differs, restore, cloud.kind.read_order(), i);
+                Some((order, cloud, restore))
             })
             .min_by_key(|(order, ..)| *order);
         let Some((_, cloud, restore)) = best else {
@@ -102,6 +108,16 @@ pub fn apply_pull(
     }
     let mut reports = Vec::new();
     for (cloud, names) in &plan.restore {
+        let (names, changed) = as_checked(engine, manifest, cloud, names, options)?;
+        if names.is_empty() {
+            reports.push(Checked {
+                cloud: cloud.name.clone(),
+                differs: changed,
+                ..Checked::default()
+            });
+            continue;
+        }
+        let names = &names;
         if let Err(err) = engine.restore(cloud, names) {
             crate::said::warn(
                 link_format::sentence!("Restoring files in {} didn't work.", cloud.name.as_str()),
@@ -112,18 +128,73 @@ pub fn apply_pull(
         let _ = engine.download(cloud, root, names, options);
         let (mut report, absent) = arrived(engine, root, manifest, cloud, names)?;
         report.waiting = absent;
+        report.differs.extend(changed);
         reports.push(report);
     }
     for (cloud, names) in &plan.download {
-        let failed = engine.download(cloud, root, names, options).err();
-        let (mut report, absent) = arrived(engine, root, manifest, cloud, names)?;
+        let (names, changed) = as_checked(engine, manifest, cloud, names, options)?;
+        let failed = match names.is_empty() {
+            true => None,
+            false => engine.download(cloud, root, &names, options).err(),
+        };
+        let (mut report, absent) = arrived(engine, root, manifest, cloud, &names)?;
         report.failed = failed.map(|e| e.to_string());
         for name in absent {
             report.errors.push((name, "didn't arrive".to_string()));
         }
+        report.differs.extend(changed);
         reports.push(report);
     }
     Ok(reports)
+}
+
+/// Of `names` in `cloud`, those whose copy is as it was when a check last
+/// proved it, and those written again since behind Link's back: those
+/// aren't what was pushed, so they're never pulled as good, only taken
+/// as they are with `replace`, and recorded as differing. A copy no check
+/// kept a stamp of is taken as its cloud has it.
+fn as_checked(
+    engine: &dyn Engine,
+    manifest: &mut Manifest,
+    cloud: &Cloud,
+    names: &[String],
+    options: &Download,
+) -> anyhow::Result<(Vec<String>, Vec<String>)> {
+    let kept = |name: &String| {
+        manifest
+            .files
+            .get(name)
+            .and_then(|entry| entry.clouds.get(&cloud.name))
+            .and_then(|copy| copy.stamp.clone())
+    };
+    let stamped: Vec<String> = names
+        .iter()
+        .filter(|n| kept(n).is_some())
+        .cloned()
+        .collect();
+    if options.replace || stamped.is_empty() {
+        return Ok((names.to_vec(), Vec::new()));
+    }
+    let now = engine.stamps(cloud, &stamped)?;
+    let (mut good, mut changed) = (Vec::new(), Vec::new());
+    for name in names {
+        match (kept(name), now.get(name)) {
+            (Some(then), Some(now)) if then != *now => changed.push(name.clone()),
+            _ => good.push(name.clone()),
+        }
+    }
+    for name in &changed {
+        if let Some(copy) = manifest
+            .files
+            .get_mut(name)
+            .and_then(|entry| entry.clouds.get_mut(&cloud.name))
+        {
+            copy.differs = true;
+            copy.checked = None;
+            copy.proven = None;
+        }
+    }
+    Ok((good, changed))
 }
 
 /// Checks which of `names` are here now against `cloud`, and which
@@ -151,8 +222,7 @@ fn arrived(
     locals.sort_by(|a, b| a.path.cmp(&b.path));
     let present: Vec<String> = locals.iter().map(|l| l.path.clone()).collect();
     let results = engine.check(cloud, root, &present, Proof::Checksum)?;
-    Ok((
-        record(manifest, &cloud.name, &locals, &results, None),
-        absent,
-    ))
+    let checked = record(manifest, &cloud.name, &locals, &results, None);
+    stamp(engine, manifest, cloud, &checked.same);
+    Ok((checked, absent))
 }

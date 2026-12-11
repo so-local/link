@@ -37,11 +37,15 @@ Each agent's folder in `Hidden::AgentHomes` holds its harnesses' homes, one each
 
 ### Installed Programs
 
-`exec_in(location, home)` selects an adapter's program tree. Link hands the adapter `LNK_EXEC_DIR`, first naming its private runtime staging and then a published directory under `exec/harnesses/<harness>/<agent>/<adapter hash>` (`harness_exec(harness)`). A relative or traversing handoff is refused. This value grants no access. Link supplies the sandbox's read-only grant independently.
+`exec_in(location, home)` selects an adapter's program tree. Link hands the adapter `LNK_EXEC_DIR`, first naming its private staging in `Hidden::ProgramStaging` and then a published directory under `exec/harnesses/<harness>/<agent>/<adapter hash>` (`harness_exec(harness)`). A relative or traversing handoff is refused. This value grants no access. Link supplies the sandbox's read-only grant independently.
 
 ### Publication
 
-An installer writes its own staging while it runs. After it exits, Link copies its output through directory handles, relocates staged paths and publishes a complete tree. Copying follows no source link. An adapter version has its own tree, so publishing another leaves running agents' programs in place. A run never receives write access to installed programs.
+An installer writes its own staging while it runs, on disk in `data/agents/program-staging`, never in the runtime folder: a harness's install is a gigabyte or more, and Linux's runtime folder is a tmpfs of a tenth of memory. The staging is named by its target and made under that target's lock, so what a stopped install left is removed before the next.
+
+#### After the Installer Exits
+
+Once the installer exits, Link copies its output through directory handles, relocates staged paths and publishes a complete tree, then removes the staging, whether the install succeeded or failed. Copying follows no source link. An adapter version has its own tree, so publishing another leaves running agents' programs in place. A run never receives write access to installed programs.
 
 ### Memory Runtime
 

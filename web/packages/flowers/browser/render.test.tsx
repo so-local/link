@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { renderToString } from "react-dom/server";
+import { readFileSync } from "node:fs";
 import { FlowerBackground, FlowerSvg } from "./index";
+import { startMePicture, startMePicturePath } from "./picture-file";
 
 test("both components prerender as vector artwork with no editor or raster assets", () => {
   const html = renderToString(<><FlowerSvg title="Sunflower" /><FlowerBackground fixed={false} /></>);
@@ -20,4 +22,11 @@ test("multiple instances have self-contained definitions and honor count and col
   for (const [, target] of html.matchAll(/(?:href="#|url\(#)([^"\)]+)/g)) assert.ok(ids.includes(target), target);
   assert.equal((html.match(/data-plant=""/g) ?? []).length, 9);
   assert.ok(html.includes('fill="#112233"'));
+});
+
+test("Start Me's picture in its agent's folder is the sunflower's head (npm run picture writes it)", () => {
+  const svg = startMePicture();
+  assert.equal(readFileSync(startMePicturePath, "utf8"), svg);
+  assert.ok(svg.length < 4096, `${svg.length} bytes`);
+  assert.ok(!/<(text|style|image|script|filter)\b/.test(svg));
 });

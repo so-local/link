@@ -9,8 +9,9 @@
 # so-local/link-releases repo. Signed public releases run only in the
 # canonical source repository: QA mirrors and forks never enter the
 # signing flow. Link's agents, each folder of agents/readymade/ packed into
-# link-<agent>.tar.gz by the bundle before its seal, go on their own
-# release of so-local/link-agents, with the signed SHA256SUMS.
+# link-<agent>.tar.gz by the bundle before its seal, with each agent's
+# picture (link-<agent>.svg) and their index (agents.json), go on their
+# own release of so-local/link-agents, with the signed SHA256SUMS.
 # Users install with
 #   curl -fsSL https://local.link/install.sh | sh
 # and update with `lnk upgrade`, which installs only signed releases.
@@ -117,13 +118,14 @@ jobs:
             exit 1
           }
           ls -l "$dist"
-          # Readymade agents (link-<agent>.tar.gz) go on their own
+          # Readymade agents (link-<agent>.tar.gz), their pictures
+          # (link-<agent>.svg or .png) and their index (agents.json) go on their own
           # repository with the signed sums that prove them; Link's
           # programs (lnk-*) and the rest go on Link's releases.
           agents=() programs=()
           for file in "$dist"/*; do
             case ${file##*/} in
-              link-*.tar.gz) agents+=("$file") ;;
+              link-*.tar.gz | link-*.svg | link-*.png | agents.json) agents+=("$file") ;;
               *) programs+=("$file") ;;
             esac
           done

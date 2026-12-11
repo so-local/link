@@ -272,12 +272,13 @@ esac
     let data = here.join(".lnk/data/agents/main");
     assert!(data.join("chats/link-main/events.jsonl").is_file());
     assert!(!data.join(".profile").exists());
-    // One bucket command did the bucket's part: finding, asking the
-    // password (on the terminal it inherits), adopting, pulling.
+    // Its buckets' labels named its ID, so it was here by it before its
+    // files came; then one bucket command did the bucket's part: finding,
+    // asking the password (on the terminal it inherits), adopting, pulling.
     assert_eq!(
         std::fs::read_to_string(world.root.join("restored")).unwrap(),
         format!(
-            "storage restore --owner agent:main --folder {}\n",
+            "storage restore --owner agent:{ID} --folder {}\n",
             world.files(here).display()
         )
     );
@@ -293,6 +294,42 @@ esac
     assert!(asked.contains("This replaces what"), "{asked}");
     assert!(asked.contains("--yes"), "{asked}");
     assert!(!world.root.join("pulled").exists());
+}
+
+/// An agent whose bucket holds only its files, pushed with `lnk storage
+/// push` and never backed up, can't come back whole: the restore says its
+/// files came back and where, and that the agent itself comes back only
+/// from what `lnk agent backup` saves, never only that it found no backup
+/// of its harness (`restore-files-only-names-what-comes-back`).
+#[test]
+fn a_bucket_of_files_alone_gives_back_its_files_and_says_so() {
+    let world = World::new("restore-files");
+    world.mark("files-only");
+    let mut restore = world
+        .lnk_agent_command(&["restore", "main", "--no-start"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(&mut restore.stdin.take().unwrap(), b"the saved password\n").unwrap();
+    let restored = restore.wait_with_output().unwrap();
+    let said = crate::moving::text(&restored);
+    assert!(!restored.status.success(), "{said}");
+    let files = world.files(&world.here);
+    assert!(
+        said.contains(&format!("Its files came back to {}", files.display())),
+        "{said}"
+    );
+    assert!(said.contains("lnk agent backup"), "{said}");
+    assert!(
+        !said.contains("restoring takes the backup of a harness"),
+        "{said}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(files.join("notes.txt")).unwrap(),
+        "pulled\n"
+    );
 }
 
 /// An agent here goes back to what its harness knew at its last backup:

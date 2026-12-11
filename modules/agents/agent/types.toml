@@ -144,6 +144,8 @@ examples = ["link"]
 type = "object"
 description = "The model, and how it's asked."
 additionalProperties = false
+# `--model anthropic/claude-haiku-5-5` is `--model.default anthropic/claude-haiku-5-5`.
+x-link-shorthand = "default"
 properties.thinking = "model.thinking"
 properties.anthropic = "agent-provider-model"
 properties.openai = "agent-provider-model"
@@ -920,9 +922,10 @@ type = "array"
 description = """
 Web's: the only hosts it fetches, as `[internet] hosts` names them: a
 name (`docs.rs`), `*.` and a name for every name under it, or an
-address; each redirect is held to them too. Left out, it fetches any
-public host, as Link's specification leaves it. Link Harness sends it with each
-call.
+address; each redirect is held to them too. `"*"` alone, or left out, is
+any public host, as Link's specification leaves it, so
+`--tool.web.hosts '*'` widens a narrowed list back. Link Harness sends it
+with each call.
 """
 items = { type = "string" }
 examples = [["docs.rs", "*.wikipedia.org"]]
@@ -1156,8 +1159,11 @@ examples = ["chat:slack:C0TEAM"]
 type = "object"
 description = """
 A team's file: its head (`[access]` among it), its roster and its
-shared settings, the opinions
-every member shares in `[settings.agent]`.
+shared settings, the opinions every member shares in `[settings.agent]`.
+
+A team Local Link makes, such as Newsroom, or one a friend shared,
+comes as an archive file: `lnk archive import <file>` brings it in, and
+`lnk agent team start <team>` starts it.
 """
 x-link-spec = { kind = "team" }
 x-link-checks = ["team"]

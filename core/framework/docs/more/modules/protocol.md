@@ -255,7 +255,7 @@ messages.
 
 <!-- json: link_core::uninstall::Kept -->
 ```json
-{"parts": [{"name": "example", "about": "saved settings", "paths": [], "keys": [], "first": "", "secrets": [], "credentials": []}], "stops": "", "stays": ""}
+{"parts": [{"name": "example", "about": "saved settings", "paths": [], "keys": [], "first": "", "secrets": [], "credentials": []}], "stops": "", "stays": "", "running": [{"what": "Your agent main", "restart": ["agent", "restart", "--agent", "main"]}]}
 ```
 
 ### Each part
@@ -266,6 +266,9 @@ explains how to keep a copy. `secrets` selects paths containing private
 state; omission means all paths. `credentials` contains `Held` entries
 with `what`, optional `of`, `kept` and `may`, never secret values.
 `stops` explains what stops, and `stays` what remains elsewhere.
+`running` lists what runs the module's program now, each a subject for
+a sentence (`what`) and the words after `lnk` of the command that starts
+it again (`restart`).
 
 ### `lnk uninstall --parts --json`
 
@@ -277,6 +280,15 @@ for a module that only stops services. A test runs each built module
 and holds the declaration to its answer. Interactive removal merges
 parts with one name; `rest` is data no module claims. A module that
 does not answer has no declared state or services.
+
+### What Runs After an Upgrade
+
+`lnk upgrade` asks each module it put in place whose `module.toml` has
+a `[removal]` table for its `running`, once the new programs are in
+place. Each entry still runs the program the upgrade replaced, so the
+upgrade names it with its `restart` command, as `Your agent main still
+runs the earlier release's programs: lnk agent restart --agent main
+starts it on the new ones.` A module that doesn't answer names nothing.
 
 ### `uninstall [--delete <part>]...`
 

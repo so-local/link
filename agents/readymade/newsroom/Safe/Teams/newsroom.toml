@@ -1,0 +1,30 @@
+# Team newsroom: an editor, a reporter, a fact checker and an analyst.
+# Its shared folder holds desk/, which the editor writes, drafts/, which
+# the reporter and the analyst write, checks/, which only the fact
+# checker writes, and briefings/, which only the editor writes, as each
+# member's sandbox file grants. So a story reaches you only through the
+# editor, after its check. Each member's ID here is a placeholder: import
+# gives the team an ID of its own and puts each member's new ID in its place.
+schema = 1
+kind = "team"
+name = "newsroom"
+lead = "editor"
+
+[files]
+shared = "~/Link/Teams/newsroom/shared"
+
+[member.editor]
+id = "editor000000"
+purpose = "Leads the newsroom, keeps your subjects, and publishes each briefing"
+
+[member.reporter]
+id = "reporter0000"
+purpose = "Finds and reads sources, primary ones first, and drafts each story"
+
+[member.fact-checker]
+id = "factcheck000"
+purpose = "Checks every claim against its source, and passes or returns each story"
+
+[member.analyst]
+id = "analyst00000"
+purpose = "Gives a story its history, its numbers, and each side's best case"

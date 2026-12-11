@@ -47,13 +47,35 @@ lifetime total; it does not invent a daily budget or remaining tokens.
 
 ### Failure kinds
 
-A chat that fails says one of four kinds, in Link's own words with what
+A chat that fails says one of five kinds, in Link's own words with what
 shows or fixes it. `unreached` means nothing answered, such as a local
 runtime that isn't running. `too_long` means the prompt is past the
-model's window, `overloaded` that the model answered 429 or a 5xx, and
-`refused` that its provider or runtime turned the request down. The
+model's window, and `overloaded` that the model answered 429 or a 5xx.
+`unauthorized` means a hosted provider answered 401 to the key it was
+sent. `refused` means its provider or runtime turned the request down
+for any other reason. The
 [Link Harness](../../../../../harnesses/link/docs/agents/harnesses/link/guide.md)
 falls back to its second model on the first three.
+
+#### Refused key
+
+A hosted model's `unauthorized` message names whose key was refused and
+the provider's variable, such as `ANTHROPIC_API_KEY`, and ends with the
+one command that hands over the right key. The command is `lnk agent
+model set <model> --agent agent:<id>`, filled in with the agent's model
+and ID. The message never holds a key, and its command runs as written
+once the provider's variable holds the right key.
+
+#### Cut short partway
+
+An answer whose text had begun to stream, then stopped, is cut short,
+never refused: its request was answered. Its kind says what stopped it:
+`overloaded` when its provider failed partway, as Anthropic's
+overloaded error event, `unreached` when the stream dropped, and
+`too_long` when it passed the most an answer may be. Its message starts
+"the answer was cut short", and no fallback answers it again, so nothing
+already said is repeated. A provider's error event before any text is
+`overloaded` when it says the provider is busy, as a 429 would.
 
 #### Refused before the stream
 

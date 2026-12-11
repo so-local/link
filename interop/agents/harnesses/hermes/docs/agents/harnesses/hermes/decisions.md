@@ -8,7 +8,7 @@ page.
 ## Why carry its state over the Agent State Protocol?
 
 Hermes keeps its own sessions and memory files, and its hub reads and
-writes them where Hermes does: its `SessionDB` and its home's files.
+writes them where Hermes does: its storage interface and its home's files.
 Using Hermes’s native interfaces lets imported conversations appear in its session list and continue there. Exact portable records remain available alongside the native projection, with unsupported content retained as described in the [switching guide](guide.md#imported-sessions).
 
 ## When does Hermes get its packages?
@@ -63,6 +63,25 @@ The upstream reproducer runs `hermes gateway run` in a process group where
 detached process anyway. A gateway whose supervisor owns its process group
 should be able to turn the diagnostic off. Remove the substitution when
 the pinned upstream offers that.
+
+### Its Database Guard
+
+The pinned release refuses to open its own `state.db` when it thinks a
+test run started it, and it thinks so when any parent process's arguments
+name a program called `pytest`. Link's sandbox, `bwrap`, is a parent of
+every Hermes process Link runs, and its arguments name the Python
+toolchain's `pytest` it grants. So Hermes refused its own database under
+Link, and a switch off Hermes failed exporting its sessions. Link gives
+every Hermes process it runs `HERMES_STATE_DB_GUARD_BYPASS=1`, the guard's
+own way out for a process that means to open its database.
+
+#### Its Database Guard's Upstream Reproducer
+
+The upstream reproducer runs `hermes sessions list` as a child of a
+process whose arguments include `--ro-bind /usr/bin/pytest /usr/bin/pytest`,
+and finds it refused as a test. A parent naming pytest as a file it binds,
+rather than running pytest, should never count. Remove the variable when
+the pinned upstream checks only what a parent runs.
 
 ### Managed Frontend
 

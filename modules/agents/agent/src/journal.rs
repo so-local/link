@@ -20,9 +20,13 @@ use serde::{Deserialize, Serialize};
 pub enum Step {
     /// The agent made under Link, with the harness it had.
     Agent,
-    /// Import schedules from the managed copy, retaining every omission.
+    /// Import schedules from the managed copy, retaining every omission:
+    /// those of native agent `agent`, where the install's agents share
+    /// them, else the install's own agent's.
     Schedules {
         at: Relative,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
         names: Vec<String>,
         not_carried: Vec<String>,
     },
@@ -46,6 +50,9 @@ pub enum Step {
     /// A service's key of the install's, by its variable: given to the
     /// agent sealed as `variables.toml` says.
     Sealed { name: String },
+    /// A bot's token of the install's, by its variable: taken out of the
+    /// copy, as Link's connection takes the bot from the original.
+    Connection { name: String },
     /// The install's own service, stopped and kept from starting: never
     /// deleted, so clearing starts it again.
     Service {

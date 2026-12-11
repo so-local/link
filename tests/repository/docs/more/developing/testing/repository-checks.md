@@ -105,7 +105,9 @@ are pinned in `readymades.toml`, so [what it comes with changes only
 on purpose](../../../../../../agents/docs/agents/readymade/README.md#choose-an-agent),
 and its folder [carries the repository's license
 files](../../../../../../agents/docs/agents/readymade/README.md#licenses-beside-the-archive),
-byte for byte (`readymades::`).
+byte for byte. Its `archive.toml` [names a listed job, its needs and a
+picture](../../../../../../agents/docs/agents/readymade/README.md#job-needs-and-picture)
+drawn as `readymades.toml`'s `[picture]` says (`readymades::`).
 
 ## Declarations
 

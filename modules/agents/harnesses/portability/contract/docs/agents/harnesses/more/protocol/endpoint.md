@@ -144,6 +144,15 @@ at most 64 characters, no control character
 never who they are. `hops` is how many messages, each sent by an agent
 on its own, led to it.
 
+### A Teammate's `fromName`
+
+Beside an `agent:`, `fromName` is the teammate's name on the team they
+share, lowercase letters, digits and `-`
+(`link_connection_contract::is_name`), which the agent's way in finds in
+its teams: the name a harness shows for the sender and the address a
+reply takes. Any other sender carries no `fromName`
+(`link_connection_contract::is_sender_name`).
+
 ### Scheduler Calls
 
 The scheduler's actions reach a harness in the `task`, `cron`, and

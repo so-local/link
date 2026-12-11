@@ -143,6 +143,7 @@ fn native(name: &str) -> bool {
         ".agents",
         ".git",
         ".gitconfig",
+        ".github",
         ".hermes",
         ".local",
         ".openclaw",

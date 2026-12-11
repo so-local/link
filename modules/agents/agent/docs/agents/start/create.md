@@ -27,6 +27,25 @@ The sandbox keeps each agent out of the others' folders. With one agent,
 commands act on it, and with several you pass `--agent <name>`. The first
 agent is `main`.
 
+### Made on a Box
+
+`lnk agent create writer --on aws-1` runs the create on your box
+`aws-1`, and its questions are asked there. A model provider's API key
+set here in its variable, such as `ANTHROPIC_API_KEY`, goes to the box
+on the create's input, never on a command line there. A create with no
+terminal then asks for no API key. This computer keeps a note of where the agent
+is. Every agent command then reaches it by its name from here, as for
+[an agent you moved](../move/README.md#move-your-agent-to-the-cloud).
+Its summary names the box as the machine it runs on.
+
+### Deleted on a Box
+
+`lnk agent delete writer` here deletes the agent on its box, then this
+computer's note of it. An agent the box no longer has, such as one
+deleted on the box itself, is only forgotten here, and the delete says
+so. `lnk agent list` forgets it too once the box answers without it. A
+box that doesn't answer deletes nothing.
+
 ### Named by ID
 
 Every agent action takes [the agent's ID](#agent-ids), `agent:<id>`, so a name you type is looked up in your
@@ -39,6 +58,28 @@ their IDs.
 
 Each agent has [its own grants](../../tooling/sandbox/permissions/README.md#choose-what-your-agent-can-reach),
 and agents on one harness share only what that harness needs.
+
+## Start From a Readymade Agent
+
+`lnk agent create work --from vibe-coder` makes the agent `work` here from
+one of Local Link's
+[readymade agents](../../../../../../agents/docs/agents/readymade/README.md).
+The command reads that agent's archive from the latest release of Local
+Link's agents and checks it against the release's signed checksum list,
+as [`lnk module add`](../../../../../../docs/more/modules/guide.md#add-or-remove-a-module) checks a module. It then imports the agent under
+your name and starts it.
+
+```sh
+lnk agent create work --from vibe-coder
+```
+
+### Names the Release Holds
+
+A name the release doesn't hold is refused, and the refusal lists every
+agent the release holds. Executive Suite is a team, so `--from` refuses
+it and names the [`lnk archive import`](../../../../../tooling/archive/docs/tooling/archive/README.md#import) command that brings the team in
+whole. An agent made from another is made here, then moved to a box with
+`lnk agent move`.
 
 ## Create on a Hosting Account
 

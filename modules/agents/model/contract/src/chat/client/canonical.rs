@@ -31,17 +31,35 @@ pub async fn answer(
     let mut body = serde_json::to_value(prompt)?;
     body["name"] = json!(target.name);
     let target = link_secretive::Secret::from(format!("{}/chat", target.url));
-    let request = client
-        .secret_url(link_fetch::Method::POST, &target, "model/chat")
-        .json(&body)
-        .limit(LIMIT as u64);
     let start = Instant::now();
-    let mut response = match first {
-        Some(first) => tokio::time::timeout(first, request.stream())
-            .await
-            .map_err(|_| Unreached("no answer in time".into()))?
-            .map_err(request_error)?,
-        None => request.stream().await.map_err(request_error)?,
+    let mut tries = 0;
+    let mut response = loop {
+        let request = client
+            .secret_url(link_fetch::Method::POST, &target, "model/chat")
+            .json(&body)
+            .limit(LIMIT as u64);
+        let sent = match first {
+            Some(first) => {
+                tokio::time::timeout(first.saturating_sub(start.elapsed()), request.stream())
+                    .await
+                    .map_err(|_| Unreached("no answer in time".into()))?
+            }
+            None => request.stream().await,
+        };
+        match sent {
+            Err(error) if bridge_busy(&error) && tries < busy().tries => {
+                tries += 1;
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "backs off before asking a busy bridge again"
+                )]
+                tokio::time::sleep(std::time::Duration::from_millis(
+                    busy().step_ms * u64::from(tries),
+                ))
+                .await;
+            }
+            sent => break sent.map_err(request_error)?,
+        }
     };
     let mut pending = Vec::new();
     let mut total = 0;
@@ -81,17 +99,47 @@ pub async fn answer(
                     let _ = pieces.send(piece).await;
                 }
                 super::super::Stream::Answer { answer } => return Ok(answer),
+                // After its text went out, a failure is the answer cut
+                // short, never one to ask again and repeat what was said.
+                super::super::Stream::Error { kind, message } if !text.is_empty() => {
+                    return Err(CutShort { kind, why: message }.into());
+                }
                 super::super::Stream::Error { kind, message } => {
                     return Err(match kind {
                         Failure::Unreached => Unreached(message).into(),
                         Failure::TooLong => TooLong(message).into(),
                         Failure::Overloaded => Overloaded(message).into(),
+                        Failure::Unauthorized => Unauthorized(message).into(),
                         Failure::Refused => anyhow::anyhow!(message),
                     });
                 }
             }
         }
     }
+}
+
+/// `busy.toml`: how a call the sandbox's bridge answered busy is asked again.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Busy {
+    tries: u32,
+    step_ms: u64,
+}
+
+fn busy() -> &'static Busy {
+    static BUSY: std::sync::LazyLock<Busy> = std::sync::LazyLock::new(|| {
+        toml::from_str(include_str!("busy.toml")).expect("busy.toml is a Busy")
+    });
+    &BUSY
+}
+
+/// Whether `error` is the sandbox's bridge answering busy: a 503 in Link's
+/// sandbox's own words, which it answers only when its bridge did nothing
+/// with the call, so asking again repeats nothing. A provider's own 503
+/// comes inside a 200's stream, never as this.
+fn bridge_busy(error: &link_fetch::Error) -> bool {
+    matches!(error, link_fetch::Error::Failed(refusal)
+        if refusal.status == 503 && refusal.reason().starts_with("Link's sandbox:"))
 }
 
 /// A model/chat call that wasn't answered, by the contract's [`Failure`]
@@ -111,7 +159,7 @@ fn request_error(error: link_fetch::Error) -> anyhow::Error {
                 "{said}; lnk module list shows the modules lnk finds"
             ))
             .into(),
-            Failure::TooLong | Failure::Refused => error.into(),
+            Failure::TooLong | Failure::Unauthorized | Failure::Refused => error.into(),
         },
         _ => error.into(),
     }
@@ -285,5 +333,145 @@ mod tests {
             );
             assert!(error.to_string().contains(said), "{error}");
         }
+    }
+
+    /// A model/chat failure after some text came is the answer cut short,
+    /// whatever its kind: never [`Overloaded`] or [`Unreached`], which a
+    /// fallback would answer again, repeating what was said. Before any
+    /// text, the same failure keeps its kind.
+    #[tokio::test]
+    async fn a_failure_after_text_is_the_answer_cut_short() {
+        let listener = tokio::net::TcpListener::from_std({
+            let listener = link_test_kit::net::Held::loopback().listener();
+            listener.set_nonblocking(true).unwrap();
+            listener
+        })
+        .unwrap();
+        let url = format!("http://{}/capability/model", listener.local_addr().unwrap());
+        let failed = r#"{"event":"error","kind":"overloaded","message":"the model is busy"}"#;
+        let streams = [
+            format!("{{\"event\":\"text\",\"text\":\"Runway is\"}}\n{failed}\n"),
+            format!("{failed}\n"),
+        ];
+        let serving = tokio::spawn(async move {
+            for body in streams {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let (head, mut asked) = link_sandbox_route::http::read_head(&mut stream)
+                    .await
+                    .unwrap();
+                let length = link_sandbox_route::http::RequestHead::parse(&head)
+                    .unwrap()
+                    .length()
+                    .unwrap() as usize;
+                let read = asked.len();
+                asked.resize(length, 0);
+                tokio::io::AsyncReadExt::read_exact(&mut stream, &mut asked[read..])
+                    .await
+                    .unwrap();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        let client = client().unwrap();
+        let chat: Chat =
+            serde_json::from_value(json!({"system":"s","messages":[],"answer":512,"window":8192}))
+                .unwrap();
+        let mut errors = Vec::new();
+        for _ in 0..2 {
+            let (pieces, _kept) = mpsc::channel(8);
+            let (_cancel, cancelled) = watch::channel(false);
+            let target = Target {
+                url: &url,
+                name: None,
+            };
+            let prompt = chat.prompt();
+            let asked = answer(&client, target, &prompt, &pieces, false, cancelled, None);
+            errors.push(asked.await.unwrap_err());
+        }
+        serving.await.unwrap();
+        let cut = errors[0].downcast_ref::<CutShort>().expect("cut short");
+        assert!(matches!(cut.kind, Failure::Overloaded));
+        assert!(!errors[0].is::<Overloaded>(), "{}", errors[0]);
+        assert!(errors[1].is::<Overloaded>(), "{}", errors[1]);
+    }
+
+    /// A chat the sandbox's bridge answers busy, in its own words, did
+    /// nothing, and is asked again until answered; a 503 not in its words
+    /// (a service's own busy) is the provider's overload, said at once.
+    #[tokio::test]
+    async fn a_chat_the_bridge_answers_busy_is_asked_again() {
+        let listener = tokio::net::TcpListener::from_std({
+            let listener = link_test_kit::net::Held::loopback().listener();
+            listener.set_nonblocking(true).unwrap();
+            listener
+        })
+        .unwrap();
+        let url = format!("http://{}/capability/model", listener.local_addr().unwrap());
+        let busy = "Link's sandbox: the model bridge is busy: try again";
+        let answered = r#"{"event":"text","text":"Runway is 14 months"}"#;
+        let replies = [
+            ("503 Service Unavailable", busy.to_string()),
+            ("503 Service Unavailable", busy.to_string()),
+            ("200 OK", format!("{answered}\n")),
+            ("503 Service Unavailable", "busy".to_string()),
+        ];
+        let serving = tokio::spawn(async move {
+            for (status, body) in replies {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let (head, mut asked) = link_sandbox_route::http::read_head(&mut stream)
+                    .await
+                    .unwrap();
+                let length = link_sandbox_route::http::RequestHead::parse(&head)
+                    .unwrap()
+                    .length()
+                    .unwrap() as usize;
+                let read = asked.len();
+                asked.resize(length, 0);
+                tokio::io::AsyncReadExt::read_exact(&mut stream, &mut asked[read..])
+                    .await
+                    .unwrap();
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        let client = client().unwrap();
+        let chat: Chat =
+            serde_json::from_value(json!({"system":"s","messages":[],"answer":512,"window":8192}))
+                .unwrap();
+        let ask = || {
+            let (pieces, kept) = mpsc::channel(8);
+            let (cancel, cancelled) = watch::channel(false);
+            (pieces, kept, cancel, cancelled)
+        };
+        let prompt = chat.prompt();
+        let (pieces, mut kept, _cancel, cancelled) = ask();
+        let target = Target {
+            url: &url,
+            name: None,
+        };
+        let first = answer(&client, target, &prompt, &pieces, false, cancelled, None).await;
+        // The stream ended after its text: what came is the bridge's
+        // answer, not a busy refusal.
+        let said = kept.try_recv().expect("the text after two busy answers");
+        assert!(said.contains("Runway is 14 months"), "{said}");
+        if let Err(err) = &first {
+            assert!(!err.to_string().contains("busy"), "{err}");
+        }
+        let (pieces, _kept, _cancel, cancelled) = ask();
+        let target = Target {
+            url: &url,
+            name: None,
+        };
+        let error = answer(&client, target, &prompt, &pieces, false, cancelled, None)
+            .await
+            .unwrap_err();
+        assert!(error.is::<Overloaded>(), "{error}");
+        serving.await.unwrap();
     }
 }

@@ -92,6 +92,10 @@ pub struct Job {
     /// Every so often, as cron says; none: once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cron: Option<String>,
+    /// The time zone its cron is read in, an IANA name (`Europe/Lisbon`);
+    /// none: the scheduler's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zone: Option<String>,
     /// How many messages led to it.
     #[serde(default)]
     pub hops: u32,
@@ -247,7 +251,12 @@ impl Job {
             .as_ref()
             .map(|p| p.occurrence.clone())
             .or_else(|| self.occurrence.clone());
-        let isolated = self.kind == Kind::Schedule && occurrence.is_some();
+        // A recurring schedule's firings each run in a conversation of
+        // their own, apart from each other, as a schedule a spec planned
+        // does; one the agent made to fire once, a reminder, fires in the
+        // conversation that made it, the owner's chat, where they read it.
+        let recurring = self.portable.is_some() || self.cron.is_some();
+        let isolated = self.kind == Kind::Schedule && occurrence.is_some() && recurring;
         Firing {
             delivery: Some(
                 link_interactions::TransportEventId::new(format!(
@@ -257,7 +266,11 @@ impl Job {
                 ))
                 .expect("source delivery identity"),
             ),
-            occurrence: occurrence.clone(),
+            // A one-time schedule's one firing is a message in the
+            // conversation that made it, as any of its messages is: its
+            // occurrence names work of its own, which only a recurring
+            // schedule's conversation of its own holds.
+            occurrence: occurrence.clone().filter(|_| isolated),
             // A subagent's lineage: the conversation that started it, which
             // is where its answer goes.
             parent: match (self.kind, &self.answer) {
@@ -314,6 +327,7 @@ impl Job {
             },
             due: at,
             cron: None,
+            zone: None,
             hops: self.hops.saturating_add(1),
             created: at,
             tries: 0,
@@ -346,9 +360,11 @@ impl Job {
             job.portable.as_mut()?.occurrence.scheduled_at = due;
             return Some(job);
         }
-        let due = cron::Cron::parse(self.cron.as_deref()?)
-            .ok()?
-            .next_after(at)?;
+        let cron = match self.zone.as_deref() {
+            Some(zone) => cron::Cron::in_zone(self.cron.as_deref()?, zone),
+            None => cron::Cron::parse(self.cron.as_deref()?),
+        };
+        let due = cron.ok()?.next_after(at)?;
         Some(Job {
             due,
             tries: 0,
@@ -498,6 +514,7 @@ mod tests {
             answer: AnswerTo::Chat,
             due,
             cron: None,
+            zone: None,
             hops: 1,
             created: 0,
             tries: 0,

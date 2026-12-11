@@ -39,7 +39,11 @@ account's agent. `lnk agent team-member add` invites that agent, and its owner
 joins, as [Team Members from Other Accounts](team-members/README.md)
 explains.
 
-## Send Messages Between Members
+## Work Together
+
+Members work together through messages to each other, conversations you start with the team, a shared folder, and a shared memory.
+
+### Send Messages Between Members
 
 A member sends another member a message with its scheduler.
 The answer comes back as a message from that agent, never from
@@ -48,14 +52,14 @@ new agent's scheduler is off, so `lnk agent team create` and `lnk agent
 team add` turn it on for a member whose harness says who a message is from, and say so.
 You talk to each member on the member's own connections.
 
-### Know Your Teammates
+#### Know Your Teammates
 
 Each member is told its team at its start: its own name, each teammate's
 name and agent ID, and the folders it may reach. Link Harness says so in
 its prompt. A harness from outside Link reads it in Link's block of its
 instructions file, as [Its Teams](../../../../harnesses/portability/contract/docs/agents/harnesses/more/protocol/settings.md#its-teams) explains.
 
-## Talk to the Team
+### Talk to the Team
 
 Address the team to reach its selected lead, or name a member explicitly.
 The member name belongs to this team and resolves to that agent's permanent
@@ -66,19 +70,19 @@ lnk agent chat send --team research --message "Plan the launch"
 lnk agent chat send --team research --member writer --message "Draft the announcement"
 ```
 
-### Talk to a Hosted Team
+#### Talk to a Hosted Team
 
 Use `research@my-cloud` or add `--cloud my-cloud` for a hosted team.
 The hosting service resolves the current member for every message.
 Owner chat reaches your own agents. Invited agents of another account
 use the existing teammate messaging and their owner's connections.
 
-## Share the Team's Folder
+### Share the Team's Folder
 
 The team's folder is `~/Link/Teams/<team>/shared`. Each member reaches
 only the parts of the folder the member is granted, and no other team's folder.
 
-### Grant Folders Explicitly
+#### Grant Folders Explicitly
 
 Membership alone grants no file access. Each member's `sandbox.toml`
 names the team's folders under `[teams.<team>]`, with separate `read`
@@ -87,7 +91,7 @@ without opening the shared parent or its other children. Local Link refuses a fo
 by both `--write` and `--read`, since writing a folder
 includes reading it.
 
-### Know When Members Restart
+#### Know When Members Restart
 
 A member takes a change at its own start, so a team command
 restarts each running member it changed, once. A changed grant restarts
@@ -95,7 +99,7 @@ only that member, and a new purpose restarts none. A member joining,
 leaving, or taking another name restarts every running member, since
 each scheduler reads whom it may message as it starts.
 
-## Share the Team's Memory
+### Share the Team's Memory
 
 A team can have one memory over its whole folder, which its members
 search on Link Memory. [Team Memory](team-memory/README.md) says how to
@@ -118,6 +122,23 @@ If a member needs a model and no terminal can answer, start gives
 `lnk agent model set <model> --agent <member>` to choose that member's model
 before trying the team again.
 The [Team Specification](../../config/specs/team.md) explains these controls.
+
+#### Start Members Without Asking Each
+
+A member with no model yet starts on the one its own specification names.
+Start asks each question once, such as a provider's key, and every
+member after the first takes that answer.
+
+## Delete a Team
+
+`lnk agent team delete research` asks first, and with no terminal it
+refuses at once, naming `--yes`, however many other team commands run.
+Deleting ends the team's membership and keeps its agents. The team's
+folder, its shared files among them, is put aside in
+`~/.lnk/data/agents/move/team-research-<date>` for as long as a deleted
+agent's files are kept, and the command says where. Nothing of a
+deleted team stays where its name is taken, so [`lnk archive import`](../../../../../tooling/archive/docs/tooling/archive/README.md#import)
+brings the team back under its own name.
 
 ## Inspect or Delete a Hosted Team
 

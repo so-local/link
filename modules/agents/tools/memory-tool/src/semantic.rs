@@ -24,9 +24,7 @@ pub const CHUNK: usize = 1500;
 /// The embedding model `lnk agent memory start link` asks for.
 pub const DEFAULT_MODEL: &str = "qwen3-embedding";
 
-/// What `lnk model serve` exits with when no runtime here serves the
-/// model (`docs/architecture/modules/contracts.md`).
-const NO_SUCH_MODEL: i32 = 2;
+use link_memory_tool_contract::NO_SUCH_MODEL;
 
 /// A model that turns text into vectors.
 pub trait Embedder: Send + Sync {
@@ -293,13 +291,23 @@ pub enum Source {
     Missing(String),
 }
 
+impl Source {
+    /// The model it names.
+    pub fn model(&self) -> &str {
+        match self {
+            Source::Serve(model) | Source::Missing(model) => model,
+            Source::Url(_, model) | Source::Bound { model, .. } => model,
+        }
+    }
+}
+
 /// Whether search by meaning is on, as searches see it.
 #[derive(Clone)]
 pub enum State {
     /// Not asked for (no `--embed`).
     Off(String),
-    /// Finding the model.
-    Starting,
+    /// Finding the model, named.
+    Starting(String),
     On(Arc<dyn Embedder>),
 }
 
@@ -520,6 +528,16 @@ fn find(source: &Source) -> Result<(Option<Child>, Http), String> {
             Ok((Some(child), http))
         }
     }
+}
+
+/// What a search says while `model` isn't answering: words only, and,
+/// for a model that never comes up, what turns meaning on.
+pub(crate) fn starting(model: &str) -> String {
+    format!(
+        "Search is by words only while the embedding model starts. If it never does, no model \
+         runtime on this machine has {model}: your owner runs 'lnk model install {model}' in a \
+         terminal, and meaning turns on by itself once it runs."
+    )
 }
 
 pub(crate) fn no_such_model(model: &str) -> String {

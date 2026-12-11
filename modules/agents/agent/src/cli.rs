@@ -35,6 +35,9 @@ pub struct Starting {
     pub let_sleep: bool,
     /// The agent spec's field flags.
     pub fields: link_spec::FieldFlags,
+    /// The machine it runs on, as the computer that made it there says
+    /// it (`lnk agent create --on`): its summary's; none, this computer.
+    pub machine: Option<String>,
 }
 
 /// What `--sandbox` alone means: its own sandbox again, no file.
@@ -60,6 +63,7 @@ impl Starting {
             foreground,
             let_sleep,
             fields: fields.clone(),
+            machine: None,
         }
     }
 
@@ -73,12 +77,15 @@ impl Starting {
     }
 
     pub fn create(a: &AgentCreateArgs, fields: &link_spec::FieldFlags) -> Self {
-        Self::of(
-            &a.spec,
-            &a.sandbox,
-            [a.no_sandbox, a.foreground, a.let_sleep],
-            fields,
-        )
+        Self {
+            machine: a.machine.clone(),
+            ..Self::of(
+                &a.spec,
+                &a.sandbox,
+                [a.no_sandbox, a.foreground, a.let_sleep],
+                fields,
+            )
+        }
     }
 
     pub fn restore(a: &AgentRestoreArgs, fields: &link_spec::FieldFlags) -> Self {
@@ -268,7 +275,7 @@ impl Chat {
             ),
             Command::ChatShow(a) if a.status => C {
                 existing: true,
-                ..C::request(&Some(a.chat.clone()), a.json, "chat status", None)
+                ..C::request(&a.chat, a.json, "chat status", None)
             },
             Command::ModelSet(a) if a.chat.is_some() => C::request(
                 &a.chat,
@@ -355,6 +362,14 @@ impl ChatSetArgsField {
 }
 
 impl ChatSendArgs {
+    /// The message given after the command (`lnk agent chat send "hi"`),
+    /// taken as its `--message`, which every other step reads.
+    pub fn given_text(&mut self) {
+        if self.message.is_none() {
+            self.message = self.text.take();
+        }
+    }
+
     /// The chat command a harness answers that this send is, by its flag:
     /// `--aside`, `--queue` or `--steer`; none for a plain message.
     pub fn way(&self) -> Option<&'static str> {
@@ -397,8 +412,8 @@ pub fn upstream(args: &AgentRouteArgs) -> anyhow::Result<String> {
         (_, Some(address), _) => {
             let text = format!("http://{address}");
             anyhow::ensure!(
-                matches!(Upstream::parse(&text)?, Upstream::Http(_)),
-                "--http takes an address and port, not {address:?}"
+                matches!(Upstream::parse(&text)?, Upstream::Http(at) if at.ip().is_loopback()),
+                "--http takes an address and port on this machine, not {address:?}"
             );
             text
         }

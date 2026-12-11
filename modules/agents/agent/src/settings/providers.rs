@@ -57,12 +57,21 @@ pub(super) fn key_for_provider_in(
 }
 
 /// Each hosted provider with the variable its own tools read its key
-/// from.
-const KEY_VARS: [(&str, &str); 3] = [
-    ("anthropic", "ANTHROPIC_API_KEY"),
-    ("openai", "OPENAI_API_KEY"),
-    ("openrouter", "OPENROUTER_API_KEY"),
-];
+/// from, as the model contract names it.
+const KEY_VARS: [(&str, &str); 3] = {
+    use link_model_contract::selection::Provider;
+    const fn keyed(provider: Provider) -> (&'static str, &'static str) {
+        match provider.variable() {
+            Some(variable) => (provider.id(), variable),
+            None => panic!("a hosted provider names its key's variable"),
+        }
+    }
+    [
+        keyed(Provider::Anthropic),
+        keyed(Provider::OpenAi),
+        keyed(Provider::OpenRouter),
+    ]
+};
 
 /// The variables a hosted model's key can come from, for what we say.
 pub const KEY_VARS_TEXT: &str = "ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENROUTER_API_KEY";

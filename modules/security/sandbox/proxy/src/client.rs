@@ -192,4 +192,141 @@ mod tests {
             "ftp://u@127.0.0.1:0 127.0.0.1:0"
         );
     }
+
+    /// What each program of the toolchains that fetch packages does with
+    /// the variables [`proxy_env`] sets: the variables it reads for a
+    /// proxy, `None` where it fetches nothing itself. A program of those
+    /// toolchains in neither table fails the test, so a new one is judged
+    /// here and never by a player whose build has no network.
+    const FETCHERS: &[(&str, &str, &[&str])] = &[
+        ("node", "npm", &["HTTPS_PROXY", "https_proxy"]),
+        ("node", "npx", &["HTTPS_PROXY", "https_proxy"]),
+        ("node", "pnpm", &["HTTPS_PROXY", "https_proxy"]),
+        ("node", "bun", &["HTTPS_PROXY", "https_proxy"]),
+        // Node's own requests read the proxy variables only when asked
+        // to, which `proxy_env` does with `NODE_USE_ENV_PROXY`.
+        ("node", "yarn", &["NODE_USE_ENV_PROXY"]),
+        ("node", "corepack", &["NODE_USE_ENV_PROXY"]),
+        ("python", "pip", &["HTTPS_PROXY", "https_proxy"]),
+        ("python", "pip3", &["HTTPS_PROXY", "https_proxy"]),
+        ("python", "uv", &["HTTPS_PROXY", "https_proxy"]),
+        ("python", "uvx", &["HTTPS_PROXY", "https_proxy"]),
+        ("python", "poetry", &["HTTPS_PROXY", "https_proxy"]),
+        ("python", "tox", &["HTTPS_PROXY", "https_proxy"]),
+        ("go", "go", &["HTTPS_PROXY", "https_proxy"]),
+        ("rust", "cargo", &["HTTPS_PROXY", "https_proxy"]),
+        ("rust", "rustup", &["HTTPS_PROXY", "https_proxy"]),
+        // Java reads no variable for a proxy: only its own properties
+        // (`https.proxyHost`), which Gradle and Maven take from their
+        // settings files or `GRADLE_OPTS` and `MAVEN_OPTS`.
+        ("jvm", "gradle", &[]),
+        ("jvm", "mvn", &[]),
+    ];
+
+    /// The programs of those toolchains that fetch nothing themselves.
+    const LOCAL: &[(&str, &str)] = &[
+        ("node", "node"),
+        ("node", "typescript-language-server"),
+        ("python", "python3"),
+        ("python", "python"),
+        ("python", "pyright-langserver"),
+        ("python", "mypy"),
+        ("python", "pytest"),
+        ("python", "ruff"),
+        ("python", "black"),
+        ("go", "gofmt"),
+        ("go", "gopls"),
+        ("go", "golangci-lint"),
+        ("rust", "rustc"),
+        ("rust", "rustdoc"),
+        ("rust", "rustfmt"),
+        ("rust", "cargo-clippy"),
+        ("rust", "clippy-driver"),
+        ("rust", "rust-analyzer"),
+        ("rust", "cc"),
+        ("rust", "c++"),
+        ("rust", "as"),
+        ("rust", "ld"),
+        ("rust", "ar"),
+        ("rust", "ranlib"),
+        ("rust", "gcc-ar"),
+        ("rust", "gcc-nm"),
+        ("rust", "gcc-ranlib"),
+        ("rust", "nm"),
+        ("rust", "strip"),
+        ("rust", "objcopy"),
+        ("rust", "objdump"),
+        ("rust", "readelf"),
+        ("rust", "size"),
+        ("jvm", "java"),
+        ("jvm", "javac"),
+        ("jvm", "jar"),
+        ("jvm", "kotlin"),
+        ("jvm", "kotlinc"),
+        ("jvm", "jdtls"),
+        ("jvm", "kotlin-language-server"),
+    ];
+
+    fn programs_of(word: &str) -> Vec<String> {
+        let (_, declared) = link_sandbox_contract::toolchains::all()
+            .iter()
+            .find(|(toolchain, _)| format!("{toolchain:?}").eq_ignore_ascii_case(word))
+            .unwrap_or_else(|| panic!("no {word} toolchain"));
+        declared.programs.clone()
+    }
+
+    #[test]
+    fn every_program_of_the_package_toolchains_is_judged_for_the_proxy() {
+        for word in ["node", "python", "go", "rust", "jvm"] {
+            let judged: std::collections::BTreeSet<&str> = FETCHERS
+                .iter()
+                .map(|(t, p, _)| (*t, *p))
+                .chain(LOCAL.iter().copied())
+                .filter(|(t, _)| *t == word)
+                .map(|(_, p)| p)
+                .collect();
+            let declared = programs_of(word);
+            let declared: std::collections::BTreeSet<&str> =
+                declared.iter().map(String::as_str).collect();
+            assert_eq!(
+                judged, declared,
+                "{word}: a program is judged here and not declared, or declared and not judged: \
+                 say whether it follows the proxy variables"
+            );
+        }
+        let both: Vec<_> = FETCHERS
+            .iter()
+            .filter(|(t, p, _)| LOCAL.contains(&(*t, *p)))
+            .collect();
+        assert!(both.is_empty(), "judged twice: {both:?}");
+    }
+
+    #[test]
+    fn the_package_managers_that_read_a_proxy_variable_read_one_proxy_env_sets() {
+        let set = proxy_env(40781, None);
+        for (toolchain, program, reads) in FETCHERS.iter().filter(|(_, _, r)| !r.is_empty()) {
+            assert!(
+                reads.iter().all(|variable| set.contains_key(*variable)),
+                "{toolchain}/{program} reads {reads:?}, which proxy_env doesn't all set"
+            );
+        }
+    }
+
+    /// A program a sandbox's owner runs by its toolchain's name must reach
+    /// its packages through the proxy: Gradle and Maven read no variable
+    /// that `proxy_env` sets, so a build in a sandbox has no network.
+    #[test]
+    #[ignore = "known failure: no JVM proxy setting is given (Gradle and Maven can't fetch behind the proxy)"]
+    fn every_package_manager_reads_a_variable_proxy_env_sets() {
+        let set = proxy_env(40781, None);
+        let blind: Vec<_> = FETCHERS
+            .iter()
+            .filter(|(_, _, reads)| !reads.iter().any(|variable| set.contains_key(*variable)))
+            .map(|(toolchain, program, _)| format!("{toolchain}/{program}"))
+            .collect();
+        assert!(
+            blind.is_empty(),
+            "these fetch packages and read no variable proxy_env sets: {blind:?}"
+        );
+    }
 }

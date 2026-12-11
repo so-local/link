@@ -44,8 +44,12 @@ const MOST_SAID: usize = 50;
 
 /// What to do with each program started.
 pub enum Watch {
-    /// Say which of them `programs` (files, or folders of them) refuses.
-    Refusals(Vec<PathBuf>),
+    /// Say which of them `programs` (files, or folders of them) refuses,
+    /// and why for one in a folder of `written`, where no program runs.
+    Refusals {
+        programs: Vec<PathBuf>,
+        written: Vec<PathBuf>,
+    },
     /// Write each, and the interpreters a script starts with, to this file.
     Learn(std::fs::File),
 }
@@ -265,7 +269,7 @@ fn answer(listener: i32, reports: &Reports) {
     };
     let (watch, said) = &mut *reports;
     match watch {
-        Watch::Refusals(programs) => {
+        Watch::Refusals { programs, written } => {
             let refused = std::iter::once(&started)
                 .chain(&chain)
                 .find(|s| !allows(programs, &s.file));
@@ -275,7 +279,7 @@ fn answer(listener: i32, reports: &Reports) {
             {
                 // One write, so the program's own output never splits it.
                 link_format::aside(link_format::Note(link_format::Sentence::adopt(&refusal(
-                    refused, &started,
+                    refused, &started, written,
                 ))));
             }
         }
@@ -386,14 +390,18 @@ pub fn sealable() -> bool {
     sealed(b"lnk", 0).is_ok()
 }
 
-/// What a refused program is told: which file, and the fix.
-pub fn refusal(refused: &Started, started: &Started) -> String {
+/// What a refused program is told: which file, and the fix. One in a
+/// folder the sandbox writes (`written`) never runs, listed or not, so
+/// its fix is a folder where programs are built to run, never
+/// `[commands] allow`.
+pub fn refusal(refused: &Started, started: &Started, written: &[PathBuf]) -> String {
     let whose = match refused == started {
         true => String::new(),
         false => format!(" ({}'s interpreter)", started.given.display()),
     };
+    let fix = crate::programs::fix(&refused.file, written);
     format!(
-        "lnk sandbox: refused {}{whose}: add it to [commands] allow",
+        "lnk sandbox: refused {}{whose}: {fix}",
         refused.given.display()
     )
 }
@@ -688,7 +696,10 @@ mod tests {
     #[test]
     #[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
     fn the_end_waits_for_every_exec_taken_to_be_reported() {
-        let reports = Reports::new(Watch::Refusals(Vec::new()));
+        let reports = Reports::new(Watch::Refusals {
+            programs: Vec::new(),
+            written: Vec::new(),
+        });
         let reported = std::sync::atomic::AtomicBool::new(false);
         let (taken, take) = std::sync::mpsc::channel();
         std::thread::scope(|scope| {
@@ -720,13 +731,32 @@ mod tests {
             file: "/usr/lib/node/node".into(),
         };
         assert_eq!(
-            refusal(&started, &started),
+            refusal(&started, &started, &[]),
             "lnk sandbox: refused /work/run.sh: add it to [commands] allow"
         );
         assert_eq!(
-            refusal(&node, &started),
+            refusal(&node, &started, &[]),
             "lnk sandbox: refused /usr/bin/node (/work/run.sh's interpreter): add it to \
              [commands] allow"
         );
+    }
+
+    /// A program in a folder the sandbox writes never runs, listed or
+    /// not: its refusal says so and names a toolchain's build folder,
+    /// never `[commands] allow`.
+    #[test]
+    fn a_refusal_in_a_written_folder_names_a_build_folder() {
+        let prime = Started {
+            given: "/home/a/work/./prime".into(),
+            file: "/home/a/work/prime".into(),
+        };
+        let said = refusal(&prime, &prime, &["/home/a/work".into()]);
+        assert!(
+            said.starts_with("lnk sandbox: refused /home/a/work/./prime: "),
+            "{said}"
+        );
+        assert!(said.contains("a folder the sandbox writes"), "{said}");
+        assert!(said.contains("build folder"), "{said}");
+        assert!(!said.contains("[commands] allow"), "{said}");
     }
 }

@@ -33,17 +33,21 @@ pub fn check(program: &Path, setting: &str) -> anyhow::Result<()> {
             "{setting} {shown} isn't executable: name a program you can run"
         );
     }
-    let mut start = [0u8; 2];
-    let read = std::fs::File::open(program)
-        .and_then(|mut file| file.read(&mut start))
-        .with_context(|| format!("{setting} {shown} can't be read"))?;
     ensure!(
-        start[..read] != *crate::constants::SCRIPT_MARK,
+        !script(program).with_context(|| format!("{setting} {shown} can't be read"))?,
         "{setting} {shown} is a script (it starts with #!), which would run inside the \
          browser's sandbox and be refused the programs it calls: name the Chromium program it \
          starts instead"
     );
     Ok(())
+}
+
+/// Whether `program` is a script: it starts with `#!`, so a kernel runs
+/// its interpreter in its place.
+pub fn script(program: &Path) -> std::io::Result<bool> {
+    let mut start = [0u8; 2];
+    let read = std::fs::File::open(program).and_then(|mut file| file.read(&mut start))?;
+    Ok(start[..read] == *crate::constants::SCRIPT_MARK)
 }
 
 #[cfg(test)]

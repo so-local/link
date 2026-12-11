@@ -16,8 +16,11 @@ use super::configuring::{TOOLS_RECORD, write_mcp_servers};
 use super::providers::{MODEL_URL, PROVIDERS_SET};
 use super::{INSTALLER, TRACES, VERSION};
 
-/// What of a harness home under Link stays Link's: its own hidden state.
-pub(super) const LEAVE: &[&str] = &[".openclaw/.lnk"];
+/// What of a harness home under Link stays Link's: its own hidden state,
+/// and what OpenClaw wrote while Link ran it, its logs and its scratch
+/// files, which name Link's copy of its program. The original install
+/// keeps its own.
+pub(super) const LEAVE: &[&str] = &[".openclaw/.lnk", ".openclaw/logs", ".openclaw/tmp"];
 
 /// OpenClaw's own tool that sets a schedule on its cron, which Link
 /// denies while its scheduler fires the agent's schedules.
@@ -31,7 +34,7 @@ pub(super) fn native(
     check: bool,
 ) -> Result<Done, Report> {
     let folder = link_files::home_dir();
-    let program = place(Kind::Program, &folder).within("finding where OpenClaw's program goes")?;
+    let program = program_in(&folder);
     let reused = program.is_file();
     // Its agents share one settings file, which Link doesn't merge an
     // agent into.
@@ -42,12 +45,19 @@ pub(super) fn native(
             place(Kind::Home, &folder).unwrap_or_default().display()
         )
     });
+    // Its gateway's service where the user has a manager to run it; else
+    // the gateway run by hand.
+    let manager = link_service::user_manager();
     if check {
         let answer = NativeInstall {
             program: program.display().to_string(),
             reused,
-            service: place(Kind::Service, &folder).map(|s| s.display().to_string()),
+            service: place(Kind::Service, &folder)
+                .filter(|_| manager)
+                .map(|s| s.display().to_string()),
             refused,
+            start: (!manager)
+                .then(|| format!("{} gateway run", link_settings::folders::tilde(&program))),
         };
         let line = serde_json::to_string(&answer).within("writing its answer")?;
         out.data(format!("{line}\n").as_bytes());
@@ -77,8 +87,10 @@ pub(super) fn native(
         )
         .within("installing OpenClaw's own program")?;
     }
-    harness::run_quiet(link_secretive::process::command(&program).args(["gateway", "install"]))
-        .within("turning OpenClaw's gateway service on")?;
+    if manager {
+        harness::run_quiet(link_secretive::process::command(&program).args(["gateway", "install"]))
+            .within("turning OpenClaw's gateway service on")?;
+    }
     Ok(Done::shown())
 }
 
@@ -128,7 +140,12 @@ pub(super) fn set_up(home: &Path, model: Option<&harness::Model>) -> anyhow::Res
     if let Some(gateway) = config.get_mut("gateway").and_then(Value::as_object_mut) {
         gateway.remove("port");
     }
+    // The agent's skills, which Link kept in a folder of its own: OpenClaw's
+    // own, in its workspace.
+    own_skills(home, &mut config)?;
     link_files::write_private(&path, serde_json::to_string_pretty(&config)?.as_bytes())?;
+    // What OpenClaw kept of its settings and plugins while Link ran it.
+    forget_runs_under_link(home)?;
     let mut env: Vec<(&str, Option<String>)> = vec![(MODEL_URL, None)];
     if let Some(model) = model
         && let Some(var) = model.key_env()
@@ -140,8 +157,83 @@ pub(super) fn set_up(home: &Path, model: Option<&harness::Model>) -> anyhow::Res
     Ok(())
 }
 
+/// Each skill folder in a skills folder `config` loads from outside home
+/// `home`, Link's, copied into the workspace's own `skills`, where one of
+/// its name isn't already, and the folder no longer loaded.
+fn own_skills(home: &Path, config: &mut Value) -> anyhow::Result<()> {
+    let Some(dirs) = config
+        .pointer_mut("/skills/load/extraDirs")
+        .and_then(Value::as_array_mut)
+    else {
+        return Ok(());
+    };
+    let skills = home.join("workspace/skills");
+    let mut kept = Vec::new();
+    for dir in dirs.drain(..) {
+        let Some(at) = dir.as_str().map(PathBuf::from) else {
+            continue;
+        };
+        if at.starts_with(home) {
+            kept.push(dir);
+            continue;
+        }
+        link_harness_contract::harness::identity::own_skills(&at, &skills)
+            .within(format!("copying the skills in {}", at.display()))?;
+    }
+    *dirs = kept;
+    Ok(())
+}
+
+/// What OpenClaw kept in home `home` of its runs under Link: its copies of
+/// the settings Link gave it, and in its state the plugin index it made
+/// of Link's copy of its program and its diagnostic events, which it
+/// writes again as it runs on its own.
+fn forget_runs_under_link(home: &Path) -> anyhow::Result<()> {
+    for entry in std::fs::read_dir(home).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with("openclaw.json.bak") || name == "openclaw.json.last-good" {
+            std::fs::remove_file(entry.path())
+                .within(format!("removing {}", entry.path().display()))?;
+        }
+    }
+    let state = home.join("state/openclaw.sqlite");
+    if !state.is_file() {
+        return Ok(());
+    }
+    let db = rusqlite::Connection::open(&state).within(format!("opening {}", state.display()))?;
+    for table in RUNS_UNDER_LINK {
+        let held: bool = db.query_row(
+            "SELECT count(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            [table],
+            |row| row.get(0),
+        )?;
+        if held {
+            db.execute(&format!("DELETE FROM \"{table}\""), [])
+                .within(format!("clearing {table} in {}", state.display()))?;
+        }
+    }
+    db.execute_batch("VACUUM")?;
+    Ok(())
+}
+
+/// The tables of OpenClaw's state that its runs write of where they ran,
+/// and it writes again as it runs: what a run under Link left there.
+const RUNS_UNDER_LINK: &[&str] = &["config_machine_state", "diagnostic_events"];
+
 /// Where OpenClaw keeps its trace of kind `kind`, here, in home folder
 /// `folder`: the first of its kind for this machine's system.
+/// OpenClaw's own program for home folder `folder`: one on this user's
+/// `PATH`, used as it is, else where its pinned installer writes it, in
+/// its default prefix, `~/.openclaw/bin`.
+fn program_in(folder: &Path) -> PathBuf {
+    std::env::var_os("PATH")
+        .into_iter()
+        .flat_map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>())
+        .map(|dir| dir.join("openclaw"))
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| folder.join(".openclaw/bin/openclaw"))
+}
+
 fn place(kind: Kind, folder: &Path) -> Option<PathBuf> {
     // Its programs and services name no user ID.
     TRACES

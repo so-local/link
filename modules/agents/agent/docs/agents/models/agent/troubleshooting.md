@@ -21,6 +21,18 @@ your agent on.
 When several runtimes serve that same model, Link uses the one you added
 if exactly one was added. Otherwise it refuses and names the runtimes.
 
+## "... has no model yet"
+
+[`lnk agent model list`](../../../../../model/docs/agents/models/more/api.md#inspect-the-grant) reaches an agent's models through the model it
+thinks with. An agent imported from an archive has none until its first
+start or `lnk agent model set` chooses one. An agent on its machine's
+network as it is (`[network] mode = "host"`) has no proxy of its own, so
+`model list` says so instead.
+
+```sh
+lnk agent model set <model>
+```
+
 ## More than one key variable is set
 
 Unset all but the one to use: Link doesn't choose whom to bill when

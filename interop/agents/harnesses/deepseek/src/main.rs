@@ -14,6 +14,7 @@ mod features;
 mod identity;
 mod standalone;
 mod state;
+mod stored;
 
 use link_deepseek::cli::Command;
 use std::{io::Read, path::PathBuf};
@@ -101,6 +102,10 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
                 native: Some(traces::Native {
                     leave: standalone::LEAVE.iter().map(|l| l.to_string()).collect(),
                 }),
+                // Its keys are in `dsh`'s own store, which it names, and
+                // takes out of a copy of an install.
+                stored: true,
+                forget: true,
                 ..harness::Contract::new(true)
             };
             answer(out, serde_json::to_string(&contract))?;
@@ -137,6 +142,20 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
             answer(out, serde_json::to_string(&traces::Written::default()))?
         }
         Command::DeepseekTraces(_) => answer(out, serde_json::to_string(&TRACES))?,
+        Command::DeepseekSecrets(given) => {
+            let said = stored::secrets(&PathBuf::from(given.home))?;
+            answer(out, Ok(said))?
+        }
+        // Secrets Link took from a copy of an install: its store keeps none.
+        Command::DeepseekClean(given) => {
+            let mut input = String::new();
+            std::io::stdin()
+                .read_to_string(&mut input)
+                .within("reading the secrets on stdin")?;
+            let values: Vec<link_secretive::Secret> =
+                serde_json::from_str(&input).within("reading the secrets on stdin")?;
+            stored::forget(&PathBuf::from(given.home), &values)?;
+        }
         Command::StateExport(_) => {
             let state = link_harness_hub::Store::export(
                 &state::DeepSeek {

@@ -9,8 +9,9 @@ write = [".", "instructions", "skills"]
 hosts = ["*"]
 
 [commands]
-# Python, to total and model the books.
-toolchains = ["python"]
+# A shell, which each call runs in, and Python, to total and model
+# the books.
+toolchains = ["shell", "python"]
 
 # The team company's whole shared folder, its finance folder included.
 [teams.company]

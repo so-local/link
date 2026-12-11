@@ -1,0 +1,12 @@
+schema = 1
+title = "Start Me"
+description = "Your first agent: ask it what it can do, and it answers from Local Link's manual"
+job = "Start Here"
+needs = ["Anthropic"]
+picture = "Agents/start-me/agent/picture.svg"
+
+[map]
+"link.agents" = "Agents"
+"link.agent-settings" = "Safe/Agents"
+
+["agent.start-me"]

@@ -9,8 +9,10 @@ write = [".", "instructions", "skills"]
 hosts = ["*"]
 
 [commands]
-# curl, for a social network's API.
+# curl, for a social network's API, and a shell, which each call
+# runs in.
 allow = ["curl"]
+toolchains = ["shell"]
 
 [tools]
 # Link Web: pages fetched, and a search where Web has a search key.

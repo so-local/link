@@ -16,7 +16,8 @@ pub(crate) struct Record {
     /// skills.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) reads: Vec<PathBuf>,
-    /// The other modules' programs its engine runs, installed, read.
+    /// The other modules' programs its engine runs, installed: read and
+    /// run in its sandbox.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) programs: Vec<PathBuf>,
     /// The engine's state for it, written.

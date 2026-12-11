@@ -485,6 +485,41 @@ fn a_chat_takes_its_threads_kept_answers_and_leaves_the_rest() {
     assert_eq!(held.take("link:other").unwrap(), ["Once.", "Once."]);
 }
 
+/// "While you were away" shows only what the owner hasn't seen: an
+/// answer a chat already printed, held again by the bridge (a teammate's
+/// relay answered by the same turn), never shows again, and what shows
+/// once is seen, never shown at the next message.
+#[test]
+fn while_away_shows_only_answers_the_owner_has_not_seen() {
+    let fake = Fake::new("chat-seen", serde_json::json!([]));
+    let chat = chat_on(&fake, "link:main");
+    let send = |text: &str| {
+        let mut out = Vec::new();
+        fake.runtime
+            .block_on(crate::chat::once(
+                &chat,
+                text,
+                Some(&mut out),
+                std::future::pending(),
+            ))
+            .unwrap();
+        String::from_utf8(out).unwrap()
+    };
+    assert!(send("Hello").contains("On Hello"));
+    let held = crate::chat::Held::at(&fake.dir.join("held.jsonl"));
+    held.keep("link:main", "On Hello").unwrap();
+    held.keep("link:main", "Stretch!").unwrap();
+    let next = send("Thanks");
+    assert!(
+        next.starts_with("While you were away:\nStretch!\n\n"),
+        "{next}"
+    );
+    assert!(!next.contains("On Hello"), "{next}");
+    held.keep("link:main", "Stretch!").unwrap();
+    let last = send("Bye");
+    assert!(!last.contains("While you were away:"), "{last}");
+}
+
 /// A conversation: what was held shows first, each line typed is
 /// answered after a prompt, and the end of the lines ends it.
 #[test]

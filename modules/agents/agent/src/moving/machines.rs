@@ -92,29 +92,78 @@ pub fn ready_box(name: &str, bucket: bool, harness: Option<&str>) -> anyhow::Res
     Ok(())
 }
 
-/// Box `name` answers: an error saying how to start it when it doesn't.
+/// Box `name` answers: an error saying why it doesn't, the box, the
+/// network or SSH, and what to do, when it doesn't.
 pub fn reach(name: &str) -> anyhow::Result<()> {
     let output = link_core::lnk()
         .args(["box", "run", name, "--", "--version"])
         .stdin(Stdio::null())
         .output()
         .within("running lnk box run")?;
-    if !output.status.success() {
-        return Err(link_format::refused(anyhow!(
-            "couldn't reach your box {name} (above): lnk box start {name} if it's stopped"
-        )));
+    if output.status.success() {
+        return Ok(());
     }
-    Ok(())
+    let said = String::from_utf8_lossy(&output.stderr)
+        .lines()
+        .map(link_format::clean)
+        .rfind(|line| !line.trim().is_empty())
+        .unwrap_or_default();
+    // What its cloud says of it now, not what this computer last saw.
+    let state = boxes(false)
+        .ok()
+        .and_then(|listed| listed.into_iter().find(|b| b.name == name))
+        .map(|b| b.state);
+    Err(link_format::refused(anyhow!(
+        "{}",
+        unreachable(name, state.as_deref(), &said)
+    )))
+}
+
+/// Why box `name` didn't answer, in words a person acts on: from its
+/// `state` in its cloud (none: it isn't one of your boxes any more) and
+/// what `lnk box run` there `said` last.
+fn unreachable(name: &str, state: Option<&str>, said: &str) -> String {
+    const NETWORK: [&str; 5] = [
+        "Connection refused",
+        "timed out",
+        "No route to host",
+        "Network is unreachable",
+        "Could not resolve",
+    ];
+    const LOGIN: [&str; 2] = ["Permission denied", "Host key verification failed"];
+    match state {
+        None => format!(
+            "couldn't reach your box {name}: it isn't one of your boxes any more, so it may have \
+             been deleted (lnk box list lists them)"
+        ),
+        Some(state) if state != "running" => format!(
+            "couldn't reach your box {name}, which is {state}: lnk box start {name} starts it"
+        ),
+        Some(_) if NETWORK.iter().any(|w| said.contains(w)) => format!(
+            "couldn't reach your box {name}: it runs, but this computer can't reach its SSH \
+             port, which the network here may block ({said}); LNK_BOX_SSH=tunnel reaches it \
+             through its cloud's tunnel over HTTPS"
+        ),
+        Some(_) if LOGIN.iter().any(|w| said.contains(w)) => format!(
+            "couldn't reach your box {name}: it runs and answers, but refused this computer's \
+             SSH login ({said})"
+        ),
+        Some(_) => format!(
+            "couldn't reach your box {name}: it runs, but lnk box run there failed ({said})"
+        ),
+    }
 }
 
 /// Credentials reaching only agent `id`'s buckets, for a box (`lnk storage
 /// keys` here); none without the storage module, or buckets with them.
+/// Why a cloud made none, `lnk storage keys` says to you, on stderr.
 pub(crate) fn bucket_credentials(id: &str) -> Option<link_secretive::Secret<link_secretive::Json>> {
     link_core::find_module("storage")?;
     let output = link_core::lnk()
         .args(["storage", "keys"])
         .args(link_agent::owners::agent_flag(id).ok()?)
         .stdin(Stdio::null())
+        .stderr(Stdio::inherit())
         .output()
         .ok()
         .filter(|o| o.status.success())?;
@@ -441,6 +490,14 @@ pub(crate) fn start_box(
         ),
     }));
     out.hand_over();
+    let mine = |listed: Vec<Listed>| -> Vec<String> {
+        listed
+            .into_iter()
+            .filter(|b| b.account == account)
+            .map(|b| b.name)
+            .collect()
+    };
+    let before = mine(boxes(true)?);
     let started = link_core::lnk()
         .args(["box", "create", "--cloud", account])
         .args(image.map(|i| ["--image", i]).into_iter().flatten())
@@ -448,10 +505,24 @@ pub(crate) fn start_box(
         .status()
         .within("running lnk box create")?;
     if !started.success() {
-        return Err(refused(anyhow!(
-            "no box made in {account}, so the agent stayed where it was (lnk agent move --yes \
-             makes one without asking)"
-        )));
+        // One it made but couldn't set up bills all the same: deleted, as
+        // a box made for a move that didn't finish is.
+        let made = left_made(&before, &mine(boxes(true).unwrap_or_default()));
+        for name in &made {
+            let mut deleted = super::away::MadeBox::default();
+            deleted.made(name.clone());
+            drop(deleted);
+        }
+        return Err(match made.is_empty() {
+            true => refused(anyhow!(
+                "no box made in {account}, so the agent stayed where it was (lnk agent move --yes \
+                 makes one without asking)"
+            )),
+            false => refused(anyhow!(
+                "the box made in {account} couldn't be set up (above), so the agent stayed where \
+                 it was"
+            )),
+        });
     }
     // The newest there: the one just made.
     boxes(true)?
@@ -463,9 +534,86 @@ pub(crate) fn start_box(
         .within(format!("lnk box create {account} made no box there"))
 }
 
+/// The boxes in `after` that weren't in `before`: those a `lnk box
+/// create` between them made.
+fn left_made(before: &[String], after: &[String]) -> Vec<String> {
+    after
+        .iter()
+        .filter(|name| !before.contains(name))
+        .cloned()
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What an agent's or a team's move gives on failure, wherever it
+    /// stopped, is declared by both: never a panic in a debug build for
+    /// a Next its action doesn't hold (Pass 5's `team move newsroom
+    /// p4g-box` and the never-started agent's move).
+    #[test]
+    fn a_moves_failures_lead_only_where_its_action_declares() {
+        let actions = crate::navigation::navigation();
+        let given = [
+            link_format::cmd!("lnk cloud connect gcp"),
+            link_format::cmd!("lnk cloud list"),
+            link_format::cmd!("lnk box list"),
+            link_format::cmd!("lnk box start gcp-1"),
+            link_format::cmd!("lnk box create gcp"),
+            link_format::cmd!("lnk agent start"),
+            link_format::cmd!("lnk agent list"),
+            link_format::cmd!("lnk agent team start research"),
+        ];
+        for action in ["agent move", "agent team move"] {
+            let declared: Vec<String> = actions[action]["fail"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t.as_str().unwrap().to_string())
+                .collect();
+            let typed = link_format::Command::fill(&format!("lnk {action}"), vec![]);
+            for next in &given {
+                assert!(
+                    link_format::nexts::declares(&declared, next, &typed),
+                    "{action} doesn't declare {}",
+                    next.text()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_unreachable_box_says_whether_its_the_box_the_network_or_ssh() {
+        let refused = "ssh: connect to host 34.68.244.52 port 22: Connection refused";
+        let network = unreachable("gcp-1", Some("running"), refused);
+        assert!(network.contains("network here may block"), "{network}");
+        assert!(network.contains("LNK_BOX_SSH=tunnel") && network.contains(refused));
+        let stopped = unreachable("gcp-1", Some("stopped"), refused);
+        assert!(
+            stopped.contains("which is stopped: lnk box start gcp-1"),
+            "{stopped}"
+        );
+        let gone = unreachable("gcp-1", None, refused);
+        assert!(gone.contains("may have been deleted"), "{gone}");
+        let login = unreachable(
+            "gcp-1",
+            Some("running"),
+            "me@1.2.3.4: Permission denied (publickey).",
+        );
+        assert!(
+            login.contains("refused this computer's SSH login"),
+            "{login}"
+        );
+    }
+
+    #[test]
+    fn a_box_create_that_failed_leaves_the_box_it_made_to_delete() {
+        let before = ["gcp-1".to_string()];
+        let after = ["gcp-1".to_string(), "gcp-2".to_string()];
+        assert_eq!(left_made(&before, &after), ["gcp-2"]);
+        assert!(left_made(&after, &after).is_empty());
+    }
 
     /// Boxes this computer made (a `created` time), plus those found in
     /// a cloud by their tags.

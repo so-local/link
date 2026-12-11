@@ -114,23 +114,21 @@ pub(super) fn install(tool: &str) -> Result<(), Report> {
     if link_core::find_module(module).is_some() {
         return Ok(());
     }
-    let installed = match link_core::RELEASED {
-        true => link_core::modules::add(module, "Adding the tool").map(|_| ()),
-        false => Err(anyhow::anyhow!(
-            "lnk-{module} isn't beside lnk: this lnk is built from source, so build Link's tools too"
-        )),
-    };
-    installed.map_err(|err| {
-        Report::error(sentence!(
-            "{} wasn't added: its module isn't installed.",
-            Name::new("tool", tool)
-        ))
-        .why(Sentence::adopt(&format!("{err:#}")))
-        .next(
-            cmd!("lnk module add {}", Name::new("module", module)),
-            "install it",
-        )
-    })
+    // From this lnk's release, or for a lnk built from source, built
+    // from its checkout (`lnk module add`).
+    link_core::modules::add(module, "Adding the tool")
+        .map(drop)
+        .map_err(|err| {
+            Report::error(sentence!(
+                "{} wasn't added: its module isn't installed.",
+                Name::new("tool", tool)
+            ))
+            .why(Sentence::adopt(&format!("{err:#}")))
+            .next(
+                cmd!("lnk module add {}", Name::new("module", module)),
+                "install it",
+            )
+        })
 }
 
 pub(super) fn prepare(

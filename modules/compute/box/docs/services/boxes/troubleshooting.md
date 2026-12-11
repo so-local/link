@@ -104,12 +104,17 @@ Your cloud adapter, `lnk-aws` for one, doesn't answer the image commands.
 ### "Couldn't save ..., which has agents on it"
 
 Save a box before an agent comes, or move the agents off it first: an
-image would carry them to every box made from it.
+image would carry them to every box made from it. A box an agent left
+keeps the agent's files for 30 days, in case it comes back, so the next
+save is refused for the secrets those files hold, below.
 
 ### "Couldn't save ..., which holds secrets an image would carry"
 
 Saving found secrets [where they're usually left](image/images.md#what-saving-refuses). Remove what it lists
-from the box, then save again.
+from the box, then save again. After an agent moved off the box, the
+list names `~/.lnk/safe/agents` and `~/.lnk/data/agents`, the agent's
+kept files, which `lnk box ssh <box> -- rm -rf .lnk/safe/agents
+.lnk/data/agents` removes.
 
 ### "... stopped at the stage that failed"
 

@@ -88,8 +88,12 @@ impl Started {
 impl Session {
     /// `tool`'s server, started, told the sandbox whose session it serves
     /// (`caller`, [`super::CALLER`]) when there is one.
-    pub fn start(tool: &Tool, caller: Option<&str>) -> anyhow::Result<Arc<Self>> {
-        let mut command = server(tool);
+    pub fn start(
+        tool: &Tool,
+        caller: Option<&str>,
+        network: &link_sandbox_contract::owner_network::OwnerNetwork,
+    ) -> anyhow::Result<Arc<Self>> {
+        let mut command = server(tool, network);
         if let Some(caller) = caller {
             command.env(super::CALLER, caller);
         }
@@ -125,8 +129,13 @@ impl Session {
 
     /// A session of shared `tool`, its server the hub's (started first if
     /// it isn't running): a connection to it, ended when the session is.
-    pub async fn connect(runtime: &Path, dir: &Path, tool: &Tool) -> anyhow::Result<Arc<Self>> {
-        let stream = crate::bridges::shared::connect(runtime, dir, tool).await?;
+    pub async fn connect(
+        runtime: &Path,
+        dir: &Path,
+        tool: &Tool,
+        network: &link_sandbox_contract::owner_network::OwnerNetwork,
+    ) -> anyhow::Result<Arc<Self>> {
+        let stream = crate::bridges::shared::connect(runtime, dir, tool, network).await?;
         let (read, write) = stream.into_split();
         let session = Arc::new(Self {
             tool: tool.name.clone(),
@@ -353,7 +362,11 @@ async fn read_line<R: tokio::io::AsyncBufRead + Unpin>(
 /// here: each one's name, what the server says of it, and a line of its
 /// description.
 pub async fn calls(tool: &Tool) -> anyhow::Result<Vec<(String, Value, String)>> {
-    let session = Session::start(tool, None)?;
+    let session = Session::start(
+        tool,
+        None,
+        &link_sandbox_contract::owner_network::OwnerNetwork::here(),
+    )?;
     let init = json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
         "protocolVersion": "2025-06-18",
         "capabilities": {},

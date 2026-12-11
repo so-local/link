@@ -76,6 +76,11 @@ pub const MEMORY_ENV: &str = "LNK_MEMORY";
 /// couldn't be served: no runtime here has the model.
 pub const MODEL_ENV: &str = "LNK_MEMORY_MODEL";
 
+/// What `lnk model serve` exits with when no runtime here serves the
+/// model: a usage error, as `lnk-model`'s own test holds it. The engine
+/// and the agent that serves the model for it both say it.
+pub const NO_SUCH_MODEL: i32 = 2;
+
 /// The agent's opinions for its memory, in the environment of every
 /// command of the engine's: its spec's `[tool.memory]` as JSON
 /// ([`crate::agent_spec::Tool`]), `model` the embedding model it ranks

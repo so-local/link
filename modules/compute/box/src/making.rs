@@ -328,7 +328,8 @@ pub(super) fn make(
         Ok(launched) => launched,
         Err(err) => {
             // What the adapter made for boxes before the launch failed
-            // (a firewall rule, a key) goes again, unless a box uses it.
+            // (AWS's security group, a key) goes again, unless a box uses
+            // it; Google Cloud's firewall rules stay.
             if let Err(left) = cloud::call(&kind, "cleanup", &request) {
                 out.block(
                     Report::warning(sentence!("Not all Link made for boxes there is gone."))

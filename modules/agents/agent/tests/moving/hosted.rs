@@ -729,11 +729,14 @@ fn sqlite_conversations_notes_and_schedules_move_to_a_host_and_back() {
             .0,
         b"Likes tea."
     );
+    // The schedule lands where its scheduler keeps it, its own folder.
+    let kept = data.join(link_store_contract::storage::Collection::Schedule.directory());
+    let schedule = link_store_contract::store::file::Folder::at(&kept, &kept, ID).unwrap();
     assert_eq!(
-        dest.job_list(&whose, Place::Waiting).unwrap()[0].id,
+        schedule.job_list(&whose, Place::Waiting).unwrap()[0].id,
         "morning"
     );
-    assert_eq!(dest.job_day(&whose).unwrap(), (20_000, 7));
+    assert_eq!(schedule.job_day(&whose).unwrap(), (20_000, 7));
     let spec =
         std::fs::read_to_string(world.here.join("Link/Safe/Agents/main/agent.toml")).unwrap();
     assert!(spec.contains("sqlite"));

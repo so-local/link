@@ -172,9 +172,10 @@ pub fn setup_account() -> anyhow::Result<()> {
 
 /// Module `module`'s program, installed first if it's missing, for
 /// `why`, the feature that needs it (`` `lnk example copy` ``): asked in
-/// a terminal, said without one, and installed from Link's release with
-/// what it needs (`lnk module add`). What every module calls in place of
-/// "you don't have this module": a refusal is the only stop.
+/// a terminal, said without one, and installed with what it needs (`lnk
+/// module add`) from Link's release, or for a `lnk` built from source,
+/// from its checkout. What every module calls in place of "you don't
+/// have this module": a refusal is the only stop.
 pub fn ensure(module: &str, why: &str) -> anyhow::Result<std::path::PathBuf> {
     get(module, why, Asked::IfTerminal)
 }
@@ -253,6 +254,19 @@ fn them(module: &str, wanted: &[String]) -> String {
     }
 }
 
+/// Where `lnk module add` installs a missing module from, as [`getting`]
+/// and [`adding_all`] say it: this `lnk`'s release, or for one built from
+/// source, its checkout ([`crate::CHECKOUT`]).
+const FROM: &str = from(crate::RELEASED);
+
+/// [`FROM`] for a `lnk` built for release (`released`) or from source.
+const fn from(released: bool) -> &'static str {
+    match released {
+        true => "Link's release",
+        false => "this lnk's checkout",
+    }
+}
+
 /// How [`getting`] asks a question: whether the answer was yes.
 type Ask<'a> = &'a dyn Fn(&str) -> anyhow::Result<bool>;
 
@@ -299,8 +313,7 @@ fn getting(
             );
         }
         None => say(&format!(
-            "{why} needs the {module} module (lnk-{module}): installing {them} from Link's \
-             release."
+            "{why} needs the {module} module (lnk-{module}): installing {them} from {FROM}."
         )),
     }
     install()?;
@@ -349,7 +362,7 @@ fn adding_all(
         _ => "them",
     };
     say(&format!(
-        "{why} needs {}: installing {pronoun} from Link's release.",
+        "{why} needs {}: installing {pronoun} from {FROM}.",
         joined(&named)
     ));
     install(&left)
@@ -470,11 +483,10 @@ mod tests {
         );
         assert_eq!(
             said.borrow()[..],
-            [
+            [format!(
                 "Starting your agent needs lnk-harness, lnk-mcp, and lnk-scheduler-tool: \
-              installing them from Link's release."
-                    .to_string()
-            ]
+                 installing them from {FROM}."
+            )]
         );
     }
 
@@ -527,10 +539,10 @@ mod tests {
         assert_eq!(fake.run(None).unwrap(), PathBuf::from("/bin/lnk-example"));
         assert_eq!(
             fake.said.borrow()[..],
-            [
+            [format!(
                 "`lnk example copy` needs the example module (lnk-example): installing it from \
-              Link's release."
-            ]
+                 {FROM}."
+            )]
         );
     }
 
@@ -582,9 +594,19 @@ mod tests {
         fake.wanted = ["helper", "example"].map(String::from).to_vec();
         fake.run(None).unwrap();
         assert!(
-            fake.said.borrow()[0].ends_with("installing helper and example from Link's release."),
+            fake.said.borrow()[0].ends_with(&format!("installing helper and example from {FROM}.")),
             "{:?}",
             fake.said.borrow()
         );
+    }
+
+    /// A `lnk` built from source installs a missing module from its
+    /// checkout, and says so: never a release's, which may be another's
+    /// code.
+    #[test]
+    fn a_source_build_installs_from_its_checkout() {
+        assert_eq!(from(true), "Link's release");
+        assert_eq!(from(false), "this lnk's checkout");
+        assert_eq!(FROM, from(crate::CHECKOUT.is_none()));
     }
 }

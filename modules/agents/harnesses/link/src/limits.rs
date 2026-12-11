@@ -39,6 +39,18 @@ pub struct Limits {
     /// The share of the window kept back for counting roughly.
     pub margin: f64,
     pub price: Option<Price>,
+    /// Whether the window is the model's or one assumed for it.
+    pub source: Source,
+}
+
+/// Where a window comes from: known, of the model or of you, or assumed
+/// for a model nobody described, which may well take more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// The model's facts, its runtime's report, or a `[window] max` you set.
+    Known,
+    /// `[window] unknown`, Link's guess for a model nobody described.
+    Assumed,
 }
 
 /// How long a runtime has to say what it runs.
@@ -55,6 +67,8 @@ pub struct Own {
     /// The largest prompt priced as `price`, where its price jumps past
     /// it (the facts' first `above`), in tokens.
     pub jump: Option<u32>,
+    /// Whether its window is known or assumed.
+    pub source: Source,
 }
 
 impl Own {
@@ -66,11 +80,12 @@ impl Own {
             thinks: known.facts.thinking.unwrap_or_default(),
             price: known.facts.price,
             jump: known.facts.first_jump(),
+            source: Source::Known,
         })
     }
 
-    /// A model nobody described, or one only its runtime did: a window
-    /// of `window`, its longest answer not known.
+    /// A model only its runtime described: a window of `window`, its
+    /// longest answer not known.
     pub fn window(window: u32) -> Self {
         Self {
             window,
@@ -78,6 +93,15 @@ impl Own {
             thinks: Thinks::No,
             price: None,
             jump: None,
+            source: Source::Known,
+        }
+    }
+
+    /// A model nobody described: a window of `unknown` assumed for it.
+    pub fn assumed(unknown: u32) -> Self {
+        Self {
+            source: Source::Assumed,
+            ..Self::window(unknown)
         }
     }
 
@@ -87,14 +111,15 @@ impl Own {
     /// the answer, `[model] answer` as you set it, else `[window]
     /// answer`'s share of the window, at most the model's longest. Either
     /// way, held to where the model's price jumps, unless `[window]
-    /// past_price_jump`.
+    /// past_price_jump`. A window you set is known; Link's held to an
+    /// assumed one stays assumed.
     pub fn within(self, spec: &Spec, provider: &str, links: &[String]) -> Limits {
         let window_spec = spec.window.clone().unwrap_or_default();
         let links_key = |key: &str| links.iter().any(|k| k == key);
-        let window = match window_spec.max {
-            Some(max) if links_key("window.max") => max.min(self.window),
-            Some(max) => max,
-            None => self.window,
+        let (window, source) = match window_spec.max {
+            Some(max) if links_key("window.max") => (max.min(self.window), self.source),
+            Some(max) => (max, Source::Known),
+            None => (self.window, self.source),
         };
         let window = match (self.jump, window_spec.past_price_jump.unwrap_or(false)) {
             (Some(jump), false) => window.min(jump),
@@ -118,6 +143,7 @@ impl Own {
             thinks: self.thinks,
             margin: window_spec.margin.unwrap_or(0.0),
             price: self.price,
+            source,
         }
     }
 }
@@ -138,18 +164,60 @@ fn provider_answer(spec: &Spec, provider: &str) -> bool {
     table.as_ref().is_some_and(|t| t.answer.is_some())
 }
 
+/// The smallest window [`Own::smallest`] names: one leaving `least`
+/// tokens of the conversation, in steps of `step` (`limits.toml`).
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Smallest {
+    least: u32,
+    step: u32,
+}
+
+static SMALLEST: std::sync::LazyLock<Smallest> = std::sync::LazyLock::new(|| {
+    let smallest: Smallest =
+        toml::from_str(include_str!("limits.toml")).expect("Link Harness's smallest window");
+    assert!(smallest.least > 0 && smallest.step > 0);
+    smallest
+});
+
+impl Own {
+    /// The smallest `[window] max`, in steps of `limits.toml`'s, that
+    /// leaves the conversation `limits.toml`'s least besides `fixed`, the
+    /// system prompt's and tools' tokens, as [`Self::within`] holds a
+    /// `max` you set for `spec`; none when no window up to the model's
+    /// own does.
+    pub fn smallest(self, spec: &Spec, provider: &str, fixed: usize) -> Option<u32> {
+        let Smallest { least, step } = *SMALLEST;
+        let mut spec = spec.clone();
+        (1..=self.window.div_ceil(step))
+            .map(|n| n.saturating_mul(step))
+            .find(|&max| {
+                spec.window.get_or_insert_default().max = Some(max);
+                let limits = self.within(&spec, provider, &[]);
+                limits.window == max && limits.room(fixed) >= least as usize
+            })
+    }
+}
+
 impl Limits {
-    /// How many tokens of the conversation a turn sends: the window,
-    /// less the longest answer, the margin kept back, and `fixed`, the
-    /// system prompt's and tools' tokens. Never under one.
-    pub fn budget(&self, fixed: usize) -> usize {
+    /// How many tokens of the conversation the window leaves: the
+    /// window, less the longest answer, the margin kept back, and
+    /// `fixed`, the system prompt's and tools' tokens; 0 when they fill
+    /// it.
+    pub fn room(&self, fixed: usize) -> usize {
         let window = self.window as usize;
         let kept = (window as f64 * self.margin.clamp(0.0, 1.0)) as usize;
         window
             .saturating_sub(self.answer as usize)
             .saturating_sub(kept)
             .saturating_sub(fixed)
-            .max(1)
+    }
+
+    /// How many tokens of the conversation a turn sends: the window,
+    /// less the longest answer, the margin kept back, and `fixed`, the
+    /// system prompt's and tools' tokens. Never under one.
+    pub fn budget(&self, fixed: usize) -> usize {
+        self.room(fixed).max(1)
     }
 }
 
@@ -219,7 +287,7 @@ impl Reported {
             (Some(window), Some(own)) => Own { window, ..own },
             (Some(window), None) => Own::window(window),
             (None, Some(own)) => own,
-            (None, None) => Own::window(unknown),
+            (None, None) => Own::assumed(unknown),
         }
     }
 }
@@ -280,6 +348,7 @@ mod tests {
         thinks: Thinks::Adaptive,
         price: None,
         jump: None,
+        source: Source::Known,
     };
 
     fn spec(text: &str) -> (Spec, Vec<String>) {
@@ -351,6 +420,7 @@ mod tests {
             thinks: Thinks::No,
             margin: 0.125,
             price: None,
+            source: Source::Known,
         };
         assert_eq!(limits.budget(0), 32_768 - 4_096 - 4_096);
         assert_eq!(limits.budget(1 << 30), 1);
@@ -359,6 +429,45 @@ mod tests {
             ..limits
         };
         assert_eq!(none.budget(100), 32_768 - 4_096 - 100);
+        assert_eq!(limits.room(1 << 30), 0);
+    }
+
+    /// A window assumed for a model nobody described stays assumed under
+    /// Link's `[window] max`; one you set is known, as are the model's.
+    #[test]
+    fn a_window_is_known_or_assumed() {
+        let (links_spec, links) = spec("");
+        let assumed = Own::assumed(32_768).within(&links_spec, "local", &links);
+        assert_eq!((assumed.window, assumed.source), (32_768, Source::Assumed));
+        let (yours, links) = spec("[window]\nmax = 6000\n");
+        let set = Own::assumed(32_768).within(&yours, "local", &links);
+        assert_eq!((set.window, set.source), (6000, Source::Known));
+        let (_, links) = spec("");
+        assert_eq!(
+            CLAUDE.within(&links_spec, "anthropic", &links).source,
+            Source::Known
+        );
+        assert_eq!(Own::window(8192).source, Source::Known);
+    }
+
+    /// The smallest window named for a too small one leaves the
+    /// conversation the least `limits.toml` says, besides the
+    /// instructions and tools, the answer's quarter and the margin's
+    /// eighth of Link's spec; none past the model's own window.
+    #[test]
+    fn the_smallest_window_leaves_room_for_a_conversation() {
+        let (spec, _) = spec("[window]\nmax = 6000\n");
+        let model = Own::window(400_000);
+        let smallest = model.smallest(&spec, "openai", 8_300).unwrap();
+        assert!(smallest.is_multiple_of(SMALLEST.step), "{smallest}");
+        let mut fits = spec.clone();
+        fits.window.get_or_insert_default().max = Some(smallest);
+        let room = model.within(&fits, "openai", &[]).room(8_300);
+        assert!(room >= SMALLEST.least as usize, "{smallest}: {room}");
+        fits.window.get_or_insert_default().max = Some(smallest - SMALLEST.step);
+        let room = model.within(&fits, "openai", &[]).room(8_300);
+        assert!(room < SMALLEST.least as usize, "{smallest}: {room}");
+        assert_eq!(Own::window(8_000).smallest(&spec, "openai", 8_300), None);
     }
 
     #[test]

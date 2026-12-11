@@ -97,7 +97,10 @@ next = ["storage.storage.clean", "storage.storage.list", "storage.storage.pull"]
 fail = ["storage.storage.list", "storage.storage.push", "storage.storage.clean"]
 
 [actions."storage.storage.clean".args]
-paths = { type = "array", items = { type = "string" }, description = "Paths in `~/Link/Drive` or an owner's folder", required = true, x-link-cli = { position = 1 } }
+paths = { type = "array", items = { type = "string" }, description = """
+Paths in `~/Link/Drive` or an owner's folder (from the current folder
+when you're in one of them)
+""", required = true, x-link-cli = { position = 1 } }
 dry = { type = "boolean", description = "Check, and say what would be deleted, without deleting" }
 yes = { x-link-cli = { shared = "yes" } }
 
@@ -316,8 +319,8 @@ fail = ["storage.storage.create"]
 [actions."storage.storage.list".args]
 tree = { type = "boolean", description = "What's where instead: every file of each folder, here, offloaded, and in which clouds" }
 path = { type = "string", description = """
-With --tree, a path in `~/Link/Drive` or an owner's folder [default: every
-folder]
+With --tree, a path in `~/Link/Drive` or an owner's folder, from the
+current folder when you're in one of them [default: every folder]
 """, x-link-cli = { position = 1, requires = ["tree"] } }
 level = { type = "integer", minimum = 0, description = "With --tree, descend only this many levels, like `tree -L`", x-link-cli = { short = "L", requires = ["tree"] } }
 dirs-only = { type = "boolean", description = "With --tree, folders only, like `tree -d`", x-link-cli = { short = "d", requires = ["tree"] } }
@@ -336,10 +339,13 @@ next = ["storage.storage.list"]
 fail = ["storage.storage.list", "storage.storage.push", "storage.storage.pull"]
 
 [actions."storage.storage.pull".args]
-paths = { type = "array", items = { type = "string" }, description = "Paths to get back; globs work: 'photos/**/*.jpg'", required = true, x-link-cli = { position = 1 } }
+paths = { type = "array", items = { type = "string" }, description = """
+Paths to get back, from the current folder when you're in `~/Link/Drive`
+or an owner's folder; globs work: 'photos/**/*.jpg'
+""", required = true, x-link-cli = { position = 1 } }
 cloud = { type = "string", description = "Only from this cloud account (`lnk cloud list`)" }
 remote = { type = "string", description = "Only from this remote: s3, a folder or rclone's (`lnk storage list`)", x-link-cli = { conflicts = ["cloud"] } }
-replace = { type = "boolean", description = "Replace files here that differ from the cloud's copy" }
+replace = { type = "boolean", description = "Replace files here that differ from the cloud's copy, and take a copy written again since it was checked as it is" }
 yes = { x-link-cli = { shared = "yes" } }
 flags = { type = "array", items = { type = "string" }, description = "After --: flags for rclone's copy, e.g. -- --bwlimit 10M", x-link-cli = { rest = true } }
 
@@ -406,7 +412,10 @@ next = ["storage.storage.clean", "storage.storage.list", "storage.storage.pull"]
 fail = ["storage.storage.list", "storage.storage.pull", "storage.storage.remove"]
 
 [actions."storage.storage.remove".args]
-paths = { type = "array", items = { type = "string" }, description = "Paths in `~/Link/Drive` or an owner's folder", required = true, x-link-cli = { position = 1 } }
+paths = { type = "array", items = { type = "string" }, description = """
+Paths in `~/Link/Drive` or an owner's folder (from the current folder
+when you're in one of them)
+""", required = true, x-link-cli = { position = 1 } }
 cloud = { type = "array", items = { type = "string" }, description = "Only from these cloud accounts (`lnk cloud list`) [default: every cloud]" }
 remote = { type = "array", items = { type = "string" }, description = "Only from these remotes: s3, a folder or rclone's (`lnk storage list`)" }
 everywhere = { type = "boolean", description = "Remove them even where that's the last copy anywhere" }

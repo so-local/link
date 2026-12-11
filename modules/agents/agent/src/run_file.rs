@@ -98,6 +98,14 @@ pub fn commands(agent: &Settings) -> Vec<String> {
     }
 }
 
+/// Whether agent `agent`'s sandbox file lets `run` start the shell its
+/// calls run in, here: without it, a start hands it no run.
+pub fn shell_allowed(agent: &Settings) -> bool {
+    sandbox_file::of(&agent.name)
+        .commands()
+        .is_some_and(|c| with_shell(&c.present(&programs::path(agent))))
+}
+
 /// Whether `present` (the programs a command may start here) hold the
 /// shell `run`'s call runs in: without it, `run` offers nothing.
 fn with_shell(present: &[String]) -> bool {
@@ -110,18 +118,9 @@ fn with_shell(present: &[String]) -> bool {
 }
 
 /// Module `module`'s program, installed first if it's missing (`lnk
-/// module add`); for a `lnk` built from source, only one built beside
-/// it, never a release's of another version.
+/// module add`): from this `lnk`'s release, or for a `lnk` built from
+/// source, built from its checkout, never a release's of another version.
 pub fn program(module: &str) -> anyhow::Result<PathBuf> {
-    if let Some(program) = link_core::find_module(module) {
-        return Ok(program);
-    }
-    if !link_core::RELEASED {
-        bail!(
-            "lnk-{module} isn't beside lnk: this lnk is built from source, so build Link's tools \
-             too (docs/more/developing/install.md in its source)"
-        );
-    }
     link_core::modules::add(module, "Starting your agent")
 }
 
@@ -160,13 +159,11 @@ pub fn sandbox_flags(
         }
     }
     // The dot files of those it writes that its sandbox file grants, so
-    // its `run` commits as its harness does; never `file`'s, which has no
-    // need to write `.git/hooks` or `.envrc`.
-    let dot_files = match reach {
-        Reach::Files => Vec::new(),
-        Reach::Folders | Reach::Network { .. } => sandbox.write_dot_files(),
-    };
-    for name in dot_files {
+    // its `run` commits as its harness does. `file`'s too: it refuses a
+    // dot file's path itself, and its sandbox, which runs as long as the
+    // agent, would otherwise keep an empty placeholder over each one
+    // missing in the person's folder where `run` writes them anyway.
+    for name in sandbox.write_dot_files() {
         let path = match name == link_harness_contract::harness::WHOLE {
             true => home.clone(),
             false => folder.seen(&name).display().to_string(),
@@ -180,6 +177,16 @@ pub fn sandbox_flags(
         } else if !folders.write.iter().any(|n| n == collection.directory()) {
             let path = folder.of(collection);
             flags.extend(["--files.read".into(), path.display().to_string()]);
+        }
+    }
+    // The folders of yours it's granted, read or written, whatever it
+    // runs: `file` reaches them too.
+    for folder in sandbox.your_written() {
+        flags.extend(["--files.write".into(), folder]);
+    }
+    if !matches!(reach, Reach::Network { .. }) {
+        for folder in sandbox.your_folders() {
+            flags.extend(["--files.read".into(), folder]);
         }
     }
     for folder in &teams.write {
@@ -266,9 +273,10 @@ pub fn route(agent: &Settings) -> Option<&str> {
 }
 
 /// Your home read, when the sandbox file reads it, every agent's folder
-/// hidden in it: where a program `run` or `code` starts may be installed.
+/// hidden in it: where a program `run` or `code` starts may be installed;
+/// and each folder of your home it reads by name (`~/Documents`).
 fn home_flags(sandbox: &Sandbox) -> Vec<String> {
-    match sandbox.reads_home() {
+    let mut flags = match sandbox.reads_home() {
         true => vec![
             "--files.read".into(),
             "~".into(),
@@ -276,7 +284,11 @@ fn home_flags(sandbox: &Sandbox) -> Vec<String> {
             settings::agents().display().to_string(),
         ],
         false => Vec::new(),
+    };
+    for folder in sandbox.your_folders() {
+        flags.extend(["--files.read".into(), folder]);
     }
+    flags
 }
 
 /// The milliseconds tool `which` (`run`, `code`) gives a command or a
@@ -457,6 +469,48 @@ fn toolchain_flags(toolchains: &[link_sandbox_contract::toolchains::Toolchain]) 
         .collect()
 }
 
+/// The sandbox's flags that let a program `run` starts open a browser on
+/// the agent's desktop, inside the sandbox and drawing on its display
+/// alone: the program the agent's spec names for its browser
+/// (`[tool.browser] program`), and the Chromium found on `path`, the
+/// agent's programs' PATH, with the launcher scripts that start it, so
+/// `google-chrome <page>` works as typed. Each engine's folder, where its
+/// helpers are, is allowed and read too, never a folder of the system's
+/// programs, which would allow every program there. None when there's
+/// no browser here.
+fn desktop_browser(named: Option<&str>, path: &str) -> Vec<String> {
+    use link_browser_tool_contract::{constants, find};
+    let found = find::find_launch_on(Some(std::ffi::OsStr::new(path))).ok();
+    let engines = named
+        .map(std::path::PathBuf::from)
+        .into_iter()
+        .chain(found.iter().map(|launch| launch.engine.clone()))
+        .map(|engine| std::fs::canonicalize(&engine).unwrap_or(engine));
+    let mut flags = Vec::new();
+    for script in found.iter().flat_map(|launch| &launch.scripts) {
+        flags.extend(["--commands.allow".into(), script.display().to_string()]);
+    }
+    for engine in engines {
+        flags.extend(["--commands.allow".into(), engine.display().to_string()]);
+        let Some(folder) = engine.parent() else {
+            continue;
+        };
+        let system = constants::SYSTEM_ROOTS
+            .iter()
+            .any(|root| folder.starts_with(root));
+        if !system {
+            flags.extend(["--files.read".into(), folder.display().to_string()]);
+        }
+        if !constants::PROGRAM_FOLDERS
+            .iter()
+            .any(|f| folder == std::path::Path::new(f))
+        {
+            flags.extend(["--commands.allow".into(), format!("{}/", folder.display())]);
+        }
+    }
+    flags
+}
+
 /// A sandbox's flag for the developer tools, when the sandbox file grants
 /// them here (`[commands.macos] developer_tools`): every program of the
 /// agent's runs with them, a `run` command's and a `code` server's as its
@@ -530,6 +584,8 @@ fn file_grants(
         team_folder: Vec::new(),
         team_write: Vec::new(),
         team_read: Vec::new(),
+        your_write: sandbox.your_written(),
+        your_read: sandbox.your_folders(),
     };
     for (team, shared, folders) in &teams.teams {
         apply
@@ -546,6 +602,8 @@ fn file_grants(
     serve.whole = apply.whole;
     serve.team_write = apply.team_write.clone();
     serve.team_read = apply.team_read.clone();
+    serve.your_write = apply.your_write.clone();
+    serve.your_read = apply.your_read.clone();
     apply
 }
 
@@ -664,6 +722,10 @@ pub fn define(
                     "--files.read".into(),
                     auth.display().to_string(),
                 ]);
+                sandboxed.extend(desktop_browser(
+                    spec.tool("browser").program.as_deref(),
+                    &path,
+                ));
             }
             serve.sandbox = sandboxed;
             let argv = std::iter::once(program.display().to_string())
@@ -702,6 +764,8 @@ pub fn define(
                 whole: false,
                 team_write: Vec::new(),
                 team_read: Vec::new(),
+                your_write: Vec::new(),
+                your_read: Vec::new(),
             };
             // Its teams whose folders an account hosting agents keeps: at
             // `teams/<team>/` of its paths too, through its bridge's files

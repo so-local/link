@@ -5,8 +5,8 @@
 # The longest message a job sends, in bytes.
 text_max = 16384
 
-# The most of a job's message `list` shows, in characters: `read` gives
-# it whole.
+# The most of a job's message `list` shows, in characters, then an
+# ellipsis where it's cut: `read` gives it whole.
 listed_text_max = 200
 
 # The longest description a subagent is given, in bytes: a few words.

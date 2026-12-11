@@ -90,10 +90,10 @@ pub use asking::shown;
 pub use asking::{
     Accepted, AnswerTo, Asked, Fired, Firing, NAME_MAX, Recover, Recovered, Speaker, arriving, ask,
     ask_accepted, ask_for, ask_from, ask_with, env_prefix, fire, is_from, is_model_name, is_name,
-    is_person_name, name_header, name_of, recovered, recovered_done, teammates_thread,
-    teams_thread, way_in,
+    is_person_name, is_sender_name, name_header, name_of, recovered, recovered_done,
+    teammates_thread, teams_thread, way_in,
 };
-pub use endpoint::UNIX_ENDPOINT;
+pub use endpoint::{UNIX_ENDPOINT, Unreached};
 
 /// The harness's ACP, opened as `bridge` reaches it: proved first with
 /// [`Bridge::proof`], then opened with the agent's headers and key on that

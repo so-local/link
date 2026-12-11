@@ -214,10 +214,23 @@ async fn a_turn_calls_at_most_so_many_rounds() {
     let (url, seen) = fake_tool(false).await;
     let world = world("rounds", true, memory(&url)).await;
     let answer = ask(&world.endpoint, "telegram:42", "Search forever").await;
+    // Its last round is told why it can call nothing, so it answers in
+    // words: a teammate's turn that ran out of rounds mid-work, told
+    // nothing, answered nothing, and its asker never heard back.
     assert!(answer.ends_with("on Friday."), "{answer}");
     let asked = world.asked.lock().unwrap().clone();
     assert_eq!(asked.len(), rounds() + 1);
-    assert_eq!(asked.last().unwrap()["tool_choice"], "none");
+    let last = asked.last().unwrap();
+    assert_eq!(last["tool_choice"], "none");
+    let note = last["messages"].as_array().unwrap().last().unwrap();
+    assert_eq!(note["role"], "user");
+    assert!(
+        note["content"]
+            .as_str()
+            .unwrap()
+            .contains("Answer in words"),
+        "{note}"
+    );
     assert!(
         asked[..rounds()]
             .iter()
@@ -392,4 +405,28 @@ async fn a_connection_shows_the_tools_called_as_its_spec_says() {
             }
         }
     }
+}
+
+/// A call its sandbox's bridge answers busy (503: nothing done), as when a
+/// team's agents call at once as one user, is asked again and answered,
+/// never handed to the model as a failure.
+#[tokio::test]
+async fn a_call_the_bridge_answers_busy_is_asked_again() {
+    let (url, seen) = fake_tool(false).await;
+    let world = world("busy-call", false, memory(&url)).await;
+    ask(&world.endpoint, "telegram:42", "What did I say?").await;
+    assert_eq!(seen.lock().unwrap().calls.len(), 1);
+    // Its session open, the next call is answered busy three times first.
+    seen.lock().unwrap().busy = 3;
+    let answer = ask(&world.endpoint, "telegram:42", "And when?").await;
+    assert!(!answer.contains("503"), "{answer}");
+    assert!(!answer.contains("unavailable"), "{answer}");
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.busy, 0);
+    assert_eq!(
+        seen.calls.len(),
+        2,
+        "the call went through once asked again"
+    );
+    assert_eq!(seen.sessions.len(), 1, "in the session it had");
 }

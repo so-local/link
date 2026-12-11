@@ -1,0 +1,30 @@
+# editor: leads the newsroom and is who you talk to. It keeps your
+# subjects, assigns stories, and publishes a briefing only from stories
+# the fact checker passed. Only what differs from Link's defaults, where
+# every tool is off, is set here.
+schema = 1
+
+# It thinks with Claude Haiku 5.5, Anthropic's current Haiku: assigning and publishing fits a quick model.
+# lnk agent model set changes it.
+[behavior.model]
+default = "anthropic/claude-haiku-5-5"
+
+
+# It keeps the desk and the briefings as plain files you can read.
+[behavior.tool.file]
+enabled = true
+
+# Its scheduler messages its teammates and keeps the daily briefing.
+# Owner and agent are the only parties, so a recurring one starts
+# without asking too.
+[behavior.tool.scheduler]
+enabled = true
+recurring = "allow"
+# One story goes back and forth within one ask: assigned, checked,
+# returned, fixed and checked again, each hand-off a message and its
+# answer. Sixteen lets two returns through, where Link's eight stops
+# the team at its first re-check.
+hops = 16
+# A day's work is far under this, and a cap spent early blocks every
+# hand-off and schedule until the day turns. Newsroom's README says why.
+per_day = 200

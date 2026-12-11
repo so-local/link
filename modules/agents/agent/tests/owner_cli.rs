@@ -112,6 +112,34 @@ async fn model_status_reaches_the_proxy_without_loading_provider_credentials() {
     assert!(!String::from_utf8_lossy(&output.stderr).contains("outside the grant"));
 }
 
+/// An agent with no model yet, as an archive imports one: `model list` says
+/// so and names `lnk agent model set`, a Next its actions declare, so a
+/// debug build's check of Nexts doesn't panic.
+#[test]
+fn model_list_of_an_agent_with_no_model_says_so() {
+    let home = TempDir::short("model-none");
+    link_agent_contract::testing::write_agent(
+        &home,
+        "main",
+        "harness = \"link\"\nsandbox = false\n",
+    );
+    let output = env::command(env!("CARGO_BIN_EXE_lnk-agent"), &home)
+        .args(["model", "list"])
+        .env("LNK_SERVICES", "off")
+        .output()
+        .unwrap();
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!output.status.success(), "{said}");
+    assert!(!said.contains("panicked"), "{said}");
+    assert!(!said.contains("outside the grant"), "{said}");
+    assert!(said.contains("no model yet"), "{said}");
+    assert!(said.contains("lnk agent model set"), "{said}");
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn model_status_reaches_an_isolated_proxy_through_its_existing_socket() {

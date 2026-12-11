@@ -191,11 +191,20 @@ pub(crate) fn left(
             .find(|t| t.kind == link_harness_contract::harness::traces::Kind::Home)
             .ok_or_else(|| anyhow::anyhow!("adapter exports schedules but names no native home"))?
             .at(&agent.box_of(from), &uid);
-        link_agent::schedules::import(agent, from, &native, schedules)?;
+        link_agent::schedules::import(agent, from, &native, None, schedules)?;
     }
     let spec = agent.spec()?;
     let own = agent.folder().agent;
     let taken = link_agent::carried::left(&spec.spec, &own, from, state)?;
+    let came = link_agent::carried::workspace_files(agent, from)?;
+    if !came.is_empty() {
+        out.block(Note(sentence!(
+            "From {}'s workspace: {}, into {}, where the next harness works.",
+            Name::new("harness", from),
+            Value::List(came.into_iter().map(Value::from).collect()),
+            Value::from(link_settings::folders::tilde(&agent.files()))
+        )));
+    }
     if !taken.is_empty() {
         out.block(Note(sentence!(
             "From {}: {}, into the own folder of {}.",
@@ -270,10 +279,6 @@ pub(crate) fn arriving(agent: &Settings, to: (&str, &Adapter)) -> anyhow::Result
 /// the conversations [`arriving`] found, imported over ASP, its hub
 /// keeping each as its thread so each chat follows it; what it took and
 /// couldn't, said. Their mark goes only once every import is acknowledged.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "a harness that just started is asked again each second until it answers"
-)]
 pub(crate) fn carry_in(
     notes: Notes,
     agent: &Settings,
@@ -294,7 +299,8 @@ pub(crate) fn carry_in(
         }
     };
     let mut window = Window::default();
-    let imported = loop {
+    let mark = arriving.mark.clone();
+    let attempt = || {
         let bridge = running(agent).filter(|_| key_now(agent) != before);
         let answering = bridge.is_some();
         let tried = match bridge {
@@ -304,6 +310,7 @@ pub(crate) fn carry_in(
                 let kinds = vec![asp::Kind::Sessions];
                 let (_, held) = link_connection_contract::acp::exported(&bridge, kinds).await?;
                 let mut coming = state.clone();
+                link_agent::carried::chats(&mut coming);
                 let named = link_agent::carried::beside(&held, &mut coming);
                 let expected:Vec<_> = coming.sessions.iter().flatten().map(|s|s.session_id.clone()).collect();
                 let imported = link_connection_contract::acp::imported(&bridge, coming).await?;
@@ -313,22 +320,16 @@ pub(crate) fn carry_in(
             }),
             None => Err(anyhow::anyhow!("{name} isn't answering yet")),
         };
-        match tried {
-            Ok(imported) => break Ok(imported),
-            Err(err) => match window.open(
-                &arriving.mark,
-                answering,
-                link_connection_contract::constants::ARRIVING,
-            ) {
-                // Its harness still installing or starting, or taking
-                // them in: asked again in a second.
-                Ok(true) => std::thread::sleep(std::time::Duration::from_secs(1)),
-                Ok(false) => break Err(err),
-                // The mark gone: the switch failed, and nothing waits.
-                Err(gone) => break Err(gone.context(err)),
-            },
-        }
+        (answering, tried)
     };
+    let open = |answering| {
+        window.open(
+            &mark,
+            answering,
+            link_connection_contract::constants::ARRIVING,
+        )
+    };
+    let imported = retried(&notes, name, attempt, open, RETRY);
     match imported {
         Ok((imported, named)) => {
             arriving.complete = true;
@@ -361,6 +362,54 @@ pub(crate) fn carry_in(
              folder of {}. Messages remain blocked until you retry the switch to {name}.",
             agent.name
         ))),
+    }
+}
+
+/// How long [`carry_in`] waits between tries.
+const RETRY: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Tries `attempt`, which says whether harness `name` answered and how
+/// the try went, until it succeeds or `open` closes its window. A try at
+/// a harness that answered and failed says its error on `notes` as it
+/// happens, each error once, so a handoff that never finishes says why
+/// while it goes on, not only when its window closes.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a harness that just started is asked again each second until it answers"
+)]
+fn retried<T>(
+    notes: &Notes,
+    name: &str,
+    mut attempt: impl FnMut() -> (bool, anyhow::Result<T>),
+    mut open: impl FnMut(bool) -> anyhow::Result<bool>,
+    pause: std::time::Duration,
+) -> anyhow::Result<T> {
+    let mut said = String::new();
+    loop {
+        let (answering, tried) = attempt();
+        let err = match tried {
+            Ok(done) => return Ok(done),
+            Err(err) => err,
+        };
+        match open(answering) {
+            // Its harness still installing or starting, or taking
+            // them in: asked again after `pause`. One that answered and
+            // failed says why now, once for each error.
+            Ok(true) => {
+                let why = format!("{err:#}");
+                if answering && why != said {
+                    notes.note(Sentence::adopt(&format!(
+                        "{name} didn't take the conversations from elsewhere in yet ({why}): \
+                         trying again."
+                    )));
+                    said = why;
+                }
+                std::thread::sleep(pause)
+            }
+            Ok(false) => return Err(err),
+            // The mark gone: the switch failed, and nothing waits.
+            Err(gone) => return Err(gone.context(err)),
+        }
     }
 }
 
@@ -520,6 +569,33 @@ mod tests {
         // Answering: the window starts now, so one of none is shut.
         assert!(window.open(&mark, true, Duration::ZERO).unwrap());
         assert!(!window.open(&mark, true, Duration::ZERO).unwrap());
+    }
+
+    /// A harness that answers but whose import fails says why at each
+    /// failed try, while the handoff goes on, each reason once: a
+    /// handoff that never finishes explains itself before its window
+    /// closes.
+    #[test]
+    fn a_failed_import_says_its_reason_as_it_happens() {
+        let (out, captured) = Out::capture(false, &[]);
+        let notes = out.notes();
+        let reason = "sessions.py exited 1: no module named hermes_state";
+        let mut tries = 0;
+        // A stand-in harness: starting, then answering with an import
+        // that fails twice, then taking the conversations in.
+        let attempt = || {
+            tries += 1;
+            match tries {
+                1 => (false, Err(anyhow::anyhow!("hermes isn't answering yet"))),
+                2 | 3 => (true, Err(anyhow::anyhow!(reason))),
+                _ => (true, Ok(())),
+            }
+        };
+        let said = retried(&notes, "hermes", attempt, |_| Ok(true), Duration::ZERO);
+        assert!(said.is_ok());
+        let stderr = captured.stderr();
+        assert_eq!(stderr.matches(reason).count(), 1, "{stderr}");
+        assert!(!stderr.contains("isn't answering yet"), "{stderr}");
     }
 
     /// A switch that failed took the mark away: nothing waits, so

@@ -153,6 +153,9 @@ held = { path = "safe/agents/transfers/held", kind = "control", owner = "agents"
 transfer-scratch = { path = "safe/agents/transfers/scratch", kind = "control", owner = "agents" }
 harness-history = { path = "data/agents/harness-history", kind = "data", owner = "agents" }
 agent-move = { path = "data/agents/move", kind = "data", owner = "agents" }
+# A harness install while it runs, on disk beside what it is published
+# into: never the runtime folder, a small tmpfs meant for sockets.
+program-staging = { path = "data/agents/program-staging", kind = "data", owner = "agents" }
 harness-grants = { path = "safe/agents/harness-grants", kind = "control", owner = "agents" }
 teams = { path = "safe/teams", kind = "control", owner = "teams" }
 claude = { path = "data/harnesses/claude", kind = "data", owner = "harnesses" }
@@ -202,7 +205,6 @@ logs = { path = "data/logs", kind = "data", owner = "link" }
 upgrades = { path = "safe/link/upgrades", kind = "control", owner = "link" }
 
 [runtime]
-program-staging = { path = "agent/install", kind = "data", owner = "agents" }
 agent-network = { path = "agent/network", kind = "data", owner = "agents" }
 shared-tools = { path = "sandbox/tools", kind = "data", owner = "sandboxes" }
 bridges = { path = "sandbox/bridges", kind = "data", owner = "sandboxes" }

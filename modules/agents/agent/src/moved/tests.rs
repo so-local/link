@@ -303,3 +303,22 @@ fn removing_control_takes_the_identity_last_or_not_at_all() {
     assert!(left.is_empty(), "{left:?}");
     assert!(!settings_root.join("main").exists() && !identity.exists());
 }
+
+/// Coming home, the box says a secret given there stays on the box,
+/// never "for when it's back": the agent is already back.
+#[test]
+fn a_secret_left_on_a_box_coming_home_stays_on_the_box() {
+    let secret = link_secret_contract::Listed {
+        id: "s1".into(),
+        kind: link_secret_contract::SecretKind::Named,
+        name: Some("STATUS_TOKEN".into()),
+        owner: None,
+        sealed: None,
+        to: Vec::new(),
+        copies: Vec::new(),
+        kept: true,
+    };
+    let said = stays_behind(&secret, "vibe-coder", None);
+    assert!(!said.contains("when it's back"), "{said}");
+    assert!(said.contains("STATUS_TOKEN stays on this box"), "{said}");
+}

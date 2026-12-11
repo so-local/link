@@ -292,8 +292,9 @@ permissions so the next process uses them.
 The folders it may write, and those it may only read, by name, side by
 side: one of its Home's (`work`), or its `instructions`, `skills` or
 `chats`, in `agent/`. `write = ["."]` is the whole of Home,
-beside which only those three are named, and `read = ["~"]` is your
-whole home.
+beside which only those three are named, `read = ["~"]` is your
+whole home, and `read = ["~/Documents"]` one folder of it, never
+Link's own `~/Link` or `~/.lnk`.
 
 #### The whole of Home beside `work`
 
@@ -342,9 +343,16 @@ sandbox, `.git`, `.envrc`, `.vscode` and `.idea`, stay read only to it
 unless `write_dot_files` names that folder, which `write` names too.
 A coding agent needs `write_dot_files = ["."]` to commit in the
 repository it works in, since a commit writes `.git`. The grant holds
-for its harness and for each call of its `run` and `code` alike, so git
-run through `run` commits. Its `file` never writes them, whatever the
-grant: it reads and edits files, and has no need to.
+for its harness and for each call of its `run`, `code` and `file`
+alike, so git run through `run` commits.
+
+#### What `file` Never Writes
+
+Its `file` still never writes
+them, whatever the grant: it reads and edits files, and refuses a dot
+file's path itself. Its sandbox has the grant only so that it keeps no
+empty placeholder over a missing `.git`, `.vscode` or `.idea` in your
+folder while the agent runs.
 
 #### What It Opens
 

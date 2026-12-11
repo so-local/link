@@ -11,3 +11,7 @@ pub const MOST_OUTPUT: u64 = 16 * 1024 * 1024;
 
 /// The folder in `~/Link/Boxes/<name>` that is a box here's home.
 pub const HOME: &str = "home";
+
+/// What `ssh` exits with when it couldn't connect (its own error, never
+/// the remote command's).
+pub const SSH_FAILED: i32 = 255;

@@ -44,9 +44,13 @@ indexing resumes once that process has nothing left to write.
 
 ## "found by its name only"
 
-The PDF or document has no text to read (a scan), the module that
-reads it isn't added, which [`lnk mod add document-converter`](../../../../../../../../docs/more/modules/guide.md#add-or-remove-a-module) adds, or its parser
-failed, crashed or took over 30 seconds: the reply says which.
+The PDF or document has no text to read (a scan), it's locked with a
+password, the module that reads it isn't added, which [`lnk mod add document-converter`](../../../../../../../../docs/more/modules/guide.md#add-or-remove-a-module) adds, or its parser
+failed, crashed or took over 30 seconds: the reply says which, whether
+it's a search's notice or a `read` of the document. A running
+agent's memory runs only what was installed when it started, so after
+adding the module, [`lnk agent restart --agent <agent>`](../../../../../../agent/docs/agents/start/README.md#stop-and-restart) has it read the
+documents, as the reply says too.
 
 ## "Search is by words only"
 

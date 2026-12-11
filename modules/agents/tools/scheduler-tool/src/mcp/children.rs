@@ -38,6 +38,7 @@ pub(super) fn message(
         answer: AnswerTo::Nowhere,
         due: now(),
         cron: None,
+        zone: None,
         hops,
         created: now(),
         tries: 0,

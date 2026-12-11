@@ -115,6 +115,36 @@ impl Listed {
         }
     }
 
+    /// What keeps a named secret on box `place` and gives it to
+    /// `grantee` (`agent:main`) there, as its owner types them: `lnk box
+    /// run <place> -- secret create`, with the flags it's kept by here,
+    /// then `secret add`. None for an own secret, which a move takes.
+    pub fn add_there(&self, place: &str, grantee: &str) -> Option<[String; 2]> {
+        let name = self.name.as_deref()?;
+        let flags = self
+            .sealed
+            .as_ref()
+            .map(|s| format!(" {}", s.flags()))
+            .unwrap_or_default();
+        Some([
+            format!("lnk box run {place} -- secret create {name}{flags}"),
+            format!("lnk box run {place} -- secret add {name} --to {grantee}"),
+        ])
+    }
+
+    /// The workloads a named secret is given to as a variable, each as
+    /// `<kind>:<name>` (`agent:main`), as `lnk secret add --to` names it.
+    pub fn given_to(&self) -> Vec<String> {
+        let mut to: Vec<String> = self
+            .to
+            .iter()
+            .filter(|g| !g.r#as.is_own())
+            .map(|g| format!("{}:{}", g.workload.kind(), g.name))
+            .collect();
+        to.dedup();
+        to
+    }
+
     /// Whether `secret`, a name or `secret:<id>`, names it.
     pub fn is(&self, secret: &Called) -> bool {
         match secret {

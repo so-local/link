@@ -156,6 +156,31 @@ pub fn start(background: &Background, starting: Starting) -> anyhow::Result<Stri
     Ok(id)
 }
 
+/// Command `id`'s record once it ended, looked at every tick for at
+/// most `within`, and marked told, since the start answers with it: none
+/// while it still runs, or once its supervisor told its ending itself.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "polls its record, which its supervisor writes"
+)]
+pub fn ended_within(state: &Path, id: &str, within: Duration) -> Option<Record> {
+    let tick = link_run_tool_contract::limits().tick();
+    let deadline = Instant::now() + within;
+    loop {
+        match load(state, id) {
+            Ok(mut record) if !record.state.running() => {
+                if record.told {
+                    return None;
+                }
+                record.told = true;
+                return save(state, &record).ok().map(|()| record);
+            }
+            _ if Instant::now() >= deadline => return None,
+            _ => std::thread::sleep(tick),
+        }
+    }
+}
+
 /// When each background command started in the last day did, oldest
 /// first, from `state`'s `started` file: one second since 1970 a line.
 /// None yet without the file; an error when it can't be read, so the cap
@@ -186,12 +211,12 @@ fn note_started(state: &Path, started: &[u64]) -> anyhow::Result<()> {
         .context("counting its start, so it wasn't started")
 }
 
-/// Every background command conversation `thread` started, each as a
-/// value, and in words.
-pub fn list(state: &Path, thread: &str) -> (Value, String) {
+/// Every background command conversation `thread` started, or with none
+/// every conversation's, each as a value, and in words.
+pub fn list(state: &Path, thread: Option<&str>) -> (Value, String) {
     sweep_quietly(state);
     let mut records = records(state);
-    records.retain(|r| r.thread == thread);
+    records.retain(|r| thread.is_none_or(|thread| r.thread == thread));
     let text = match records.is_empty() {
         true => "No background commands.".to_string(),
         false => records

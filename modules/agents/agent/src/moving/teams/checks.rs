@@ -130,23 +130,25 @@ pub(super) fn box_agents(box_name: &str) -> anyhow::Result<Vec<(String, String)>
 }
 
 /// What to say when box `box_name` doesn't answer: stopped, it names
-/// `lnk box start`.
-pub(crate) fn box_stopped(box_name: &str) -> Report {
+/// `lnk box start`; else why it didn't, as the move's reach found
+/// (`unreached`: the network, SSH, or a box that's gone).
+pub(crate) fn box_stopped(box_name: &str, unreached: anyhow::Error) -> Report {
     let stopped = super::super::machines::boxes(true)
         .ok()
         .and_then(|boxes| boxes.into_iter().find(|b| b.name == box_name))
         .is_some_and(|b| b.state == "stopped");
-    let report = match stopped {
-        true => Report::error(sentence!("{} is stopped.", Name::new("box", box_name))),
-        false => Report::error(sentence!("{} doesn't answer.", Name::new("box", box_name))),
-    };
-    report
-        .why(prose!("Nothing was sent, and nothing moved."))
-        .exit(Exit::Usage)
-        .next(
-            cmd!("lnk box start {}", Name::new("box", box_name)),
-            "start it, which bills while it runs",
-        )
+    match stopped {
+        true => Report::error(sentence!("{} is stopped.", Name::new("box", box_name)))
+            .why(prose!("Nothing was sent, and nothing moved."))
+            .exit(Exit::Usage)
+            .next(
+                cmd!("lnk box start {}", Name::new("box", box_name)),
+                "start it, which bills while it runs",
+            ),
+        false => Report::error(link_format::Sentence::adopt(&format!("{unreached:#}")))
+            .why(prose!("Nothing was sent, and nothing moved."))
+            .exit(Exit::Usage),
+    }
 }
 
 /// An error unless agent `name` (`id`) may move alone: never while it's a

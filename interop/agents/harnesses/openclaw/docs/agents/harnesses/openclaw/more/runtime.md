@@ -43,6 +43,9 @@ and explicit timing survive repeated export.
 ### Revision-checked Commands
 
 `state schedules <native-root>` reads only that source for migration.
+Every agent of an install shares its jobs file, so `--agent <id>` exports
+that agent's jobs alone, and with none the install's own, `main`, whose
+a job naming no agent is.
 `state clear-schedules <revision> <managed-native-root>` archives its exact
 exported revision and clears the managed source after its runner stops.
 It refuses changes made since export and refuses filesystem links when
@@ -75,4 +78,7 @@ proxy's secret in it, so the address is never in the settings file.
 ### `.lnk/data/harnesses/openclaw/doctor-release`
 
 The release `openclaw doctor --fix` last succeeded for, so it runs once
-for each release, and at each start until it succeeds.
+for each release, and at each start until it succeeds. An older
+install's settings file goes to the doctor before Link sets anything in
+it, since this release's `openclaw config set` refuses a shape it has
+moved on from.

@@ -125,6 +125,11 @@ pub struct Manifest {
     /// settled there ([`settle_sandbox`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<crate::sandbox_file::Sandbox>,
+    /// Its memory engine (its settings' `memory`, `link`), when it has
+    /// one, in a switch: memory serves it where it lands, from the index
+    /// that came with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<String>,
     /// Its own spec's text (`agent.toml`), when it has one: read strictly
     /// where it lands, as `--spec` reads one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -227,10 +232,11 @@ pub fn send(
         // asked again where it lands.
         sandbox: (switch && crate::sandbox_file::path(&settings.name).exists())
             .then(|| crate::sandbox_file::of(&settings.name)),
+        memory: settings.memory.clone().filter(|_| switch),
         spec: if switch {
             settings
                 .own_spec()?
-                .map(|spec| link_spec::print_spec(&spec))
+                .map(|spec| link_spec::print_spec(&portable(spec)))
                 .transpose()?
         } else {
             None
@@ -479,6 +485,27 @@ pub enum Received {
     Copied { manifest: Manifest, have: Have },
     /// A switch, ready to be put in place.
     Switched(Incoming),
+}
+
+/// Agent spec `spec` as another machine reads it: a workspace folder
+/// (`[run] files`) in this machine's home, by its place in a home
+/// (`~/work`), which the machine it lands on reads in its own.
+fn portable(mut spec: link_agent_spec::Spec) -> link_agent_spec::Spec {
+    if let Some(run) = spec.run.as_mut()
+        && let Some(files) = run.files.as_mut()
+        && let Ok(rest) = files.strip_prefix(link_files::home_dir())
+    {
+        *files = std::path::Path::new("~").join(rest);
+    }
+    spec
+}
+
+/// Folder `files` as this machine reads it: `~/<rest>` in its home.
+pub fn workspace_here(files: &std::path::Path) -> std::path::PathBuf {
+    match files.strip_prefix("~") {
+        Ok(rest) => link_files::home_dir().join(rest),
+        Err(_) => files.to_path_buf(),
+    }
 }
 
 #[cfg(test)]

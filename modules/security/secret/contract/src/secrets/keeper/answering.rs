@@ -52,7 +52,11 @@ impl Store {
                 Reply::Done
             }
             Request::Forget { id } => {
-                forget_in(self, &id)?;
+                forget_in(self, &id, false)?;
+                Reply::Done
+            }
+            Request::Leave { id } => {
+                forget_in(self, &id, true)?;
                 Reply::Done
             }
             Request::RetainOwn { id, uses } => {

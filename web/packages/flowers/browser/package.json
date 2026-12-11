@@ -11,7 +11,8 @@
   "scripts": {
     "lint": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
-    "test": "node --import tsx --test *.test.tsx"
+    "test": "node --import tsx --test *.test.tsx",
+    "picture": "node --import tsx picture.tsx"
   },
   "devDependencies": {
     "tsx": "4.23.15",

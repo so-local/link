@@ -359,6 +359,8 @@ fn a_box_is_made_set_up_stopped_started_and_removed() {
             "save-hostkeys",
             "stop",
             "start",
+            // A delete asks the cloud whether the box is still there first.
+            "state",
             "remove",
             "cleanup"
         ]
@@ -622,4 +624,118 @@ fn a_deleted_box_asks_what_it_was_given_back() {
         !String::from_utf8_lossy(&listed.stdout).contains("\"b1\""),
         "{said}"
     );
+}
+
+/// A box holding what lives only there (an agent moved to it) isn't
+/// deleted: the refusal names it and what brings it home, the box stays
+/// in its cloud and listed, and once nothing lives there it's deleted.
+#[test]
+fn a_box_an_agent_lives_on_is_not_deleted() {
+    let Some(world) = World::new("held-refused", true) else {
+        return;
+    };
+    world.lnk_box(&[
+        "box",
+        "create",
+        "--cloud",
+        "acct",
+        "--name",
+        "b1",
+        "--yes",
+        "--lnk.login=false",
+    ]);
+    std::fs::write(world.dir.join("holder-lives"), "").unwrap();
+    let refused = world.lnk_box_fails(&["box", "delete", "b1", "--yes"]);
+    let said = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        said.contains("lnk agent move here --agent main brings it home first"),
+        "{said}"
+    );
+    let adapter = world.read("adapter.log");
+    assert!(
+        !adapter.lines().any(|l| l.starts_with("remove")),
+        "{adapter}"
+    );
+    assert!(world.read("removed.log").is_empty());
+    let listed = world.lnk_box(&["box", "list", "--here", "--json"]);
+    assert!(String::from_utf8_lossy(&listed.stdout).contains("\"b1\""));
+    std::fs::remove_file(world.dir.join("holder-lives")).unwrap();
+    world.lnk_box(&["box", "delete", "b1", "--yes"]);
+}
+
+/// A box deleted in its cloud's console with an agent on it is forgotten
+/// by `lnk box delete` all the same: nothing is left there to keep, so
+/// what lived on it is said, with what brings it back, as a warning, its
+/// cloud is asked to delete nothing, and it leaves the list.
+#[test]
+fn a_box_its_cloud_deleted_is_forgotten_saying_what_it_held() {
+    let Some(world) = World::new("held-gone", true) else {
+        return;
+    };
+    world.lnk_box(&[
+        "box",
+        "create",
+        "--cloud",
+        "acct",
+        "--name",
+        "b1",
+        "--yes",
+        "--lnk.login=false",
+    ]);
+    std::fs::write(world.dir.join("holder-lives"), "").unwrap();
+    std::fs::write(world.dir.join("state.json"), r#"{"state": "gone"}"#).unwrap();
+    let deleted = world.lnk_box(&["box", "delete", "b1", "--yes"]);
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&deleted.stdout),
+        String::from_utf8_lossy(&deleted.stderr)
+    );
+    assert!(said.contains("Your agent main lives on b1"), "{said}");
+    assert!(said.contains("which its cloud no longer had"), "{said}");
+    let adapter = world.read("adapter.log");
+    assert!(
+        !adapter.lines().any(|l| l.starts_with("remove")),
+        "{adapter}"
+    );
+    let asked = world.read("removed.log");
+    assert!(asked.contains("\"b1\""), "{asked}");
+    let listed = world.lnk_box(&["box", "list", "--here", "--json"]);
+    assert!(
+        !String::from_utf8_lossy(&listed.stdout).contains("\"b1\""),
+        "{said}"
+    );
+}
+
+/// A box deleted by its cloud ID (`--id`), as a script cleaning up does,
+/// asks each module what it gave the box back, as one deleted by its name
+/// does: an agent noted on it is forgotten, and what stays is said.
+#[test]
+fn a_box_deleted_by_its_cloud_id_asks_what_it_was_given_back() {
+    let Some(world) = World::new("removed-by-id", true) else {
+        return;
+    };
+    world.lnk_box(&[
+        "box",
+        "create",
+        "--cloud",
+        "acct",
+        "--name",
+        "b1",
+        "--yes",
+        "--lnk.login=false",
+    ]);
+    std::fs::write(world.dir.join("holder-keeps"), "").unwrap();
+    let deleted = world.lnk_box(&[
+        "box", "delete", "--id", "m-1", "--cloud", "acct", "--zone", "moon-1", "--yes",
+    ]);
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&deleted.stdout),
+        String::from_utf8_lossy(&deleted.stderr)
+    );
+    assert!(said.contains("The key b1 had may still work."), "{said}");
+    let asked = world.read("removed.log");
+    let asked: serde_json::Value =
+        serde_json::from_str(asked.trim()).unwrap_or_else(|err| panic!("{err}: {asked:?} {said}"));
+    assert_eq!(asked["question"]["name"], "b1", "{asked}");
 }

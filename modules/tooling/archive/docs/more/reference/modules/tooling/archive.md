@@ -13,7 +13,7 @@ lnk archive export [--all] [--from <from>] [--select <select>] [--to <to>]
 
 - `--all`, boolean: Every thing here of every kind that exports
 - `--from`, path: An archive kept as a folder, archive.toml at its top, to write as one .tar.gz [default name: the folder's]
-- `--select`, string: The things to export, comma-separated, each as <kind>.<name>: agent.coder,agent.work
+- `--select`, string: The things to export, comma-separated, each as <kind>.<name>: agent.vibe-coder,agent.work
 - `--to`, path: The archive to write, a new .tar.gz file [default: in `~/Link/Archive`]
 
 It answers `core.report`.

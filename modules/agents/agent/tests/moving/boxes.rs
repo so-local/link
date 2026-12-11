@@ -91,6 +91,69 @@ fn the_list_asks_each_box() {
     assert_eq!(agents[0]["running"], serde_json::Value::Null);
 }
 
+/// `lnk agent create --on <box>` with no terminal: the key in its
+/// provider's variable here is handed to the box on its input, never on a
+/// command line there, and the box keeps it as the new agent's model key.
+/// The agent is then reached by its name from here, as a moved one is.
+#[test]
+fn an_agent_made_on_a_box_takes_the_key_from_here_and_is_reached_by_name() {
+    let world = World::new("create-on");
+    // A harness that runs: its service is a program that does nothing.
+    crate::common::write_adapter(
+        &world.bin.join("lnk-plain"),
+        "#!/bin/sh\n[ \"$1\" = command ] && printf '{\"argv\":[\"/bin/true\"],\"ports\":[]}'\nexit 0\n",
+    )
+    .unwrap();
+    let files = world.there.join("Link/Agents/side/home");
+    let files = files.display().to_string();
+    let made = world
+        .lnk_agent_command(&[
+            "create",
+            "side",
+            "--on",
+            "b1",
+            "--harness",
+            "plain",
+            "--no-sandbox",
+            "--run.files",
+            &files,
+            "--yes",
+        ])
+        .env("ANTHROPIC_API_KEY", "sk-ant-handed")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let ran = std::fs::read_to_string(world.root.join("ran-there")).unwrap_or_default();
+    assert!(!ran.contains("sk-ant-handed"), "{ran}");
+    let model = link_agent_identity::own::OwnSecret::Model.to_use().unwrap();
+    assert_eq!(
+        crate::common::kept_key(&world.there, "side", &model).as_deref(),
+        Some("sk-ant-handed"),
+        "{}",
+        text(&made)
+    );
+    ok(&made);
+    assert!(!world.here.join("Link/Safe/Agents/side").exists());
+    // Listed once, as the box gives it.
+    let listed = world.lnk_agent(&["list", "--json"]);
+    let listed: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
+    let side: Vec<_> = listed["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|a| a["name"] == "side")
+        .collect();
+    assert_eq!(side.len(), 1, "{listed}");
+    // Reached by its name from here: the command runs on its box.
+    let _ = world.lnk_agent(&["-a", "side", "chat", "send", "--message", "Hello"]);
+    let ran = std::fs::read_to_string(world.root.join("ran-there")).unwrap();
+    assert_eq!(
+        ran.lines().last().unwrap(),
+        "box run b1 -- agent -a side chat send",
+        "{ran}"
+    );
+}
+
 /// One agent of two moves: the other stays; the one that moved is found
 /// on its box by name; a box with another agent of that name refuses it.
 #[test]

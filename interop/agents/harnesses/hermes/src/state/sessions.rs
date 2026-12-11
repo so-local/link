@@ -291,9 +291,11 @@ fn append_chunk(messages: &mut Vec<Native>, role: &str, chunk: &ContentChunk) {
     if role == "user"
         && let Some(from) = said.from
     {
-        let label = match said.from_name {
-            Some(name) => format!("{name:?} ({from})"),
-            None => from,
+        let label = match (said.from_name, from.starts_with("agent:")) {
+            // A teammate by its name on the team, the name a reply goes to.
+            (Some(name), true) => format!("your teammate {name}"),
+            (Some(name), false) => format!("{name:?} ({from})"),
+            (None, _) => from,
         };
         append(
             messages,

@@ -516,6 +516,7 @@ fn settings_round_trip() {
             folders: Folders::default(),
             commands: Vec::new(),
             teams: Vec::new(),
+            sealed: Vec::new(),
         }),
         connections: Default::default(),
     };
@@ -637,5 +638,26 @@ fn an_adapter_states_the_harness_protocol_and_an_older_one_is_refused() {
     assert!(
         older.starts_with("lnk-old speaks the harness protocol") && older.ends_with("lnk upgrade"),
         "{older}"
+    );
+}
+
+/// A step that fails names its program and arguments, never its
+/// environment: an installer's runs to kilobytes, printed as it ran and
+/// again in the failure's tail, and may hold a secret.
+#[test]
+fn a_failed_command_is_named_without_its_environment() {
+    let dir = link_test_kit::TempDir::new("harness-named");
+    let mut command = link_test_kit::env::command("/bin/sh", &dir);
+    command
+        .args(["-c", "exit 3"])
+        .env("QA_SECRET_LIKE", "sk-never-said")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let err = run_quiet(&mut command).unwrap_err().to_string();
+    assert_eq!(err, "/bin/sh -c exit 3 failed (exit status: 3)");
+    let err = run(&mut command).unwrap_err().to_string();
+    assert!(
+        !err.contains("sk-never-said") && !err.contains("env -i"),
+        "{err}"
     );
 }

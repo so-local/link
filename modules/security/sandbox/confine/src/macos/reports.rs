@@ -83,11 +83,14 @@ pub fn parse(line: &str) -> Option<Report> {
     })
 }
 
-/// What a refused program is told, as on Linux: which file, and the fix.
+/// What a refused program is told, as on Linux: which file, and the fix
+/// ([`crate::programs::fix`]), here knowing only the temp folders among
+/// those the sandbox writes.
 pub fn refusal(program: &Path) -> String {
     format!(
-        "lnk sandbox: refused {}: add it to [commands] allow",
-        program.display()
+        "lnk sandbox: refused {}: {}",
+        program.display(),
+        crate::programs::fix(program, &[])
     )
 }
 

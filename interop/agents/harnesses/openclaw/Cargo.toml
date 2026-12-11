@@ -67,6 +67,9 @@ workspace = true
 [dependencies.link-secretive]
 workspace = true
 
+[dependencies.link-service]
+workspace = true
+
 [dependencies.link-settings]
 workspace = true
 

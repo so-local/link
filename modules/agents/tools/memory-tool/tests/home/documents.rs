@@ -36,6 +36,12 @@ fn a_pdf_and_a_word_document_are_found_by_their_text() {
         notices.contains("memory/scan.pdf is found by its name only"),
         "{notices}"
     );
+    // One known by its name only is read as its notice, never its bytes.
+    let scan = index.read("memory/scan.pdf", 1, None, None).unwrap_err();
+    assert!(
+        format!("{scan:#}").contains("memory/scan.pdf is found by its name only: "),
+        "{scan:#}"
+    );
     // The files stay as they are: a read gives the text indexed.
     let read = index
         .read("memory/lease.docx", 1, None, None)
@@ -48,13 +54,12 @@ fn a_pdf_and_a_word_document_are_found_by_their_text() {
     );
 }
 
-/// In the service, which isn't confined, the parser runs in `lnk sandbox
-/// run` with nothing granted but its own program: no network, no folder
-/// of the user's, and given only HOME. It still reads a document from its
-/// stdin.
+/// Given a sandbox, the parser runs in `lnk sandbox run` with nothing
+/// granted but its own program: no network, no folder of the user's, and
+/// given only HOME. It still reads a document from its stdin.
 #[cfg(target_os = "linux")]
 #[test]
-fn the_services_parser_runs_in_a_sandbox() {
+fn a_parser_given_a_sandbox_runs_in_it() {
     let home = TempDir::new("extract-sandboxed");
     let programs = link_test_kit::programs();
     if !link_test_kit::gate::sandbox(&programs.join("lnk-sandbox"), &home)
@@ -206,6 +211,45 @@ esac",
     assert_eq!(std::fs::read_to_string(&runs).unwrap(), "pdf\ndocx\npdf\n");
 }
 
+/// More documents than one batch extracts are all read at the writer's
+/// turns, with nothing changed in the folder and no refresh due: the
+/// last never waits for the next walk, still "being read" meanwhile.
+#[test]
+fn every_document_is_read_past_the_first_batch() {
+    let dir = TempDir::new("extract-batches");
+    std::fs::create_dir_all(dir.join("memory")).unwrap();
+    let many = link_memory_tool::limits::limits().extract_batch + 1;
+    for n in 0..many {
+        std::fs::write(dir.join(format!("memory/{n}.pdf")), format!("%PDF-1.4 {n}")).unwrap();
+    }
+    let programs = TempDir::new("extract-batches-programs");
+    let program = child(
+        &programs,
+        "parser",
+        "/bin/cat > /dev/null\nprintf '{\"unread\":\"it holds no text\"}'",
+    );
+    let state = TempDir::new("extract-batches-index");
+    let mut index = Index::open(&dir, Some(&state.join("index.sqlite"))).unwrap();
+    index.extract_with(Extractor::program(program, extract::deadline()));
+    index.refresh().unwrap();
+    let pool = link_memory_tool::serve::Pool::new();
+    link_test_kit::wait::eventually("every document read", Duration::from_secs(20), || {
+        link_memory_tool::serve::Writes::work(&mut index, &pool);
+        !serde_json::to_value(index.status().unwrap())
+            .unwrap()
+            .to_string()
+            .contains(extract::PENDING)
+    });
+    let status = serde_json::to_value(index.status().unwrap()).unwrap();
+    assert!(
+        status["notices"].to_string().contains(&format!(
+            "memory/{}.pdf is found by its name only: it holds no text",
+            many - 1
+        )),
+        "{status}"
+    );
+}
+
 /// A document's text is extracted in the background, never in a
 /// refresh: a refresh, and a search after it, go on while its parser
 /// runs, the document found by its name and status saying it's being
@@ -264,7 +308,9 @@ printf '{{\"text\":\"The gutters were cleaned in May.\"}}'",
 }
 
 /// Without Link Document Converter a document is found by its name, status
-/// naming the module that reads it; once it's installed, the next
+/// naming the module that reads it and the restart a running agent's
+/// memory takes it at (its sandbox grants what was there when it
+/// started); once it's installed, the next
 /// refresh reads it, though the file didn't change.
 #[test]
 fn a_document_is_read_once_link_document_converter_is_installed() {
@@ -285,8 +331,18 @@ fn a_document_is_read_once_link_document_converter_is_installed() {
     let status = serde_json::to_value(index.status().unwrap()).unwrap();
     let notices = status["notices"].to_string();
     assert!(
-        notices.contains("memory/refund.pdf is found by its name only: reading it needs the document-converter module: 'lnk module add document-converter'"),
+        notices.contains("memory/refund.pdf is found by its name only: reading it needs the document-converter module: 'lnk module add document-converter', then 'lnk agent restart --agent <agent>'"),
         "{notices}"
+    );
+    // A read says the same, never the PDF's bytes, which hold its words.
+    let unread = format!(
+        "{:#}",
+        index.read("memory/refund.pdf", 1, None, None).unwrap_err()
+    );
+    assert!(
+        unread.contains("memory/refund.pdf is found by its name only: reading it needs the document-converter module")
+            && !unread.contains("accountant"),
+        "{unread}"
     );
     index.extract_with(extractor());
     index.refresh().unwrap();
@@ -298,6 +354,11 @@ fn a_document_is_read_once_link_document_converter_is_installed() {
             .contains("found by its name only"),
         "{status}"
     );
+    let read = index
+        .read("memory/refund.pdf", 1, None, None)
+        .unwrap()
+        .unwrap();
+    assert!(read.text.contains("accountant"), "{}", read.text);
 }
 
 /// Memory finds Link Document Converter beside its own program for each document:

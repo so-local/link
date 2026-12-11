@@ -197,3 +197,69 @@ fn a_head_is_read_one_way_or_refused() {
     assert_eq!(answer.header("upgrade"), Some("x"));
     assert!(AnswerHead::parse(b"SSH-2.0\r\n\r\n").is_err());
 }
+
+/// A host written as punycode, in upper case, with a final dot, as an IP
+/// address or in IPv6's brackets is one name each: read as `CONNECT`
+/// reads it, a list of hosts takes the same name written any of those
+/// ways, `*` takes each, and an address no list names stays refused by
+/// its range.
+#[test]
+fn a_host_written_oddly_is_one_name_with_a_list_and_with_star() {
+    let list = |hosts: &[&str]| hosts.iter().map(|h| h.to_string()).collect::<Vec<_>>();
+    let named = list(&["xn--mnchen-3ya.de", "1.1.1.1", "2606:4700::1111"]);
+    for (target, host, listed) in [
+        ("xn--mnchen-3ya.de:443", "xn--mnchen-3ya.de", true),
+        ("XN--MNCHEN-3YA.DE:443", "XN--MNCHEN-3YA.DE", true),
+        ("xn--mnchen-3ya.de.:443", "xn--mnchen-3ya.de.", true),
+        ("1.1.1.1:443", "1.1.1.1", true),
+        ("1.1.1.1.:443", "1.1.1.1.", true),
+        ("[2606:4700::1111]:443", "2606:4700::1111", true),
+        ("[2606:4700::1111]:8443", "2606:4700::1111", true),
+        ("[2606:4700::ABCD]:443", "2606:4700::ABCD", false),
+        // A name not in punycode isn't the name its list holds.
+        ("münchen.de:443", "", false),
+        (
+            "xn--mnchen-3ya.de.evil.net:443",
+            "xn--mnchen-3ya.de.evil.net",
+            false,
+        ),
+    ] {
+        match host_port(target, None) {
+            Some((got, _)) => {
+                assert_eq!(got, host, "{target}");
+                assert_eq!(
+                    link_sandbox_contract::net::host_allowed(&got, &named),
+                    listed,
+                    "{target} against a list"
+                );
+            }
+            None => assert_eq!(host, "", "{target} should read as a host"),
+        }
+    }
+    // Written plainly, punycode is a name, never read as a number.
+    for name in [
+        "xn--mnchen-3ya.de",
+        "xn--80ak6aa92e.com",
+        "XN--MNCHEN-3YA.DE.",
+    ] {
+        assert!(!ends_in_number(name), "{name}");
+        assert_eq!(url_ipv4(name), None, "{name}");
+    }
+    // With `*` (no list) the name is any, but a range the sandbox never
+    // reaches is refused whichever way it's written.
+    for forbidden_host in ["127.0.0.1.", "[::1]", "[::ffff:10.0.0.1]", "0x7f000001"] {
+        let (host, _) = host_port(&format!("{forbidden_host}:443"), None).unwrap();
+        let ip = host
+            .trim_end_matches('.')
+            .parse::<std::net::IpAddr>()
+            .ok()
+            .or_else(|| url_ipv4(&host).map(Into::into))
+            .unwrap();
+        assert!(forbidden(ip) || this_machine(ip), "{forbidden_host}");
+    }
+    // A pattern's own forms: a name's letter case and final dot are no
+    // part of what a list names; a bracketed address isn't a pattern.
+    link_sandbox_contract::net::check_host("xn--mnchen-3ya.de").unwrap();
+    assert!(link_sandbox_contract::net::check_host("münchen.de").is_err());
+    assert!(link_sandbox_contract::net::check_host("[2606:4700::1111]").is_err());
+}

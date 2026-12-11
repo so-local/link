@@ -33,7 +33,7 @@
   "description": "Which of Link's programs to build from source, for which targets, and how to seal and sign them into one release folder",
   "properties": {
     "archives": {
-      "description": "A folder of archives, each a folder with its `archive.toml`, packed\ninto `link-<name>.tar.gz` by the bundle's own `lnk archive export`,\nwith every module the bundle holds beside it, and sealed with the\nprograms, repeated for more. It's none when none is given.",
+      "description": "A folder of archives, each a folder with its `archive.toml`, packed\ninto `link-<name>.tar.gz` by the bundle's own `lnk archive export`,\nwith every module the bundle holds beside it, and sealed with the\nprograms, repeated for more. The folder's `agents.toml` lists the jobs\nits archives name, and the bundle writes `agents.json` from every\narchive's `archive.toml`, with each one's picture as\n`link-<name>.svg`, beside them. It's none when none is given.",
       "examples": [
         [
           "archives"

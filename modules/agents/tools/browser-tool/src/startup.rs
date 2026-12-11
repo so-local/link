@@ -2,15 +2,27 @@
 //! the line naming its cause, then its final lines.
 
 pub(super) fn failure(err: &anyhow::Error, stderr: &str) -> String {
+    let settings = crate::settings::get();
+    // A program the browser's own sandbox refused: its fix names a spec's
+    // `[commands] allow`, which never reaches the browser's sandbox, so
+    // it's dropped, and the next step names the browser's program.
+    let mut refused = false;
     let lines: Vec<_> = stderr
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
+        .map(|line| match line.starts_with(&settings.refused) {
+            true => {
+                refused = true;
+                line.strip_suffix(&settings.refused_fix).unwrap_or(line)
+            }
+            false => line,
+        })
         .collect();
     let tail = lines.len().saturating_sub(5);
     let mut said: Vec<&str> = Vec::new();
     if let Some(cause) = lines[..tail].iter().find(|line| {
-        crate::settings::get()
+        settings
             .causes
             .iter()
             .any(|cause| line.contains(cause.as_str()))
@@ -22,6 +34,11 @@ pub(super) fn failure(err: &anyhow::Error, stderr: &str) -> String {
         true => String::new(),
         false => format!(": {}", said.join(" / ")),
     };
+    if refused {
+        return format!(
+            "The browser didn't start ({err:#}){details}. No page was opened. The browser's own sandbox refused a program its Chromium started, which an agent's [commands] allow never reaches: Chromium's program is a launcher script, or starts another program. Next: name the Chromium engine itself as [tool.browser] program in the agent's spec, then run lnk agent restart."
+        );
+    }
     format!(
         "The browser didn't start ({err:#}){details}. No page was opened. Next: run lnk agent restart to reload its browser tool, then try again. If startup still fails, run lnk agent log show for the tool's failure; on macOS also include the crash report's Termination Reason."
     )
@@ -49,6 +66,26 @@ mod tests {
             "{said}"
         );
         assert!(said.contains("[end of stack trace]. No page"), "{said}");
+    }
+
+    /// A refusal by the browser's own sandbox loses the fix naming a
+    /// spec's `[commands] allow`, which never reaches it, and names the
+    /// browser's program setting instead.
+    #[test]
+    fn a_refusal_by_the_browsers_sandbox_names_its_program_setting() {
+        let said = failure(
+            &anyhow::anyhow!("it closed its pipe"),
+            "lnk sandbox: refused /usr/bin/id: add it to [commands] allow\n\
+             lnk sandbox: refused /opt/pw-browsers/chromium: add it to [commands] allow\n",
+        );
+        assert!(
+            said.contains(
+                "lnk sandbox: refused /usr/bin/id / lnk sandbox: refused /opt/pw-browsers/chromium."
+            ),
+            "{said}"
+        );
+        assert!(!said.contains("add it to [commands] allow"), "{said}");
+        assert!(said.contains("as [tool.browser] program"), "{said}");
     }
 
     /// A short failure is said whole, its cause already among its last lines.

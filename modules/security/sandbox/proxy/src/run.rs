@@ -3,6 +3,7 @@
 use anyhow::Context;
 #[cfg(target_os = "linux")]
 use anyhow::ensure;
+use link_sandbox_contract::owner_network::OwnerNetwork;
 #[cfg(target_os = "linux")]
 use tokio::net::TcpListener;
 
@@ -72,11 +73,14 @@ pub async fn run_at(
 
 /// Every run has a group of its own. Its remaining children are killed
 /// before the proxy releases its port, even on an error or cancellation.
+/// While it runs, what its program's descendants leave to this process,
+/// their subreaper, is reaped as it ends, never left a zombie.
 /// A terminal run is put in the foreground and the terminal restored
 /// afterwards; a child that reached the terminal first is continued.
 struct Group {
     id: libc::pid_t,
     terminal: Option<libc::pid_t>,
+    reaper: Option<link_secretive::process::Reaper>,
 }
 
 impl Group {
@@ -95,12 +99,22 @@ impl Group {
             // SAFETY: id is a group created for this child, never 0 or 1.
             unsafe { libc::kill(-id, libc::SIGCONT) };
         }
-        Self { id, terminal }
+        let reaper = link_secretive::process::reap_adopted(
+            id as u32,
+            link_sandbox_contract::constants::REAP_INTERVAL,
+        );
+        Self {
+            id,
+            terminal,
+            reaper: Some(reaper),
+        }
     }
 }
 
 impl Drop for Group {
     fn drop(&mut self) {
+        // What's left is reaped below, by the one that ends it.
+        drop(self.reaper.take());
         if self.id > 1 {
             // SAFETY: only this run's group. In particular, never group -1.
             unsafe { libc::kill(-self.id, libc::SIGKILL) };
@@ -254,6 +268,9 @@ fn new_session(command: &mut std::process::Command) {
 fn command(argv: &[String]) -> anyhow::Result<tokio::process::Command> {
     let (program, args) = argv.split_first().context("nothing to run")?;
     let mut command = tokio::process::Command::from(link_secretive::process::carried(program));
+    // The owner's network is this proxy's way out and its tools', never
+    // the program's: it leaves only through this proxy.
+    command.env_remove(OwnerNetwork::carried_name());
     // The program's limit is its own, as it was: some still use
     // `select`, which takes no descriptor past 1023.
     if let Some(&limit) = OPEN_FILES.get() {
@@ -279,6 +296,46 @@ fn command(argv: &[String]) -> anyhow::Result<tokio::process::Command> {
 
 #[cfg(test)]
 mod tests {
+    /// What a run's program leaves running as it ends is handed to its
+    /// proxy, the subreaper: each that ends is reaped while the run goes
+    /// on, never left a zombie of a proxy that runs for days.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_runs_orphans_are_reaped_while_it_runs() {
+        let dir = link_test_kit::TempDir::new("orphans");
+        let at = dir.path().display();
+        // Three processes whose parent ends first, so they're handed to
+        // this process; then the run waits (a while at most) to be told.
+        let script = format!(
+            "cd '{at}' && for i in 1 2 3; do (true & echo $! >> pids.part); done; \
+             mv pids.part pids; i=0; \
+             while [ ! -e done ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done"
+        );
+        let argv: Vec<String> = ["/bin/sh", "-c", &script].map(String::from).into();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let run = runtime.spawn(async move { super::run(&argv).await });
+        let pids = dir.path().join("pids");
+        let reaped = |pid: &str| !std::path::Path::new(&format!("/proc/{pid}")).exists();
+        link_test_kit::wait::eventually(
+            "the run's orphans reaped",
+            std::time::Duration::from_secs(10),
+            || {
+                let pids = std::fs::read_to_string(&pids).map_err(|err| err.to_string())?;
+                let left: Vec<&str> = pids.split_whitespace().filter(|pid| !reaped(pid)).collect();
+                match left.is_empty() {
+                    true => Ok(()),
+                    false => Err(format!("still there: {left:?}")),
+                }
+            },
+        );
+        std::fs::write(dir.path().join("done"), "").unwrap();
+        let code = runtime.block_on(run).unwrap().unwrap();
+        assert_eq!(code, 0);
+    }
+
     /// A run started in a session of its own leads it, with no
     /// controlling terminal to type into: its session's ID is its own.
     #[test]

@@ -106,7 +106,7 @@ fields fail too. A new owner needs a binding rather than a copied shape.
 
 ### Website schemas
 
-The sponsors and offers examples use the same TypeScript schema constants
+The partners and offers examples use the same TypeScript schema constants
 as the runtime readers. Rust reads their strict JSON literal declaration
 and rejects unsupported schema keywords. Website tests validate the same
 published examples through the runtime validator.

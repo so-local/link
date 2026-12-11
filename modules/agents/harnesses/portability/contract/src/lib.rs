@@ -24,7 +24,7 @@ pub fn agents_dir() -> std::path::PathBuf {
 pub use link_harness_base::find_program;
 
 #[cfg(test)]
-link_test_kit::program!(unit);
+link_test_kit::program!(system);
 
 /// The harness protocol's shapes, generated from its declarations
 /// (`actions.toml` and `types.toml`), which every harness's program names.

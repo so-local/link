@@ -5,7 +5,7 @@
 People share agents the way they share open-source code: start from one someone made, make it your own, and pass it on to your friends or publish it for everyone. One archive file carries an agent from one person to another, with [`lnk archive export`](../../../../../tooling/archive/docs/tooling/archive/README.md#export) and [`lnk archive import`](../../../../../tooling/archive/docs/tooling/archive/README.md#import).
 
 ```sh
-lnk archive export --select agent.starter
+lnk archive export --select agent.start-me
 lnk archive import link-fitness-coach.tar.gz
 lnk agent start --agent fitness-coach
 ```
@@ -13,9 +13,8 @@ lnk agent start --agent fitness-coach
 ## Start From a Community Agent
 
 The quickest way to a good agent is one someone already made. Local
-Link's [Readymade Agents](../../../../../../agents/docs/agents/readymade/README.md), a coder, a
-researcher, a fitness coach, and a personal assistant, are yours to import and
-make your own. An agent a friend or your community made
+Link's [Readymade Agents](../../../../../../agents/docs/agents/readymade/README.md), each made for
+one job, are yours to bring in and make your own. An agent a friend or your community made
 comes in the same way, and [Import an Agent](import.md) says what import
 checks and what the agent needs before it starts.
 
@@ -32,6 +31,15 @@ An agent is plain files you can read and change: its instructions,
 skills, tools, sandbox, and Home. [Make an Agent Worth Sharing](worth-sharing.md)
 shows how to get the most out of each, whether you started the agent from
 scratch, imported it, or mean to give it away.
+
+## Give Your Agent a Picture
+
+A picture is the face people see for your agent, `picture.svg` or
+`picture.png` in its own folder, `~/Link/Agents/<name>/agent/`, square.
+An agent has at most one and may have none. Link reads nothing from it,
+and a website shows it only as an image, which runs no script. Export,
+import, and every move carry it with the agent's files, and an archive's
+`archive.toml` names it in `picture`.
 
 ## Export Your Agent
 

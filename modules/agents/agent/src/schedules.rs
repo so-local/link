@@ -112,6 +112,10 @@ enum Stage {
 struct Handoff {
     harness: String,
     root: PathBuf,
+    /// The native agent whose schedules these are, where the install's
+    /// agents share them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent: Option<String>,
     schedules: Schedules,
     stage: Stage,
     #[serde(default)]
@@ -180,6 +184,7 @@ pub fn import(
     agent: &Settings,
     harness: &str,
     root: &Path,
+    native: Option<&str>,
     schedules: &Schedules,
 ) -> anyhow::Result<()> {
     let _lock = link_files::lock_of(&settings::config_of(&agent.name).join(LOCK))?;
@@ -202,6 +207,7 @@ pub fn import(
     let handoff = Handoff {
         harness: harness.into(),
         root: root.into(),
+        agent: native.map(str::to_string),
         schedules: schedules.clone(),
         stage: Stage::Prepared,
         superseded: Vec::new(),
@@ -252,7 +258,7 @@ fn recover_locked(agent: &Settings) -> anyhow::Result<()> {
     if let Err(error) = advanced {
         if handoff.stage == Stage::Recorded {
             let adapter = Adapter::find(&handoff.harness)?;
-            let fresh = adapter.native_schedules(&handoff.root)?;
+            let fresh = adapter.native_schedules(&handoff.root, handoff.agent.as_deref())?;
             if (fresh.source_revision != handoff.schedules.source_revision
                 || fresh.source_context != handoff.schedules.source_context)
                 && (!fresh.carried.is_empty() || !fresh.not_carried.is_empty())

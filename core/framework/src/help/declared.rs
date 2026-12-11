@@ -72,12 +72,12 @@ impl link_spec::Program for Declared {
         }
         // Each row is its command as typed, its program's word first.
         let typed = words.join(" ");
-        if let Some((_, declared)) = self.graph().into_iter().find(|(command, _)| {
+        if let Some((command, declared)) = self.graph().into_iter().find(|(command, _)| {
             command
                 .split_once(' ')
                 .is_some_and(|(_, rest)| rest == typed)
         }) {
-            link_format::nexts::declare(declared);
+            link_format::nexts::declare(&command, declared);
         }
     }
 

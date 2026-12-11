@@ -53,7 +53,7 @@ fn an_agents_grants_are_its_own_and_follow_it() {
     assert!(again.contains("a has --files.read '~' already"), "{again}");
     // A permission's old name is no flag: refused.
     let old = failed(&world.lnk(&["-a", "a", "permission", "add", "read-home"]));
-    assert!(old.contains("unexpected argument"), "{old}");
+    assert!(old.contains("takes no word like read-home"), "{old}");
     let shown = ok(&world.lnk(&["-a", "a", "show", "--permissions"]));
     assert!(
         shown.contains("allowed, beyond the defaults") && shown.contains("yours"),
@@ -72,7 +72,10 @@ fn an_agents_grants_are_its_own_and_follow_it() {
 
     // What isn't an agent's: no sandbox at all, or a risk's name.
     let refused = failed(&world.lnk(&["-a", "a", "permission", "add", "unsandboxed"]));
-    assert!(refused.contains("unexpected argument"), "{refused}");
+    assert!(
+        refused.contains("takes no word like unsandboxed"),
+        "{refused}"
+    );
     let refused =
         failed(&world.lnk(&["harness-permission", "remove", "host", "--harness", "plain"]));
     assert!(refused.contains("isn't a risk's name"), "{refused}");
@@ -256,10 +259,7 @@ fn a_script_turns_the_sandbox_off_by_name_unless_the_machine_forbids_it() {
         &["permission", "remove", "unsandboxed"],
     ] {
         let refused = failed(&world.lnk(args));
-        assert!(
-            refused.contains("unexpected argument"),
-            "{args:?}: {refused}"
-        );
+        assert!(refused.contains("not as a word"), "{args:?}: {refused}");
     }
 
     // Another need still takes --yes.
@@ -509,4 +509,70 @@ fn writing_the_whole_of_home_is_refused_with_a_next_step() {
     ok(&world.lnk_in(&world.home, &room));
     let granted = ok(&world.lnk_in(&world.home, &whole));
     assert!(granted.contains("now include --files.write ."), "{granted}");
+}
+
+/// `permission add` restarts a running agent, as its help says, with no
+/// terminal to ask in and no `--yes`: the grant holds at once, never
+/// waiting for a restart nobody asked for.
+#[test]
+fn a_grant_restarts_a_running_agent() {
+    let world = World::new("grant-restarts");
+    link_test_kit::write_program(&world.bin.join("systemctl"), SYSTEMCTL).unwrap();
+    link_test_kit::write_program(&world.bin.join("loginctl"), "#!/bin/sh\necho yes\n").unwrap();
+    let files = world.home.join("Link/Agents/main/home");
+    let files = files.display().to_string();
+    ok(&world.lnk(&[
+        "create",
+        "main",
+        "--harness",
+        "plain",
+        "--no-sandbox",
+        "--run.files",
+        &files,
+    ]));
+    std::fs::write(world.bin.join("active"), "").unwrap();
+    let log = world.bin.join("systemctl.log");
+    std::fs::write(&log, "").unwrap();
+    let granted = ok(&world.lnk(&["permission", "add", "--files.read", "~"]));
+    assert!(!granted.contains("runs as it was"), "{granted}");
+    let calls = read(&log);
+    assert!(
+        calls
+            .lines()
+            .any(|l| l.starts_with("--user restart lnk-agent-")),
+        "{granted}\n{calls}"
+    );
+}
+
+/// `model set` restarts a running agent with its new model and key, with
+/// no terminal to ask in: the next question uses the key handed over,
+/// never the one it was refused with until a restart nobody asked for.
+#[test]
+fn a_model_set_restarts_a_running_agent() {
+    let world = World::new("model-restarts");
+    link_test_kit::write_program(&world.bin.join("systemctl"), SYSTEMCTL).unwrap();
+    link_test_kit::write_program(&world.bin.join("loginctl"), "#!/bin/sh\necho yes\n").unwrap();
+    let files = world.home.join("Link/Agents/main/home");
+    let files = files.display().to_string();
+    ok(&world.lnk(&[
+        "create",
+        "main",
+        "--harness",
+        "plain",
+        "--no-sandbox",
+        "--run.files",
+        &files,
+    ]));
+    std::fs::write(world.bin.join("active"), "").unwrap();
+    let log = world.bin.join("systemctl.log");
+    std::fs::write(&log, "").unwrap();
+    let set = ok(&world.lnk(&["model", "set", "anthropic/claude-haiku-5-5"]));
+    assert!(!set.contains("runs as it was"), "{set}");
+    let calls = read(&log);
+    assert!(
+        calls
+            .lines()
+            .any(|l| l.starts_with("--user restart lnk-agent-")),
+        "{set}\n{calls}"
+    );
 }

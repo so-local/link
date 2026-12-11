@@ -3,6 +3,23 @@
 use super::*;
 
 impl Harness {
+    /// Keeps answer `seq` of `thread`, which nobody waited for, for the
+    /// agent's bridge to send to its chat ([`Self::recovered`]), when it
+    /// answered a message a person sent. One that read only other agents'
+    /// messages went back to them as their reply, and isn't the owner's.
+    pub(super) fn keep_for_chat(
+        &self,
+        agent: &Agent,
+        thread: &Thread,
+        seq: u64,
+    ) -> anyhow::Result<()> {
+        let events = self.tail(agent, thread)?;
+        if !answers_a_person(&events, seq) {
+            return Ok(());
+        }
+        self.store.set_recovered(agent, thread, seq)
+    }
+
     /// Answers each call of the agent's last answer in `events` that has
     /// none: [`NOT_MADE_AGAIN`]. The lease held, no turn is making them:
     /// the one that did crashed, or failed.
@@ -107,6 +124,28 @@ impl Harness {
         }
         Ok(())
     }
+}
+
+/// Whether answer `seq` of `events` read a message no agent sent: one
+/// after the answer before it. As it read them, when that can't be told.
+fn answers_a_person(events: &[Event], seq: u64) -> bool {
+    let Some(answer) = events.iter().find(|e| e.seq == seq) else {
+        return true;
+    };
+    let read = |answer: &Event| match answer.seen {
+        0 => answer.seq.saturating_sub(1),
+        seen => seen,
+    };
+    let after = events
+        .iter()
+        .rfind(|e| e.seq < seq && finished(e))
+        .map_or(0, read);
+    let mut messages = events
+        .iter()
+        .filter(|e| e.role == event::USER && e.seq > after && e.seq <= read(answer))
+        .peekable();
+    messages.peek().is_none()
+        || messages.any(|e| !e.from.as_deref().is_some_and(|f| f.starts_with("agent:")))
 }
 
 #[cfg(test)]

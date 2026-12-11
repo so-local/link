@@ -57,9 +57,123 @@ impl Step {
     }
 }
 
+use crate::constants::{SAID_BYTES, SAID_LINES};
+
+/// A step that ran to its end: how it ended, and the last lines it wrote
+/// on its stderr, each cleaned, for its failure to say why.
+pub(super) struct Ran {
+    pub(super) status: std::process::ExitStatus,
+    said: Vec<String>,
+}
+
+impl Ran {
+    /// What it said last, a line each after a newline, to follow a
+    /// failure's headline: a report holds them as its tail, its record
+    /// and the run that ran it too. Empty when it said nothing.
+    pub(super) fn said(&self) -> String {
+        self.said.iter().map(|line| format!("\n{line}")).collect()
+    }
+}
+
+/// `command` run to its end, `input` on its stdin when there is one (it
+/// may hold secrets, so never an argument), its stderr passed on as it
+/// comes (a prompt without its newline too) and its end kept: a sandbox
+/// that refuses a step (bubblewrap's "Permission denied") says why only
+/// there, and a failure that says only its exit status hides it from the
+/// report, its record and the run that ran it.
+pub(super) fn run_saying(mut command: Command, input: Option<&[u8]>) -> std::io::Result<Ran> {
+    use std::io::{Read, Write};
+    command.stderr(Stdio::piped());
+    if input.is_some() {
+        command.stdin(Stdio::piped());
+    }
+    let mut child = command.spawn()?;
+    let mut stderr = child.stderr.take();
+    let passed = std::thread::spawn(move || {
+        let mut kept: Vec<u8> = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let Some(stderr) = stderr.as_mut() else {
+            return kept;
+        };
+        // The step's own words, passed on as they come: never Link's.
+        let mut passed = link_format::streams::passed(link_format::streams::Stream::Err);
+        while let Ok(read) = stderr.read(&mut chunk) {
+            if read == 0 {
+                break;
+            }
+            let _ = passed.write_all(&chunk[..read]);
+            let _ = passed.flush();
+            kept.extend_from_slice(&chunk[..read]);
+            if kept.len() > SAID_BYTES {
+                kept.drain(..kept.len() - SAID_BYTES);
+            }
+        }
+        kept
+    });
+    if let Some(input) = input {
+        let handed = super::hand(&mut child, input);
+        if let Err(err) = handed {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(err);
+        }
+    }
+    let status = child.wait()?;
+    let kept = passed.join().unwrap_or_default();
+    Ok(Ran {
+        status,
+        said: last_lines(&String::from_utf8_lossy(&kept)),
+    })
+}
+
+/// The last [`SAID_LINES`] lines of `text` with anything in them, each
+/// cleaned of what a terminal would act on.
+fn last_lines(text: &str) -> Vec<String> {
+    let lines: Vec<String> = text
+        .lines()
+        .map(|line| link_format::clean(line.rsplit('\r').next().unwrap_or(line)))
+        .map(|line| line.trim().to_string())
+        .filter(|line| !line.is_empty())
+        .collect();
+    lines[lines.len().saturating_sub(SAID_LINES)..].to_vec()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A step that fails says why in the words it wrote last on its
+    /// stderr, as bubblewrap does refusing the sandbox's launcher, never
+    /// only its exit status; one that said nothing adds nothing.
+    #[test]
+    fn a_failed_step_keeps_what_it_said_last() {
+        let dir = link_test_kit::TempDir::new("step-said");
+        let refused = step(
+            "echo starting >&2; echo 'bwrap: execvp /usr/local/lib/lnk/lnk-sandbox: \
+             Permission denied' >&2; exit 1",
+            dir.path(),
+        );
+        let ran = run_saying(refused.command(), None).unwrap();
+        assert!(!ran.status.success());
+        assert_eq!(
+            ran.said(),
+            "\nstarting\nbwrap: execvp /usr/local/lib/lnk/lnk-sandbox: Permission denied"
+        );
+        let quiet = run_saying(step("exit 3", dir.path()).command(), None).unwrap();
+        assert_eq!(quiet.status.code(), Some(3));
+        assert_eq!(quiet.said(), "");
+    }
+
+    /// Only its last lines, each as it last showed and cleaned: a long
+    /// installer's output doesn't become the report.
+    #[test]
+    fn only_the_last_lines_are_kept() {
+        let text: String = (1..=20).map(|n| format!("line {n}\n\n")).collect();
+        assert_eq!(
+            last_lines(&format!("{text}50%\r100% done\x07\n")),
+            ["line 17", "line 18", "line 19", "line 20", "100% done"]
+        );
+    }
 
     /// `script` run by `sh` in `dir`, which its environment names, so
     /// whatever it starts is seen as the test's ([`link_test_kit::process::left_under`]).

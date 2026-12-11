@@ -70,7 +70,7 @@ fn hash(text: &str) -> String {
 }
 
 /// The journal's path in `roots`, at the place its format lists.
-fn path(roots: &Roots) -> anyhow::Result<PathBuf> {
+pub(super) fn path(roots: &Roots) -> anyhow::Result<PathBuf> {
     let place = Journal::format()
         .files
         .first()

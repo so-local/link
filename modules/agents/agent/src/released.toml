@@ -1,0 +1,10 @@
+# Where `lnk agent create --from` finds the agents Local Link makes
+# (`released.rs`): their own release, unless LNK_RELEASES_URL or a bundle
+# names other releases, which hold the agents beside the programs.
+
+# The agents' releases, each version's assets under `download/v<version>`
+# and the latest's under `latest/download`.
+releases = "https://github.com/so-local/link-agents/releases"
+# How each agent's archive is named in a release: `link-vibe-coder.tar.gz`.
+prefix = "link-"
+suffix = ".tar.gz"

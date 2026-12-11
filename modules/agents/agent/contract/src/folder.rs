@@ -35,6 +35,11 @@ pub const AGENT: &str = "agent";
 /// `~/.lnk/data/agents/<name>` is its state.
 pub const DATA: &str = "data";
 
+/// The folder of its own folder that the harness saves files for its
+/// owner in (`agent/exports`): a conversation `/chat:export` writes, an
+/// image a tool answered with. The harness writes it, in its sandbox too.
+pub const EXPORTS: &str = "exports";
+
 /// The collections the agent sees beside Home's folders, by their names
 /// (`instructions/instruction.md`): every other first part is Home's.
 /// Its `memory` and `schedule` it never sees but through its tools.
@@ -106,6 +111,12 @@ impl Folder {
         }
     }
 
+    /// Where the harness saves files for its owner: `<agent>/exports`
+    /// ([`EXPORTS`]).
+    pub fn exports(&self) -> PathBuf {
+        self.agent.join(EXPORTS)
+    }
+
     /// Where its programs keep what they derive, add to or lease of
     /// `collection`, in its data: `<data>/<name>`, as `chats/` holds each
     /// conversation's events beside its copy for people in `agent/chats/`.
@@ -170,6 +181,7 @@ impl Folder {
         for name in link_harness_contract::harness::layout::IN_HOME {
             make_folder(&self.home.join(name))?;
         }
+        make_folder(&self.exports())?;
         for collection in Collection::ALL {
             if collection == Collection::Home {
                 continue;

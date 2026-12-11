@@ -190,13 +190,26 @@ fn parsed_grants(texts: &[String]) -> Result<Vec<Grantee>, Report> {
 fn add(_out: &mut Out, args: cli::SecretAddArgs) -> Result<Done, Report> {
     let name = args.secret.clone();
     let which = called(&name)?;
-    let to = parsed_grants(&args.to)?;
+    // What runs was given its secrets as it started: how each takes it now.
+    let again = std::cell::RefCell::new(Vec::new());
+    let to = args
+        .to
+        .iter()
+        .map(|to| {
+            Grantee::parse(to, &|text| {
+                let (grantee, restart) = secrets::located(text)?;
+                again.borrow_mut().extend(restart);
+                Ok(grantee)
+            })
+        })
+        .collect::<anyhow::Result<Vec<_>>>()
+        .map_err(|err| refused(sentence!("That isn't a grant."), err))?;
     let granted = to.iter().map(Grantee::to_string).collect::<Vec<_>>();
     let changed = secrets::grant(&which, to, Vec::new()).map_err(|err| {
         failed(sentence!("The secret could not be given."), err).exit(Exit::Usage)
     })?;
     let secret = Name::new("secret", &name);
-    Ok(Done::success(match changed {
+    let done = Done::success(match changed {
         true => sentence!(
             "{} is given to {}.",
             secret,
@@ -207,8 +220,18 @@ fn add(_out: &mut Out, args: cli::SecretAddArgs) -> Result<Done, Report> {
             secret,
             Foreign::new(&granted.join(" and "))
         ),
-    })
-    .next(cmd!("lnk secret list"), phrase!("see what is kept")))
+    });
+    let done = again.into_inner().into_iter().fold(done, |done, restart| {
+        let words = link_format::clean(&restart)
+            .split_whitespace()
+            .map(String::from)
+            .collect::<Vec<_>>();
+        done.next(
+            link_format::Command::typed(words),
+            phrase!("give it to what runs now, which was given its secrets as it started"),
+        )
+    });
+    Ok(done.next(cmd!("lnk secret list"), phrase!("see what is kept")))
 }
 
 /// `lnk secret remove <NAME> --to <KIND>:<NAME> ...`: a secret no longer
@@ -294,6 +317,9 @@ fn list(out: &mut Out, to: Option<String>) -> Result<Done, Report> {
     }
     let empty = table.is_empty();
     out.block(table);
+    for line in stays_behind(&listed) {
+        out.block(Note(link_format::Sentence::adopt(&line)));
+    }
     for one in &held {
         let heading = match one.of.is_empty() {
             true => phrase!("{}", Foreign::new(&one.what)),
@@ -513,6 +539,36 @@ fn copy_json(place: &Place) -> serde_json::Value {
         "cloud": place.cloud,
         "resource": place.resource(),
     })
+}
+
+/// What stays here of each named secret given to a workload now on
+/// another machine (`lnk agent move`): still granted, for its return,
+/// and how to add it there. Each workload is asked once.
+fn stays_behind(listed: &[Listed]) -> Vec<String> {
+    let mut away = std::collections::BTreeMap::new();
+    let mut lines = Vec::new();
+    for l in listed.iter().filter(|l| l.kept) {
+        for to in l.given_to() {
+            let Some(place) = away
+                .entry(to.clone())
+                .or_insert_with(|| secrets::away(&to).map(|p| link_format::clean(&p)))
+                .clone()
+            else {
+                continue;
+            };
+            let Some([create, add]) = l.add_there(&place, &to) else {
+                continue;
+            };
+            let name = to.split_once(':').map_or(to.as_str(), |(_, name)| name);
+            lines.push(format!(
+                "{} stays here while {name} is on {}, given to it again when it's back: keep \
+                 it there with {create}, then give it with {add}.",
+                l.called(),
+                place
+            ));
+        }
+    }
+    lines
 }
 
 /// How a secret is given and where, in words, and where a move gave a

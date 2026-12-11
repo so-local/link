@@ -110,9 +110,11 @@ keeps the key until `lnk box list` reads its ID.
 A box's SSH host keys are pinned before the first connection, from what
 the cloud says, and checked on every one after.
 
-- A new box's SSH host keys are read from its console output, the block
-  cloud-init prints at the first boot, through the cloud's API as your
-  account.
+- A new box's SSH host keys are read through the cloud's API as your
+  account, from what the box itself published at its first boot. On
+  Google Cloud that's its guest attributes, where Google's guest agent
+  keeps each key apart, and else its console output. On AWS it's its
+  console output, the block cloud-init prints at the first boot.
 - They're pinned in Link's own `known_hosts` before the first SSH
   connection, and kept in `boxes.toml`. SSH then refuses any other key:
   once Link's `known_hosts` holds a box's keys, every connection checks
@@ -134,7 +136,10 @@ the cloud says, and checked on every one after.
   was last seen at (stopped since) takes it, so the keys, certificate and
   tunnel Link finds by the address are that box's alone.
 - A removed box's keys are forgotten, since its address can come back as
-  another machine's.
+  another machine's. A box deleted in its cloud's console stays listed as
+  `gone` at its last address until `lnk box delete` forgets it, and a new
+  box given that address is the one there: its keys are pinned under its
+  own name, never the gone box's.
 - The computer that pinned them keeps them in the cloud, since the
   console's first-boot output doesn't last: metadata `lnk-host-keys` on
   Google Cloud; on AWS, the ed25519 key in a `lnk-host-key` tag, which
@@ -196,27 +201,13 @@ instead: ssh's `ProxyCommand` is the box's adapter's `tunnel`, which
 runs AWS Systems Manager's `AWS-StartSSHSession` or Google Cloud's
 `start-iap-tunnel` as the box's account. An AWS box made so opens no
 port: its security group, `lnk-box-tunnel`, made and removed like
-`lnk-box`, lets nothing in.
+`lnk-box`, lets nothing in. Each cloud's page says who can open a tunnel and what its tunnel answers: [Amazon Web Services](../../../../../../interop/cloud/aws/docs/services/cloud/aws.md#its-tunnel) and [Google Cloud](../../../../../../interop/cloud/gcp/docs/services/cloud/gcp.md#its-tunnel).
 
 #### Still SSH
 
 It's still SSH, end to end, with Link's certificate, and the box's host key
 checked as it was pinned: the tunnel carries the bytes and sees none of
 them in the clear.
-
-#### Who Can Open a Tunnel
-
-Anyone the cloud lets open a session or an IAP tunnel to the box can
-open one: on AWS, whoever is allowed `ssm:StartSession` on the
-instance; on Google Cloud, whoever has
-`roles/iap.tunnelResourceAccessor` in its project. They still meet the
-box's SSH, which takes only Link's certificates.
-
-#### Systems Manager's Other Documents
-
-On AWS, the box's Systems Manager service also takes other documents, a
-shell as `ssm-user` among them, which needs no SSH key: give the users
-that open tunnels `ssm:StartSession` on `AWS-StartSSHSession` alone.
 
 #### `ProxyCommand` for the Tunnel
 
@@ -269,6 +260,16 @@ minutes for the box to take SSH, trying every 5 seconds, then stops with
 the command that asks its cloud for its state. Within a connection,
 `ssh` sends a keep-alive every 30 seconds, so a dropped network ends the
 session instead of hanging it.
+
+### Boxes Deleted in Your Cloud
+
+A box deleted in its cloud's console, outside Link, can't be reached.
+When `lnk box run` can't get in, it asks the box's cloud for its state.
+A box its cloud no longer has is refused in one line, "Couldn't reach
+b1: its cloud no longer has it.", with `lnk box delete b1` to forget it.
+The box is kept as `gone` in `lnk box list`, so the next `lnk box run`
+says so at once, without trying SSH again. `lnk box delete` forgets it,
+as [Delete a Box](lifecycle/delete.md#boxes-deleted-in-your-cloud) says.
 
 ## Run `lnk` on a Box
 

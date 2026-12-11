@@ -31,7 +31,7 @@ command set, while each owning guide explains its output.
 
 How an agent moves, and how an account hosts a team:
 
-- [Moving an agent](../../../modules/agents/agent/docs/agents/more/interface/README.md#moving-an-agent)
+- [Moving an Agent](../../../modules/agents/agent/docs/agents/more/interface/moving.md)
 - [Hosted teams](../../../modules/agents/agent/contract/place/docs/agents/more/interface/contract/hosting.md#hosted-teams)
 
 ## Confinement and Secrets

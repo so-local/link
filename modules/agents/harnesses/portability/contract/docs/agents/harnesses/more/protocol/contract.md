@@ -10,7 +10,7 @@ Prints `link_harness_contract::harness::Contract` as JSON: `{"version",
 "proxy", "proof"?, "agent"?, "ports"?, "instructions"?,
 "from"?, "recover"?, "tools"?, "parts"?, "folders"?, "prompt"?,
 "conversations"?, "shared"?, "blank"?, "acp"?, "state"?, "notes"?,
-"native_memory"?, "identity"?, "features"?}`. Each key left out is no,
+"native_memory"?, "identity"?, "workspace"?, "features"?}`. Each key left out is no,
 unless it says otherwise.
 
 ## Its version and its model
@@ -184,7 +184,7 @@ its own way, which Link leaves to it: `{"repo-instructions": "native",
 ### A specification it doesn't honor
 
 `lnk agent start` refuses a specification whose own keys, or its profile's, turn
-on [a feature the list doesn't hold](../../../../../../../../agent/contract/spec/docs/config/specs/guides/features.md), naming the feature and its key.
+on [a feature the list doesn't hold](../../../../../../../../agent/contract/spec/docs/config/specs/guides/features.md#what-a-harness-honors), naming every such feature at once and the command that turns each off.
 A feature or a way this Link doesn't know is left out of the list,
 never the whole contract refused.
 
@@ -238,6 +238,16 @@ harnesses: Link Harness's.
 
 `true` says the harness keeps memory files of its own, which no other
 harness reads.
+
+### `workspace`
+
+`{"folder", "own"}` says the harness works in a folder of its home
+(`folder`, relative to it) rather than in the agent's files folder, as
+other harnesses do: OpenClaw's `.openclaw/workspace`. A switch away
+from it copies each entry of that folder but those `own` names, the
+files the harness carries over ASP or makes again, into the agent's
+files folder wherever it has none. So the owner's files reach the next
+harness, which works there.
 
 ### What `lnk agent harness set` lists
 

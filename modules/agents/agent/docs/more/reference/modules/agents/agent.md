@@ -21,7 +21,7 @@ It answers `core.report`.
 
 ### `lnk agent create`
 
-Make another agent, and start it (--agent <name> then picks it)
+Make another agent, blank or --from one Local Link makes, and start it
 
 ```usage
 lnk agent create <name> [place] [--cloud <cloud>] [--foreground] [--from <from>] [--here] [--let-sleep] [--no-sandbox] [--on <on>] [--sandbox <sandbox>] [--spec <spec>] [--yes] [--zone <zone>] [field flags]
@@ -29,7 +29,7 @@ lnk agent create <name> [place] [--cloud <cloud>] [--foreground] [--from <from>]
 
 - `--cloud`, string: A cloud account
 - `--foreground`, boolean: Run it in this terminal instead of in the background
-- `--from`, string: An agent to start from, by the name of its archive, with its instructions, skills and settings: a cloud that hosts agents makes it from one it lists
+- `--from`, string: An agent to start from, by name, with its instructions, skills and settings: here, one Local Link makes, its archive read from their latest release and checked against its signature (a name the release lacks lists those it holds); on a cloud that hosts agents, one that cloud lists
 - `--here`, boolean: This machine
 - `--let-sleep`, boolean: Let the machine sleep while it runs, this start alone: the next start keeps it awake again unless its specification's `[run] let_sleep` says otherwise
 - `name`, position 1, string, required: Its name: lowercase letters, digits and dashes, starting with a letter; not here or all, which are Link's words
@@ -121,10 +121,10 @@ It answers `core.report`.
 Stop your existing agent, then start it in the background with its saved settings
 
 ```usage
-lnk agent restart [--agent <agent>]
+lnk agent restart [--agent <agent>] [--spec <file>] [field flags]
 ```
 
-It takes `--agent`, `-a`, agent ID: The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]. It answers `core.report`.
+It takes `--agent`, `-a`, agent ID: The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]. It reads the [`agent` specification](../../../../config/specs/agent.md), from a file or its field flags. It answers `core.report`.
 
 ### `lnk agent show`
 
@@ -361,7 +361,7 @@ It takes `--agent`, `-a`, agent ID: The agent, by its ID, agent:<id>; on the com
 Send one message to your agent on Link's own connection
 
 ```usage
-lnk agent chat send [--action <action>] [--agent <agent>] [--aside] [--chat <chat>] [--cloud <cloud>] [--connection <connection>] [--json] [--member <member>] [--message <message>] [--queue] [--steer] [--stream-json] [--team <team>] [--to <to>]
+lnk agent chat send [text] [--action <action>] [--agent <agent>] [--aside] [--chat <chat>] [--cloud <cloud>] [--connection <connection>] [--json] [--member <member>] [--message <message>] [--queue] [--steer] [--stream-json] [--team <team>] [--to <to>]
 ```
 
 - `--action`, string: Run one agent action, such as model:show, then exit
@@ -377,6 +377,7 @@ lnk agent chat send [--action <action>] [--agent <agent>] [--aside] [--chat <cha
 - `--steer`, boolean: Let it join the answer being written
 - `--stream-json`, boolean: Stream each event as a line of JSON for a remote client: its text as it comes, then how it ended
 - `--team`, string: Message this team through its lead (`lnk agent team list`), or team@account for hosting
+- `text`, position 1, string: The message to send, given after the command: the same as --message
 - `--to`, string: Send as the agent: `owner`, or a teammate as `teammate:<name or ID>`
 
 It answers `agent.chat-event`.
@@ -403,11 +404,11 @@ It answers `agent.chat-turn`.
 Print one of your agent's chats as you'd read it, wherever it's kept
 
 ```usage
-lnk agent chat show <chat> [--agent <agent>] [--json] [--status]
+lnk agent chat show [chat] [--agent <agent>] [--json] [--status]
 ```
 
 - `--agent`, `-a`, agent ID: The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
-- `chat`, position 1, string, required: A chat (`lnk agent chat list`), such as `link:main` or `telegram:123456789`
+- `chat`, position 1, string: A chat (`lnk agent chat list`), such as `link:main` or `telegram:123456789`; a bare name is a Link chat's, `g3` for `link:g3` [default: link:main, the chat `lnk agent chat send` talks in]
 - `--json`, boolean: Print the answer as JSON for other programs
 - `--status`, boolean: Show the chat's current conversation's model and usage, as its running harness says, instead of what was said
 
@@ -422,7 +423,7 @@ lnk agent chat start [--agent <agent>] [--chat <chat>] [--json] [--message <mess
 ```
 
 - `--agent`, `-a`, agent ID: The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
-- `--chat`, string: Continue this named chat instead of opening a fresh one
+- `--chat`, string: Continue this existing named chat instead of opening a fresh one; `lnk agent chat send --chat <name> opens a new one by name`
 - `--json`, boolean: Print the answer as JSON for other programs
 - `--message`, `-m`, string: Open the chat with this first message, then keep talking
 

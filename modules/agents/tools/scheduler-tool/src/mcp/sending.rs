@@ -47,6 +47,7 @@ pub(super) fn send(
             answer: AnswerTo::Thread(back.clone()),
             due: now(),
             cron: None,
+            zone: None,
             hops,
             created: now(),
             tries: 0,

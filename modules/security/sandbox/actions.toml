@@ -106,8 +106,8 @@ runs = { type = "array", items = { type = "string" }, description = "A program i
 upstream = { type = "string", description = """
 Where its internet traffic leaves from: direct, a SOCKS5 upstream on
 this machine (socks5://127.0.0.1:<port>, or socks5://<socket> with a
-Unix socket's absolute path), or an HTTP proxy on its loopback
-(http://127.0.0.1:<port>), handed each host's name [default: direct]
+Unix socket's absolute path), or an HTTP proxy
+(http://<address>:<port>), handed each host's name [default: direct, or the proxy `HTTPS_PROXY` names]
 """ }
 ready = { type = "boolean", description = "Only make sure the sandbox can run on this machine, trying nothing from inside" }
 yes = { x-link-cli = { shared = "yes" } }
@@ -200,8 +200,8 @@ commands = { type = "array", items = { type = "string" }, description = "The com
 upstream = { type = "string", description = """
 Where its internet traffic leaves from: direct, a SOCKS5 upstream on
 this machine (socks5://127.0.0.1:<port>, or socks5://<socket> with a
-Unix socket's absolute path), or an HTTP proxy on its loopback
-(http://127.0.0.1:<port>), handed each host's name [default: direct]
+Unix socket's absolute path), or an HTTP proxy
+(http://<address>:<port>), handed each host's name [default: direct, or the proxy `HTTPS_PROXY` names]
 """ }
 yes = { x-link-cli = { shared = "yes" } }
 
@@ -471,8 +471,8 @@ commands = { type = "array", items = { type = "string" }, description = "The com
 upstream = { type = "string", description = """
 Where its internet traffic leaves from: direct, a SOCKS5 upstream on
 this machine (socks5://127.0.0.1:<port>, or socks5://<socket> with a
-Unix socket's absolute path), or an HTTP proxy on its loopback
-(http://127.0.0.1:<port>), handed each host's name [default: direct]
+Unix socket's absolute path), or an HTTP proxy
+(http://<address>:<port>), handed each host's name [default: direct, or the proxy `HTTPS_PROXY` names]
 """ }
 with-fd = { type = "integer", minimum = -2147483648, maximum = 2147483647, description = """
 For other `lnk` commands: a descriptor to read JSON from first, {"env",

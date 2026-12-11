@@ -59,6 +59,8 @@ mod tests {
             whole: false,
             team_write: Vec::new(),
             team_read: Vec::new(),
+            your_write: Vec::new(),
+            your_read: Vec::new(),
         }
     }
 

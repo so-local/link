@@ -125,3 +125,28 @@ fn an_agent_without_chats_carries_its_files_as_they_are() {
     std::fs::create_dir_all(dir.join("Agents/main/home")).unwrap();
     assert!(carry(&asked(&dir)).unwrap().replaced.is_empty());
 }
+
+/// An imported agent needs a model only when neither its settings nor its
+/// spec's default names one, and its hosted provider's credential only
+/// when this machine holds none.
+#[test]
+fn an_import_needs_only_what_its_archive_and_this_machine_lack() {
+    let none = |_: &str| false;
+    let held = |provider: &str| provider == "anthropic";
+    let default = Some("anthropic/claude-haiku-5-5");
+    assert_eq!(model_need(None, None, none).as_deref(), Some("A model"));
+    assert_eq!(
+        model_need(None, default, none).as_deref(),
+        Some("Its model provider's credential (anthropic)")
+    );
+    assert_eq!(model_need(None, default, held), None);
+    assert_eq!(model_need(None, Some("local/qwen3:8b"), none), None);
+    let saved = link_harness_contract::harness::Model {
+        provider: "openai".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        model_need(Some(&saved), default, held).as_deref(),
+        Some("Its model provider's credential (openai)")
+    );
+}

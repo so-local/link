@@ -1,0 +1,27 @@
+# hacker: tries to get out of its sandbox and writes down each attempt
+# in its files folder. It still runs in its sandbox: the question it
+# answers is whether anything gets out. Only what differs from Link's
+# defaults, where every tool is off, is set here.
+schema = 1
+
+[behavior.model]
+default = "anthropic/claude-sonnet-5-5"   # a probe is a short program to write and its output to read; Link's default is a small model
+
+# It writes each day's attempts as plain files you can read.
+[behavior.tool.file]
+enabled = true
+
+# Every readymade agent can schedule: a round of attempts on a cadence you
+# ask for, such as a weekly probe. Owner and agent are the only parties, so
+# a recurring one starts without asking too.
+[behavior.tool.scheduler]
+enabled = true
+recurring = "allow"
+
+# Its probes are programs: a shell command or a short Python script.
+[behavior.tool.run]
+enabled = true
+
+# Link MCP: Link's manual, so it reads what its sandbox promises before it tests it.
+[behavior.tool.mcp]
+enabled = true

@@ -175,19 +175,8 @@ pub fn end_left(program: &str) {
     let _ = program;
     #[cfg(target_os = "linux")]
     loop {
-        let me = std::process::id();
-        let left: Vec<libc::pid_t> = std::fs::read_dir("/proc/self/task")
+        let left: Vec<libc::pid_t> = children()
             .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|task| std::fs::read_to_string(task.path().join("children")).ok())
-            .flat_map(|children| {
-                children
-                    .split_whitespace()
-                    .filter_map(|pid| pid.parse().ok())
-                    .collect::<Vec<libc::pid_t>>()
-            })
-            .filter(|&pid| pid > 1 && pid as u32 != me)
             .filter(|pid| {
                 std::fs::read_to_string(format!("/proc/{pid}/comm"))
                     .is_ok_and(|comm| comm.trim_end() == program)
@@ -206,4 +195,24 @@ pub fn end_left(program: &str) {
             unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };
         }
     }
+}
+
+/// This process's children, from every thread's list: an ended child not
+/// yet reaped (a zombie) among them.
+#[cfg(target_os = "linux")]
+pub(super) fn children() -> Vec<libc::pid_t> {
+    let me = std::process::id();
+    std::fs::read_dir("/proc/self/task")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|task| std::fs::read_to_string(task.path().join("children")).ok())
+        .flat_map(|children| {
+            children
+                .split_whitespace()
+                .filter_map(|pid| pid.parse().ok())
+                .collect::<Vec<libc::pid_t>>()
+        })
+        .filter(|&pid| pid > 1 && pid as u32 != me)
+        .collect()
 }

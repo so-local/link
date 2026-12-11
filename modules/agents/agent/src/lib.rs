@@ -12,7 +12,7 @@
 
 /// The files this library writes that an upgrade converts, each by its
 /// format.
-pub const SAVED: [fn() -> link_files::upgrade::Saved; 30] = [
+pub const SAVED: [fn() -> link_files::upgrade::Saved; 31] = [
     grants::saved,
     box_teams::saved,
     settings::saved,
@@ -37,6 +37,7 @@ pub const SAVED: [fn() -> link_files::upgrade::Saved; 30] = [
     bridge::saved_held,
     bridge::outbox::saved,
     chat::saved,
+    chat::saved_shown,
     carried::saved,
     transfer::landing::saved,
     service::saved,
@@ -56,6 +57,7 @@ pub mod chat;
 pub mod checks;
 pub mod cli;
 pub mod connections;
+pub mod constants;
 pub mod databases;
 pub mod deleted;
 pub mod first_agent;
@@ -76,6 +78,7 @@ pub mod moved;
 pub mod owners;
 pub mod programs;
 pub mod pushed;
+pub mod released;
 pub mod sandbox_file;
 pub mod schedules;
 pub mod service;

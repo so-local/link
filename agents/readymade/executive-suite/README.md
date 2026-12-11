@@ -9,7 +9,7 @@ in Local Link's docs.
 ## What Executive Suite Comes With
 
 Six executives, `ceo`, `coo`, `cfo`, `cto`, `cmo` and `cdo`, each on
-Link Harness with GPT-6.1 Sol as its model, its own tools and skills.
+Link Harness with Claude Sonnet 5.5 as its model, its own tools and skills.
 They share the team `company`, led by the CEO, whose shared folder
 holds a `company` folder every executive writes and a `finance` folder
 only the CEO and the CFO reach.

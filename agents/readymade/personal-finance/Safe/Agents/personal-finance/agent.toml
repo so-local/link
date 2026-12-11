@@ -1,0 +1,26 @@
+# personal-finance: keeps one person's budget. It reads the bank and card
+# statements they put in its files folder, sorts each transaction into a
+# category, and checks spending against their budget on a schedule. It
+# never logs in to a bank or moves money. Only what differs from Link's
+# defaults, where every tool is off, is set here.
+schema = 1
+
+# It thinks with Claude Haiku 5.5, Anthropic's current Haiku: its sums are Python's, so a quick model sorts and explains them.
+# lnk agent model set changes it.
+[behavior.model]
+default = "anthropic/claude-haiku-5-5"
+
+
+# It keeps your transactions, budget and reviews as plain files you can read.
+[behavior.tool.file]
+enabled = true
+
+# Its weekly check and monthly review are schedules. Owner and agent are
+# the only parties, so a recurring one starts without asking too.
+[behavior.tool.scheduler]
+enabled = true
+recurring = "allow"
+
+# Python totals a month of transactions exactly, where a model's sums drift.
+[behavior.tool.run]
+enabled = true

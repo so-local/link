@@ -115,8 +115,18 @@ a team's or `yours`.
 
 [Each harness's contract](../../../../../../../harnesses/portability/contract/docs/agents/harnesses/more/protocol/contract.md#features) lists the features it honors, each as the specification
 says or its own way.
-`lnk agent start` refuses a specification whose own keys turn on a feature its harness doesn't honor, naming the feature and its key,
+`lnk agent start` and [`lnk agent harness set`](../../../../../../docs/agents/harnesses/use/README.md#switch-in-one-command) refuse a specification whose own keys turn on a feature the harness doesn't honor,
 before anything starts. A feature Link's specification alone turns on is never
 refused: the harness does what it can of it.
+
+### What Turns a Feature Off
+
+The refusal names every such feature at once, with
+the command that turns each off: [`lnk agent tool remove <tool>`](../../../../../../docs/agents/README.md#tools) for a
+tool's switch (`[tool.code] enabled`), and one `lnk agent start` with the
+field flags of every other key, each the narrowest that turns its feature
+alone off (`--tool.file.find false` turns off code search and keeps
+reading files, `--instructions.repository none` the repository's
+instructions).
 
 <!-- spec-reference: agent -->

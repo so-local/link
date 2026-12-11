@@ -10,5 +10,5 @@ hosts = ["*"]
 
 [tools]
 # Link Web: pages fetched, and a search where Web has a search key.
-# Where Web isn't added on this machine, it starts without it.
+# Where Web isn't added on this machine yet, its start adds it.
 names = ["web"]

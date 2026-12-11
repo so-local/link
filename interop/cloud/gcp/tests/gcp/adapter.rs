@@ -21,7 +21,6 @@ const GCLOUD: &str = r#"case "$*" in
   "projects describe my-project --format json") echo '{"projectId": "my-project"}' ;;
   "compute firewall-rules describe "*) if [ -f "$(dirname "$0")/rule-$4" ]; then echo '{}'; else echo 'was not found' >&2; exit 1; fi ;;
   "compute firewall-rules create "*) touch "$(dirname "$0")/rule-$4"; echo '[]' ;;
-  "compute firewall-rules delete "*) ;;
   "compute images describe-from-family ubuntu-accelerator-"*) echo '{"diskSizeGb": "50"}' ;;
   "compute images describe-from-family "*) echo '{"diskSizeGb": "10"}' ;;
   "compute machine-types list --zones us-central1-a --format json") echo '[{"name": "e2-small", "guestCpus": 2, "memoryMb": 2048}, {"name": "n1-standard-4", "guestCpus": 4, "memoryMb": 15360}]' ;;
@@ -451,7 +450,7 @@ fn an_account_is_gclouds_login_and_a_box_an_instance() {
         "--image-family ubuntu-2404-lts-amd64 --image-project ubuntu-os-cloud",
         "--tags lnk-box",
         "--labels lnk-box=work",
-        "--metadata ssh-keys=ubuntu:ssh-ed25519 AAAAC3Nza lnk-box,enable-oslogin=FALSE,block-project-ssh-keys=TRUE",
+        "--metadata ssh-keys=ubuntu:ssh-ed25519 AAAAC3Nza lnk-box,enable-oslogin=FALSE,block-project-ssh-keys=TRUE,enable-guest-attributes=TRUE",
         // No identity for programs on the box to take.
         "--no-service-account --no-scopes",
         // Today's disk, from an lnk box before specs.
@@ -466,7 +465,7 @@ fn an_account_is_gclouds_login_and_a_box_an_instance() {
         .find(|l| l.starts_with("compute instances create lnk-k3v9q2x7m1ab"))
         .unwrap();
     assert!(
-        today.contains("--metadata enable-oslogin=FALSE,block-project-ssh-keys=TRUE"),
+        today.contains("--metadata enable-oslogin=FALSE,block-project-ssh-keys=TRUE,enable-guest-attributes=TRUE"),
         "{today}"
     );
     assert!(!today.contains("ubuntu:"), "{today}");
@@ -474,8 +473,8 @@ fn an_account_is_gclouds_login_and_a_box_an_instance() {
     // The default network lets in every port from inside it: all else
     // is refused ahead of its rules.
     assert!(log.contains("compute firewall-rules create lnk-box-deny --network default --action deny --rules all --source-ranges 0.0.0.0/0 --priority 65000 --target-tags lnk-box"));
-    assert!(log.contains("compute firewall-rules delete lnk-box-ssh --quiet"));
-    assert!(log.contains("compute firewall-rules delete lnk-box-deny --quiet"));
+    // The last box's cleanup leaves the shared rules: Link never deletes them.
+    assert!(!log.contains("compute firewall-rules delete"), "{log}");
     assert!(log.contains(
         "compute instances delete lnk-work --zone us-central1-a --delete-disks boot --quiet"
     ));
@@ -483,7 +482,9 @@ fn an_account_is_gclouds_login_and_a_box_an_instance() {
     assert!(!log.contains("someone-elses"));
 }
 
+mod bucket_keys;
 mod credentials;
+mod hostkeys;
 mod login;
 mod machine;
 
@@ -814,7 +815,7 @@ esac
     let log = std::fs::read_to_string(dir.join("gcloud.log")).unwrap();
     assert_eq!(
         log.lines().next().unwrap(),
-        "compute start-iap-tunnel lnk-k3v9q2x7m1ab 22 --listen-on-stdin --zone=europe-west1-b --verbosity warning"
+        "compute start-iap-tunnel lnk-k3v9q2x7m1ab 22 --listen-on-stdin --zone=europe-west1-b --verbosity error"
     );
     assert!(log.contains("CLOUDSDK_CORE_PROJECT=my-project"), "{log}");
     assert!(!log.contains("someone-elses"), "{log}");

@@ -837,6 +837,67 @@ fn an_archive_folder_is_packed_whole_or_refused() {
     write(&folder.join("Agents/other/x"), "x");
     let err = pack(&folder, &dir.join("again.tar.gz")).unwrap_err();
     assert!(format!("{err:#}").contains("in no thing"), "{err:#}");
+    // A file that's there is never overwritten, and the refusal says how
+    // to choose another name.
+    std::fs::remove_dir_all(folder.join("Agents/other")).unwrap();
+    let err = pack(&folder, &out).unwrap_err();
+    assert!(
+        format!("{err:#}").contains("is there already") && format!("{err:#}").contains("--to"),
+        "{err:#}"
+    );
+}
+
+/// What a list shows of an archive, its job, needs and picture, packs
+/// and reads back, and each is refused past its limit or outside its
+/// things' folders.
+#[test]
+fn an_archives_job_needs_and_picture_travel_within_their_limits() {
+    let dir = TempDir::new("archive-listing");
+    let folder = dir.join("coder");
+    let listed = |extra: &str| format!("{extra}\n{MANIFEST}");
+    write(&folder.join("Agents/coder/agent/picture.svg"), "<svg/>");
+    write(
+        &folder.join("Safe/Agents/coder/agent.toml"),
+        "harness = \"link\"\n",
+    );
+    write(
+        &folder.join("archive.toml"),
+        &listed(
+            "job = \"Code\"\nneeds = [\"Anthropic\"]\npicture = \"Agents/coder/agent/picture.svg\"",
+        ),
+    );
+    let out = dir.join("out/coder.tar.gz");
+    pack(&folder, &out).unwrap();
+    let read = read_manifest(&out).unwrap();
+    assert_eq!(read.job, "Code");
+    assert_eq!(read.needs, ["Anthropic"]);
+    assert_eq!(
+        read.picture.as_deref(),
+        Some("Agents/coder/agent/picture.svg")
+    );
+    for (extra, refusal) in [
+        ("picture = \"README.md\"", "isn't one of"),
+        (
+            "picture = \"Other/picture.svg\"",
+            "isn't in one of its things' folders",
+        ),
+        (
+            "picture = \"Agents/coder/agent/gone.svg\"",
+            "isn't in the folder",
+        ),
+        (
+            &format!("job = \"{}\"", "x".repeat(41)),
+            "at most 40 characters",
+        ),
+        (
+            "needs = [\"a\", \"b\", \"c\", \"d\", \"e\", \"f\", \"g\", \"h\", \"i\"]",
+            "more than 8",
+        ),
+    ] {
+        write(&folder.join("archive.toml"), &listed(extra));
+        let err = pack(&folder, &dir.join("refused.tar.gz")).unwrap_err();
+        assert!(format!("{err:#}").contains(refusal), "{extra}: {err:#}");
+    }
 }
 
 /// A location renamed by a step of the archive's schema: an older

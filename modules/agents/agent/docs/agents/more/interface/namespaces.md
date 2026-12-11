@@ -37,7 +37,7 @@ owner management of tools in `lnk agent tool`.
 
 ### Questions
 
-`question__create` asks the owner a related set of confirmation, text or choice questions. The host binds the original conversation, attempt and tool call, then waits outside the sandbox on the [interaction engine](../../../../../../../packages/interactions/docs/more/libraries/interactions/interactions.md). Results retain selected supplied wording, recommendations, Other text, notes and explicit skips. Unsupported harness attempt bindings are refused. Ordinary answers and automatic fallbacks carry no execution authority.
+`question__create` asks the owner a related set of confirmation, text or choice questions. The host binds the original conversation, attempt and tool call, then waits outside the sandbox on the [interaction engine](../../../../../../../packages/interactions/docs/more/libraries/interactions/interactions.md). Results retain selected supplied wording, recommendations, Other text, notes and explicit skips. Unsupported harness attempt bindings are refused. A sandboxed agent is not offered the question tool, because its harness attaches no binding to the exact work, so it asks its questions in plain chat. Ordinary answers and automatic fallbacks carry no execution authority.
 
 #### Timeout Opinions
 
@@ -74,6 +74,15 @@ namespaces, also shown by `lnk agent tool list --json`. Link MCP
 (`mcp`) lists the reads its grant opens (`manual`, `agent__list`); its other
 calls ask first.
 
+### Its Own Permissions
+
+The `permissions` option of `agent/show` includes what the agent may
+do beyond its harness's home, as `lnk agent show --permissions` lists
+it: whether its sandbox is on, and each grant's flag, whether its owner or its harness granted it, and
+whether it's beyond Link's defaults. It reads the calling agent's own
+grants alone and takes no name, and no agent tool adds or removes a
+grant: `lnk agent permission add` and `remove` are the owner's.
+
 ## Messaging
 
 `agent/send` takes `to`, `message`, and a conversation `thread`; tools and
@@ -82,6 +91,14 @@ thread's configured connection, whose recipient checks still apply. A Link
 chat holds the message until its next read. Existing teammates use the
 scheduler's selection, caps and approval checks. `task/schedule` also
 takes a thread for its answer. Message text is limited to 16 KiB.
+
+### From a Teammate's Conversation
+
+A thread that names no connection, a teammate's conversation
+(`agent-<ID>`, `team-<ID>`) or a subagent's (`task-<ID>`), is no chat
+with the owner. From one, a message to the owner goes to their terminal,
+as `cli` below does, so a team member answers the owner from a
+conversation a teammate started.
 
 ### Select a Connection
 

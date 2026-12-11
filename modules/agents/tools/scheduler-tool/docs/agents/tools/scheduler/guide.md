@@ -16,7 +16,7 @@ Ask `Check in with me every weekday at 6 in the evening about my training`. Your
 
 ### Get the Most Out of It
 
-Check that the agent's clock matches yours. A `cron` is read in the agent's time zone, which [Schedule Time Zone](README.md#schedule-time-zone) shows how to set. A recurring schedule asks you first unless you let it through, as [A Recurring Schedule Asks First](README.md#recurring-schedules-ask-first) says. Fitness Coach and Personal Assistant arrive with it allowed, and [Let Recurring Schedules Through](README.md#let-recurring-schedules-through) shows the setting for other agents.
+Tell the agent your time zone once, such as `Europe/Lisbon`. A schedule carries its own `zone`, so it fires on your clock through summer time, as [Schedule Time Zone](README.md#schedule-time-zone) explains. A recurring schedule asks you first unless you let it through, as [A Recurring Schedule Asks First](README.md#recurring-schedules-ask-first) says. Fitness Coach and Personal Assistant arrive with it allowed, and [Let Recurring Schedules Through](README.md#let-recurring-schedules-through) shows the setting for other agents.
 
 ## Get a Reminder or a Quiet Watch
 

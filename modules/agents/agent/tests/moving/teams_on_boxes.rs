@@ -243,7 +243,11 @@ fn a_team_on_a_box_is_reached_and_kept_whole_from_here() {
     // The team's chat, refused while the box doesn't answer, nothing sent.
     let chat = world.lnk_agent(&["chat", "send", "--team", "company", "-m", "hello"]);
     assert!(!chat.status.success(), "{}", text(&chat));
-    assert!(text(&chat).contains("lnk box start b1"), "{}", text(&chat));
+    assert!(
+        text(&chat).contains("couldn't reach your box b1: it runs"),
+        "{}",
+        text(&chat)
+    );
 }
 
 /// A switch refused at each step, the team's own or a member's, or the

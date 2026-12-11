@@ -30,8 +30,8 @@ import, and `--select agent.fitness-coach=agent.my-fitness-coach` names it inste
 ## What the Sandbox File Opens
 
 An agent's sandbox file comes with it, so it runs with what its author
-granted. Import says what that file opens beyond Link's own, such as the
-whole network, before you start it, and `lnk agent permission remove --agent
+granted. Import names everything that file opens, Link's own defaults
+among them, such as the whole network, before you start it, and `lnk agent permission remove --agent
 <name>` takes each back.
 
 ## What an Agent Needs
@@ -39,13 +39,18 @@ whole network, before you start it, and `lnk agent permission remove --agent
 An agent's requirements are its model provider's API key, its
 connections and Link's tools added on each machine, such as its web
 tool. Import prints the setup command of each one its files say it's
-missing, and `lnk agent start` names whatever is still missing.
+missing. Its model is the one its specification names (`[model]
+default`), and its provider's key is missing only when this machine holds
+none, in that provider's variable such as `ANTHROPIC_API_KEY`; an agent
+whose files name no model needs one chosen at its start. `lnk agent start` adds Link's web tool where the agent's
+sandbox file names it, and names whatever is still missing, once.
 
 | Requirement | Set up with |
 |---|---|
 | Model provider's API key | asked for by `lnk agent start` |
 | Connection, such as Telegram | `lnk agent connect telegram` |
-| Link's web, browser or desktop tool | `lnk agent tool add web` |
+| Link's web tool its sandbox file names | added by `lnk agent start`, or `lnk agent tool add web` |
+| Link's browser or desktop tool | `lnk agent tool add browser` |
 
 ## Home Outside the Archive
 
@@ -53,6 +58,13 @@ A Home given with `--run.files` is your folder outside `~/Link/Agents`, so it
 isn't in the archive. Import says so, and the agent's Home is then its
 folder in `~/Link/Agents/<name>/home` until `lnk agent start --run.files`
 names another.
+
+### Point a Repository Agent at Your Project
+
+An agent that works in a repository, one whose specification names a
+repository's instructions (`[instructions] repository`), sees only the
+folder its start names. Its import ends by naming the start with
+`--run.files <folder>`, so you point it at your project the first time.
 
 <!-- docs-tree:start -->
 <!-- docs-tree:end -->

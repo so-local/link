@@ -204,7 +204,8 @@ async fn fake_tool(sse: bool) -> (String, Arc<Mutex<Seen>>) {
 
 /// A model that, offered tools, calls `memory__search` for "Albuquerque"
 /// (every time when `stubborn`, unless told to call none), and answers
-/// with what the tool said once it has an answer, making `calls` calls
+/// with what the tool said once it has an answer (told to call none, only
+/// when told why too), making `calls` calls
 /// at once each time it calls. It keeps what it was asked.
 async fn fake_model_calling(stubborn: bool, calls: usize) -> (String, common::Asked) {
     let (port, asked) = common::fake_model(move |body, _| {
@@ -230,14 +231,26 @@ async fn fake_model_calling(stubborn: bool, calls: usize) -> (String, common::As
                         "arguments": format!("{{\"query\":\"{n}\"}}")}}]}}]}));
             }
         } else {
-            let text = match last["role"].as_str() {
-                Some("tool") => format!("Found it. {}", last["content"].as_str().unwrap()),
+            let told_none = body["tool_choice"] == "none";
+            let found = messages.iter().rev().find(|m| m["role"] == "tool");
+            let text = match (last["role"].as_str(), found) {
+                // Told to call none with nothing more said, its calls'
+                // answers last: it answers nothing, as a model did when
+                // its turn's rounds ran out mid-work.
+                (Some("tool"), _) if told_none => String::new(),
+                (Some("tool"), _) => format!("Found it. {}", last["content"].as_str().unwrap()),
+                // Told why it can call none: it answers from what it found.
+                (Some("user"), Some(found)) if told_none => {
+                    format!("Found it. {}", found["content"].as_str().unwrap())
+                }
                 _ => "No tools here.".into(),
             };
-            said.push(
-                json!({"id": "gen-2", "model": "fake", "choices": [{"delta": {
-                "content": text}}]}),
-            );
+            if !text.is_empty() {
+                said.push(
+                    json!({"id": "gen-2", "model": "fake", "choices": [{"delta": {
+                    "content": text}}]}),
+                );
+            }
         }
         said.push(
             json!({"id": "gen-1", "choices": [], "usage": {"prompt_tokens": 30,

@@ -92,9 +92,7 @@ const RESTART: Restart = Restart {
     at_most: Duration::from_secs(30),
 };
 
-/// `lnk model serve` says no runtime here has the model
-/// (`link-model`' own code).
-const NO_SUCH_MODEL: i32 = 3;
+use link_memory_tool_contract::NO_SUCH_MODEL;
 
 /// A model served for memory outside its sandbox, at one address for as
 /// long as it's kept: `lnk model serve --model <model> --json --port <port>`,
@@ -154,6 +152,7 @@ impl Served {
             serve.args([
                 "model",
                 "serve",
+                "--model",
                 &model,
                 "--json",
                 "--port",

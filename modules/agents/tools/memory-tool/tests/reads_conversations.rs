@@ -390,3 +390,55 @@ fn a_turn_appended_reads_only_what_it_added() {
         .unwrap();
     assert_eq!(read.text, "The new word is Quokka.");
 }
+
+/// A conversation that says a thing again later, changed, is found at
+/// its newest saying: of its passages matching about as well as its
+/// best, the latest is the hit, so a fact the person changed isn't
+/// answered from what it was. Written as the `file` store writes one.
+#[test]
+fn a_conversation_is_found_where_it_last_says_it() {
+    use link_store_contract::store::{Agent, Store as _};
+    let root = link_test_kit::TempDir::new("reads_conversations-newest");
+    let store = link_store_contract::store::file::Folder::at(&root, &root, "main").unwrap();
+    let agent = Agent {
+        id: "main".into(),
+        owner: "me@here".into(),
+    };
+    let turns = [
+        (
+            "user",
+            "My project codename is Bluefinch. Please remember it.",
+        ),
+        (
+            "assistant",
+            "Saved to work.md: your project codename is Bluefinch.",
+        ),
+        ("user", "What is the capital of Portugal?"),
+        ("assistant", "The capital of Portugal is Lisbon."),
+        (
+            "user",
+            "My project codename changed from Bluefinch to Redkite.",
+        ),
+        (
+            "assistant",
+            "Saved to work.md: project codename is now Redkite (it was Bluefinch).",
+        ),
+    ];
+    for (seq, (role, text)) in (1..).zip(turns) {
+        let event = serde_json::json!({
+            "seq": seq, "role": role, "text": text, "at": "2026-12-08T10:00:00Z"
+        });
+        store
+            .append(&agent, "personal-assistant:main", &event)
+            .unwrap();
+    }
+
+    let mut index = Index::open(&root, None).unwrap();
+    index.refresh().unwrap();
+    let hits = index.search("project codename", None, 10).unwrap();
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert!(hits[0].snippet.contains("Redkite"), "{hits:?}");
+    // One clearly better is still the hit, however old.
+    let hits = index.search("remember", None, 10).unwrap();
+    assert!(hits[0].snippet.contains("remember"), "{hits:?}");
+}

@@ -125,12 +125,34 @@ schedule is made, naming where an answer may go, and the model is
 offered only those names. The agent's `agent__send` sends at once when
 no timer is needed.
 
+##### Teammate's Answer
+
+A teammate's answer to a message from another agent goes back to the agent
+that sent it. When the teammate's turn ends with no answer, the asker is
+told instead, "`<teammate>` finished without an answer; ask again or check
+its files.", naming the teammate by its agent ID, so it never waits on
+silence. The notice goes only where an answer would have gone to an asking
+agent, and only for a teammate on this machine: a schedule's empty answer
+sends nothing, and a teammate on another machine answers with a message of
+its own.
+
 #### Schedule Time Zone
 
 A `cron` is read on the agent's clock, in this machine's time zone unless
 `[tool.scheduler] zone` names one. The agent is told its zone and its
 offset from UTC, and sees each schedule's next time on that clock with
 its offset, as `2026-10-06T18:00:00+02:00`.
+
+#### Schedule's Own Zone
+
+A schedule may name a zone of its own with `zone`, an IANA name such as
+`Europe/Lisbon`, and then fires on that zone's clock, whatever the
+agent's. An owner's agent passes the owner's zone, so a check-in at 08:00
+stays at 08:00 on their clock before and after summer time. A schedule's
+`next` is shown in its own zone with that zone's offset at that time,
+`2027-07-15T08:00:00+01:00`, and a listed schedule says its `zone`. A
+zone this machine has no rules of is refused by name, and a schedule with
+no `zone` follows the agent's clock as before.
 
 #### Daylight Saving
 
@@ -170,8 +192,16 @@ and `task__stop` take `kind = "schedule"` to select scheduler jobs.
 
 #### Occurrence Controls
 
-Each registered firing runs in its own occurrence conversation and keeps
-the original answer destination. Delivery retries keep that occurrence's
+Each firing of a recurring schedule, and of one a specification plans,
+runs in its own occurrence conversation and keeps the original answer
+destination. A schedule the agent makes to fire once, such as a
+reminder, fires in the conversation that made it, so its answer is in
+the chat the owner asked in, which [`lnk agent chat list`](../../../../../../agent/docs/agents/harnesses/use/README.md#conversations-that-diverged) lists and `lnk
+agent chat show` shows.
+
+#### Retries, Pauses, and Revisions
+
+Delivery retries keep that occurrence's
 identity. Pausing a definition blocks later starts and lets an admitted
 occurrence finish, and selecting its subtree also addresses retained
 occurrences. Changing a definition revision invalidates old occurrence
@@ -185,6 +215,15 @@ subagents, and how those that ended did, [`read`](functions.md#read)
 gives one job whole, and [`cancel`](functions.md#cancel) cancels one
 with its children and what waits on it. A subagent already at work
 isn't stopped mid-turn.
+
+#### Owner's Schedules in Every Chat
+
+A schedule the owner's conversation made, such as a reminder, is the
+owner's in every chat of theirs. A fresh chat lists, reads and deletes
+a reminder set in another, so asking "what reminders do I have?" in any
+chat finds it. A member's or a stranger's chat sees only its own jobs,
+never the owner's, and the owner's chat never sees theirs. A schedule
+the agent's specification plans is listed in the chat it fires in.
 
 ### Message the Team
 
@@ -216,12 +255,19 @@ standing of the message it answers.
 
 Scheduler sends only to the members of the agent's teams, as their files
 say. Every message and every answer is a hop, so two members answering
-each other stop at the cap on hops, and `send` says so. A teammate may
+each other stop at the [cap on hops](#when-a-chain-stops). A teammate may
 still refuse a message, past its own cap a day, or once its chat has had
 as many agents' messages as its hops since a person last spoke there.
 Such a refusal is final. The message is never tried again, and your
 agent is told why in the conversation it sent from, as the teammate's
 answer would come.
+
+### When a Chain Stops
+
+**A chain starts at a person's message, so their next message starts a
+new one.** Past the cap, `send` refuses, and tells the agent to give
+its owner what it has so far. It also says that their next message, or
+a higher `[tool.scheduler] hops`, lets the work go on.
 
 <!-- tool:asking -->
 ## When Scheduler Asks
@@ -247,21 +293,20 @@ sandbox's. [Decisions](more/decisions.md) says why.
 
 ### Let Recurring Schedules Through
 
-An agent that runs with no one to answer, such as one on a box, has its
-recurring schedules refused at once, and the refusal names the setting
-that lets them through. Only you set it, in the agent's specification.
+An agent that runs with no one to answer, such as one on a box or one
+you chat with by [`lnk agent chat send`](../../../../../../agent/docs/agents/chat/README.md#talk-to-it-here), has its recurring schedules
+refused at once. The refusal names the command that lets them through,
+which keeps your answer in the agent's specification.
 
-```toml
-schema = 1
-[tool.scheduler]
-recurring = "allow"
+```sh
+lnk agent start --agent hacker --tool.scheduler.recurring allow
 ```
 
-The flag is `--tool.scheduler.recurring allow` on [`lnk agent start`](../../../../../../agent/docs/agents/README.md#start-your-agent).
 The agent can't write its specification, so only you let its schedules
-through. The Fitness Coach and Personal Assistant set it in the specifications
-their archives hold, and `--tool.scheduler.recurring ask` makes theirs
-ask again.
+through. Fitness Coach, Hacker, Newsroom's editor, Personal Assistant and
+Personal Finance set `recurring = "allow"` in the specifications their
+archives hold, and `--tool.scheduler.recurring ask` makes theirs ask
+again.
 
 <!-- tool:runs -->
 ## How Scheduler Runs
@@ -359,7 +404,7 @@ Scheduler bounds its jobs, their firings, and what it keeps of an ended job.
 
 - A job's message.
   - `text_max = 16384`: The longest message a job sends, in bytes.
-  - `listed_text_max = 200`: The most of a job's message `list` shows, in characters: `read` gives it whole.
+  - `listed_text_max = 200`: The most of a job's message `list` shows, in characters, then an ellipsis where it's cut: `read` gives it whole.
   - `description_max = 200`: The longest description a subagent is given, in bytes: a few words.
   - `jobs_max = 1000`: The most jobs an agent keeps waiting: one past it isn't sent.
   - `after_max = 32`: The most jobs one subagent may wait on.

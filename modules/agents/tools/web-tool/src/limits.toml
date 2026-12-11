@@ -40,6 +40,9 @@ redirects = 10
 # connecting may take.
 timeout-seconds = 30
 connect-seconds = 10
+# How long looking a name up here may take when the page is fetched
+# through its owner's proxy, which resolves it itself, in seconds.
+lookup-seconds = 3
 
 # How many results a search gives when not asked; the most is `search`'s
 # declared `count` maximum (`actions.toml`).

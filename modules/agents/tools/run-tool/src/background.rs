@@ -46,7 +46,7 @@ mod output;
 mod supervisor;
 mod sweeping;
 use calls::stop_for;
-pub use calls::{Starting, list, start, stop};
+pub use calls::{Starting, ended_within, list, start, stop};
 pub use keeping::{Record, State, boot, load, now, output_name, records, save, started_at};
 use keeping::{kill_left, lock_path, open_lock, record_path, stop_path, take_lock, took};
 pub use output::{Cutting, Read, read_output};

@@ -304,12 +304,18 @@ in the agent's log, where [`lnk agent log show`](../../../../../../agents/agent/
 ### Selection
 
 An action with several targets requires `kind`, unless the host marks it
-as a broadcast read. A broadcast joins each target's result under its
-kind. A mutation selects one target, retaining that server's own tool name.
+as a broadcast read. A mutation selects one target, retaining that server's own tool name.
 Such an action is offered as one object schema, since models' APIs refuse
 a union at a schema's top: every target's properties, `kind` naming each
 target, and required only what every target requires. Each call is still
 checked against its chosen target's own schema.
+
+#### Broadcast Reads
+
+A broadcast joins what each target answered under its kind: its typed
+copy (MCP's `structuredContent`), else its text. The joined answer never
+holds one tool result inside another, so a person reads each target's
+answer as it is.
 
 ### Approval and lifetime
 

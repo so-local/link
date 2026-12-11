@@ -34,13 +34,14 @@ impl Declared {
     }
 }
 
-static DECLARED: OnceLock<Declared> = OnceLock::new();
+/// What the command a process parsed declares, with that command's text.
+static DECLARED: OnceLock<(String, Declared)> = OnceLock::new();
 
-/// What the command this process runs declares: set once, where its
-/// command line is read.
-pub fn declare(declared: Declared) {
+/// What `command` (as `lnk box list`) declares: set once per process,
+/// where its command line is read. A Next is checked only for that command.
+pub fn declare(command: &str, declared: Declared) {
     if !declared.is_empty() {
-        let _ = DECLARED.set(declared);
+        let _ = DECLARED.set((command.to_owned(), declared));
     }
 }
 
@@ -84,9 +85,14 @@ fn fits(template: &Command, given: &Command) -> bool {
 /// doesn't declare, when it declares any: Next's graph must hold every
 /// Next a person can be given.
 pub(crate) fn check(next: &Next, failed: bool, typed: &Command) {
-    let Some(declared) = DECLARED.get().filter(|_| cfg!(debug_assertions)) else {
+    let Some((command, declared)) = DECLARED.get().filter(|_| cfg!(debug_assertions)) else {
         return;
     };
+    // Another command in this process (a test parses several) has its own.
+    let text = typed.text();
+    if text != *command && !text.starts_with(&format!("{command} ")) {
+        return;
+    }
     let templates = if failed {
         &declared.fail
     } else {
@@ -128,6 +134,23 @@ mod tests {
         assert!(declares(&declared, &typed, &typed));
         assert!(!declares(&declared, &cmd!("lnk agent show"), &typed));
         assert!(!declares(&declared[..1], &typed, &typed));
+    }
+
+    #[test]
+    fn a_next_is_checked_only_against_the_command_this_process_declared() {
+        declare(
+            "lnk box list",
+            Declared::new(vec!["lnk box show".to_owned()], Vec::new()),
+        );
+        let mut next = Next::default();
+        next.push(cmd!("lnk agent show"), "look at it");
+        // Another command in the process (a test parses several): not checked.
+        let other = Command::typed(["lnk", "agent", "start"].map(str::to_owned));
+        check(&next, false, &other);
+        // The declared command still refuses what it doesn't declare.
+        let declared = Command::typed(["lnk", "box", "list", "--refresh"].map(str::to_owned));
+        let refused = std::panic::catch_unwind(|| check(&next, false, &declared));
+        assert_eq!(refused.is_err(), cfg!(debug_assertions));
     }
 
     #[test]

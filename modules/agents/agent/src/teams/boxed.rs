@@ -108,7 +108,7 @@ pub(super) fn run(out: &mut Out, command: &cli::Command) -> Result<Option<Done>,
 /// start`, and nothing is sent.
 fn moving_reach(box_name: &str) -> Result<(), Report> {
     crate::moving::machines::reach(box_name)
-        .map_err(|_| crate::moving::teams::box_stopped(box_name))
+        .map_err(|err| crate::moving::teams::box_stopped(box_name, err))
 }
 
 /// `command`, changing team `team`, which is on box `box_name`: refused

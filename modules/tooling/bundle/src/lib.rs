@@ -6,6 +6,7 @@ pub mod cli;
 pub mod compile;
 pub mod constants;
 pub mod discover;
+pub mod index;
 pub mod make;
 pub mod outside;
 pub mod seal;
@@ -14,6 +15,8 @@ pub mod spec;
 
 #[cfg(test)]
 link_test_kit::program!(unit);
+#[cfg(test)]
+mod lasting;
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -243,7 +246,7 @@ mod tests {
         let (stem, _) = archive_stem(&measure).unwrap();
         assert_eq!(stem, "lnk-measure-x86_64-unknown-linux-musl");
         assert_eq!(
-            archive_stem("link-coder.tar.gz"),
+            archive_stem("link-vibe-coder.tar.gz"),
             None,
             "an agent's archive"
         );

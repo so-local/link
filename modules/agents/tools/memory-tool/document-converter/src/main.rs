@@ -99,6 +99,12 @@ fn parse(format: Format, bytes: &[u8]) -> Result<String> {
 fn pdf(bytes: &[u8]) -> Result<String> {
     let document = lopdf::Document::load_mem(bytes)
         .map_err(|err| anyhow::anyhow!("not a PDF it reads: {err}"))?;
+    // Still encrypted once loaded: locked by a password it wasn't given,
+    // never a scan, though no text comes of it.
+    ensure!(
+        !document.is_encrypted(),
+        "it's locked with a password, so its text can't be read"
+    );
     let pages: Vec<u32> = document.get_pages().keys().copied().collect();
     document
         .extract_text(&pages)
@@ -217,6 +223,13 @@ mod tests {
             <w:p><w:r><w:t>Due &#x41;pril&#33;</w:t><w:br/><w:t/></w:r></w:p>
         </w:body></w:document>"#;
         assert_eq!(word_text(xml), "Refund:\t 42 & more\nDue April!\n\n");
+    }
+
+    #[test]
+    fn a_locked_pdf_says_so() {
+        let locked = include_bytes!("../tests/fixtures/locked.pdf");
+        let why = format!("{:#}", parse(Format::Pdf, locked).unwrap_err());
+        assert!(why.contains("locked with a password"), "{why}");
     }
 
     #[test]

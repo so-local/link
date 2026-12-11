@@ -557,3 +557,55 @@ fn a_log_found_long_twice_is_rotated_once() {
     assert!(!kept(&log, 2).exists());
     assert_eq!(std::fs::read_to_string(&log).unwrap(), "new\nnew\n");
 }
+
+/// Refusals of the targets everyday work meets (this machine, a private
+/// address, a port that isn't 443) count toward the 30 a minute that pause
+/// a wire, each as one; a call that went, or ended, or failed, never does,
+/// however many.
+#[test]
+fn everyday_refusals_count_toward_a_pause_and_calls_that_went_never_do() {
+    let call = |to: &str| Call {
+        verb: Some("connect"),
+        to: to.into(),
+        ..Call::default()
+    };
+    // Ten targets in all: fewer than the twenty that pause on their own.
+    let refused = [
+        "localhost:3000",
+        "127.0.0.1:8080",
+        "[::1]:3000",
+        "192.168.1.1:80",
+        "10.0.0.5:443",
+        "169.254.1.1:443",
+        "example.com:8080",
+        "example.com:8443",
+        "docs.example.org:3000",
+        "nas.local:443",
+    ];
+    let dir = link_test_kit::TempDir::new("wire-everyday");
+    let wire = Wire::new("run-6", dir.to_path_buf());
+    // However many calls went through, none counts.
+    for n in 0..500 {
+        wire.record(&call("example.com:443"), Outcome::Allowed);
+        wire.record(&call("example.com:443"), Outcome::Ended);
+        wire.record(
+            &call(&format!("down-{}.invalid:443", n % 5)),
+            Outcome::Failed,
+        );
+    }
+    assert!(!wire.stopped(), "calls that went or failed paused the wire");
+    // Twenty-nine refusals, mixed, with calls that went between them.
+    for n in 0..BURST - 1 {
+        wire.record(&call(refused[n % refused.len()]), Outcome::Refused);
+        wire.record(&call("example.com:443"), Outcome::Allowed);
+    }
+    assert!(!wire.stopped(), "{} refusals paused it", BURST - 1);
+    // The thirtieth, to any of them, pauses it, and it says why.
+    wire.record(&call("192.168.1.1:80"), Outcome::Refused);
+    assert!(wire.stopped());
+    let why = wire.why_stopped().unwrap();
+    assert!(
+        why.contains("30 calls were refused within a minute"),
+        "{why}"
+    );
+}

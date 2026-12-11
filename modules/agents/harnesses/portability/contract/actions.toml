@@ -19,6 +19,7 @@ acp = { description = "Run the harness's ACP agent on standard input and output"
 instructions = { description = "Print the system prompt the harness sends its model", effect = "find" }
 written = { description = "Print the version that wrote an install's state in a home", effect = "find" }
 clean = { description = "Take secrets read on standard input out of a home's own files", effect = "delete" }
+secrets = { description = "Print the variables a store of the harness's own keeps in a home", effect = "find" }
 native = { description = "Install the harness's own program and service for a home outside Link", effect = "insert" }
 export = { description = "Print the agent's portable state, changing nothing", effect = "find" }
 schedules = { description = "Print the harness's own scheduled jobs and their revision", effect = "find" }
@@ -151,6 +152,15 @@ output = "core.report"
 home = { type = "string", description = "The harness's absolute home folder", required = true, x-link-cli = { position = 1 } }
 json = { x-link-cli = { shared = "json" } }
 
+[actions."harness-contract.harness-contract.secrets"]
+description = "Print the variables a store of the harness's own keeps in the home it names, as JSON, for `lnk agent migrate`"
+role = "plumbing"
+output = "stored"
+
+[actions."harness-contract.harness-contract.secrets".args]
+home = { type = "string", description = "The harness's absolute home folder", required = true, x-link-cli = { position = 1 } }
+json = { x-link-cli = { shared = "json" } }
+
 [actions."harness-contract.harness-contract.native"]
 description = "Install the harness's own program, unless one that reads the home is there, and its service for the home it names, for `lnk agent migrate --to`"
 role = "plumbing"
@@ -216,6 +226,7 @@ output = "schedules"
 
 [actions."harness-contract.state.schedules".args]
 root = { type = "string", description = "The native state folder", required = true, x-link-cli = { position = 1 } }
+agent = { type = "string", description = "The native agent whose jobs it exports, where several agents share one state folder [default: the install's own]" }
 json = { x-link-cli = { shared = "json" } }
 
 [actions."harness-contract.state.clear-schedules"]

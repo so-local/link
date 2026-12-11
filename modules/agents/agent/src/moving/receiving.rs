@@ -236,18 +236,17 @@ impl Pending {
     }
 }
 
-/// What agent `name` (`id`) needs there (`lnk agent needs` where it came,
+/// What agent `name` needs there (`lnk agent needs` where it came,
 /// `to`), asked in this process, which has the terminal, and granted
 /// there; then it starts there. An error, changing nothing more, when
 /// what it needs isn't allowed or it doesn't start.
 pub(crate) fn settle_and_start(
     out: &mut Out,
     name: &str,
-    id: &str,
     from: &str,
     to: &Option<String>,
 ) -> anyhow::Result<()> {
-    settle_and_start_during(out, name, id, from, to, None)
+    settle_and_start_during(out, name, from, to, None)
 }
 
 /// [`settle_and_start`], its start a part of move `move_id` (`lnk agent
@@ -256,7 +255,6 @@ pub(crate) fn settle_and_start(
 pub(crate) fn settle_and_start_during(
     out: &mut Out,
     name: &str,
-    id: &str,
     from: &str,
     to: &Option<String>,
     move_id: Option<&str>,
@@ -315,7 +313,7 @@ pub(crate) fn settle_and_start_during(
     // report whatever its exit, since the move took the agent from `from`.
     if !started.success() {
         return Err(link_format::child_said(anyhow::anyhow!(
-            "{name} ({id}) didn't start on {}, coming from {from}",
+            "{name} didn't start on {}, coming from {from}",
             place(to),
         )));
     }

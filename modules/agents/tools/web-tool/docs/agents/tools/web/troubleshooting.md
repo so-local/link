@@ -21,7 +21,25 @@ provider’s limit to reset.
 ## "on this machine or its networks"
 
 The page is local, on this computer or your network, which the tool
-never fetches. `--private-host` names a host you trust.
+fetches only from a host you name. The refusal gives the command that
+names it, with the hosts the tool reaches already kept, and the next
+fetch reaches it with no restart:
+
+```sh
+lnk sandbox tool add web --add fetch -- lnk-web-tool serve --private-host 127.0.0.1
+```
+
+`--tool.web.hosts` never lifts it: that list narrows which sites Web
+fetches, and a page on your own network also needs `--private-host`.
+[Fetch a Page on Your Network](more/developing.md#fetch-a-page-on-your-network)
+says more.
+
+## "isn't a host the agent's spec lets this tool fetch"
+
+Your agent's [`[tool.web] hosts`](README.md#toolweb-hosts) doesn't list
+the site. The refusal gives the [`lnk agent start --tool.web.hosts`](../../../../../../agent/docs/agents/README.md#start-your-agent)
+command that adds it, every host on the list named again, since the
+flag's hosts replace the list.
 
 ## "didn't resolve" or "timed out"
 
@@ -29,6 +47,16 @@ The page's name took too long to look up, or the page too long to
 answer: a fetch has 30 s for all of it. The error says which, and a
 refused connection or a certificate the tool doesn't trust says so too.
 Check the address, or try again once the site answers.
+
+## "Through Your Proxy" in an Error
+
+On a machine that reaches the internet only through a proxy (`HTTPS_PROXY`
+set, as a company's network does), a name this machine can't look up is
+sent to the proxy, which looks it up. An error saying a page was fetched
+"through your proxy" with its address means that proxy refused the page
+or couldn't reach it, and never that the name doesn't resolve. Ask the
+proxy's owner whether it lets the host through. A name `NO_PROXY` lists is
+looked up here and never sent to the proxy.
 
 ## "is application/pdf, not a page of text"
 

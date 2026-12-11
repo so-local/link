@@ -1,0 +1,4 @@
+# Who you are, for your budget. Filled in only from what you say.
+currency = ""
+pay_day = ""
+time_zone = ""   # IANA name; its schedules use it

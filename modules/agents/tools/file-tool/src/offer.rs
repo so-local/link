@@ -27,6 +27,11 @@ pub struct Offer {
     /// reach as the bridge grants.
     pub team_write: Vec<String>,
     pub team_read: Vec<String>,
+    /// The owner's own folders it writes and those it only reads, each by
+    /// its path (`~/Downloads`), as `apply`'s `--your-write` and
+    /// `--your-read` give them.
+    pub your_write: Vec<String>,
+    pub your_read: Vec<String>,
     pub team_bridge: Vec<String>,
     /// Every team the files bridge keeps the agent on, at `teams/<team>/`
     /// as each grants: a session wholly through the bridge (`bridge`),
@@ -42,6 +47,8 @@ impl Default for Offer {
             write: Vec::new(),
             team_write: Vec::new(),
             team_read: Vec::new(),
+            your_write: Vec::new(),
+            your_read: Vec::new(),
             team_bridge: Vec::new(),
             every_team: false,
         }
@@ -88,6 +95,21 @@ impl Offer {
              conversation none.",
             crate::writable_said(&self.write)
         );
+        if !self.your_write.is_empty() || !self.your_read.is_empty() {
+            said.push_str(&format!(
+                " Your owner's own folders are the one exception to relative paths: give a file \
+                 in them by its path as written here, such as '{}/notes.md'. Written: {}. Read \
+                 only: {}.",
+                self.your_write
+                    .iter()
+                    .chain(&self.your_read)
+                    .next()
+                    .map(|p| p.trim_end_matches('/'))
+                    .unwrap_or_default(),
+                list_said(&self.your_write),
+                list_said(&self.your_read),
+            ));
+        }
         let teams = self.teams_said();
         if !teams.is_empty() {
             said.push_str(&format!(" Your teams' shared folders: {teams}."));
@@ -149,6 +171,14 @@ impl Offer {
             conditions: self.find.then_some("find").into_iter().collect(),
         };
         link_actions::tools::offer(TEMPLATE, &fills)
+    }
+}
+
+/// `paths`, said in a sentence: each, or none.
+fn list_said(paths: &[String]) -> String {
+    match paths.is_empty() {
+        true => "none".into(),
+        false => paths.join(", "),
     }
 }
 

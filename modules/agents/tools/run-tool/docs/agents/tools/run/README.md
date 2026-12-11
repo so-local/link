@@ -33,14 +33,14 @@ says which programs each one lets run.
 
 <!-- inventory:toolchains:start -->
 
-- `c`: C and C++ compilers, make, CMake and Ninja, Valgrind, and clangd
+- `c`: C and C++ compilers and binutils, make, CMake and Ninja, Valgrind, and clangd, with the programs a build makes in build/
 - `desktop`: An X server with no screen (Xvfb), and the keymap compiler and shell it runs
-- `git`: Git, with its own programs and ssh, which it runs for a remote
-- `go`: Go, its language server and golangci-lint
+- `git`: Git, with its own programs and ssh, which it runs for a remote, and your git identity (user.name and user.email) for its commits
+- `go`: Go, its language server and golangci-lint, with the tests and programs go test and go run build in .go-build/
 - `jvm`: Java and Kotlin, their builds (Gradle, Maven), and their language servers
 - `node`: Node.js and its package managers (npm, pnpm, Yarn, Bun), with a package's commands
 - `python`: Python and its project tools (pip, uv, Poetry, tox), with a virtual environment's programs
-- `rust`: Rust: Cargo, rustc and rust-analyzer, with rustup's toolchains, the linker, proc-macro servers, and a build's scripts and tests
+- `rust`: Rust: Cargo, rustc and rust-analyzer, with rustup's toolchains, the linker and binutils, proc-macro servers, and a build's scripts and tests
 - `shell`: A shell and the everyday programs a script runs
 
 <!-- inventory:toolchains:end -->
@@ -113,6 +113,13 @@ from the command, never from you, tells the agent how it ended and the
 end of its output. Background commands are offered only to a harness
 that takes messages from others, as Link Harness does.
 
+### Commands That End at Once
+
+A background command that ended within `settle_ms` of its start, such as
+a program the sandbox refused, is answered with how it ended and its
+output's end instead of its ID alone, so the agent never takes it for
+running.
+
 ### Follow a Background Command
 
 [`list`](functions.md#list) gives each command this conversation
@@ -131,6 +138,15 @@ A background command's output, both streams as one, is
 and writes it only where `[files]` grants that folder explicitly. Its
 ports are its own sandbox's, so a server and its tests start in one
 command, as `server & tests`.
+
+### Own Web App on the Desktop
+
+No other call and no other tool reaches a command's ports, Browser
+among them. A port the agent's `[localhost] ports`
+names reaches the same port of this machine, so a server in the
+sandbox can't listen on that port. An agent sees its own web app by
+starting the server and a browser on it in one background command,
+which shows on its [desktop](../../../../../desktop-tool/docs/agents/tools/desktop/README.md#browser-started-by-run).
 
 ### Background Command Lifetime
 
@@ -206,7 +222,8 @@ asked about.
 
 Run's server runs outside the sandbox, and each `command` runs in a new
 sandbox made from the agent's sandbox file, which ends with the call. A
-session's calls run at once, up to 16, each on a thread of its own. A
+session's calls run at once, up to 16, each on a thread of its own, and
+Link Harness keeps one session for every conversation of an agent. A
 command stops at its `timeout`, or when the turn is cancelled, and its
 whole process group is killed. On Linux, nothing a call starts
 outlives the call, since the sandbox ends with everything in it. [How a Tool Call Runs](../../../../../docs/agents/tools/calls.md)
@@ -261,7 +278,8 @@ its end, at most half of what Link Harness keeps of a tool's answer,
 `[tools] answer` (32 KB), less room for the fences. The end of a
 command's errors therefore always reaches your agent, a little under
 15 KB of each stream at the defaults. Each session runs at most 16
-calls at once, and one past that is refused until another ends.
+calls at once, and one past that waits until another ends, so one
+conversation's command is never refused for another's.
 
 ### Background Command Settings
 
@@ -284,11 +302,12 @@ says how the end of a command's errors always reaches the model.
 
 - `output_most = 1048576`: The most bytes kept of each of a command's output and its errors, and the most a background read gives at once, whatever `[tool.run] output` says: an answer of both, each byte of it shown as up to three (an invalid byte becomes U+FFFD), stays under the tools bridge's message cap, past which the `task` server's session would end.
 - `answer_room = 3072`: The bytes of a command's answer that aren't its output or its errors: its status line, two fences naming the command (up to 200 characters each), and a cut marker each. Each stream is kept to half of the answer cap less this, so the errors' end is never what the harness cuts, for output that is text (an invalid byte is shown as three).
-- `calls_at_once = 16`: The most calls one session runs at once; one past it is refused.
+- `calls_at_once = 16`: The most calls one session runs at once; one past it waits for one to end.
 - `command_max = 1048576`: The most bytes of a call's command: a guard on what the model writes, not a limit a command meets.
 - `shell = "sh"`: The shell a command runs in, as `<shell> -c <command>`: a call is offered only where the programs a command may start name it (by name, or a path ending in it) or allow any.
 - `drain_ms = 1000`: How long a command's output is waited for once it exited, in milliseconds: a program it left running in the background may hold it open.
 - `stop_wait_ms = 10000`: How long `stop` waits for a background command's supervisor to record its end, in milliseconds.
+- `settle_ms = 500`: How long a background start waits to see whether its command ended at once, in milliseconds: one the sandbox refused, or that failed before doing anything, is answered with its ending, never as running.
 - `tick_ms = 50`: How often a background command's supervisor looks at its command, a stop asked, and the signals it was sent, in milliseconds.
 - `tell_for_secs = 600`: How long a sweep keeps trying to tell of a background command's end while the agent's way in isn't there, in seconds.
 

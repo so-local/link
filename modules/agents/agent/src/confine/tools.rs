@@ -48,8 +48,35 @@ pub(crate) fn tools_for(settings: &Settings, name: &str) -> Vec<String> {
     };
     let (mut kept, gone): (Vec<String>, Vec<String>) =
         named.into_iter().partition(|t| defined.contains(t));
+    // A tool of Link's own whose module isn't here (taken off this
+    // machine, or never brought to it by a move) installed again, as a
+    // start installs its other tools' modules: left out, said once, only
+    // when that fails.
+    kept.retain(|tool| match served_by(tool) {
+        Some(module) if link_core::find_module(module).is_none() => {
+            match crate::run_file::program(module) {
+                Ok(_) => true,
+                Err(err) => {
+                    say_gone_once(
+                        Report::warning(sentence!(
+                            "Tool {}'s module isn't installed here, so your agent starts without it.",
+                            Name::new("tool", tool.as_str())
+                        ))
+                        .why(link_format::Sentence::adopt(&format!("{err:#}")))
+                        .next(
+                            cmd!("lnk module add {}", Name::new("module", module)),
+                            "install it",
+                        ),
+                        tool,
+                    );
+                    false
+                }
+            }
+        }
+        _ => true,
+    });
     for tool in gone {
-        aside(gone_tool(settings, name, &tool));
+        say_gone_once(gone_tool(settings, name, &tool), &tool);
     }
     for tool in own {
         if defined.contains(&tool) && !kept.contains(&tool) {
@@ -57,6 +84,34 @@ pub(crate) fn tools_for(settings: &Settings, name: &str) -> Vec<String> {
         }
     }
     kept
+}
+
+/// The module serving `tool`, one of Link's defined as a sandbox tool
+/// whose server is that module's program.
+fn served_by(tool: &str) -> Option<&'static str> {
+    match tool {
+        "web" => Some("web-tool"),
+        "browser" => Some("browser-tool"),
+        "desktop" => Some("desktop-tool"),
+        "memory" => Some("memory-tool"),
+        _ => None,
+    }
+}
+
+/// The tools this process said are left out: a start sets its sandbox up
+/// more than once, and says each once.
+static SAID_GONE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Says `report` of `tool`, left out of the agent's start, unless this
+/// process said one of it already.
+pub(crate) fn say_gone_once(report: Report, tool: &str) {
+    if let Ok(mut said) = SAID_GONE.lock() {
+        if said.iter().any(|t| t == tool) {
+            return;
+        }
+        said.push(tool.to_string());
+    }
+    aside(report);
 }
 
 /// What's said of `tool`, named for harness `name` but not defined
@@ -257,6 +312,19 @@ mod tests {
             next,
             ["lnk agent harness-permission remove tool example --harness link"]
         );
+    }
+
+    /// A tool left out of a start is said once a process, though a start
+    /// sets its sandbox up more than once.
+    #[test]
+    fn a_left_out_tool_is_said_once() {
+        let said = |tool: &str| {
+            let before = SAID_GONE.lock().unwrap().len();
+            say_gone_once(Report::warning(sentence!("Left out.")), tool);
+            SAID_GONE.lock().unwrap().len() - before
+        };
+        assert_eq!(said("qa-said-once"), 1);
+        assert_eq!(said("qa-said-once"), 0);
     }
 
     /// A team's memory searches all its shared folder: only a member

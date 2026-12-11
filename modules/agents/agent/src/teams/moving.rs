@@ -501,11 +501,11 @@ fn fetch_here(out: &mut Out, args: cli::TeamMoveArgs) -> anyhow::Result<String> 
             let _ = crate::moving::sending::left(
                 out,
                 agent,
-                moved::Place {
+                Some(moved::Place {
                     name: account.name.clone(),
                     cloud: true,
                     ..Default::default()
-                },
+                }),
             );
         }
         let _ = std::fs::remove_file(settings::team_path(&listed.name));
@@ -582,11 +582,11 @@ impl Finish {
                     crate::moving::sending::left(
                         out,
                         &agent,
-                        moved::Place {
+                        Some(moved::Place {
                             name: self.account.clone(),
                             cloud: true,
                             ..Default::default()
-                        },
+                        }),
                     )?;
                 }
             }
@@ -614,7 +614,6 @@ impl Finish {
                 crate::moving::receiving::settle_and_start(
                     out,
                     &member.name,
-                    &member.id,
                     &account.name,
                     &None,
                 )?;

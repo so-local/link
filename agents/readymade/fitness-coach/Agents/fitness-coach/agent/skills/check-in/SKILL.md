@@ -9,9 +9,15 @@ Reads: `plan/week.md`, `profile.toml`, `endurance/sessions.csv`,
 `strength/sets.csv`, `team/log.csv`, `nutrition/log.csv`,
 `body/measurements.csv`. Writes nothing; logging comes from their reply.
 
+0. Open `plan/week.md` by that path in your files folder, never under
+   `memory/` or another folder. If it can't be read or has no day rows,
+   still answer with one short line that you have no plan for this week
+   yet and will write one when they ask, and stop. Your answer is the
+   message they get: a check-in never ends silent on an error.
 1. If `onboarded` is `false` in `profile.toml`, send one friendly line
    offering to get started (onboard), and stop.
-2. Today's date: find today's row in `plan/week.md`. If it is rest, or
+2. Today's date in their zone: run `date` with `TZ` set to `time_zone`
+   in `profile.toml` (never the UTC date), then find today's row in `plan/week.md`. If it is rest, or
    the week's plan is out of date, say nothing, or send one short line
    if something useful follows from the logs (no food logged in 2 days,
    no weight in a week).

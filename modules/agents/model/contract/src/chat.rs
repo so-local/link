@@ -286,5 +286,6 @@ pub enum Failure {
     Unreached,
     TooLong,
     Overloaded,
+    Unauthorized,
     Refused,
 }

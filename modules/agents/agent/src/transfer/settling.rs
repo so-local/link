@@ -124,16 +124,41 @@ pub fn settle_sandbox(
     }
     if let Some(files) = &mut spec.files
         && let Some(read) = &mut files.read
-        && read.iter().any(|r| r == "~")
+        && read
+            .iter()
+            .any(|r| link_agent_contract::agent_sandbox::of_your_home(r))
     {
-        read.retain(|r| r != "~");
+        let yours: Vec<String> = read
+            .iter()
+            .filter(|r| link_agent_contract::agent_sandbox::of_your_home(r))
+            .cloned()
+            .collect();
+        read.retain(|r| !link_agent_contract::agent_sandbox::of_your_home(r));
         if read.is_empty() {
             files.read = None;
         }
         lost.files = Some(link_sandbox_contract::spec::Files {
-            read: Some(vec!["~".into()]),
+            read: Some(yours),
             ..Default::default()
         });
+    }
+    // Folders of yours it writes are lost the same way: another machine
+    // has its own.
+    if let Some(files) = &mut spec.files
+        && let Some(write) = &mut files.write
+    {
+        let yours: Vec<String> = write
+            .iter()
+            .filter(|w| link_agent_contract::agent_sandbox::of_your_home(w))
+            .cloned()
+            .collect();
+        if !yours.is_empty() {
+            write.retain(|w| !link_agent_contract::agent_sandbox::of_your_home(w));
+            if write.is_empty() {
+                files.write = None;
+            }
+            lost.files.get_or_insert_default().write = Some(yours);
+        }
     }
     if spec
         .files

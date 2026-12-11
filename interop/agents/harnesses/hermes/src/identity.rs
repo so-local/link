@@ -37,6 +37,26 @@ pub fn own_entries(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Memory file `text` as Hermes's own install keeps it: each entry from
+/// elsewhere without its `(from <source>)` opening, its own now.
+pub fn owned(text: &str) -> String {
+    let entries: Vec<&str> = text
+        .split(ENTRY)
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+        .map(
+            |e| match e.strip_prefix(FROM).and_then(|rest| rest.split_once(") ")) {
+                Some((_, fact)) => fact,
+                None => e,
+            },
+        )
+        .collect();
+    match entries.is_empty() {
+        true => String::new(),
+        false => entries.join(ENTRY) + "\n",
+    }
+}
+
 /// Writes into Hermes's `MEMORY.md` in `home` what the agent remembers
 /// elsewhere (`notes`, each not Hermes's own), an entry per fact, each
 /// opening `(from <source>)`: after its own entries, those before them
@@ -209,6 +229,15 @@ pub fn export(home: &Path) -> anyhow::Result<asp::State> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn its_own_install_keeps_what_it_remembered_from_elsewhere_as_its_own() {
+        assert_eq!(
+            owned("Its own.\n§\n(from link) qa-note\n§\n(from openclaw) other\n"),
+            "Its own.\n§\nqa-note\n§\nother\n"
+        );
+        assert_eq!(owned(""), "");
+    }
     use link_harness_contract::harness::{Settings, identity::Identity};
 
     fn settings(identity: Option<Identity>) -> Settings {

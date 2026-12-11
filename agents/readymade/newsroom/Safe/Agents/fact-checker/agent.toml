@@ -1,0 +1,24 @@
+# fact-checker: checks every claim in a draft against its source, and
+# passes or returns the story. It writes only its verdicts, never a
+# story. Only what differs from Link's defaults, where every tool is
+# off, is set here.
+schema = 1
+
+[behavior.model]
+default = "anthropic/claude-sonnet-5-5"   # judging a claim against its source is the newsroom's hardest call; Link's default is a small model
+
+# It writes its verdicts as plain files.
+[behavior.tool.file]
+enabled = true
+
+# Its scheduler messages its teammates.
+[behavior.tool.scheduler]
+enabled = true
+# One story goes back and forth within one ask: assigned, checked,
+# returned, fixed and checked again, each hand-off a message and its
+# answer. Sixteen lets two returns through, where Link's eight stops
+# the team at its first re-check.
+hops = 16
+# A day's work is far under this, and a cap spent early blocks every
+# hand-off and schedule until the day turns. Newsroom's README says why.
+per_day = 200

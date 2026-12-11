@@ -2,7 +2,7 @@
 //! the spec's persona and owner in a block of its workspace's `SOUL.md`,
 //! the standing instructions in one of its `AGENTS.md`, and the agent's
 //! skills one of OpenClaw's extra skills folders. Out of it, what those
-//! two files hold besides, unless it's OpenClaw's own template, the
+//! two files and `IDENTITY.md` hold besides, unless it's OpenClaw's own template, the
 //! workspace's skills and its memory files, in ASP's portable forms.
 
 use std::path::{Path, PathBuf};
@@ -12,9 +12,31 @@ use link_harness_contract::asp;
 use link_harness_contract::harness::identity::{self, Identity};
 use serde_json::{Value, json};
 
+/// Its workspace, relative to its home, as `configure` sets it.
+pub const WORKSPACE: &str = ".openclaw/workspace";
+
+/// What in its workspace is OpenClaw's own: the files it reads who the
+/// agent is, its rules, its owner, its tools and its memory from, each
+/// carried over ASP or made again from its template, and its skills
+/// and state.
+pub const OWN: &[&str] = &[
+    "AGENTS.md",
+    "SOUL.md",
+    "IDENTITY.md",
+    "USER.md",
+    "TOOLS.md",
+    "HEARTBEAT.md",
+    "BOOTSTRAP.md",
+    "MEMORY.md",
+    "memory",
+    "skills",
+    ".openclaw",
+    ".git",
+];
+
 /// Its workspace in home `home`, as `configure` sets it.
 fn workspace(home: &Path) -> PathBuf {
-    home.join(".openclaw/workspace")
+    home.join(WORKSPACE)
 }
 
 /// Writes `settings.identity` into OpenClaw's files in `home`: nothing
@@ -27,8 +49,21 @@ pub fn configure(
         return Ok(());
     };
     let workspace = workspace(home);
-    let soul = workspace.join("SOUL.md");
-    identity::write_block(&soul, who.who().as_deref(), who.persona.as_deref())?;
+    // The persona that came out of `SOUL.md` and `IDENTITY.md` together
+    // goes back into `SOUL.md`'s block alone, each file's own text taken.
+    let owns = PERSONA.map(|file| own(home, file).ok().flatten());
+    let came = persona(&owns);
+    let both = came.is_some() && came.as_deref() == who.persona.as_deref().map(str::trim);
+    let soul = workspace.join(PERSONA[0]);
+    let taken = if both {
+        owns[0].as_deref()
+    } else {
+        who.persona.as_deref()
+    };
+    identity::write_block(&soul, who.who().as_deref(), taken)?;
+    if both {
+        identity::write_block(&workspace.join(PERSONA[1]), None, owns[1].as_deref())?;
+    }
     let agents = workspace.join("AGENTS.md");
     identity::write_block(
         &agents,
@@ -99,21 +134,34 @@ pub fn remember(home: &Path, notes: &[asp::forms::Note]) -> anyhow::Result<()> {
     identity::write_block(&workspace(home).join("MEMORY.md"), body.as_deref(), None)
 }
 
+/// The files OpenClaw reads who the agent is from: its soul, then its
+/// name, kind and look.
+const PERSONA: [&str; 2] = ["SOUL.md", "IDENTITY.md"];
+
+/// What file `file` of the workspace in `home` holds of the owner's,
+/// outside Link's block: none when that's OpenClaw's own template.
+fn own(home: &Path, file: &str) -> anyhow::Result<Option<String>> {
+    let text = identity::read(&workspace(home).join(file))?;
+    let text = text.as_deref().and_then(identity::outside_block);
+    Ok(text.filter(|text| template(home, file).as_deref() != Some(text.as_str())))
+}
+
+/// The persona of the [`PERSONA`] files' own texts `owns`, joined.
+fn persona(owns: &[Option<String>]) -> Option<String> {
+    let parts: Vec<&str> = owns.iter().flatten().map(String::as_str).collect();
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
+}
+
 /// What OpenClaw in `home` holds of its own, in ASP's portable forms:
-/// `SOUL.md` as the persona and `AGENTS.md` as the standing
+/// `SOUL.md` and `IDENTITY.md` as the persona and `AGENTS.md` as the standing
 /// instructions of one `AGENTS.md`, each outside Link's block and
 /// unless it's still OpenClaw's template; the workspace's skills; and
 /// its memory files as notes.
 pub fn export(home: &Path) -> anyhow::Result<asp::State> {
     let workspace = workspace(home);
-    let own = |file: &str| -> anyhow::Result<Option<String>> {
-        let text = identity::read(&workspace.join(file))?;
-        let text = text.as_deref().and_then(identity::outside_block);
-        Ok(text.filter(|text| template(home, file).as_deref() != Some(text.as_str())))
-    };
     let who = Identity {
-        persona: own("SOUL.md")?,
-        standing: own("AGENTS.md")?,
+        persona: persona(&[own(home, PERSONA[0])?, own(home, PERSONA[1])?]),
+        standing: own(home, "AGENTS.md")?,
         ..Identity::default()
     };
     let skills = identity::skill_folders(home, &workspace.join("skills"), &[])
@@ -220,6 +268,29 @@ mod tests {
                 home.join(identity::skills_relative())
             ])
         );
+    }
+
+    #[test]
+    fn its_name_in_identity_md_is_part_of_its_persona_and_goes_back_once() {
+        let home = link_test_kit::TempDir::new("openclaw-identity-md");
+        std::fs::create_dir_all(workspace(&home)).unwrap();
+        std::fs::write(workspace(&home).join("SOUL.md"), "qa-soul\n").unwrap();
+        std::fs::write(workspace(&home).join("IDENTITY.md"), "Name: qa-name\n").unwrap();
+        let persona = export(&home).unwrap().instructions.unwrap();
+        assert!(persona.contains("qa-soul\n\nName: qa-name"), "{persona}");
+        let settings = Settings {
+            identity: Some(Identity {
+                persona: Some("qa-soul\n\nName: qa-name\n".into()),
+                ..Identity::default()
+            }),
+            ..Settings::default()
+        };
+        configure(&home, &settings).unwrap();
+        configure(&home, &settings).unwrap();
+        let soul = std::fs::read_to_string(workspace(&home).join("SOUL.md")).unwrap();
+        assert_eq!(soul.matches("qa-name").count(), 1, "{soul}");
+        assert_eq!(soul.matches("qa-soul").count(), 1, "{soul}");
+        assert!(!workspace(&home).join("IDENTITY.md").exists());
     }
 
     #[test]

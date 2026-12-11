@@ -154,12 +154,18 @@ agent-id = { type = "string", description = "The agent's ID", required = true }
 
 [actions."agent.agent.create"]
 description = """
-Make another agent, and start it (--agent <name> then picks it)
+Make another agent, blank or --from one Local Link makes, and start it
 
 It has its own settings, files, harness, bot and sandbox; the other
 agents can't reach its folder. `--agent <name>` then acts on it. It is
 made here, or with --on on a box of yours or a machine of your Local
 Cloud, or with --cloud by a cloud that hosts agents (`link`).
+
+`--from` starts it from an agent Local Link makes, by its name, such as
+`lnk agent create coder --from vibe-coder`; a name Local Link doesn't
+make lists those it does. A team Local Link makes, such as Newsroom, or
+an agent or team a friend shared, comes as an archive file, which `lnk
+archive import <file>` brings in.
 """
 rest-args = ["name", "from"]
 role = "primary"
@@ -167,14 +173,16 @@ output = "life-agent-entry"
 spec = "agent"
 docs = "/agents/start/create#create-on-a-hosting-account"
 next = ["agent.agent.show", "agent.chat.start", "agent.agent.connect", "agent.log.show", "agent.agent.start", "agent.agent.stop", "agent.tool.list", "agent.agent.list", "agent.tool.add", "agent.harness.set", "agent.model.set"]
-fail = ["agent.model.set", "model.runtime.add", "agent.agent.show", "core.module.list", "agent.agent.create", "agent.agent.start", "agent.log.show", "agent.spec.show", "agent.agent.stop"]
+fail = ["agent.model.set", "model.runtime.add", "agent.agent.show", "core.module.list", "agent.agent.create", "agent.agent.start", "agent.log.show", "agent.spec.show", "agent.agent.stop", "agent.agent.move", "archive.archive.import", "agent.tool.remove"]
 
 [actions."agent.agent.create".args]
 agent = false
-from = { type = "string", pattern = "^[a-z][a-z0-9-]*$", description = "An agent to start from, by the name of its archive, with its instructions, skills and settings: a cloud that hosts agents makes it from one it lists" }
+from = { type = "string", pattern = "^[a-z][a-z0-9-]*$", description = "An agent to start from, by name, with its instructions, skills and settings: here, one Local Link makes, its archive read from their latest release and checked against its signature (a name the release lacks lists those it holds); on a cloud that hosts agents, one that cloud lists" }
 workplace = { x-link-cli = { shared = "workplace" } }
 foreground = { type = "boolean", description = "Run it in this terminal instead of in the background" }
+key-on-stdin = { type = "boolean", description = "For an agent made on a box from another computer: its provider's key on the first line of input, as that computer hands it over through `lnk box run`", x-link-cli = { hidden = true } }
 let-sleep = { type = "boolean", description = "Let the machine sleep while it runs, this start alone: the next start keeps it awake again unless its specification's `[run] let_sleep` says otherwise" }
+machine = { type = "string", description = "For an agent made on a box from another computer: the machine it runs on, as that computer says it (`lnk agent create --on` passes it), which its summary names", x-link-cli = { hidden = true } }
 name = { type = "string", description = "Its name: lowercase letters, digits and dashes, starting with a letter; not here or all, which are Link's words", required = true, x-link-cli = { position = 1 } }
 no-sandbox = { type = "boolean", description = "Run with no sandbox, from now on, until a start with --sandbox: the harness can then read your whole home folder (documents, SSH keys, browser data) and write outside its own. The only way to run without one, never implied by --yes. Available on a computer or box; refused where trusted machine policy forbids it (`unsandboxed = false` in agents.toml) or policy cannot be trusted", x-link-cli = { conflicts = ["sandbox"] } }
 sandbox = { type = "string", description = "A sandbox file, a TOML file of what you grant the agent whichever harness runs it (`lnk agent show --permissions` shows it): kept with its settings, in place of what `lnk agent permission add` and `remove` wrote. It runs in its sandbox from now on; given alone, as `--sandbox own`, it only runs in its own sandbox again, after --no-sandbox", x-link-path = true, x-link-cli = { default-missing = "own" } }
@@ -255,7 +263,8 @@ description = """
 For `lnk agent move`, on the machine an agent left: it answers on
 machine `--on` (or cloud `--cloud`) now, so its settings, state and
 secrets here go, its files are kept 30 days (or as agents.toml's
-keep_moved says), and a note says where it went
+keep_moved says), and a note says where it went; with `--here`, it's
+back with the computer this machine answers to, and no note is kept
 """
 resource = "agent"
 role = "plumbing"
@@ -312,6 +321,7 @@ resource = "agent"
 role = "secondary"
 output = "life-log-line"
 docs = "/agents/start/log#read-the-log"
+default = true
 next = ["agent.agent.show", "agent.agent.stop"]
 fail = ["agent.agent.show", "core.module.list", "agent.agent.start"]
 
@@ -370,7 +380,7 @@ role = "primary"
 output = "core.report"
 docs = "/agents/move#move-your-agent-to-the-cloud"
 next = ["agent.agent.show", "agent.chat.start", "agent.agent.move", "agent.agent.connect", "agent.tool.add", "agent.tool.list", "agent.harness.set", "agent.model.set", "agent.agent.stop"]
-fail = ["agent.agent.show", "core.module.list", "agent.agent.move", "agent.team.move"]
+fail = ["agent.agent.show", "core.module.list", "agent.agent.move", "agent.team.move", "agent.agent.start", "agent.agent.list", "agent.team.start", "agent.chat.send", "box.box.create", "box.box.delete", "box.box.list", "box.box.start", "cloud.cloud.connect", "cloud.cloud.list", "storage.storage.create"]
 
 [actions."agent.agent.move".args]
 workplace = { x-link-cli = { shared = "workplace" } }
@@ -441,13 +451,20 @@ no-start = { type = "boolean", description = "Put it in place without starting i
 phase = { type = "string", description = "copy (into staging, printing what it holds) or switch (the default)" }
 
 [actions."agent.agent.restart"]
-description = "Stop your existing agent, then start it in the background with its saved settings"
+description = """
+Stop your existing agent, then start it in the background with its saved settings
+
+Field flags change its specification for this start and the ones after,
+as they do for `lnk agent start`: `--run.files <dir>` moves its
+workspace.
+"""
 resource = "agent"
 role = "secondary"
 output = "core.report"
+spec = "agent"
 docs = "/agents/start#stop-and-restart"
 next = ["agent.agent.show", "agent.chat.start", "agent.log.show", "agent.agent.connect", "agent.tool.add", "agent.tool.list", "agent.harness.set", "agent.model.set", "agent.agent.stop"]
-fail = ["agent.model.set", "model.runtime.add", "agent.agent.show", "agent.log.show", "agent.agent.start", "agent.spec.show", "agent.agent.stop"]
+fail = ["agent.model.set", "model.runtime.add", "agent.agent.show", "agent.log.show", "agent.agent.start", "agent.spec.show", "agent.agent.stop", "agent.tool.remove"]
 
 [actions."agent.agent.restore"]
 description = """
@@ -588,8 +605,8 @@ rest-args = ["agent"]
 output = "life-agent-entry"
 docs = "/agents/models/agent#set-its-model-and-how-hard-it-thinks"
 surfaces = ["cli", "rest", "tool"]
-next = ["agent.chat.start", "agent.log.show", "agent.agent.stop", "agent.agent.start", "agent.agent.restart", "agent.chat.list", "agent.team.list", "agent.task.list", "agent.skill.list", "agent.harness.list", "agent.model.list", "agent.spec.show", "agent.permission.add", "agent.permission.remove", "agent.harness-permission.list", "agent.state.export", "agent.chat.send"]
-fail = ["agent.agent.start", "agent.log.show", "agent.agent.list", "core.module.list"]
+next = ["agent.chat.start", "agent.log.show", "agent.agent.stop", "agent.agent.start", "agent.agent.restart", "agent.chat.list", "agent.team.list", "agent.task.list", "agent.skill.list", "agent.harness.list", "agent.model.list", "agent.spec.show", "agent.permission.add", "agent.permission.remove", "agent.harness-permission.list", "agent.state.export", "agent.chat.send", "agent.agent.migrate"]
+fail = ["agent.agent.start", "agent.log.show", "agent.agent.list", "core.module.list", "agent.agent.migrate"]
 route = { bridge = "agent", callers = ["owner", "agent", "program"], limits = { bytes = 8388608, time_ms = 10000 }, command = true, names = ["/whoami"] }
 checks = ["harness_name"]
 
@@ -607,7 +624,7 @@ Start your agent (Link Harness by default), in the background
 
 Installs the harness the first time, gives it your settings, and keeps
 it running, sandboxed, and enables startup at login after a reboot.
-With no agent here, it creates the first, Starter, which answers
+With no agent here, it creates the first, Start Me, which answers
 what Local Link can do. With several, `--agent` names one and `--all`
 starts every one. It ends with what `lnk agent show` shows, then
 `lnk agent chat` to talk to it.
@@ -624,7 +641,7 @@ output = "core.report"
 spec = "agent"
 docs = "/agents#start-your-agent"
 next = ["agent.chat.start", "agent.agent.show", "agent.tool.add", "agent.harness.set", "agent.model.set", "agent.agent.connect", "agent.log.show", "agent.agent.stop", "agent.agent.move", "agent.agent.start", "agent.tool.list"]
-fail = ["agent.model.set", "model.runtime.add", "agent.agent.show", "core.module.list", "agent.agent.start", "agent.log.show", "agent.agent.create", "agent.agent.move", "box.box.run", "agent.agent.stop", "agent.spec.show"]
+fail = ["agent.model.set", "model.runtime.add", "agent.agent.show", "core.module.list", "agent.agent.start", "agent.log.show", "agent.agent.create", "agent.agent.move", "box.box.run", "agent.agent.stop", "agent.spec.show", "agent.tool.remove"]
 
 [actions."agent.agent.start".args]
 all = { type = "boolean", description = "Start every agent here, each as its own start would, in the background" }
@@ -956,18 +973,19 @@ text = { type = "string", description = "The conversation to resume", x-link-cli
 description = """
 Send one message to your agent on Link's own connection
 
-Give --message, or pipe the message on stdin. For a live conversation,
-use `lnk agent chat`. While it answers, `--queue` sends the message after
-that answer, `--steer` lets it join the answer, and `--aside` asks a side
-question kept out of the conversation. `--team` messages a team through
-its lead, or `--member`. `--to` sends as the agent instead, to its owner
-or a teammate. Each answer shows as it's written; Ctrl-C
-stops waiting for it. It exits nonzero when the agent is stopped,
-fails or doesn't answer. An answer nobody waited for in the chat (a
-reminder, a turn you stopped) comes at the next message on it. An agent
-on a box answers from there, and one a cloud account hosts through that
-account's adapter, whose answers nobody waited for stay there. With a
-harness that speaks its own connections, this says so.
+Give the message after the command or as --message, or pipe it on stdin.
+For a live conversation, use `lnk agent chat`. While it answers,
+`--queue` sends the message after that answer, `--steer` lets it join
+the answer, and `--aside` asks a side question kept out of the
+conversation. `--team` messages a team through its lead, or `--member`.
+`--to` sends as the agent instead, to its owner or a teammate. Each
+answer shows as it's written; Ctrl-C stops waiting for it. It exits
+nonzero when the agent is stopped, fails or doesn't answer. An answer
+nobody waited for in the chat (a reminder, a turn you stopped) comes at
+the next message on it. An agent on a box answers from there, and one a
+cloud account hosts through that account's adapter, whose answers nobody
+waited for stay there. With a harness that speaks its own connections,
+this says so.
 """
 resource = "agent"
 rest-args = ["agent", "chat", "message"]
@@ -991,6 +1009,7 @@ queue = { type = "boolean", description = "Send it after the answer being writte
 steer = { type = "boolean", description = "Let it join the answer being written", x-link-cli = { requires = ["message"], conflicts = ["team", "to"] } }
 stream-json = { type = "boolean", description = "Stream each event as a line of JSON for a remote client: its text as it comes, then how it ended", x-link-cli = { conflicts = ["json"] } }
 team = { type = "string", description = "Message this team through its lead (`lnk agent team list`), or team@account for hosting", x-link-cli = { conflicts = ["to"] } }
+text = { type = "string", description = "The message to send, given after the command: the same as --message", x-link-cli = { position = 1, conflicts = ["message", "action"] } }
 to = { type = "string", description = "Send as the agent: `owner`, or a teammate as `teammate:<name or ID>`", pattern = "^(owner|teammate:.+)$", x-link-cli = { requires = ["message"], conflicts = ["stream-json"] } }
 
 [actions."agent.chat.get"]
@@ -1055,7 +1074,7 @@ next = ["agent.chat.list", "agent.chat.start", "agent.chat.send", "agent.chat.co
 fail = ["agent.agent.show", "core.module.list", "agent.agent.start", "agent.chat.list", "agent.chat.start", "agent.log.show"]
 
 [actions."agent.chat.show".args]
-chat = { type = "string", description = "A chat (`lnk agent chat list`), such as `link:main` or `telegram:123456789`", required = true, x-link-cli = { position = 1 } }
+chat = { type = "string", description = "A chat (`lnk agent chat list`), such as `link:main` or `telegram:123456789`; a bare name is a Link chat's, `g3` for `link:g3` [default: link:main, the chat `lnk agent chat send` talks in]", x-link-cli = { position = 1 } }
 json = { x-link-cli = { shared = "json" } }
 status = { type = "boolean", description = "Show the chat's current conversation's model and usage, as its running harness says, instead of what was said" }
 
@@ -1076,7 +1095,7 @@ next = ["agent.chat.start", "agent.agent.show"]
 fail = ["agent.agent.show", "agent.agent.start", "agent.chat.list", "agent.chat.start", "agent.log.show"]
 
 [actions."agent.chat.start".args]
-chat = { type = "string", description = "Continue this named chat instead of opening a fresh one" }
+chat = { type = "string", description = "Continue this existing named chat instead of opening a fresh one; lnk agent chat send --chat <name> opens a new one by name" }
 json = { x-link-cli = { shared = "json" } }
 message = { type = "string", description = "Open the chat with this first message, then keep talking", x-link-cli = { short = "m" } }
 
@@ -1237,7 +1256,7 @@ role = "secondary"
 output = "core.mcp"
 docs = "/agents/tools/code#call-code-yourself"
 next = ["agent.tool.list", "agent.agent.show"]
-fail = ["agent.agent.show", "core.module.list"]
+fail = ["agent.agent.show", "core.module.list", "agent.tool.add", "agent.agent.restart"]
 route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "file definition", docs = "/agents/tools/code#call-code-yourself", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
 
 [actions."agent.file.definition".args]
@@ -1251,7 +1270,7 @@ role = "secondary"
 output = "core.mcp"
 docs = "/agents/tools/code#call-code-yourself"
 next = ["agent.tool.list", "agent.agent.show"]
-fail = ["agent.agent.show", "core.module.list"]
+fail = ["agent.agent.show", "core.module.list", "agent.tool.add", "agent.agent.restart"]
 route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "file diagnostics", docs = "/agents/tools/code#call-code-yourself", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
 
 [actions."agent.file.diagnostics".args]
@@ -1265,7 +1284,7 @@ role = "secondary"
 output = "core.mcp"
 docs = "/agents/tools/file#call-files-yourself"
 next = ["agent.tool.list", "agent.agent.show"]
-fail = ["agent.agent.show", "core.module.list"]
+fail = ["agent.agent.show", "core.module.list", "agent.tool.add", "agent.agent.restart"]
 route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "file edit", docs = "/agents/tools/file#call-files-yourself", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
 
 [actions."agent.file.edit".args]
@@ -1279,7 +1298,7 @@ role = "secondary"
 output = "core.mcp"
 docs = "/agents/tools/file#call-files-yourself"
 next = ["agent.tool.list", "agent.agent.show", "agent.file.read", "agent.file.definition", "agent.file.references", "agent.file.diagnostics", "agent.file.edit", "agent.file.write"]
-fail = ["agent.agent.show", "core.module.list"]
+fail = ["agent.agent.show", "core.module.list", "agent.tool.add", "agent.agent.restart"]
 route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "file glob", docs = "/agents/tools/file#call-files-yourself", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
 
 [actions."agent.file.glob".args]
@@ -1293,7 +1312,7 @@ role = "secondary"
 output = "core.mcp"
 docs = "/agents/tools/file#call-files-yourself"
 next = ["agent.tool.list", "agent.agent.show", "agent.file.glob", "agent.file.read", "agent.file.definition", "agent.file.references", "agent.file.diagnostics", "agent.file.edit", "agent.file.write"]
-fail = ["agent.agent.show", "core.module.list"]
+fail = ["agent.agent.show", "core.module.list", "agent.tool.add", "agent.agent.restart"]
 route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "file grep", docs = "/agents/tools/file#call-files-yourself", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
 
 [actions."agent.file.grep".args]
@@ -1307,7 +1326,7 @@ role = "secondary"
 output = "core.mcp"
 docs = "/agents/tools/file#call-files-yourself"
 next = ["agent.tool.list", "agent.agent.show"]
-fail = ["agent.agent.show", "core.module.list"]
+fail = ["agent.agent.show", "core.module.list", "agent.tool.add", "agent.agent.restart"]
 route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "file read", docs = "/agents/tools/file#call-files-yourself", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
 
 [actions."agent.file.read".args]
@@ -1321,7 +1340,7 @@ role = "secondary"
 output = "core.mcp"
 docs = "/agents/tools/code#call-code-yourself"
 next = ["agent.tool.list", "agent.agent.show"]
-fail = ["agent.agent.show", "core.module.list"]
+fail = ["agent.agent.show", "core.module.list", "agent.tool.add", "agent.agent.restart"]
 route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "file references", docs = "/agents/tools/code#call-code-yourself", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
 
 [actions."agent.file.references".args]
@@ -1335,7 +1354,7 @@ role = "secondary"
 output = "core.mcp"
 docs = "/agents/tools/file#call-files-yourself"
 next = ["agent.tool.list", "agent.agent.show"]
-fail = ["agent.agent.show", "core.module.list"]
+fail = ["agent.agent.show", "core.module.list", "agent.tool.add", "agent.agent.restart"]
 route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "file write", docs = "/agents/tools/file#call-files-yourself", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
 
 [actions."agent.file.write".args]
@@ -1507,7 +1526,7 @@ role = "primary"
 output = "core.report"
 docs = "/agents/harnesses/use#switch-in-one-command"
 next = ["agent.agent.show", "agent.harness-permission.list", "agent.harness.set", "core.module.add", "agent.chat.start", "agent.agent.connect", "agent.tool.add", "agent.tool.list", "agent.model.set", "agent.agent.stop"]
-fail = ["agent.model.set", "agent.agent.show", "agent.log.show", "core.module.list", "agent.harness.set", "agent.spec.show", "agent.agent.stop"]
+fail = ["agent.model.set", "agent.agent.show", "agent.log.show", "core.module.list", "agent.harness.set", "agent.spec.show", "agent.agent.stop", "agent.tool.remove", "agent.agent.start"]
 checks = ["harness_name"]
 
 [actions."agent.harness.set".args]
@@ -1664,7 +1683,7 @@ role = "secondary"
 output = "model.stream"
 docs = "/agents/models/more/api#request-inference"
 next = ["agent.tool.list", "agent.agent.show"]
-fail = ["agent.agent.show", "core.module.list"]
+fail = ["agent.agent.show", "core.module.list", "agent.model.set"]
 
 [actions."agent.model.chat".args]
 json = { x-link-cli = { shared = "json" } }
@@ -1677,7 +1696,7 @@ role = "secondary"
 output = "model.context"
 docs = "/agents/models/more/api#inspect-the-grant"
 next = ["agent.tool.list", "agent.agent.show"]
-fail = ["agent.agent.show", "core.module.list"]
+fail = ["agent.agent.show", "core.module.list", "agent.model.set"]
 
 [actions."agent.model.context".args]
 json = { x-link-cli = { shared = "json" } }
@@ -1690,7 +1709,7 @@ role = "secondary"
 output = "model.counted"
 docs = "/agents/models/more/api#request-inference"
 next = ["agent.tool.list", "agent.agent.show"]
-fail = ["agent.agent.show", "core.module.list"]
+fail = ["agent.agent.show", "core.module.list", "agent.model.set"]
 
 [actions."agent.model.count".args]
 json = { x-link-cli = { shared = "json" } }
@@ -1703,7 +1722,7 @@ role = "secondary"
 output = "model.embedded"
 docs = "/agents/models/more/api#request-inference"
 next = ["agent.tool.list", "agent.agent.show"]
-fail = ["agent.agent.show", "core.module.list"]
+fail = ["agent.agent.show", "core.module.list", "agent.model.set"]
 
 [actions."agent.model.embed".args]
 json = { x-link-cli = { shared = "json" } }
@@ -1716,7 +1735,7 @@ role = "secondary"
 output = "model.names"
 docs = "/agents/models/more/api#inspect-the-grant"
 next = ["agent.tool.list", "agent.agent.show", "agent.model.show", "agent.model.status", "agent.model.chat", "agent.model.embed", "agent.model.count", "agent.model.context", "agent.model.transcribe", "agent.model.usage"]
-fail = ["agent.agent.show", "core.module.list"]
+fail = ["agent.agent.show", "core.module.list", "agent.model.set"]
 
 [actions."agent.model.list".args]
 json = { x-link-cli = { shared = "json" } }
@@ -1731,8 +1750,8 @@ A hosted model takes its provider's API key from its variable,
 key the agent keeps for that provider, else asks for it in the terminal
 and keeps it. No flag takes a key, since other users of this machine
 can see a command line: `ANTHROPIC_API_KEY=... lnk agent model set
-anthropic/claude-sonnet-5-5`. A running agent restarts with it once you
-say yes; where nothing asks, `lnk agent restart` restarts it.
+anthropic/claude-sonnet-5-5`. A running agent restarts with it at once,
+so its next answer uses the model and key.
 """
 resource = "agent"
 role = "primary"
@@ -1744,6 +1763,7 @@ checks = ["model_route"]
 
 [actions."agent.model.set".args]
 chat = { type = "string", description = "The chat to act on" }
+key-on-stdin = { type = "boolean", description = "For an agent that moved to a box: its provider's key on the first line of input, as the computer it moved from hands it over through `lnk box run`", x-link-cli = { hidden = true } }
 json = { x-link-cli = { shared = "json" } }
 model = { type = "string", description = "The model to set, its name saying who serves it: `local/qwen3:8b`, `anthropic/claude-sonnet-5-5`, `openai/gpt-6.1-sol` or `openrouter/deepseek/deepseek-v4`", required = true, x-link-cli = { position = 1 } }
 
@@ -1754,7 +1774,7 @@ role = "secondary"
 output = "model.shown"
 docs = "/agents/models/more/api#inspect-the-grant"
 next = ["agent.tool.list", "agent.agent.show"]
-fail = ["agent.agent.show", "core.module.list"]
+fail = ["agent.agent.show", "core.module.list", "agent.model.set"]
 
 [actions."agent.model.show".args]
 json = { x-link-cli = { shared = "json" } }
@@ -1767,7 +1787,7 @@ role = "secondary"
 output = "model.status"
 docs = "/agents/models/more/api#inspect-the-grant"
 next = ["agent.tool.list", "agent.agent.show"]
-fail = ["agent.agent.show", "core.module.list"]
+fail = ["agent.agent.show", "core.module.list", "agent.model.set"]
 
 [actions."agent.model.status".args]
 json = { x-link-cli = { shared = "json" } }
@@ -1780,7 +1800,7 @@ role = "secondary"
 output = "model.heard"
 docs = "/agents/models/more/api#request-inference"
 next = ["agent.tool.list", "agent.agent.show"]
-fail = ["agent.agent.show", "core.module.list"]
+fail = ["agent.agent.show", "core.module.list", "agent.model.set"]
 
 [actions."agent.model.transcribe".args]
 json = { x-link-cli = { shared = "json" } }
@@ -1793,7 +1813,7 @@ role = "secondary"
 output = "model.usage"
 docs = "/agents/models/more/api#inspect-the-grant"
 next = ["agent.tool.list", "agent.agent.show"]
-fail = ["agent.agent.show", "core.module.list"]
+fail = ["agent.agent.show", "core.module.list", "agent.model.set"]
 
 [actions."agent.model.usage".args]
 json = { x-link-cli = { shared = "json" } }
@@ -1808,7 +1828,7 @@ The flags `lnk sandbox run` takes, added to its sandbox file: `add
 `--internet.tcp github.com:22` an endpoint beyond HTTPS and HTTP (git over SSH, a
 database), `--tools.names gh` a tool that runs outside the sandbox (`lnk
 sandbox tool add`), `--internet.per_minute 600` at most that many calls a minute,
-`--files.read '~'` your whole home, quoted so the shell leaves it to Link, `--network.mode host` this machine's network
+`--files.read '~'` your whole home and `--files.read '~/Documents'` one folder of it, quoted so the shell leaves them to Link, `--network.mode host` this machine's network
 as it is. Restarts it if it runs.
 """
 resource = "agent"
@@ -1991,7 +2011,7 @@ role = "secondary"
 output = "scheduler-tool.scheduled"
 docs = "/agents/tools/scheduler/cron#schedule-a-prompt"
 next = ["agent.cron.list", "agent.cron.delete"]
-fail = ["agent.agent.show", "core.module.list"]
+fail = ["agent.agent.show", "core.module.list", "agent.tool.add", "agent.agent.restart"]
 route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "cron create", limits = { bytes = 8388608, time_ms = 600000 }, command = true, names = ["/loop"] }
 
 [actions."agent.cron.create".args]
@@ -2005,7 +2025,7 @@ role = "secondary"
 output = "core.mcp"
 docs = "/agents/tools/scheduler/cron#list-or-delete-schedules"
 next = ["agent.cron.list"]
-fail = ["agent.agent.show", "core.module.list"]
+fail = ["agent.agent.show", "core.module.list", "agent.tool.add", "agent.agent.restart"]
 route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "cron delete", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
 
 [actions."agent.cron.delete".args]
@@ -2019,7 +2039,7 @@ role = "secondary"
 output = "core.mcp"
 docs = "/agents/tools/scheduler/cron#list-or-delete-schedules"
 next = ["agent.cron.create", "agent.cron.delete"]
-fail = ["agent.agent.show", "core.module.list"]
+fail = ["agent.agent.show", "core.module.list", "agent.tool.add", "agent.agent.restart"]
 route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "cron list", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
 
 [actions."agent.cron.list".args]
@@ -2033,7 +2053,7 @@ role = "secondary"
 output = "core.mcp"
 docs = "/agents/tools/scheduler/task#delegate-work"
 next = ["agent.tool.list", "agent.agent.show"]
-fail = ["agent.agent.show", "core.module.list"]
+fail = ["agent.agent.show", "core.module.list", "agent.tool.add", "agent.agent.restart"]
 route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "task agent", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
 
 [actions."agent.task.agent".args]
@@ -2047,7 +2067,7 @@ role = "secondary"
 output = "core.mcp"
 docs = "/agents/tools/scheduler/task#inspect-or-stop-work"
 next = ["agent.tool.list", "agent.agent.show", "agent.task.read", "agent.task.run", "agent.task.stop", "agent.cron.create", "agent.task.agent"]
-fail = ["agent.agent.show", "core.module.list"]
+fail = ["agent.agent.show", "core.module.list", "agent.tool.add", "agent.agent.restart"]
 route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "task list", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true, names = ["/tasks", "/ps"] }
 
 [actions."agent.task.list".args]
@@ -2070,7 +2090,7 @@ role = "secondary"
 output = "core.mcp"
 docs = "/agents/tools/scheduler/task#inspect-or-stop-work"
 next = ["agent.tool.list", "agent.agent.show"]
-fail = ["agent.agent.show", "core.module.list"]
+fail = ["agent.agent.show", "core.module.list", "agent.tool.add", "agent.agent.restart"]
 route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "task read", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
 
 [actions."agent.task.read".args]
@@ -2092,7 +2112,7 @@ role = "secondary"
 output = "core.mcp"
 docs = "/agents/tools/scheduler/task#run-commands"
 next = ["agent.tool.list", "agent.agent.show"]
-fail = ["agent.agent.show", "core.module.list"]
+fail = ["agent.agent.show", "core.module.list", "agent.tool.add", "agent.agent.restart"]
 route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "task run", docs = "/agents/tools/run#call-run-yourself", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
 
 [actions."agent.task.run".args]
@@ -2114,7 +2134,7 @@ role = "secondary"
 output = "core.mcp"
 docs = "/agents/tools/scheduler/task#inspect-or-stop-work"
 next = ["agent.tool.list", "agent.agent.show"]
-fail = ["agent.agent.show", "core.module.list"]
+fail = ["agent.agent.show", "core.module.list", "agent.tool.add", "agent.agent.restart"]
 route = { bridge = "agent", callers = ["owner", "agent", "program"], path = "task stop", limits = { bytes = 8388608, time_ms = 600000 }, carries = "mcp", command = true }
 
 [actions."agent.task.stop".args]
@@ -2294,7 +2314,7 @@ role = "secondary"
 output = "core.report"
 docs = "/agents/team/move#move-a-team-to-a-cloud-that-hosts-agents"
 next = ["agent.team.list", "agent.team.backup", "agent.chat.send", "agent.team.move"]
-fail = ["agent.agent.show", "core.module.list", "agent.team.move", "box.box.start", "agent.team.start"]
+fail = ["agent.agent.show", "core.module.list", "agent.team.move", "box.box.start", "agent.team.start", "agent.agent.start", "agent.agent.list", "agent.chat.send", "box.box.create", "box.box.delete", "box.box.list", "cloud.cloud.connect", "cloud.cloud.list", "storage.storage.create"]
 
 [actions."agent.team.move".args]
 workplace = { x-link-cli = { shared = "workplace" } }
@@ -2395,13 +2415,19 @@ member = { type = "string", description = "One member of the team" }
 team = { type = "string", description = "A team (`lnk agent team list`)", required = true, x-link-cli = { position = 1 } }
 
 [actions."agent.team.start"]
-description = "Start the team's members, keeping their permanent identities"
+description = """
+Start the team's members, keeping their permanent identities
+
+A team Local Link makes, such as Newsroom, or one a friend shared,
+comes as an archive file: `lnk archive import <file>` brings it in,
+then this starts it.
+"""
 resource = "agent"
 role = "secondary"
 output = "core.report"
 docs = "/agents/team#its-file"
 next = ["agent.chat.send", "agent.team.show", "agent.team.stop"]
-fail = ["agent.model.set", "agent.team.list", "agent.agent.list", "box.box.start"]
+fail = ["agent.model.set", "agent.team.list", "agent.agent.list", "box.box.start", "archive.archive.import"]
 
 [actions."agent.team.start".args]
 cloud = { x-link-cli = { shared = "cloud" } }

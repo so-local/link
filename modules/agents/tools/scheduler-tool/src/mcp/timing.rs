@@ -5,7 +5,19 @@ use super::*;
 /// `secs` as the agent's clock reads it, with its offset:
 /// `2026-10-06T20:00:00+02:00`.
 pub(super) fn link_time(secs: u64) -> String {
-    let offset = local_offset(secs);
+    link_time_in(secs, None)
+}
+
+/// `secs` as the clock of `zone` reads it, an IANA name, or the agent's
+/// when none (or one this machine has no rules of).
+pub(super) fn link_time_in(secs: u64, zone: Option<&str>) -> String {
+    let offset = zone
+        .and_then(|zone| jiff::tz::TimeZone::get(zone).ok())
+        .zip(jiff::Timestamp::from_second(secs as i64).ok())
+        .map_or_else(
+            || local_offset(secs),
+            |(zone, at)| i64::from(zone.to_offset(at).seconds()),
+        );
     let wall = (secs as i64 + offset).max(0) as u64;
     let days = (wall / 86_400) as i64;
     let rest = wall % 86_400;

@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, bail, ensure};
 pub use background::Background;
 pub use calls::Calls;
-use calls::{Entered, kill_group};
+use calls::{Entered, Refused, kill_group};
 use link_files::nofollow::Dir;
 use serde_json::{Value, json};
 
@@ -174,15 +174,19 @@ pub fn answer_in(run: &Run, calls: &Calls, line: &str) -> Option<Value> {
                     json!({"content": [{"type": "text", "text": refused.to_string()}], "isError": true}),
                 ));
             }
-            let Some(entered) = calls.enter(&id) else {
-                return Some(result(
-                    id,
-                    json!({"content": [{"type": "text", "text": format!(
-                        "{} calls run at once already, the most there may be, or one with this \
-                         call's id: wait for one to end",
-                        link_run_tool_contract::limits().calls_at_once
-                    )}], "isError": true}),
-                ));
+            // Past the most running at once, it waits for one to end.
+            let entered = match calls.enter(&id) {
+                Ok(entered) => entered,
+                Err(refused) => {
+                    let why = match refused {
+                        Refused::Duplicate => "A call with this call's id is running already.",
+                        Refused::Cancelled => "It was cancelled before it started.",
+                    };
+                    return Some(result(
+                        id,
+                        json!({"content": [{"type": "text", "text": why}], "isError": true}),
+                    ));
+                }
             };
             let meta = params.get("_meta").cloned().unwrap_or(Value::Null);
             let called = match name {
@@ -223,7 +227,9 @@ fn instructions(run: &Run) -> String {
     if run.background.is_some() {
         text.push_str(
             " Run a long one (a build, a test suite, a download) with run_in_background: your \
-             turn goes on, and you're told here when it ends.",
+             turn goes on, and you're told here when it ends. Run a server the same way, with \
+             what reaches it in the same command (its tests, or a browser on it that shows on \
+             your desktop), since its ports are that command's own.",
         );
     }
     text
@@ -345,12 +351,25 @@ fn start_background(run: &Run, arguments: &Value, meta: &Value) -> anyhow::Resul
         },
     )?;
     let output = background::output_name(&id);
+    // One that ended at once (refused, or failed before it did anything)
+    // is answered with its ending: it isn't running, and saying so here
+    // keeps the agent from telling anyone it is.
+    if let Some(ended) = background::ended_within(
+        &background.state,
+        &id,
+        link_run_tool_contract::limits().settle(),
+    ) {
+        return Ok((
+            format!("Started {id}, but it isn't running. {}", ended.ending()),
+            json!({"id": id, "output": output, "state": ended.state, "exit": ended.exit}),
+        ));
+    }
     Ok((
         format!(
             "Started {id}. It runs on its own: you'll be told here when it ends. Its output is \
              {output} in your files folder (task__read)."
         ),
-        json!({"id": id, "output": output}),
+        json!({"id": id, "output": output, "state": background::State::Running}),
     ))
 }
 
@@ -394,7 +413,14 @@ fn call_background(
     };
     match name {
         "list" => {
-            let (value, text) = background::list(state, thread()?);
+            // The owner's view from their command line (`lnk agent task
+            // list`, which names no conversation): every conversation's,
+            // which no model's call says.
+            let thread = match meta["link.local/all"] == true {
+                true => None,
+                false => Some(thread()?),
+            };
+            let (value, text) = background::list(state, thread);
             Ok((text, value))
         }
         "read" => {

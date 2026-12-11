@@ -53,7 +53,11 @@ opens, download the package, then install it with
 curl -fsSLo chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
 ```
 
-Browser finds the package's program as `google-chrome-stable`. An agent
+Installing takes root, so you run these commands: the agent's sandbox
+runs no program as root, `sudo` among them, and a move doesn't install a
+browser on the box. Browser finds the package's program as
+`google-chrome-stable`, and its refusal names these commands when it
+finds no browser. An agent
 that also uses [Desktop](../../../../../desktop-tool/docs/agents/tools/desktop/README.md#what-desktop-needs)
 needs `xvfb` from apt too.
 
@@ -176,6 +180,14 @@ lnk agent permission add --localhost.ports 3000
 lnk agent permission add --lan.hosts nas.local
 ```
 
+#### Agent's Own Server
+
+A server the agent starts with Run listens in that command's own
+sandbox, never on this computer, so no grant opens it to Browser. The
+agent sees that server from a browser started by the same background
+command, on its
+[desktop](../../../../../desktop-tool/docs/agents/tools/desktop/README.md#browser-started-by-run).
+
 ### Browser on a Mac
 
 On a Mac the browser runs in Chromium's own sandbox, beside Link's proxy
@@ -184,6 +196,14 @@ Link's there. Every page still reaches only the agent's hosts and named
 ports. A page that broke Chromium's own sandbox would meet no second
 wall, and an agent with a route has no browser on a Mac.
 [Security](security.md) says what each wall keeps.
+
+### Behind Your Proxy
+
+On a machine that reaches the internet only through your HTTPS proxy
+(`HTTPS_PROXY`), the browser's proxy leaves through yours, handed each
+host's name. A refusal by your proxy names its address. Chromium on Linux
+trusts only its own certificate store and never reads `SSL_CERT_FILE`, so
+behind a proxy that re-signs TLS a page fails its certificate check.
 
 ### Paused Way Out
 
@@ -253,8 +273,10 @@ follows the whole loop.
 
 `lnk agent browser` exposes Browser actions for the selected agent. A
 request's JSON arguments come from `--request <file>` or standard input. Each conversation has a page of its
-own, so the request names one in `thread`, such as `"thread":
-"link:main"`, and a request without one is refused.
+own, so a request may name one in `thread`, such as `"thread":
+"link:main"`. A request naming none reads and drives the page of
+`link:main`, the chat [`lnk agent chat send`](../../../../../../agent/docs/agents/chat/README.md#talk-to-it-here) talks in, so `lnk agent
+browser read --agent <name>` alone shows what your own chat opened.
 
 #### Browser Actions
 
@@ -316,6 +338,17 @@ program = "/opt/chromium/chrome"
 Browser then starts that program and searches for none, allowed in its
 sandbox as a program it finds is. The flag `--tool.browser.program`
 names the program from the command line of `lnk agent start`.
+
+### Launcher Scripts on the PATH
+
+Browser never starts a script it finds. Another launcher is followed to
+the program its last `exec` line names by an absolute path, such as a
+container's `google-chrome` wrapping Playwright's Chromium. A script
+naming none is passed over for the next on the `PATH`, and with only
+such scripts here the browser asks you to name the program. The search
+is shared with the agent module, which lets a desktop's Run start the
+same browser, as [Finding Chromium](../../../../contract/docs/agents/tools/browser/more/contract.md)
+follows in code.
 
 ### Programs, Never Scripts
 

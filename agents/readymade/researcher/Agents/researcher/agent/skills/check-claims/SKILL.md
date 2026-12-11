@@ -14,3 +14,6 @@ For each claim in the draft:
 
 A claim with two independent sources is stronger than one with a single
 source: say which is which.
+
+A source you couldn't open supports nothing: list it under "Sources I
+Couldn't Read" with the reason, and never cite it for a claim.

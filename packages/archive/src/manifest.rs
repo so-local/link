@@ -1,6 +1,7 @@
 //! `archive.toml`: an archive's own record and the only file every
 //! archive holds. Its `schema`, a short `title` and a one-line
-//! `description` a person picks it by, where each
+//! `description` a person picks it by, with the `job` it does, what it
+//! `needs` and its `picture`, which a list of archives shows, where each
 //! deleted thing's archive records it was deleted, its `[map]` of
 //! location keys to paths in the archive, and a table per thing, keyed by
 //! its selection, naming the other things it brings along. No digests or
@@ -20,6 +21,19 @@ pub struct Manifest {
     /// What it holds, in one line.
     #[serde(default)]
     pub description: String,
+    /// The job it does, in a word or two, as a list of archives groups
+    /// it (`Code`): none for an archive a person exported.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub job: String,
+    /// What it needs beyond Link, each in a few words, as a person reads
+    /// it before choosing (`Anthropic`, `search key`): words to read,
+    /// never requirements Link checks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub needs: Vec<String>,
+    /// Its picture, a file in one of its things' folders, by its path
+    /// in the archive (`Agents/vibe-coder/agent/picture.svg`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<String>,
     /// The day the thing it holds was deleted (`2026-11-10`), when a
     /// deletion made it: only such archives expire.
     #[serde(default, skip_serializing_if = "Option::is_none")]

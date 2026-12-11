@@ -21,8 +21,8 @@ mod removing;
 pub use cleaning::{CleanPlan, apply_clean, plan_clean};
 pub use listing::{Here, Mark, Row, only_in, refresh, tree};
 pub use pulling::{PullPlan, apply_pull, plan_pull};
-use pushing::record;
 pub use pushing::{Checked, Push, locals, push};
+use pushing::{record, stamp};
 pub use removing::{RemovePlan, apply_remove, plan_remove};
 
 #[cfg(test)]
@@ -483,6 +483,123 @@ mod tests {
         .unwrap();
         assert!(reports[0].failed.is_some());
         assert_eq!(std::fs::read(s.root.join("notes.txt")).unwrap(), b"mine");
+    }
+
+    /// A file here whose push was refused: every copy differs from it.
+    fn refused_push(s: &mut Setup, path: &str) {
+        s.push(&[path]);
+        std::fs::write(s.root.join(path), "changed here").unwrap();
+        let reports = s.push(&[path]);
+        assert!(reports.iter().all(|r| r.differs == [path]));
+    }
+
+    fn pull(s: &mut Setup, p: &[&str], replace: bool) -> Vec<Checked> {
+        let plan = plan_pull(&s.root, &s.manifest, &s.clouds, &paths(p)).unwrap();
+        let options = Download {
+            replace,
+            ..Download::default()
+        };
+        apply_pull(&s.engine, &s.root, &mut s.manifest, &plan, &options).unwrap()
+    }
+
+    #[test]
+    fn pull_replace_takes_the_cloud_copy_of_a_file_that_differs() {
+        let mut s = setup("replace-pull");
+        refused_push(&mut s, "notes.txt");
+        // Without --replace, the file here is kept and the pull says so.
+        let reports = pull(&mut s, &["notes.txt"], false);
+        assert!(!reports.is_empty() && reports.iter().all(|r| !r.all_same()));
+        assert_eq!(
+            std::fs::read(s.root.join("notes.txt")).unwrap(),
+            b"changed here"
+        );
+        let reports = pull(&mut s, &["notes.txt"], true);
+        assert!(!reports.is_empty() && reports.iter().all(Checked::all_same));
+        assert_eq!(std::fs::read(s.root.join("notes.txt")).unwrap(), b"n");
+    }
+
+    #[test]
+    fn a_folder_pull_brings_back_every_file_missing_here() {
+        let mut s = setup("missing-pull");
+        refused_push(&mut s, "photos/2019/a.jpg");
+        s.push(&["photos"]);
+        std::fs::remove_file(s.root.join("photos/2019/a.jpg")).unwrap();
+        let plan = plan_pull(&s.root, &s.manifest, &s.clouds, &paths(&["photos"])).unwrap();
+        assert_eq!(plan.here, ["photos/2019/b.jpg"]);
+        let reports = apply_pull(
+            &s.engine,
+            &s.root,
+            &mut s.manifest,
+            &plan,
+            &Download::default(),
+        )
+        .unwrap();
+        assert!(!reports.is_empty() && reports.iter().all(Checked::all_same));
+        assert_eq!(
+            std::fs::read(s.root.join("photos/2019/a.jpg")).unwrap(),
+            b"aaa"
+        );
+    }
+
+    /// A file changed here since its push: each copy differs from it,
+    /// before any push says so.
+    #[test]
+    fn a_file_changed_here_differs_from_its_copies() {
+        let mut s = setup("changed-tree");
+        s.push(&["notes.txt"]);
+        std::fs::write(s.root.join("notes.txt"), "changed here").unwrap();
+        let rows = tree(&s.root, &s.manifest, &s.clouds, "").unwrap();
+        let notes = rows.iter().find(|r| r.path == "notes.txt").unwrap();
+        assert_eq!(notes.here, Here::Changed);
+        assert!(notes.clouds.iter().all(|(_, m)| *m == Mark::Differs));
+    }
+
+    /// A copy written again in the cloud behind Link's back, the file
+    /// here gone: a pull never lands it as good, whether a clean saw it
+    /// differ first or not, and `--replace` takes it as it is.
+    #[test]
+    fn pull_never_lands_a_copy_changed_since_it_was_checked() {
+        let mut s = setup("changed-copy");
+        s.push(&["notes.txt", "photos"]);
+        s.engine.put("aws", "notes.txt", b"X");
+        s.engine.put("aws", "photos/2019/a.jpg", b"XXX");
+        // A clean sees notes.txt's copy differ; a.jpg's goes unseen.
+        assert!(!s.clean(&["notes.txt"]).safe());
+        std::fs::remove_file(s.root.join("notes.txt")).unwrap();
+        std::fs::remove_file(s.root.join("photos/2019/a.jpg")).unwrap();
+        // Only the changed cloud, as `--cloud` picks it.
+        s.clouds.truncate(1);
+        let reports = pull(&mut s, &["notes.txt", "photos/2019/a.jpg"], false);
+        assert!(reports.iter().all(|r| !r.all_same()), "{reports:?}");
+        let differs: Vec<&String> = reports.iter().flat_map(|r| &r.differs).collect();
+        assert_eq!(differs, ["notes.txt", "photos/2019/a.jpg"], "{reports:?}");
+        assert!(!s.root.join("notes.txt").exists());
+        assert!(!s.root.join("photos/2019/a.jpg").exists());
+        assert!(s.manifest.files["notes.txt"].clouds["aws"].differs);
+        // Taken as it is only when asked.
+        let reports = pull(&mut s, &["notes.txt"], true);
+        assert!(reports.iter().all(Checked::all_same), "{reports:?}");
+        assert_eq!(std::fs::read(s.root.join("notes.txt")).unwrap(), b"X");
+    }
+
+    /// `list --tree --refresh` shows a copy written again behind Link's
+    /// back, its size the same, as differing, never as checked.
+    #[test]
+    fn refresh_shows_a_copy_changed_since_it_was_checked() {
+        let mut s = setup("refresh-changed");
+        s.push(&["notes.txt"]);
+        s.engine.put("aws", "notes.txt", b"X");
+        refresh(&s.engine, &mut s.manifest, &s.clouds[0]).unwrap();
+        refresh(&s.engine, &mut s.manifest, &s.clouds[1]).unwrap();
+        let rows = tree(&s.root, &s.manifest, &s.clouds, "").unwrap();
+        let notes = rows.iter().find(|r| r.path == "notes.txt").unwrap();
+        assert_eq!(
+            notes.clouds,
+            [
+                ("aws".into(), Mark::Differs),
+                ("drive".into(), Mark::Checked)
+            ]
+        );
     }
 
     #[test]

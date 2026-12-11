@@ -61,6 +61,12 @@ pub struct Copy {
     /// Its storage class (`DEEP_ARCHIVE`), when the cloud has them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub class: Option<String>,
+    /// How its cloud listed it when a check last proved it the same as
+    /// the file here ([`crate::engine::Engine::stamps`]): listed with
+    /// another since, it was written again behind Link's back, and is
+    /// no longer what was checked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stamp: Option<String>,
     /// What the last check `clean` takes proved, in a cloud whose
     /// checksums can be its uploader's: while the file here and the copy
     /// are both as they were then, the copy isn't read back again.
@@ -192,5 +198,59 @@ mod tests {
         assert_eq!(m.files["a.txt"].clouds["aws"].checked, Some(20));
         m.forget_cloud("aws");
         assert!(m.files.is_empty());
+    }
+
+    /// A push cut off (Ctrl-C, kill -9, the machine off) never reaches its
+    /// save, so the manifest on disk is what the last finished run wrote:
+    /// no file the cut run was sending is marked checked, and the rerun
+    /// sends it.
+    #[test]
+    fn a_run_cut_off_before_its_save_leaves_the_manifest_it_began_with() {
+        let dir = link_test_kit::TempDir::new("manifest-cut");
+        {
+            let mut m = Manifest::open_in(&dir, "personal").unwrap();
+            m.files.insert("done.txt".into(), checked("aws", 3));
+            m.save().unwrap();
+        }
+        let before = std::fs::read(dir.join("manifest-personal.json")).unwrap();
+        {
+            // A run that marked a second file checked in memory, then was cut.
+            let mut m = Manifest::open_in(&dir, "personal").unwrap();
+            m.files.insert("big.bin".into(), checked("aws", 40));
+            assert!(m.files.contains_key("big.bin"));
+        }
+        assert_eq!(
+            std::fs::read(dir.join("manifest-personal.json")).unwrap(),
+            before,
+            "the manifest changed without a save"
+        );
+        let m = Manifest::open_in(&dir, "personal").unwrap();
+        assert!(!m.files.contains_key("big.bin"));
+        assert_eq!(m.files["done.txt"].clouds["aws"].checked, Some(20));
+        // The lock the cut run held is let go with it, and a save leaves
+        // no half-written file beside the manifest.
+        m.save().unwrap();
+        let mut names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["lock-personal", "manifest-personal.json"]);
+    }
+
+    fn checked(cloud: &str, size: u64) -> Entry {
+        Entry {
+            size,
+            clouds: [(
+                cloud.to_string(),
+                Copy {
+                    size,
+                    checked: Some(20),
+                    ..Copy::default()
+                },
+            )]
+            .into(),
+            ..Entry::default()
+        }
     }
 }

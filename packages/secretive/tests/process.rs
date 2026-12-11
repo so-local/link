@@ -17,6 +17,7 @@ struct Cli {
 #[derive(clap::Subcommand)]
 enum Child {
     Handed,
+    HandedLarge,
     LeftDumpable,
     InFront {
         #[arg(value_parser = ["passed", "reaches"], default_value = "reaches")]
@@ -63,6 +64,15 @@ fn main() {
             assert!(!out.lines().any(|l| l == "60"), "{out}");
             assert!(!out.contains(process::HANDED_ENV), "{out}");
         }
+        return;
+    }
+    if matches!(given.child, Some(Child::HandedLarge)) {
+        // A secret as large as a proxy's routes for an agent of many
+        // tools, read whole.
+        process::guard();
+        let large = Secret::from_env("LNK_PROCESS_LARGE_KEY").unwrap();
+        assert_eq!(large.expose().len(), LARGE);
+        assert!(large.expose().bytes().all(|b| b == b'r'));
         return;
     }
     if matches!(given.child, Some(Child::LeftDumpable)) {
@@ -230,6 +240,11 @@ fn a_guarded_process_dumps_nothing() {
     }
 }
 
+/// What [`Child::HandedLarge`] is handed: twice a readymade Hacker's
+/// proxy routes, 27 of them, 19 KiB, which once failed its harness's
+/// start as "Argument list too long".
+const LARGE: usize = 40 * 1024;
+
 fn our_programs_are_handed_secrets_on_a_pipe() {
     // SAFETY: one thread, this one.
     unsafe { std::env::set_var("LNK_PROCESS_HANDED_TOKEN", "handed-1") };
@@ -242,9 +257,19 @@ fn our_programs_are_handed_secrets_on_a_pipe() {
     .status()
     .unwrap();
     assert!(status.success());
+    // A proxy's routes for an agent of many tools are handed whole.
+    let large = Secret::new("r".repeat(LARGE));
+    let status = process::ours_with(
+        std::env::current_exe().unwrap(),
+        [("LNK_PROCESS_LARGE_KEY", &large)],
+    )
+    .arg("handed-large")
+    .status()
+    .unwrap();
+    assert!(status.success());
     // More than a pipe holds before it's read fails the start, at once,
     // rather than holding it up for good.
-    let most = Secret::new("x".repeat(64 * 1024));
+    let most = Secret::new("x".repeat(2 * 1024 * 1024));
     let started = std::time::Instant::now();
     let refused = process::ours_with("true", [("LNK_PROCESS_MOST_KEY", &most)]).status();
     assert!(refused.is_err(), "{refused:?}");

@@ -76,7 +76,8 @@ contract's types, at protocol 2).
 #### Its answers
 
 Its answers are Stable IDs': `here`,
-with the workload's ID and the principal it acts as, `service:<id>`;
+with the workload's ID and the principal it acts as, `service:<id>`, and
+while it runs `again`, the command that gives it a new grant now;
 `unstarted`, with the command that gives it an ID; `on`, the machine
 it's on; `none`, of a kind the module keeps but nothing of that name;
 and `unkept`, a kind it doesn't keep.
@@ -86,7 +87,8 @@ and `unkept`, a kind it doesn't keep.
 `grantee` gives the `Grantee`,
 the service it acts as and its workload, or an error naming the machine
 it's on, where its secrets are given it, or the command that gives it an
-ID. The kind is
+ID. `located` gives the `Grantee` with its `again`, and `away` the
+machine a workload is on. The kind is
 the answering module's word, and the contract names none.
 
 ## Copies a move gives
@@ -96,8 +98,15 @@ each of a service's own secrets before its owner sends them there,
 never a secret `lnk secret add` gave it. Once its entry is gone from
 here, the copies stay under the secret's retired ID with the service's
 ID and the use (`[left.<id>]`). `gone_from` takes the note off once the
-service has left that place, and `forget` takes back every grant to a
-service whose workload leaves or is removed.
+service has left that place.
+
+### Leaving and Removal
+
+`leave` takes back a service's own grants
+as its workload leaves for another machine. What `lnk secret add` gave
+it stays granted, and `leave` returns each such secret, whose
+`add_there` gives the commands that add it on a box. `forget` takes back
+every grant to a service whose workload is removed.
 
 ### Secrets kept while away
 

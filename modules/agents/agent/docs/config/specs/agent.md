@@ -6,7 +6,7 @@ An agent, written down: the file `lnk agent start --spec` reads and
 
 ## Use It
 
-Give `lnk agent create` and `lnk agent start` a `agent` specification as a file, and set any field below with its field flag, which overrides the file. `lnk agent spec show` prints the specification as it is read.
+Give `lnk agent create`, `lnk agent restart`, and `lnk agent start` a `agent` specification as a file, and set any field below with its field flag, which overrides the file. `lnk agent spec show` prints the specification as it is read.
 
 ## Every Option
 
@@ -1645,9 +1645,10 @@ firings start again. Link's specification sets 8.
 
 Web's: the only hosts it fetches, as `[internet] hosts` names them: a
 name (`docs.rs`), `*.` and a name for every name under it, or an
-address; each redirect is held to them too. Left out, it fetches any
-public host, as Link's specification leaves it. Link Harness sends it with each
-call.
+address; each redirect is held to them too. `"*"` alone, or left out, is
+any public host, as Link's specification leaves it, so
+`--tool.web.hosts '*'` widens a narrowed list back. Link Harness sends it
+with each call.
 
 #### `interval`
 
@@ -2007,9 +2008,10 @@ firings start again. Link's specification sets 8.
 
 Web's: the only hosts it fetches, as `[internet] hosts` names them: a
 name (`docs.rs`), `*.` and a name for every name under it, or an
-address; each redirect is held to them too. Left out, it fetches any
-public host, as Link's specification leaves it. Link Harness sends it with each
-call.
+address; each redirect is held to them too. `"*"` alone, or left out, is
+any public host, as Link's specification leaves it, so
+`--tool.web.hosts '*'` widens a narrowed list back. Link Harness sends it
+with each call.
 
 ### `interval`
 

@@ -79,6 +79,7 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
             }],
             stops: "Measuring (lnk measure) stops.".into(),
             stays: String::new(),
+            running: Vec::new(),
         };
         u::run(args, &kept, stop, |_| Ok(()))?;
         return Ok(Done::shown());

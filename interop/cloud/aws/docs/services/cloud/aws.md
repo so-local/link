@@ -66,6 +66,15 @@ Boxes made at once may each find no group and make it. AWS refuses all
 but the first as duplicates, and each of those boxes then uses the group
 the first one made.
 
+### Its Tunnel
+
+Whoever is allowed `ssm:StartSession` on the instance can open a tunnel
+to a box. They still meet the box's SSH, which takes only Link's
+certificates. The box's Systems Manager service also takes other
+documents, a shell as `ssm-user` among them, which needs no SSH key:
+give the users that open tunnels `ssm:StartSession` on
+`AWS-StartSSHSession` alone.
+
 ### What a box is launched as
 
 A box is launched from its image and disk, with its tags and spot

@@ -36,6 +36,9 @@ Where the model provider credential and each connection's token are kept.
   for that host alone, and the harness is told only a placeholder,
   `$<NAME>`, and its service's root on the proxy,
   `$LNK_SEALED_<NAME>_URL`.
+- A request made at `$LNK_SEALED_<NAME>_URL` with the placeholder in its
+  header gets the value, and one made straight to the host goes without
+  it. The agent's prompt names each secret, its host and its header.
 - One kept plain is never given to an agent, and an agent whose harness
   runs without a proxy of its own (no sandbox, or a harness shared with
   your other agents) doesn't start with one.

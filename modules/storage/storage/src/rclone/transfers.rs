@@ -20,6 +20,31 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// What `rclone lsjson` says of a copy that changes whenever it's written
+/// again: its modification time, and each checksum it lists.
+fn stamp_of(item: &serde_json::Value) -> Option<String> {
+    let mut stamp = item["ModTime"]
+        .as_str()
+        .filter(|t| !t.is_empty())?
+        .to_string();
+    for (kind, sum) in item["Hashes"].as_object().into_iter().flatten() {
+        if let Some(sum) = sum.as_str().filter(|s| !s.is_empty()) {
+            stamp.push_str(&format!(" {kind}:{sum}"));
+        }
+    }
+    Some(stamp)
+}
+
+impl Rclone {
+    /// Whether a listing of `remote` gives its checksums without reading
+    /// each file: it has some, and they're kept, not computed (a drive
+    /// computes them, reading every file).
+    fn hashes_listed(&self, remote: &str) -> anyhow::Result<bool> {
+        let slow = self.features(remote)?["Features"]["SlowHash"].as_bool() == Some(true);
+        Ok(!slow && !self.hashes(remote)?.is_empty())
+    }
+}
+
 impl Engine for Rclone {
     /// Clouds side by side, each in a thread with an engine of its own,
     /// after asking here, one at a time, what each would otherwise ask
@@ -259,14 +284,18 @@ impl Engine for Rclone {
 
     fn list(&self, cloud: &Cloud) -> anyhow::Result<Vec<Listed>> {
         let remote = cloud.remote();
-        let output = self.run(&[
+        let mut args = vec![
             "lsjson",
             "-R",
             "--files-only",
             "--no-mimetype",
             "--fast-list",
-            &remote,
-        ])?;
+        ];
+        if self.hashes_listed(&remote)? {
+            args.push("--hash");
+        }
+        args.push(&remote);
+        let output = self.run(&args)?;
         let items: Vec<serde_json::Value> =
             serde_json::from_slice(&output.stdout).within("reading rclone's listing")?;
         Ok(items
@@ -277,6 +306,7 @@ impl Engine for Rclone {
                     return None;
                 }
                 Some(Listed {
+                    stamp: stamp_of(&item),
                     path,
                     size: item["Size"].as_u64().unwrap_or(0),
                     class: item["Tier"]
@@ -285,6 +315,38 @@ impl Engine for Rclone {
                         .map(str::to_string),
                 })
             })
+            .collect())
+    }
+
+    fn stamps(
+        &self,
+        cloud: &Cloud,
+        files: &[String],
+    ) -> anyhow::Result<std::collections::HashMap<String, String>> {
+        if files.is_empty() {
+            return Ok(Default::default());
+        }
+        let remote = cloud.remote();
+        let list = FileList::new(files)?;
+        let list_path = list.path.to_string_lossy();
+        let mut args = vec![
+            "lsjson",
+            "-R",
+            "--files-only",
+            "--no-mimetype",
+            "--files-from-raw",
+            &list_path,
+        ];
+        if self.hashes_listed(&remote)? {
+            args.push("--hash");
+        }
+        args.push(&remote);
+        let output = self.run(&args)?;
+        let items: Vec<serde_json::Value> =
+            serde_json::from_slice(&output.stdout).within("reading rclone's listing")?;
+        Ok(items
+            .iter()
+            .filter_map(|item| Some((item["Path"].as_str()?.to_string(), stamp_of(item)?)))
             .collect())
     }
 

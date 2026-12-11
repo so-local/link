@@ -59,7 +59,7 @@ plan/
 
 TOML, edited in place. Keys: `onboarded`, `name`, `birth_year`, `sex`,
 `height_cm`, `weight_kg`, `time_zone`, tables `experience`, `availability`,
-`equipment`, `body`, `nutrition`, `preferences`, and one `[[goals]]`
+`equipment`, `body`, `nutrition`, `preferences` (which holds `check_ins_chat`, the chat that created the check-ins), and one `[[goals]]`
 block per goal with `title`, `area`, `target`, `target_date`, `why` and
 `status`. The file's comments say what each key holds. `onboarded`
 becomes `true` when the onboard skill finishes.

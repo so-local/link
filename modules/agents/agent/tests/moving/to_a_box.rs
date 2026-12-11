@@ -228,9 +228,14 @@ fn an_agent_moves_to_a_box_and_back_with_its_state_not_its_install() {
     );
     let buckets = std::fs::read_to_string(world.root.join("buckets")).unwrap();
     assert_eq!(buckets, format!("storage leave --owner agent:{ID}\n"));
-    let second = world.lnk_agent(&["start"]);
-    assert!(!second.status.success());
-    assert!(String::from_utf8_lossy(&second.stderr).contains("main runs on your box b1 since"));
+    // A start here runs where it is, on the box, as typed.
+    world.lnk_agent(&["start"]);
+    let ran = std::fs::read_to_string(world.root.join("ran-there")).unwrap();
+    let last = ran.lines().last().unwrap_or_default();
+    assert!(
+        last.starts_with("box run b1 -- agent") && last.ends_with(" start"),
+        "{ran}"
+    );
     let status = world.lnk_agent(&["show", "--json"]);
     assert!(String::from_utf8_lossy(&status.stdout).contains("\"location\":\"b1\""));
 
@@ -262,7 +267,7 @@ fn an_agent_moves_to_a_box_and_back_with_its_state_not_its_install() {
         )),
         "{buckets}"
     );
-    // Back here, the note is gone, and the box keeps one instead.
+    // Back here, the note is gone, and the box keeps none either.
     assert!(
         !here
             .join(format!(".lnk/safe/agents/transfers/moved/{ID}.toml"))
@@ -270,7 +275,7 @@ fn an_agent_moves_to_a_box_and_back_with_its_state_not_its_install() {
     );
     assert!(!there.join("Link/Safe/Agents/main/agent.toml").exists());
     assert!(
-        there
+        !there
             .join(format!(".lnk/safe/agents/transfers/moved/{ID}.toml"))
             .exists()
     );
@@ -300,6 +305,22 @@ fn an_agent_moves_to_a_box_and_back_with_its_state_not_its_install() {
         )
         .as_deref(),
         Some("sk-ant-test")
+    );
+}
+
+/// A cloud that can't make a key reaching the agent's buckets says why
+/// during the move, so the box's "backups are off" has its cause.
+#[test]
+fn a_move_says_why_no_key_reaches_its_buckets() {
+    let world = World::new("keyless");
+    an_agent_with_files(&world);
+    write(&world.root.join("no-keys"), "");
+    let moved = world.lnk_agent(&["move", "--on", "b1", "--no-start"]);
+    let said = String::from_utf8_lossy(&moved.stderr);
+    assert!(moved.status.success(), "{said}");
+    assert!(
+        said.contains("There is no credential for local-link-k3v9q2x7m1ab in aws."),
+        "{said}"
     );
 }
 
@@ -451,11 +472,11 @@ fn a_move_keeps_its_journal_while_its_copy_stays() {
     assert!(said.contains("couldn't be removed"), "{said}");
     assert!(world.here.join("Link/Safe/Agents/main/agent.toml").exists());
     // Its secrets changeable again, the next start removes it first, and
-    // refuses: it runs on the box.
+    // says it runs on the box.
     std::fs::remove_dir(&lock).unwrap();
     let again = world.lnk_agent(&["start"]);
     let said = text(&again);
-    assert!(!again.status.success(), "{said}");
+    assert!(again.status.success(), "{said}");
     assert!(said.contains("runs on"), "{said}");
     assert!(!world.here.join("Link/Safe/Agents/main/agent.toml").exists());
     let store = std::fs::read_to_string(&store).unwrap();
@@ -598,8 +619,8 @@ fn a_move_asks_what_its_harness_needs_before_it_starts_there() {
 
 /// The same, answered yes in a terminal (a pseudo-terminal of
 /// `script`'s): granted where it goes, started there in its sandbox
-/// though it ran with none where it was, and the copy it left gone, the
-/// note saying where it is.
+/// though it ran with none where it was, and the copy it left gone with
+/// no note of it there.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_move_answered_yes_starts_the_agent_where_it_goes_with_the_grant() {
@@ -648,7 +669,7 @@ fn a_move_answered_yes_starts_the_agent_where_it_goes_with_the_grant() {
     let settings =
         std::fs::read_to_string(world.here.join("Link/Safe/Agents/main/agent.toml")).unwrap();
     assert!(!settings.contains("sandbox = false"), "{settings}");
-    // One copy: the box's is gone, and its note says it's here.
+    // One copy: the box's is gone, and it keeps no note of it.
     assert!(world.here.join("Link/Safe/Agents/main/agent.toml").exists());
     assert!(
         !world
@@ -657,7 +678,7 @@ fn a_move_answered_yes_starts_the_agent_where_it_goes_with_the_grant() {
             .exists()
     );
     assert!(
-        world
+        !world
             .there
             .join(format!(".lnk/safe/agents/transfers/moved/{ID}.toml"))
             .exists()
@@ -758,5 +779,73 @@ fn a_move_of_a_harness_that_needs_no_sandbox_lands_refused() {
             .there
             .join("Link/Safe/Agents/main/agent.toml")
             .exists()
+    );
+}
+
+/// Moved back here from a box, an agent leaves nothing of it there: the
+/// box keeps no note of it, and its own list holds no row of an agent
+/// that's with the computer it answers to.
+#[test]
+fn moved_back_here_it_is_gone_from_the_box_and_its_list() {
+    let world = World::new("back-gone");
+    an_agent_with_files(&world);
+    ok(&world.lnk_agent(&["move", "--on", "b1", "--no-start"]));
+    ok(&world.lnk_agent(&["move", "--here", "--agent", "main", "--no-start"]));
+    assert!(world.here.join("Link/Safe/Agents/main/agent.toml").exists());
+    assert!(
+        !world
+            .there
+            .join("Link/Safe/Agents/main/agent.toml")
+            .exists()
+    );
+    assert!(
+        !world
+            .there
+            .join(format!(".lnk/safe/agents/transfers/moved/{ID}.toml"))
+            .exists(),
+        "the box kept a note of it"
+    );
+    let listed = world.lnk_agent_there(&["list", "--json", "--here"]);
+    assert!(listed.status.success(), "{}", text(&listed));
+    assert!(
+        !String::from_utf8_lossy(&listed.stdout).contains("\"main\""),
+        "{}",
+        text(&listed)
+    );
+}
+
+/// `lnk agent chat show` of an agent on a box reads its chat where it
+/// runs, as `chat send` reaches it there: never the copy this computer
+/// kept as it moved.
+#[test]
+fn chat_show_reads_the_chat_on_the_box() {
+    let world = World::new("show-on-box");
+    an_agent_with_files(&world);
+    ok(&world.lnk_agent(&["move", "--on", "b1", "--no-start"]));
+    let _ = std::fs::remove_file(world.root.join("ran-there"));
+    let shown = world.lnk_agent(&["chat", "show", "--agent", "main"]);
+    let ran = std::fs::read_to_string(world.root.join("ran-there")).unwrap_or_default();
+    assert!(
+        ran.contains("box run b1 -- agent -a main chat show"),
+        "chat show didn't run on the box: {}",
+        text(&shown)
+    );
+}
+
+/// `lnk agent cron list` of an agent on a box lists its schedules where
+/// it runs, as `chat send` reaches it there: never refused here, where
+/// the agent has no settings since it moved.
+#[test]
+fn cron_list_lists_the_schedules_on_the_box() {
+    let world = World::new("cron-on-box");
+    an_agent_with_files(&world);
+    ok(&world.lnk_agent(&["move", "--on", "b1", "--no-start"]));
+    let _ = std::fs::remove_file(world.root.join("ran-there"));
+    let listed = world.lnk_agent(&["cron", "list", "--agent", "main"]);
+    let ran = std::fs::read_to_string(world.root.join("ran-there")).unwrap_or_default();
+    assert!(
+        ran.contains("box run b1 -- agent -a main cron list"),
+        "cron list didn't run on the box: {}",
+        text(&listed)
     );
 }

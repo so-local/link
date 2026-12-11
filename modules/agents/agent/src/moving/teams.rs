@@ -120,7 +120,7 @@ pub(crate) fn to_box(
         .exit(Exit::Usage));
     }
     if let Dest::Box(box_name) = &dest {
-        reach(box_name).map_err(|_| box_stopped(box_name))?;
+        reach(box_name).map_err(|err| box_stopped(box_name, err))?;
         names_free(box_name, team, &members).map_err(refused)?;
     }
     // What each member's harness needs beyond Link's defaults, asked here
@@ -319,7 +319,7 @@ pub(crate) fn back(
         ))
         .exit(Exit::Usage));
     }
-    reach(&box_name).map_err(|_| box_stopped(&box_name))?;
+    reach(&box_name).map_err(|err| box_stopped(&box_name, err))?;
     let move_id = moving::new_move_id()?;
     // The team as the box holds it now: its copy first, which says which
     // members come.
@@ -562,7 +562,6 @@ fn lockstep(
                 settle_and_start_during(
                     out,
                     &member.name,
-                    &member.id,
                     &from_place,
                     to,
                     Some(member.source.move_id()),
@@ -591,7 +590,7 @@ fn lockstep(
         return Err(ended);
     }
     drop(on_stop);
-    if let Err(err) = finish(out, &journal, arrived_there) {
+    if let Err(err) = finish(out, &journal, false, arrived_there) {
         return Err(Ended::Held(err.into()));
     }
     out.block(Note(sentence!(
@@ -606,10 +605,12 @@ fn lockstep(
 /// each member's copy and the team's, and this computer notes where the
 /// team is now (`arrived_there`). The journal goes once all of that's
 /// done; kept at [`Step::Answered`] while any is left, for the next move
-/// or start to finish.
+/// or start to finish. `recovering` a cut move: a member's copy where it
+/// was may have gone already, and isn't asked to leave again.
 fn finish(
     out: &mut Out,
     journal: &TeamJournal,
+    recovering: bool,
     arrived_there: impl FnOnce(&TeamJournal) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
     arrived_there(journal)?;
@@ -617,7 +618,9 @@ fn finish(
     let mut all = true;
     for member in &journal.members {
         let at = member.at.clone().within("a member answered nowhere")?;
-        all &= went(out, member, &journal.source_of(member), &at, false)?;
+        let source = journal.source_of(member);
+        let gone = recovering && source.gone(&member.name, &member.id);
+        all &= went(out, member, &source, &at, false, gone)?;
     }
     all &= team_left(
         &from,
@@ -726,7 +729,7 @@ pub(crate) fn recover_team(out: &mut Out, team_id: &str) -> anyhow::Result<bool>
     if every_answers {
         let box_name = to.clone().or_else(|| from.clone()).unwrap_or_default();
         let going_to_box = to.is_some();
-        finish(out, &journal, |journal| match going_to_box {
+        finish(out, &journal, true, |journal| match going_to_box {
             true => box_teams::record(
                 &journal.team_id,
                 BoxTeam {

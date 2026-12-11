@@ -40,7 +40,7 @@ words = [
     "hook", "hostkeys", "image-list", "image-remove", "image-save",
     "instructions", "internet-hosts", "launch", "link", "native", "nexts",
     "object-read", "owner", "remove-keys", "revoke-key", "rule",
-    "save-hostkeys", "schedules", "sift", "sizes", "state",
+    "save-hostkeys", "schedules", "secrets", "sift", "sizes", "state",
     "storage", "tag", "traces", "tunnel", "unhook",
     "upload-once", "version", "wait", "written",
     "action-bridge", "apply", "bootstrap", "bridge", "bridges", "call",

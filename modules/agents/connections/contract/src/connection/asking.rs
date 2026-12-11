@@ -95,6 +95,19 @@ pub fn is_person_name(name: &str) -> bool {
     chars > 0 && chars <= NAME_MAX && link_format::clean(name) == name && name.trim() == name
 }
 
+/// Whether `name` may ride beside a message from `from`
+/// ([`crate::acp::Said::from_name`]): a person's name on their connection
+/// ([`is_person_name`]) beside a chat member's message
+/// ([`crate::access::ChatMember`]), or a teammate's name as its team
+/// names it ([`is_name`]), the name a reply to it is addressed to, beside
+/// a message from `agent:<its ID>`. Any other sender carries no name.
+pub fn is_sender_name(from: &str, name: &str) -> bool {
+    if from.parse::<crate::access::ChatMember>().is_ok() {
+        return is_person_name(name);
+    }
+    matches!(from.split_once(':'), Some(("agent", _))) && is_name(name)
+}
+
 /// Whether `name` could be a model's name ([`crate::acp::Said::model`]),
 /// or an alias for one: 1 to 128 letters, digits and `-._:/@`, as
 /// providers name theirs (`claude-opus-5-5`, `qwen3:8b`,
@@ -107,7 +120,8 @@ pub fn is_model_name(name: &str) -> bool {
 }
 
 /// Who a message is from when it isn't the owner ([`crate::acp::Said::from`]), the
-/// name they go by when their connection gives one ([`crate::acp::Said::from_name`]),
+/// name they go by when their connection gives one, or a teammate's
+/// name on its team ([`crate::acp::Said::from_name`], [`is_sender_name`]),
 /// and how many messages led to it ([`crate::acp::Said::hops`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Speaker<'a> {
@@ -370,7 +384,11 @@ pub async fn ask_accepted(
     .await
 }
 
-pub async fn ask_occurrence(bridge: &Bridge, firing: &Firing) -> anyhow::Result<Accepted> {
+pub async fn ask_occurrence(
+    bridge: &Bridge,
+    firing: &Firing,
+    name: Option<&str>,
+) -> anyhow::Result<Accepted> {
     accepted(
         bridge,
         &firing.thread,
@@ -379,7 +397,7 @@ pub async fn ask_occurrence(bridge: &Bridge, firing: &Firing) -> anyhow::Result<
         Sent {
             from: Some(Speaker {
                 from: &firing.from,
-                name: None,
+                name,
                 hops: firing.hops,
             }),
             tools: firing.tools.as_deref(),

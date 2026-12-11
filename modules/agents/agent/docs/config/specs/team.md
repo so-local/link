@@ -2,8 +2,11 @@
 # Team Specification
 
 A team's file: its head (`[access]` among it), its roster and its
-shared settings, the opinions
-every member shares in `[settings.agent]`. The `team` specification is TOML, given to a command that reads it as a file, and a field flag sets the field it names, overriding the file. Its JSON Schema is [`team.schema.json`](team.schema.json).
+shared settings, the opinions every member shares in `[settings.agent]`.
+
+A team Local Link makes, such as Newsroom, or one a friend shared,
+comes as an archive file: `lnk archive import <file>` brings it in, and
+`lnk agent team start <team>` starts it. The `team` specification is TOML, given to a command that reads it as a file, and a field flag sets the field it names, overriding the file. Its JSON Schema is [`team.schema.json`](team.schema.json).
 
 ## Use It
 

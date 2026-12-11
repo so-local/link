@@ -164,7 +164,7 @@ section needs `hosts`.
 
 > **Type** a list, each text · **Flag** `--browser.hosts`
 
-Hosts a page may be on, or `["*"]` for any.
+Hosts a page may be on, or `["*"]` for any: each a name with a dot (`github.com`), the names under one (`*.github.com`) or an address, as `[internet] hosts`. `localhost` is refused.
 
 ### `linux`
 
@@ -225,12 +225,12 @@ A toolchain also runs the programs its own programs keep, and those a
 build writes under the folders it writes, such as Rust's build scripts.
 
 - `shell`: A shell and the everyday programs a script runs
-- `git`: Git, with its own programs and ssh, which it runs for a remote
-- `rust`: Rust: Cargo, rustc and rust-analyzer, with rustup's toolchains, the linker, proc-macro servers, and a build's scripts and tests
+- `git`: Git, with its own programs and ssh, which it runs for a remote, and your git identity (user.name and user.email) for its commits
+- `rust`: Rust: Cargo, rustc and rust-analyzer, with rustup's toolchains, the linker and binutils, proc-macro servers, and a build's scripts and tests
 - `node`: Node.js and its package managers (npm, pnpm, Yarn, Bun), with a package's commands
 - `python`: Python and its project tools (pip, uv, Poetry, tox), with a virtual environment's programs
-- `go`: Go, its language server and golangci-lint
-- `c`: C and C++ compilers, make, CMake and Ninja, Valgrind, and clangd
+- `go`: Go, its language server and golangci-lint, with the tests and programs go test and go run build in .go-build/
+- `c`: C and C++ compilers and binutils, make, CMake and Ninja, Valgrind, and clangd, with the programs a build makes in build/
 - `desktop`: An X server with no screen (Xvfb), and the keymap compiler and shell it runs
 - `jvm`: Java and Kotlin, their builds (Gradle, Maven), and their language servers
 

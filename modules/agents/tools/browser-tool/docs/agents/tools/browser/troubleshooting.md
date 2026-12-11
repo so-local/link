@@ -14,8 +14,13 @@ was named.
 
 ### "no Chromium here"
 
-The tool found no browser it drives. Install Chromium or [Google Chrome](README.md#browser-on-ubuntu-and-boxes),
-or [name its program](README.md#name-the-program) in the agent's specification.
+The tool found no browser it drives on the agent's `PATH`. On Linux the
+refusal names Google Chrome's Debian package, with the two commands that
+download and install it, as
+[Browser on Ubuntu and Boxes](README.md#browser-on-ubuntu-and-boxes)
+shows, because Ubuntu's Chromium is a snap and can't start there. On a
+Mac, install Google Chrome or Chromium. Or
+[name its program](README.md#name-the-program) in the agent's specification.
 
 ### "the browser starts Chromium 120 or newer"
 
@@ -23,11 +28,20 @@ The Chromium found is older than the browser starts. Update it from
 your distribution or Google, or [name a newer one](README.md#name-the-program) as `[tool.browser]
 program`.
 
-### `lnk sandbox: refused …: add it to [commands] allow`
+### "The browser's own sandbox refused a program"
 
-The browser's program is a launcher script, which runs inside the
-browser's sandbox and is refused each program it calls, such as
-`/usr/bin/id`. Find the program the script starts and [name it as
+The browser runs in a sandbox of its own, which allows only its program
+and that program's folder, so an agent's `[commands] allow` never
+reaches it. The program it started is a launcher script, refused each
+program it calls, such as `/usr/bin/id`, or Chromium started another.
+Find the program the script starts and [name it as
+`[tool.browser] program`](README.md#name-the-program).
+
+### "only launcher scripts here"
+
+Each browser found on the `PATH` is a script whose last `exec` line
+names no program by its absolute path, so none can start in the
+browser's sandbox. Find the program one starts and [name it as
 `[tool.browser] program`](README.md#name-the-program).
 
 ### "[tool.browser] program … is a script"
@@ -73,6 +87,14 @@ the host, or `*` for any:
 lnk agent permission add --internet.hosts example.com
 ```
 
+## "refused past this machine"
+
+The agent's grants allow the host, so the refusal came from past this
+machine. When it names a proxy, that proxy (yours, or the agent's route)
+refused the host or found no such host: ask its owner whether it lets the
+host through. When it names this machine's network, a firewall in front
+of it refused the host, or the host isn't there.
+
 ## "the browser's way out is paused"
 
 The sandbox's proxy paused the browser after a page reached for what no
@@ -92,11 +114,21 @@ answer names it. The agent closes or scrolls past it, then clicks again.
 
 The page is local, on this computer or your network, which the browser
 reaches only where the agent's grants name its port or host, as
-[Open a page on your network](README.md#open-a-page-on-your-network) shows:
+[Open a page on your network](README.md#open-a-page-on-your-network) shows.
+The refusal names the command that grants the page's own port or host.
+`--browser.hosts` opens nothing here, since it names pages of the
+internet that open in your own browser:
 
 ```sh
 lnk agent permission add --localhost.ports 3000
 ```
+
+A grant opens only a server of this computer's, such as one you run
+yourself. A server the agent started with Run is that command's own,
+so the refusal says to start it with a browser on it in one background
+command and look at it on the agent's desktop. A grant of the agent's
+own server's port makes the port this computer's inside every sandbox
+of the agent, where its server then can't listen.
 
 ## "there's no [3] on the page now"
 

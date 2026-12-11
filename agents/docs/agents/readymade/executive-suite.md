@@ -16,9 +16,8 @@ builds up over weeks instead of disappearing with each chat.
 Import Executive Suite as [Readymade Agents](README.md#bring-one-in)
 describes, from `link-executive-suite.tar.gz`. One import brings all six
 agents and their team. Start the team, then chat with the CEO, who leads
-it. Every executive's settings name GPT-6.1 Sol, which takes an OpenAI
-API key, and each one's first start asks for its model as any agent's
-does.
+it. Every executive's settings name Claude Sonnet 5.5, which takes an
+Anthropic API key, and each one starts on it without asking.
 
 ```sh
 lnk archive import link-executive-suite.tar.gz
@@ -48,7 +47,10 @@ lnk agent chat send --team company --message "Plan this week"
 ## Six Executives
 
 Each executive is named for its title. Each has the tools its work
-needs and two or three skills that hold its method.
+needs and two or three skills that hold its method. Each also has
+memory, which searches its files and its past conversations, those with
+its teammates too, so an executive asked what it told whom finds the
+conversation before it answers.
 
 | Executive | Name | Tools | Skills |
 |---|---|---|---|
@@ -102,6 +104,32 @@ The `finance` folder holds the company's financial records: the runway,
 the budget, each transaction, and the fundraising model. Only the CEO
 and the CFO are granted it, so no other executive can read it.
 
+### Figures Stay With the CEO and CFO
+
+A folder grant limits what an executive reads, never what a teammate
+tells it in a message, so the executives' instructions keep the figures
+in: the CFO gives cash, burn, runway, and the budget only to you and the
+CEO, and tells any other executive who asks to ask the CEO. The other
+executives never ask the CFO for a figure, for themselves or on anyone's
+behalf, and send whoever asks them to the CEO.
+
+### Spending Limits Come From the CEO
+
+The CEO sets what a piece of work may spend, such as a launch. The CFO's
+`runway.md` says how much cash is above six months of spending, and the
+CEO's limit is that amount unless you name a lower one. The CEO records
+each limit in `decisions.md` and gives the executive who asked the limit
+alone, never the runway.
+
+### Answers Come Back to Your Chat
+
+A teammate's answer comes back to the chat its question was sent from,
+so the executive you asked carries your question through the team from
+your chat. Tell the CMO your cash and spending and ask for a launch
+budget, and the CMO sends the figures to the CFO, then asks the CEO for
+the limit, and gives you the limit in that chat. The CEO tells you the
+runway in months when you ask.
+
 ### One Team Moves Whole
 
 A team moves to a cloud that hosts teams as one, with its shared folder,
@@ -117,8 +145,8 @@ empty fields only, and fills as you work.
 
 ### One Model for the Whole Team
 
-Every executive's settings set GPT-6.1 Sol, OpenAI's current flagship,
-as its model, so the whole team thinks alike.
+Every executive's settings set Claude Sonnet 5.5, Anthropic's current
+Sonnet, as its model, so the whole team thinks alike.
 [Switch Models](../../../../modules/agents/agent/docs/agents/models/agent/README.md)
 changes one executive's model, such as the CFO's.
 
@@ -131,8 +159,8 @@ lnk agent model set anthropic/claude-sonnet-5-5 --agent cfo
 Each executive's sandbox writes only its own files folder, its own
 instructions and skills, and the team's folders it's granted. Each reaches any
 public host through its proxy. The CFO runs Python, the CMO runs `curl`,
-and the CTO runs its toolchains, Git included. Import names what each
-sandbox file opens beyond Link's own before you start the team.
+and the CTO runs its toolchains, Git included. Import names everything
+each sandbox file opens before you start the team.
 
 ```sh
 lnk agent show --agent cmo --permissions

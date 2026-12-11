@@ -9,11 +9,22 @@ pub const LINK_MAIN: &str = "main";
 /// The longest name of a `link` thread, after `link:`.
 const LINK_NAME_MAX: usize = 64;
 
-/// Thread `name` of the `link` connection: `link:<name>`. A name is 1 to
-/// 64 letters, digits, `-`, `_` and `.`, starting with a letter or digit,
-/// and at most one `~` before another such: a copy of a thread kept
-/// beside it, named for the harness it came from (`main~hermes`).
-pub fn link_thread(name: &str) -> anyhow::Result<String> {
+/// Thread `given` of the `link` connection: `link:<name>`, from its name
+/// or from the thread as `lnk agent chat list` prints it (`link:<name>`).
+/// A name is 1 to 64 letters, digits, `-`, `_` and `.`, starting with a
+/// letter or digit, and at most one `~` before another such: a copy of a
+/// thread kept beside it, named for the harness it came from
+/// (`main~hermes`).
+pub fn link_thread(given: &str) -> anyhow::Result<String> {
+    let name = given
+        .strip_prefix(LINK)
+        .and_then(|rest| rest.strip_prefix(':'))
+        .unwrap_or(given);
+    link_name(name)
+}
+
+/// Thread `name` of the `link` connection, `name` its bare name alone.
+fn link_name(name: &str) -> anyhow::Result<String> {
     let plain = |part: &str| {
         part.starts_with(|c: char| c.is_ascii_alphanumeric())
             && part
@@ -50,7 +61,7 @@ pub fn check_link_thread(thread: &str) -> anyhow::Result<()> {
                 link_format::clean(thread)
             )
         })?;
-    link_thread(name).map(drop)
+    link_name(name).map(drop)
 }
 
 /// An answer as it's being written, each part the whole so far: the
@@ -78,4 +89,25 @@ pub enum Asked {
     /// It joined a turn already running, whose answer, on the message
     /// that started it, answers it too ([`crate::acp::Said::steered`]).
     Steered,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_thread_is_named_bare_or_as_a_chat_list_prints_it() {
+        assert_eq!(link_thread("work").unwrap(), "link:work");
+        assert_eq!(link_thread("link:work").unwrap(), "link:work");
+        assert_eq!(link_thread("link:main~hermes").unwrap(), "link:main~hermes");
+    }
+
+    #[test]
+    fn a_thread_names_its_connection_once() {
+        for bad in ["link:", "link:link:work", "slack:work", "link:-work"] {
+            assert!(link_thread(bad).is_err(), "{bad}");
+        }
+        assert!(check_link_thread("link:link:work").is_err());
+        assert!(check_link_thread("link:work").is_ok());
+    }
 }

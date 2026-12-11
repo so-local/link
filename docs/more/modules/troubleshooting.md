@@ -44,10 +44,8 @@ Check that `ssh -V` is 8.1 or newer. If it is, don't install, and [report it as 
 
 Link 0.0.0 is a pre-launch release, and no other release upgrades it.
 Its copy on GitHub is replaced as it changes, so `lnk upgrade` never
-sees a newer 0.0.0. It trusts a signer that no later release is signed
-by, so `lnk upgrade` to a later version stops and says it doesn't
-trust the release's key. No later release reads the files
-0.0.0 wrote either. Install again with the install line to get the
+sees a newer 0.0.0. No later release reads the files 0.0.0 wrote.
+Install again with the install line to get the
 latest release.
 
 ## Modules

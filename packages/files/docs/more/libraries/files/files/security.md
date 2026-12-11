@@ -17,7 +17,8 @@ ancestor prefix passes the same checks.
 A folder that fails the checks is refused as `fs::Untrusted`: the file, the
 folder, its owner and which rule it broke (`Distrust::Owner`, owned by
 neither root nor you, or `Distrust::Written`, written by others than its
-owner). `lnk` says so as a refusal naming that folder. Inside an
+owner). `lnk` says so as a refusal naming that folder, and for a folder
+written by others the `chmod go-w` that fixes it. Inside an
 unprivileged user namespace, such as a sandbox's own network, `/` is
 owned by the kernel's overflow user, and Link reads no settings there.
 

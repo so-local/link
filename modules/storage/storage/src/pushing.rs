@@ -150,11 +150,24 @@ pub(super) fn push(
         }
     }
     let mut all_same = true;
+    // Each folder's sending a step: Ctrl-C says the push stopped there
+    // and names the same push to type again, which skips what was sent
+    // and checked already.
+    let mut steps = link_format::Steps::new(groups.len());
     for (folder, paths) in &groups {
         heading(out, folder);
         let targets = buckets_for_push(out, &rclone, &mut clouds, &accounts, folder, yes)?;
         apart(&targets, &folders)?;
         let mut manifest = Manifest::open(&folder.id)?;
+        let names: Vec<&str> = targets.iter().map(|c| c.name.as_str()).collect();
+        out.step(
+            &mut steps,
+            phrase!(
+                "Sending {} to {}",
+                Foreign::new(&folder.label()),
+                Foreign::new(&names.join(" and "))
+            ),
+        );
         let result = ops::push(
             &rclone,
             &folder.root,

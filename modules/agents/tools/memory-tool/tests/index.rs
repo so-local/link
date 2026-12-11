@@ -549,8 +549,8 @@ fn list_since_says_what_is_new_changed_and_removed() {
     assert_eq!(before.total, 0);
     assert!(before.removed.unwrap().is_empty());
 
-    // Copied in keeping an old time: new all the same. Edited: changed.
-    // Deleted: removed.
+    // Copied in keeping an old time: there before, as its time says, so
+    // not listed. Edited: changed. Deleted: removed.
     write(
         &root,
         "memory/notes/roses.md",
@@ -574,13 +574,7 @@ fn list_since_says_what_is_new_changed_and_removed() {
         .map(|e| (e.path.as_str(), e.change))
         .collect();
     changes.sort();
-    assert_eq!(
-        changes,
-        [
-            ("memory/notes/garden.md", Some("changed")),
-            ("memory/notes/roses.md", Some("new"))
-        ]
-    );
+    assert_eq!(changes, [("memory/notes/garden.md", Some("changed"))]);
     let removed = listing.removed.unwrap();
     assert_eq!(removed.len(), 1);
     assert_eq!(removed[0].path, "memory/notes/taxes.txt");
@@ -605,6 +599,92 @@ fn list_since_says_what_is_new_changed_and_removed() {
             .any(|e| e.path == "memory/notes/taxes.txt" && e.change == Some("new"))
     );
 }
+
+/// Back-dated after memory first saw them, as `touch -d "5 days ago"`
+/// does: a note's own time says it was there before, so an untouched one
+/// isn't listed, and one edited since is changed, never new.
+#[test]
+fn list_since_trusts_a_time_set_back_after_memory_saw_the_file() {
+    list_since_trusts_a_time_set_back(true);
+}
+
+/// Made and back-dated while memory wasn't looking, as between two of an
+/// agent's runs, after memory had walked the folder: the note's own time
+/// says it was there before all the same.
+#[test]
+fn list_since_trusts_a_time_set_back_before_memory_saw_the_file() {
+    list_since_trusts_a_time_set_back(false);
+}
+
+/// Three notes back-dated five days, memory having read them first or
+/// not, then one added, one changed and one deleted: only those listed
+/// since yesterday, each as what it is.
+fn list_since_trusts_a_time_set_back(saw_first: bool) {
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    let root = folder(if saw_first {
+        "backdated"
+    } else {
+        "backdated-unseen"
+    });
+    let mut index = Index::open(&root, None).unwrap();
+    index.refresh().unwrap();
+    for name in ["budget", "old", "garden"] {
+        write(&root, &format!("memory/{name}.md"), &format!("# {name}\n"));
+    }
+    if saw_first {
+        index.refresh().unwrap();
+    }
+    let day = Duration::from_secs(24 * 60 * 60);
+    let five_days_ago = SystemTime::now() - 5 * day;
+    for name in ["budget", "old", "garden"] {
+        let file = std::fs::File::options()
+            .write(true)
+            .open(root.join(format!("memory/{name}.md")))
+            .unwrap();
+        file.set_modified(five_days_ago).unwrap();
+    }
+    index.refresh().unwrap();
+
+    write(&root, "memory/trip.md", "# Trip\n\nLisbon in March.\n");
+    write(&root, "memory/budget.md", "# budget\n\nRent went up.\n");
+    std::fs::remove_file(root.join("memory/old.md")).unwrap();
+    index.refresh().unwrap();
+
+    let yesterday = (SystemTime::now() - day)
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let listing = index
+        .list(
+            &Filter {
+                since: Some(yesterday),
+                ..Filter::default()
+            },
+            50,
+        )
+        .unwrap();
+    let mut changes: Vec<(&str, Option<&str>)> = listing
+        .documents
+        .iter()
+        .map(|e| (e.path.as_str(), e.change))
+        .collect();
+    changes.sort();
+    assert_eq!(
+        changes,
+        [
+            ("memory/budget.md", Some("changed")),
+            ("memory/trip.md", Some("new"))
+        ]
+    );
+    let removed: Vec<String> = listing
+        .removed
+        .unwrap()
+        .into_iter()
+        .map(|r| r.path)
+        .collect();
+    assert_eq!(removed, ["memory/old.md"]);
+}
+
 #[test]
 fn a_read_stops_at_a_size_and_says_where_to_carry_on() {
     let root = folder("tokens");

@@ -31,6 +31,7 @@ use std::time::Duration;
 
 use anyhow::ensure;
 use link_format::WithinExt;
+use link_sandbox_contract::owner_network::OwnerNetwork;
 use link_secretive::Duplicate;
 use serde::{Deserialize, Serialize};
 
@@ -302,10 +303,17 @@ fn tools_dir(dir: &Path) -> PathBuf {
 /// `tool`'s server, as it's started (by a session or its hub): its
 /// command, in `/`, a folder no sandbox writes, so nothing a sandbox
 /// left where it was added is loaded as its own, with its environment
-/// alone.
-pub fn server(tool: &Tool) -> std::process::Command {
+/// alone, and the owner's network `network` ([`OwnerNetwork`]), as the
+/// start of the sandbox it serves decided it: a tool that fetches, or
+/// opens a sandbox of its own, leaves through the owner's proxy as
+/// everything outside does, the one the owner has now.
+pub fn server(tool: &Tool, network: &OwnerNetwork) -> std::process::Command {
     let mut command = link_secretive::process::command(&tool.argv[0]);
-    command.args(&tool.argv[1..]).current_dir("/").env_clear();
+    command
+        .args(&tool.argv[1..])
+        .current_dir("/")
+        .env_clear()
+        .envs(network.variables());
     // Its environment as you gave it (`--env`), a token among it: the
     // server reads it from there alone.
     for (name, value) in &tool.env {
@@ -503,7 +511,10 @@ mod tests {
             .to_vec();
         let tool = Tool::here("files", argv.clone(), &[], Ask::All, vec![]).unwrap();
         assert_eq!(tool.argv, argv);
-        assert_eq!(server(&tool).get_current_dir(), Some(Path::new("/")));
+        assert_eq!(
+            server(&tool, &OwnerNetwork::here()).get_current_dir(),
+            Some(Path::new("/"))
+        );
         // One saved before tools ran in `/`, with the folder it ran in, is
         // refused, never run there without it.
         let dir = link_test_kit::TempDir::new("tools-cwd");
@@ -514,6 +525,44 @@ mod tests {
         old["cwd"] = "/home/someone/project".into();
         std::fs::write(&file, old.to_string()).unwrap();
         assert!(load(&dir, "files").is_err());
+    }
+
+    /// A secret's value is refused on the command line by the variable's
+    /// name, whatever the secret is for, and the refusal gives the
+    /// no-value form without ever repeating the value; a setting's value
+    /// is taken.
+    #[test]
+    fn env_refuses_a_secrets_value_by_its_name_and_takes_a_settings() {
+        for name in [
+            "GITHUB_TOKEN",
+            "NOTES_TOKEN",
+            "OPENAI_API_KEY",
+            "STRIPE_SECRET",
+            "DB_PASSWORD",
+            "notes_token",
+        ] {
+            let pair = format!("{name}=qa-value-on-the-line");
+            let refused =
+                Tool::here("notes", vec!["x".into()], &[pair], Ask::All, vec![]).expect_err(name);
+            let said = format!("{refused:#}");
+            assert!(said.contains(&format!("--env {name}")), "{name}: {said}");
+            assert!(said.contains("export"), "{name}: {said}");
+            assert!(!said.contains("qa-value-on-the-line"), "{name}: {said}");
+        }
+        for pair in [
+            "AWS_PROFILE=work",
+            "NODE_EXTRA_CA_CERTS=/etc/ca.pem",
+            "TOKENIZERS_PARALLELISM=false",
+        ] {
+            let tool = Tool::here("notes", vec!["x".into()], &[pair.into()], Ask::All, vec![])
+                .unwrap_or_else(|err| panic!("{pair}: {err:#}"));
+            let (name, value) = pair.split_once('=').unwrap();
+            assert_eq!(
+                tool.env.get(name).map(|v| v.expose().clone()),
+                Some(value.into()),
+                "{pair}"
+            );
+        }
     }
 
     #[test]

@@ -231,15 +231,14 @@ its name alone.
 ### Documents in the Background
 
 A PDF or Word document is found by its name at once. Extraction of its
-text follows the indexing that found it, a few documents at a time, so a
-search never waits on a parser, and its words are found once extraction
-finishes.
+text follows the indexing that found it, a few documents at a time, each
+few starting as the last finish, so a search never waits on a parser,
+and its words are found once extraction finishes.
 
 ### What Is Found by Name
 
-A PDF or document with no text to read, such as a scan, or with the
-module not added, is found by its name alone, and a search's reply says
-why. Each result says whether it's a `file` or a `conversation`.
+A PDF or document with no text to read, such as a scan, one locked with a password, or one whose module isn't added, is found by its name alone, and a search's reply says
+why. A `read` of it answers that reason, never the file's contents. Each result says whether it's a `file` or a `conversation`.
 
 ### Kept Off the Agent's Folder
 

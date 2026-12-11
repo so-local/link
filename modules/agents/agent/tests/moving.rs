@@ -14,11 +14,13 @@ mod finding;
 mod harnesses;
 mod holding;
 mod hosted;
+mod made_on_a_box;
 mod members;
 mod recovering;
 mod switching;
 mod teams_on_boxes;
 mod to_a_box;
+mod tool_secrets;
 mod trust;
 
 /// The agent's ID in these tests.
@@ -149,6 +151,8 @@ case "$1 $2 $3" in
     # A lost box is gone from the list.
     b1='{{"name": "b1", "account": "aws", "state": "running", "created": 3}}, '
     [ -e '{root}/lost-b1' ] && b1=''
+    # Deleted in its cloud's console: listed as its cloud says, gone.
+    [ -e '{root}/gone-b1' ] && b1='{{"name": "b1", "account": "aws", "state": "gone", "created": 3}}, '
     echo '['"$b1"'{{"name": "b2", "account": "gcp", "state": "stopped", "resource": "box:p8r2c4n6w0zt", "created": 2}}, {{"name": "old", "account": "gcp", "state": "running", "created": 1}}'"$new"']' ;;
   # No box here is a managed VM guest: each keeps its own networking.
   # A box made with lnk alone has no box module to ask.
@@ -165,8 +169,14 @@ case "$1 $2 $3" in
   "box delete "*) echo "$*" >> '{root}/deleted' ;;
   "box run b1"|"box run azure-1"|"box run c1"|"box run aws-2")
     echo "$*" >> '{root}/ran-there'
+    # A box's lnk runs over SSH, which carries none of this shell's
+    # variables, a provider's key among them, nor the secrets lnk hands
+    # its own programs on a pipe.
+    unset ANTHROPIC_API_KEY OPENAI_API_KEY OPENROUTER_API_KEY LNK_SECRETS_FD
     # b1 lost, or there but not answering (dark).
     [ "$3" = b1 ] && {{ [ -e '{root}/lost-b1' ] || [ -e '{root}/dark-b1' ]; }} && exit 255
+    # Gone: lnk box run refuses, saying so.
+    [ "$3" = b1 ] && [ -e '{root}/gone-b1' ] && {{ echo "Couldn't reach b1: its cloud no longer has it." >&2; exit 2; }}
     shift 4
     case "$1 $2" in
       # Ctrl-C, as the box is made ready.
@@ -189,6 +199,8 @@ case "$1 $2 $3" in
          # A box whose lnk agent left fails there.
          case "$*" in *" left --"*) [ -e '{root}/never-leaves-b1' ] && exit 1 ;; esac
          # The move killed in its copy, or once the agent is paused.
+         # Killed while it pauses the agent on the box, for a move home.
+         case "$*" in *" pause --move "*) [ -e '{root}/kill-at-pause' ] && {{ kill -KILL $PPID; exit 1; }} ;; esac
          case "$*" in *"receive --no-start --phase copy"*) [ -e '{root}/kill-at-copy' ] && {{ kill -KILL $PPID; exit 1; }} ;; esac
          case "$*" in *"receive --no-start --phase switch"*)
            # What changes between the copy and the switch.
@@ -199,7 +211,7 @@ case "$1 $2 $3" in
            # The network dropped once the switch landed there.
            [ -e '{root}/drop-after-switch' ] && {{ rm '{root}/drop-after-switch'; HOME='{there}' XDG_RUNTIME_DIR='{runtimes}/there' HOME_NAME=there LNK_TEST_MACHINE_KIND='{there}/kind.toml' '{harness}' "$@"; : > '{root}/dark-b1'; exit 255; }} ;; esac
          # The box stops answering once the agent started there.
-         case "$*" in "-a main start"*) [ -e '{root}/dark-after-start' ] && {{ HOME='{there}' XDG_RUNTIME_DIR='{runtimes}/there' HOME_NAME=there LNK_TEST_MACHINE_KIND='{there}/kind.toml' '{harness}' "$@"; : > '{root}/dark-b1'; exit 0; }} ;; esac
+         case "$*" in "-a main@here start"*) [ -e '{root}/dark-after-start' ] && {{ HOME='{there}' XDG_RUNTIME_DIR='{runtimes}/there' HOME_NAME=there LNK_TEST_MACHINE_KIND='{there}/kind.toml' '{harness}' "$@"; : > '{root}/dark-b1'; exit 0; }} ;; esac
          # A team's own switch the box refuses, or the move killed as it starts.
          # Ctrl-C, as the team's copy reaches the box.
          case "$*" in "team receive"*"--phase copy"*) [ -e '{root}/stop-at-team-copy' ] && {{ rm '{root}/stop-at-team-copy'; kill -INT $PPID; }} ;; esac
@@ -221,6 +233,16 @@ case "$1 $2 $3" in
     # Services don't run in tests: an agent whose systemd unit is written
     # here (its start ran) counts as running, as systemd would say.
     case "$*" in
+      # This computer's lnk agent left, the move's last step: it fails, or
+      # the move is killed just as it lands, once this computer's copy has
+      # left, before the move hears it did.
+      *" left --"*)
+        [ -e '{root}/never-leaves-here' ] && exit 1
+        if [ -e '{root}/kill-after-left' ]; then
+          HOME='{here}' XDG_RUNTIME_DIR='{runtimes}/here' HOME_NAME=here '{harness}' "$@"
+          kill -KILL $PPID; exit 1
+        fi
+        HOME='{here}' XDG_RUNTIME_DIR='{runtimes}/here' HOME_NAME=here exec '{harness}' "$@" ;;
       *"show --json"*)
         # Where it went, it never answers as running.
         [ -e '{root}/never-answers' ] && exit 1
@@ -230,13 +252,17 @@ case "$1 $2 $3" in
   "storage push"*) echo "$*" >> '{root}/pushed' ;;
   "storage list --json") [ -e '{root}/no-clouds' ] && echo '[]' || exit 1 ;;
   "storage export --owner") echo '{{"password": "OBSCURED", "buckets": {{"aws": {{"name": "local-link-k3v9q2x7m1ab", "resource": "bucket:b1u2c3k4e5t6"}}}}}}' ;;
-  "storage keys --owner") echo '{{"aws": {{"bucket": "local-link-k3v9q2x7m1ab", "credential": {{"type": "s3"}}}}}}' ;;
+  "storage keys --owner") [ -e '{root}/no-keys' ] && {{ echo 'There is no credential for local-link-k3v9q2x7m1ab in aws.' >&2; echo '{{}}'; exit 0; }}; echo '{{"aws": {{"bucket": "local-link-k3v9q2x7m1ab", "credential": {{"type": "s3"}}}}}}' ;;
   "storage adopt --owner") cat > '{root}/adopted-'"$HOME_NAME" ;;
   "storage leave --owner"|"storage revoke --owner") echo "$*" >> '{root}/buckets' ;;
   "storage restore --owner")
+    # Storage pulls only into a folder the agent module lists: the agent
+    # is here by its ID before its files come.
+    grep -q '{ID}' '{here}/.lnk/safe/agents/main/identity.toml' 2>/dev/null || {{ echo "$6 is in none of Link's folders" >&2; exit 1; }}
     IFS= read -r password; printf '%s\n' "$password" > '{root}/restored-with'
     echo "$*" > '{root}/restored'
-    mkdir -p "$6/Backups" && cp '{root}/backup.tar' "$6/Backups/heron.tar" && cp '{root}/backup.tar' "$6/Backups/box.tar" && echo pulled > "$6/notes.txt" && {{ [ ! -f '{root}/own.tar' ] || cp '{root}/own.tar' "$6/Backups/Agent.tar"; }} && {{ [ ! -f '{root}/data.tar' ] || cp '{root}/data.tar' "$6/Backups/Data.tar"; }}
+    # Its files, and its last backup unless only its files were pushed.
+    mkdir -p "$6" && echo pulled > "$6/notes.txt" && {{ [ -e '{root}/files-only' ] || {{ mkdir -p "$6/Backups" && cp '{root}/backup.tar' "$6/Backups/heron.tar" && cp '{root}/backup.tar' "$6/Backups/box.tar" && {{ [ ! -f '{root}/own.tar' ] || cp '{root}/own.tar' "$6/Backups/Agent.tar"; }} && {{ [ ! -f '{root}/data.tar' ] || cp '{root}/data.tar' "$6/Backups/Data.tar"; }}; }}; }}
     echo '{{"owner": "agent:{ID}", "buckets": {{"aws": "local-link-k3v9q2x7m1ab"}}}}' ;;
   "storage find --owner") echo '[{{"cloud": "aws", "bucket": "local-link-k3v9q2x7m1ab", "place": "eu-west-1", "owner": "agent:{ID}", "name": "main"}}]' ;;
   "storage pull --replace")

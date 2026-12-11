@@ -55,7 +55,7 @@ impl World {
   "cloud env acct --json") echo '{"name": "acct", "kind": "fake", "place": "moon-1", "env": {"FAKE_KEY": "k"}}' ;;
   "cloud env awsacct --json") echo '{"name": "awsacct", "kind": "aws", "place": "moon-1", "env": {}}' ;;
   "cloud list --json") echo '[{"name": "acct", "kind": "fake"}]' ;;
-  "module list --json") echo '[{"name": "login", "installed": true, "answers": ["lnk.account"]}, {"name": "access", "installed": true}, {"name": "holder", "installed": true, "answers": ["box.removed"]}]' ;;
+  "module list --json") echo '[{"name": "login", "installed": true, "answers": ["lnk.account"]}, {"name": "access", "installed": true}, {"name": "holder", "installed": true, "answers": ["box.held", "box.removed"]}]' ;;
   # What this machine grants a box: the exact arguments, logged.
   "access machine add --json --name "*)
     echo "$*" >> "$HOME/access.log"
@@ -77,11 +77,16 @@ esac"#,
         );
         // A module that gave boxes something: asked what it takes back
         // once one is deleted, it logs the question and says what stays
-        // while `holder-keeps` is there.
+        // while `holder-keeps` is there; asked before, what lives only
+        // on it while `holder-lives` is there.
         script(
             &bin.join("lnk-holder"),
             &format!(
                 r#"case "$*" in
+  "--link-answer box.held") cat > /dev/null
+    if [ -e "$(dirname "$0")/../holder-lives" ]; then
+      echo '{{"protocol": 1, "answer": {{"lives": ["Your agent main lives on b1: lnk agent move here --agent main brings it home first."]}}}}'
+    else echo '{{"protocol": 1, "answer": {{"lives": []}}}}'; fi ;;
   "--link-answer box.removed") cat >> {removed}; echo >> {removed}
     if [ -e "$(dirname "$0")/../holder-keeps" ]; then
       echo '{{"protocol": 1, "answer": {{"stays": ["The key b1 had may still work."]}}}}'
@@ -130,6 +135,8 @@ esac"#,
             &format!(
                 r#"[ "$1" = -G ] && exit 0
 echo "$*" >> {ssh}
+# A box its cloud deleted: nothing gets in.
+[ -f {dir}/dark ] && exit 255
 destination=''
 for argument do
   case "$argument" in ubuntu@*) destination=$argument; break ;; esac

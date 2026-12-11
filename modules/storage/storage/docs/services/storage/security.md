@@ -208,6 +208,16 @@ of checksums:
 lnk storage push photos/2019 --recheck --replace -- --ignore-times
 ```
 
+### A copy changed behind Link's back
+
+Each check that proves a copy keeps how its cloud lists that copy: its
+modification time, and its checksum where the listing holds one without
+reading the file. A copy written again since, by anyone, lists
+otherwise. `lnk storage list --tree --refresh` then marks it `≠`, and
+`pull` never brings it back as good. `pull --replace` takes it as it
+is, as you choose. A copy written again with its listed time and
+checksum set back to the old ones goes unseen until `clean` reads it.
+
 ### What no check protects against
 
 A cloud losing data later, a closed cloud account, lost keys or a lost

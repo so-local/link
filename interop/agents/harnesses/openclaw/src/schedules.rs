@@ -10,6 +10,8 @@ use serde_json::Value;
 use std::path::Path;
 
 const ADAPTER: &str = "openclaw";
+/// The install's own agent, whose a job naming no agent is.
+const OWN: &str = "main";
 pub(crate) const JOBS: &str = "cron/jobs.json";
 const ARCHIVE: &str = ".lnk/schedule-imports";
 pub(crate) const EMPTY: &[u8] = br#"{"version":1,"jobs":[]}"#;
@@ -19,10 +21,14 @@ pub fn clear_root(home: &Path, revision: &str) -> anyhow::Result<()> {
 }
 
 pub fn export(home: &Path) -> anyhow::Result<Schedules> {
-    export_root(&home.join(".openclaw"))
+    export_root(&home.join(".openclaw"), None)
 }
 
-pub fn export_root(home: &Path) -> anyhow::Result<Schedules> {
+/// The jobs of native agent `agent` (else the install's own, `main`) in
+/// state folder `home`: every agent of an install shares its jobs file,
+/// and a job of another agent is that agent's to carry.
+pub fn export_root(home: &Path, agent: Option<&str>) -> anyhow::Result<Schedules> {
+    let agent = agent.unwrap_or(OWN);
     let Some(bytes) = source::read(&home.join(JOBS))? else {
         return Ok(Schedules::default());
     };
@@ -34,6 +40,9 @@ pub fn export_root(home: &Path) -> anyhow::Result<Schedules> {
     };
     let mut ids = std::collections::BTreeSet::new();
     for (index, job) in jobs.iter().enumerate() {
+        if job["agentId"].as_str().unwrap_or(OWN) != agent {
+            continue;
+        }
         let id = job["id"].as_str().filter(|s| !s.is_empty());
         ensure!(
             id.is_none_or(|id| ids.insert(id)),
@@ -126,10 +135,6 @@ fn convert(_home: &Path, job: &Value) -> anyhow::Result<Schedule> {
     ] {
         ensure!(job[key].is_null(), "{key} has native execution semantics");
     }
-    ensure!(
-        job["agentId"].as_str().is_none_or(|agent| agent == "main"),
-        "job belongs to another native agent"
-    );
     let payload = &job["payload"];
     let message = match payload["kind"].as_str() {
         Some("agentTurn") => {

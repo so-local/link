@@ -154,16 +154,18 @@ never trusts it alone. At each call it asks the modules that keep agents
 `sandbox.grants` (`link_sandbox_client::grants`, `{"agent", "sandbox"}`,
 answered `{"agent": {"tools", "browser"?}}` or `"not_mine"`) what the
 agent the call is proved as may reach now, and a call reaches only what
-both say. A tool or a page's host taken back since is refused. A
+both say. A tool or a page's host taken back since is refused. A keeper
+reads no secret to answer, so a busy secrets' keeper never holds a call up. A
 person's own run, bound as `run-<name>`, reaches what its routes say.
 
 ### A keeper that doesn't answer
 
 An agent no module answers for, or whose keeper fails to answer,
-reaches nothing. Its `mcp` call is refused with that reason in the
-keeper's own words, such as a module built from other sources than the
-bridge, and the steps that help: [`lnk upgrade`](../../../../../../../../../../docs/more/modules/guide.md#upgrade) for a module from
-another build, [`lnk agent restart`](../../../../../../../../../agents/agent/docs/agents/start/README.md#stop-and-restart) for a keeper that didn't answer.
+reaches nothing. Its `mcp` call is refused with that reason alone, in
+the keeper's own words, which name the step that helps, such as a
+module built from other sources than the bridge, which says how to
+build them together. The refusal adds no step of its own, so an agent
+never reads advice meant for another cause.
 Only a tool its keeper didn't grant is refused as one the sandbox isn't
 granted now.
 

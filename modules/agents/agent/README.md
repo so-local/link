@@ -12,7 +12,7 @@ connections, tools, and stores the agent uses.
 
 - [Agents](docs/agents/README.md): An agent is an AI that gets things done for you
   - [What Are Agents](docs/agents/agent.md): An agent is an AI that gets things done for you
-  - [Start Your Agent](docs/agents/start/README.md): Your first `lnk agent start` creates Starter, an agent that answers what Local Link can do
+  - [Start Your Agent](docs/agents/start/README.md): Your first `lnk agent start` creates Start Me, an agent that answers what Local Link can do
   - [Talk to Your Agent](docs/agents/chat/README.md): Talk to your running agent in a terminal, send a message from a script, or text your agent from your phone
   - [Share Your Agent](docs/agents/share/README.md): People share agents the way they share open-source code: start from one someone made, make it your own, and pass it on to your friends or publish it for everyone
   - [Create a Team](docs/agents/team/README.md): A team splits a job by purpose

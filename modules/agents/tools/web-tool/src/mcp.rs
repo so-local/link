@@ -230,7 +230,7 @@ struct Asked {
 /// The spec's `[tool.web]`, as the harness sent it in `meta`
 /// (`link.local/spec`), read as the spec's own type: its `fetch`, else
 /// `fetch-bytes`, kept from `fetch-least-bytes` to `fetch-max-bytes`, and
-/// its `hosts`. A call that sends none is refused: it fails closed.
+/// its `hosts`, none for `*`. A call that sends none is refused: it fails closed.
 fn asked(meta: Option<&Value>) -> Result<Asked> {
     let limits = crate::limits();
     // No spec, no fetch: the tool serves every agent on this machine, and
@@ -254,10 +254,11 @@ fn asked(meta: Option<&Value>) -> Result<Asked> {
                 .clamp(limits.fetch_least_bytes, limits.fetch_max_bytes)
         }
     };
-    Ok(Asked {
-        most,
-        hosts: own.hosts,
-    })
+    // `*` alone is every public host, as none named is.
+    let hosts = own
+        .hosts
+        .filter(|hosts| !hosts.iter().any(|host| host == "*"));
+    Ok(Asked { most, hosts })
 }
 
 fn fetch(web: &Web, arguments: &Value, asked: &Asked) -> Result<(String, Value)> {
@@ -533,6 +534,8 @@ mod tests {
         assert!(asked(None).is_err());
         assert!(asked(Some(&json!({}))).is_err());
         assert_eq!(asked(Some(&json!({SPEC_META: {}}))).unwrap().hosts, None);
+        let every = json!({SPEC_META: {"hosts": ["*"]}});
+        assert_eq!(asked(Some(&every)).unwrap().hosts, None);
         let meta = json!({SPEC_META: {"hosts": ["docs.rs", "*.example.org"]}});
         assert_eq!(
             asked(Some(&meta)).unwrap().hosts.unwrap(),

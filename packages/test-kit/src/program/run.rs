@@ -41,6 +41,7 @@ pub struct Options {
     show_output: bool,
     nocapture: bool,
     quiet: bool,
+    report_time: bool,
     threads: Option<usize>,
 }
 
@@ -76,6 +77,7 @@ impl Options {
                 "--show-output" => options.show_output = true,
                 "--nocapture" | "--no-capture" => options.nocapture = true,
                 "-q" | "--quiet" => options.quiet = true,
+                "--report-time" => options.report_time = true,
                 "--skip" => options.skip.push(value()?),
                 "--test-threads" => {
                     let given = value()?;
@@ -94,6 +96,11 @@ impl Options {
                     other => return Err(format!("a system test program has no --format {other}")),
                 },
                 "--color" => {
+                    value()?;
+                }
+                // libtest's gate for `--report-time`, which this runner reads
+                // without one.
+                "-Z" => {
                     value()?;
                 }
                 flag if flag.starts_with('-') => {
@@ -239,6 +246,8 @@ struct Outcome {
     /// Why the runner failed it, past what the test said, such as its
     /// deadline.
     note: Option<String>,
+    /// How long its process ran.
+    seconds: f64,
 }
 
 /// Runs `queue` on `threads` workers, printing each test's line as it
@@ -273,7 +282,12 @@ fn run_all(
     let mut outcomes = Vec::with_capacity(total);
     for outcome in ended {
         let verdict = if outcome.passed { "ok" } else { "FAILED" };
-        line(&mut out, options, &outcome.name, verdict);
+        let verdict = if options.report_time {
+            format!("{verdict} <{:.3}s>", outcome.seconds)
+        } else {
+            verdict.to_string()
+        };
+        line(&mut out, options, &outcome.name, &verdict);
         if options.nocapture {
             let _ = write!(out, "{}", outcome.said);
         }
@@ -297,12 +311,14 @@ fn run_all(
 /// Runs `name` in a process of its own and ends whatever it started.
 fn one(program: &Path, name: &str) -> Outcome {
     let settings = settings();
+    let began = Instant::now();
     let home = crate::TempDir::short_out_of_tmp("t");
     let failed = |note: String| Outcome {
         name: name.to_string(),
         passed: false,
         said: String::new(),
         note: Some(note),
+        seconds: 0.0,
     };
     let runtime = crate::env::made_runtime(home.path());
     let (mut reader, writer) = match std::io::pipe() {
@@ -397,6 +413,7 @@ fn one(program: &Path, name: &str) -> Outcome {
         passed,
         said,
         note,
+        seconds: began.elapsed().as_secs_f64(),
     }
 }
 
@@ -498,9 +515,9 @@ fn itself(program: &Path) -> std::process::Command {
 /// libtest's line for a test's verdict, or its one character when quiet.
 fn line(out: &mut impl Write, options: &Options, name: &str, verdict: &str) {
     if options.quiet {
-        let mark = match verdict {
-            "ok" => ".",
-            "ignored" => "i",
+        let mark = match verdict.split(' ').next() {
+            Some("ok") => ".",
+            Some("ignored") => "i",
             _ => "F",
         };
         let _ = write!(out, "{mark}");
@@ -582,6 +599,13 @@ mod tests {
         assert!(options.exact);
         assert_eq!(options.threads, Some(4));
         assert!(parse(&["--format", "terse"]).unwrap().quiet);
+    }
+
+    #[test]
+    fn a_report_time_flag_is_read_as_libtest_reads_it() {
+        let options = parse(&["-Z", "unstable-options", "--report-time"]).unwrap();
+        assert!(options.report_time);
+        assert!(!parse(&[]).unwrap().report_time);
     }
 
     #[test]

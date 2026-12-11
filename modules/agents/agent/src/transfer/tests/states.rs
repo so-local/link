@@ -517,3 +517,59 @@ fn a_state_moves_without_its_install() {
     assert!(!from.join(".fake/memory").exists());
     assert!(!to.join("other").exists());
 }
+
+/// A move reads an agent's jobs where its scheduler keeps them, and lands
+/// them where the scheduler at the other end reads them: the scheduler's
+/// folder (`folder.of(Schedule)`) is its own file store, its jobs under
+/// that folder's `schedule/`. Read from the agent's data, as before, a
+/// move carried no job, and `lnk agent cron list` on the box said none.
+#[test]
+fn a_move_carries_the_jobs_where_the_scheduler_keeps_them() {
+    use link_store_contract::storage::Collection;
+    use link_store_contract::store::{Agent, Job, Place, Store, file::Folder};
+    let dir = temp("schedule-folder");
+    let folder = link_agent_contract::folder::Folder {
+        home: dir.path().join("agent/home"),
+        agent: dir.path().join("agent"),
+        data: dir.path().join("data"),
+    };
+    // Kept as `lnk-scheduler-tool --state <folder.of(Schedule)>` keeps it.
+    let state = folder.of(Collection::Schedule);
+    let scheduler = Agent {
+        id: "scheduler".into(),
+        owner: "scheduler@local".into(),
+    };
+    let job = Job {
+        id: "aaaaaaaaaaa1".into(),
+        spec: serde_json::json!({"cron": "0 8 * * *", "zone": "Europe/Lisbon"}),
+        due: 1_790_000_000,
+    };
+    Folder::at(&state, &state, &scheduler.id)
+        .unwrap()
+        .job_put(&scheduler, Place::Waiting, &job)
+        .unwrap();
+    let agent = Agent {
+        id: "agent-1".into(),
+        owner: "owner@local".into(),
+    };
+    let moved = super::super::stores::on_file(&folder, Collection::Schedule, &agent.id).unwrap();
+    assert_eq!(
+        moved.job_list(&agent, Place::Waiting).unwrap(),
+        std::slice::from_ref(&job)
+    );
+
+    // What a move lands, the scheduler there reads.
+    let there = temp("schedule-folder-there");
+    let folder = link_agent_contract::folder::Folder {
+        home: there.path().join("agent/home"),
+        agent: there.path().join("agent"),
+        data: there.path().join("data"),
+    };
+    super::super::stores::on_file(&folder, Collection::Schedule, &agent.id)
+        .unwrap()
+        .job_put(&agent, Place::Waiting, &job)
+        .unwrap();
+    let state = folder.of(Collection::Schedule);
+    let read = Folder::at(&state, &state, &scheduler.id).unwrap();
+    assert_eq!(read.job_list(&scheduler, Place::Waiting).unwrap(), [job]);
+}

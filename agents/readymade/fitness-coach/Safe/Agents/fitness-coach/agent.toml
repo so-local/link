@@ -5,6 +5,12 @@
 # defaults, where every tool is off, is set here.
 schema = 1
 
+# It thinks with Claude Haiku 5.5, Anthropic's current Haiku: logging and planning by fixed files fits a quick model.
+# lnk agent model set changes it.
+[behavior.model]
+default = "anthropic/claude-haiku-5-5"
+
+
 [behavior.tool.file]
 # Reads, writes, replaces and finds in its files folder: how it keeps
 # the logs, plans and profile described in home/README.md.

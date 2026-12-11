@@ -284,7 +284,7 @@ fn read(
 
 /// Who a message from `from` is from, for the model: never the owner. A
 /// person in a shared chat by `name`, as their connection gives it, and
-/// their connection.
+/// their connection; a teammate by `name`, its name on the team.
 pub fn speaker(from: &str, name: Option<&str>) -> String {
     if let Ok(member) = from.parse::<link_agent_identity::access::ChatMember>() {
         let connection = crate::prompt::title(member.connection());
@@ -299,7 +299,14 @@ pub fn speaker(from: &str, name: Option<&str>) -> String {
     match from.split_once(':') {
         Some(("schedule", id)) => format!("a message you scheduled ({id}), not from your owner"),
         Some(("task", id)) => format!("from your subagent {id}, not your owner"),
-        Some(("agent", id)) => format!("from agent {id}, not your owner"),
+        // A teammate by its name on the team, the name a reply goes to.
+        Some(("agent", id)) => match name {
+            Some(name) => format!(
+                "from your teammate {}, not your owner",
+                link_format::clean(name)
+            ),
+            None => format!("from agent {id}, not your owner"),
+        },
         Some(("run", id)) => format!("from your background command {id}, not your owner"),
         Some(("webhook", name)) => {
             format!("a post to your webhook {name}, a stranger's, not your owner")

@@ -44,6 +44,9 @@
 # 0 when it installed lnk, 1 when something failed, 2 for a wrong command
 # line, 3 when a check refused the release, and 130 for Ctrl-C.
 set -eu
+# What it makes is written by you alone, whatever your shell's umask (a
+# group-writable ~/.lnk is one lnk refuses to read its settings through).
+umask 022
 
 # --- Settings ----------------------------------------------------------------
 

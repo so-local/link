@@ -140,6 +140,48 @@ fn a_box_is_reached_through_its_clouds_tunnel() {
     );
 }
 
+/// A box deleted in its cloud's console, behind Link's back: the run that
+/// can't get in asks its cloud, says in one line that the box is gone,
+/// and keeps it as gone, so the next run says so without trying SSH.
+#[test]
+fn a_box_its_cloud_deleted_says_so_once_ssh_cant_reach_it() {
+    let Some(world) = World::new("gone", true) else {
+        return;
+    };
+    let b1: Vec<_> = "box create --cloud acct --name b1 --yes --lnk.login=false"
+        .split(' ')
+        .collect();
+    world.lnk_box(&b1);
+    std::fs::write(world.dir.join("dark"), "").unwrap();
+    std::fs::write(world.dir.join("state.json"), r#"{"state": "gone"}"#).unwrap();
+    let run = ["box", "run", "b1", "--", "--version"];
+    let said = |output: &std::process::Output| {
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    };
+    let first = world.lnk_box_fails(&run);
+    let text = said(&first);
+    assert!(text.contains("its cloud no longer has it"), "{text}");
+    assert!(text.contains("lnk box delete b1"), "{text}");
+    assert_eq!(first.status.code(), Some(2), "{text}");
+    let tried = world.read("ssh.log").lines().count();
+    let again = said(&world.lnk_box_fails(&run));
+    assert!(again.contains("its cloud no longer has it"), "{again}");
+    assert_eq!(
+        world.read("ssh.log").lines().count(),
+        tried,
+        "SSH tried again"
+    );
+    let listed = said(&world.lnk_box(&["box", "list", "--here", "--json"]));
+    assert!(
+        listed.contains(r#""state":"gone""#) || listed.contains(r#""state": "gone""#),
+        "{listed}"
+    );
+}
+
 /// A box whose address changed (restarted from the cloud's console, or
 /// another computer) is still checked against the keys it had: they're
 /// kept under its name, not its address. Keys kept under an address

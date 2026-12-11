@@ -238,10 +238,27 @@ fn retained_child_messages_preserve_the_target_and_owner_hold_across_restart() {
 #[test]
 fn tool_timer_occurrences_are_isolated_and_definition_pause_preserves_the_job() {
     let w = world();
+    // A one-time reminder fires once, in the owner's chat that made it.
+    let once = call(
+        &w,
+        "schedule",
+        serde_json::json!({"prompt":"Stretch", "cron":"0 0 2 1 *", "recurring":false}),
+    );
+    let reminder = w
+        .tool
+        .store
+        .get(once["structuredContent"]["id"].as_str().unwrap())
+        .unwrap();
+    assert!(reminder.occurrence.is_some());
+    let fired = reminder.firing();
+    assert_eq!(fired.thread, "link:main");
+    assert_eq!(fired.occurrence, None);
+    assert_eq!(fired.answer, reminder.answer);
+    // A recurring one's firings each run apart, answering the owner's chat.
     let response = call(
         &w,
         "schedule",
-        serde_json::json!({"prompt":"Daily briefing", "cron":"0 0 1 1 *", "recurring":false}),
+        serde_json::json!({"prompt":"Daily briefing", "cron":"0 0 1 1 *"}),
     );
     let id = response["structuredContent"]["id"].as_str().unwrap();
     let job = w.tool.store.get(id).unwrap();

@@ -105,8 +105,8 @@ mod needs;
 mod settings;
 pub use needs::{MAX_RISK_NAME, MAX_WHY, Need, Needs, Risk, Why, is_risk_name};
 pub use settings::{
-    Discord, Environment, FIRST_CONNECTIONS, Model, NOT_CONNECTIONS, Runtime, Settings, Signal,
-    Slack, TeamPlace, Teammate, Telegram, default_model,
+    Discord, Environment, FIRST_CONNECTIONS, Model, NOT_CONNECTIONS, Runtime, SealedSecret,
+    Settings, Signal, Slack, TeamPlace, Teammate, Telegram, default_model,
 };
 
 /// The harness protocol, as `harness/protocol.toml` declares it: the
@@ -320,6 +320,14 @@ pub struct Contract {
     /// copy keeps them until the harness's own configure takes them out.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub forget: bool,
+    /// Whether it answers `lnk-<name> secrets <home>`: the variables a
+    /// store of its own keeps in an install's home, beside its `secrets`
+    /// traces, which Link reads itself ([`traces::Stored`]). Link runs
+    /// it, bringing an install in, so each becomes Link's as a `.env`'s
+    /// would, and takes each out of its copy with `forget`. No: it keeps
+    /// no secret outside its `secrets` traces.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stored: bool,
     /// Whether it answers `lnk-<name> native <home>`, installing its own
     /// program and service for a home outside Link, which `lnk agent
     /// migrate --to <name>` writes from the agent's home, leaving out
@@ -327,6 +335,12 @@ pub struct Contract {
     /// for its own install.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native: Option<traces::Native>,
+    /// Where it works inside its home, when not in the agent's files
+    /// folder ([`traces::Workspace`]): a switch away from it brings the
+    /// owner's files there into that folder. None: it works in the
+    /// agent's files folder, or keeps none of the owner's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<traces::Workspace>,
     /// The features it honors, each how ([`features::Honors`]). None,
     /// from an adapter before the list: what its flags imply
     /// ([`Contract::honors`]).
@@ -774,9 +788,19 @@ fn verify(name: &str, expected: &str, bytes: &[u8]) -> anyhow::Result<()> {
 pub fn run(command: &mut std::process::Command) -> anyhow::Result<()> {
     let status = command
         .status()
-        .map_err(|err| anyhow::anyhow!("running {command:?}: {err}"))?;
-    anyhow::ensure!(status.success(), "{command:?} failed ({status})");
+        .map_err(|err| anyhow::anyhow!("running {}: {err}", named(command)))?;
+    anyhow::ensure!(status.success(), "{} failed ({status})", named(command));
     Ok(())
+}
+
+/// `command` as a person reads it in an error: its program and arguments,
+/// never its environment, which may hold a secret and runs to kilobytes.
+pub fn named(command: &std::process::Command) -> String {
+    std::iter::once(command.get_program())
+        .chain(command.get_args())
+        .map(|word| word.to_string_lossy())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Runs `command` without showing its output, unless it fails: then the
@@ -784,13 +808,13 @@ pub fn run(command: &mut std::process::Command) -> anyhow::Result<()> {
 pub fn run_quiet(command: &mut std::process::Command) -> anyhow::Result<()> {
     let output = command
         .output()
-        .map_err(|err| anyhow::anyhow!("running {command:?}: {err}"))?;
+        .map_err(|err| anyhow::anyhow!("running {}: {err}", named(command)))?;
     if !output.status.success() {
         use std::io::Write;
         let mut passed = link_format::streams::passed(link_format::streams::Stream::Err);
         let _ = passed.write_all(&output.stdout);
         let _ = passed.write_all(&output.stderr);
-        anyhow::bail!("{command:?} failed ({})", output.status);
+        anyhow::bail!("{} failed ({})", named(command), output.status);
     }
     Ok(())
 }

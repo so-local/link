@@ -47,7 +47,7 @@ pub(crate) fn fields(
         .row("Kept in", Path::new(settings.box_of(settings.harness())))
         .row("Files", Path::new(settings.files()));
     fields = machine_row(fields, machine);
-    Ok(sandbox_rows(fields, settings, |fields| {
+    Ok(sandbox_rows(fields, settings, machine, |fields| {
         fields
             .row(
                 "Sandbox file",
@@ -296,9 +296,12 @@ pub(crate) fn phone_rows(mut fields: Fields, settings: &Settings) -> Fields {
 
 /// Whether its sandbox is on, `grants`' rows, what's beyond Link's
 /// defaults, its network and, on a Mac, whether it keeps it awake.
+/// `machine`: the one it runs on, as the computer asking says; none, this
+/// one.
 pub(crate) fn sandbox_rows(
     mut fields: Fields,
     settings: &Settings,
+    machine: Option<&str>,
     grants: impl FnOnce(Fields) -> Fields,
 ) -> Fields {
     let name = settings.harness();
@@ -337,7 +340,8 @@ pub(crate) fn sandbox_rows(
                 .to_string()
         }
         Some(upstream) if upstream == "direct" => {
-            format!("through its proxy, from this machine{only}")
+            let from = machine.unwrap_or("this machine");
+            format!("through its proxy, from {from}{only}")
         }
         Some(upstream) => {
             format!("only through its proxy, to {upstream}{only}")

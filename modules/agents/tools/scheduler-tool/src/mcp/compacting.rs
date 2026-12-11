@@ -46,6 +46,7 @@ pub(super) fn job(made: &Made, arguments: &Value, at: u64) -> anyhow::Result<Job
         answer: AnswerTo::Nowhere,
         due: at.saturating_add(after),
         cron: None,
+        zone: None,
         hops: 0,
         created: at,
         tries: 0,

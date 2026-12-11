@@ -421,9 +421,9 @@ is their public page, checked against the list.
 A question is asked on the terminal, its prompt in bold: text, a
 hidden answer, yes or no, a choice by number, or a code typed back.
 Its variable answers it without a terminal, a hidden answer's read as
-a secret, so it still answers once taken out of the environment. With no terminal, or with
-`--json`, it's never asked: a report says how to answer it on the
-command line instead.
+a secret, so it still answers once taken out of the environment. With
+no terminal, or with `--json`, it's never asked: a report's headline
+names the question and the variable or flag that answers it instead.
 
 ### What Enter means
 
@@ -468,7 +468,7 @@ ends a silent command can tell a long wait from a hung one.
 
 ### Ctrl-C
 
-Ctrl-C during a counted flow ends the step it stopped at, never the person's terminal alone. The command prints `Stopped at step 2 of 3: Pulling qwen3:8b.` with a Next to start again, writes no record, and exits 130. Each step arms this, a finished command disarms it, and outside a flow Ctrl-C is the system's own.
+Ctrl-C during a counted flow ends the step it stopped at. The command prints `Stopped at step 2 of 3: Pulling qwen3:8b.` with a Next to start again, writes no record, and exits 130. A stop (SIGTERM) or a hang-up (SIGHUP, a closed terminal) says the same and exits 143 or 129. Each step arms this, `Steps::resumed` carries on a stopped flow, and a finished command or `Out::flow_over` disarms it. Outside a flow each signal is the system's own, and one the process started ignoring stays ignored.
 
 #### Work That Undoes Itself
 

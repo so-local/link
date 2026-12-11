@@ -59,9 +59,22 @@ conversations into its own session database. OpenClaw and DeepSeek keep
 the complete history beside their own sessions and send the latest of it
 with your next message. OpenClaw doesn't take tool server definitions
 from another harness. DeepSeek has no native memory, so the agent's
-memory stays in its files.
+memory stays in its files. DeepSeek takes tool servers only from Local
+Link, so its own install leaves them with the agent under Local Link.
 
 #### Know What Stays Behind
+
+A move out leaves some state with the agent under Local Link, and the
+plan names each part before anything is done.
+
+#### Conversations a Harness Never Held
+
+Going out to OpenClaw's or DeepSeek's own install, the agent keeps the
+conversations that harness held itself. Under Local Link the others are
+sent from Local Link's archive, which an install of its own doesn't
+have, so they stay with the agent under Local Link, and the plan says so.
+
+#### Schedules Stay Under Local Link
 
 Native schedules come into Local Link but never go out. A move out says
 it leaves them with the agent under Local Link, with its bots and its
@@ -91,7 +104,9 @@ whenever you like.
 
 ### Check Environment Variables and Secrets
 
-The plan lists every variable of the `.env` file in a table. The table
+The plan lists every variable of the `.env` file in a table, and every
+key a harness keeps in a store of its own, as DeepSeek keeps its keys in
+`dsh`'s `home/.credentials.yaml`. The table
 says what Local Link makes of each variable, and where it's sent. Check
 that each goes where you expect, as a variable may be used other than its
 name says. Local Link knows the variables in [`variables.toml`](../../../../../../modules/agents/agent/src/migrating/variables.toml),
@@ -111,8 +126,44 @@ that gives it sealed.
 `migrate` leaves a key in the original, and says so, when a variable
 beside it sends the key elsewhere. An `OPENAI_API_KEY` with
 `OPENAI_BASE_URL` naming another provider's API goes there, not to
-OpenAI. Every secret is taken out of the copy's `.env`, so the harness
-never holds its value.
+OpenAI. Every secret, a bot's token among them, is taken out of the
+copy's `.env` and its harness's own store, so the harness never holds
+its value. A key in a harness's store that Local Link has no name for is
+the model's key when its value is a hosted model's.
+
+#### Keys Kept by the Harness Alone
+
+OpenClaw's own onboarding keeps the key it's given in its auth profile
+store, in its state database, never a `.env`. The plan names each such key by
+its provider's variable, such as `ANTHROPIC_API_KEY`, makes it Local
+Link's as it would a `.env`'s, and takes it out of the copy. A key in
+both the store and the `.env` is listed once.
+
+#### No File of the Copy Keeps a Key Local Link Took
+
+A harness writes the keys it's given wherever it likes. OpenClaw's
+installer writes its key into its service's environment file,
+`gateway.systemd.env`, in its home. A log or a session may hold a key a
+command printed. Each key Local Link takes leaves every file of the copy,
+whatever its name or format:
+
+- **Text files.** A line assigning the key, `NAME=value` as a `.env` or
+  a service's environment file has it, goes whole. Every other line
+  loses the key and keeps the rest, so a JSON or YAML file keeps its
+  shape with an empty value.
+- **Databases.** An SQLite (an embedded database kept in one file) copy
+  loses the key from every text cell, then is rebuilt with secure delete
+  and its log folded in, so no freed page keeps it.
+- **The check after.** Once every step is done, `migrate` reads every
+  file of the copy for each key it took. A file still holding one, in a
+  form Local Link can't edit, such as a binary, stops the migration: a
+  table names each file and the key's variable, never its value, and
+  `lnk agent delete <name>` clears what it did.
+
+A key Local Link takes is the agent's model provider API key, a key
+given sealed, a bot's token, and each key a harness's own store keeps. Any other
+variable of the `.env` is left in the original and taken out of the
+copy's `.env` alone, since Local Link doesn't know it's a secret.
 
 ### Migrate Multiple Agents
 
@@ -165,10 +216,19 @@ A move out writes a native install of the agent's harness from its home
 under Local Link. If the agent runs Link Harness or another harness than
 the destination's, `migrate` first switches it, as `lnk agent harness set`
 does. Then it rewrites every path back into the native home, leaving out Local
-Link's own files, and writes the model's key in the harness's own `.env`.
+Link's own files, and writes the model's key where the harness reads it:
+its own `.env`, or DeepSeek's store of keys.
 It installs the native program at the version Local Link pins, unless one
 is there already, and turns on the native service. The agent's Local Link
 copy is stopped and kept.
+
+### Start a Native Harness by Hand
+
+A machine without a service manager of your own, as over SSH without
+lingering, in WSL or in a container, can't run the native service. There
+the move out writes the install all the same, turns no service on, and
+says the command that starts the harness by hand, as `hermes gateway run`
+with the home it wrote.
 
 ### Write Only the Harness's Own Home
 
@@ -195,13 +255,15 @@ the home's own, `~/.deepseek/model.patch.yml`. Start `dsh` with
 A native install runs outside Local Link's sandbox and reaches your whole
 computer. The plan says so before you confirm. The model's key, which
 Local Link's proxy added for its provider, becomes a plain value in the
-native `.env`, because the native harness reads it there.
+native harness's settings, because the native harness reads it there.
 
 ## Move Between Frameworks
 
 A move from one native framework to another passes through Local Link.
 `migrate` brings the agent in, switches its harness, and writes the new
-native install, as one move with one plan. The passing agent never
+native install, as one move with one plan. It says both stages, then asks
+once before anything is made, and refuses before anything when the new
+place can't take the agent. The passing agent never
 starts, and Local Link deletes it once the new install is written. The
 original install is kept with its service off.
 
@@ -215,13 +277,21 @@ agent here runs it, and reuses a native program that's already installed.
 
 ## Keep the Source
 
-`migrate` copies and never moves or changes what it copies from. It
-copies a home that is a link to a folder elsewhere, as a dotfiles
-repository keeps one, from that folder. Coming in, it turns the
-original's service off so the two never run at once. The service file is
-kept in `~/.lnk/safe/agents/stopped-services`, by its path in your home
-folder. Going out, the Local Link agent stays in `lnk agent list`,
-stopped, marked with the place it went.
+`migrate` copies and never moves or changes what it copies from: every
+file of the original stays byte for byte as it was. It copies a home
+that is a link to a folder elsewhere, as a dotfiles repository keeps
+one, from that folder. Coming in, it turns the original's service off so
+the two never run at once. The service file is kept in
+`~/.lnk/safe/agents/stopped-services`, by its path in your home folder.
+Going out, the Local Link agent stays in `lnk agent list`, stopped,
+marked with the place it went.
+
+### Databases Are Never Opened in Place
+
+A database is never opened where it is, since SQLite writes a
+database's shared memory as it opens one, even to read. Its file and
+log are copied as they are, again until neither changed while copied,
+and that copy is read whole into the agent's.
 
 ### Remove the Source
 
@@ -257,8 +327,10 @@ with the same suggestion.
 
 ## Resume or Undo a Migration
 
-If a migration stops partway, `lnk agent migrate` again carries on from
-the step it stopped at. Every stage of a move is in one record, so a move
+Each step of a migration shows as it starts, counted. Stopped partway by
+Ctrl-C, by `kill`, or by its terminal closing, the command says the step
+it stopped at and the command to run again, and that command carries on
+from the step it stopped at. Every stage of a move is in one record, so a move
 through Local Link resumes inside whichever stage stopped.
 
 ### Undo a Move In

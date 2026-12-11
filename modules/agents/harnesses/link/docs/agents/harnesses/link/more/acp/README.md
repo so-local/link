@@ -123,8 +123,13 @@ owner never runs a command.
 
 ### `fromName`
 
-`fromName` is a person's name on their connection. It rides beside a person
-only, as words for the model, and never says who the person is.
+`fromName` is the sender's name, beside a person or a teammate only. A
+person's is their name on their connection, as words for the model, and
+never says who the person is. A teammate's, beside `from` `agent:<ID>`,
+is the name its team gives it, such as `cfo`: the chat shows that name,
+and the agent replies to the teammate by it, since `agent__send` takes a
+member's name, never an ID. The way in takes the name from the teams the
+two share, never from the sender's message.
 
 ### `hops`
 

@@ -22,7 +22,8 @@
 //! - [`stand_in_front`], a child this process waits for, its stop
 //!   passed on to it, or on Linux to the group a process it started
 //!   leads ([`pass_to_group_led_by`]); [`wait_in_front`] waits for it,
-//!   standing aside before it's reaped.
+//!   standing aside before it's reaped. [`reap_adopted`] reaps, while it
+//!   runs, what its descendants leave to it as their subreaper.
 //! - [`carried`], a program run for the one that started this one, as a
 //!   wrapper runs it: the environment it was given for it, whole.
 //! - [`give`], the one way to hand a child a secret in its environment,
@@ -40,6 +41,10 @@ use crate::Secret;
 mod child;
 #[cfg(unix)]
 pub use child::OwnedChild;
+#[cfg(unix)]
+mod adopted;
+#[cfg(unix)]
+pub use adopted::{Reaper, reap_adopted};
 #[cfg(unix)]
 mod front;
 #[cfg(target_os = "linux")]
@@ -364,9 +369,15 @@ pub const HANDED_ENV: &str = "LNK_SECRETS_FD";
 #[cfg(unix)]
 const HANDED_FD: i32 = 60;
 
-/// The most handed at once: what a pipe holds before it's read.
-#[cfg(unix)]
-const HANDED_MOST: usize = 16 * 1024;
+/// The most handed at once: what a pipe holds before it's read, which
+/// its writer grows it to. On Linux an ordinary user grows a pipe to
+/// 1 MiB (`/proc/sys/fs/pipe-max-size`); a Mac's pipe holds 64 KiB. A
+/// proxy's routes, one per tool its agent calls, grow with its tools
+/// (readymade Hacker's 27 are 19 KiB), so the most is far above them.
+#[cfg(target_os = "linux")]
+const HANDED_MOST: usize = 1024 * 1024;
+#[cfg(all(unix, not(target_os = "linux")))]
+const HANDED_MOST: usize = 64 * 1024;
 
 /// What this process was handed ([`ours`]), read once.
 fn handed() -> &'static BTreeMap<String, Secret> {
@@ -484,12 +495,22 @@ fn read_handed() -> BTreeMap<String, Secret> {
     }
     // SAFETY: the pipe handed to this process, read once and closed.
     let mut file = unsafe { std::fs::File::from_raw_fd(HANDED_FD) };
-    // Room for the most there is, so nothing grows and leaves a copy.
-    let mut data = Secret::new(Vec::with_capacity(HANDED_MOST + 64));
+    // Room for all that's there, written whole before this program
+    // started, so nothing grows and leaves a copy.
+    let mut waiting: libc::c_int = 0;
+    // SAFETY: FIONREAD writes one int, the bytes waiting in the pipe.
+    let waiting = match unsafe { libc::ioctl(HANDED_FD, libc::FIONREAD, &mut waiting) } {
+        0 => usize::try_from(waiting).unwrap_or(0).min(HANDED_MOST),
+        _ => HANDED_MOST,
+    };
+    let mut data = Secret::new(Vec::with_capacity(waiting + 1));
+    // More than the most was never handed whole: none of it is read as
+    // secrets, rather than a value cut short.
     if (&mut file)
         .take(HANDED_MOST as u64 + 1)
         .read_to_end(data.expose_mut())
         .is_err()
+        || data.expose().len() > HANDED_MOST
     {
         return handed;
     }

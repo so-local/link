@@ -17,6 +17,9 @@ use anyhow::{Context, bail};
 
 use link_format::{Note, Report, aside, cmd, sentence};
 
+mod render;
+pub use render::{handed_env, plist, unit, unit_once};
+pub(crate) use render::{plist_for, unit_for};
 mod states;
 pub use states::{Status, running, running_each, status, status_each, uptime};
 #[cfg(target_os = "linux")]
@@ -119,6 +122,49 @@ fn start_systemd(services: &[(&str, &str, &Job)]) -> anyhow::Result<()> {
         Err(err) if no_user_systemd(&err) => start_detached(services),
         Err(err) => Err(err),
     }
+}
+
+/// Has `unit_name` run `job` once each time this user's systemd starts
+/// (a boot, with lingering on, or a login), never now: what a start does
+/// beside its service, which a boot clears (the runtime folder's sockets
+/// and files), done again. Its file written and enabled, and read at
+/// systemd's next reload, which [`start_all`] does. Nothing but its file
+/// with [`managed`] off, and nothing on macOS, for a guest's driver, or
+/// for a user with no systemd of their own.
+pub fn start_at_boot(unit_name: &str, job: &Job) -> anyhow::Result<()> {
+    if cfg!(target_os = "macos") {
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    if !matches!(crate::guest::selected(), Ok(None)) {
+        return Ok(());
+    }
+    check(job)?;
+    let file = unit_path_of(unit_name);
+    write_file(&file, &unit_once(job))?;
+    if !managed() {
+        return Ok(());
+    }
+    match systemctl_args([
+        OsStr::new("enable"),
+        OsStr::new("--no-reload"),
+        file.as_os_str(),
+    ]) {
+        Err(err) if no_user_systemd(&err) => Ok(()),
+        enabled => enabled,
+    }
+}
+
+/// Takes away what [`start_at_boot`] installed: disabled and its file
+/// removed, never stopped, since what it runs may be what calls this.
+/// systemd's reload is the caller's ([`reload`]).
+pub fn forget_at_boot(unit_name: &str) -> anyhow::Result<()> {
+    let file = unit_path_of(unit_name);
+    if !file.exists() {
+        return Ok(());
+    }
+    let _ = systemctl(&["disable", "--no-reload", unit_name]);
+    remove(&file)
 }
 
 /// What systemd is asked to start `units` (their `files` written).
@@ -592,6 +638,23 @@ fn systemctl_command() -> Command {
     command
 }
 
+/// Whether this user has a service manager of their own, which a
+/// program's service is registered with: on Linux, systemd's user manager
+/// answering, which no user has over SSH without lingering, in WSL or in
+/// a container; on a Mac, launchd.
+pub fn user_manager() -> bool {
+    if cfg!(target_os = "macos") {
+        return true;
+    }
+    systemctl_command()
+        .arg("show-environment")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
 /// Whether systemd's error says this user has no systemd of their own
 /// (over SSH, in WSL or a container): its services run detached then
 /// ([`start_detached`]).
@@ -626,137 +689,6 @@ fn remove(path: &Path) -> anyhow::Result<()> {
         }
         _ => Ok(()),
     }
-}
-
-/// The LaunchAgent `label` for `job`.
-pub fn plist(label: &str, job: &Job) -> String {
-    plist_for(label, job, None, 10)
-}
-
-pub(crate) fn plist_for(
-    label: &str,
-    job: &Job,
-    user: Option<&str>,
-    restart_seconds: u64,
-) -> String {
-    let string = |s: &str| format!("<string>{}</string>", xml(s));
-    let args: String = job
-        .argv
-        .iter()
-        .map(|a| format!("\n\t\t{}", string(a)))
-        .collect();
-    let env: String = job
-        .env
-        .iter()
-        .map(|(k, v)| format!("\n\t\t<key>{}</key>\n\t\t{}", xml(k), string(v)))
-        .collect();
-    let log = job.log.display().to_string();
-    let authority = user.map(|user| format!("\t<key>UserName</key>\n\t<string>{}</string>\n\t<key>LimitLoadToSessionType</key>\n\t<string>System</string>\n", xml(user))).unwrap_or_default();
-    format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- Written by lnk; the lnk command that stops it removes it. -->
-<plist version="1.0">
-<dict>
-{authority}
-	<key>Label</key>
-	<string>{label}</string>
-	<key>ProgramArguments</key>
-	<array>{args}
-	</array>
-	<key>EnvironmentVariables</key>
-	<dict>{env}
-	</dict>
-	<key>WorkingDirectory</key>
-	{workdir}
-	<key>StandardOutPath</key>
-	{log}
-	<key>StandardErrorPath</key>
-	{log}
-	<key>RunAtLoad</key>
-	<true/>
-	<key>KeepAlive</key>
-	<true/>
-	<key>ThrottleInterval</key>
-	<integer>{restart_seconds}</integer>
-	<key>ProcessType</key>
-	<string>Background</string>
-</dict>
-</plist>
-"#,
-        workdir = string(&job.workdir.display().to_string()),
-        log = string(&log),
-    )
-}
-
-fn xml(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-}
-
-/// The systemd user unit for `job`.
-pub fn unit(job: &Job) -> String {
-    unit_for(job, None, 10)
-}
-
-pub(crate) fn unit_for(job: &Job, user: Option<&str>, restart_seconds: u64) -> String {
-    let exec: Vec<String> = job.argv.iter().map(|a| systemd_quote(a)).collect();
-    let env: String = job
-        .env
-        .iter()
-        .map(|(k, v)| format!("Environment={}\n", env_quote(&format!("{k}={v}"))))
-        .collect();
-    let log = specifiers(&job.log.display().to_string());
-    let (ordering, authority, target) = match user {
-        Some(user) => (
-            "After=network-online.target\nWants=network-online.target\n",
-            format!("User={}\n", env_quote(user)),
-            "multi-user.target",
-        ),
-        None => ("", String::new(), "default.target"),
-    };
-    format!(
-        "# Written by lnk; the lnk command that stops it removes it.\n\
-         [Unit]\n\
-         Description=Link: a background service of lnk\n\
-         {ordering}\
-         \n\
-         [Service]\n\
-         {authority}\
-         ExecStart={exec}\n\
-         {env}\
-         WorkingDirectory={workdir}\n\
-         StandardOutput=append:{log}\n\
-         StandardError=append:{log}\n\
-         Restart=always\n\
-         RestartSec={restart_seconds}\n\
-         \n\
-         [Install]\n\
-         WantedBy={target}\n",
-        exec = exec.join(" "),
-        workdir = specifiers(&job.workdir.display().to_string()),
-    )
-}
-
-/// An argument of `ExecStart=`, where systemd expands `$` and `%`.
-fn systemd_quote(text: &str) -> String {
-    let escaped = specifiers(&text.replace('\\', "\\\\").replace('"', "\\\"")).replace('$', "$$");
-    format!("\"{escaped}\"")
-}
-
-/// An `Environment=` assignment: quoted, `%` escaped, and `$` as it is,
-/// since systemd expands no variables there (`$$` would stay doubled).
-fn env_quote(text: &str) -> String {
-    let escaped = specifiers(&text.replace('\\', "\\\\").replace('"', "\\\""));
-    format!("\"{escaped}\"")
-}
-
-/// A path setting (`WorkingDirectory=`, `append:`): never quoted, which
-/// systemd refuses there, with only its specifiers (`%`) escaped.
-fn specifiers(text: &str) -> String {
-    text.replace('%', "%%")
 }
 
 #[cfg(test)]

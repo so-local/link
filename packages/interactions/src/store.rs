@@ -283,17 +283,23 @@ impl Store {
             });
             return Ok(result);
         }
+        // What failed names the file, so a full disk says where.
+        let writing = || format!("writing {}", self.dir.join(STATE_FILE).display());
         // A crashed transaction's temporary file is never read as committed state.
         match dir.remove_file(TEMP_FILE.as_ref()) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(e).with_context(writing),
         }
-        let mut temp = dir.create_new(TEMP_FILE.as_ref(), 0o600)?;
-        temp.write_all(&bytes)?;
-        temp.sync_all()?;
-        dir.rename(TEMP_FILE.as_ref(), STATE_FILE.as_ref())?;
-        dir.sync_all()?;
+        let temp = (|| -> std::io::Result<std::fs::File> {
+            let mut temp = dir.create_new(TEMP_FILE.as_ref(), 0o600)?;
+            temp.write_all(&bytes)?;
+            temp.sync_all()?;
+            dir.rename(TEMP_FILE.as_ref(), STATE_FILE.as_ref())?;
+            dir.sync_all()?;
+            Ok(temp)
+        })()
+        .with_context(writing)?;
         cache.held = Some(Held {
             id: FileId::of(&temp)?,
             _file: temp,

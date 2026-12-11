@@ -144,6 +144,11 @@ pub enum Request {
     Forget {
         id: String,
     },
+    /// The service's own grants taken back, as it leaves for another
+    /// machine: what `lnk secret add` gave it stays.
+    Leave {
+        id: String,
+    },
     RetainOwn {
         id: String,
         uses: Vec<Use>,

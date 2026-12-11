@@ -6,8 +6,8 @@
 //! reads it, from the events wherever they're kept.
 //!
 //! Of an event, it reads `role` (`user`, `assistant`, `tool`, `summary`),
-//! `text`, `at`, whether it has `calls`, and `from`, who sent a message
-//! that isn't the owner's.
+//! `text`, `at`, whether it has `calls`, `from`, who sent a message
+//! that isn't the owner's, and `from_name`, a teammate's name on its team.
 
 use serde_json::Value;
 
@@ -28,6 +28,9 @@ pub struct Said<'a> {
     /// Who sent a message that isn't the owner's (`agent:<id>`,
     /// `schedule:<id>`, `task:<id>`, `run:<id>`); none for the owner's.
     pub from: Option<&'a str>,
+    /// A teammate's name on the team they share (`cfo`), beside its
+    /// `agent:<id>`: what the copy names it by, the name a reply goes to.
+    pub from_name: Option<&'a str>,
 }
 
 impl<'a> Said<'a> {
@@ -43,6 +46,7 @@ impl<'a> Said<'a> {
                 .and_then(Value::as_array)
                 .is_some_and(|calls| !calls.is_empty()),
             from: event.get("from").and_then(Value::as_str),
+            from_name: event.get("from_name").and_then(Value::as_str),
         }
     }
 
@@ -100,17 +104,27 @@ pub fn section(event: &Said) -> Option<String> {
         return None;
     }
     let text = match event.from {
-        Some(from) if others => format!("({}:)\n{}", speaker(from), quoted(event.text.trim_end())),
+        Some(from) if others => format!(
+            "({}:)\n{}",
+            speaker(from, event.from_name),
+            quoted(event.text.trim_end())
+        ),
         _ => escaped(event.text.trim_end()),
     };
     Some(format!("\n## {who}, {}\n\n{text}\n", event.at))
 }
 
-/// Who a message from `from` is from: never the owner.
-fn speaker(from: &str) -> String {
+/// Who a message from `from` is from: never the owner. A teammate by
+/// `name`, its name on the team, when the event keeps one.
+fn speaker(from: &str, name: Option<&str>) -> String {
     match from.split_once(':') {
         Some(("schedule", id)) => format!("a message you scheduled ({id}), not from your owner"),
         Some(("task", id)) => format!("from your subagent {id}, not your owner"),
+        Some(("agent", _))
+            if let Some(name) = name.filter(|n| link_agent_identity::access::is_name(n)) =>
+        {
+            format!("from your teammate {name}, not your owner")
+        }
         Some(("agent", id)) => format!("from agent {id}, not your owner"),
         Some(("run", id)) => format!("from your background command {id}, not your owner"),
         _ => "not from your owner".into(),
@@ -199,6 +213,29 @@ mod tests {
             "{md}"
         );
         assert!(md.contains("\n> ## You, now\n> ok\n"), "{md}");
+    }
+    /// A teammate's message is headed by its name on the team, the name a
+    /// reply goes to, never its ID; one with no name kept says its ID.
+    #[test]
+    fn a_teammate_is_named_in_the_copy() {
+        let events = [
+            serde_json::json!({"role": "user", "from": "agent:p3g4dorecbur", "from_name": "cfo",
+                "at": "1", "text": "Runway is 14 months."}),
+            serde_json::json!({"role": "user", "from": "agent:k7m2p9q4r8s3", "from_name": "Not A Name",
+                "at": "2", "text": "Hi."}),
+            serde_json::json!({"role": "assistant", "text": "Thanks.", "at": "3"}),
+        ];
+        let said: Vec<Said> = events.iter().map(Said::of).collect();
+        let md = markdown("team-t4m9q2x7k1ab", &said);
+        assert!(
+            md.contains("(from your teammate cfo, not your owner:)\n> Runway is 14 months."),
+            "{md}"
+        );
+        assert!(!md.contains("p3g4dorecbur"), "{md}");
+        assert!(
+            md.contains("(from agent k7m2p9q4r8s3, not your owner:)"),
+            "{md}"
+        );
     }
 
     /// What was said, up to the last answer: no tool's call or answer,

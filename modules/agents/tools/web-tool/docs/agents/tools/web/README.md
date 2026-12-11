@@ -140,19 +140,24 @@ says, and `[tool.web] hosts` narrows every fetch to the sites you list.
 
 ### `[tool.web] hosts`
 
-Set `[tool.web] hosts` in your agent's
-[specification](../../../../../../agent/docs/config/specs/agent.md) to
-keep its fetches to the sites you name, narrower than the internet its
-sandbox reaches:
+Start your agent with `--tool.web.hosts`, once for each site, to keep
+its fetches to the sites you name. The agent keeps the list in its
+[specification](../../../../../../agent/docs/config/specs/agent.md) as
+`[tool.web] hosts` across starts, and `'*'` alone widens it back to any
+public host. The flag's hosts replace the list, so a fetch off it is
+refused with the start that adds the host and names every host on the
+list again:
 
-```toml
-schema = 1
-[tool.web]
-hosts = ["docs.rs", "*.wikipedia.org"]
+```sh
+lnk agent start --tool.web.hosts docs.rs --tool.web.hosts '*.wikipedia.org'
+lnk agent start --tool.web.hosts '*'
 ```
 
-Each entry names hosts as `[internet] hosts` does: a name, `*.` and a
-name for every name under it, or an address. A fetch of any other host,
+Web fetches from outside the agent's sandbox, so the sandbox's
+[`--internet.hosts`](../../../../../../agent/docs/tooling/sandbox/permissions/README.md#hosts)
+never narrows what Web reads: only `--tool.web.hosts` does. Each entry
+names hosts as `[internet] hosts` does: a name, `*.` and a name for
+every name under it, or an address. A fetch of any other host,
 or a redirect to one, is refused before its name is looked up. A page kept for its next parts is given only while its host is still
 named, and a `--private-host` host must be on the list too. Searches
 still run, but a result's page is fetched only if its host is named.
@@ -245,6 +250,7 @@ how it shares the work.
 - `page-max-bytes = 5242880`: The most of a page it reads, in bytes, a guard against a page that never ends.
 - `redirects = 10`: The most redirects it follows for one page, as browsers do.
 - `timeout-seconds = 30` and `connect-seconds = 10`: How long a page or a search may take, its body included, in seconds: a guard against a server that never answers or answers a byte at a time; the harness's own timeout for a call is longer. And how long connecting may take.
+- `lookup-seconds = 3`: How long looking a name up here may take when the page is fetched through its owner's proxy, which resolves it itself, in seconds.
 - `results = 5`: How many results a search gives when not asked; the most is `search`'s declared `count` maximum (`actions.toml`).
 - `pages = 3` and `page-kept-seconds = 300`: How many of the last pages fetched are kept for their next parts, and for how long, in seconds: a page read a part at a time is fetched and converted once.
 - `calls = 16`: The most calls answered at once: a round's calls, and a bound on the threads and pages a client that sends calls without end can make it hold.

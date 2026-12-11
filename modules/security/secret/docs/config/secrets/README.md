@@ -166,10 +166,18 @@ a value nothing reaches, for you to delete with Keychain Access.
 A run, such as a program in a sandbox, is given a secret in one of two
 ways. A sealed secret is bound to one host. The run is told a
 placeholder, and this module's bridge, outside the sandbox, adds the
-value to each request to that host as it leaves through the sandbox's
-proxy, so what runs never holds it. A plain secret is handed to the run
+value to each request made at `$LNK_SEALED_<NAME>_URL`, the host's root
+on the sandbox's proxy, with the placeholder in its header, then calls
+the host itself, so what runs never holds it. A plain secret is handed to the run
 as a variable, to read, so it suits only a run you trust with its value.
 Each way below seals one.
+
+#### Call the Host Through the Proxy
+
+A request straight to `https://<host>` goes through the proxy
+encrypted, so it goes without the secret. An agent's prompt names each
+of its sealed secrets, its host, and its header, so its programs call
+`$LNK_SEALED_<NAME>_URL` instead.
 
 #### Use a Bearer token
 
@@ -213,7 +221,8 @@ lnk secret create GITEA_TOKEN --internet-host gitea.example.com --format 'token 
 
 How a sealed secret is given (its host, header and format) is set with
 its value, never by the file that names it. The proxy adds it to any
-call to its host, on any path and with any method: whatever runs can use
+call made at its address on the proxy, on any path of its host and with
+any method its rule allows: whatever runs can use
 it there as fully as the secret allows, so seal it for the one host it's
 for, with the narrowest secret that host offers.
 
@@ -261,7 +270,9 @@ An agent acts as its service from its first save, so [`lnk agent create`](../../
 or the first [`lnk agent start`](../../../../../agents/agent/docs/agents/README.md#start-your-agent) of `main` comes before a grant. An agent is given a secret sealed only, for its host
 (`--internet-host`), and is told a placeholder, never the value. An agent made later with the name
 gets none of it. An agent on a box is granted its secrets there (`lnk
-box ssh <box>`).
+box run <box> -- secret add`). An agent that runs was given its secrets
+as it started, so `lnk secret add` names [`lnk agent restart --agent main`](../../../../../agents/agent/docs/agents/start/README.md#stop-and-restart),
+which gives it the new grant now.
 
 #### Secrets for a Module's Workloads
 
@@ -290,13 +301,13 @@ again.
 
 #### An agent that leaves
 
-A secret granted to an agent that leaves this computer stays here only
-while something else is still granted it, or while it is a model credential
+An agent's own secret stays on a computer the agent leaves only while
+something else is still granted it, or while it is a model credential
 retained for a host that supplies the agent's models. A retained key
 has no live agent grant and `lnk secret delete` still deletes it.
-What you added with
-`lnk secret add --to` doesn't go with the agent: grant it again
-where the agent runs.
+What you added with `lnk secret add --to` [stays behind](../../../../../agents/agent/docs/agents/move/README.md#secrets-you-added-stay-behind),
+kept and still granted, and `lnk secret list` says how to add it where
+the agent went.
 
 ### Look at one secret
 

@@ -4,10 +4,10 @@ Run lets your agent build, test, script, and commit in your files folder, each c
 
 ## Build and Test a Project
 
-You have a repository, and you want your agent to change it and prove the change with the project's own builds and tests. [Coder](../../../../../../../../agents/docs/agents/readymade/coder.md) is the readymade agent for this, and Run is how it builds and tests.
+You have a repository, and you want your agent to change it and prove the change with the project's own builds and tests. [Vibe Coder](../../../../../../../../agents/docs/agents/readymade/vibe-coder.md) is the readymade agent for this, and Run is how it builds and tests.
 
 ```sh
-lnk agent start --agent coder --run.files ~/code/app
+lnk agent start --agent vibe-coder --run.files ~/code/app
 ```
 
 ### What to Ask
@@ -64,7 +64,7 @@ Ask `Commit this change on a branch of its own with a message in the repository'
 
 ### Get the Most Out of It
 
-Pushing needs a host. Add the remote's host to `[internet]` only when you want your agent to push, since a sandbox with no host cannot reach a remote. Coder leaves every push to you.
+Pushing needs a host. Add the remote's host to `[internet]` only when you want your agent to push, since a sandbox with no host cannot reach a remote. Vibe Coder leaves every push to you.
 
 ## Limit What Commands Can Do
 

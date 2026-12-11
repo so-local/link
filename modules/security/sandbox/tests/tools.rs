@@ -542,6 +542,85 @@ echo "ECHO $(post -H "Mcp-Session-Id: $id" -d '{"jsonrpc":"2.0","id":8,"method":
     assert_eq!(starts(), 2, "started again for the next session");
 }
 
+/// A shared tool's hub that served while an agent was bound ends once
+/// its keyring binds no one and no session is open, however long its
+/// `shared_idle`: an agent's stop leaves nothing of its tools running.
+#[test]
+fn a_shared_tool_ends_once_no_agent_is_bound() {
+    if !link_test_kit::gate::bubblewrap() || !link_test_kit::gate::program("curl", &["--version"]) {
+        return;
+    }
+    let root = TempDir::new("tools-unbound");
+    std::fs::create_dir_all(root.join(".lnk/safe/sandboxes")).unwrap();
+    std::fs::write(
+        root.join(".lnk/safe/sandboxes/settings.toml"),
+        "schema = 1\nshared_idle = \"1h\"\ntool_idle = \"1s\"\n",
+    )
+    .unwrap();
+    // An agent bound, as its start binds it.
+    let keys = link_files::layout::Hidden::AgentCredentials.at(&root.join(".lnk"));
+    std::fs::create_dir_all(&keys).unwrap();
+    std::fs::write(keys.join("a1b2c3d4e5f6.json"), "{}").unwrap();
+    let server = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/mcp-server.sh");
+    let (ok, text) = ran(&mut lnk(
+        &root,
+        &[
+            "tool", "add", "fake", "--shared", "--add", "echo", "--", "sh", server,
+        ],
+    ));
+    assert!(ok, "{text}");
+    let client = r#"
+u=$LNK_TOOL_FAKE
+post() { curl -s --noproxy '*' -D - -H 'Content-Type: application/json' "$@" "$u"; }
+id=$(post -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}' | tr -d '\r' | grep -i '^Mcp-Session-Id: ' | cut -d' ' -f2-)
+echo "LIST $(post -H "Mcp-Session-Id: $id" -d '{"jsonrpc":"2.0","id":7,"method":"tools/list"}' | tail -n 1)"
+"#;
+    let (ok, text) = ran(&mut lnk(
+        &root,
+        &[
+            "run",
+            "--commands.toolchains",
+            "shell",
+            "--internet.hosts",
+            "*",
+            "--tools.names",
+            "fake",
+            "--",
+            "sh",
+            "-c",
+            client,
+        ],
+    ));
+    assert!(ok, "{text}");
+    assert!(text.contains("delete_all"), "{text}");
+    let sockets =
+        || {
+            std::fs::read_dir(link_files::layout::Runtime::SharedTools.at(
+                &link_files::layout::Root::Runtime.default_in(&link_test_kit::env::runtime(&root)),
+            ))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "sock"))
+            .count()
+        };
+    // Bound: it serves on past its session's `tool_idle`.
+    assert_eq!(sockets(), 1, "it never served");
+    assert!(
+        link_test_kit::within("the hub ending while bound", Duration::from_secs(1), || {
+            sockets() == 0
+        })
+        .is_err(),
+        "it ended while an agent was bound"
+    );
+    // The agent stopped: its key gone, the hub ends.
+    std::fs::remove_file(keys.join("a1b2c3d4e5f6.json")).unwrap();
+    link_test_kit::eventually(
+        "the hub ending once no agent is bound",
+        Duration::from_secs(10),
+        || sockets() == 0,
+    );
+}
+
 /// A shared tool for a sandbox whose proxy runs with another HOME, as an
 /// agent's runs with its harness's: wrapped with Link's settings, run
 /// with the harness's home, where the harness planted a link to the
@@ -606,6 +685,7 @@ echo "ECHO $(post -H "Mcp-Session-Id: $id" -d '{"jsonrpc":"2.0","id":8,"method":
         tools: vec!["fake".into()],
         desktop: Vec::new(),
         asking: None,
+        network: Default::default(),
     };
     let tools_route = link_sandbox_client::routes::tools(bridge, tools).unwrap();
     let request = serde_json::json!({

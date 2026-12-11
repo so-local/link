@@ -22,6 +22,92 @@ pub(super) fn parts(path: &str) -> anyhow::Result<Vec<String>> {
         .collect())
 }
 
+/// `path` as the model gave it, made relative where it's absolute and
+/// in a folder the tool shows: a team's shared folder, where it is on
+/// this machine (`/home/me/Link/Teams/news/shared/x.md`), as its
+/// `teams/<team>/` (`teams/news/shared/x.md`), and the files folder's
+/// Home as its own path. One naming the agent's own folders (its
+/// instructions, skills or chats, which a relative path reaches by name)
+/// stays as given, as does any other: refused by [`parts`]. A path from
+/// `~/`, as instructions write one, is from your home folder.
+pub(super) fn given(files: &Files, path: &str) -> String {
+    given_from(files, path, &link_files::home_dir())
+}
+
+/// [`given`], `~/` being `home`.
+fn given_from(files: &Files, path: &str, home: &Path) -> String {
+    let expanded;
+    let at = match path.strip_prefix("~/") {
+        Some(rest) => {
+            expanded = home.join(rest);
+            expanded.as_path()
+        }
+        None => Path::new(path),
+    };
+    if !at.is_absolute() {
+        return path.to_string();
+    }
+    let joined = |top: String, rest: &Path| match rest.as_os_str().is_empty() {
+        true => top,
+        false => format!("{top}/{}", rest.display()),
+    };
+    for team in &files.teams {
+        if let Ok(rest) = at.strip_prefix(&team.root) {
+            return joined(format!("{}/{}", team_paths(), team.name), rest);
+        }
+    }
+    if let Ok(rest) = at.strip_prefix(&files.folder.home) {
+        let top = rest
+            .components()
+            .next()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned());
+        let own = top.as_deref().is_some_and(|top| {
+            link_agent_contract::folder::seen_collection(top).is_some() || top == team_paths()
+        });
+        if !own {
+            return match rest.as_os_str().is_empty() {
+                true => ".".into(),
+                false => rest.display().to_string(),
+            };
+        }
+    }
+    path.to_string()
+}
+
+/// The owner's folder `path` is in, given as `~/Downloads/x` or by its
+/// absolute path, and the rest of it there: only parts that are names,
+/// never `..`.
+fn yours_of<'a>(files: &'a Files, path: &str) -> Option<(&'a Yours, Vec<String>)> {
+    let home = link_files::home_dir();
+    let at = match path.strip_prefix("~/") {
+        Some(rest) => home.join(rest),
+        None => PathBuf::from(path),
+    };
+    if !at.is_absolute() || at.components().any(|c| matches!(c, Component::ParentDir)) {
+        return None;
+    }
+    files.yours.iter().find_map(|yours| {
+        let rest = at.strip_prefix(&yours.root).ok()?;
+        let parts = rest
+            .components()
+            .filter_map(|c| match c {
+                Component::Normal(part) => Some(part.to_string_lossy().into_owned()),
+                _ => None,
+            })
+            .collect();
+        Some((yours, parts))
+    })
+}
+
+/// A place in the owner's folder `yours`, shown as `path` was given.
+fn yours_place(yours: &Yours, parts: Vec<String>) -> Place {
+    Place {
+        root: yours.root.clone(),
+        shown: format!("{}/", yours.root.display()),
+        parts,
+    }
+}
+
 /// The team `path` is in (`teams/<team>/...`), and the rest of it there.
 fn team_of<'a>(files: &'a Files, path: &str) -> anyhow::Result<Option<(&'a Team, Vec<String>)>> {
     let parts = parts(path)?;
@@ -111,6 +197,10 @@ impl Place {
 /// its parsed parts, so `./instructions/x.md` and `.//instructions/x.md`
 /// are both the agent's own `instructions/`.
 pub(super) fn inside(files: &Files, path: &str) -> anyhow::Result<Place> {
+    if let Some((yours, parts)) = yours_of(files, path) {
+        return Ok(yours_place(yours, parts));
+    }
+    let path = &given(files, path);
     if let Some((team, rest)) = team_of(files, path)? {
         ensure!(
             team.reaches(rest.first().map(String::as_str), false),
@@ -138,6 +228,16 @@ pub(super) fn inside(files: &Files, path: &str) -> anyhow::Result<Place> {
 /// Path `path`, in a folder the agent may write: a team's as its grants
 /// say, else Home's or its own folder's as [`home_writable`] says.
 pub(super) fn writable(files: &Files, path: &str) -> anyhow::Result<Place> {
+    if let Some((yours, parts)) = yours_of(files, path) {
+        ensure!(
+            yours.write && !parts.is_empty(),
+            "you may only read in {}: {path} isn't a file you may write",
+            yours.root.display()
+        );
+        refuse_dot_files(&parts, path)?;
+        return Ok(yours_place(yours, parts));
+    }
+    let path = &given(files, path);
     let parts = parts(path)?;
     refuse_dot_files(&parts, path)?;
     if let Some((team, rest)) = team_of(files, path)? {
@@ -308,6 +408,7 @@ mod tests {
             ),
             write: vec!["work".into()],
             teams: vec![],
+            yours: vec![],
         };
         let place = writable(&files, "work/deep/notes.md").unwrap();
         let (opened, name) = place.parent(false).unwrap();
@@ -368,6 +469,82 @@ mod tests {
         );
     }
 
+    /// A team's shared folder named by where it is on this machine, as a
+    /// member's instructions may give it, is that team's `teams/<team>/`,
+    /// and the files folder's Home by its path is Home; one naming the
+    /// agent's own folders or a folder outside stays as given and is
+    /// refused, so no absolute path reaches what a relative one wouldn't.
+    #[test]
+    fn an_absolute_path_in_a_shown_folder_is_that_folder() {
+        let dir = link_test_kit::TempDir::new("file-absolute");
+        let home = dir.join("home");
+        let team = dir.join("Teams/news");
+        std::fs::create_dir_all(home.join("work")).unwrap();
+        std::fs::create_dir_all(team.join("shared")).unwrap();
+        std::fs::write(team.join("shared/brief.md"), "the brief\n").unwrap();
+        let files = Files {
+            folder: link_agent_contract::folder::Folder::without_data(
+                home.clone(),
+                dir.join("agent"),
+            ),
+            write: vec![".".into()],
+            teams: vec![Team {
+                name: "news".into(),
+                root: team.clone(),
+                write: vec![".".into()],
+                read: vec![],
+            }],
+            yours: vec![],
+        };
+        let at = |p: &std::path::Path| p.display().to_string();
+        assert_eq!(
+            given(&files, &at(&team.join("shared"))),
+            "teams/news/shared"
+        );
+        assert_eq!(given(&files, &at(&team)), "teams/news");
+        assert_eq!(given(&files, &at(&home.join("work/a.md"))), "work/a.md");
+        assert_eq!(given(&files, &at(&home)), ".");
+        assert_eq!(given(&files, "work/a.md"), "work/a.md");
+        let tilde = format!(
+            "~/{}",
+            team.strip_prefix(&*dir).unwrap().join("shared").display()
+        );
+        assert_eq!(given_from(&files, &tilde, &dir), "teams/news/shared");
+        assert_eq!(given_from(&files, "~/elsewhere/x", &dir), "~/elsewhere/x");
+        for kept in [
+            home.join("chats/other"),
+            home.join("teams/news"),
+            dir.join("elsewhere"),
+        ] {
+            assert_eq!(given(&files, &at(&kept)), at(&kept));
+        }
+        let read = apply_call(
+            &files,
+            "read",
+            &json!({"file_path": at(&team.join("shared/brief.md"))}),
+        )
+        .unwrap();
+        assert!(read.to_string().contains("the brief"), "{read}");
+        let found = apply_call(
+            &files,
+            "glob",
+            &json!({"path": at(&team.join("shared")), "pattern": "*.md"}),
+        )
+        .unwrap();
+        assert!(
+            found.to_string().contains("teams/news/shared/brief.md"),
+            "{found}"
+        );
+        let why = apply_call(
+            &files,
+            "read",
+            &json!({"file_path": at(&home.join("chats/x"))}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(why.contains("isn't a path in your files folder"), "{why}");
+    }
+
     /// A name a person's tools run outside the sandbox is never written,
     /// whatever its case or depth, and nothing is made on the way to it.
     #[test]
@@ -383,6 +560,7 @@ mod tests {
             ),
             write: vec![".".into()],
             teams: vec![],
+            yours: vec![],
         };
         for path in [
             ".git/hooks/pre-commit",
@@ -437,6 +615,7 @@ mod tests {
             folder: link_agent_contract::folder::Folder::without_data(home.clone(), own.clone()),
             write: write.iter().map(|w| w.to_string()).collect(),
             teams: vec![],
+            yours: vec![],
         };
         let call =
             |files: &Files, name: &str, arguments: Value| apply_call(files, name, &arguments);
@@ -565,5 +744,39 @@ mod tests {
         ));
         assert!(reaches(&stranger, "chats/webhook-x/conversation.md").is_err());
         assert!(reaches(&Caller::of(None), "chats/telegram-42/conversation.md").is_err());
+    }
+
+    /// A folder of the owner's, by its absolute path, is reached as granted:
+    /// read when read, written only when written, and a path beside it or
+    /// climbing out of it never.
+    #[test]
+    fn the_owners_folders_are_reached_as_granted() {
+        let dir = link_test_kit::TempDir::new("places-yours");
+        let files = Files {
+            folder: link_agent_contract::folder::Folder::without_data(
+                dir.join("home"),
+                dir.join("agent"),
+            ),
+            write: vec![".".into()],
+            teams: vec![],
+            yours: vec![
+                Yours {
+                    root: dir.join("sort"),
+                    write: true,
+                },
+                Yours {
+                    root: dir.join("docs"),
+                    write: false,
+                },
+            ],
+        };
+        let at = |p: &str| dir.join(p).display().to_string();
+        assert!(inside(&files, &at("sort/a.txt")).is_ok());
+        assert!(inside(&files, &at("docs/a.txt")).is_ok());
+        assert!(inside(&files, &at("other/a.txt")).is_err());
+        assert!(inside(&files, &at("sort/../other/a.txt")).is_err());
+        assert!(writable(&files, &at("sort/new/a.txt")).is_ok());
+        assert!(writable(&files, &at("docs/a.txt")).is_err());
+        assert!(writable(&files, &at("other/a.txt")).is_err());
     }
 }

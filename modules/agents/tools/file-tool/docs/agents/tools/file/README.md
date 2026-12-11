@@ -49,6 +49,13 @@ at most 2 MiB comes whole, as MCP's image or resource content, so a
 model that reads images sees it. A larger one is refused, since a
 model's provider may refuse it too.
 
+#### Text That Isn't UTF-8
+
+A text file that isn't UTF-8, such as a page saved by an older program,
+is read as windows-1252, the encoding most text was written in before
+UTF-8, and its first line says so. `grep` searches it the same way. A
+file holding bytes no text file does, such as a NUL, isn't text.
+
 ### Write a File
 
 [`write`](functions.md#write) writes a file whole from `file_path` and
@@ -151,7 +158,10 @@ File never writes `.git`, `.envrc`, `.vscode`, or `.idea`, at any depth
 and in any case of their letters. Git, direnv, and editors run what's in
 them as you, outside any sandbox, so a write there is refused before
 anything is made on the way.
-[The sandbox keeps them read only too](../../../../../../../security/sandbox/confine/docs/tooling/sandbox/wall/README.md#what-runs-outside-from-a-project).
+[The sandbox keeps them read only too](../../../../../../../security/sandbox/confine/docs/tooling/sandbox/wall/README.md#what-runs-outside-from-a-project),
+but in a folder whose dot files the agent's sandbox file grants
+(`write_dot_files`), where its `run` writes them anyway and File's own
+refusal holds.
 
 ### Team Folders
 

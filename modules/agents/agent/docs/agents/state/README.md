@@ -10,7 +10,8 @@ with the agent wherever it moves.
 ## Files the Agent Changes
 
 An agent reads and writes its own files as it works. [Agent Files](files.md)
-lists each one by purpose, and [Stores](../../../../stores/docs/agents/more/stores/README.md)
+lists each one by purpose, with its bridge's keys and sockets in
+[Keys, Bridges, and Sockets](sockets.md), and [Stores](../../../../stores/docs/agents/more/stores/README.md)
 explains the folder, SQLite file, or encrypted bucket each collection is kept in.
 
 ## Agent's Safe, Which the Agent Can't Touch
@@ -35,5 +36,6 @@ state for inspection without starting a model request.
 - [Move Files](moves.md): Find what a move or a delete leaves behind, holds on its way, and copies aside
 - [Export Agent State](export/README.md): Capture your agent's portable state for inspection without starting a model request
 - [Team Move Files](team-moves.md): Find what this computer keeps of a team it moved whole to one of your boxes, and what a team's move holds on its way
+- [Keys, Bridges, and Sockets](sockets.md): Find how the agent's bridge reaches it, how the bridge proves who calls, and what a shared bridge or harness keeps
 
 <!-- docs-tree:end -->

@@ -18,7 +18,19 @@ sandbox keeps out: this computer's servers, your network, a cloud's
 metadata service. It keeps the same rule as the sandbox's proxy, from
 the same code: every address a name resolves to is checked, the
 connection is made only to those addresses, and each redirect is checked
-again. A host you trust is named with `--private-host`, and `fetch`'s
+again.
+
+## Why does a name this machine can't look up go to your proxy?
+
+Behind a proxy of its owner's (`HTTPS_PROXY` and `NO_PROXY`, as the
+program was started with them), a name this machine can't look up goes to
+the proxy as it is, because a machine whose only way out is that proxy has
+no DNS of its own and the proxy resolves it. A name this machine does look
+up is checked as any is, and the proxy's own policy decides the rest.
+
+## How is a host on your network fetched?
+
+A host you trust is named with `--private-host`, and `fetch`'s
 description names each such host, or none, to the model: told only that
 such pages aren't fetched, a model refuses a page on a host you named
 without calling the tool.

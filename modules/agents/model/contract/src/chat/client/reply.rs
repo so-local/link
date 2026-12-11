@@ -30,7 +30,11 @@ impl Reply {
         .chain((event["type"] == "error").then_some(&event["message"]))
         .find_map(Value::as_str);
         if let Some(why) = failed {
-            bail!("the model failed: {}", link_format::clean(why));
+            let said = format!("the model failed: {}", link_format::clean(why));
+            if busy(event) {
+                return Err(Overloaded(said).into());
+            }
+            bail!(said);
         }
         let piece = if api == Api::Responses {
             self.responses_event(event)
@@ -293,5 +297,52 @@ impl Reply {
         if let Some(cost) = usage["cost"].as_f64() {
             self.cost = Some(cost);
         }
+    }
+}
+
+/// Whether a streamed error `event` says its provider is busy or failing,
+/// as a 429 or a 5xx would: Anthropic's `overloaded_error`, `api_error`
+/// and `rate_limit_error`, and OpenAI's `server_error` and
+/// `rate_limit_exceeded`, by the error's type or code.
+fn busy(event: &Value) -> bool {
+    const BUSY: &[&str] = &[
+        "overloaded_error",
+        "api_error",
+        "rate_limit_error",
+        "server_error",
+        "rate_limit_exceeded",
+    ];
+    [&event["error"], &event["response"]["error"]]
+        .into_iter()
+        .flat_map(|error| [&error["type"], &error["code"]])
+        .filter_map(Value::as_str)
+        .any(|said| BUSY.contains(&said))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A streamed error event saying its provider is busy is
+    /// [`Overloaded`]; any other stays the model's failure.
+    #[test]
+    fn a_busy_providers_error_event_is_overloaded() {
+        for event in [
+            json!({"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}),
+            json!({"error":{"type":"server_error","message":"The server had an error"}}),
+            json!({"type":"response.failed","response":{"error":{"code":"rate_limit_exceeded","message":"slow"}}}),
+        ] {
+            let api = match event["type"].as_str() {
+                Some("response.failed") => Api::Responses,
+                _ => Api::Anthropic,
+            };
+            let err = Reply::default().take(&event, api).unwrap_err();
+            assert!(err.is::<Overloaded>(), "{event}: {err}");
+        }
+        let event =
+            json!({"type":"error","error":{"type":"invalid_request_error","message":"bad"}});
+        let err = Reply::default().take(&event, Api::Anthropic).unwrap_err();
+        assert!(!err.is::<Overloaded>(), "{err}");
+        assert!(err.to_string().contains("the model failed: bad"), "{err}");
     }
 }

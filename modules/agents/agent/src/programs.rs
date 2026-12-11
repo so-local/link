@@ -79,15 +79,46 @@ pub fn caller() -> Vec<String> {
 }
 
 /// The `PATH` agent `agent`'s programs are found on: the folders it was
-/// started with, then the system's.
+/// started with, the system's, then the folders where its toolchains'
+/// standard installs put their programs (Go's `/usr/local/go/bin`), so a
+/// toolchain it's granted is found though whoever started it named no
+/// such folder.
 pub fn path(agent: &Settings) -> String {
-    agent
-        .programs
+    let toolchains = sandbox_file::of(&agent.name)
+        .commands()
+        .map(|commands| commands.toolchains)
+        .unwrap_or_default();
+    path_of(&agent.programs, &toolchains)
+}
+
+/// [`path`] of `programs` (the folders an agent was started with) and
+/// the toolchains it's granted.
+fn path_of(
+    programs: &[String],
+    toolchains: &[link_sandbox_contract::toolchains::Toolchain],
+) -> String {
+    let installs: Vec<String> = link_sandbox_contract::toolchains::installs(toolchains)
+        .iter()
+        .map(|folder| {
+            folder
+                .display()
+                .to_string()
+                .trim_end_matches('/')
+                .to_string()
+        })
+        .collect();
+    let mut folders: Vec<&str> = Vec::new();
+    for folder in programs
         .iter()
         .map(String::as_str)
-        .chain([sandbox_file::PATH])
-        .collect::<Vec<_>>()
-        .join(":")
+        .chain(sandbox_file::PATH.split(':'))
+        .chain(installs.iter().map(String::as_str))
+    {
+        if !folders.contains(&folder) {
+            folders.push(folder);
+        }
+    }
+    folders.join(":")
 }
 
 /// What a sandbox reads and hides of your home for `programs` (the
@@ -222,6 +253,28 @@ mod tests {
             recorded(&path, &home, "/usr/bin:/bin"),
             [at(".cargo/bin"), at("opt/bin")]
         );
+    }
+
+    /// A granted toolchain's standard install is on the agent's `PATH`
+    /// after the folders it was started with and the system's, once,
+    /// where this machine has it; one not granted adds nothing.
+    #[test]
+    fn a_granted_toolchains_install_is_on_the_path() {
+        use link_sandbox_contract::toolchains::{Toolchain, installs};
+        let started = vec!["/opt/tools/bin".to_string()];
+        let plain = path_of(&started, &[]);
+        assert_eq!(plain, format!("/opt/tools/bin:{}", sandbox_file::PATH));
+        let with_go = path_of(&started, &[Toolchain::Go]);
+        let expected: Vec<String> = installs(&[Toolchain::Go])
+            .iter()
+            .map(|f| f.display().to_string().trim_end_matches('/').to_string())
+            .collect();
+        let mut want = plain.clone();
+        for folder in &expected {
+            want.push(':');
+            want.push_str(folder);
+        }
+        assert_eq!(with_go, want);
     }
 
     /// rustup's folder reads `~/.cargo` and `~/.rustup`, its credential

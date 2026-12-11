@@ -333,13 +333,14 @@ pub(super) fn define_tool(defining: &Defining) -> anyhow::Result<String> {
             );
             let mut read: Vec<&Path> = vec![folder.as_path()];
             read.extend(reads.iter().map(PathBuf::as_path));
-            read.extend(programs.iter().map(PathBuf::as_path));
             read.extend(store.drivers.iter().map(PathBuf::as_path));
+            let run: Vec<&Path> = programs.iter().map(PathBuf::as_path).collect();
             match serving.sandbox {
                 true => {
                     add.push(lnk);
                     add.extend(confined_writing(
                         &program,
+                        &run,
                         state,
                         &write,
                         &read,

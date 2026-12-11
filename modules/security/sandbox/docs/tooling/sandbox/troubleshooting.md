@@ -24,6 +24,14 @@ in a folder it may change.
 `--commands.allow`. `gdb`, `strace` or Docker failing on Linux are refused
 inside, so run them outside.
 
+### A program in a folder it writes
+
+A program built in a folder the sandbox writes, or in `/tmp`, never runs,
+and an allow entry there is refused too, so the refusal says the folder
+is written instead of naming `[commands] allow`. Build it into a
+toolchain's [build folder](reach.md#build-folders), such as `target/`
+beside `Cargo.toml` or `build/` beside a `Makefile`, and run it from there.
+
 ## A commit or `git config` fails, read only
 
 `--files.write_dot_files .`, or `[files] write_dot_files`. Told "... is a

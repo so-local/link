@@ -36,7 +36,7 @@ memory engine's index.
 
 `{"format": 4, "phase", "move", "removed"?, "version", "agent": {"id",
 "name", "owner"?}, "harness", ...}`; the rest of it is [the sender's to
-say](../../../../../../docs/agents/more/interface/README.md#lnk-agent-state-send).
+say](../../../../../../docs/agents/more/interface/moving.md#lnk-agent-state-send).
 
 ### `phase`
 

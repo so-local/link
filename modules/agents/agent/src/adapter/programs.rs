@@ -1,11 +1,11 @@
-//! Publish an install from its own runtime staging into immutable program storage.
+//! Publish an install from its own staging, on disk, into immutable program storage.
 
 use std::fs::File;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, ensure};
-use link_files::layout::{Hidden, Runtime};
+use link_files::layout::Hidden;
 use link_files::nofollow::{Copying, Dir, Links};
 
 use super::{Adapter, Boxed};
@@ -31,6 +31,13 @@ pub(super) fn directory(adapter: &Adapter, boxed: &Boxed) -> anyhow::Result<Path
     Ok(link_files::layout::harness_exec(&adapter.name)?
         .join(key)
         .join(version))
+}
+
+/// Where installs stage before they're published: on disk, in data, never
+/// the runtime folder, a small tmpfs meant for sockets, which a harness of
+/// a gigabyte or more fills.
+fn staging_root() -> anyhow::Result<PathBuf> {
+    Hidden::ProgramStaging.try_path()
 }
 
 /// The installer can write only staging. Link publishes its finished output
@@ -62,12 +69,19 @@ impl Installation {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
-        let root = Runtime::ProgramStaging.try_path()?;
+        // Named by its target and made under its lock: what a stopped
+        // install left there is its own, removed before it starts again.
+        let root = staging_root()?;
         link_files::create_private_dir(&root)?;
-        let name = link_files::random_token()?;
+        // Short: a path an installer writes into its programs' first lines
+        // has a limit of its own.
+        let mut name = link_digest::sha256(target.as_os_str().as_encoded_bytes());
+        name.truncate(crate::constants::STAGING_NAME);
+        let staged = root.join(&name);
+        remove_staged(&staged)?;
         Dir::open_unlinked(&root)?.create_new_folder(std::ffi::OsStr::new(&name), 0o700)?;
         Ok(Some(Self {
-            staged: root.join(name),
+            staged,
             target,
             _lock: lock,
         }))
@@ -82,6 +96,26 @@ impl Installation {
         }
         publish(&source, &self.staged, &self.target)
     }
+}
+
+impl Drop for Installation {
+    /// Published or failed, its staging goes: a harness's install is a
+    /// gigabyte or more, never kept twice.
+    fn drop(&mut self) {
+        let _ = remove_staged(&self.staged);
+    }
+}
+
+/// Staging folder `staged` removed with all in it, never following a link;
+/// nothing when it isn't there.
+fn remove_staged(staged: &Path) -> anyhow::Result<()> {
+    match std::fs::symlink_metadata(staged) {
+        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(staged)?,
+        Ok(_) => std::fs::remove_file(staged)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    Ok(())
 }
 
 fn publish(source: &Dir, staged: &Path, target: &Path) -> anyhow::Result<()> {
@@ -180,6 +214,18 @@ mod tests {
         for step in ["configure", "run", "health", "connection"] {
             assert!(runs_written(step, &needs, &staged).is_empty(), "{step}");
         }
+    }
+
+    /// An install stages on disk, beside what it's published into, never in
+    /// the runtime folder, a small tmpfs on Linux meant for sockets: a
+    /// harness of a gigabyte or more fills it ("No space left on device").
+    #[test]
+    fn installs_stage_on_disk_never_in_the_runtime_folder() {
+        let staging = staging_root().unwrap();
+        let runtime = link_files::layout::Root::Runtime.try_path().unwrap();
+        assert!(!staging.starts_with(&runtime), "{}", staging.display());
+        let hidden = link_files::layout::Root::Hidden.try_path().unwrap();
+        assert!(staging.starts_with(hidden), "{}", staging.display());
     }
 
     #[test]

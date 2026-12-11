@@ -130,6 +130,9 @@ fn the_link_bundle_packs_every_readymade_folder() {
     for folder in std::fs::read_dir(root.join(&archives[0])).unwrap() {
         let folder = folder.unwrap();
         let name = folder.file_name().to_string_lossy().into_owned();
+        if name == link_bundle::constants::JOBS {
+            continue;
+        }
         assert!(
             packed.contains(&format!("link-{name}.tar.gz")),
             "{name} has no archive.toml, so the release never packs it"

@@ -89,6 +89,32 @@ fn the_declared_tools_are_filled_as_serve_says() {
     );
 }
 
+/// A command says what a server needs to know before it starts one: what
+/// a call starts ends with it, its ports are its own sandbox's, and a
+/// port its sandbox file names is this machine's, which it can't take.
+/// In the background, a server goes with what reaches it, a browser on
+/// its desktop among them, in one command, and the instructions say so.
+#[test]
+fn a_command_says_a_server_and_what_reaches_it_run_in_one_background_command() {
+    let some = offered(&declaring(&["sh"], false)).unwrap();
+    let said = some[0]["description"].as_str().unwrap();
+    for words in ["ends with it", "its own sandbox's", "[localhost] ports"] {
+        assert!(said.contains(words), "{words:?} isn't in {said}");
+    }
+    let kept = offered(&declaring(&["sh"], true)).unwrap();
+    let background = kept[0]["inputSchema"]["properties"]["run_in_background"]["description"]
+        .as_str()
+        .unwrap();
+    assert!(
+        background.contains("a server with what reaches it"),
+        "{background}"
+    );
+    assert!(background.contains("desktop"), "{background}");
+    let told = instructions(&declaring(&["sh"], true));
+    assert!(told.contains("a server"), "{told}");
+    assert!(told.contains("desktop"), "{told}");
+}
+
 #[test]
 fn a_stream_keeps_its_start_and_its_end() {
     let mut kept = Kept::new(8);
@@ -302,18 +328,84 @@ fn a_call_reads_only_its_own_conversation() {
     assert_eq!(read(json!({thread: "telegram:7", standing: "owner"})), None);
 }
 
-/// At most so many calls run at once on a session, and one with a
-/// running call's id is refused; one ended makes room.
+/// At most so many calls run at once on a session: one past them waits
+/// until one ends, one cancelled while it waits leaves without running,
+/// and one with a held call's id is refused at once.
 #[test]
 fn calls_at_once_are_capped() {
     let calls = Calls::default();
     let most = link_run_tool_contract::limits().calls_at_once;
-    let entered: Vec<_> = (0..most).map(|n| calls.enter(&json!(n)).unwrap()).collect();
-    assert!(calls.enter(&json!(most)).is_none());
-    drop(entered);
-    let one = calls.enter(&json!(1)).unwrap();
-    assert!(calls.enter(&json!(1)).is_none());
-    drop(one);
+    let mut entered: Vec<_> = (0..most).map(|n| calls.enter(&json!(n)).unwrap()).collect();
+    assert_eq!(
+        calls.enter(&json!(0)).err(),
+        Some(calls::Refused::Duplicate)
+    );
+    std::thread::scope(|scope| {
+        let past = scope.spawn(|| calls.enter(&json!(most)).map(drop));
+        let cancelled = scope.spawn(|| calls.enter(&json!(most + 1)).map(drop));
+        link_test_kit::eventually(
+            "both past the most waiting",
+            Duration::from_secs(10),
+            || calls.waiting(&json!(most)) && calls.waiting(&json!(most + 1)),
+        );
+        calls.cancel(&json!(most + 1));
+        assert_eq!(cancelled.join().unwrap(), Err(calls::Refused::Cancelled));
+        assert!(calls.waiting(&json!(most)), "entered with no room");
+        entered.pop();
+        assert_eq!(past.join().unwrap(), Ok(()));
+    });
+}
+
+/// A call past the most running at once, as a harness keeping one
+/// session for its agent's every conversation sends it, waits for room
+/// and gets its own command's output, never a refusal another
+/// conversation's calls caused.
+#[test]
+fn a_call_past_the_most_waits_and_gets_its_own_output() {
+    let files = link_test_kit::TempDir::new("run-past-most");
+    let run = running(&files, &["sh"], 4096);
+    let calls = Calls::default();
+    let most = link_run_tool_contract::limits().calls_at_once;
+    let call = |id: usize, command: String| {
+        json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {"name": "command", "arguments": {"command": command}}})
+        .to_string()
+    };
+    std::thread::scope(|scope| {
+        // The most, each held running until the gate is made.
+        let holding: Vec<_> = (0..most)
+            .map(|n| {
+                let message = call(
+                    n,
+                    format!("until [ -e gate ]; do sleep 0.01; done; echo held-{n}"),
+                );
+                let (run, calls) = (&run, &calls);
+                scope.spawn(move || answer_in(run, calls, &message).unwrap())
+            })
+            .collect();
+        link_test_kit::eventually("the most calls running", Duration::from_secs(30), || {
+            let running = calls.running();
+            running.len() == most && running.values().all(|call| call.group.is_some())
+        });
+        let past =
+            scope.spawn(|| answer_in(&run, &calls, &call(most, "echo qa-past".into())).unwrap());
+        link_test_kit::eventually(
+            "the call past the most answered or held",
+            Duration::from_secs(30),
+            || past.is_finished() || calls.running().contains_key(&json!(most).to_string()),
+        );
+        std::fs::write(files.join("gate"), b"").unwrap();
+        for held in holding {
+            let answered = held.join().unwrap();
+            assert_ne!(answered["result"]["isError"], true, "{answered}");
+        }
+        let answered = past.join().unwrap();
+        assert_ne!(answered["result"]["isError"], true, "{answered}");
+        let text = answered["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(text.contains("qa-past"), "{answered}");
+    });
 }
 
 /// A cancelled call's command is killed with its group, its answer
@@ -399,4 +491,30 @@ fn an_answer_kept_to_its_clamp_fits_with_the_errors_end() {
             "{answer}"
         );
     }
+}
+
+/// Background commands are each conversation's own: a list naming none
+/// is refused, while the owner's command line, which names none but says
+/// `link.local/all`, lists every conversation's.
+#[test]
+fn the_owners_list_names_no_conversation() {
+    let state = link_test_kit::TempDir::new("run-list-all");
+    let mut run = declaring(&["sh"], true);
+    if let Some(background) = run.background.as_mut() {
+        background.state = state.path().to_path_buf();
+    }
+    let list = |meta: Value| {
+        let message = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "list", "arguments": {}, "_meta": meta}});
+        answer(&run, &message.to_string()).unwrap()["result"].clone()
+    };
+    let refused = list(json!({}));
+    assert_eq!(refused["isError"], true, "{refused}");
+    let listed = list(json!({"link.local/all": true}));
+    assert_ne!(listed["isError"], true, "{listed}");
+    assert_eq!(
+        listed["structuredContent"]["commands"],
+        json!([]),
+        "{listed}"
+    );
 }

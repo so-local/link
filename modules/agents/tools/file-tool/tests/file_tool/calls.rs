@@ -398,7 +398,32 @@ fn it_reads_an_image_or_a_pdf_whole() {
     assert_eq!(resource["blob"], "JVBERi0xLjQK");
 
     let other = call(&apply, "read", json!({"file_path": "work/blob.bin"}));
-    assert!(refused(&other).contains("isn't text (UTF-8)"));
+    assert!(refused(&other).contains("isn't text"), "{other}");
+}
+
+/// A text file in windows-1252, which isn't UTF-8, is read decoded, its
+/// first line saying so, and found by grep, never refused or passed over.
+#[test]
+fn it_reads_windows_1252_text_decoded() {
+    let dir = files("legacy");
+    std::fs::write(
+        dir.join("work/terms.html"),
+        b"41.7 A cancellation fee of 75.00 \x80 applies, \x93without exception\x94.\n",
+    )
+    .unwrap();
+    let apply = apply(&dir, &[]);
+    let read = call(&apply, "read", json!({"file_path": "work/terms.html"}));
+    let text = said(&read);
+    assert!(
+        text.starts_with("[work/terms.html isn't UTF-8: read as windows-1252]\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("fee of 75.00 \u{20ac} applies, \u{201c}without exception\u{201d}."),
+        "{text}"
+    );
+    let found = call(&apply, "grep", json!({"pattern": "cancellation fee"}));
+    assert!(found.to_string().contains("work/terms.html"), "{found}");
 }
 
 #[test]

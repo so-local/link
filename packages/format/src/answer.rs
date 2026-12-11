@@ -14,15 +14,42 @@ const LISTED_MAX: usize = 16;
 /// `answer` as blocks: an object's plain members as fields, its text of
 /// more than one line, objects and lists of objects each under its name;
 /// a list of flat objects as a table. Absent members (`null`) show
-/// nothing.
+/// nothing. A tool's result (MCP's `content`, with its typed copy in
+/// `structuredContent`) shows what it answered once: its typed copy, else
+/// its text, never the envelope it came in.
 pub fn blocks(answer: &Json) -> Vec<Block> {
     match answer {
+        Json::Object(members) if let Some(said) = tool_result(members) => blocks(&said),
         Json::Object(members) => object(members),
         Json::Array(items) => items_of(items),
         Json::String(text) => vec![lines(text).into()],
         Json::Null => Vec::new(),
         other => vec![Verbatim::new().line(plain(other)).into()],
     }
+}
+
+/// What a tool's result (`members`) answered, when it is one: an object
+/// of MCP's result members alone, its `content` a list of typed parts.
+/// Its `structuredContent`, else the text of its text parts.
+fn tool_result(members: &Map<String, Json>) -> Option<Json> {
+    const MEMBERS: [&str; 4] = ["content", "structuredContent", "isError", "_meta"];
+    let parts = members.get("content")?.as_array()?;
+    if !members.keys().all(|name| MEMBERS.contains(&name.as_str()))
+        || !parts
+            .iter()
+            .all(|part| part.get("type").is_some_and(Json::is_string))
+    {
+        return None;
+    }
+    if let Some(typed) = members.get("structuredContent").filter(|t| !t.is_null()) {
+        return Some(typed.clone());
+    }
+    let text: Vec<&str> = parts
+        .iter()
+        .filter(|part| part["type"] == "text")
+        .filter_map(|part| part["text"].as_str())
+        .collect();
+    Some(Json::String(text.join("\n")))
 }
 
 fn object(members: &Map<String, Json>) -> Vec<Block> {
@@ -226,6 +253,25 @@ mod tests {
     fn a_long_list_shows_its_count() {
         let said = shown(serde_json::json!({"vectors": [vec![0.5; 40]]}));
         assert!(said.contains("40 items"), "{said}");
+    }
+
+    /// A tool's result, as `lnk agent cron list` gets its scheduler's,
+    /// shows its typed copy once, never MCP's envelope or its JSON text.
+    #[test]
+    fn a_tool_result_shows_what_it_answered() {
+        let said = shown(serde_json::json!({
+            "content": [{"type": "text", "text": "{\"jobs\":[]}"}],
+            "structuredContent": {"jobs": []},
+        }));
+        assert_eq!(said, "  Jobs  none\n");
+        let said = shown(serde_json::json!({
+            "content": [{"type": "text", "text": "No background commands."}],
+            "isError": false,
+        }));
+        assert_eq!(said.trim(), "No background commands.");
+        // An object that only has a member named content is no tool's.
+        let said = shown(serde_json::json!({"content": "plain", "size": 3}));
+        assert!(said.contains("Content") && said.contains("Size"), "{said}");
     }
 
     #[test]

@@ -94,6 +94,9 @@ pub async fn run(
         }
         // A team move's own steps, which run inside the move holding it.
         C::TeamReceive(_) | C::TeamStateSend(_) | C::TeamLeft(_) => None,
+        // A delete asks first, so that one that can't ask refuses at once
+        // instead of queuing behind another team command's lock.
+        C::TeamDelete(_) => None,
         _ => Some(control()?),
     };
     match command {
@@ -594,7 +597,7 @@ async fn delete(out: &mut Out, team: &str, yes: bool) -> Result<Done, Report> {
     let shown = Name::new("team", team);
     let sure = Question::confirm(sentence!("Delete team {}?", &shown), false)
         .why(prose!(
-            "Its {} members leave it; its folder stays.",
+            "Its {} members leave it; its folder is put aside.",
             Value::from(gone.members.len() as u64)
         ))
         .yes(yes);
@@ -602,6 +605,9 @@ async fn delete(out: &mut Out, team: &str, yes: bool) -> Result<Done, Report> {
         out.block(Note(sentence!("Nothing deleted.")));
         return Ok(Done::shown());
     }
+    let _control = control()?;
+    // The team may have gone while this waited for the lock.
+    let gone = team_now(team)?;
     crate::memory::forget_team(&gone);
     defining::forget_identity(team)?;
     settings::ids::TEAMS.retire(&gone.id)?;
@@ -613,11 +619,27 @@ async fn delete(out: &mut Out, team: &str, yes: bool) -> Result<Done, Report> {
     }
     restart(out, &members).await?;
     let mut done = Done::success(sentence!("Team {} is deleted.", &shown));
-    if let Some(shared) = &gone.shared {
+    // Its folder is put aside, as a team's that left is, never left where
+    // its name is taken: an import of the team brings it back under it.
+    let folder = settings::team_dir(team);
+    if folder.symlink_metadata().is_ok() {
+        let kept = crate::moved::aside_for(&format!("team-{team}"))?;
+        std::fs::rename(&folder, &kept).within(format!(
+            "moving {} to {}",
+            folder.display(),
+            kept.display()
+        ))?;
         done = done.changed(
-            "Its folder stays; delete it when you're done with it",
-            Where::new(shared),
+            "Its folder and shared files are kept aside, as a deleted agent's are",
+            Where::new(kept),
         );
+    }
+    if let Some(shared) = gone
+        .shared
+        .as_ref()
+        .filter(|shared| !shared.starts_with(&folder))
+    {
+        done = done.changed("Its shared folder stays where it is", Where::new(shared));
     }
     Ok(done)
 }

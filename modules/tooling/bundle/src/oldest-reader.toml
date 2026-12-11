@@ -1,0 +1,29 @@
+# What 0.0.1, the oldest release that lasts, reads of a later release
+# when `lnk upgrade` or `lnk upgrade --check` looks for one, and what its
+# `install.sh` reads when it installs one. 0.0.1's own program can never
+# change, so every later release publishes these, in this shape, where
+# it looks. The bundle's tests hold the release workflow and the seal to
+# this file, which never changes once 0.0.1 is out.
+release = "0.0.1"
+# Where it looks: Link's releases, on GitHub, each tagged v<version>.
+repository = "so-local/link-releases"
+tag = "v<version>"
+# A release's folder: one asked for by version, or the latest.
+folders = ["download/v<version>", "latest/download"]
+# The release's own files: the sums of every file, their signature, the
+# version it says it is and its advisories.
+files = ["SHA256SUMS", "SHA256SUMS.sig", "VERSION", "ADVISORIES.toml"]
+# The signature over SHA256SUMS: OpenSSH's, by an Ed25519 key, in this
+# namespace.
+namespace = "link-release"
+# Each line of SHA256SUMS: a lowercase SHA-256, two spaces, a name.
+sums = "<sha256>  <name>"
+# Each program's archive, for each target.
+core = "lnk-core-<target>.tar.gz"
+module = "lnk-<module>-<target>.tar.zst"
+targets = [
+  "aarch64-apple-darwin",
+  "x86_64-apple-darwin",
+  "x86_64-unknown-linux-musl",
+  "aarch64-unknown-linux-musl",
+]

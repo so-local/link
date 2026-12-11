@@ -11,13 +11,13 @@ replies are a few short lines with one next step.
 
 ## Start Fitness Coach
 
-Import Fitness Coach as [Readymade Agents](README.md#bring-one-in) describes,
-start it, and say hello. The first conversation is onboarding: your
+Bring Fitness Coach in as [Readymade Agents](README.md#bring-one-in) describes,
+which starts it, and say hello. The first conversation is onboarding: your
 goals with a target and a date, your experience and bests, the days you
 can train, your equipment, how you eat, and your time zone.
 
 ```sh
-lnk agent start --agent fitness-coach
+lnk agent create fitness-coach --from fitness-coach
 lnk agent chat --agent fitness-coach
 ```
 
@@ -53,8 +53,8 @@ deleted.
 
 ## What Fitness Coach Comes With
 
-Fitness Coach runs on Link Harness with Link's default model,
-`claude-haiku-5-5` on Anthropic, the current Haiku. Its tools are file,
+Fitness Coach runs on Link Harness with `claude-haiku-5-5` on
+Anthropic, the current Haiku, which its settings name. Its tools are file,
 for its logs and plans, and scheduler, for its check-ins, and it runs no
 program. A reference table of common foods per 100 g, rounded from USDA
 FoodData Central, sits beside its `log-food` skill, and a food becomes
@@ -133,3 +133,12 @@ athlete coaching rules are its `instruction.md`. A sport Fitness Coach doesn't c
 new skill, with its log added to the Home's `README.md` first, as
 [Make an Agent Worth Sharing](../../../../modules/agents/agent/docs/agents/share/worth-sharing.md) describes.
 Teach Fitness Coach your sport, then share the fitness coach you made.
+
+## Contribute Here
+
+**A skill for a sport you know makes Fitness Coach better for everyone.**
+Each sport Fitness Coach coaches is a skill in `agent/skills/`, with its
+log described in the Home's `README.md`, and
+[How Each Agent Is Kept](README.md#how-each-agent-is-kept) shows where
+Fitness Coach's files live and how a release packs them. Send us the
+skill for your sport.

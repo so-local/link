@@ -128,15 +128,88 @@ pub(crate) fn spec_modules(settings: &Settings) -> Vec<&'static str> {
 pub(crate) fn has(settings: &Settings, name: &str) -> bool {
     match name {
         "memory" => settings.memory.is_some(),
-        "scheduler" | "run" | "file" | "code" | "mcp" => settings
+        // Run's calls run in a shell: without one its sandbox file
+        // allows, a start hands no run, so the agent hasn't it.
+        "run" => {
+            settings
+                .spec()
+                .is_ok_and(|spec| spec.tool(name).enabled == Some(true))
+                && run_file::shell_allowed(settings)
+        }
+        "scheduler" | "file" | "code" | "mcp" => settings
             .spec()
             .is_ok_and(|spec| spec.tool(name).enabled == Some(true)),
         "browser" | "desktop" => run_file::tool(settings, name).is_some(),
-        other => settings
-            .tools_of(settings.harness())
-            .iter()
-            .any(|t| t == other),
+        // Named in its sandbox file, and defined on this machine: a tool
+        // named but never defined here is one a start leaves out.
+        other => {
+            settings
+                .tools_of(settings.harness())
+                .iter()
+                .any(|t| t == other)
+                && crate::confine::defined_tools().is_ok_and(|d| d.iter().any(|t| t == other))
+        }
     }
+}
+
+/// What a start says of agent `settings`'s run, where its spec turns run
+/// on and the start serves it (`served`: in its sandbox, for a harness
+/// keeping to its folders), but its sandbox file allows no shell for
+/// run's calls to run in: the agent starts without it.
+pub fn run_without_shell(settings: &Settings, served: bool) -> Option<Report> {
+    let on = settings
+        .spec()
+        .is_ok_and(|spec| spec.tool("run").enabled == Some(true));
+    if !served || !on || run_file::shell_allowed(settings) {
+        return None;
+    }
+    Some(
+        Report::warning(sentence!(
+            "Tool {} is on, but its sandbox file allows no shell for its commands to run in, so your agent starts without it.",
+            Name::new("tool", "run")
+        ))
+        .next(
+            cmd!(
+                "lnk agent permission add --agent {} --commands.toolchains shell",
+                Name::new("agent", &settings.name)
+            ),
+            "allow a shell",
+        ),
+    )
+}
+
+/// Link's tools agent `settings`'s sandbox file names that this machine
+/// hasn't defined yet, such as web on a machine its archive was just
+/// imported to: defined by its start, as `lnk agent tool add` defines
+/// them, so it starts with what it names. One that can't be is said
+/// once, and the agent starts without it.
+pub fn provide(out: &mut Out, settings: &Settings) -> Result<(), Report> {
+    let named = settings.tools_of(settings.harness());
+    if !named.iter().any(|t| t == "web") {
+        return Ok(());
+    }
+    if crate::confine::defined_tools()?.iter().any(|t| t == "web") {
+        return Ok(());
+    }
+    if let Err(refused) = define_web(out) {
+        crate::confine::say_gone_once(
+            Report::warning(sentence!(
+                "Tool {} isn't added on this machine, so your agent starts without it.",
+                Name::new("tool", "web")
+            ))
+            .why(Sentence::adopt(&refused.headline.to_string()))
+            .next(
+                cmd!(
+                    "lnk agent tool add {} --agent {}",
+                    Name::new("tool", "web"),
+                    Name::new("agent", &settings.name)
+                ),
+                "add it",
+            ),
+            "web",
+        );
+    }
+    Ok(())
 }
 
 /// `lnk agent tool list`.
@@ -376,6 +449,26 @@ fn unknown_tool(tool: &str) -> Report {
 /// Link Web: its module installed, defined with a search key if one is
 /// given (from its variable, or asked for), and allowed for the agent.
 fn add_web(out: &mut Out, settings: &mut Settings) -> Result<Changed, Report> {
+    let (key, searched) = define_web(out)?;
+    let agent = settings.name.clone();
+    let mut sandbox = sandbox_file::load_or_warn(&agent);
+    let had = has_tool(&sandbox, "web");
+    if !had {
+        sandbox.spec = sandbox.spec.join(&tool_spec("web"));
+        sandbox_file::save(&agent, &sandbox)?;
+    }
+    let (search, offer_search) = web_search(key, searched);
+    Ok((
+        !had || key.is_some(),
+        added_web(&agent, search, &sandbox_file::path(&agent), offer_search),
+    ))
+}
+
+/// Link Web defined on this machine: its module installed, and defined
+/// with a search key if one is given (from its variable, or asked for in
+/// a terminal), keeping what a definition already had. The key's
+/// variable when one was given, and whether it searched before.
+fn define_web(out: &mut Out) -> Result<(Option<&'static str>, bool), Report> {
     let program = link_core::modules::add("web-tool", "Link Web")?;
     let had_web = crate::defined::list_tools()?
         .into_iter()
@@ -425,18 +518,7 @@ fn add_web(out: &mut Out, settings: &mut Settings) -> Result<Changed, Report> {
         }
         crate::confine::forget_defined_tools();
     }
-    let agent = settings.name.clone();
-    let mut sandbox = sandbox_file::load_or_warn(&agent);
-    let had = has_tool(&sandbox, "web");
-    if !had {
-        sandbox.spec = sandbox.spec.join(&tool_spec("web"));
-        sandbox_file::save(&agent, &sandbox)?;
-    }
-    let (search, offer_search) = web_search(key.as_ref().map(|(var, _)| *var), searched);
-    Ok((
-        !had || key.is_some(),
-        added_web(&agent, search, &sandbox_file::path(&agent), offer_search),
-    ))
+    Ok((key.map(|(var, _)| var), searched))
 }
 
 /// What adding Web says of its search, and whether it offers a key:

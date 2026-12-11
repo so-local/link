@@ -128,10 +128,14 @@ const OLLAMA_CONTEXT: u32 = 32_768;
 /// address, and the API to speak there. OpenClaw takes a provider with a
 /// `baseUrl` but no `api` for an OpenAI-compatible server, so Anthropic's
 /// requests would go to `/chat/completions`, which the proxy refuses.
+/// OpenAI's is its Responses API, as OpenClaw speaks to OpenAI itself: a
+/// reasoning model (`gpt-6.1-sol`) refuses function tools with a
+/// reasoning effort over chat completions.
 fn hosted_provider(model: &harness::Model) -> Option<serde_json::Value> {
     model.base_url.as_ref().filter(|_| !model.is_local())?;
     let api = match model.provider.as_str() {
         "anthropic" => "anthropic-messages",
+        "openai" => "openai-responses",
         _ => "openai-completions",
     };
     Some(json!({"baseUrl": MODEL_URL_VAR, "api": api}))
@@ -272,11 +276,18 @@ mod tests {
             hosted_provider(&on_wire("anthropic", base)).unwrap(),
             json!({"baseUrl": MODEL_URL_VAR, "api": "anthropic-messages"})
         );
-        for provider in ["openai", "openrouter"] {
+        // OpenAI's over its Responses API, where a reasoning model takes
+        // function tools with its reasoning effort (`gpt-6.1-sol` refuses
+        // them on `/v1/chat/completions`); OpenRouter's over chat completions.
+        for (provider, api) in [
+            ("openai", "openai-responses"),
+            ("openrouter", "openai-completions"),
+        ] {
             let v1 = format!("{base}/v1");
             assert_eq!(
                 hosted_provider(&on_wire(provider, &v1)).unwrap(),
-                json!({"baseUrl": MODEL_URL_VAR, "api": "openai-completions"})
+                json!({"baseUrl": MODEL_URL_VAR, "api": api}),
+                "{provider}"
             );
         }
     }

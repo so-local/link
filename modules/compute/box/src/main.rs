@@ -12,8 +12,8 @@ mod tagging;
 mod users;
 use listing::{accounts, list};
 use making::{make, price};
-use reaching::{copy, forget, keep, reachable, restart};
-use removing::delete;
+use reaching::{copy, forget, keep, reachable, refuse_gone, restart};
+use removing::{delete, released};
 use showing::{list_sizes, print_plan, print_spec};
 use tagging::{check_attachments_on, delete_id, link_tag, list_tagged};
 
@@ -304,6 +304,10 @@ fn dispatch(out: &mut Out) -> anyhow::Result<Done> {
             out.hand_over();
             let staged = Boxes::load()?.get(&name).is_some_and(|m| m.staged);
             let status = ssh::run_lnk(&ip, staged, &args)?;
+            // SSH didn't get in: a box its cloud deleted says so.
+            if status.code() == Some(link_box::constants::SSH_FAILED) {
+                refuse_gone(&name)?;
+            }
             return Ok(Done::passed(status.code().unwrap_or(1)));
         }
         Command::BoxCopy(cli::BoxCopyArgs { name, files, dest }) => {

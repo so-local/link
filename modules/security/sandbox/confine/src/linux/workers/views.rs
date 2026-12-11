@@ -297,16 +297,21 @@ pub(super) fn empty(at: &Path, account: &Account) -> anyhow::Result<()> {
 /// The folders bubblewrap's `--tmpfs` in `argv` covers that are the
 /// controller's own, in order: each but the folders every program shares
 /// fresh ([`crate::system::LINUX_EPHEMERAL`]) and the system's own covers
-/// (`/etc`, root's `/sys` and other programs' sockets). Rootless, a cover
-/// is the controller's and the program writes in it (the runtime folder's
-/// locks among what it makes); a worker stands in for the controller, so
-/// each is an empty folder of the worker's ([`empty`]), never root's.
+/// (`/etc`, root's `/sys` and other programs' sockets), and root's
+/// installed programs, where the launcher is bound for bubblewrap to start
+/// as root with no capability that crosses a folder of the worker's alone.
+/// Rootless, a cover is the controller's and the program writes in it (the
+/// runtime folder's locks among what it makes); a worker stands in for the
+/// controller, so each is an empty folder of the worker's ([`empty`]),
+/// never root's.
 pub(super) fn covers(argv: &[String]) -> Vec<PathBuf> {
+    let programs = link_files::layout::SystemRoot::Exec.path();
     let system = |path: &str| {
         shared(path)
             || path == crate::system::LINUX_ETC
             || crate::system::LINUX_ROOT_ONLY.contains(&path)
             || crate::system::LINUX_SYSTEM_SOCKETS.contains(&path)
+            || Path::new(path) == programs
     };
     let mut covers: Vec<PathBuf> = Vec::new();
     for pair in argv.windows(2) {
@@ -464,6 +469,39 @@ mod tests {
             "{args:?}"
         );
         assert!(!has(&["--tmpfs", "/run/user/1000/lnk"]), "{args:?}");
+    }
+
+    /// Root's installed programs, hidden by a `--tmpfs` like the
+    /// controller's, hold the launcher bubblewrap starts first, as root
+    /// with only `CAP_SETUID` and `CAP_SETGID`: no capability crosses a
+    /// folder of the worker's alone (0700), so their cover stays root's
+    /// open one, or every worker's start is "bwrap: execvp
+    /// /usr/local/lib/lnk/lnk-sandbox: Permission denied" (QA, Dec 5 and
+    /// 6 2026).
+    #[test]
+    fn roots_programs_cover_stays_roots_for_the_launcher() {
+        let programs = link_files::layout::SystemRoot::Exec.path();
+        let programs = programs.display().to_string();
+        let argv = [
+            "bwrap",
+            "--tmpfs",
+            "/home/c/.lnk/exec",
+            "--tmpfs",
+            &programs,
+        ]
+        .map(str::to_string);
+        let covered = covers(&argv);
+        assert_eq!(covered, [PathBuf::from("/home/c/.lnk/exec")]);
+        let views = [(covered[0].clone(), PathBuf::from("/runtime/empty-0"))];
+        let args = directories(&argv, &views);
+        let has = |want: &[&str]| args.windows(want.len()).any(|w| w == want);
+        assert!(has(&["--tmpfs", &programs]), "{args:?}");
+        assert!(
+            !args
+                .windows(3)
+                .any(|w| w[0] == "--bind" && w[2] == programs),
+            "{args:?}"
+        );
     }
 
     #[test]

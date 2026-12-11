@@ -16,7 +16,7 @@ fail = ["manual.manual.show", "core.module.list", "core.core.upgrade", "core.mod
 
 [actions."manual.manual.show".args]
 path = { type = "string", description = "A canonical documentation path, such as agents/start", x-link-cli = { position = 1 } }
-command = { type = "string", description = "Read one command reference, such as box create", x-link-cli = { conflicts = ["commands", "variables"], requires = ["path"] } }
+command = { type = "string", description = "Read one command reference, such as box create, from the topic path names, else from whichever topic holds it", x-link-cli = { conflicts = ["commands", "variables"] } }
 commands = { type = "boolean", description = "List the topic's commands", x-link-cli = { conflicts = ["command", "variables"], requires = ["path"] } }
 variables = { type = "boolean", description = "List the topic's environment variables", x-link-cli = { conflicts = ["commands", "command"], requires = ["path"] } }
 

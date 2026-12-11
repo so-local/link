@@ -16,3 +16,12 @@ pub(crate) const LIST_CALL: &str = "task__list";
 /// The call that lists a conversation's schedules alone, as an agent's
 /// `cron` namespace offers it to its model.
 pub(crate) const SCHEDULES_CALL: &str = "cron__list";
+
+/// What an asking agent is told when the teammate it messaged ends its
+/// turn with no answer, `{teammate}` the teammate's agent ID.
+const NO_ANSWER: &str = "{teammate} finished without an answer; ask again or check its files.";
+
+/// [`NO_ANSWER`] for `teammate`.
+pub(crate) fn no_answer(teammate: &str) -> String {
+    NO_ANSWER.replace("{teammate}", teammate)
+}

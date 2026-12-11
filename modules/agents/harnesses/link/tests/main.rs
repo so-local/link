@@ -18,6 +18,7 @@ mod conformance;
 mod endpoint_key;
 mod fallback;
 mod features;
+mod full_disk;
 mod goals;
 mod instructions;
 mod interactions;

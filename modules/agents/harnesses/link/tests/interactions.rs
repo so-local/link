@@ -444,6 +444,47 @@ async fn steering_invalidates_tools_generated_from_the_old_model_context() {
     );
 }
 
+/// The owner's plain message sent while retained work runs joins it, and
+/// its sender waits for the answer that read it: never a receipt in its
+/// place.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_sent_while_work_runs_is_answered_by_the_answer_that_read_it() {
+    let w = world(true).await;
+    // The outbox keeps receipts for a subscriber, as the owner's bridge is.
+    w.interactions.subscribe("owner-delivery:main").unwrap();
+    let task = ask(&w, "link:main");
+    wait::eventually_async("in-flight model request", Duration::from_secs(10), || {
+        !w.model_requests.lock().unwrap().is_empty()
+    })
+    .await;
+    let sent = ask_event(&w, "link:main", Event::user("Use the corrected brief"));
+    // Admitted to the running work before the model answers.
+    wait::eventually_async("the message admitted", Duration::from_secs(10), || {
+        w.interactions.events(0).unwrap().iter().any(|e| {
+            e.receipt
+                .as_ref()
+                .is_some_and(|r| r.stage == control::ReceiptStage::Accepted)
+        })
+    })
+    .await;
+    w.release.send_replace(true);
+    answer_question(&w, "Use the cost figures").await;
+    let answered = tokio::time::timeout(Duration::from_secs(10), sent)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let link_harness::turn::Asked::Answered(answer) = answered else {
+        panic!("the message's sender was told it joined, not answered: {answered:?}");
+    };
+    assert_eq!(answer.text, "I received the owner's exact answer.");
+    tokio::time::timeout(Duration::from_secs(10), task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn queued_input_waits_for_a_new_turn_and_is_included_once() {
     let w = world(true).await;

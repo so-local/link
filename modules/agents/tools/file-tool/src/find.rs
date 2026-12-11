@@ -23,7 +23,14 @@ pub(crate) fn find(
 ) -> anyhow::Result<Value> {
     let top = folder
         .folder()
-        .map_err(|_| anyhow!("there's no such folder in your files folder"))?;
+        .map_err(|_| match folder.parts.is_empty() {
+            true => anyhow!("there's no such folder in your files folder"),
+            false => anyhow!(
+                "there's no such folder in your files folder: {} (a team's shared folder is {}/<team>/)",
+                folder.shown(folder.parts.len()),
+                team_paths()
+            ),
+        })?;
     let started = std::time::Instant::now();
     let mut found = Vec::new();
     let mut looked = 0;
@@ -119,7 +126,7 @@ pub(crate) fn find(
                 {
                     continue;
                 }
-                let Ok(content) = String::from_utf8(bytes) else {
+                let Some((content, _)) = crate::contents::decoded(bytes) else {
                     skipped.binary += 1;
                     continue;
                 };
@@ -671,7 +678,7 @@ mod tests {
         ] {
             std::fs::write(home.join(file), "needle\n").unwrap();
         }
-        std::fs::write(home.join("docs/blob.bin"), b"needle\xff\n").unwrap();
+        std::fs::write(home.join("docs/blob.bin"), b"needle\xff\0\n").unwrap();
         let files = Files {
             folder: link_agent_contract::folder::Folder::without_data(
                 home.clone(),
@@ -679,6 +686,7 @@ mod tests {
             ),
             write: vec![],
             teams: vec![],
+            yours: vec![],
         };
         let found = apply_call(&files, "grep", &json!({"pattern": "needle"})).unwrap();
         let mut paths: Vec<&str> = found["found"]
@@ -731,6 +739,7 @@ mod tests {
             ),
             write: vec![],
             teams: vec![],
+            yours: vec![],
         };
         let found =
             apply_call(&files, "glob", &json!({"path": "work", "pattern": "*.md"})).unwrap();

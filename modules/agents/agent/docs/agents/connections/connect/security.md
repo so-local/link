@@ -86,6 +86,9 @@ what.
   harness, until a chat on that thread takes them: one at a time per
   thread, under a lock, each said done before it's shown, so two chats
   never show one answer.
+- What a chat printed is seen: its SHA-256, never its text, is kept in
+  `shown.jsonl` beside `held.jsonl` (600, the latest 200), and an answer
+  already seen is never shown under "While you were away:" again.
 - A chat takes only those owed to the chat; one meant elsewhere is the
   bridge's to send. An answer is shown with its control characters taken
   out, so nothing the model writes moves the cursor or sets the

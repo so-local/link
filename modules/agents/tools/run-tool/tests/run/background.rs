@@ -274,6 +274,39 @@ fn it_outlives_the_call_and_its_server_and_is_told_once() {
     assert_eq!(way_in.taken().len(), 1);
 }
 
+/// A background command that ends at once, as one the sandbox refuses
+/// does (`./prime: Permission denied`, exit 126), is answered with its
+/// ending and output, never as running: the agent learns it isn't, and
+/// tells nobody it is. One still running past the wait is answered as
+/// running.
+#[test]
+fn a_command_ending_at_once_is_answered_with_its_ending() {
+    let dir = place("at-once");
+    let way_in = WayIn::open(&dir);
+    let server = run(&dir, &way_in.path, Vec::new());
+    let started = call(
+        &server,
+        "command",
+        background_of("echo './prime: Permission denied' >&2; exit 126"),
+    );
+    assert_ne!(started["isError"], true, "{started}");
+    let text = started["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("isn't running"), "{text}");
+    assert!(text.contains("exit 126"), "{text}");
+    assert!(text.contains("./prime: Permission denied"), "{text}");
+    assert_eq!(started["structuredContent"]["state"], "exited", "{started}");
+    assert_eq!(started["structuredContent"]["exit"], 126, "{started}");
+    let running = call(&server, "command", background_of("sleep 30"));
+    let text = running["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("It runs on its own"), "{text}");
+    assert_eq!(
+        running["structuredContent"]["state"], "running",
+        "{running}"
+    );
+    let id = running["structuredContent"]["id"].as_str().unwrap();
+    call(&server, "stop", json!({"id": id}));
+}
+
 /// Another conversation of the same agent neither lists, reads nor
 /// stops a background command it didn't start.
 #[cfg(target_os = "linux")]
@@ -440,7 +473,7 @@ fn an_ending_waits_for_the_bridge() {
     let dir = place("later");
     let socket = dir.join("way-in.sock");
     let server = run(&dir, &socket, Vec::new());
-    let id = start(&server, "echo quick");
+    let id = start(&server, "sleep 1; echo quick");
     link_test_kit::eventually("it to exit", Duration::from_secs(10), || {
         record(&server, &id).state == background::State::Exited
     });
@@ -561,7 +594,7 @@ fn what_ended_is_removed_past_its_keep_and_all_when_forgotten() {
     let dir = place("keep");
     let way_in = WayIn::open(&dir);
     let mut server = run(&dir, &way_in.path, Vec::new());
-    let quick = start(&server, "echo quick");
+    let quick = start(&server, "sleep 1; echo quick");
     way_in.wait_for(1);
     let state = dir.join("state");
     // Not past its keep: still there.
@@ -630,7 +663,7 @@ fn in_its_sandbox_nothing_outlives_it() {
     let server = run(&dir, &way_in.path, sandbox);
     let id = start(
         &server,
-        "echo made > work/made; echo nope > chats/forged 2>&1; echo ran",
+        "sleep 1; echo made > work/made; echo nope > chats/forged 2>&1; echo ran",
     );
     let told = way_in.wait_for(1);
     assert_eq!(told.len(), 1);

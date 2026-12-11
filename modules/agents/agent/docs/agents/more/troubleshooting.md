@@ -37,6 +37,12 @@ once you log out.
 Link's sockets are under your home, and a home's path over about 48
 characters makes them too long: run it as a user with a shorter home.
 
+## `chat` Says the Agent Isn't Running
+
+Nothing answered at the agent's endpoint, so its harness isn't running.
+Run the command it names, `lnk agent start --agent agent:<id>`, and read
+`lnk agent log show` if it stops again.
+
 ## Linux: The Agent Doesn't Start Again After a Reboot
 
 Over SSH without lingering, in WSL or in a container there's no systemd

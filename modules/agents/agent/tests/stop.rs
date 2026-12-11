@@ -224,6 +224,124 @@ fn a_stop_ends_the_scheduler_runner_of_an_agent_in_a_terminal() {
     );
 }
 
+/// The last agent's stop returns once the bridges every agent here
+/// shared have ended, so nothing started for it is running when it says
+/// it's stopped. The sandbox's bridge is started as the agent's proxy
+/// starts it at its first call.
+#[test]
+fn the_last_agents_stop_returns_once_its_bridges_have_ended() {
+    let world = World::new("bridges");
+    let mut started = world.start("main");
+    let found = link_test_kit::within("its runner to start", Duration::from_secs(60), || {
+        runner(&world.bin)
+    });
+    if let Err(timed_out) = found {
+        let _ = started.kill();
+        let output = started.wait_with_output().unwrap();
+        panic!("{timed_out}: {}", String::from_utf8_lossy(&output.stderr));
+    }
+    harness_running(&started);
+    let runtime = link_files::layout::Root::Runtime
+        .default_in(&link_test_kit::env::made_runtime(&world.home));
+    let socket = link_files::layout::Runtime::Bridges
+        .at(&runtime)
+        .join("sandbox.sock");
+    let lnk = world.home.join(".lnk");
+    let mut bridge = link_test_kit::env::command(common::sandbox_module(), &world.home);
+    bridge
+        .arg("bridge")
+        .arg("--socket")
+        .arg(&socket)
+        .arg("--keys")
+        .arg(link_files::layout::Hidden::AgentCredentials.at(&lnk))
+        .arg("--settings")
+        .arg(&lnk)
+        .arg("--runtime")
+        .arg(&runtime)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let _bridge = link_test_kit::ChildGroup::spawn(&mut bridge).unwrap();
+    let serving = || std::os::unix::net::UnixStream::connect(&socket).is_ok();
+    link_test_kit::eventually("its bridge to serve", Duration::from_secs(30), || {
+        serving().then_some(())
+    });
+
+    let stopped = world.lnk(&["-a", "main", "stop"]);
+    assert!(
+        stopped.status.success(),
+        "{}",
+        String::from_utf8_lossy(&stopped.stderr)
+    );
+    let left = serving();
+    link_test_kit::eventually(
+        "its terminal's process to end",
+        Duration::from_secs(10),
+        || matches!(started.try_wait(), Ok(Some(_))),
+    );
+    assert!(!left, "its bridge served on once it said it stopped");
+}
+
+/// `lnk uninstall`, keeping every part, stops each agent as `lnk agent
+/// stop` does: once its module says so, the bridges every agent here
+/// shared have ended, so nothing started for it runs while lnk is
+/// removed. The sandbox's bridge is started as the agent's proxy starts
+/// it at its first call.
+#[test]
+fn an_uninstall_stops_its_agents_bridges_too() {
+    let world = World::new("uninstall");
+    let mut started = world.start("main");
+    let found = link_test_kit::within("its runner to start", Duration::from_secs(60), || {
+        runner(&world.bin)
+    });
+    if let Err(timed_out) = found {
+        let _ = started.kill();
+        let output = started.wait_with_output().unwrap();
+        panic!("{timed_out}: {}", String::from_utf8_lossy(&output.stderr));
+    }
+    harness_running(&started);
+    let runtime = link_files::layout::Root::Runtime
+        .default_in(&link_test_kit::env::made_runtime(&world.home));
+    let socket = link_files::layout::Runtime::Bridges
+        .at(&runtime)
+        .join("sandbox.sock");
+    let lnk = world.home.join(".lnk");
+    let mut bridge = link_test_kit::env::command(common::sandbox_module(), &world.home);
+    bridge
+        .arg("bridge")
+        .arg("--socket")
+        .arg(&socket)
+        .arg("--keys")
+        .arg(link_files::layout::Hidden::AgentCredentials.at(&lnk))
+        .arg("--settings")
+        .arg(&lnk)
+        .arg("--runtime")
+        .arg(&runtime)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let _bridge = link_test_kit::ChildGroup::spawn(&mut bridge).unwrap();
+    let serving = || std::os::unix::net::UnixStream::connect(&socket).is_ok();
+    link_test_kit::eventually("its bridge to serve", Duration::from_secs(30), || {
+        serving().then_some(())
+    });
+
+    // What `lnk uninstall` asks of each module, before removing it.
+    let uninstalled = world.lnk(&["uninstall"]);
+    assert!(
+        uninstalled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&uninstalled.stderr)
+    );
+    let left = serving();
+    link_test_kit::eventually(
+        "its terminal's process to end",
+        Duration::from_secs(10),
+        || matches!(started.try_wait(), Ok(Some(_))),
+    );
+    assert!(!left, "its bridge served on once the uninstall stopped it");
+}
+
 /// An agent in a terminal whose spec says the calendar wakes its
 /// scheduler (`driver = "cron"`) has the calendar's entry put in place
 /// as its start in the background does, and runs no runner beside it;

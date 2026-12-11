@@ -8,7 +8,10 @@ Link starts none of its programs [with a secret in its environment](../README.md
 tool is handed the secrets the program that started it holds (those
 you set for `lnk`, a connection's token, a model's key) on a pipe instead:
 `LNK_SECRETS_FD` names the descriptor, 60, and it holds each as its
-variable's name and its value, each ended by a zero byte, up to 16 KiB.
+variable's name and its value, each ended by a zero byte, up to 1 MiB on
+Linux and 64 KiB on a Mac, what a pipe holds there before it's read. A
+sandbox's proxy is handed its routes this way, one for each tool its
+agent calls, so an agent of many tools fits well within it.
 
 ### Reading it
 

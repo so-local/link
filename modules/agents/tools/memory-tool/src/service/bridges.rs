@@ -176,13 +176,6 @@ impl Table {
             index.spend(named.opinions.clone())?;
         }
         index.for_agent(reached.whose.clone());
-        // The service isn't confined, and serves every agent: a document's
-        // parser runs with nothing granted.
-        let lnk = std::path::PathBuf::from(link_core::lnk().get_program());
-        index.extract_with(crate::extract::Extractor::for_service(
-            lnk,
-            link_files::try_home_dir()?,
-        ));
         match &named {
             Some(named) => embed(&mut index, named)?,
             None => {

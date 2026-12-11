@@ -75,7 +75,8 @@ impl Clients {
             inner.pages = Some((client, pins));
         }
         let (client, pins) = inner.pages.as_ref().expect("made above");
-        if host.parse::<IpAddr>().is_err() && !host.starts_with('[') {
+        // A name the owner's proxy resolves has no address here to pin.
+        if host.parse::<IpAddr>().is_err() && !host.starts_with('[') && !addresses.is_empty() {
             pins.0
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())

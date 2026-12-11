@@ -78,7 +78,7 @@ It is always offered. It changes state (`readOnlyHint` false), may overwrite or 
 
 ## `list`
 
-List what's scheduled in this conversation, the subagents it started that haven't answered yet, and how those that ended did: the soonest 100, and how many more ('cut'). Each 'id' is what task__read and task__stop take.
+List what's scheduled in this conversation, and your owner's schedules from every chat of theirs, the subagents it started that haven't answered yet, and how those that ended did: the soonest 100, and how many more ('cut'). Each 'id' is what task__read and task__stop take.
 
 It is always offered. It only reads (`readOnlyHint` true). It stays on the machine (`openWorldHint` false). It takes no arguments.
 
@@ -86,7 +86,7 @@ It is always offered. It only reads (`readOnlyHint` true). It stays on the machi
 ```json
 {
   "name": "list",
-  "description": "List what's scheduled in this conversation, the subagents it started that haven't answered yet, and how those that ended did: the soonest 100, and how many more ('cut'). Each 'id' is what task__read and task__stop take.",
+  "description": "List what's scheduled in this conversation, and your owner's schedules from every chat of theirs, the subagents it started that haven't answered yet, and how those that ended did: the soonest 100, and how many more ('cut'). Each 'id' is what task__read and task__stop take.",
   "inputSchema": {
     "additionalProperties": false,
     "properties": {},
@@ -179,20 +179,21 @@ It is always offered. It only reads (`readOnlyHint` true). It stays on the machi
 
 ## `schedule`
 
-Schedule a prompt for yourself at a future time, by a standard 5-field cron in your time zone: recurring (the default) fires on every match until deleted; recurring false fires once, at the next match, then is gone, for 'remind me at X' with the minute, hour, day of the month and month pinned. Each time it fires you get the prompt in a new conversation of its own, which sees nothing of this one, and your answer there goes to this chat, or where 'answer' says. For a check that should tell your owner only when there's news ('every morning, look at X and tell me if it changed'), set answer to nowhere and write the prompt to message your owner with agent__send only when there is some: a quiet day then sends nothing. Returns a job ID cron__delete takes.
+Schedule a prompt for yourself at a future time, by a standard 5-field cron in your owner's time zone ('zone', or yours when you pass none): recurring (the default) fires on every match until deleted; recurring false fires once, at the next match, then is gone, for 'remind me at X' with the minute, hour, day of the month and month pinned. Each time it fires you get the prompt in a new conversation of its own, which sees nothing of this one, and your answer there goes to this chat, or where 'answer' says. For a check that should tell your owner only when there's news ('every morning, look at X and tell me if it changed'), set answer to nowhere and write the prompt to message your owner with agent__send only when there is some: a quiet day then sends nothing. Returns a job ID cron__delete takes.
 
 It is always offered. It changes state (`readOnlyHint` false), only adds (`destructiveHint` false), and changes more each time it's called (`idempotentHint` false). It stays on the machine (`openWorldHint` false). A call asks the person first unless it gives `recurring` as false. Its call's title shows `cron` and `prompt`.
 
 - `answer`, string, its choices the program's `{answers}`: Where your answer goes: here for this chat, nowhere to keep it private, cli for your owner's command line, or a connected service's name, for your owner's direct chat there. nowhere, with a prompt that messages your owner with agent__send when there's news, is a check that speaks only then
-- `cron`, string, required: Standard 5-field cron expression in your time zone, M H DoM Mon DoW: *`/15` * * * * is every 15 minutes, 0 6 * * 1-5 six on weekdays, 30 14 28 2 * Feb 28 at 2:30pm
+- `cron`, string, required: Standard 5-field cron expression in the 'zone' you pass, M H DoM Mon DoW: *`/15` * * * * is every 15 minutes, 0 6 * * 1-5 six on weekdays, 30 14 28 2 * Feb 28 at 2:30pm
 - `prompt`, string, required: The prompt you'll get at each fire time, whole: it's all you'll see of this conversation then
 - `recurring`, boolean: true (the default): fire on every match until deleted. false: fire once, at the next match, then be gone, for a one-shot reminder with its minute, hour, day of the month and month pinned
+- `zone`, string: The time zone the cron is in, an IANA name such as Europe/Lisbon or America/New_York: your owner's, when you know it. Its clock decides when the job fires, summer time included, and next is shown in it. Left out, your time zone, the one named in your instructions
 
 <!-- json: link_actions::tools::Offered -->
 ```json
 {
   "name": "schedule",
-  "description": "Schedule a prompt for yourself at a future time, by a standard 5-field cron in your time zone: recurring (the default) fires on every match until deleted; recurring false fires once, at the next match, then is gone, for 'remind me at X' with the minute, hour, day of the month and month pinned. Each time it fires you get the prompt in a new conversation of its own, which sees nothing of this one, and your answer there goes to this chat, or where 'answer' says. For a check that should tell your owner only when there's news ('every morning, look at X and tell me if it changed'), set answer to nowhere and write the prompt to message your owner with agent__send only when there is some: a quiet day then sends nothing. Returns a job ID cron__delete takes.",
+  "description": "Schedule a prompt for yourself at a future time, by a standard 5-field cron in your owner's time zone ('zone', or yours when you pass none): recurring (the default) fires on every match until deleted; recurring false fires once, at the next match, then is gone, for 'remind me at X' with the minute, hour, day of the month and month pinned. Each time it fires you get the prompt in a new conversation of its own, which sees nothing of this one, and your answer there goes to this chat, or where 'answer' says. For a check that should tell your owner only when there's news ('every morning, look at X and tell me if it changed'), set answer to nowhere and write the prompt to message your owner with agent__send only when there is some: a quiet day then sends nothing. Returns a job ID cron__delete takes.",
   "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -201,7 +202,7 @@ It is always offered. It changes state (`readOnlyHint` false), only adds (`destr
         "type": "string"
       },
       "cron": {
-        "description": "Standard 5-field cron expression in your time zone, M H DoM Mon DoW: */15 * * * * is every 15 minutes, 0 6 * * 1-5 six on weekdays, 30 14 28 2 * Feb 28 at 2:30pm.",
+        "description": "Standard 5-field cron expression in the 'zone' you pass, M H DoM Mon DoW: */15 * * * * is every 15 minutes, 0 6 * * 1-5 six on weekdays, 30 14 28 2 * Feb 28 at 2:30pm.",
         "type": "string"
       },
       "prompt": {
@@ -211,6 +212,10 @@ It is always offered. It changes state (`readOnlyHint` false), only adds (`destr
       "recurring": {
         "description": "true (the default): fire on every match until deleted. false: fire once, at the next match, then be gone, for a one-shot reminder with its minute, hour, day of the month and month pinned.",
         "type": "boolean"
+      },
+      "zone": {
+        "description": "The time zone the cron is in, an IANA name such as Europe/Lisbon or America/New_York: your owner's, when you know it. Its clock decides when the job fires, summer time included, and next is shown in it. Left out, your time zone, the one named in your instructions.",
+        "type": "string"
       }
     },
     "required": [
@@ -236,7 +241,7 @@ It is always offered. It changes state (`readOnlyHint` false), only adds (`destr
 
 ## `schedules`
 
-List this conversation's schedules alone, the soonest 100, and how many more ('cut'): no subagent and no message to a teammate. Each 'id' is what cron__delete takes.
+List this conversation's schedules alone, and your owner's from every chat of theirs, the soonest 100, and how many more ('cut'): no subagent and no message to a teammate. Each 'id' is what cron__delete takes.
 
 It is always offered. It only reads (`readOnlyHint` true). It stays on the machine (`openWorldHint` false). It takes no arguments.
 
@@ -244,7 +249,7 @@ It is always offered. It only reads (`readOnlyHint` true). It stays on the machi
 ```json
 {
   "name": "schedules",
-  "description": "List this conversation's schedules alone, the soonest 100, and how many more ('cut'): no subagent and no message to a teammate. Each 'id' is what cron__delete takes.",
+  "description": "List this conversation's schedules alone, and your owner's from every chat of theirs, the soonest 100, and how many more ('cut'): no subagent and no message to a teammate. Each 'id' is what cron__delete takes.",
   "inputSchema": {
     "additionalProperties": false,
     "properties": {},
@@ -369,7 +374,7 @@ It is always offered. It changes state (`readOnlyHint` false), only adds (`destr
 
 ## `unschedule`
 
-Delete one of this conversation's schedules by its 'id', as cron__list gives it, with everything waiting on it. Refuses a subagent or a message to a teammate, which task__stop cancels.
+Delete one of the schedules cron__list gives by its 'id', with everything waiting on it. Refuses a subagent or a message to a teammate, which task__stop cancels.
 
 It is always offered. It changes state (`readOnlyHint` false), may overwrite or remove (`destructiveHint` true), and changes nothing more when called again alike (`idempotentHint` true). It stays on the machine (`openWorldHint` false). Its call's title shows `id`. It takes `id`, string, required.
 
@@ -377,7 +382,7 @@ It is always offered. It changes state (`readOnlyHint` false), may overwrite or 
 ```json
 {
   "name": "unschedule",
-  "description": "Delete one of this conversation's schedules by its 'id', as cron__list gives it, with everything waiting on it. Refuses a subagent or a message to a teammate, which task__stop cancels.",
+  "description": "Delete one of the schedules cron__list gives by its 'id', with everything waiting on it. Refuses a subagent or a message to a teammate, which task__stop cancels.",
   "inputSchema": {
     "additionalProperties": false,
     "properties": {

@@ -1,0 +1,19 @@
+# What fact-checker may do on this machine: write its Home and its own
+# instructions and skills, write the newsroom's checks, read its desk
+# and drafts, reach any public host through its proxy, and call Link Web.
+schema = 1
+[files]
+write = [".", "instructions", "skills"]
+
+[internet]
+# Any public host: each claim's source can be anywhere.
+hosts = ["*"]
+
+[tools]
+# Link Web: each cited source fetched again, to read it for itself.
+names = ["web"]
+
+# It writes only its verdicts, and reads the drafts it checks.
+[teams.newsroom]
+write = ["checks"]
+read = ["desk", "drafts"]

@@ -39,3 +39,16 @@ with `run`.
 
 It was started before the desktop, which starts at the tool's first
 call: take a screenshot first, then start it.
+
+## Run Refuses the Browser
+
+Run answered `lnk sandbox: refused /usr/bin/google-chrome: add it to
+[commands] allow`, so the browser's program isn't the one Desktop lets
+Run start: no Chromium was found on the agent's `PATH` when it started, or
+the browser was installed since. Install Google Chrome's Debian package,
+or name the browser's program as `[tool.browser] program` in the
+agent's specification, then start your agent again.
+
+```sh
+lnk agent start
+```

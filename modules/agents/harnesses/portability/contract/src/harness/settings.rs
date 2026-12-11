@@ -200,6 +200,28 @@ pub struct Environment {
     /// folder, which `folders.teams` says what of it may reach.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub teams: Vec<TeamPlace>,
+    /// The sealed secrets its owner granted it (`lnk secret add`), as
+    /// its programs call each: never a value or a placeholder.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sealed: Vec<SealedSecret>,
+}
+
+/// A sealed secret granted to an agent, as its programs reach it: the
+/// variable holding its placeholder (`STRIPE_KEY`), the one host it goes
+/// to, and the header a call carries the placeholder in. A call made at
+/// `$LNK_SEALED_<name>_URL` with that header gets the real value outside
+/// the sandbox; one straight to the host gets none.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SealedSecret {
+    pub name: String,
+    pub host: String,
+    /// The header's name (`Authorization`).
+    pub header: String,
+    /// The header's value, `$<name>` where the placeholder goes (`Bearer
+    /// $STRIPE_KEY`), or for HTTP Basic `Basic <base64 of
+    /// <user>:$<name>>`.
+    pub value: String,
 }
 
 /// A team an agent is on, as Link resolved it at its start: its name in

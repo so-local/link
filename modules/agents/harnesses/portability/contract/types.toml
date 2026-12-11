@@ -29,7 +29,9 @@ properties.notes = { type = "boolean", description = "Whether it reads the agent
 properties.native_memory = { type = "boolean", description = "Whether it keeps memory files of its own, which no other harness reads" }
 properties.identity = { type = "boolean", description = "Whether it carries who the agent is both ways" }
 properties.forget = { type = "boolean", description = "Whether it takes handed secrets out of a home's own files" }
+properties.stored = { type = "boolean", description = "Whether it names the variables a store of its own keeps in an install's home (`secrets`)" }
 properties.native = { type = "object", additionalProperties = false, required = ["leave"], properties.leave = { type = "array", items = { type = "string" }, description = "The files and folders of its home that are Link's own, relative to it, left out of an install outside Link" }, description = "Whether it installs its own program and service for a home outside Link (`native`), and what of its home stays Link's" }
+properties.workspace = { type = "object", additionalProperties = false, required = ["folder", "own"], properties.folder = { type = "string", description = "The folder it works in, relative to its home" }, properties.own = { type = "array", items = { type = "string" }, description = "What in that folder is the harness's own, carried over ASP or made again, by name" }, description = "Where it works inside its home, when not in the agent's files folder as other harnesses do: a switch away from it brings the owner's files there into the agent's files folder" }
 properties.features = { x-link-any = true, description = "The features it honors, each how" }
 
 [launch]
@@ -79,6 +81,13 @@ description = "The version that wrote an install's state, and why Link can't run
 additionalProperties = false
 properties.version = { type = "string", description = "As the harness writes it, none when its state holds none" }
 
+[stored]
+type = "object"
+description = "The variables a store of the harness's own keeps in an install's home, beside its `.env`-style secrets files, each by the name its settings refer to it by"
+required = ["variables"]
+additionalProperties = false
+properties.variables = { type = "array", items = { type = "object", required = ["name", "value"], additionalProperties = false, properties.name = { type = "string", description = "Its name, as the harness's settings refer to it" }, properties.value = { type = "string", description = "Its value" } }, description = "Each variable of the store" }
+
 [native-install]
 type = "object"
 description = "The harness's own program and service for a home outside Link, as `native` installed them or, with --check, would"
@@ -88,6 +97,7 @@ properties.program = { type = "string", description = "The harness's own program
 properties.reused = { type = "boolean", description = "Whether the program was installed already, and is used as it is" }
 properties.service = { type = "string", description = "The service file it runs from, absolute, none when it runs none" }
 properties.refused = { type = "string", description = "Why it can't install for that home, in words" }
+properties.start = { type = "string", description = "How a person starts it by hand, where no service runs it: a command line" }
 
 [need]
 type = "object"

@@ -361,3 +361,181 @@ async fn leaving_a_chat_cancels_the_provider_before_it_answers() {
         .unwrap()
         .unwrap();
 }
+
+/// A provider that reads one chat request whole, then writes `answer`, a
+/// streamed answer's head and body as they go on the wire, and closes.
+async fn streaming(answer: &'static [u8]) -> (u16, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let provider = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let (head, rest) = link_sandbox_route::http::read_head(&mut socket)
+            .await
+            .unwrap();
+        let length = RequestHead::parse(&head).unwrap().length().unwrap() as usize;
+        let mut missing = vec![0; length.saturating_sub(rest.len())];
+        socket.read_exact(&mut missing).await.unwrap();
+        socket.write_all(answer).await.unwrap();
+        socket.flush().await.unwrap();
+    });
+    (port, provider)
+}
+
+/// The stream's events, each line of the bridge's answer after its head.
+fn events(answer: &str) -> Vec<Value> {
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    answer
+        .split_once("\r\n\r\n")
+        .unwrap()
+        .1
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect()
+}
+
+async fn chat_with(answer: &'static [u8]) -> Vec<Value> {
+    let (port, provider) = streaming(answer).await;
+    let dir = link_test_kit::TempDir::new("model-cut-short");
+    let chat = json!({"system":"system","messages":[{"role":"user","text":"hello"}],"answer":512,"window":8192});
+    let said = ask(&grant(port), "POST", "chat", chat, &dir).await;
+    tokio::time::timeout(Duration::from_secs(5), provider)
+        .await
+        .unwrap()
+        .unwrap();
+    events(&said)
+}
+
+/// An answer that streamed, then met its provider's error event (as
+/// Anthropic's overloaded one), is cut short by a failing provider, never
+/// a refused request.
+#[tokio::test]
+async fn a_provider_failing_partway_cuts_the_answer_short() {
+    let events = chat_with(
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n\
+          data: {\"choices\":[{\"delta\":{\"content\":\"Runway is\"}}]}\n\n\
+          data: {\"error\":{\"message\":\"Overloaded\",\"type\":\"server_error\"}}\n\n",
+    )
+    .await;
+    assert_eq!(events[0], json!({"event":"text","text":"Runway is"}));
+    let last = events.last().unwrap();
+    assert_eq!(last["event"], "error", "{events:?}");
+    assert_eq!(last["kind"], "overloaded", "{last}");
+    let message = last["message"].as_str().unwrap();
+    assert!(message.starts_with("the answer was cut short"), "{message}");
+    assert!(!message.contains("refused"), "{message}");
+}
+
+/// A stream that drops after text went out is cut short as unreached.
+#[tokio::test]
+async fn a_dropped_stream_cuts_the_answer_short() {
+    let events = chat_with(
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n\
+          3c\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"Runway is\"}}]}\n\n\r\n",
+    )
+    .await;
+    assert_eq!(events[0], json!({"event":"text","text":"Runway is"}));
+    let last = events.last().unwrap();
+    assert_eq!(last["kind"], "unreached", "{events:?}");
+    let message = last["message"].as_str().unwrap();
+    assert!(message.starts_with("the answer was cut short"), "{message}");
+    assert!(message.contains("stopped answering"), "{message}");
+}
+
+/// The same error event before any text went out is its provider busy,
+/// which a fallback model may answer instead: not cut short, not refused.
+#[tokio::test]
+async fn a_provider_busy_before_any_text_is_overloaded() {
+    let events = chat_with(
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n\
+          data: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n",
+    )
+    .await;
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0]["kind"], "overloaded", "{events:?}");
+    assert_eq!(
+        events[0]["message"],
+        "the model is busy or failing: try again shortly"
+    );
+}
+
+#[test]
+fn a_failure_after_text_is_never_a_refusal() {
+    let refused = anyhow::anyhow!("the model answered 400 Bad Request");
+    assert!(matches!(
+        failure(&refused, false),
+        (chat::Failure::Refused, false)
+    ));
+    assert!(matches!(
+        failure(&refused, true),
+        (chat::Failure::Overloaded, true)
+    ));
+    let cut = anyhow::Error::new(chat::client::CutShort {
+        kind: chat::Failure::TooLong,
+        why: "the answer was cut short: model answer exceeds byte budget".into(),
+    });
+    assert!(matches!(
+        failure(&cut, true),
+        (chat::Failure::TooLong, true)
+    ));
+    for backend in [Backend::Local { port: 11434 }] {
+        for kind in [
+            chat::Failure::Unreached,
+            chat::Failure::TooLong,
+            chat::Failure::Overloaded,
+            chat::Failure::Refused,
+        ] {
+            let said = cut_short(kind, &backend);
+            assert!(said.starts_with("the answer was cut short: "), "{said}");
+            assert!(!said.contains("refused"), "{said}");
+        }
+    }
+}
+
+/// A provider that refuses the key it was sent (HTTP 401) is the key's
+/// failure, `unauthorized`, never a refused request to change.
+#[tokio::test]
+async fn a_refused_key_is_unauthorized() {
+    let events = chat_with(
+        b"HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: 71\r\nConnection: close\r\n\r\n\
+          {\"error\":{\"type\":\"authentication_error\",\"message\":\"invalid x-api-key\"}}",
+    )
+    .await;
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0]["kind"], "unauthorized", "{events:?}");
+}
+
+/// The words of a hosted model's refused key name one command, and it
+/// alone: `lnk agent model set` with the agent's model and its ID, which
+/// hands over the key in the provider's variable wherever the agent runs.
+/// It ends the message, so the sentence's end mark is all that follows.
+#[test]
+fn a_refused_key_names_the_one_command_that_hands_over_the_right_one() {
+    let hosted = Backend::Hosted {
+        hosted: link_model_contract::route::Hosted {
+            provider: "anthropic".into(),
+            key: link_model_contract::route::HostedKey::Model,
+            placeholder: link_secretive::Secret::from("placeholder".to_string()),
+            server_tools: false,
+            at: None,
+        },
+    };
+    let model = chat::client::Model {
+        provider: "anthropic".into(),
+        name: Some("claude-haiku-5-5".into()),
+        base_url: None,
+        api_key: link_secretive::Secret::from("sk-ant-wrong".to_string()),
+    };
+    let said = failed(chat::Failure::Unauthorized, &hosted, &model, "hc85it9vr8dy");
+    let (words, command) = said.split_once("lnk ").expect("it names a command");
+    assert!(!command.contains("lnk "), "it names one command: {said}");
+    assert_eq!(
+        format!("lnk {command}"),
+        "lnk agent model set anthropic/claude-haiku-5-5 --agent agent:hc85it9vr8dy",
+        "{said}"
+    );
+    assert!(words.contains("key"), "{said}");
+    // Whose key it was, and the variable the right one goes in.
+    assert!(words.contains("Anthropic's"), "{said}");
+    assert!(words.contains("ANTHROPIC_API_KEY"), "{said}");
+    assert!(!said.contains("sk-ant-wrong"), "{said}");
+}

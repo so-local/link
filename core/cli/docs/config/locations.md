@@ -9,8 +9,10 @@ explains every location.
 ## List the Locations
 
 `lnk loc list` lists the map, `~/.lnk/safe/link/map.toml`: each location
-by its ID, such as `link` for the Link folder, and where it is, starting
-with the Link folder. `lnk loc` alone does the same.
+by its ID, such as `link` for the Link folder, where it is, and whether
+it's made yet, starting with the Link folder. A location is made by what
+first uses it, so a new install lists many as "when first used". It
+names the map itself too. `lnk loc` alone does the same.
 
 ```sh
 lnk loc list

@@ -20,9 +20,11 @@ use crate::settings::Settings;
 mod copying;
 pub mod out;
 pub mod route;
+mod scrubbing;
 pub mod variables;
-use copying::remove;
 pub use copying::{copy_checked, rewrite};
+use copying::{is_main_database, remove};
+pub use scrubbing::left_in_copy;
 pub use variables::connection_of;
 use variables::{Made, Why};
 
@@ -209,8 +211,14 @@ fn names_of(trace: &Trace, home: &Path, uid: &str) -> Vec<String> {
 /// What a migration of `agent`, of an install, does, in order: the agent
 /// made, the install's own service stopped first when `service` (one
 /// agent's plan holds it), its home and settings copied, its hosted
-/// model's key made its own, and each other secret taken out of its copy.
-pub fn plan(agent: &Agent, home: &Path, service: bool) -> anyhow::Result<Vec<Step>> {
+/// model's key made its own, and each other secret taken out of its copy:
+/// its `.env`'s, then `stored`, those its harness's own store keeps.
+pub fn plan(
+    agent: &Agent,
+    home: &Path,
+    service: bool,
+    stored: &[(String, link_secretive::Secret)],
+) -> anyhow::Result<Vec<Step>> {
     let mut steps = vec![Step::Agent];
     if service {
         for place in agent.places.iter().filter(|p| p.kind == Kind::Service) {
@@ -245,14 +253,17 @@ pub fn plan(agent: &Agent, home: &Path, service: bool) -> anyhow::Result<Vec<Ste
             });
         }
     }
+    let mut env = Vec::new();
     for place in agent.places.iter().filter(|p| p.kind == Kind::Secrets) {
-        for (name, made) in variables::made(&env_file(&place.at.under(home))?) {
-            match made {
-                Made::Model { .. } => steps.push(Step::Model { name }),
-                Made::Sealed(_) => steps.push(Step::Sealed { name }),
-                Made::Left(_) => steps.push(Step::Secret { name }),
-                Made::Connection { .. } | Made::Setting => {}
-            }
+        env.extend(env_file(&place.at.under(home))?);
+    }
+    for (name, made) in variables::made_with(&env, stored) {
+        match made {
+            Made::Model { .. } => steps.push(Step::Model { name }),
+            Made::Sealed(_) => steps.push(Step::Sealed { name }),
+            Made::Left(_) => steps.push(Step::Secret { name }),
+            Made::Connection { .. } => steps.push(Step::Connection { name }),
+            Made::Setting => {}
         }
     }
     Ok(steps)
@@ -263,31 +274,38 @@ pub fn plan(agent: &Agent, home: &Path, service: bool) -> anyhow::Result<Vec<Ste
 /// lines skipped.
 pub fn env_file(path: &Path) -> anyhow::Result<Vec<(String, link_secretive::Secret)>> {
     let text = std::fs::read_to_string(path).within(format!("reading {}", path.display()))?;
-    let mut found = Vec::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let Some((name, value)) = line.trim_start_matches("export ").split_once('=') else {
-            continue;
-        };
-        let name = name.trim();
-        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-            continue;
-        }
-        let value = value.trim();
-        let value = value
-            .strip_prefix('"')
-            .and_then(|v| v.strip_suffix('"'))
-            .or_else(|| value.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')))
-            .unwrap_or(value);
-        found.push((
-            name.to_string(),
-            link_secretive::Secret::new(value.to_string()),
-        ));
+    Ok(text
+        .lines()
+        .filter_map(assignment)
+        .map(|(name, value)| {
+            (
+                name.to_string(),
+                link_secretive::Secret::new(value.to_string()),
+            )
+        })
+        .collect())
+}
+
+/// The name and value line `line` assigns, as a `.env` or a service's
+/// environment file does: `NAME=value`, an `export ` before and quotes
+/// around a value allowed; none for a comment, a blank line or any other.
+fn assignment(line: &str) -> Option<(&str, &str)> {
+    let line = line.trim();
+    if line.is_empty() || line.starts_with('#') {
+        return None;
     }
-    Ok(found)
+    let (name, value) = line.trim_start_matches("export ").split_once('=')?;
+    let name = name.trim();
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return None;
+    }
+    let value = value.trim();
+    let value = value
+        .strip_prefix('"')
+        .and_then(|v| v.strip_suffix('"'))
+        .or_else(|| value.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')))
+        .unwrap_or(value);
+    Some((name, value))
 }
 
 /// The words of agent `from`'s plan, of an install of harness
@@ -299,9 +317,10 @@ pub fn words(
     agent: &str,
     harness_home: &Path,
     home: &Path,
+    stored: &[(String, link_secretive::Secret)],
 ) -> Vec<String> {
     let tilde = link_settings::folders::tilde;
-    let made = made_of(from, home);
+    let made = made_of(from, home, stored);
     let mut lines = Vec::new();
     for step in steps {
         lines.push(match step {
@@ -362,6 +381,10 @@ pub fn words(
                  longer runs: two would answer one bot. lnk agent delete {agent} turns it back on.",
                 tilde(&at.under(home))
             ),
+            Step::Connection { name } => format!(
+                "Taking {name} out of the copy's settings: the bot goes to Link's connection \
+                 from the original, and the harness never holds its token."
+            ),
         });
     }
     lines.push(format!(
@@ -374,7 +397,10 @@ pub fn words(
     if steps.iter().any(|s| {
         matches!(
             s,
-            Step::Secret { .. } | Step::Model { .. } | Step::Sealed { .. }
+            Step::Secret { .. }
+                | Step::Model { .. }
+                | Step::Sealed { .. }
+                | Step::Connection { .. }
         )
     }) {
         lines.push(
@@ -409,20 +435,44 @@ pub fn words(
     lines
 }
 
-/// What Link makes of each variable of agent `from`'s secrets files.
-pub fn made_of(from: &Agent, home: &Path) -> Vec<(String, Made)> {
-    from.places
+/// A step's progress line, from its line of the plan ([`words`]): what it
+/// does, up to its first comma or colon, the rest of the line said already.
+pub fn step_phrase(line: &str) -> link_format::Phrase {
+    let end = [", ", ": "]
+        .iter()
+        .filter_map(|mark| line.find(mark))
+        .min()
+        .unwrap_or(line.len());
+    let what = line[..end].trim_end_matches(['.', ':', ';']).to_string();
+    link_format::phrase!("{}", what)
+}
+
+/// What Link makes of each variable of agent `from`'s secrets files, and
+/// of `stored`, those its harness's own store keeps.
+pub fn made_of(
+    from: &Agent,
+    home: &Path,
+    stored: &[(String, link_secretive::Secret)],
+) -> Vec<(String, Made)> {
+    let env: Vec<_> = from
+        .places
         .iter()
         .filter(|p| p.kind == Kind::Secrets)
-        .flat_map(|p| variables::made(&env_file(&p.at.under(home)).unwrap_or_default()))
-        .collect()
+        .flat_map(|p| env_file(&p.at.under(home)).unwrap_or_default())
+        .collect();
+    variables::made_with(&env, stored)
 }
 
 /// Each variable of agent `from`'s secrets, what Link makes of it for
 /// `agent`, and where it's sent: said whole, as one may be used other
 /// than its name says.
-pub fn handed(from: &Agent, home: &Path, agent: &str) -> Vec<[String; 3]> {
-    made_of(from, home)
+pub fn handed(
+    from: &Agent,
+    home: &Path,
+    agent: &str,
+    stored: &[(String, link_secretive::Secret)],
+) -> Vec<[String; 3]> {
+    made_of(from, home, stored)
         .into_iter()
         .map(|(name, made)| {
             let (makes, to) = match made {
@@ -490,13 +540,21 @@ pub fn tokens_for(
 /// Runs step `step` of agent `agent`'s migration from home folder `home`.
 pub fn run(step: &Step, journal: &Journal, home: &Path) -> anyhow::Result<()> {
     match step {
-        Step::Schedules { at, .. } => {
+        Step::Schedules {
+            at, agent: native, ..
+        } => {
             let agent = Settings::load_without_keys(&journal.agent)?;
             crate::schedules::recover(&agent)?;
             let adapter = crate::adapter::Adapter::find(&journal.harness)?;
             let root = at.under(&agent.box_of(&journal.harness));
-            let schedules = adapter.native_schedules(&root)?;
-            crate::schedules::import(&agent, &journal.harness, &root, &schedules)
+            let schedules = adapter.native_schedules(&root, native.as_deref())?;
+            crate::schedules::import(
+                &agent,
+                &journal.harness,
+                &root,
+                native.as_deref(),
+                &schedules,
+            )
         }
         Step::Agent => {
             let path = Settings::path_of(&journal.agent);
@@ -523,7 +581,7 @@ pub fn run(step: &Step, journal: &Journal, home: &Path) -> anyhow::Result<()> {
         }
         // Never given plain: an agent is given a secret sealed only, for a
         // host only its owner knows, and the original still holds it.
-        Step::Secret { name } => take_out(journal, home, name),
+        Step::Secret { name } | Step::Connection { name } => take_out(journal, home, name),
         Step::Sealed { name } => {
             let value = secret_of(journal, home, name)?;
             let Some(variables::Variable::Secret { sealed, .. }) = variables::known().get(name)
@@ -576,12 +634,15 @@ pub fn run(step: &Step, journal: &Journal, home: &Path) -> anyhow::Result<()> {
             Ok(())
         }
         // Stopped already is as good: nothing of it runs while it's copied.
+        // Then who the agent is and its skills go into the harness's home,
+        // as a start writes them, so what's written out holds them though
+        // the harness never ran it.
         Step::Stop => {
             let _ = link_core::lnk()
                 .args(["agent", "-a", &journal.agent, "stop"])
                 .stdout(std::process::Stdio::null())
                 .status();
-            Ok(())
+            configure_for_leaving(journal)
         }
         Step::Write { from, to } => {
             let agent = Settings::load_without_keys(&journal.agent)?;
@@ -622,6 +683,30 @@ pub fn run(step: &Step, journal: &Journal, home: &Path) -> anyhow::Result<()> {
             Ok(())
         }
     }
+}
+
+/// The harness agent `journal.agent` leaves as, configured in its home as
+/// a start would: who the agent is in the harness's own files, and its
+/// skills where the harness reads them. Nothing for a harness that keeps
+/// no identity of its own.
+fn configure_for_leaving(journal: &Journal) -> anyhow::Result<()> {
+    let adapter = crate::adapter::Adapter::find(&journal.harness)?;
+    if !adapter.contract()?.identity {
+        return Ok(());
+    }
+    let agent = Settings::load(&journal.agent)?;
+    let boxed = crate::adapter::Boxed::new(&agent, &journal.harness)?;
+    // Its programs write its files: one never started here (a migrated
+    // agent) has none installed yet, so they're installed first, as a
+    // start would. The move out has said yes to what it installs.
+    adapter.install(&boxed, &adapter.needs(&agent)?, true)?;
+    let handed = agent.for_harness(&crate::settings::Rules::new())?;
+    if let Some(who) = &handed.identity {
+        crate::identity::copy_skills(&boxed.folder.agent, &boxed.dir, &who.skills)?;
+    }
+    adapter
+        .configure(&boxed, &handed)
+        .within("writing who the agent is into its harness's home")
 }
 
 /// Each copy of `journal`'s plan, where it was in home folder `home` and
@@ -666,7 +751,7 @@ pub fn undo(step: &Step, journal: &Journal, home: &Path) -> anyhow::Result<()> {
         }
         // Its copy goes with the agent; the original holds the secret,
         // and the agent's model key goes with the agent its first step made.
-        Step::Secret { .. } | Step::Model { .. } => Ok(()),
+        Step::Secret { .. } | Step::Model { .. } | Step::Connection { .. } => Ok(()),
         Step::Service { at } => turn_back_on(home, at).map(|_| ()),
         // What it wrote goes: nothing was there, or the plan was refused.
         Step::Write { to, .. } => remove(&to.under(home)),
@@ -737,15 +822,18 @@ pub fn clear_partial(agent: &str) -> anyhow::Result<bool> {
 
 /// Secret `name` of the install's, read where it was.
 fn secret_of(journal: &Journal, home: &Path, name: &str) -> anyhow::Result<link_secretive::Secret> {
-    secrets_of(journal, home)?
-        .into_iter()
+    let (env, stored) = secrets_of(journal, home)?;
+    env.into_iter()
+        .chain(stored)
         .find(|(n, _)| n == name)
         .map(|(_, v)| v)
         .within(format!("{name} isn't in the install's secrets anymore"))
 }
 
 /// Secret `name` taken out of every secrets file of the agent's copy: its
-/// harness reads it from Link, never from a file of its home.
+/// harness reads it from Link, never from a file of its home. One Link
+/// took ([`scrubbing::taken`]) then leaves every other file of the copy
+/// too, whatever its name or format ([`scrubbing::scrub`]).
 fn take_out(journal: &Journal, home: &Path, name: &str) -> anyhow::Result<()> {
     let adapter = crate::adapter::Adapter::find(&journal.harness)?;
     let forget = adapter.contract()?.forget;
@@ -772,14 +860,22 @@ fn take_out(journal: &Journal, home: &Path, name: &str) -> anyhow::Result<()> {
             .forget(&harness_home, &[value.expose().as_str()])
             .within(format!("taking {name} out of {}", harness_home.display()))?;
     }
+    for (_, value) in scrubbing::taken(journal, home)?
+        .iter()
+        .filter(|(n, _)| n == name)
+    {
+        scrubbing::scrub(&harness_home, value)
+            .within(format!("taking {name} out of {}", harness_home.display()))?;
+    }
     Ok(())
 }
 
-/// The secrets in every secrets file of the agent's, read where it was.
-fn secrets_of(
-    journal: &Journal,
-    home: &Path,
-) -> anyhow::Result<Vec<(String, link_secretive::Secret)>> {
+/// Named secrets of an install.
+type Secrets = Vec<(String, link_secretive::Secret)>;
+
+/// The secrets of the agent's install, read where it was: every secrets
+/// file's, then those its harness's own store keeps.
+fn secrets_of(journal: &Journal, home: &Path) -> anyhow::Result<(Secrets, Secrets)> {
     let adapter = crate::adapter::Adapter::find(&journal.harness)?;
     let uid = link_service::user_id().unwrap_or_default();
     let mut all = Vec::new();
@@ -803,7 +899,23 @@ fn secrets_of(
             all.extend(env_file(&path)?);
         }
     }
-    Ok(all)
+    // Then those its own store keeps, in the home its copy came from.
+    let mut stored = Vec::new();
+    for trace in adapter.traces().iter().filter(|t| t.kind == Kind::Home) {
+        let own = trace.at(home, &uid);
+        let path = journal
+            .entries
+            .iter()
+            .find_map(|e| match &e.step {
+                Step::Copy { from, to, .. } if own == to.under(home) => Some(from.under(home)),
+                _ => None,
+            })
+            .unwrap_or(own);
+        if path.exists() {
+            stored.extend(adapter.stored(&path)?);
+        }
+    }
+    Ok((all, stored))
 }
 
 /// A service file's label: its name without `.plist` or `.service`.

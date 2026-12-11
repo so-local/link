@@ -81,8 +81,12 @@ pub enum Exit {
     SandboxCantRun,
     /// The sandbox couldn't find the program.
     SandboxNotFound,
+    /// Its terminal closed during a counted flow (SIGHUP).
+    HungUp,
     /// The person pressed Ctrl-C.
     Interrupted,
+    /// It was told to stop during a counted flow (SIGTERM), as `kill` does.
+    Stopped,
     /// A module's own, declared in [`MODULE_CODES`].
     Module(u8),
 }
@@ -110,7 +114,9 @@ impl Exit {
             Exit::NotInstalled => 4,
             Exit::SandboxCantRun => 126,
             Exit::SandboxNotFound => 127,
+            Exit::HungUp => 129,
             Exit::Interrupted => 130,
+            Exit::Stopped => 143,
             Exit::Module(code) => code,
         }
     }
@@ -125,7 +131,9 @@ impl Exit {
             Exit::NotInstalled => "the module it needs isn't installed",
             Exit::SandboxCantRun => "the sandbox couldn't run the program",
             Exit::SandboxNotFound => "the sandbox couldn't find the program",
+            Exit::HungUp => "its terminal closed while it ran its steps",
             Exit::Interrupted => "it was stopped with Ctrl-C",
+            Exit::Stopped => "it was told to stop while it ran its steps",
             Exit::Module(code) => MODULE_CODES
                 .iter()
                 .find(|(c, ..)| *c == code)
@@ -143,7 +151,9 @@ impl Exit {
             Exit::NotInstalled,
             Exit::SandboxCantRun,
             Exit::SandboxNotFound,
+            Exit::HungUp,
             Exit::Interrupted,
+            Exit::Stopped,
         ];
         all.extend(MODULE_CODES.iter().map(|(c, ..)| Exit::Module(*c)));
         all
@@ -386,9 +396,33 @@ impl From<anyhow::Error> for Report {
         if err.chain().any(|c| c.is::<Refused>()) {
             report.exit = Exit::Usage;
         }
+        // A full disk is the machine's to free, not Link's fault: said
+        // first, with what to do, and what couldn't be written after.
+        if disk_full(&err) {
+            report.headline = crate::sentence!("This machine's disk is full.");
+            report.why = Some(Prose::from(Sentence::adopt(&format!(
+                "{err:#}. Free some space on it, then try again."
+            ))));
+            report.exit = Exit::Usage;
+        }
         report.adopted = true;
         report
     }
+}
+
+/// Whether a cause of `err` is a write a full disk refused: the system's
+/// error, or its words where another process said it (a daemon's reply
+/// carries only text).
+fn disk_full(err: &anyhow::Error) -> bool {
+    let full = std::io::Error::from_raw_os_error(libc::ENOSPC);
+    err.chain()
+        .any(|c| match c.downcast_ref::<std::io::Error>() {
+            Some(io) => {
+                io.kind() == std::io::ErrorKind::StorageFull
+                    || io.raw_os_error() == Some(libc::ENOSPC)
+            }
+            None => c.to_string().contains(&full.to_string()),
+        })
 }
 
 /// A command line a program doesn't answer: `bail!(Usage)` or
@@ -459,6 +493,33 @@ fn said_over(err: anyhow::Error, inner: Option<crate::inner::Inner>) -> anyhow::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A write that a full disk refused says so first, with what to do,
+    /// and the file it couldn't write after: a person's fact to act on,
+    /// never a bug of Link's (`move-out-of-room`).
+    #[test]
+    fn a_full_disk_says_so_and_what_to_do() {
+        let full = anyhow::Error::new(std::io::Error::from_raw_os_error(libc::ENOSPC))
+            .context("writing /var/lib/lnk/secret/1000/secrets.toml");
+        let report = Report::from(full);
+        assert_eq!(report.headline.to_string(), "This machine's disk is full.");
+        let why = report
+            .why
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        assert!(why.contains("secrets.toml"), "{why}");
+        assert!(
+            why.contains("Free some space on it, then try again"),
+            "{why}"
+        );
+        assert!(!report.is_bug());
+        assert_eq!(report.exit, Exit::Usage);
+        // Said by another process, in words alone.
+        let words = std::io::Error::from_raw_os_error(libc::ENOSPC).to_string();
+        let relayed = Report::from(anyhow::anyhow!("writing secrets.toml: {words}"));
+        assert_eq!(relayed.headline.to_string(), "This machine's disk is full.");
+    }
 
     /// A child that refused makes the parent's error a refusal; one that
     /// failed otherwise, or was killed, leaves it the parent's.

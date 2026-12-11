@@ -1,5 +1,5 @@
 //! The agent the first `lnk agent start` creates on a machine with none:
-//! Starter, whose archive folder the build carries into this module
+//! Start Me, whose archive folder the build carries into this module
 //! (`first_agent.toml`), imported as any archive is.
 
 use std::path::Path;
@@ -21,24 +21,37 @@ pub fn create() -> anyhow::Result<link_archive::ImportedThing> {
     let archive = folder.with_extension("tar.gz");
     let imported = write_out(&folder).and_then(|()| {
         link_archive::pack(&folder, &archive)?;
-        let pick = link_archive::Pick {
-            thing: link_archive::Selection::new(crate::archives::KIND, NAME)?,
-            to: None,
-        };
-        link_archive::import(
-            &archive,
-            &roots,
-            Some(std::slice::from_ref(&pick)),
-            &Answers,
-            None,
-        )
+        import(&archive, &roots, NAME, None)
     });
     let _ = std::fs::remove_dir_all(&folder);
     let _ = std::fs::remove_file(&archive);
-    imported?
-        .things
-        .pop()
-        .context("the first agent's archive holds no agent")
+    imported
+}
+
+/// Imports the agent `name` from `archive`, under `to` when given,
+/// answered by this module's own archive answers rather than through
+/// `lnk-agent answer`: the first agent, and one `lnk agent create --from`
+/// brought from a release ([`crate::released`]).
+pub(crate) fn import(
+    archive: &Path,
+    roots: &link_archive::Roots,
+    name: &str,
+    to: Option<&str>,
+) -> anyhow::Result<link_archive::ImportedThing> {
+    let pick = link_archive::Pick {
+        thing: link_archive::Selection::new(crate::archives::KIND, name)?,
+        to: to.map(str::to_string),
+    };
+    link_archive::import(
+        archive,
+        roots,
+        Some(std::slice::from_ref(&pick)),
+        &Answers,
+        None,
+    )?
+    .things
+    .pop()
+    .with_context(|| format!("{} holds no agent {name}", archive.display()))
 }
 
 /// The archive folder carried in, written to `folder`.

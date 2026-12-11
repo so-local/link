@@ -128,13 +128,46 @@ pub(crate) fn allowed(url: &str, private: &[Private]) -> Result<url::Url> {
     };
     let here = here_by_name(&parsed) || ip.is_some_and(link_sandbox_contract::net::forbidden);
     if here && !private.iter().any(|p| p.names(&parsed, ip)) {
+        let host = parsed.host_str().unwrap_or("");
         bail!(
-            "{} is on this machine or its network, which the browser opens only when \
-             you name it (lnk-browser-tool serve --private-host)",
-            parsed.host_str().unwrap_or("")
+            "{host} is on this machine or its network, which the browser opens only once \
+             it's granted: an agent's owner grants it with {}{}",
+            grant(&parsed, ip),
+            match on_this_machine(&parsed, ip) {
+                true => OWN_SERVER,
+                false => "",
+            }
         );
     }
     Ok(parsed)
+}
+
+/// What a refusal of a page on this machine adds: a server the agent
+/// started with its run tool listens in that command's own sandbox, which
+/// no grant opens to this browser (a granted port reaches this machine's,
+/// where the agent's server isn't), so it's seen from the same command.
+const OWN_SERVER: &str = ". A server you started with your run tool isn't on this machine: \
+    it listens in that command's own sandbox, which no grant opens to this browser. To see \
+    it, start it and a browser on it in one background command of your run tool, on a port \
+    your [localhost] ports doesn't name, and look at it on your desktop";
+
+/// Whether `url`, whose address is `ip` when it's one, is on this machine
+/// rather than its network.
+fn on_this_machine(url: &url::Url, ip: Option<IpAddr>) -> bool {
+    here_by_name(url) || ip.is_some_and(|ip| ip.is_loopback() || ip.is_unspecified())
+}
+
+/// The command an agent's owner types to let its browser open `url`, a
+/// page on this machine (its port, `--localhost.ports`) or its network
+/// (its host, `--lan.hosts`), whose address is `ip` when it's one.
+fn grant(url: &url::Url, ip: Option<IpAddr>) -> String {
+    match (on_this_machine(url, ip), url.port_or_known_default()) {
+        (true, Some(port)) => format!("lnk agent permission add --localhost.ports {port}"),
+        _ => format!(
+            "lnk agent permission add --lan.hosts {}",
+            url.host_str().unwrap_or("").trim_matches(['[', ']'])
+        ),
+    }
 }
 
 /// Refuses `profile` if it's one of your own browsers' profiles, or in

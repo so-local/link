@@ -63,7 +63,12 @@ case "$1" in
   native)
     # Its own program found, and nothing installed or turned on.
     case " $* " in
-      *" --check "*) echo '{{"program":"/stand-in/hermes","reused":true,"service":null,"refused":null}}' ;;
+      *" --check "*)
+        case "$0" in
+          # DeepSeek runs no service: it says how a person starts it.
+          *lnk-deepseek) echo '{{"program":"/stand-in/dsh","reused":true,"service":null,"refused":null,"start":"DSH_HOME=~/.deepseek/home dsh --patch ~/.deepseek/model.patch.yml"}}' ;;
+          *) echo '{{"program":"/stand-in/hermes","reused":true,"service":null,"refused":null}}' ;;
+        esac ;;
       *) cat >/dev/null ;;
     esac
     exit 0 ;;

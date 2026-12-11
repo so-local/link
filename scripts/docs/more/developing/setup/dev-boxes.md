@@ -42,10 +42,20 @@ one commit twice gives one version.
 ## Create a Box
 
 The `devbox` bundle builds `lnk`, the modules that make a box and reach
-its cloud, and the `secret` and `sandbox` modules every box installs,
-for this computer and for a Linux x86-64 box. The first build makes your
+its cloud, the `secret` and `sandbox` modules every box installs, and
+the `agent`, `harness`, `model`, `mcp`, and `manual` modules an agent
+moved there runs, for this computer and for a Linux x86-64 box. The first build makes your
 `dev` signer in Link Safe. `lnk box create --bundle devbox` then makes
 the box through the bundle's own `lnk`, which trusts that signer.
+
+### Run Your Installed `lnk`
+
+Run both commands with the `lnk` you [installed from your
+checkout](../../../../../docs/more/developing/setup/install.md#cargo-from-source), from the repository's root,
+the folder holding the workspace's `Cargo.toml`. [`lnk bundle create`](../../../../../modules/tooling/bundle/docs/tooling/bundle/README.md#create-a-bundle)
+builds the workspace in the folder it runs from, so it fails in any
+other folder. Never put the bundle's own `bin` folder first on `PATH`.
+The bundle's `lnk` has no `bundle` module, so it refuses `--bundle`.
 
 ```sh
 lnk bundle create devbox
@@ -77,6 +87,20 @@ lnk bundle create devbox --target host --target aarch64-unknown-linux-musl
 
 ```sh
 lnk bundle create devbox --program lnk --program lnk-box --program lnk-cloud --program lnk-gcp --program lnk-secret --program lnk-sandbox --program lnk-agent
+```
+
+## Try Your Agent on the Box
+
+The README's agent lines run the same way on a development box. Create
+an agent here, move it onto the box by the box's name, and chat with it
+there through [`lnk box run`](../../../../../modules/compute/box/docs/services/boxes/ssh.md#run-lnk-on-a-box).
+A box that [`lnk agent move`](../../../../../modules/agents/agent/docs/agents/move/README.md#move-your-agent-to-the-cloud) makes itself runs the published release,
+so make the box from the bundle first and name it. [Remove the box](#remove-the-box) when finished.
+
+```sh
+lnk agent create main
+lnk agent move gcp-1 --agent main
+lnk box run gcp-1 -- agent chat send --agent main --message "hi"
 ```
 
 ## Try a Later Commit

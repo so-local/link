@@ -28,8 +28,11 @@ straight, and expects effort.
 
 ## Bring Fitness Coach In
 
-Download `link-fitness-coach.tar.gz` from Local Link's
-[latest release](https://github.com/so-local/link-agents/releases/latest), then import it from the folder you saved it in.
+`lnk agent create fitness-coach --from fitness-coach`
+reads `link-fitness-coach.tar.gz` from Local Link's
+[latest release](https://github.com/so-local/link-agents/releases/latest),
+checks it against the release's signature, imports it, and starts it.
+To bring it in from its archive file instead, download it and import it.
 Import checks the whole
 archive, asks whether to keep the name `fitness-coach`, and places the agent in
 `~/Link/Agents/fitness-coach/`, with its settings in `~/Link/Safe/Agents/fitness-coach/`.
@@ -55,7 +58,7 @@ in your own words, such as `Ran 10 km easy in 58 minutes`. Connect
 Telegram or another app to text Fitness Coach from your phone.
 
 ```sh
-lnk agent start --agent fitness-coach
+lnk agent create fitness-coach --from fitness-coach
 lnk agent chat --agent fitness-coach
 lnk agent connect --agent fitness-coach telegram
 lnk agent connect --agent fitness-coach slack

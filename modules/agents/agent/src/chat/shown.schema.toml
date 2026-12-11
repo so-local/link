@@ -1,0 +1,11 @@
+schema = 1
+# A line of `~/.lnk/safe/agents/<agent>/connections/link/shown.jsonl`: an
+# answer in a `link` thread its owner has seen, by its digest.
+kind = "shown answer"
+current = 1
+command = "lnk agent chat"
+
+[[files]]
+location = "lnk.agents"
+path = "*/connections/link/shown.jsonl"
+encoding = "lines"

@@ -73,6 +73,7 @@ pub struct Limits {
     pub shell: String,
     drain_ms: u64,
     stop_wait_ms: u64,
+    settle_ms: u64,
     tick_ms: u64,
     tell_for_secs: u64,
 }
@@ -88,6 +89,12 @@ impl Limits {
     /// record its end.
     pub fn stop_wait(&self) -> std::time::Duration {
         std::time::Duration::from_millis(self.stop_wait_ms)
+    }
+
+    /// How long a background start waits to see whether its command
+    /// ended at once.
+    pub fn settle(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.settle_ms)
     }
 
     /// How often a background command's supervisor looks at its command.
@@ -111,6 +118,8 @@ static LIMITS: std::sync::LazyLock<Limits> = std::sync::LazyLock::new(|| {
             && !limits.shell.is_empty()
             && limits.tick_ms > 0
             && limits.tick_ms < limits.stop_wait_ms
+            && limits.tick_ms <= limits.settle_ms
+            && limits.settle_ms < limits.stop_wait_ms
     );
     limits
 });

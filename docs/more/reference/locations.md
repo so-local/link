@@ -10,8 +10,7 @@ lnk loc list
 
 ## Two Folders
 
-Local Link keeps nearly everything in two folders in your home folder.
-Operating-system registrations, system installations and the `PATH` line
+Local Link keeps nearly everything in two folders in your home folder. Operating-system registrations, system installations and the `PATH` line
 in your shell's startup file add a few more, listed under [Outside Your Home Folder](#outside-your-home-folder).
 
 ### `~/Link`: What's Yours
@@ -396,6 +395,7 @@ machine's.
 - `~/.lnk/data/agents/harness-history`: data, agents, location `lnk.harness-history`
 - `~/.lnk/data/agents/memory`: data, agents, location `lnk.shared-memory`
 - `~/.lnk/data/agents/move`: data, agents, location `lnk.agent-move`
+- `~/.lnk/data/agents/program-staging`: data, agents, location `lnk.program-staging`
 - `~/.lnk/data/agents/shared-harnesses`: data, agents, location `lnk.shared-harnesses`
 - `~/.lnk/data/agents`: data, agents, location `lnk.agent-data`
 - `~/.lnk/data/archives`: data, Local Link's own, location `lnk.archive-staging`

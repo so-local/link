@@ -18,4 +18,8 @@ the current chat. Read about delegated work's limits, conversation ownership, an
 ## Inspect or Stop Work
 
 In Link Harness, `/task:list`, `/task:read`, and `/task:stop` invoke these
-operations in the current chat. `lnk agent task list`, `lnk agent task read`, and `lnk agent task stop` inspect or stop work from the current conversation. `lnk agent task list --all` lists every conversation's scheduled work and subagents, which only your command line may ask for. When both providers are available, `kind = "run"` selects command work and `kind = "schedule"` selects scheduler work. A combined list can include both. Reading or stopping an ambiguous identifier requires the kind.
+operations in the current chat. `lnk agent task list`, `lnk agent task read`, and `lnk agent task stop` inspect or stop work from the current conversation. When both providers are available, `kind = "run"` selects command work and `kind = "schedule"` selects scheduler work. A combined list can include both. Reading or stopping an ambiguous identifier requires the kind.
+
+### Every Conversation's Work
+
+`lnk agent task list --all` lists every conversation's scheduled work, subagents and background commands, which only your command line may ask for. So does `lnk agent task list` when its request names no conversation, as a command typed in your terminal names none.

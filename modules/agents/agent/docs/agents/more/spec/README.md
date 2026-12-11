@@ -6,9 +6,10 @@ by whose it is. The [Agent Specification](../../../config/specs/agent.md) lists 
 
 ## Show an Agent's Specification
 
-Name the agent, or leave the name out where there's only one. Each key ends
-with a comment saying whose it is: Local Link's, a profile's, a team's, or
-yours.
+Name the agent as a word or with `--agent`, as every agent command
+takes it, or leave the name out where there's only one. Naming it both
+ways is refused. Each key ends with a comment saying whose it is: Local
+Link's, a profile's, a team's, or yours.
 
 ```sh
 lnk agent spec show main

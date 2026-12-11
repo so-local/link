@@ -91,9 +91,14 @@ pub fn connect(out: &mut Out, options: Connect) -> Result<Account, Report> {
                 .exit(Exit::Usage),
         );
     }
+    // A service account's key that gcloud's own login may be, used only
+    // when gcloud is signed in as that service account.
+    let named =
+        link_secretive::Secret::from_env(CREDENTIALS).map(|path| PathBuf::from(path.expose()));
     // Your login is signed in to in a browser, its code typed back here:
-    // with no one at a terminal, no sign-in starts.
-    if options.credential_file.is_none() && !options.machine && !out.can_ask() {
+    // with no one at a terminal, no sign-in starts. A named key may need
+    // none, which `your_login` sees once it knows who gcloud is.
+    if options.credential_file.is_none() && !options.machine && named.is_none() && !out.can_ask() {
         return Err(no_terminal());
     }
     let gcloud = match crate::cli::find("gcloud") {
@@ -123,7 +128,7 @@ pub fn connect(out: &mut Out, options: Connect) -> Result<Account, Report> {
         }
         (Some(file), false) => credential_file(file)?,
         (None, true) => this_machine(&metadata::Server::new()?, &options)?,
-        (None, false) => your_login(out, gcloud.as_deref(), &get)?,
+        (None, false) => your_login(out, gcloud.as_deref(), &get, named.as_deref())?,
     };
     let found = match &who {
         Who::Service { project, .. } | Who::Machine { project, .. } => project.clone(),
@@ -422,31 +427,45 @@ fn credential_file(file: &Path) -> anyhow::Result<Who> {
 
 /// Your own login: gcloud's (signing in if there's none), and its
 /// application default credentials, which rclone and Google's libraries
-/// act as, made once now.
+/// act as, made once now. When gcloud is signed in as a service account,
+/// it is that account's key `named` (`GOOGLE_APPLICATION_CREDENTIALS`).
 fn your_login(
     out: &mut Out,
     gcloud: Option<&Path>,
     get: &dyn Fn(&str) -> Option<String>,
-) -> anyhow::Result<Who> {
+    named: Option<&Path>,
+) -> Result<Who, Report> {
     let Some(gcloud) = gcloud else {
         return Err(link_format::refused(anyhow!(
             "signing in to Google Cloud needs gcloud (https://cloud.google.com/sdk/docs/install), \
              or a service account's key: lnk cloud connect gcp --credential-file key.json"
-        )));
+        ))
+        .into());
     };
     let mut signed_in = get("account");
     if signed_in.is_none() {
+        if !out.can_ask() {
+            return Err(no_terminal());
+        }
         out.block(Note(sentence!("Sign in to Google Cloud with gcloud.")));
         gcloud_shown(out, gcloud, &["auth", "login"], None)?;
         signed_in = get("account");
     }
     let who = signed_in.within("gcloud has no account signed in")?;
     if who.ends_with(".gserviceaccount.com") {
-        return Err(link_format::refused(anyhow!(
-            "gcloud is signed in as the service account {}: Link acts as a service account \
-             through its key, which gcloud doesn't hand out: lnk cloud connect gcp --credential-file key.json",
-            link_format::clean(&who)
-        )));
+        let key = service_key(&who, named)?;
+        if let Some(path) = named {
+            out.block(Note(sentence!(
+                "Connecting as the service account {}, which gcloud is signed in as, by its \
+                 key {} (GOOGLE_APPLICATION_CREDENTIALS).",
+                Foreign::new(&who),
+                Foreign::new(&path.display().to_string())
+            )));
+        }
+        return Ok(key);
+    }
+    if !out.can_ask() {
+        return Err(no_terminal());
     }
     out.block(Progress::new(phrase!(
         "Signing in {} once more, for your buckets (application default credentials)",
@@ -457,7 +476,7 @@ fn your_login(
     // account's file, and the folder goes.
     let own = credentials_dir()?.join("sign-in");
     let _ = std::fs::remove_dir_all(&own);
-    link_files::create_private_dir(&own)?;
+    link_files::create_private_dir(&own).map_err(anyhow::Error::from)?;
     let signed = gcloud_shown(
         out,
         gcloud,
@@ -481,6 +500,45 @@ fn your_login(
         account: Some(who),
         credentials: Secret::new(text),
     })
+}
+
+/// The service account `who`, which gcloud is signed in as, by its key
+/// `named` (`GOOGLE_APPLICATION_CREDENTIALS`), since gcloud doesn't hand
+/// a service account's key out itself. Refused when no key is named, or
+/// the one named isn't `who`'s.
+fn service_key(who: &str, named: Option<&Path>) -> anyhow::Result<Who> {
+    const WHY: &str =
+        "Link acts as a service account through its key, which gcloud doesn't hand out";
+    let who = link_format::clean(who);
+    let Some(path) = named else {
+        return Err(link_format::refused(anyhow!(
+            "gcloud is signed in as the service account {who}: {WHY}: \
+             lnk cloud connect gcp --credential-file key.json"
+        )));
+    };
+    let given = format!("lnk cloud connect gcp --credential-file \"${CREDENTIALS}\"");
+    let shown = link_format::clean(&path.display().to_string());
+    match credential_file(path) {
+        Ok(Who::Service { email, .. }) if email != who => {
+            let other = link_format::clean(&email);
+            Err(link_format::refused(anyhow!(
+                "gcloud is signed in as the service account {who}, and {CREDENTIALS} names the \
+                 key of another, {other}: {WHY}: {given} connects as {other}, or \
+                 lnk cloud connect gcp --credential-file key.json with {who}'s key"
+            )))
+        }
+        Ok(key @ Who::Service { .. }) => Ok(key),
+        Ok(_) => Err(link_format::refused(anyhow!(
+            "gcloud is signed in as the service account {who}, and {CREDENTIALS} names {shown}, \
+             a login's credentials, not its key: {WHY}: {given} connects as that login, or \
+             lnk cloud connect gcp --credential-file key.json with {who}'s key"
+        ))),
+        Err(err) => Err(link_format::refused(anyhow!(
+            "gcloud is signed in as the service account {who}, and {CREDENTIALS} names {shown}, \
+             which isn't its key ({err:#}): {WHY}: \
+             lnk cloud connect gcp --credential-file key.json"
+        ))),
+    }
 }
 
 /// `gcloud config get-value <key>`; None when unset.

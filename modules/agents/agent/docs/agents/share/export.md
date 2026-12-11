@@ -3,8 +3,8 @@
 Export an agent you made to one archive file, and give it to your friends or your community. Whoever imports the archive gets a copy of their own, with an ID of its own.
 
 ```sh
-lnk agent stop --agent starter
-lnk archive export --select agent.starter
+lnk agent stop --agent start-me
+lnk archive export --select agent.start-me
 ```
 
 ## Prepare an Agent for Someone Else

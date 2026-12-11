@@ -13,9 +13,14 @@ lnk mod add document-converter
 With it, memory finds a PDF (`.pdf`) or a Word document (`.docx`) in
 `memory/` by the text inside it, up to 32 MiB and the first 2 MiB of
 its text. Without it, memory finds one by its name alone, and a
-search's reply names the module that reads it. Once you add it, your
-agent's next start reads every document memory found by its name for
-want of it.
+search's reply, or a read of the document, names the module that reads
+it and the restart that follows. Once you add it, your agent's next start reads every document
+memory found by its name for want of it: a running agent's memory runs
+only what was installed when it started.
+
+```sh
+lnk agent restart --agent <agent>
+```
 
 ## Converter Contract
 

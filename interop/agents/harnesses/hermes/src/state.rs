@@ -1,5 +1,5 @@
 //! Hermes's agent state, for the hub's ASP ([`link_harness_hub::Store`]):
-//! its sessions through its own `SessionDB` (`sessions.py`, run by its
+//! its sessions through its own storage interface (`sessions.py`, run by its
 //! Python), who it is and what it remembers as [`crate::identity`] reads
 //! and writes them, and the MCP servers its owner added to its
 //! `config.yaml`. Its settings are Link's, which `configure` writes.
@@ -379,7 +379,7 @@ mod tests {
     }
 
     /// `sessions.py import` run twice by Python against a stand-in of
-    /// Hermes's SessionDB: what it wrote, and what each run printed.
+    /// Hermes's store: what it wrote, and what each run printed.
     fn imported_twice(name: &str, asked: &Value) -> Option<(Value, Vec<Value>)> {
         if !link_test_kit::gate::program("python3", &["--version"]) {
             return None;

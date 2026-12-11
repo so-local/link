@@ -27,6 +27,7 @@ mod configuring;
 mod features;
 mod identity;
 mod installing;
+mod key_stores;
 mod native;
 mod providers;
 mod schedules;
@@ -119,7 +120,9 @@ fn dispatch(out: &mut Out, command: Given) -> Result<Done, Report> {
             // Who the agent is, written into SOUL.md and AGENTS.md and
             // read back out.
             contract.identity = true;
-            // Its auth profiles may keep a key Link takes as it brings an install in.
+            // Its auth profiles may keep a key Link takes as it brings an
+            // install in: it names each, and takes each out of the copy.
+            contract.stored = true;
             contract.forget = true;
             // It takes the spec's [instructions] it carries (persona, owner,
             // standing instructions, skills); its features say which.
@@ -131,6 +134,12 @@ fn dispatch(out: &mut Out, command: Given) -> Result<Done, Report> {
             // It runs a home outside Link too, as its own install.
             contract.native = Some(traces::Native {
                 leave: standalone::LEAVE.iter().map(|l| l.to_string()).collect(),
+            });
+            // It works in a workspace of its home, which the next
+            // harness never reads: the owner's files there go with them.
+            contract.workspace = Some(traces::Workspace {
+                folder: identity::WORKSPACE.into(),
+                own: identity::OWN.iter().map(|o| o.to_string()).collect(),
             });
             answer(out, serde_json::to_string(&contract))
         }
@@ -198,6 +207,11 @@ fn dispatch(out: &mut Out, command: Given) -> Result<Done, Report> {
             let home = PathBuf::from(given.home);
             answer(out, serde_json::to_string(&written(&home)))
         }
+        // The keys its agents' auth profiles keep in an install's home.
+        Given::OpenclawSecrets(given) => {
+            let said = configuring::stored(&PathBuf::from(given.home))?;
+            answer(out, Ok(said))
+        }
         // Secrets Link took from a copy of an install: its profiles keep
         // none of them.
         Given::OpenclawClean(given) => {
@@ -214,7 +228,8 @@ fn dispatch(out: &mut Out, command: Given) -> Result<Done, Report> {
         Given::OpenclawTraces(_) => answer(out, serde_json::to_string(TRACES)),
         // `state schedules`: its own scheduled jobs, and their revision.
         Given::StateSchedules(given) => {
-            let schedules = schedules::export_root(&PathBuf::from(given.root))?;
+            let schedules =
+                schedules::export_root(&PathBuf::from(given.root), given.agent.as_deref())?;
             answer(out, serde_json::to_string(&schedules))
         }
         Given::StateClearSchedules(given) => {

@@ -85,10 +85,12 @@ impl Held {
     fn tools(&self, sandbox: &str, given: link_sandbox_client::routes::Tools) -> Arc<tools::Tools> {
         let mut held = self.tools.lock().unwrap_or_else(|e| e.into_inner());
         let desktop = link_sandbox_route::desktop::only_desktop(&given.desktop);
+        let network = link_sandbox_contract::owner_network::OwnerNetwork::of(given.network);
         if let Some(tools) = held.get(sandbox)
             && tools.named == given.tools
             && tools.desktop == desktop
             && tools.asking == given.asking
+            && tools.network == network
         {
             return tools.clone();
         }
@@ -96,6 +98,7 @@ impl Held {
         tools.runtime = self.runtime.clone();
         tools.desktop = desktop;
         tools.asking = given.asking;
+        tools.network = network;
         let tools = Arc::new(tools);
         held.insert(sandbox.to_string(), tools.clone());
         tools
@@ -215,6 +218,7 @@ mod tests {
             tools: vec!["task".into()],
             desktop: Vec::new(),
             asking: None,
+            network: Default::default(),
         }
     }
 
@@ -271,5 +275,30 @@ mod tests {
         assert!(!tools.contains_key("main"));
         assert!(tools.contains_key("other"));
         drop((main, other));
+    }
+
+    /// A sandbox started again behind another proxy (its route's owner
+    /// network) gets tools of its own, whose servers leave through the
+    /// new proxy; the same network keeps the tools held.
+    #[test]
+    fn a_sandbox_started_behind_another_proxy_gets_new_tools() {
+        let dir = link_test_kit::TempDir::new("bridge-network");
+        let held = held(&dir);
+        let behind = |port: u16| link_sandbox_client::routes::Tools {
+            network: [(
+                "HTTPS_PROXY".to_string(),
+                format!("http://127.0.0.1:{port}"),
+            )]
+            .into(),
+            ..given()
+        };
+        let first = held.tools("main", behind(18080));
+        assert!(Arc::ptr_eq(&first, &held.tools("main", behind(18080))));
+        let moved = held.tools("main", behind(18081));
+        assert!(!Arc::ptr_eq(&first, &moved));
+        assert_eq!(
+            moved.network.proxy_for("https", "example.com"),
+            Some("http://127.0.0.1:18081")
+        );
     }
 }

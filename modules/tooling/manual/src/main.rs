@@ -90,8 +90,12 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
     let own = Resolved::parse(include_str!(concat!(env!("OUT_DIR"), "/component.json")))
         .within("reading its own description")?;
     local.extend(own.pages);
-    // The reference flags declare that they need a path.
+    // A command named alone is read from whichever topic holds it; the
+    // other reference flags declare that they need a path.
     let Some(path) = cli.path.as_deref() else {
+        if let Some(asked) = cli.command.as_deref() {
+            return command_anywhere(out, &registry, asked);
+        }
         // The front page, the website's `/`, then every topic.
         if let Some(front) = local.iter().find(|p| p.path.is_empty()) {
             out.data(format!("{}\n", front.markdown).as_bytes());
@@ -198,6 +202,39 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
         cmd!("lnk module add {}", descriptor.component.id.as_str()),
         phrase!("install it"),
     ))
+}
+
+/// `lnk manual --command <command>` with no topic: the reference of the
+/// one command of that whole name, from whichever component holds it.
+fn command_anywhere(
+    out: &mut Out,
+    registry: &BTreeMap<String, Resolved>,
+    asked: &str,
+) -> Result<Done, Report> {
+    let holders: Vec<&Resolved> = registry
+        .values()
+        .filter(|d| d.commands.keys().any(|name| name == asked))
+        .collect();
+    let [holder] = holders[..] else {
+        let headline = match holders.is_empty() {
+            true => sentence!("No topic has a command {}.", asked),
+            false => sentence!(
+                "More than one topic has a command {}: name its topic.",
+                asked
+            ),
+        };
+        return Err(Report::error(headline)
+            .exit(Exit::Usage)
+            .next(cmd!("lnk manual"), phrase!("list the topics")));
+    };
+    let topic = holder
+        .documentation
+        .as_ref()
+        .map(|doc| doc.topic.as_str())
+        .or_else(|| holder.pages.first().map(|p| p.path.as_str()))
+        .unwrap_or_default();
+    print_commands(out, holder, topic, Some(asked))?;
+    Ok(Done::shown())
 }
 
 fn print_commands(

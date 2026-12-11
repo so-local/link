@@ -122,7 +122,7 @@ impl Secrets {
     }
 
     /// [`forget`]'s change.
-    pub(super) fn forget(&mut self, id: &str) -> anyhow::Result<Changed> {
+    pub(super) fn forget(&mut self, id: &str, own_only: bool) -> anyhow::Result<Changed> {
         let of = service_principal(id)?;
         let mut changed = Changed::default();
         let ids: Vec<String> = self.entry.keys().cloned().collect();
@@ -130,7 +130,9 @@ impl Secrets {
             let kept = self.entry.get_mut(&key).expect("listed");
             let was = owner(kept);
             let before = kept.to.len();
-            kept.to.retain(|g| g.principal != of);
+            // Leaving, what `lnk secret add` gave it stays, granted.
+            kept.to
+                .retain(|g| g.principal != of || (own_only && !g.r#as.is_own()));
             if kept.to.len() == before {
                 continue;
             }
@@ -552,7 +554,7 @@ mod tests {
         assert_eq!(secrets.entry.len(), 3);
         // Gone from here: its grants go, and a value stays only while
         // something else is granted it.
-        assert!(secrets.forget(&id).unwrap().any);
+        assert!(secrets.forget(&id, false).unwrap().any);
         let listed = secrets.list();
         assert_eq!(listed.len(), 1);
         let work = Grant::new(&work, Use::Variable, &npm, false).unwrap();
@@ -629,7 +631,7 @@ mod tests {
         secrets
             .copies_of(&first, &[], &|c| c.insert(Place::of_box("aws-1", None)))
             .unwrap();
-        secrets.forget(&first).unwrap();
+        secrets.forget(&first, false).unwrap();
         let again = link_id::candidate().unwrap();
         secrets
             .own(&test_grantee(&again, "main"), key(), &none)
@@ -678,7 +680,7 @@ mod tests {
         assert_eq!(copies(&secrets, &model), Some((true, vec![aws.clone()])));
         assert_eq!(copies(&secrets, &npm), Some((true, vec![])));
         // It leaves: its key goes from here, its copy is left, following it.
-        secrets.forget(&id).unwrap();
+        secrets.forget(&id, false).unwrap();
         assert_eq!(copies(&secrets, &model), Some((false, vec![aws.clone()])));
         assert_eq!(copies(&secrets, &npm), None);
         // Written and read back.
@@ -846,7 +848,7 @@ mod tests {
         let source = Place::of_box("b1", None);
         copied_in(&store, &id, source.clone(), &[]).unwrap();
         let mut secrets = store.load().unwrap();
-        secrets.forget(&id).unwrap();
+        secrets.forget(&id, false).unwrap();
         store.save(&secrets).unwrap();
         let cloud = Place::of_account("host", None);
         let without = [Use::own("model").unwrap(), Use::own("fallback").unwrap()];
@@ -878,14 +880,14 @@ mod tests {
         secrets
             .copies_of(&first, &[], &|c| c.insert(at("aws-1")))
             .unwrap();
-        secrets.forget(&first).unwrap();
+        secrets.forget(&first, false).unwrap();
         secrets
             .own(&test_grantee(&second, "main"), key("sk-2"), &none)
             .unwrap();
         secrets
             .copies_of(&second, &[], &|c| c.insert(at("gcp-1")))
             .unwrap();
-        secrets.forget(&second).unwrap();
+        secrets.forget(&second, false).unwrap();
         assert_eq!(secrets.left.len(), 2, "{:?}", secrets.left);
         let of = |s: &Secrets, id: &str| {
             let of = service_principal(id).unwrap();
@@ -905,5 +907,32 @@ mod tests {
         assert_eq!(of(&secrets, &first), None);
         assert_eq!(of(&secrets, &second), Some(vec![at("gcp-1")]));
         assert_eq!(secrets.list()[0].copies, vec![at("gcp-1")]);
+    }
+
+    /// Leaving for another machine, a service's own secrets go with it
+    /// and what `lnk secret add` gave it stays, granted, for its return.
+    #[test]
+    fn leaving_keeps_what_you_gave_it() {
+        let mut secrets = Secrets::default();
+        let id = link_id::candidate().unwrap();
+        let none = |_: &str| Ok(None);
+        let main = test_grantee(&id, "main");
+        secrets
+            .own(
+                &main,
+                vec![(Use::own("model").unwrap(), Some("sk-1".to_string().into()))],
+                &none,
+            )
+            .unwrap();
+        named(&mut secrets, "HTTPBIN_TOKEN", vec![main.clone()]);
+        assert!(secrets.forget(&id, true).unwrap().any);
+        let listed = secrets.list();
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert_eq!(listed[0].name.as_deref(), Some("HTTPBIN_TOKEN"));
+        assert!(listed[0].to.iter().all(|g| g.is_variable_of(&main)));
+        assert_eq!(listed[0].given_to(), vec!["run:main".to_string()]);
+        // Removed, it goes too.
+        assert!(secrets.forget(&id, false).unwrap().any);
+        assert!(secrets.list().is_empty());
     }
 }

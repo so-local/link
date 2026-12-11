@@ -28,6 +28,23 @@ pub const QUESTION: &str = "box.machine";
 /// (`link_version::Protocol`): what its asker and answerer each state.
 pub const QUESTION_PROTOCOL: &str = include_str!("machine.toml");
 
+/// `lnk box delete`'s question, asked before it deletes a box
+/// ([`BoxIdentity`], [`Held`]): what lives only on the box that each
+/// module would lose with it (an agent that moved there), so the box is
+/// never deleted with it.
+pub const HELD: &str = "box.held";
+
+/// [`HELD`]'s protocol, as `held.toml` declares it.
+pub const HELD_PROTOCOL: &str = include_str!("held.toml");
+
+/// What a module answering [`HELD`] keeps only on the box, each said in a
+/// sentence naming what brings it home; empty when nothing is there.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Held {
+    pub lives: Vec<String>,
+}
+
 /// `lnk box delete`'s question, asked once a box is gone from its cloud
 /// ([`BoxIdentity`], [`Released`]): each module that gave the box
 /// something to hold (a key to its storage) takes it back, and says what

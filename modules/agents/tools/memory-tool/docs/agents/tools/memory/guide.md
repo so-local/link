@@ -4,7 +4,7 @@ Put Memory to work finding what you and your agent already wrote, recalling past
 
 ## Remember Facts About You
 
-Some facts should follow your agent into every chat, such as a sister's name or how you like answers. [Personal Assistant](../../../../../../../../agents/docs/agents/readymade/personal.md) is the readymade agent for this, and it uses Memory to keep what it learns.
+Some facts should follow your agent into every chat, such as a sister's name or how you like answers. [Personal Assistant](../../../../../../../../agents/docs/agents/readymade/personal-assistant.md) is the readymade agent for this, and it uses Memory to keep what it learns.
 
 ### Ask Your Agent
 

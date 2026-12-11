@@ -137,7 +137,8 @@ lnk box stop aws-1
 `lnk box start` starts a stopped box again. The box usually comes back
 at a new address, and Local Link checks it against the same pinned host
 keys, waits up to 5 minutes for it to take SSH, then starts its
-environment again. A new box is `lnk box create`, never `start`.
+environment again. An agent that was running on it starts again by
+itself as the box boots. A new box is `lnk box create`, never `start`.
 
 ```sh
 lnk box start aws-1

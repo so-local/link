@@ -13,7 +13,7 @@ hosted model's API key or choose a local model when asked.
 
 ## Start Your Agent
 
-Your first start creates Starter, an agent that answers what Local
+Your first start creates Start Me, an agent that answers what Local
 Link can do, and asks for its model. The agent keeps running in the
 background. [Start Your Agent](start/README.md#start-your-agent-in-the-background) explains
 the first-start choices and how to start another agent.
@@ -43,9 +43,8 @@ lnk agent connect signal
 
 Share an agent you made with your friends and your community, and start the
 agents they share, each as one archive file. Local Link's
-[Readymade Agents](../../../../../agents/docs/agents/readymade/README.md), a coder, a researcher, a
-fitness coach, and a personal assistant, are where you start: import one and
-make it yours. [Share Your Agent](share/README.md) covers making an agent worth
+[Readymade Agents](../../../../../agents/docs/agents/readymade/README.md), each made for one job,
+are where you start: bring one in and make it yours. [Share Your Agent](share/README.md) covers making an agent worth
 sharing, exporting it with
 [`lnk archive export`](../../../../tooling/archive/docs/tooling/archive/README.md#export),
 and importing someone else's.
@@ -109,7 +108,7 @@ lnk agent migrate
 
 Each part of an agent has its own section, which says what the part is and
 every command it has.
-[Readymade Agents](../../../../../agents/docs/agents/readymade/README.md) are the six agents Local Link made
+[Readymade Agents](../../../../../agents/docs/agents/readymade/README.md) are the ten agents and teams Local Link made
 to start from, [State](state/README.md) is what your agent knows and keeps,
 the [Connections](../../../connections/docs/agents/connections/README.md)
 catalogue lists every messaging app, and [More](more/README.md) covers the
@@ -172,7 +171,7 @@ lnk agent tool remove web
 ### Pages
 
 - [What Are Agents](agent.md): An agent is an AI that gets things done for you
-- [Start Your Agent](start/README.md): Your first `lnk agent start` creates Starter, an agent that answers what Local Link can do
+- [Start Your Agent](start/README.md): Your first `lnk agent start` creates Start Me, an agent that answers what Local Link can do
 - [Talk to Your Agent](chat/README.md): Talk to your running agent in a terminal, send a message from a script, or text your agent from your phone
 - [Share Your Agent](share/README.md): People share agents the way they share open-source code: start from one someone made, make it your own, and pass it on to your friends or publish it for everyone
 - [Create a Team](team/README.md): A team splits a job by purpose

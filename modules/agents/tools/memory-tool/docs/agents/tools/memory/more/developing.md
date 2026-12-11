@@ -40,7 +40,7 @@ module of its own that memory runs as a child, with no secrets and with
 its own resource limits, answering as [its
 contract](../../../../../document-converter/contract/docs/agents/tools/memory/documents/more/contract.md) says; memory's build [compiles no document parser](../../../../../../../../../docs/more/developing/decisions.md#why-do-document-parsers-run-in-a-child-process).
 Its command prints `programs: ["document-converter"]`, so its sandbox reads
-that program where it's installed.
+that program where it's installed and lets it run.
 
 ## What a model sees
 

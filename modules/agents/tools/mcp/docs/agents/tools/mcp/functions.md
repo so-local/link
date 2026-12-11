@@ -220,7 +220,7 @@ Read Link documentation offline. Without a path, show the front page and topic i
 
 It only reads, so a Link agent calls it without asking (`readOnlyHint` true).
 
-- `command`, string: Read one command reference, such as box create
+- `command`, string: Read one command reference, such as box create, from the topic path names, else from whichever topic holds it
 - `commands`, one of `true`, `false`: List the topic's commands
 - `path`, string: A canonical documentation path, such as agents/start
 - `variables`, one of `true`, `false`: List the topic's environment variables
@@ -234,7 +234,7 @@ It only reads, so a Link agent calls it without asking (`readOnlyHint` true).
     "additionalProperties": false,
     "properties": {
       "command": {
-        "description": "Read one command reference, such as box create",
+        "description": "Read one command reference, such as box create, from the topic path names, else from whichever topic holds it",
         "type": "string"
       },
       "commands": {

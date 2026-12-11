@@ -474,13 +474,11 @@ impl Harness {
         }
         let told = std::sync::Mutex::new(told);
         let busy = asked.unwrap_or_else(|| busy(&config));
-        if let Some(text) = self.admit_busy_input(agent, thread, &message, busy)? {
-            let _ = pieces.send(text.clone()).await;
-            return Ok(Asked::Answered(Box::new(Event {
-                role: event::COMMAND.into(),
-                text,
-                ..Event::default()
-            })));
+        if let Some(from) = self.admit_busy_input(agent, thread, &message, busy)? {
+            let admitted = (&message, from);
+            return self
+                .admitted_answer(agent, thread, admitted, &pieces, begun)
+                .await;
         }
         let holder = holder()?;
         // When it came, its connection and who's speaking, at its head as
@@ -615,8 +613,7 @@ impl Harness {
                 .await
             {
                 Ok(answer) => {
-                    if let Err(err) =
-                        off_runtime(|| self.store.set_recovered(agent, &thread, answer.seq))
+                    if let Err(err) = off_runtime(|| self.keep_for_chat(agent, &thread, answer.seq))
                     {
                         crate::warn!(crate::said::in_chat(agent, &thread) => "keeping its answer: {err:#}");
                     }
@@ -655,7 +652,7 @@ impl Harness {
     /// caller went before it was told it (its bridge stopped), for the
     /// bridge to send, as a crashed turn's is ([`Self::recovered`]).
     pub fn untaken(&self, agent: &Agent, thread: &Thread, seq: u64) {
-        if let Err(err) = self.store.set_recovered(agent, thread, seq) {
+        if let Err(err) = self.keep_for_chat(agent, thread, seq) {
             crate::warn!(crate::said::in_chat(agent, thread) => "keeping its answer: {err:#}");
         }
     }
@@ -783,6 +780,8 @@ struct Turn<'a> {
     /// The number of the last event when it began: its message's, or
     /// what it found to answer. Any after came while it ran.
     own: &'a AtomicU64,
+    /// The last event looked at before it summarized: later ones wait.
+    looked: &'a AtomicU64,
     measuring: Option<&'a crate::measures::Measuring>,
     /// Told the answer once it's whole, when the turn goes on after it
     /// (it summarizes): whoever waits needn't.

@@ -490,6 +490,8 @@ pub fn with_deadline(init: &str, deadline: link_cloud_contract::Deadline, starte
 mod tests {
     use super::*;
 
+    mod first_boot;
+
     #[test]
     fn the_first_boot_keeps_services_up_and_installs_nothing_else() {
         let kind = Kind::Box {

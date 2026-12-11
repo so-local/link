@@ -12,14 +12,14 @@ yourself.
 
 ## Start Researcher
 
-Import Researcher as [Readymade Agents](README.md#bring-one-in)
+Bring Researcher in as [Readymade Agents](README.md#bring-one-in)
 describes, then add Link's web tool, which installs the `web-tool`
-module and asks for a Brave Search or Tavily key for its search. Start
-Researcher and ask your question in this terminal.
+module and asks for a Brave Search or Tavily key for its search. Then
+ask your question in this terminal.
 
 ```sh
+lnk agent create researcher --from researcher
 lnk agent tool add web --agent researcher
-lnk agent start --agent researcher
 lnk agent chat --agent researcher
 ```
 
@@ -42,8 +42,8 @@ what a search would have added.
 
 ## What Researcher Comes With
 
-Researcher runs on Link Harness with Link's default model,
-`claude-haiku-5-5` on Anthropic, the current Haiku. Its tools are file,
+Researcher runs on Link Harness with `claude-haiku-5-5` on
+Anthropic, the current Haiku, which its settings name. Its tools are file,
 scheduler, and web, and it runs no program. Two skills hold its method:
 `plan-investigation` writes down the question, where to look first, and
 what the report must answer, and `check-claims` checks each claim's

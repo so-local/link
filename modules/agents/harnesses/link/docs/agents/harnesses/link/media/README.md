@@ -59,6 +59,17 @@ way: [Link
 File](../../../../../../../tools/file-tool/docs/agents/tools/file/README.md)'s
 `file__read` gives an image or a PDF of its files so.
 
+### Hand Your Agent's Files to You
+
+Chat carries only text, so a file reaches you by its path. Each image
+and document a tool answers with, such as a desktop screenshot, is also
+saved as a file in `exports/` of the agent's own folder
+(`~/Link/Agents/main/agent/exports/`), named by its chat and a random
+token. The tool's answer gains a line naming that file's full path, and
+the agent gives you the path. A file the agent makes itself, with Run or
+File, is already in its files folder, and the agent's prompt tells it to
+give you that path too.
+
 ### Limit How Much a Prompt Sends
 
 A prompt sends at most 20 MiB of images and documents, the latest first, and names

@@ -36,6 +36,10 @@ can copy a standalone installation into Link's managed home. Starting
 fresh uses [agent creation](../../../../../../../../modules/agents/agent/docs/agents/start/create.md)
 with `--harness deepseek`. Both routes keep DeepSeek as the harness,
 which is separate from transferring its history into another runtime.
+A key in the installation's own store of keys,
+`~/.deepseek/home/.credentials.yaml`, becomes Link's as a `.env`'s would:
+the adapter names each key it holds (`secrets`), and takes each out of
+Link's copy (`clean`), so the copy keeps none.
 
 ## Ports
 

@@ -8,8 +8,8 @@ connections.
 
 ## Switch in One Command
 
-Set the model you want. A running agent restarts with the model once you say
-yes. A stopped agent saves the selection for its next start, which asks
+Set the model you want. A running agent restarts with the model at once,
+so its next answer uses it. A stopped agent saves the selection for its next start, which asks
 for a hosted provider's key, or reads it from its variable, such as
 `ANTHROPIC_API_KEY`.
 
@@ -18,8 +18,8 @@ lnk agent model set local/qwen3:8b
 lnk agent model set anthropic/claude-sonnet-5-5
 ```
 
-The new model replaces the saved one. The agent restarts when you
-answer yes (`lnk agent restart` later, where nothing asks). The start ends with the table `lnk agent show` shows, the model
+The new model replaces the saved one, and a key handed with it replaces
+the key the agent kept. The agent restarts with both. The start ends with the table `lnk agent show` shows, the model
 in bold. Later starts reuse the model, in whichever harness runs the agent,
 until you name another. [Models](../../../../../model/docs/agents/models/README.md) helps
 you choose.
@@ -228,6 +228,20 @@ provider your agent thinks with.
 provider, and otherwise it asks for the key on the terminal and keeps it. So
 `lnk agent start --model.default anthropic/claude-sonnet-5-5` is all you need to
 move from a model on your computer to Anthropic's.
+
+### Replace a Refused Key
+
+A provider that refuses the agent's key fails the chat with one command.
+The message names whose key it was and the variable the right one goes
+in, such as `ANTHROPIC_API_KEY`. The command is `lnk agent model set`
+with the agent's model and its ID. Put the right key in that variable
+and run the command where you chat. An agent that moved to a box takes the new key there too.
+Local Link hands the key to the box on the input of [`lnk box run`](../../../../../../compute/box/docs/services/boxes/ssh.md#run-lnk-on-a-box), never
+on a command line, and the box keeps it for the agent's model.
+
+```sh
+lnk agent model set anthropic/claude-haiku-5-5 --agent main
+```
 
 ### Set a Key for a Local Agent
 

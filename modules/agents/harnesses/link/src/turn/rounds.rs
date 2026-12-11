@@ -3,6 +3,14 @@
 
 use super::*;
 
+/// What the last round is told after its calls' answers: why it can
+/// call nothing now, so it answers in words. Told nothing, a model
+/// offered tools it can't call may answer with nothing, and whoever
+/// asked, a teammate waiting on its answer, never hears back. Never kept.
+pub(super) const LAST_ROUND: &str = "[Link: this turn has made all the rounds of calls it may, \
+so no tool can be called now. Answer in words: say what you did, what's left to do, and what you \
+owe whoever asked, since this answer is what they get.]";
+
 impl Harness {
     /// The model asked, and its calls made, until it answers with none:
     /// with `ask.steer`, each round reads first what came while it ran,
@@ -114,15 +122,24 @@ impl Harness {
             // What the model has seen: a message of the owner's after it
             // came while it answered.
             let seen = events.last().map_or(0, |e| e.seq);
-            let shown: Vec<Event> = head
+            // In the order the model read them: a message steered in
+            // while an answer was written comes after it, as new.
+            let mut shown: Vec<Event> = head
                 .into_iter()
-                .chain(
+                .chain(read_order(
                     events[start..]
                         .iter()
                         .filter(|e| !matches!(e.role.as_str(), event::SUMMARY | event::EVIDENCE))
                         .cloned(),
-                )
+                ))
                 .collect();
+            // The last round, which may call nothing, told so.
+            if round >= ask.rounds {
+                shown.push(Event {
+                    seq: 0,
+                    ..Event::user(LAST_ROUND)
+                });
+            }
             // Each part read from its file, as the store keeps it.
             let parts = |part: &event::Part| self.store.part(agent, thread, &part.file);
             let projected = off_runtime(|| {
@@ -169,9 +186,15 @@ impl Harness {
                     &mut events,
                 )
                 .await?;
+            // A receipt that the model read them: one that can't be kept (a
+            // full disk) never takes back the answer the model gave.
             if let (Some(store), Some(binding)) = (&self.interactions, turn.binding) {
                 let included: Vec<_> = shown.iter().filter_map(|e| e.input.clone()).collect();
-                off_runtime(|| store.inputs_included(binding.token.expose(), &included))?;
+                if let Err(err) =
+                    off_runtime(|| store.inputs_included(binding.token.expose(), &included))
+                {
+                    crate::warn!(crate::said::in_chat(agent, thread) => "noting what the model read: {err:#}");
+                }
             }
             if self.same_step(turn, &model_work).is_err() {
                 answer.interrupted = true;
@@ -208,7 +231,18 @@ impl Harness {
                         .into(),
                 );
             }
-            off_runtime(|| self.append_next(agent, thread, &mut answer, &mut events))?;
+            // An answer with no calls was streamed whole to its asker: one
+            // the conversation can't keep (a full disk) is still the turn's,
+            // and the next turn answers its message again.
+            if let Err(err) =
+                off_runtime(|| self.append_next(agent, thread, &mut answer, &mut events))
+            {
+                if !answer.is_answer() {
+                    return Err(err);
+                }
+                crate::warn!(crate::said::in_chat(agent, thread) => "its answer wasn't kept: {err:#}");
+                return Ok(answer);
+            }
             turn.wrote(&answer);
             if answer.is_answer() {
                 mark.answered = answer.seq;
@@ -229,6 +263,13 @@ impl Harness {
                 // A message steered in while it answered: answered too.
                 if ask.steer {
                     off_runtime(|| self.catch_up(agent, thread, &mut events))?;
+                    // Where a message stops being steered in, while it
+                    // summarizes after; none, when it doesn't.
+                    let looked = match later {
+                        Some(_) => events.last().map_or(0, |e| e.seq),
+                        None => 0,
+                    };
+                    turn.looked.store(looked, Ordering::Relaxed);
                     let steered = events.iter().any(|e| e.seq > seen && e.role == event::USER);
                     if steered && round < ask.rounds {
                         self.compacting.release(agent, thread);
@@ -337,9 +378,117 @@ pub(super) fn call_meta(
     meta
 }
 
+/// `events` in the order the model read them. A message of someone's
+/// written while an answer was asked for, which that answer didn't read
+/// (past its `seen`), is numbered before it, since it was written first.
+/// It goes after the answer and its calls' answers, so the model meets it
+/// as new, never as one it answered already. An answer that doesn't say
+/// what it read, kept by an older harness, read every event before it.
+fn read_order(events: impl IntoIterator<Item = Event>) -> Vec<Event> {
+    let mut ordered: Vec<Event> = Vec::new();
+    // Steered in while the last answer was written: shown after it.
+    let mut held: Vec<Event> = Vec::new();
+    for event in events {
+        if !held.is_empty() && event.role != event::TOOL {
+            ordered.append(&mut held);
+        }
+        if event.role == event::ASSISTANT && event.seen > 0 {
+            let (unread, read) = std::mem::take(&mut ordered)
+                .into_iter()
+                .partition(|e: &Event| e.role == event::USER && e.seq > event.seen);
+            ordered = read;
+            held = unread;
+        }
+        ordered.push(event);
+    }
+    ordered.append(&mut held);
+    ordered
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn numbered(seq: u64, event: Event) -> Event {
+        Event { seq, ..event }
+    }
+
+    fn answered(seq: u64, seen: u64, calls: &[&str]) -> Event {
+        Event {
+            seq,
+            seen,
+            role: event::ASSISTANT.into(),
+            text: format!("answer {seq}"),
+            calls: calls
+                .iter()
+                .map(|id| event::Call {
+                    id: (*id).into(),
+                    name: "t".into(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Event::default()
+        }
+    }
+
+    fn tool(seq: u64, id: &str) -> Event {
+        Event {
+            seq,
+            role: event::TOOL.into(),
+            call: Some(id.into()),
+            text: "done".into(),
+            ..Event::default()
+        }
+    }
+
+    fn seqs(events: &[Event]) -> Vec<u64> {
+        events.iter().map(|e| e.seq).collect()
+    }
+
+    /// Two teammates' replies written while the lead's answer was asked
+    /// for come after that answer, as the model meets them: a request
+    /// that put them first would show them answered already.
+    #[test]
+    fn replies_steered_in_while_it_answered_come_after_the_answer() {
+        let events = vec![
+            numbered(1, Event::user("Ask everyone.")),
+            numbered(2, Event::user("> CFO here.")),
+            numbered(3, Event::user("> CMO here.")),
+            answered(4, 1, &[]),
+        ];
+        assert_eq!(seqs(&read_order(events)), [1, 4, 2, 3]);
+    }
+
+    /// One steered in while an answer that called tools was written comes
+    /// after those calls' answers, which stay right after their calls.
+    #[test]
+    fn a_message_steered_in_during_calls_comes_after_their_answers() {
+        let events = vec![
+            numbered(1, Event::user("Ask everyone.")),
+            numbered(2, Event::user("> CFO here.")),
+            answered(3, 1, &["c1", "c2"]),
+            tool(4, "c1"),
+            tool(5, "c2"),
+            answered(6, 5, &[]),
+        ];
+        assert_eq!(seqs(&read_order(events)), [1, 3, 4, 5, 2, 6]);
+    }
+
+    /// What every answer read keeps its order, as does an older answer
+    /// that doesn't say what it read.
+    #[test]
+    fn what_was_read_keeps_its_order() {
+        let events = vec![
+            numbered(1, Event::user("One.")),
+            answered(2, 1, &[]),
+            numbered(3, Event::user("Two.")),
+            numbered(4, Event::user("Three.")),
+            answered(5, 0, &[]),
+            numbered(6, Event::user("Four.")),
+            answered(7, 6, &[]),
+        ];
+        assert_eq!(seqs(&read_order(events)), [1, 2, 3, 4, 5, 6, 7]);
+    }
 
     #[test]
     fn tool_calls_identify_the_schedule_being_answered() {
