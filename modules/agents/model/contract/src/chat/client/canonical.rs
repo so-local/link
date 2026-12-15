@@ -101,14 +101,26 @@ pub async fn answer(
                 super::super::Stream::Answer { answer } => return Ok(answer),
                 // After its text went out, a failure is the answer cut
                 // short, never one to ask again and repeat what was said.
-                super::super::Stream::Error { kind, message } if !text.is_empty() => {
+                super::super::Stream::Error { kind, message, .. } if !text.is_empty() => {
                     return Err(CutShort { kind, why: message }.into());
                 }
-                super::super::Stream::Error { kind, message } => {
+                super::super::Stream::Error {
+                    kind,
+                    message,
+                    said,
+                } => {
                     return Err(match kind {
                         Failure::Unreached => Unreached(message).into(),
                         Failure::TooLong => TooLong(message).into(),
-                        Failure::Overloaded => Overloaded(message).into(),
+                        Failure::RateLimited | Failure::Overloaded | Failure::Failing => {
+                            Overloaded {
+                                why: Unavailable::of(kind).expect("an unavailable kind"),
+                                message,
+                                said,
+                            }
+                            .into()
+                        }
+                        Failure::NoCredit => NoCredit { message, said }.into(),
                         Failure::Unauthorized => Unauthorized(message).into(),
                         Failure::Refused => anyhow::anyhow!(message),
                     });
@@ -151,15 +163,15 @@ fn request_error(error: link_fetch::Error) -> anyhow::Error {
     let said = error.to_string();
     match &error {
         link_fetch::Error::Unreachable { .. } => Unreached(said).into(),
-        link_fetch::Error::Later(_) => Overloaded(said).into(),
+        link_fetch::Error::Later(_) => Overloaded::said(Unavailable::Busy, said).into(),
         link_fetch::Error::Failed(refusal) => match failure(refusal.status) {
-            Failure::Overloaded => Overloaded(said).into(),
+            Failure::Overloaded => Overloaded::said(Unavailable::Busy, said).into(),
             // The sandbox couldn't reach or start the model module's bridge.
             Failure::Unreached => Unreached(format!(
                 "{said}; lnk module list shows the modules lnk finds"
             ))
             .into(),
-            Failure::TooLong | Failure::Unauthorized | Failure::Refused => error.into(),
+            _ => error.into(),
         },
         _ => error.into(),
     }

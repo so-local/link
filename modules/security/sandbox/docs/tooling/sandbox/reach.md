@@ -66,6 +66,22 @@ writes them, and sets git's author and committer variables
 it runs. Neither file is granted, so a credential helper, an alias or any
 other setting there never reaches the sandbox.
 
+#### Settings Files Kept Out
+
+A toolchain's programs read none of your own settings files, and each
+toolchain that has one points its programs at none, so the same program
+runs alike on Linux, where the sandbox leaves the file out, and on a Mac,
+where Seatbelt refuses to read it:
+
+| Toolchain | Sets | So it reads no |
+|---|---|---|
+| git | `GIT_CONFIG_GLOBAL=/dev/null` | `~/.gitconfig` or `$XDG_CONFIG_HOME/git/config` |
+| node | `NPM_CONFIG_USERCONFIG=/dev/null` | `~/.npmrc`, which can hold a registry's token |
+
+Rust reads Cargo's own `config.toml` through its home, as the toolchain's
+homes say, and never its credentials. A variable you set for the run
+yourself wins over the toolchain's.
+
 #### Build folders
 
 A toolchain also runs what its builds make, in each folder the sandbox

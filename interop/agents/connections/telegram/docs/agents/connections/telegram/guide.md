@@ -93,6 +93,45 @@ chat. In a group with topics (a forum), each topic is a conversation of
 its own too, answered in its topic: the agent keeps what was said in
 one topic out of the others.
 
+### Every Message, With No Mention
+
+With `groups = "all"` in the agent's `[connections]`, as Vibe
+Coder has, every message of yours in a group is the agent's, in every
+topic, with no mention. A group of your own with topics turned on then
+works as several chats with one agent, a topic each. A shared group's
+members are still answered only when they mention the bot or reply to
+it.
+
+#### Make the Bot the Group's Admin
+
+Telegram gives a bot every message of a group only when it's the
+group's admin, or its privacy mode is off (BotFather's `/setprivacy`).
+Otherwise it gets only mentions of it and replies to it, so make the
+bot the group's admin. An agent started with `all` whose bot has
+privacy mode on says so in its log.
+
+```toml
+kind = "agent"
+schema = 1
+version = 1
+
+[connections]
+groups = "all"
+```
+
+#### Pushed Messages
+
+An agent whose messages are pushed to it, one that runs only while
+answering, takes a mention or a reply in a group, whatever `groups`
+says.
+
+### When It Doesn't Answer in a Group
+
+With `groups = "never"`, the agent answers only in direct messages, and
+writes each group message it leaves to its log, which
+[`lnk agent log show`](../../../../../../../../modules/agents/agent/docs/agents/start/log/README.md#read-the-log)
+reads.
+
 ## Share a group
 
 Mention the bot with the one-time code `share` prints, in the group,

@@ -839,8 +839,8 @@ mod tests {
     }
 
     /// The README's permission example, typed as it stands against
-    /// Start Me, the agent a fresh first start makes: each command changes
-    /// what Start Me may reach, never answering that it has it already.
+    /// Link Up, the agent a fresh first start makes: each command changes
+    /// what Link Up may reach, never answering that it has it already.
     #[test]
     fn the_readmes_permission_example_changes_starters_grants() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
@@ -857,7 +857,7 @@ mod tests {
             .expect("its example");
         let typed: Vec<&str> = block.lines().filter(|l| !l.trim().is_empty()).collect();
         assert!(!typed.is_empty(), "the example types nothing: {block:?}");
-        let starter = read("agents/readymade/start-me/Safe/Agents/start-me/sandbox.toml");
+        let starter = read("agents/readymade/link-up/Safe/Agents/link-up/sandbox.toml");
         let mut sandbox = sandbox_file::Sandbox::parse(&starter).unwrap();
         let binding = link_spec::Binding::of::<Spec>();
         for line in typed {
@@ -881,7 +881,7 @@ mod tests {
                 .unwrap_or_else(|refused| panic!("{line}: refused: {refused:?}"));
             assert!(
                 after != sandbox,
-                "{line}: Start Me has this already, so it changes nothing: {:?}",
+                "{line}: Link Up has this already, so it changes nothing: {:?}",
                 sandbox.spec
             );
             sandbox = after;

@@ -1,23 +1,19 @@
-//! A standalone stdio MCP transport for declared Link commands.
-
-use link_mcp::{
-    Catalog,
-    cli::{self, Command},
-};
+//! A standalone stdio MCP server whose one tool, `lnk`, runs any Local
+//! Link command.
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> anyhow::Result<()> {
     link_secretive::process::guard();
     link_core::describe_component!();
-    let Command::McpServe(cli) = cli::parse();
-    let catalog = Catalog::installed(cli.agent)?;
-    if cli.read_calls {
-        let mut output = link_format::streams::protocol();
-        serde_json::to_writer(&mut output, &catalog.reads())?;
-        return Ok(());
+    match link_mcp::cli::parse() {
+        link_mcp::cli::Command::McpServe(_) => {}
+        // A model's call, made over MCP through serve: no command line
+        // reads it.
+        link_mcp::cli::Command::McpRun(_) => {
+            anyhow::bail!("lnk is a model's call, made through serve")
+        }
     }
     link_mcp::transport::serve(
-        catalog,
         tokio::io::BufReader::new(tokio::io::stdin()),
         tokio::fs::File::from_std(link_format::streams::Protocol::file()?),
     )

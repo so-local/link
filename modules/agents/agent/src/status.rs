@@ -578,9 +578,10 @@ fn harness_state(agent: &str) -> AgentState {
     }
 }
 
-/// `lnk agent log show`: the last start's lines (at most the last 200), each
-/// with its local time, its level's mark and its IDs, the same line in a
-/// row shown once with how many times; with `--json`, each record.
+/// `lnk agent log show`: every line of the log, every run's, each with
+/// its local time, its level's mark and its IDs, the same line in a row
+/// shown once with how many times; with `--json`, each record. A person
+/// cuts it with `tail`.
 #[expect(clippy::disallowed_methods, reason = "follows a log as it grows")]
 pub(crate) fn logs(out: &mut Out, settings: &Settings, follow: bool) -> Result<Done, Report> {
     use link_format::log::{Entry, Split};
@@ -593,32 +594,11 @@ pub(crate) fn logs(out: &mut Out, settings: &Settings, follow: bool) -> Result<D
     };
     let own = settings.agent_id();
     let len = file.metadata().within("reading its log")?.len();
-    let start = std::fs::read_to_string(service::start_path(&path))
-        .ok()
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .filter(|start| *start <= len)
-        .unwrap_or(0);
-    // At most the last 4 MiB, then the last 200 lines of those.
-    let from = start.max(len.saturating_sub(4 << 20));
-    file.seek(SeekFrom::Start(from)).within("reading its log")?;
-    let mut bytes = Vec::new();
-    (&mut file)
-        .take(len - from)
-        .read_to_end(&mut bytes)
-        .within("reading its log")?;
-    let mut split = Split::default();
-    let mut lines = split.push(&bytes);
-    lines.extend(split.rest());
-    let entries: Vec<Entry> = lines[lines.len().saturating_sub(200)..]
-        .iter()
-        .map(|line| Entry::read(line))
-        .collect();
-    let empty = entries.is_empty();
-    show(out, entries, own);
-    // Nothing written since its last start: said, not an empty screen.
-    if empty {
+    let shown = whole(out, (&mut file).take(len), own).within("reading its log")?;
+    // Nothing written yet: said, not an empty screen.
+    if shown == 0 {
         out.block(Text(prose!(
-            "Nothing in its log yet since its last start, in {}.",
+            "Nothing in its log yet, in {}.",
             Path::new(&path)
         )));
     }
@@ -661,6 +641,31 @@ pub(crate) fn logs(out: &mut Out, settings: &Settings, follow: bool) -> Result<D
     }
 }
 
+/// Every line `log` holds shown, read 4 MiB at a time so a long log
+/// never sits whole in memory; how many lines it held.
+fn whole(out: &mut Out, mut log: impl std::io::Read, own: Option<&str>) -> std::io::Result<usize> {
+    use link_format::log::{Entry, Split};
+    let mut split = Split::default();
+    let mut chunk = vec![0; 4 << 20];
+    let mut count = 0;
+    loop {
+        let read = log.read(&mut chunk)?;
+        let lines = match read {
+            0 => split.rest().into_iter().collect(),
+            read => split.push(&chunk[..read]),
+        };
+        count += lines.len();
+        show(
+            out,
+            lines.iter().map(|line| Entry::read(line)).collect(),
+            own,
+        );
+        if read == 0 {
+            return Ok(count);
+        }
+    }
+}
+
 /// `entries` of agent `own`'s log shown: each run of the same line once,
 /// with how many times, for a person; every one with `--json`.
 fn show(out: &mut Out, entries: Vec<link_format::log::Entry>, own: Option<&str>) {
@@ -679,6 +684,32 @@ fn show(out: &mut Out, entries: Vec<link_format::log::Entry>, own: Option<&str>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `lnk agent log show` shows every line, every run's: past 200 and
+    /// before its last start, so why a run before ended is there to read,
+    /// a crash's among them.
+    #[test]
+    fn a_log_shows_every_line_of_every_run() {
+        let mut log = String::new();
+        for run in 0..3 {
+            log += &format!("{{\"text\":\"Link Harness answering on run {run}\"}}\n");
+            for line in 0..150 {
+                log += &format!("{{\"text\":\"run {run} line {line}\"}}\n");
+            }
+        }
+        let (mut out, said) = Out::capture(false, &["lnk", "agent", "log", "show"]);
+        let shown = whole(&mut out, log.as_bytes(), None).unwrap();
+        out.finish(Ok(Done::shown()));
+        assert_eq!(shown, 453);
+        let printed = said.stdout();
+        assert!(printed.contains("answering on run 0"), "{printed}");
+        assert!(printed.contains("run 0 line 0"), "{printed}");
+        assert!(printed.contains("run 2 line 149"), "{printed}");
+        assert_eq!(
+            printed.lines().filter(|l| l.contains(" line ")).count(),
+            450
+        );
+    }
 
     #[test]
     fn status_and_context_name_the_effective_model_without_pinning_the_saved_default() {

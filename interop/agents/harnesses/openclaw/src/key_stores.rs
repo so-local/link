@@ -91,7 +91,13 @@ pub(super) fn stores(root: &Path) -> anyhow::Result<Vec<serde_json::Value>> {
 /// Store `store`'s JSON in database `live`, read from a copy.
 fn read_copy(live: &Path, store: &Store) -> anyhow::Result<Option<serde_json::Value>> {
     use std::os::unix::fs::DirBuilderExt;
-    let folder = std::env::temp_dir().join(link_files::layout::temporary_name());
+    // The copy opens with NOFOLLOW, which refuses a path through any
+    // symlink, and a Mac's temporary folder is under /var, a symlink to
+    // /private/var: so the folder's real path.
+    let folder = std::env::temp_dir()
+        .canonicalize()
+        .within("finding the temporary folder")?
+        .join(link_files::layout::temporary_name());
     std::fs::DirBuilder::new()
         .mode(0o700)
         .create(&folder)

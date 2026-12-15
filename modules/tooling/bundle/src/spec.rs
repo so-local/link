@@ -206,6 +206,34 @@ mod tests {
     }
 
     #[test]
+    fn every_bundle_with_agents_carries_the_readymade_ones() {
+        // An `lnk` reads `--from`'s agents from the release its bundle
+        // names, so a bundle holding the agent module holds them too, as
+        // Link's own release does: QA's driver boxes met one that didn't.
+        let mut lacking = Vec::new();
+        for (name, text) in SHIPPED {
+            let spec = read(text).unwrap();
+            let agents = spec
+                .program
+                .as_deref()
+                .is_none_or(|programs| programs.iter().any(|p| p == "lnk-agent"));
+            let carried = spec
+                .archives
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .any(|folder| folder.ends_with("agents/readymade"));
+            if agents && !carried {
+                lacking.push(*name);
+            }
+        }
+        assert!(
+            lacking.is_empty(),
+            "hold lnk-agent without the readymade agents: {lacking:?}"
+        );
+    }
+
+    #[test]
     fn a_shipped_name_reads_its_spec() {
         let dir = link_test_kit::temp::TempDir::new("bundle-shipped");
         let merged = merged(shipped_one("devbox"), &flags(&[]), dir.path()).unwrap();

@@ -31,6 +31,42 @@ up. While a block is written, its last line shows faint below the rest.
 Piped to another program, the answer is the agent's Markdown as written.
 Ctrl-C stops waiting for the answer, and Ctrl-D or `/quit` leaves.
 
+#### Edit the Line
+
+At the prompt, the arrow keys move along the line and recall earlier
+messages, and Ctrl-C at an empty prompt leaves too. What you typed is kept
+for the next chat with the same agent, in `chat.history` in its logs
+folder (`~/.lnk/data/agents/<agent>/logs/`), which no sandbox is given.
+
+#### Tool Calls
+
+Each tool call shows above the answer as the agent makes it, faint, as its
+specification's `[connections] activity` says, and Link's base
+specification shows them. `[connection.link] activity` sets it for this
+terminal alone, and `/verbose on` or `off` changes one conversation.
+
+```text
+> what is the git status?
+› run: git status
+The working tree is clean.
+```
+
+#### When the Model Doesn't Answer
+
+The chat says why the model didn't answer, with what to do, and the
+agent's log keeps what the model's provider or runtime said
+(`lnk agent log show`):
+
+| The provider answered | The chat says |
+|---|---|
+| 429 | over your rate limit: wait a minute |
+| 503, or Anthropic's 529 | busy: try again shortly |
+| any other 5xx | failing: its status page says when it's back |
+| a refusal naming credit | no credit left: add credit with the provider |
+
+A fallback model (`--model.fallback_model`) answers instead when the
+model is over its rate limit, busy or failing.
+
 ### Threads and Scripts
 
 `lnk agent chat` is short for `lnk agent chat start`, which takes

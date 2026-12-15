@@ -15,9 +15,13 @@ or put the one you want to run first on the PATH.
 
 ## A command says its module isn't installed
 
-Run [`lnk mod add <module>`](../modules/guide.md#add-or-remove-a-module). From the script it installs the
+[Add the module](../modules/guide.md#add-or-remove-a-module). From the script it installs the
 release's module, and from cargo it builds the module from the checkout
 `lnk` was built from.
+
+```sh
+lnk mod add <module>
+```
 
 ## `lnk mod add` says the checkout isn't there any more
 
@@ -46,5 +50,9 @@ installs don't mix versions on one PATH.
 
 ## Agents fail to start after switching
 
-Run [`lnk agent start`](../../../modules/agents/agent/docs/agents/README.md#start-your-agent) again, from the new install: a running agent's
+[Start the agent](../../../modules/agents/agent/docs/agents/README.md#start-your-agent) again, from the new install: a running agent's
 service points at the old install's programs.
+
+```sh
+lnk agent start
+```

@@ -10,7 +10,13 @@ licensed.
 ### Build and test
 
 `lnk-openclaw` depends on `link-core` from the core, beside it in the public
-workspace. From its own folder, run `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, then `cargo test --locked`.
+workspace. From its own folder, run:
+
+```sh
+cargo fmt --check
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --locked
+```
 
 ### Release
 

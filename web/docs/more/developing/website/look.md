@@ -151,4 +151,9 @@ the same.
 
 Change a value or add a part in `look.ts` first, then spell it in `card.ts`,
 and run the package's tests. A website picks up the class. An app styled from
-the look picks up the value, with nothing of its own to change. Run `cd web/packages/site`, then `npm test`.
+the look picks up the value, with nothing of its own to change.
+
+```sh
+cd web/packages/site
+npm test
+```

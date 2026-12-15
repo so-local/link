@@ -175,6 +175,9 @@ case "$1 $2 $3" in
     unset ANTHROPIC_API_KEY OPENAI_API_KEY OPENROUTER_API_KEY LNK_SECRETS_FD
     # b1 lost, or there but not answering (dark).
     [ "$3" = b1 ] && {{ [ -e '{root}/lost-b1' ] || [ -e '{root}/dark-b1' ]; }} && exit 255
+    # Deleted in its cloud since it was last listed: the first try to reach
+    # it finds so and keeps it as gone, as lnk box run does.
+    [ "$3" = b1 ] && [ -e '{root}/vanished-b1' ] && : > '{root}/gone-b1'
     # Gone: lnk box run refuses, saying so.
     [ "$3" = b1 ] && [ -e '{root}/gone-b1' ] && {{ echo "Couldn't reach b1: its cloud no longer has it." >&2; exit 2; }}
     shift 4

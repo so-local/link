@@ -169,7 +169,8 @@ pub fn value(v: &Value, ctx: &Ctx) -> String {
             match items.split_last() {
                 None => String::new(),
                 Some((last, [])) => last.clone(),
-                Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+                Some((last, [one])) => format!("{one} and {last}"),
+                Some((last, rest)) => format!("{}, and {last}", rest.join(", ")),
             }
         }
         Value::Mark(m) => {
@@ -207,7 +208,7 @@ pub fn spans(spans: &[Span], ctx: &Ctx) -> String {
 /// under `indent`, as the first starts after something as wide (a
 /// bullet, a field's label). A line break in `text` is kept, the line
 /// after it under `indent` too. A word wider than the room is never cut.
-fn wrap(text: &str, indent: &str, ctx: &Ctx) -> String {
+pub(crate) fn wrap(text: &str, indent: &str, ctx: &Ctx) -> String {
     let room = ctx.width.saturating_sub(width(indent)).max(look::NARROWEST);
     let mut out = String::new();
     for (i, text_line) in text.split('\n').enumerate() {
@@ -265,18 +266,18 @@ fn hanging(first: &str, rest: &str, ctx: &Ctx) -> String {
 pub fn block(b: &Block, ctx: &Ctx) -> String {
     match b {
         Block::Success(s) => success(s, ctx),
-        Block::Fields(f) => fields(f, look::INDENT, ctx),
+        Block::Fields(f) => fields(f, look::MARGIN, ctx),
         Block::Table(t) => table(t, ctx),
         Block::List(l) => list(l, ctx),
         Block::Tree(t) => tree(t, ctx),
         Block::Text(t) => format!(
             "{}{}\n",
-            look::INDENT,
-            wrap(&spans(&t.0.0, ctx), look::INDENT, ctx)
+            look::MARGIN,
+            wrap(&spans(&t.0.0, ctx), look::MARGIN, ctx)
         ),
         Block::Section(s) => {
             let heading = ctx.bold(&spans(&s.heading.0, ctx));
-            let mut out = format!("{}\n", hanging(look::INDENT, &heading, ctx));
+            let mut out = format!("{}\n", hanging(look::MARGIN, &heading, ctx));
             let nested = Ctx {
                 width: ctx.width.saturating_sub(width(look::INDENT)),
                 ..ctx.clone()
@@ -288,11 +289,11 @@ pub fn block(b: &Block, ctx: &Ctx) -> String {
             }
             out
         }
-        Block::Tail(t) => tail(t, look::INDENT, ctx),
+        Block::Tail(t) => tail(t, look::MARGIN, ctx),
         Block::Next(n) => next(n, ctx),
         Block::Report(r) => report(r, None, ctx),
         Block::Progress(p) => progress(p, ctx),
-        Block::Note(n) => format!("{}\n", hanging(look::INDENT, &spans(&n.0.0, ctx), ctx)),
+        Block::Note(n) => format!("{}\n", hanging(look::MARGIN, &spans(&n.0.0, ctx), ctx)),
         Block::Verbatim(v) => verbatim(v, ctx),
         Block::Pairing(p) => pairing(p, ctx),
     }
@@ -302,7 +303,7 @@ fn list(list: &List, ctx: &Ctx) -> String {
     if list.items.is_empty() {
         return block(&Text(list.empty.clone().into()).into(), ctx);
     }
-    let prefix = format!("{}{}", look::INDENT, look::BULLET);
+    let prefix = format!("{}{}", look::MARGIN, look::BULLET);
     let indent = " ".repeat(width(&prefix));
     let mut out = String::new();
     for item in &list.items {
@@ -318,7 +319,7 @@ fn list(list: &List, ctx: &Ctx) -> String {
 
 fn verbatim(v: &Verbatim, ctx: &Ctx) -> String {
     let mut out = match &v.lead {
-        Some(lead) => format!("{}{}:\n\n", look::INDENT, spans(&lead.0, ctx)),
+        Some(lead) => format!("{}{}:\n\n", look::MARGIN, spans(&lead.0, ctx)),
         None => String::new(),
     };
     for line in &v.lines {
@@ -334,10 +335,11 @@ fn verbatim(v: &Verbatim, ctx: &Ctx) -> String {
 fn pairing(p: &Pairing, ctx: &Ctx) -> String {
     let expires = value(&Value::Time(p.expires), ctx);
     format!(
-        "{i}{}\n\n{i}{i}{}\n\n{i}It expires {expires}.\n",
+        "{m}{}\n\n{m}{i}{}\n\n{m}It expires {expires}.\n",
         spans(p.how.spans(), ctx),
         p.code,
         i = look::INDENT,
+        m = look::MARGIN,
     )
 }
 
@@ -377,7 +379,7 @@ fn fields(f: &Fields, indent: &str, ctx: &Ctx) -> String {
 
 fn table(t: &Table, ctx: &Ctx) -> String {
     if t.rows.is_empty() {
-        return format!("{}{}\n", look::INDENT, spans(&t.empty.0, ctx));
+        return format!("{}{}\n", look::MARGIN, spans(&t.empty.0, ctx));
     }
     let cells: Vec<Vec<String>> = t
         .rows
@@ -391,7 +393,7 @@ fn table(t: &Table, ctx: &Ctx) -> String {
             wide[i] = wide[i].max(width(c));
         }
     }
-    let total = width(look::INDENT)
+    let total = width(look::MARGIN)
         + wide.iter().sum::<usize>()
         + width(look::GAP) * wide.len().saturating_sub(1);
     if total > ctx.width {
@@ -406,14 +408,14 @@ fn table(t: &Table, ctx: &Ctx) -> String {
                     key: false,
                 });
             }
-            out += &fields(&f, look::INDENT, ctx);
+            out += &fields(&f, look::MARGIN, ctx);
             out.push('\n');
         }
         out.pop();
         return out;
     }
     let line = |cells: &[String]| {
-        let mut text = String::from(look::INDENT);
+        let mut text = String::from(look::MARGIN);
         for (i, cell) in cells.iter().enumerate() {
             let pad = " ".repeat(wide[i] - width(cell));
             let last = i + 1 == cells.len();
@@ -437,7 +439,7 @@ fn table(t: &Table, ctx: &Ctx) -> String {
 
 fn tree(t: &Tree, ctx: &Ctx) -> String {
     if t.roots.is_empty() {
-        return format!("{}{}\n", look::INDENT, spans(&t.empty.0, ctx));
+        return format!("{}{}\n", look::MARGIN, spans(&t.empty.0, ctx));
     }
     fn node(n: &Node, lead: &str, last: bool, top: bool, ctx: &Ctx, out: &mut String) {
         let cells: Vec<String> = n.cells.iter().map(|v| value(v, ctx)).collect();
@@ -446,7 +448,7 @@ fn tree(t: &Tree, ctx: &Ctx) -> String {
             (false, true) => look::LAST_BRANCH,
             (false, false) => look::BRANCH,
         };
-        *out += &format!("{}{lead}{branch}{}\n", look::INDENT, cells.join(look::GAP));
+        *out += &format!("{}{lead}{branch}{}\n", look::MARGIN, cells.join(look::GAP));
         let lead = match (top, last) {
             (true, _) => lead.to_string(),
             (false, true) => format!("{lead}{}", " ".repeat(width(look::TRUNK))),
@@ -487,11 +489,11 @@ fn next(n: &Next, ctx: &Ctx) -> String {
         .map(|s| s.command.text().chars().count())
         .max()
         .unwrap_or(0);
-    let mut out = format!("{}{}\n", look::INDENT, ctx.bold(look::NEXT));
+    let mut out = format!("{}{}\n", look::MARGIN, ctx.bold(look::NEXT));
     for s in shown {
         let text = s.command.text();
         let pad = " ".repeat(wide - text.chars().count() + look::WHY_GAP);
-        let first = format!("{0}{0}{1}{pad}", look::INDENT, ctx.bold(&text));
+        let first = format!("{}{}{}{pad}", look::MARGIN, look::INDENT, ctx.bold(&text));
         out += &format!("{}\n", hanging(&first, &spans(&s.why.0, ctx), ctx));
     }
     out
@@ -585,13 +587,13 @@ mod tests {
             .item(crate::prose!("Keep your files."));
         assert_eq!(
             plain(list.clone()),
-            "  - Remove lnk from this computer.\n  - Keep your files.\n"
+            "- Remove lnk from this computer.\n- Keep your files.\n"
         );
         let mut ctx = Ctx::plain();
         ctx.width = 25;
         assert_eq!(
             block(&list.clone().into(), &ctx),
-            "  - Remove lnk from this\n    computer.\n  - Keep your files.\n"
+            "- Remove lnk from this\n  computer.\n- Keep your files.\n"
         );
         assert!(
             block(
@@ -608,11 +610,11 @@ mod tests {
         );
         assert_eq!(
             plain(List::new(sentence!("Nothing here."))),
-            "  Nothing here.\n"
+            "Nothing here.\n"
         );
         assert_eq!(
             plain(List::new(sentence!("Nothing here.")).value(Product::new("lnk"))),
-            "  - lnk\n"
+            "- lnk\n"
         );
     }
 
@@ -640,7 +642,7 @@ mod tests {
         );
         assert_eq!(
             block(&p.into(), &ctx),
-            "  In the chat, mention @link with this code.\n\n    4FQ2\n\n  It expires in 10 min.\n"
+            "In the chat, mention @link with this code.\n\n  4FQ2\n\nIt expires in 10 min.\n"
         );
     }
 
@@ -656,7 +658,7 @@ mod tests {
         let shown = block(&p.into(), &ctx);
         assert_eq!(
             shown.lines().find(|line| line.contains("K7Q2M9XA")),
-            Some("    K7Q2M9XA")
+            Some("  K7Q2M9XA")
         );
     }
 
@@ -697,7 +699,7 @@ mod tests {
             "$0.12/h"
         );
         let list = Value::List(vec!["telegram".into(), "slack".into(), "discord".into()]);
-        assert_eq!(value(&list, &ctx), "telegram, slack and discord");
+        assert_eq!(value(&list, &ctx), "telegram, slack, and discord");
         assert_eq!(value(&Name::typed("box", "qa 1").into(), &ctx), "\"qa 1\"");
     }
 
@@ -717,13 +719,13 @@ mod tests {
         let f = Fields::new()
             .row("Name", Name::new("agent", "my-otter"))
             .key("Model", "qwen3:8b");
-        assert_eq!(plain(f), "  Name   my-otter\n  Model  qwen3:8b\n");
+        assert_eq!(plain(f), "Name   my-otter\nModel  qwen3:8b\n");
         let t = Table::new(["Name", "State"], sentence!("No boxes yet."));
-        assert_eq!(plain(t), "  No boxes yet.\n");
+        assert_eq!(plain(t), "No boxes yet.\n");
         let mut t = Table::new(["Name", "Size"], sentence!("No boxes yet.")).right(1);
         t.row(["qa-1", "4 GB"]);
         t.row(["build", "16 GB"]);
-        assert_eq!(plain(t), "  NAME    SIZE\n  qa-1    4 GB\n  build  16 GB\n");
+        assert_eq!(plain(t), "NAME    SIZE\nqa-1    4 GB\nbuild  16 GB\n");
     }
 
     /// A table too wide for the terminal shows each row as fields, and a
@@ -736,7 +738,7 @@ mod tests {
         t.row(["qa-1", "aws us-east-1 a long way"]);
         assert_eq!(
             block(&t.into(), &ctx),
-            "  Name   qa-1\n  Place  aws us-east-1 a long\n         way\n"
+            "Name   qa-1\nPlace  aws us-east-1 a long\n       way\n"
         );
     }
 
@@ -758,7 +760,7 @@ mod tests {
         );
         assert_eq!(
             block(&f.into(), &wide(40)),
-            "  Why  the agent's harness stopped\n       answering its endpoint before the\n       turn ended\n"
+            "Why  the agent's harness stopped\n     answering its endpoint before the\n     turn ended\n"
         );
         let mut n = Next::default();
         n.push(
@@ -767,7 +769,7 @@ mod tests {
         );
         assert_eq!(
             block(&n.into(), &wide(50)),
-            "  Next\n    lnk agent log show   see every line the\n                         agent's harness wrote\n                         while it ran\n"
+            "Next\n  lnk agent log show   see every line the agent's\n                       harness wrote while it ran\n"
         );
         let r = Report::warning(sentence!(
             "The model is too small to call its tools well, so answers may suffer."
@@ -800,7 +802,7 @@ mod tests {
         n.push(cmd!("lnk agent show"), "see what it's doing");
         assert_eq!(
             plain(n),
-            "  Next\n    lnk agent connect telegram   text it from your phone\n    lnk agent show               see what it's doing\n"
+            "Next\n  lnk agent connect telegram   text it from your phone\n  lnk agent show               see what it's doing\n"
         );
     }
 
@@ -853,7 +855,7 @@ mod tests {
         assert_eq!(plain(t.clone()).lines().count(), 1);
         assert_eq!(
             block(&t.into(), &ctx),
-            "  The quick brown fox jumps\n  over the lazy dog, twice\n  over.\n"
+            "The quick brown fox jumps over\nthe lazy dog, twice over.\n"
         );
     }
 
@@ -864,6 +866,6 @@ mod tests {
                 .child(Node::new(["2019/"]))
                 .child(Node::new(["2020/"])),
         );
-        assert_eq!(plain(t), "  bucket/\n  ├── 2019/\n  └── 2020/\n");
+        assert_eq!(plain(t), "bucket/\n├── 2019/\n└── 2020/\n");
     }
 }

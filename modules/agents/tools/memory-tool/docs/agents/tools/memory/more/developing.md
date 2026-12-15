@@ -25,7 +25,13 @@ bytes, with `remember` among the allowed calls.
 
 ## Build and test
 
-From the repository root, run `cargo build -p link-memory-tool`, `cargo test -p link-memory-tool`, then `cargo test -p link-memory-tool --test memory index::`.
+From the repository root, run:
+
+```sh
+cargo build -p link-memory-tool
+cargo test -p link-memory-tool
+cargo test -p link-memory-tool --test memory index::
+```
 
 ### Its tests
 

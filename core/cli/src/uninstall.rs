@@ -8,8 +8,8 @@ use std::{
 };
 
 use link_format::{
-    Command, Done, Exit, Foreign, List, Name, Node, Note, Out, Path as Shown, Product, Prose,
-    Question, Report, Section, Sentence, Text, Tree, Value, WithinExt, cmd, phrase, prose,
+    Command, Count, Done, Exit, Foreign, List, Name, Node, Note, Out, Path as Shown, Product,
+    Prose, Question, Report, Section, Sentence, Tail, Tree, Value, WithinExt, cmd, phrase, prose,
     sentence,
 };
 
@@ -129,14 +129,32 @@ fn parts_of(keepers: &[Keeper], roots: &[&Path]) -> Vec<Part> {
     parts.retain(|p| p.name != "rest" && p.name != "all");
     parts.push(Part {
         name: "rest".into(),
-        about: "everything else Link keeps: unclaimed settings \
-                and files, and what a module no longer here kept"
+        about: "everything else of Link's: settings and files no module \
+                claims, and what a removed module kept"
             .into(),
         paths: Vec::new(),
         keys: Vec::new(),
         first: Vec::new(),
     });
     parts
+}
+
+/// What in `dir` no path of `claimed` holds or is in, however deep: a
+/// folder holding a claim is looked into, never taken whole. A link is
+/// never followed.
+fn unclaimed(dir: &Path, claimed: &[&PathBuf], rest: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if claimed.iter().any(|c| path.starts_with(c)) {
+            continue;
+        }
+        let holds_claim = claimed.iter().any(|c| c.starts_with(&path));
+        let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
+        match holds_claim && is_dir {
+            true => unclaimed(&path, claimed, rest),
+            false => rest.push(path),
+        }
+    }
 }
 
 /// Where Link keeps things, and what of each part is there.
@@ -160,16 +178,11 @@ impl Kept {
     fn paths(&self, part: usize) -> Vec<PathBuf> {
         if part == self.rest() {
             let claimed: Vec<&PathBuf> = self.parts.iter().flat_map(|p| &p.paths).collect();
-            return [&self.settings, &self.files]
-                .into_iter()
-                .flat_map(|root| std::fs::read_dir(root).into_iter().flatten().flatten())
-                .map(|entry| entry.path())
-                .filter(|entry| {
-                    !claimed
-                        .iter()
-                        .any(|c| c.starts_with(entry) || entry.starts_with(c))
-                })
-                .collect();
+            let mut rest = Vec::new();
+            for root in [&self.settings, &self.files] {
+                unclaimed(root, &claimed, &mut rest);
+            }
+            return rest;
         }
         self.parts[part]
             .paths
@@ -211,7 +224,7 @@ fn known_parts() -> std::collections::BTreeSet<&'static str> {
         .collect()
 }
 
-/// The parts `words` name (`agents`, `drive`, ...), comma- or
+/// The parts `words` name to keep (`agents`, `drive`, ...), comma- or
 /// space-separated, of `parts`.
 fn named(out: &mut Out, parts: &[Part], words: &[String]) -> Result<Vec<usize>, Report> {
     let mut chosen = Vec::new();
@@ -231,28 +244,27 @@ fn named(out: &mut Out, parts: &[Part], words: &[String]) -> Result<Vec<usize>, 
             .map(|p| Value::from(Name::new("part", p.name.as_str())))
             .collect();
         // A word that's no part at all, a typo: refused before anything
-        // goes, rather than uninstall and keep what was meant.
+        // goes, rather than uninstall and delete what was meant to stay.
         if found.is_none() && !known_parts().contains(word) {
             return Err(
                 Report::error(sentence!("There is no part {}.", Foreign::new(word)))
-                    .why(prose!("The parts are {}, or --all.", Value::List(names)))
+                    .why(prose!("The parts are {}.", Value::List(names)))
                     .next(
-                        cmd!("lnk uninstall --delete <part>"),
-                        phrase!("delete one of them"),
+                        cmd!("lnk uninstall --keep <part>"),
+                        phrase!("keep one of them"),
                     )
                     .exit(Exit::Usage),
             );
         }
         // One of Link's parts no installed module keeps (its module's
-        // gone, what it kept then in `rest`): nothing to delete by that
-        // name.
+        // gone, what it kept then in `rest`): nothing by that name to keep.
         let Some(i) = found else {
             out.block(
                 Report::warning(sentence!(
-                    "No installed module keeps {}, so nothing is deleted by that name.",
+                    "No installed module keeps {}, so nothing is kept by that name.",
                     Foreign::new(word)
                 ))
-                .why(prose!("The parts are {}, or --all.", Value::List(names))),
+                .why(prose!("The parts are {}.", Value::List(names))),
             );
             continue;
         };
@@ -321,10 +333,10 @@ pub fn parts() -> anyhow::Result<link_core::uninstall::Kept> {
     })
 }
 
-/// `lnk uninstall`: each module stops its services (and deletes what of it
-/// was picked), what no module claims goes when `rest` is picked, then
-/// the programs.
-pub fn uninstall(out: &mut Out, yes: bool, delete: &[String], all: bool) -> Result<Done, Report> {
+/// `lnk uninstall`: each module stops its services and deletes what of it
+/// isn't kept, then whatever else of Link's isn't kept goes, then the
+/// programs. Nothing stays that the person didn't name to keep.
+pub fn uninstall(out: &mut Out, yes: bool, keep: &[String]) -> Result<Done, Report> {
     // Without HOME the machine and Link folders would be relative ones,
     // and whatever `./.lnk` or `./Link` is here would be deleted.
     let home = |err: anyhow::Error| {
@@ -362,103 +374,94 @@ pub fn uninstall(out: &mut Out, yes: bool, delete: &[String], all: bool) -> Resu
         runtime: link_files::layout::Root::Runtime.try_path().ok(),
         keys: link_keychain::accounts().map_err(|err| format!("{err:#}")),
     };
-    let mut chosen = match all {
-        true => (0..kept.parts.len()).collect(),
-        false => named(out, &kept.parts, delete)?,
-    };
-    let programs = std::iter::once("lnk".to_string())
-        .chain(ours.iter().map(|p| format!("lnk-{p}")))
-        .fold(
-            List::new(sentence!("No programs are installed.")),
-            |list, p| list.value(Product::new(p)),
-        );
-
-    let mut intro = Section::new(phrase!("This uninstall"));
-    intro = intro.with(Text(if brew {
-        prose!("This removes Link's background services; then Homebrew removes lnk.")
+    let mut keeping = named(out, &kept.parts, keep)?;
+    // One header, one list: what stops, and what goes from where.
+    let mut intro = notices(&keepers, |kept| &kept.stops)
+        .unwrap_or_else(|| List::new(sentence!("Nothing else stops.")));
+    intro = intro.item(if brew {
+        prose!("Homebrew removes lnk once Link's services stop.")
     } else if cargo {
         prose!(
-            "This removes Link's background services, and lnk and its modules in {}: what cargo installed with {}, which it prints, the rest itself.",
+            "{} and its {} go from {}, and {} finishes what cargo installed.",
+            Product::new("lnk"),
+            Count::new(ours.len() as u64, "module", "modules"),
             Shown::new(&dir),
             cmd!("cargo uninstall")
         )
     } else {
         prose!(
-            "This removes lnk and its modules in {}.",
+            "{} and its {} go from {}.",
+            Product::new("lnk"),
+            Count::new(ours.len() as u64, "module", "modules"),
             Shown::new(&dir)
         )
-    }));
-    if !brew {
-        intro = intro.with(programs);
-    }
+    });
     if !brew && !others.is_empty() {
-        let programs = others.iter().fold(
-            List::new(sentence!("No other programs are installed.")),
-            |list, p| list.value(Product::new(format!("lnk-{p}"))),
-        );
-        intro = intro
-            .with(Text(prose!(
-                "These aren't Link's; each is told to uninstall first."
-            )))
-            .with(programs);
+        intro = intro.item(prose!(
+            "{} aren't Link's, and each is told to uninstall first.",
+            Value::List(
+                others
+                    .iter()
+                    .map(|p| Value::from(Product::new(format!("lnk-{p}"))))
+                    .collect()
+            )
+        ));
     }
-    if let Some(stops) = notices(&keepers, |kept| &kept.stops) {
-        intro = intro.with(stops);
-    }
+    let intro = Section::new(phrase!("Uninstall Local Link")).with(intro);
     out.now(intro);
     // What's here to delete.
     let here: Vec<usize> = (0..kept.parts.len()).filter(|&i| kept.exists(i)).collect();
-    if chosen.is_empty() && !yes && out.can_ask() && !here.is_empty() {
-        out.now(Text(prose!(
-            "What else should go? Each part stays unless you pick it."
-        )));
+    if keeping.is_empty() && !yes && out.can_ask() && !here.is_empty() {
+        // Everything goes unless kept: a heading over the questions, each
+        // part's question saying what it holds.
+        out.now(Section::new(phrase!("Choose What to Keep")));
         for &i in &here {
             let part = &kept.parts[i];
-            let yes = out.ask(
+            let keep = out.ask(
                 Question::confirm(
-                    sentence!("Delete {} for good?", Name::new("part", part.name.as_str())),
+                    sentence!("Keep {}?", Name::new("part", part.name.as_str())),
                     false,
                 )
-                .why(Prose::from(Sentence::adopt(&part.about))),
+                .why(Prose::from(Sentence::adopt(&capitalized(&part.about)))),
             )?;
-            if yes {
-                chosen.push(i);
+            if keep {
+                keeping.push(i);
             }
         }
     }
-    chosen.retain(|i| here.contains(i));
-    chosen.sort();
-    chosen.dedup();
-    let picked = |name: &str| chosen.iter().any(|&i| kept.parts[i].name == name);
+    let chosen: Vec<usize> = here
+        .iter()
+        .copied()
+        .filter(|i| !keeping.contains(i))
+        .collect();
+    // Nothing kept: Link's folders go whole, with whatever was written
+    // since the parts were listed.
+    let all = keeping.is_empty();
 
-    let mut goes = Section::new(phrase!("What goes"));
+    // What goes for good, each part with its paths, `rest`'s too
+    // (whatever else is in ~/Link and ~/.lnk, which may be the user's
+    // own): named, so nothing goes unseen. One heading, one tree.
     if chosen.is_empty() {
-        goes = goes.with(Note(sentence!(
-            "Nothing else goes: reinstalling lnk picks up everything it kept."
+        out.now(Note(sentence!(
+            "Only the programs go: you kept every part, and reinstalling lnk picks them up."
         )));
     } else {
         let mut tree = Tree::new(sentence!("Nothing is deleted."));
         for &i in &chosen {
             let part = &kept.parts[i];
-            // Each path, `rest`'s too (whatever else is in ~/Link and
-            // ~/.lnk, which may be the user's own): named, so
-            // nothing goes unseen.
-            let mut node = Node::new([
-                Value::from(Name::new("part", part.name.as_str())),
-                Value::from(part.about.as_str()),
-            ]);
+            let mut node = Node::new([Value::from(Name::new("part", part.name.as_str()))]);
             for path in kept.paths(i) {
                 node = node.child(Node::new([Value::from(Shown::new(path))]));
             }
             tree = tree.root(node);
         }
-        goes = goes
-            .with(Text(prose!("This also deletes these, for good.")))
-            .with(tree);
-        for &i in &chosen {
-            for first in &kept.parts[i].first {
-                goes = goes.with(Note(Sentence::adopt(first)));
-            }
+        out.now(Section::new(phrase!("Deleted for Good")).with(tree));
+        let firsts = chosen.iter().flat_map(|&i| &kept.parts[i].first).fold(
+            List::new(sentence!("Nothing to do first.")),
+            |list, first| list.item(Prose::from(Sentence::adopt(first))),
+        );
+        if !firsts.items.is_empty() {
+            out.now(Section::new(phrase!("Before You Go")).with(firsts));
         }
     }
     let kept_parts: Vec<Value> = here
@@ -467,9 +470,8 @@ pub fn uninstall(out: &mut Out, yes: bool, delete: &[String], all: bool) -> Resu
         .map(|&i| Value::from(Name::new("part", kept.parts[i].name.as_str())))
         .collect();
     if !kept_parts.is_empty() {
-        goes = goes.with(Note(sentence!("Kept: {}.", Value::List(kept_parts))));
+        out.now(Note(sentence!("Kept: {}.", Value::List(kept_parts))));
     }
-    out.now(goes);
     if !out.ask(Question::confirm(sentence!("Uninstall?"), false).yes(yes))? {
         out.block(Note(sentence!("Nothing was removed.")));
         return Ok(Done::shown());
@@ -492,29 +494,18 @@ pub fn uninstall(out: &mut Out, yes: bool, delete: &[String], all: bool) -> Resu
         .map(|k| (k, true))
         .chain(foreign.iter().map(|k| (k, false)))
     {
-        let mut args = vec!["uninstall".to_string()];
-        for part in keeper.kept.parts.iter().filter(|_| ours) {
-            if picked(&part.name) && !args.contains(&part.name) {
-                args.extend(["--delete".to_string(), part.name.clone()]);
-            }
-        }
+        let args = told(&keeper.kept.parts, &kept, &chosen, ours);
         let output = link_secretive::process::command(&keeper.program)
             .args(&args)
             .stdin(Stdio::null())
             .output();
         let failed = match output {
             Ok(output) if output.status.success() => None,
-            Ok(output) => Some(String::from_utf8_lossy(&output.stderr).trim().to_string()),
+            Ok(output) => Some(String::from_utf8_lossy(&output.stderr).to_string()),
             Err(err) => Some(err.to_string()),
         };
-        if let Some(why) = failed {
-            let command = Command::typed(
-                std::iter::once(keeper.program.display().to_string()).chain(args.iter().cloned()),
-            );
-            out.block(
-                Report::warning(sentence!("{} failed; carrying on.", command))
-                    .why(Prose::from(Sentence::adopt(&why))),
-            );
+        if let Some(said) = failed {
+            out.block(module_failed(&keeper.program, &args, &said));
         }
     }
     // Root's copies of module programs, while their modules are still
@@ -540,22 +531,31 @@ pub fn uninstall(out: &mut Out, yes: bool, delete: &[String], all: bool) -> Resu
         for program in &untracked {
             remove(out, &dir.join(program));
         }
-        if crates.is_empty() {
-            done = Done::success(sentence!("{} is uninstalled.", Product::new("lnk")));
-        } else {
-            out.block(Note(sentence!(
-                "{} was installed with cargo.",
-                Product::new("lnk")
-            )));
-            done = done.next(
-                Command::typed(
-                    ["cargo".to_string(), "uninstall".to_string()]
-                        .into_iter()
-                        .chain(crates),
-                ),
+        // Cargo installed the rest, so cargo removes it: a person asked
+        // to uninstall, and has nothing left to type.
+        let uninstall: Vec<String> = ["uninstall".to_string()]
+            .into_iter()
+            .chain(crates.clone())
+            .collect();
+        let removed = crates.is_empty()
+            || link_secretive::process::command("cargo")
+                .args(&uninstall)
+                .stdin(Stdio::null())
+                .output()
+                .map_err(|err| err.to_string())
+                .and_then(|o| match o.status.success() {
+                    true => Ok(()),
+                    false => Err(String::from_utf8_lossy(&o.stderr).to_string()),
+                })
+                .map_err(|said| out.block(module_failed(Path::new("cargo"), &uninstall, &said)))
+                .is_ok();
+        done = match removed {
+            true => Done::success(sentence!("{} is uninstalled.", Product::new("lnk"))),
+            false => done.next(
+                Command::typed(std::iter::once("cargo".to_string()).chain(uninstall)),
                 phrase!("finish removing lnk"),
-            );
-        }
+            ),
+        };
     } else if brew {
         out.block(Note(sentence!(
             "{} was installed with Homebrew.",
@@ -575,11 +575,51 @@ pub fn uninstall(out: &mut Out, yes: bool, delete: &[String], all: bool) -> Resu
         wipe_roots(out, &kept);
     }
     if let Some(stays) = notices(&keepers, |kept| &kept.stays) {
-        out.now(stays);
+        out.now(Section::new(phrase!("What Stays")).with(stays));
     }
     Ok(root_left.into_iter().fold(done, |done, command| {
         done.next(command, phrase!("remove root's copy and its service"))
     }))
+}
+
+/// `about` with its first letter a capital, as a question's why opens.
+fn capitalized(about: &str) -> String {
+    let mut chars = about.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
+/// A module that failed to uninstall: its command, by the program's
+/// name, and what it said, line by line as it printed them.
+fn module_failed(program: &Path, args: &[String], said: &str) -> Report {
+    let name = program.file_name().map_or_else(
+        || program.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    );
+    let command = Command::typed(std::iter::once(name).chain(args.iter().cloned()));
+    Report::warning(sentence!("{} failed, and the uninstall went on.", command))
+        .tail(Tail::last(said, 12))
+}
+
+/// What `uninstall` tells a module of `parts`: each of its parts in
+/// `chosen`, the parts the person was shown and didn't keep, to delete,
+/// as `--delete <part>`. A part never shown is never deleted. A module
+/// from outside Link (`ours` false) is only told to stop.
+fn told(
+    parts: &[link_core::uninstall::Part],
+    kept: &Kept,
+    chosen: &[usize],
+    ours: bool,
+) -> Vec<String> {
+    let picked = |name: &str| chosen.iter().any(|&i| kept.parts[i].name == name);
+    let mut args = vec!["uninstall".to_string()];
+    for part in parts.iter().filter(|_| ours) {
+        if picked(&part.name) && !args.contains(&part.name) {
+            args.extend(["--delete".to_string(), part.name.clone()]);
+        }
+    }
+    args
 }
 
 /// What the modules didn't take: what's left of each chosen part, and
@@ -680,7 +720,7 @@ fn repeated_channel_notices_are_shown_once() {
     let list = notices(&keepers, |kept| &kept.stops).unwrap();
     assert_eq!(
         link_format::render::block(&list.into(), &link_format::render::Ctx::plain()),
-        "  - The bridge stops.\n  - Other services stop.\n"
+        "- The bridge stops.\n- Other services stop.\n"
     );
     assert!(notices(&keepers, |kept| &kept.stays).is_none());
 }

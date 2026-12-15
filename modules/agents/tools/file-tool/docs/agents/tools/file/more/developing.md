@@ -5,7 +5,12 @@ writes an agent's files, its calls in a sandbox. How to use it: [Link File](../R
 
 ## Build and test
 
-From the repository root, run `cargo build -p link-file-tool`, then `cargo test -p link-file-tool`.
+From the repository root, run:
+
+```sh
+cargo build -p link-file-tool
+cargo test -p link-file-tool
+```
 
 ## How it's put together
 

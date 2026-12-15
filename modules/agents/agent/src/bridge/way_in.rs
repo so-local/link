@@ -92,12 +92,18 @@ impl WayIn {
                 connections.insert(connection.clone(), (program, request));
             }
         }
+        // Its spec, read once: its terms, its scheduler's caps, and how
+        // `lnk agent chat` shows a turn, the `link` connection's.
+        let spec = agent.spec().ok();
         let endpoint = link_connection_contract::Bridge {
             agent: agent.name.clone(),
             identity: agent.identity(),
             endpoint: plan.endpoint.clone(),
             key: plan.key.duplicate(),
             proof: plan.proof,
+            spec: spec
+                .as_ref()
+                .map(|spec| spec.connection(crate::chat::CONNECTION)),
             ..Default::default()
         };
         let interactions = link_interactions::Store::machine().ok();
@@ -106,8 +112,6 @@ impl WayIn {
         {
             link_format::daemon::warn!("registering the owner's work route: {err:#}");
         }
-        // Its spec, read once: its terms and its scheduler's caps.
-        let spec = agent.spec().ok();
         let scheduler = spec.as_ref().map(|spec| spec.spec.tool("scheduler"));
         Self {
             interaction_agent: agent.key(),

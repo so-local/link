@@ -201,3 +201,20 @@ fn flat_text(text: &str) -> String {
         .join(" ")
         .to_ascii_lowercase()
 }
+
+/// A helper Link Up makes starts with no tools, so it can read its own
+/// skill only through the file tool: Link Up's make-a-helper skill adds it
+/// every time, or the helper answers "I can't open your notes" (Dogfood
+/// pass of Dec 15 2026, A Helper for My Hobby).
+#[test]
+fn link_up_gives_each_helper_the_file_tool_to_read_its_skill() {
+    let skill = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        "../../../../../agents/readymade/link-up/Agents/link-up/agent/skills/make-a-helper/SKILL.md",
+    );
+    let text = std::fs::read_to_string(&skill).unwrap();
+    assert!(
+        text.contains("agent tool add file --agent <name>"),
+        "{}: it never tells Link Up to add the file tool, so a helper can't read its skill",
+        skill.display()
+    );
+}

@@ -88,8 +88,8 @@ mod tests {
     /// Its Next starts this agent by name, never a bare `lnk agent start`.
     #[test]
     fn a_stop_names_the_agent_its_start_starts() {
-        let next = format!("{:?}", super::stopped("start-me").next);
+        let next = format!("{:?}", super::stopped("link-up").next);
         assert!(next.contains(r#"Fixed("--agent")"#), "{next}");
-        assert!(next.contains("start-me"), "{next}");
+        assert!(next.contains("link-up"), "{next}");
     }
 }

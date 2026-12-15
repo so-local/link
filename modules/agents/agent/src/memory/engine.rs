@@ -67,11 +67,12 @@ impl Engine {
                     Report::error(sentence!("{} isn't installed.", &shown)).next(add, "install it")
                 );
             }
-            out.hand_over();
+            let lent = out.hand_over();
             let status = link_core::lnk()
                 .args(["module", "add", module])
                 .status()
                 .within("running lnk module add")?;
+            drop(lent);
             if !status.success() {
                 return Err(Report::error(sentence!(
                     "Couldn't install the {} module.",

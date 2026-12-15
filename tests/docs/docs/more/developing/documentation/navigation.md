@@ -7,7 +7,11 @@ so readers can follow links from the repository's root without opening a file br
 
 Run the writer from the Cargo workspace, selecting the directory whose README
 starts the reading tree. It updates indexes in existing READMEs and creates no
-new pages or website routes. Run `cargo run -p link-docs-check --bin lnk-docs-tree -- --root . --write`.
+new pages or website routes.
+
+```sh
+cargo run -p link-docs-check --bin lnk-docs-tree -- --root . --write
+```
 
 ### Choose a root
 
@@ -27,7 +31,11 @@ near the root are refused, and a root with none uses this package's list.
 
 `--check` is the default mode. It fails for a stale index or a document with no
 reading path from the selected root's `README.md`. The regular documentation
-tests run these same checks for their workspace. Run `cargo run -p link-docs-check --bin lnk-docs-tree -- --root . --check`.
+tests run these same checks for their workspace.
+
+```sh
+cargo run -p link-docs-check --bin lnk-docs-tree -- --root . --check
+```
 
 ## Discover documents
 

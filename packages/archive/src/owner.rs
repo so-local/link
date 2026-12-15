@@ -48,6 +48,9 @@ pub struct Shown {
     /// The command that takes back one of `opens`, given its flag: none
     /// when it opens nothing.
     pub take_back: Option<String>,
+    /// The command that moves it to a cloud, `<cloud>` in the cloud's
+    /// place: none when it moves only with what brought it.
+    pub moves: Option<String>,
 }
 
 /// A thing that's running, so its files may change while they're copied.

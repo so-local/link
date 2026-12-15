@@ -1,5 +1,5 @@
-//! Embeds the module's declarations, and writes its command line and
-//! output types from them.
+//! Embeds the module's declarations, and writes its command line, output
+//! types and the call a model makes from them.
 
 fn main() -> anyhow::Result<()> {
     link_component_build::embed();
@@ -9,5 +9,7 @@ fn main() -> anyhow::Result<()> {
         &manifest,
         &out.join("declared.rs"),
         link_actions_build::Parts::Program,
-    )
+    )?;
+    // The one call a model makes, as `serve` offers it.
+    link_actions_build::write_tools(&manifest, &out.join("tools.json"))
 }

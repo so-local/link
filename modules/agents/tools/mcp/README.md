@@ -1,8 +1,8 @@
 # Link MCP
 
-Link MCP offers Local Link commands as tools to a client that speaks the
-Model Context Protocol (MCP). The tools include the offline documentation
-and the running agent's capabilities.
+Link MCP gives a client that speaks the Model Context Protocol (MCP) one
+tool, `lnk`, which runs any Local Link command as the person who started
+it.
 
 <!-- docs-tree:start -->
 
@@ -10,16 +10,16 @@ and the running agent's capabilities.
 
 ### Pages
 
-- [Link MCP](docs/agents/tools/mcp/README.md): Link MCP lets an agent read Local Link's documentation and call the Local Link commands that installed modules expose to agents
+- [Link MCP](docs/agents/tools/mcp/README.md): Link MCP gives an agent one tool, `lnk`, that runs any Local Link command as you, so the agent can do everything you can do with Local Link
 
 ### References
 
-- [MCP Functions](docs/agents/tools/mcp/functions.md): Every function the `mcp` module's program offers a model once an agent's harness adds the tool: each command an installed module offers its agent as a tool, named by its words joined with `__`, with its description and input schema as the…
+- [MCP Functions](docs/agents/tools/mcp/functions.md): Every function the `mcp` module's program offers a model once an agent's harness adds the tool, each with its name, description, and input schema as the model receives them
 - [MCP Commands](docs/more/reference/modules/agents/mcp.md): Every command the `mcp` module offers, from its declarations, in order of the resource each acts on
 
 ### More
 
-- [Security](docs/agents/tools/mcp/security.md): Command tools retain the calling client's approval boundary and bind agent reads to the selected agent
+- [Security](docs/agents/tools/mcp/security.md): Link MCP is an administrator's tool: its one call runs any Local Link command with the authority of whoever started the server, and asks nothing
 
 <!-- docs-tree:end -->
 

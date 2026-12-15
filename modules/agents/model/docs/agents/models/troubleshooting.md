@@ -8,14 +8,22 @@ lnk agent show
 
 ## `lnk model list` finds nothing
 
-Run `lnk model install`, or start your runtime on its default port: the
+Install a model, or start your runtime on its default port: the
 models module finds runtimes at their default ports and at the
 addresses you add.
 
+```sh
+lnk model install
+```
+
 ## A runtime on another port
 
-Run `lnk model runtime add <url>` to remember it, or pass `--upstream <url>` to
+Remember it, or pass `--upstream <url>` to
 point one command at it.
+
+```sh
+lnk model runtime add <url>
+```
 
 ## "several model runtimes are running"
 
@@ -31,20 +39,33 @@ so. With neither or both added, it names each and stops: `lnk model runtime add
 
 ## "`lnk model` is part of the model module (lnk-model), which isn't installed"
 
-Run [`lnk up`](../../../../../../docs/more/modules/install.md#pick-your-modules), which installs it with what goes with it, then the
+[Pick your modules](../../../../../../docs/more/modules/install.md#pick-your-modules), which installs it with what goes with it, then run the
 `lnk model` command again. In a terminal, `lnk` offers to install it
 for you.
+
+```sh
+lnk up
+```
 
 ## The agent answers "nothing answers on port …"
 
 Its model runs on this machine, and the runtime serving it isn't
 running. Start the runtime, such as Ollama, then check what it serves
-with `lnk model runtime list`.
+with this command.
+
+```sh
+lnk model runtime list
+```
 
 ## The agent answers "… route's bridge couldn't be reached"
 
 The sandbox couldn't start `lnk-model`'s bridge, which carries every
 model call, and what follows says why. The module is usually missing or
-from another install. Run [`lnk mod list`](../../../../../../docs/more/modules/guide.md#get-help) to see which `lnk-model`
-is found, then [`lnk mod add model`](../../../../../../docs/more/modules/guide.md#add-or-remove-a-module), which a `lnk` built from source
+from another install. [See which](../../../../../../docs/more/modules/guide.md#get-help) `lnk-model`
+is found, then [add the module](../../../../../../docs/more/modules/guide.md#add-or-remove-a-module), which a `lnk` built from source
 builds beside itself.
+
+```sh
+lnk mod list
+lnk mod add model
+```

@@ -13,7 +13,12 @@ never builds or downloads programs itself.
 
 ### Build the Programs
 
-Run `cargo build --locked --release -p link-cli -p link-agent -p link-sandbox -p link-measure -p link-model -p link-secret -p link-file-store -p link-mini-harness -p link-connection-fixture -p link-harness -p link-run-tool -p link-file-tool -p link-code-tool -p link-scheduler-tool`, then `cargo build --locked --release -p link-harness-conformance --example runtime`.
+Build the programs, then the runtime example.
+
+```sh
+cargo build --locked --release -p link-cli -p link-agent -p link-sandbox -p link-measure -p link-model -p link-secret -p link-file-store -p link-mini-harness -p link-connection-fixture -p link-harness -p link-run-tool -p link-file-tool -p link-code-tool -p link-scheduler-tool
+cargo build --locked --release -p link-harness-conformance --example runtime
+```
 
 ### Fixture location
 
@@ -29,7 +34,11 @@ The three cases run Mini, full Link and two full Link agents. They require the
 actual kernel operations, rather than treating installed bubblewrap as proof.
 Missing capability is reported as skipped, with no automatic unconfined
 fallback. `LNK_REQUIRE_SANDBOX=1` and `LNK_REQUIRE_NATIVE=1` make their respective
-missing capabilities fail on an environment contracted to provide them. Run `cargo test --locked --release -p link-harness --test harness runtime:: -- --nocapture`.
+missing capabilities fail on an environment contracted to provide them.
+
+```sh
+cargo test --locked --release -p link-harness --test harness runtime:: -- --nocapture
+```
 
 ### What they exercise
 

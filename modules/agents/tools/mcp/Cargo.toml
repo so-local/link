@@ -1,6 +1,6 @@
 [package]
 name = "link-mcp"
-description = "Link MCP offers Local Link commands as tools to a client that speaks the Model Context Protocol (MCP)"
+description = "Link MCP gives a client that speaks the Model Context Protocol (MCP) one tool, `lnk`, which runs any Local Link command as the person who started it"
 authors.workspace = true
 version.workspace = true
 edition.workspace = true
@@ -14,16 +14,15 @@ path = "src/main.rs"
 anyhow.workspace = true
 clap.workspace = true
 link-actions.workspace = true
-link-component.workspace = true
 link-core.workspace = true
-link-files.workspace = true
 link-format.workspace = true
 link-secretive.workspace = true
-link-settings.workspace = true
 link-spec.workspace = true
+link-types.workspace = true
 toml.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+shlex.workspace = true
 tokio.workspace = true
 
 [build-dependencies]

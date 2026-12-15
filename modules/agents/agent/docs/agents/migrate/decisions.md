@@ -25,6 +25,17 @@ though nothing is written. Opened read-only, SQLite would make a log
 and shared memory beside it and couldn't take them away; able to
 write, it removes them on closing, with nothing to fold in.
 
+## Why skip a file that's gone mid-copy?
+
+A harness that still runs makes and removes files of its own while its
+home is copied, such as a temporary file or a lock. A file listed in
+its folder and gone before the copy reads it held nothing to keep, so
+the copy leaves it out. Each copied file is then checked against its
+original, and an original gone since, or one made after its folder was
+read, is a change after the copy, not a fault in it. A file that
+changed while it was copied still stops the migration, and an error
+reading one names the file.
+
 ## Why rewrite the deepest paths first?
 
 A harness's home can contain several agents and workspaces. Replacing

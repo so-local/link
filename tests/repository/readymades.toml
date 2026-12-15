@@ -72,7 +72,7 @@ enabled = ["file", "run", "scheduler"]
 commands = []
 named = []
 
-[tools.start-me]
+[tools.link-up]
 enabled = ["file", "mcp", "scheduler"]
 commands = []
 named = []

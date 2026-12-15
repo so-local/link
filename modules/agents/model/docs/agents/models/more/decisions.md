@@ -25,6 +25,13 @@ install script's system service survives reboots. The cost: Link trusts
 ollama.com's HTTPS and, on macOS, Apple's notarization, rather than
 checksums of its own.
 
+### Starting the Service
+
+Link starts that service with `systemctl start` only when it isn't
+active. The install script already starts it, and a second start asks
+for an authorization that a machine with no one at its terminal refuses,
+so an active service is only waited for until it answers.
+
 ## Which model does Link recommend?
 
 Qwen3, sized by memory, on Apple Silicon only. It calls tools, which

@@ -231,7 +231,7 @@ pub(crate) fn ask<A: Answer>(out: &mut Out, q: Question<A>) -> Result<A, Report>
                 }
                 Some(answer) => match answer.and_then(A::secret) {
                     Some(a) => return Ok(a),
-                    None => out.say("Type an answer: "),
+                    None => out.say(&format!("{}Type an answer: ", look::MARGIN)),
                 },
             }
             continue;
@@ -243,7 +243,7 @@ pub(crate) fn ask<A: Answer>(out: &mut Out, q: Question<A>) -> Result<A, Report>
         };
         match A::take(reply, &q.asking) {
             Ok(a) => return Ok(a),
-            Err(right) => out.say(&format!("Type {right}: ")),
+            Err(right) => out.say(&format!("{}Type {right}: ", look::MARGIN)),
         }
     }
 }
@@ -285,7 +285,7 @@ impl<A: Answer> Question<A> {
         let until = Instant::now() + wait;
         loop {
             if !readable(tty, until.saturating_duration_since(Instant::now())) {
-                tty.write_all(format!("\n{}No answer: refused.\n", look::INDENT).as_bytes())?;
+                tty.write_all(format!("\n{}No answer: refused.\n", look::MARGIN).as_bytes())?;
                 return Ok(None);
             }
             let mut buf = [0u8; 256];
@@ -299,7 +299,7 @@ impl<A: Answer> Question<A> {
                     true => "Allowed once.",
                     false => "Refused.",
                 };
-                tty.write_all(format!("{}{said}\n", look::INDENT).as_bytes())?;
+                tty.write_all(format!("{}{said}\n", look::MARGIN).as_bytes())?;
             }
             match A::take(raw, &self.asking) {
                 Ok(a) => return Ok(Some(a)),
@@ -323,11 +323,20 @@ fn readable(fd: &impl AsRawFd, wait: Duration) -> bool {
 
 /// The question as it's asked: why, the prompt in bold, the choices, and
 /// what Enter does.
+/// A question as the terminal shows it: at the left edge, as a block
+/// starts, with its options indented under it.
 fn shown<A>(q: &Question<A>, ctx: &Ctx) -> String {
     let mut out = String::new();
     if let Some(why) = &q.why {
-        out += &format!("{}\n", render::spans(why.spans(), ctx));
+        for line in render::spans(why.spans(), ctx).lines() {
+            out += &format!(
+                "{}{}\n",
+                look::MARGIN,
+                render::wrap(line, look::MARGIN, ctx)
+            );
+        }
     }
+    out += look::MARGIN;
     let prompt = render::spans(q.prompt.spans(), ctx);
     let bold = match ctx.bold {
         true => format!("{}{prompt}{:#}", look::BOLD, look::BOLD),
@@ -345,12 +354,14 @@ fn shown<A>(q: &Question<A>, ctx: &Ctx) -> String {
                 let v = render::value(v, ctx);
                 let pad = " ".repeat(wide - v.chars().count() + 3);
                 out += &format!(
-                    "{}{}  {v}{pad}{}\n",
+                    "{}{}{}  {v}{pad}{}\n",
+                    look::MARGIN,
                     look::INDENT,
                     i + 1,
                     render::spans(why.spans(), ctx)
                 );
             }
+            out += look::MARGIN;
             out += &match default {
                 Some(d) => format!("Pick one, or Enter for {}: ", d + 1),
                 None => "Pick one: ".to_string(),
@@ -360,7 +371,8 @@ fn shown<A>(q: &Question<A>, ctx: &Ctx) -> String {
         Asking::Confirm(false) => out += &format!("{bold} [y/N]: "),
         Asking::Code(code) => {
             out += &format!(
-                "{bold}\n{}Type {code} and Enter to allow it once; anything else refuses it: ",
+                "{bold}\n{}{}Type {code} and Enter to allow it once; anything else refuses it: ",
+                look::MARGIN,
                 look::INDENT
             )
         }
@@ -514,7 +526,7 @@ mod tests {
         let q = Question::confirm(sentence!("Allow web?"), false)
             .unasked(sentence!("Left off: web isn't allowed."));
         assert_eq!(out.ask(q), Ok(false));
-        assert_eq!(c.stderr(), "  Left off: web isn't allowed.\n");
+        assert_eq!(c.stderr(), "Left off: web isn't allowed.\n");
     }
 
     #[test]
@@ -588,6 +600,20 @@ mod tests {
         let (mut out, _) = Out::capture(false, &["lnk", "up"]);
         let q = q.unasked(sentence!("Installing the defaults."));
         assert_eq!(out.ask(q).unwrap(), "defaults");
+    }
+
+    /// A question's why wraps at the terminal's width. Seen Dec 15 2026:
+    /// uninstall's "Everything else of Link's" why ran 96 columns.
+    #[test]
+    fn a_long_why_wraps_at_the_width() {
+        let q = Question::confirm(sentence!("Keep rest?"), false).why(prose!(
+            "Everything else of Link's: settings and files no module claims, and what a removed module kept."
+        ));
+        let mut ctx = Ctx::plain();
+        ctx.width = 80;
+        let shown = shown(&q, &ctx);
+        assert!(shown.lines().all(|l| l.chars().count() <= 80), "{shown}");
+        assert!(shown.contains("removed module kept."), "{shown}");
     }
 
     #[test]

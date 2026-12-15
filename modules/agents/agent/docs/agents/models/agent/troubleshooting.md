@@ -8,8 +8,13 @@ lnk agent show
 
 ## `start` offers no local models
 
-Run [`lnk up`](../../../../../../../docs/more/modules/install.md#pick-your-modules), then [`lnk model install`](../../../../../model/docs/agents/models/README.md#install), or start your runtime,
+[Pick your modules](../../../../../../../docs/more/modules/install.md#pick-your-modules), then [install a model](../../../../../model/docs/agents/models/README.md#install), or start your runtime,
 so a model runs on this computer for `start` to offer.
+
+```sh
+lnk up
+lnk model install
+```
 
 ## "several model runtimes are running"
 
@@ -46,7 +51,7 @@ keys in the harness (`lnk agent secret agent`).
 ## "no model named ... runs on this machine"
 
 A name after `local/` goes only to this computer. Name a model
-[`lnk model list`](../../../../../model/docs/agents/models/README.md#list) shows, or install it with `lnk model install`. A refused model selection leaves no new agent,
+[`lnk model list`](../../../../../model/docs/agents/models/README.md#list) shows, or install it with [`lnk model install`](../../../../../model/docs/agents/models/README.md#install). A refused model selection leaves no new agent,
 including when `start` names a specification or `create` names a new agent.
 Choose a served model and run the command again.
 

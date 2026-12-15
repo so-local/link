@@ -56,7 +56,7 @@ fn skills(agent: &Path) -> Vec<String> {
 /// is told it has the skill: the finding lists each agent and skill that
 /// isn't.
 #[test]
-#[ignore = "known failure: Start Me's instructions name none of its three skills and Hacker's name no report-hole"]
+#[ignore = "known failure: Hacker's instructions name no report-hole"]
 fn every_readymade_agent_instruction_names_each_skill_it_ships() {
     let mut missing = Vec::new();
     for agent in agents() {

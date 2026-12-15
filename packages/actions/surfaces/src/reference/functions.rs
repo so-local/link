@@ -37,7 +37,7 @@ pub fn place(module: &Module, root: &Path) -> anyhow::Result<Option<Place>> {
         .actions
         .values()
         .any(|action| action.tool.is_some() && action.offered_on(Surface::Tool));
-    if !offers && !serves_commands(module) {
+    if !offers {
         return Ok(None);
     }
     let Some(topic) = topic(module, root)? else {
@@ -104,9 +104,6 @@ pub(super) fn generate(catalog: &Catalog, module: &Module, root: &Path) -> anyho
         return Ok(files);
     };
     let id = &module.identity.id;
-    if serves_commands(module) {
-        return commands_page(catalog, &place, id, files);
-    }
     let template = crate::tools::template(catalog, id)?;
     let sections = template
         .tools
@@ -133,112 +130,6 @@ pub(super) fn generate(catalog: &Catalog, module: &Module, root: &Path) -> anyho
     }
     .write(&place.page, &mut files)?;
     Ok(files)
-}
-
-/// Whether `module`'s program serves the catalog's commands as tools
-/// (`[reference] commands-server`, Link MCP's `lnk mcp`), rather than
-/// calls of its own.
-fn serves_commands(module: &Module) -> bool {
-    module.identity.id == SETTINGS.reference.commands_server
-}
-
-/// Every command the catalog's modules offer as a tool, as `lnk mcp`
-/// serves it to an agent it's bound to: what `link-component` makes of
-/// each module's declarations ([`link_component::tools::commands`]), the
-/// same an installed module's descriptor holds, in name order.
-pub fn command_tools(catalog: &Catalog) -> anyhow::Result<Vec<link_component::tools::Tool>> {
-    let mut tools = Vec::new();
-    for module in catalog.modules() {
-        let path = module.directory.join("actions.toml");
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            continue;
-        };
-        let actions =
-            link_component::actions::parse(&text).with_context(|| path.display().to_string())?;
-        tools.extend(link_component::tools::commands(
-            &link_component::actions::commands(&actions),
-        ));
-    }
-    tools.sort_by_key(link_component::tools::Tool::name);
-    Ok(tools)
-}
-
-/// The commands server's functions page: a section per command it serves.
-fn commands_page(
-    catalog: &Catalog,
-    place: &Place,
-    id: &str,
-    mut files: Files,
-) -> anyhow::Result<Files> {
-    let sections = command_tools(catalog)?
-        .iter()
-        .map(|tool| {
-            Ok(Section {
-                heading: format!("`{}`", tool.name()),
-                body: command_function(tool)?,
-            })
-        })
-        .collect::<anyhow::Result<_>>()?;
-    let answers = relative(&place.page, Path::new(&SETTINGS.reference.mcp_answers));
-    Page {
-        title: format!("{} Functions", title(id)),
-        opening: format!(
-            "Every function the `{id}` module's program offers a model once an agent's harness \
-             adds the tool: each command an installed module offers its agent as a tool, named \
-             by its words joined with `__`, with its description and input schema as the model \
-             receives them from a Link agent's server, which fills in the agent itself. A call \
-             that only reads runs without asking, and any other asks the person first through \
-             the agent's sandbox. Every function answers a [`core.mcp`]({answers}) result."
-        ),
-        sections,
-        merged: None,
-        preface: Vec::new(),
-    }
-    .write(&place.page, &mut files)?;
-    Ok(files)
-}
-
-/// One command's section: its description, whether it asks, its
-/// arguments, and the call as the model receives it.
-fn command_function(tool: &link_component::tools::Tool) -> anyhow::Result<String> {
-    // The same shape a program's own call is offered in, MCP's, its name
-    // first and every object inside it sorted, as `function` writes it.
-    let mut offered: link_actions::tools::Offered = serde_json::from_value(tool.offered(true))
-        .with_context(|| format!("{}: its offered tool", tool.name()))?;
-    offered.input_schema.sort_all_objects();
-    offered.annotations.sort_all_objects();
-    let mut out = String::new();
-    let description = offered.description.trim();
-    for paragraph in description.split("\n\n") {
-        let words: Vec<&str> = paragraph.split_whitespace().collect();
-        out.push_str(&format!("{}\n\n", super::code(&words.join(" "))));
-    }
-    let mut facts = vec![match offered.annotations["readOnlyHint"].as_bool() {
-        Some(true) => "It only reads, so a Link agent calls it without asking (`readOnlyHint` \
-                       true)."
-            .to_string(),
-        _ => "It changes state, so a Link agent's call asks the person first (`readOnlyHint` \
-              false)."
-            .to_string(),
-    }];
-    let arguments = arguments(&offered.input_schema, &Default::default());
-    match arguments.len() {
-        0 => facts.push("It takes no arguments.".into()),
-        1 | 2 => facts.extend(arguments.iter().map(|arg| format!("It takes {arg}."))),
-        _ => {}
-    }
-    out.push_str(&format!("{}\n\n", facts.join(" ")));
-    if arguments.len() >= 3 {
-        for arg in &arguments {
-            out.push_str(&format!("- {arg}\n"));
-        }
-        out.push('\n');
-    }
-    out.push_str(&format!(
-        "<!-- json: link_actions::tools::Offered -->\n```json\n{}\n```\n",
-        serde_json::to_string_pretty(&offered)?.trim_end()
-    ));
-    Ok(out)
 }
 
 /// The section saying what the program gives at runtime: a `{fill}` in a

@@ -137,11 +137,12 @@ pub(crate) async fn switch(
         },
         Err(err) => Err(err),
     };
-    if let Some(carrying) = carrying
-        && result.is_ok()
-    {
-        let _ = carrying.join();
-    }
+    // Taken in, or nothing was coming: a thread that panicked took
+    // nothing in.
+    let handed = match carrying {
+        Some(carrying) if result.is_ok() => carrying.join().unwrap_or(false),
+        _ => true,
+    };
     let done = match result {
         Ok(done) => done,
         Err(err) => {
@@ -191,5 +192,21 @@ pub(crate) async fn switch(
             return Err(err);
         }
     };
+    // Running there, but what went on elsewhere didn't reach it: never a
+    // switch said done, since messages wait for it.
+    if !handed {
+        return Err(Report::error(sentence!(
+            "{} runs on {}, but its conversations from elsewhere didn't reach it.",
+            Name::new("agent", &agent.name),
+            Name::new("harness", &name)
+        ))
+        .why(sentence!(
+            "Messages to it wait until they do, and nothing of them is lost."
+        ))
+        .next(
+            cmd!("lnk agent harness set {}", Name::new("harness", &name)),
+            "take them in again",
+        ));
+    }
     Ok(done)
 }

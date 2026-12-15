@@ -240,6 +240,11 @@ in `~/Link/Agents/main/home` and stops: the agent comes back only from
 a backup. A push from the box leaves no record here, so the line says
 both.
 
+#### Give Up the Agent
+
+`lnk agent delete main` gives it up instead: it deletes the agent here,
+and `lnk box delete b1` then forgets the box.
+
 ### Try a Move Again
 
 A copy tried again sends only what's missing. A move back to a machine the

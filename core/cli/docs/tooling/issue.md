@@ -6,12 +6,16 @@ of `lnk` itself, so it works with no module installed.
 
 ## Report a Bug
 
-Run `lnk issue create` right after the command that failed. It prints
+Right after the command that failed, create the report. It prints
 the fields of Local Link's
 [bug report](https://github.com/so-local/link/issues/new?template=bug_report.yml)
 for you to read and paste. `--open` fills them in on the form in your
 browser instead. Link sends nothing itself: you read the report and
 choose to submit it.
+
+```sh
+lnk issue create
+```
 
 ```sh
 lnk issue create

@@ -82,6 +82,13 @@ impl Harness {
             Some(&observer),
         )
         .await
+        // What the model's provider said when it didn't answer, kept in
+        // the agent's log: the chat says only what to do.
+        .inspect_err(|err| {
+            if let Some(said) = model::said(err) {
+                crate::warn!(crate::said::in_chat(turn.agent, turn.thread) => "{said}");
+            }
+        })
     }
 }
 

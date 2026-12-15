@@ -261,6 +261,10 @@ first: openings, sections, lists, tables, code and links.
   its first `##` heading (`functions`). The functions page shows each call
   the tool's program offers a model, its name, description, and input
   schema, so no page describes a tool before what its model receives.
+- At most 8,192 bytes of JSON offered a model (`tool-context`) by a
+  tool's calls, their names, descriptions and input schemas, since they
+  ride in every conversation that has the tool. A model learns the rest
+  from the manual and `--help`.
 - A tool's section page, that of a module whose `module.toml` says
   `kind = "tool"`, opens its quickstart with `lnk agent start` and then
   [`lnk agent tool add`](../../../../../../modules/agents/agent/docs/agents/README.md#tools) with the tool's name, the module's id less

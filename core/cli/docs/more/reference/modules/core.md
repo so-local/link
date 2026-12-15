@@ -25,15 +25,14 @@ It answers `core.report`.
 
 ### `lnk uninstall`
 
-Uninstall `lnk` and its modules, stopping what they run.
+Uninstall `lnk` and its modules, stopping what they run, and delete everything of Link's but the parts you keep.
 
 ```usage
-lnk uninstall [--all] [--delete <delete>] [--json] [--yes]
+lnk uninstall [--json] [--keep <keep>] [--yes]
 ```
 
-- `--all`, boolean: Also delete every part
-- `--delete`, list of string: Also delete a named part (repeat, or comma-separated)
 - `--json`, boolean: Print the answer as JSON for other programs
+- `--keep`, list of string: Keep a named part (repeat, or comma-separated)
 - `--yes`, boolean: Say yes to what it would ask
 
 It answers `core.kept`.

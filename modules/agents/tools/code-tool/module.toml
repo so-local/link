@@ -20,13 +20,6 @@ owner = "modules/agents/tools/code-tool"
 ["dependencies".sandbox]
 kind = "module"
 id = "sandbox"
-["menu"]
-"label" = "Code intelligence"
-"group" = "agents"
-"default" = true
-"next" = "lnk agent start"
-"why" = "start your first agent"
-
 ["documentation"]
 "topic" = "agents/tools/code"
 "root" = "docs"

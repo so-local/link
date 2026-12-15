@@ -105,7 +105,7 @@ pub(super) async fn up(out: &mut Out, names: &[String]) -> Result<Done, Report> 
     } else if everything_installed()? {
         (0..USES.len()).collect()
     } else if out.can_ask() {
-        out.now(Section::new(phrase!("How do you want to use Local Link")).with(menu()));
+        out.now(Section::new(phrase!("Set Up Local Link")).with(menu()));
         let numbers: Vec<String> = (1..=USES.len()).map(|n| n.to_string()).collect();
         let answer = out.ask(
             Question::text(sentence!("Pick any ({}).", numbers.join(", "))).default("defaults"),
@@ -372,7 +372,7 @@ async fn install(out: &mut Out, wanted: &[(&str, Option<usize>)]) -> Result<Done
         }));
     }
     out.now(
-        Section::new(phrase!("What installs and why"))
+        Section::new(phrase!("Installing {} Modules", wanted_now.len()))
             .with(reasons(wanted, &wanted_now).within("reading why each module is installed")?),
     );
     let wanted = wanted_now;

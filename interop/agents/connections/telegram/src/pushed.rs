@@ -7,6 +7,7 @@
 //! it as `bridge` does.
 
 use anyhow::Context;
+use link_connection_contract::policy::Groups;
 use link_connection_contract::pushed::{
     self, Hooked, Hooking, Pushed, Sifting, Taking, Unhooking, Verdict,
 };
@@ -164,9 +165,18 @@ fn sift(sifting: &Sifting) -> Verdict {
             .as_str()
             .unwrap_or_default()
             .to_string(),
+        reads_groups: false,
     };
     match (
-        bridge::carried(&update["message"], &allowed, &sifting.shared, &me),
+        // The agent's spec isn't here: a pushed owner's message in a group
+        // is carried on a mention, as `mention` says.
+        bridge::carried(
+            &update["message"],
+            &allowed,
+            &sifting.shared,
+            &me,
+            Groups::Mention,
+        ),
         update["update_id"].as_i64(),
     ) {
         (Some(message), Some(id)) => Verdict::Take {
@@ -192,6 +202,7 @@ async fn take(taking: Taking) -> anyhow::Result<()> {
         &telegram.allowed_users,
         &taking.bridge.shared,
         &me,
+        taking.bridge.groups(),
     ) else {
         return Ok(());
     };

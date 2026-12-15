@@ -399,7 +399,7 @@ pub fn refusal(refused: &Started, started: &Started, written: &[PathBuf]) -> Str
         true => String::new(),
         false => format!(" ({}'s interpreter)", started.given.display()),
     };
-    let fix = crate::programs::fix(&refused.file, written);
+    let fix = crate::programs::fix(&refused.file, &refused.given, written);
     format!(
         "lnk sandbox: refused {}{whose}: {fix}",
         refused.given.display()
@@ -736,8 +736,8 @@ mod tests {
         );
         assert_eq!(
             refusal(&node, &started, &[]),
-            "lnk sandbox: refused /usr/bin/node (/work/run.sh's interpreter): add it to \
-             [commands] allow"
+            "lnk sandbox: refused /usr/bin/node (/work/run.sh's interpreter): grant its \
+             toolchain, node (--commands.toolchains node), or add it to [commands] allow"
         );
     }
 

@@ -271,6 +271,7 @@ pub fn adopt(asked: &Adopt) -> anyhow::Result<Adopted> {
     Ok(Adopted {
         facts,
         next: format!("lnk agent team start {name}"),
+        moves: Some(format!("lnk agent team move {name} --cloud <cloud>")),
         ..Adopted::default()
     })
 }

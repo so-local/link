@@ -98,7 +98,7 @@ module that supplied it to remove that connection.
 
 #### Account Names Given as a Kind
 
-A kind with no adapter, most often an account's name given where the kind goes, is refused with the command that connects an account by that name, `lnk cloud connect aws --name <name>`.
+A kind with no adapter, most often an account's name given where the kind goes, is refused with the command that connects an account by that name, `lnk cloud connect aws --name <name>`. That holds for a name no kind can be, such as one with a digit, and any other text that names no kind is refused as a typo.
 
 ## Show an Account
 

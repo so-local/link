@@ -3,7 +3,7 @@ import test from "node:test";
 import { renderToString } from "react-dom/server";
 import { readFileSync } from "node:fs";
 import { FlowerBackground, FlowerSvg } from "./index";
-import { startMePicture, startMePicturePath } from "./picture-file";
+import { linkUpPicture, linkUpPicturePath } from "./picture-file";
 
 test("both components prerender as vector artwork with no editor or raster assets", () => {
   const html = renderToString(<><FlowerSvg title="Sunflower" /><FlowerBackground fixed={false} /></>);
@@ -24,9 +24,9 @@ test("multiple instances have self-contained definitions and honor count and col
   assert.ok(html.includes('fill="#112233"'));
 });
 
-test("Start Me's picture in its agent's folder is the sunflower's head (npm run picture writes it)", () => {
-  const svg = startMePicture();
-  assert.equal(readFileSync(startMePicturePath, "utf8"), svg);
+test("Link Up's picture in its agent's folder is the sunflower's head (npm run picture writes it)", () => {
+  const svg = linkUpPicture();
+  assert.equal(readFileSync(linkUpPicturePath, "utf8"), svg);
   assert.ok(svg.length < 4096, `${svg.length} bytes`);
   assert.ok(!/<(text|style|image|script|filter)\b/.test(svg));
 });

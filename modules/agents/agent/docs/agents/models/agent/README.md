@@ -69,6 +69,16 @@ refused, even when it's the only one set, so `openai/gpt-6.1-sol` with
 only `OPENROUTER_API_KEY` set asks for an OpenAI key rather than going to
 OpenRouter. For OpenRouter's copy, name `openrouter/openai/gpt-6.1-sol`.
 
+### Reuse a Key Already Kept
+
+Where no terminal can ask for a key and its variable is unset, as when
+Link MCP runs a command for an agent, `create`, `start` and a team's start
+or move take the key already kept on this installation for the same
+provider, from the first agent (in name order) that holds one. A `create`
+naming no model, with no terminal and no variable, thinks with that
+provider's default model. Where none is kept, the command refuses and
+names the variable.
+
 ## See Which Model Your Agent Uses
 
 Use `--chat <name>` with `lnk agent model set` to change just that

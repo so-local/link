@@ -11,6 +11,8 @@ A call that asks you first, such as a tool's or a page to open, shows a
 dialog on this computer's screen. It also asks on the terminal the
 sandbox started from, with a six-character code to type back. For a
 sandbox that a background program started, it asks on your chats too.
+While you wait on an agent's answer, as [`lnk agent chat send`](../../../../../../../agents/agent/docs/agents/chat/README.md#talk-to-it-here) does, its
+tool's call waits for you, and [`lnk agent question list`](../../../../../../../agents/agent/docs/agents/more/interface/questions/README.md#list-and-answer-questions) answers it.
 Two minutes without an answer is no, and ten for such a program's. The
 first answer counts. The sandbox's settings and the starting program's
 specification [change the wait](../README.md#asking-you).

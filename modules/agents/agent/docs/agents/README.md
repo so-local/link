@@ -13,8 +13,8 @@ hosted model's API key or choose a local model when asked.
 
 ## Start Your Agent
 
-Your first start creates Start Me, an agent that answers what Local
-Link can do, and asks for its model. The agent keeps running in the
+Your first start creates Link Up, an agent that does anything Local
+Link can do for you, and asks for its model. The agent keeps running in the
 background. [Start Your Agent](start/README.md#start-your-agent-in-the-background) explains
 the first-start choices and how to start another agent.
 
@@ -171,7 +171,7 @@ lnk agent tool remove web
 ### Pages
 
 - [What Are Agents](agent.md): An agent is a long-running computer program that can accomplish a wide variety of tasks
-- [Start Your Agent](start/README.md): Your first `lnk agent start` creates Start Me, an agent that answers what Local Link can do
+- [Start Your Agent](start/README.md): Your first `lnk agent start` creates Link Up, an agent that does anything Local Link can do for you
 - [Talk to Your Agent](chat/README.md): Talk to your running agent in a terminal, send a message from a script, or text your agent from your phone
 - [Share Your Agent](share/README.md): People share agents the way they share open-source code: start from one someone made, make it your own, and pass it on to your friends or publish it for everyone
 - [Create a Team](team/README.md): A team splits a job by purpose

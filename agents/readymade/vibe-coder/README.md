@@ -26,7 +26,7 @@ current Sonnet, since a change spans many files. Its persona is a
 careful senior engineer.
 
 - **Tools:** run for builds, tests, and Git, file for edits, scheduler, code for language servers, and Link MCP for Link's manual.
-- **Workflow skills:** `explore-codebase`, `plan-change`, `write-tests`, `debug`, `refactor`, `fix-ci`, `dependencies`, `security-check`, `write-docs`, `performance`, `review-diff`, and `commit-message`.
+- **Workflow skills:** `explore-codebase`, `plan-change`, `write-tests`, `debug`, `refactor`, `fix-ci`, `dependencies`, `security-check`, `write-docs`, `performance`, `review-diff`, `commit-message`, and `worktrees`.
 - **Language skills:** `rust`, `python`, `typescript`, `go`, `java` for Java and Kotlin, and `c-cpp`.
 
 ## Bring Vibe Coder In
@@ -63,6 +63,12 @@ ask for one change, such as
 lnk agent create vibe-coder --from vibe-coder --run.files .
 lnk agent chat --agent vibe-coder
 ```
+
+The guide's
+[five steps](../../docs/agents/readymade/vibe-coder.md#start-vibe-coder-in-a-repository)
+take Vibe Coder on to your toolchains, commits in your name, pull
+requests, and tasks from Telegram, each with a check that it worked and
+a fix for each failure people have met.
 
 ## What Vibe Coder Can Reach
 

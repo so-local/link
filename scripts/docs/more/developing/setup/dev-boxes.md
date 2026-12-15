@@ -22,14 +22,23 @@ asks before it makes one.
 Install Xcode command-line tools and Rust through
 [rustup](https://rustup.rs/) if they are missing. A box runs Linux, so
 building its programs on a Mac cross-compiles them with Zig, through
-`cargo zigbuild`. With [Homebrew](https://brew.sh/) installed, add both. Run `brew install zig`, then `cargo install cargo-zigbuild --locked`.
+`cargo zigbuild`. With [Homebrew](https://brew.sh/) installed, add both.
+
+```sh
+brew install zig
+cargo install cargo-zigbuild --locked
+```
 
 ### Set Up Linux
 
 Install Git, a C compiler, OpenSSH and `tar` through your distribution,
 Rust through [rustup](https://rustup.rs/), and
 [Zig](https://ziglang.org/download/) on your `PATH`. Add `cargo
-zigbuild` for a box of another processor than this computer's. Run `cargo install cargo-zigbuild --locked`.
+zigbuild` for a box of another processor than this computer's.
+
+```sh
+cargo install cargo-zigbuild --locked
+```
 
 ### Choose a Commit
 

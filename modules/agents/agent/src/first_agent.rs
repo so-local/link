@@ -1,5 +1,5 @@
 //! The agent the first `lnk agent start` creates on a machine with none:
-//! Start Me, whose archive folder the build carries into this module
+//! Link Up, whose archive folder the build carries into this module
 //! (`first_agent.toml`), imported as any archive is.
 
 use std::path::Path;

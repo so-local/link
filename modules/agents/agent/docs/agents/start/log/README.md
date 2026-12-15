@@ -7,8 +7,8 @@ Agent](../show.md#check-whether-an-agent-runs) says first whether the agent runs
 
 ## Read the Log
 
-`lnk agent log show`, or `lnk agent log` for short, shows what your agent's harness and Local Link said since the agent's
-last start, at most the last 200 lines. Each line starts with its time on
+`lnk agent log show`, or `lnk agent log` for short, shows every line your agent's harness and Local Link wrote, every run's,
+so cut it with `tail`. Each line starts with its time on
 your machine's clock, with its date when it isn't today. Then comes `!`
 for a warning or `✗` for an error, and what was said. After that, faint,
 are the IDs that place the line, cut to their first eight characters:

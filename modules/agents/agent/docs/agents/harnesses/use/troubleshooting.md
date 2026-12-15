@@ -19,8 +19,13 @@ Stop the foreground agent with Ctrl-C in that terminal or
 
 ## "<harness> doesn't speak Slack"
 
-Run [`lnk upgrade`](../../../../../../../docs/more/modules/guide.md#upgrade), in case the harness's module is older than the
-connection, or `lnk agent harness set` the harness the message names.
+[Upgrade](../../../../../../../docs/more/modules/guide.md#upgrade), in case the harness's module is older than the
+connection, or set the harness the message names.
+
+```sh
+lnk upgrade
+lnk agent harness set <harness>
+```
 
 ## `start` says the harness asks for more than Link's defaults
 
@@ -29,8 +34,13 @@ ahead in a script.
 
 ## A harness's need you said no to
 
-Run `lnk agent harness-permission add` with the flags its start shows, such as
-`--network.mode host`, or a risk's name; or run `lnk agent harness reset --harness <name>` to be asked again on its next start.
+Add the permission with the flags its start shows, such as
+`--network.mode host`, or a risk's name; or reset the harness to be asked again on its next start.
+
+```sh
+lnk agent harness-permission add --network.mode host
+lnk agent harness reset --harness <name>
+```
 
 ## A harness's step failed
 

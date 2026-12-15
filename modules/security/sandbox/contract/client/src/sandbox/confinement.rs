@@ -349,14 +349,8 @@ impl Confinement {
         };
         // Its own grant, or on macOS a toolchain whose programs there are
         // the developer tools' (`/usr/bin/git`, `python3` and `cc` run them).
-        let commands = spec.commands.as_ref();
-        confinement.developer_tools = commands.and_then(|c| c.developer_tools) == Some(true)
-            || cfg!(target_os = "macos")
-                && commands
-                    .and_then(|c| c.toolchains.as_deref())
-                    .unwrap_or_default()
-                    .iter()
-                    .any(|name| link_sandbox_contract::toolchains::named(*name).developer_tools);
+        confinement.developer_tools =
+            link_sandbox_contract::toolchains::developer_tools(spec.commands.as_ref());
         confinement.net = match (host, at.way) {
             (true, Way::Proxy(_)) => {
                 let filtered = opened.internet.as_ref().is_some_and(|h| !h.is_empty())

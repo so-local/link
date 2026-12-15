@@ -83,8 +83,8 @@ lnk agent connect signal
 **Start from an agent made for a job.** Local Link has ten
 [readymade agents](agents/docs/agents/readymade/README.md), and
 [Choose an Agent](agents/docs/agents/readymade/README.md#choose-an-agent)
-matches each to the job it does. Your first start makes Start Me, which
-also recommends one. The other nine are on the agents'
+matches each to the job it does. Your first start makes Link Up, which
+also creates one for you. The other nine are on the agents'
 [latest release](https://github.com/so-local/link-agents/releases/latest):
 `vibe-coder`, `researcher`, `fitness-coach`, `personal-assistant`, `hacker`,
 `investor`, `personal-finance`, `executive-suite`, and `newsroom`. One command brings an agent in, checked against the
@@ -114,7 +114,7 @@ To share an agent, stop it and export it as one file.
 
 ```sh
 lnk agent stop
-lnk archive export --select agent.start-me
+lnk archive export --select agent.link-up
 ```
 
 ### Use Link Harness
@@ -266,7 +266,7 @@ nothing in a sandbox can read or change.
 
 **Every agent starts in the sandbox, whichever harness runs it.**
 [Permissions](modules/agents/agent/docs/tooling/sandbox/permissions/README.md)
-say what your agent may reach beyond its own folder. Start Me reaches
+say what your agent may reach beyond its own folder. Link Up reaches
 every web host from its first start. Grant an endpoint beyond the web,
 such as GitHub over SSH, or a folder when the agent needs one, and take
 it back the same way.
@@ -301,7 +301,7 @@ lnk sandbox check
 
 **Leave cleanly, with a clear choice about your data.**
 [Uninstall Local Link](docs/more/modules/guide.md#uninstall) and the harness
-software it installed, keeping saved data unless you choose to delete it.
+software it installed, deleting your saved data unless you choose to keep it.
 The [location guide](docs/more/reference/locations.md) explains
 what lives where, so you can inspect the footprint yourself.
 

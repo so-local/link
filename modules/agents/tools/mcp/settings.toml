@@ -1,5 +1,15 @@
+# Link MCP's limits: what bounds one call. Its one call, `lnk`, is
+# declared in `actions.toml`.
+
+# Calls served at once.
 calls = 8
+# The most one message from the client may hold, in bytes.
 message_max = 1048576
-stderr_max = 16384
+# The most of a command's output kept, standard output and error each,
+# in bytes. Past it, the call answers that the output was too long.
+answer_max = 1048576
+# The longest one command runs, in milliseconds: an hour, since moving
+# an agent or making a box takes minutes.
+time_ms = 3600000
 protocol_version = "2025-06-18"
-instructions = "You are running through Link. Consult manual__show for accurate Link setup and command documentation. When asked what you can do, inspect agent__tool__list, and agent__show where it is offered, then consult manual__show for capabilities the owner could enable. Installed capabilities are not necessarily enabled. Explain available options without claiming ungranted tools. Read calls are allowed; changes require the caller's approval. Permission grants, credentials and tool installation are not offered."
+instructions = "Run any Local Link command with the lnk tool. `man` reads Local Link's manual, and `<command> --help` shows a command's flags."

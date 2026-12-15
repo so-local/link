@@ -300,7 +300,7 @@ mod tests {
             [
                 ("Box".into(), "qa-company".into()),
                 ("Cloud".into(), "gcp".into()),
-                ("Members".into(), "ceo, cfo and cmo".into()),
+                ("Members".into(), "ceo, cfo, and cmo".into()),
             ]
         );
         let success = done.success.as_ref().unwrap();
@@ -350,7 +350,7 @@ id = "a0a1b2c3d4e7"
         let (fields, _) = team_moved("company", &Now::Here, &shown, Some("qa-company"));
         assert_eq!(
             rows(&fields)[1],
-            ("Members".into(), "cmo, cfo and main".into())
+            ("Members".into(), "cmo, cfo, and main".into())
         );
     }
 

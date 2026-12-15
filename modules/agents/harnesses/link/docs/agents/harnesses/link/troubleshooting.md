@@ -20,13 +20,21 @@ each child stays subject to the sandbox's grants.
 
 ### It doesn't answer on a connection
 
-Run [`lnk agent log show --follow`](../../../../../../agent/docs/agents/start/log/README.md#read-the-log). The connection modules' log is
+[Follow the log](../../../../../../agent/docs/agents/start/log/README.md#read-the-log). The connection modules' log is
 `~/.lnk/data/agents/<agent>/logs/bridge.log`.
+
+```sh
+lnk agent log show --follow
+```
 
 ### "Signal isn't linked"
 
-Run [`lnk agent connect signal`](../../../../../../agent/docs/agents/connections/connect/README.md#choose-an-app) in a terminal, and scan the code from
+[Connect Signal](../../../../../../agent/docs/agents/connections/connect/README.md#choose-an-app) in a terminal, and scan the code from
 the agent's phone (Settings > Linked Devices > Link New Device).
+
+```sh
+lnk agent connect signal
+```
 
 ## Model setup
 
@@ -114,7 +122,7 @@ distinguish a missing tool from one that was offered and returned an error.
 
 #### A tool is missing from its answers
 
-`lnk agent log show` says why ("tool ... left out of this turn"). [`lnk agent show --permissions`](../../../../../../agent/docs/agents/models/agent/README.md#set-its-model-and-how-hard-it-thinks) lists the tools it may call.
+[`lnk agent log show`](../../../../../../agent/docs/agents/start/log/README.md#read-the-log) says why ("tool ... left out of this turn"). [`lnk agent show --permissions`](../../../../../../agent/docs/agents/models/agent/README.md#set-its-model-and-how-hard-it-thinks) lists the tools it may call.
 
 #### A tool runs but fails
 

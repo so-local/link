@@ -452,10 +452,54 @@ async fn a_provider_busy_before_any_text_is_overloaded() {
     .await;
     assert_eq!(events.len(), 1, "{events:?}");
     assert_eq!(events[0]["kind"], "overloaded", "{events:?}");
-    assert_eq!(
-        events[0]["message"],
-        "the model is busy or failing: try again shortly"
+    let message = events[0]["message"].as_str().unwrap();
+    assert!(message.ends_with("is busy: try again shortly"), "{message}");
+    assert!(
+        events[0]["said"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Overloaded"),
+        "{events:?}"
     );
+}
+
+/// A model refused before any text says why apart: a rate limit, busy,
+/// failing, or an account with no credit, each with its next step, and
+/// carries what the model said for the agent's log. The user met "the
+/// model is busy or failing" with no reason anywhere on Dec 15 2026.
+#[tokio::test]
+async fn a_refused_model_says_why() {
+    for (status, kind, provider, words) in [
+        (
+            "429 Too Many Requests",
+            "rate_limited",
+            "qa-limit per minute",
+            "rate limit",
+        ),
+        ("529 Overloaded", "overloaded", "qa-busy Overloaded", "busy"),
+        ("500 Internal Server Error", "failing", "qa-down", "failing"),
+        (
+            "400 Bad Request",
+            "no_credit",
+            "Your credit balance is too low",
+            "no credit",
+        ),
+    ] {
+        let body = format!(r#"{{"error":{{"type":"qa_error","message":"{provider}"}}}}"#);
+        let response = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+             Connection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let events = chat_with(Box::leak(response.into_bytes().into_boxed_slice())).await;
+        let last = events.last().unwrap();
+        assert_eq!(last["kind"], kind, "{status}: {events:?}");
+        let message = last["message"].as_str().unwrap();
+        assert!(message.contains(words), "{status}: {message}");
+        assert!(!message.contains(provider), "{status}: {message}");
+        let said = last["said"].as_str().unwrap_or_default();
+        assert!(said.contains(provider), "{status}: {last}");
+    }
 }
 
 #[test]
@@ -481,7 +525,10 @@ fn a_failure_after_text_is_never_a_refusal() {
         for kind in [
             chat::Failure::Unreached,
             chat::Failure::TooLong,
+            chat::Failure::RateLimited,
             chat::Failure::Overloaded,
+            chat::Failure::Failing,
+            chat::Failure::NoCredit,
             chat::Failure::Refused,
         ] {
             let said = cut_short(kind, &backend);
@@ -504,10 +551,31 @@ async fn a_refused_key_is_unauthorized() {
     assert_eq!(events[0]["kind"], "unauthorized", "{events:?}");
 }
 
+/// A provider that answers 402, its account out of credit (as
+/// OpenRouter's "requires more credits"), is a refusal that says so,
+/// never the generic refused request, so its owner knows to add credit.
+#[tokio::test]
+async fn an_account_out_of_credit_says_so() {
+    let events = chat_with(
+        b"HTTP/1.1 402 Payment Required\r\nContent-Type: application/json\r\nContent-Length: 61\r\nConnection: close\r\n\r\n\
+          {\"error\":{\"code\":402,\"message\":\"This request requires more\"}}",
+    )
+    .await;
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0]["kind"], "refused", "{events:?}");
+    let message = events[0]["message"].as_str().unwrap();
+    assert!(message.contains("out of credit"), "{message}");
+    assert!(
+        !message.contains("requires more"),
+        "Link's own words: {message}"
+    );
+}
+
 /// The words of a hosted model's refused key name one command, and it
 /// alone: `lnk agent model set` with the agent's model and its ID, which
 /// hands over the key in the provider's variable wherever the agent runs.
-/// It ends the message, so the sentence's end mark is all that follows.
+/// Words follow it, so the sentence's end mark never touches the command
+/// a person copies.
 #[test]
 fn a_refused_key_names_the_one_command_that_hands_over_the_right_one() {
     let hosted = Backend::Hosted {
@@ -526,16 +594,16 @@ fn a_refused_key_names_the_one_command_that_hands_over_the_right_one() {
         api_key: link_secretive::Secret::from("sk-ant-wrong".to_string()),
     };
     let said = failed(chat::Failure::Unauthorized, &hosted, &model, "hc85it9vr8dy");
-    let (words, command) = said.split_once("lnk ").expect("it names a command");
-    assert!(!command.contains("lnk "), "it names one command: {said}");
-    assert_eq!(
-        format!("lnk {command}"),
-        "lnk agent model set anthropic/claude-haiku-5-5 --agent agent:hc85it9vr8dy",
-        "{said}"
-    );
+    let (words, rest) = said.split_once("lnk ").expect("it names a command");
+    assert!(!rest.contains("lnk "), "it names one command: {said}");
+    let command = "agent model set anthropic/claude-haiku-5-5 --agent agent:hc85it9vr8dy ";
+    let after = rest.strip_prefix(command).unwrap_or_else(|| {
+        panic!("the command, then a space, as a person copies it up to the space: {said}")
+    });
+    assert!(!after.is_empty(), "words follow the command: {said}");
     assert!(words.contains("key"), "{said}");
     // Whose key it was, and the variable the right one goes in.
     assert!(words.contains("Anthropic's"), "{said}");
-    assert!(words.contains("ANTHROPIC_API_KEY"), "{said}");
+    assert!(after.contains("ANTHROPIC_API_KEY"), "{said}");
     assert!(!said.contains("sk-ant-wrong"), "{said}");
 }

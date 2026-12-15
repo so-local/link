@@ -26,7 +26,7 @@ sandbox:Commands: answer, check, learn, list, log, permission, question, run, sh
 secret:Commands: add, create, delete, keeper, list, remove, show
 spec:Commands: convert, list, show
 storage:Commands: clean, connect, create, delete, disconnect, list, pull, push, rclone, remove, show
-uninstall:Uninstall `lnk` and its modules, stopping what they run.
+uninstall:Uninstall `lnk` and its modules, stopping what they run, and delete
 up:Set up `lnk`: choose what you want it for, and it installs the modules
 upgrade:Upgrade `lnk` and its modules to the latest release (or a specific version)
 variable:Commands: list'
@@ -199,7 +199,7 @@ stop:Stop the current answer'
 --connections.cache:How long its provider'\''s cache is asked to keep a conversation'\''s prompt: `"auto"`, the lifetime expected to cost least, or one the provider offers (`"1h"`). Link'\''s specification sets `"auto"`.
 --connections.compact_after:When a quiet conversation on it is compacted by time: `"auto"`, just before its cache ends when that costs less than reading it again; a time of quiet, at least `"1m"`; or `"never"`. It needs the `scheduler` tool. Link'\''s specification sets `"auto"`, and `"never"` for `link`.
 --connections.documents:Whether a message'\''s documents (PDF or text) reach the agent; false or left out, each is left out and the agent told so.
---connections.groups:Which of the owner'\''s messages in a group an agent answers. `mention`, those that mention it, or answer one of its messages; `never`, none: it talks in direct messages only.
+--connections.groups:Which of the owner'\''s messages in a group an agent answers. `all`, every one, in every topic, with no mention, where the connection has it (Telegram, while the agent runs); `mention`, those that mention it, or answer one of its messages; `never`, none: it talks in direct messages only. A shared group'\''s members are answered on a mention or a reply whichever it is.
 --connections.images:Whether a message'\''s images reach the agent; false or left out, each is left out and the agent told so.
 --connections.pace:How often an answer being written is shown again, over 0; never more often than the platform documents a bot may write: Telegram once a second in a chat and every 3 seconds in a group, Slack every 1.2 seconds, and Discord its global 50 requests a second and the limits it answers with. Told by the platform to wait, Telegram and Slack show nothing more until then, and only the finished answer waits and tries again. Link'\''s specification sets `"1s"`.
 --connections.pauses:What `"auto"` assumes of a new conversation'\''s pauses, each counted as one it saw. Link'\''s specification sets a chat'\''s to `["1m", "1m", "20m", "8h"]`.
@@ -748,7 +748,7 @@ remove:Take a grant of your agent'\''s away again: a specification'\''s flags'
 --connections.cache:How long its provider'\''s cache is asked to keep a conversation'\''s prompt: `"auto"`, the lifetime expected to cost least, or one the provider offers (`"1h"`). Link'\''s specification sets `"auto"`.
 --connections.compact_after:When a quiet conversation on it is compacted by time: `"auto"`, just before its cache ends when that costs less than reading it again; a time of quiet, at least `"1m"`; or `"never"`. It needs the `scheduler` tool. Link'\''s specification sets `"auto"`, and `"never"` for `link`.
 --connections.documents:Whether a message'\''s documents (PDF or text) reach the agent; false or left out, each is left out and the agent told so.
---connections.groups:Which of the owner'\''s messages in a group an agent answers. `mention`, those that mention it, or answer one of its messages; `never`, none: it talks in direct messages only.
+--connections.groups:Which of the owner'\''s messages in a group an agent answers. `all`, every one, in every topic, with no mention, where the connection has it (Telegram, while the agent runs); `mention`, those that mention it, or answer one of its messages; `never`, none: it talks in direct messages only. A shared group'\''s members are answered on a mention or a reply whichever it is.
 --connections.images:Whether a message'\''s images reach the agent; false or left out, each is left out and the agent told so.
 --connections.pace:How often an answer being written is shown again, over 0; never more often than the platform documents a bot may write: Telegram once a second in a chat and every 3 seconds in a group, Slack every 1.2 seconds, and Discord its global 50 requests a second and the limits it answers with. Told by the platform to wait, Telegram and Slack show nothing more until then, and only the finished answer waits and tries again. Link'\''s specification sets `"1s"`.
 --connections.pauses:What `"auto"` assumes of a new conversation'\''s pauses, each counted as one it saw. Link'\''s specification sets a chat'\''s to `["1m", "1m", "20m", "8h"]`.
@@ -948,7 +948,7 @@ remove:Remove a skill from your agent'\''s skills/, by its name'
 --connections.cache:How long its provider'\''s cache is asked to keep a conversation'\''s prompt: `"auto"`, the lifetime expected to cost least, or one the provider offers (`"1h"`). Link'\''s specification sets `"auto"`.
 --connections.compact_after:When a quiet conversation on it is compacted by time: `"auto"`, just before its cache ends when that costs less than reading it again; a time of quiet, at least `"1m"`; or `"never"`. It needs the `scheduler` tool. Link'\''s specification sets `"auto"`, and `"never"` for `link`.
 --connections.documents:Whether a message'\''s documents (PDF or text) reach the agent; false or left out, each is left out and the agent told so.
---connections.groups:Which of the owner'\''s messages in a group an agent answers. `mention`, those that mention it, or answer one of its messages; `never`, none: it talks in direct messages only.
+--connections.groups:Which of the owner'\''s messages in a group an agent answers. `all`, every one, in every topic, with no mention, where the connection has it (Telegram, while the agent runs); `mention`, those that mention it, or answer one of its messages; `never`, none: it talks in direct messages only. A shared group'\''s members are answered on a mention or a reply whichever it is.
 --connections.images:Whether a message'\''s images reach the agent; false or left out, each is left out and the agent told so.
 --connections.pace:How often an answer being written is shown again, over 0; never more often than the platform documents a bot may write: Telegram once a second in a chat and every 3 seconds in a group, Slack every 1.2 seconds, and Discord its global 50 requests a second and the limits it answers with. Told by the platform to wait, Telegram and Slack show nothing more until then, and only the finished answer waits and tries again. Link'\''s specification sets `"1s"`.
 --connections.pauses:What `"auto"` assumes of a new conversation'\''s pauses, each counted as one it saw. Link'\''s specification sets a chat'\''s to `["1m", "1m", "20m", "8h"]`.
@@ -1182,7 +1182,7 @@ stop:Stop the team'\''s members, preserving agents, identities and files'
 --settings.agent.connections.cache:How long its provider'\''s cache is asked to keep a conversation'\''s prompt: `"auto"`, the lifetime expected to cost least, or one the provider offers (`"1h"`). Link'\''s specification sets `"auto"`.
 --settings.agent.connections.compact_after:When a quiet conversation on it is compacted by time: `"auto"`, just before its cache ends when that costs less than reading it again; a time of quiet, at least `"1m"`; or `"never"`. It needs the `scheduler` tool. Link'\''s specification sets `"auto"`, and `"never"` for `link`.
 --settings.agent.connections.documents:Whether a message'\''s documents (PDF or text) reach the agent; false or left out, each is left out and the agent told so.
---settings.agent.connections.groups:Which of the owner'\''s messages in a group an agent answers. `mention`, those that mention it, or answer one of its messages; `never`, none: it talks in direct messages only.
+--settings.agent.connections.groups:Which of the owner'\''s messages in a group an agent answers. `all`, every one, in every topic, with no mention, where the connection has it (Telegram, while the agent runs); `mention`, those that mention it, or answer one of its messages; `never`, none: it talks in direct messages only. A shared group'\''s members are answered on a mention or a reply whichever it is.
 --settings.agent.connections.images:Whether a message'\''s images reach the agent; false or left out, each is left out and the agent told so.
 --settings.agent.connections.pace:How often an answer being written is shown again, over 0; never more often than the platform documents a bot may write: Telegram once a second in a chat and every 3 seconds in a group, Slack every 1.2 seconds, and Discord its global 50 requests a second and the limits it answers with. Told by the platform to wait, Telegram and Slack show nothing more until then, and only the finished answer waits and tries again. Link'\''s specification sets `"1s"`.
 --settings.agent.connections.pauses:What `"auto"` assumes of a new conversation'\''s pauses, each counted as one it saw. Link'\''s specification sets a chat'\''s to `["1m", "1m", "20m", "8h"]`.
@@ -1733,9 +1733,7 @@ set:Move a location to a path: its files, when they'\''re there, and its entry i
   'lnk manual show' '--command:Read one command reference, such as box create, from the topic path names, else from whichever topic holds it
 --commands:List the topic'\''s commands
 --variables:List the topic'\''s environment variables'
-  'lnk mcp' 'serve:Serve Link'\''s declared command tools over the Model Context Protocol on stdio'
-  'lnk mcp serve' '--agent:Bind agent commands to this agent, hiding the selector from model inputs; `lnk agent` passes it when it registers the tool
---read-calls:Print the names of read-only calls for sandbox tool registration, without serving'
+  'lnk mcp' 'serve:Serve one tool, `lnk`, which runs any Local Link command as you, over the Model Context Protocol on stdio'
   'lnk measure' 'export:Commands: set
 get:Show how often the watcher looks, how long it keeps what it saw, and
 list:What your agents and this machine use: memory, CPU, disk, network, tokens, spend
@@ -2089,9 +2087,8 @@ show:Show how one cloud is set up and what it holds, never a secret'
 --remote:Only from these remotes: s3, a folder or rclone'\''s (`lnk storage list`)
 --yes:Say yes to what it would ask'
   'lnk storage show' '--json:Print the answer as JSON for other programs'
-  'lnk uninstall' '--all:Also delete every part
---delete:Also delete a named part (repeat, or comma-separated)
---json:Print the answer as JSON for other programs
+  'lnk uninstall' '--json:Print the answer as JSON for other programs
+--keep:Keep a named part (repeat, or comma-separated)
 --parts:With --json: list what installed modules keep, grouped by their declared parts. Removes nothing.
 --yes:Say yes to what it would ask'
   'lnk up' '--json:Print the answer as JSON for other programs
@@ -2106,7 +2103,7 @@ show:Show how one cloud is set up and what it holds, never a secret'
 )
 _lnk_values=(
   'lnk agent create --connections.activity' 'replace keep off'
-  'lnk agent create --connections.groups' 'mention never'
+  'lnk agent create --connections.groups' 'all mention never'
   'lnk agent create --model.anthropic.thinking' 'off low medium high'
   'lnk agent create --model.local.thinking' 'off low medium high'
   'lnk agent create --model.ollama.thinking' 'off low medium high'
@@ -2125,7 +2122,7 @@ _lnk_values=(
   'lnk agent permission add --network.mode' 'proxy host'
   'lnk agent permission remove --network.mode' 'proxy host'
   'lnk agent restart --connections.activity' 'replace keep off'
-  'lnk agent restart --connections.groups' 'mention never'
+  'lnk agent restart --connections.groups' 'all mention never'
   'lnk agent restart --model.anthropic.thinking' 'off low medium high'
   'lnk agent restart --model.local.thinking' 'off low medium high'
   'lnk agent restart --model.ollama.thinking' 'off low medium high'
@@ -2138,7 +2135,7 @@ _lnk_values=(
   'lnk agent restart --tools.recurring' 'ask allow'
   'lnk agent restart --turns.busy' 'queue steer interrupt'
   'lnk agent start --connections.activity' 'replace keep off'
-  'lnk agent start --connections.groups' 'mention never'
+  'lnk agent start --connections.groups' 'all mention never'
   'lnk agent start --model.anthropic.thinking' 'off low medium high'
   'lnk agent start --model.local.thinking' 'off low medium high'
   'lnk agent start --model.ollama.thinking' 'off low medium high'
@@ -2151,7 +2148,7 @@ _lnk_values=(
   'lnk agent start --tools.recurring' 'ask allow'
   'lnk agent start --turns.busy' 'queue steer interrupt'
   'lnk agent team create --settings.agent.connections.activity' 'replace keep off'
-  'lnk agent team create --settings.agent.connections.groups' 'mention never'
+  'lnk agent team create --settings.agent.connections.groups' 'all mention never'
   'lnk agent team create --settings.agent.extends' 'link none'
   'lnk agent team create --settings.agent.model.anthropic.thinking' 'off low medium high'
   'lnk agent team create --settings.agent.model.local.thinking' 'off low medium high'

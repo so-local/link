@@ -151,7 +151,7 @@ pub(super) fn configure(settings: &Settings) -> Result<(), Report> {
                     "--merge",
                 ])
                 .env_remove("OPENCLAW_HOME")
-                .env(crate::FS_SAFE.0, crate::FS_SAFE.1),
+                .envs(crate::FS_SAFE),
         )?;
     }
 
@@ -393,9 +393,7 @@ fn without(text: &str, values: &[&str]) -> Option<String> {
 
 pub(super) fn openclaw() -> Command {
     let mut command = link_secretive::process::command(bin());
-    command
-        .env_remove("OPENCLAW_HOME")
-        .env(crate::FS_SAFE.0, crate::FS_SAFE.1);
+    command.env_remove("OPENCLAW_HOME").envs(crate::FS_SAFE);
     command
 }
 

@@ -17,11 +17,11 @@ owner = "modules/tooling/manual"
 "reads-control" = false
 
 ["menu"]
-"label" = "Offline documentation"
-"group" = "documentation"
+"label" = "Manage agents"
+"group" = "agents"
 "default" = true
-"next" = "lnk manual"
-"why" = "read the manual"
+"next" = "lnk agent start"
+"why" = "start your first agent"
 
 ["documentation"]
 "topic" = "tooling/manual"

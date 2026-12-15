@@ -240,14 +240,6 @@ impl Settings {
     }
 }
 
-/// The ID in the marker of folder `dir`, if it's a Link folder.
-pub fn marker_id(dir: &Path) -> Option<String> {
-    link_files::layout::read_marker(dir)
-        .ok()
-        .flatten()
-        .map(|marker| marker.id)
-}
-
 /// Where the Link folder stands on this machine.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Found {
@@ -267,9 +259,37 @@ pub fn inspect() -> anyhow::Result<Found> {
 fn inspect_in(home: &Path, machine: &Path) -> anyhow::Result<Found> {
     let settings = Settings::load_in(home, machine)?;
     let dir = link_dir_in(home, machine)?;
-    Ok(match &settings.id {
-        Some(known) if marker_id(&dir).as_ref() != Some(known) => Found::Lost(dir),
-        _ => Found::Here(dir),
+    Ok(match judge(&dir, settings.id.as_deref())? {
+        Judged::Lost => Found::Lost(dir),
+        Judged::Ours | Judged::Fresh | Judged::Unmarked(_) => Found::Here(dir),
+    })
+}
+
+/// What folder `dir` is to a machine that remembers the Link folder `known`.
+enum Judged {
+    /// Marked with the ID this machine remembers.
+    Ours,
+    /// Empty, or holding only an empty Safe: nothing of anyone's, so it's
+    /// marked as the Link folder when needed, with no question.
+    Fresh,
+    /// Remembered by no ID yet: marked with this ID, or none.
+    Unmarked(Option<String>),
+    /// Missing, or holding what isn't the remembered folder's: Link asks
+    /// where it went, never searching.
+    Lost,
+}
+
+/// Judges `dir` against the remembered ID `known`. A marker Link can't
+/// read is that error, never a folder that moved.
+fn judge(dir: &Path, known: Option<&str>) -> anyhow::Result<Judged> {
+    let marker = link_files::layout::read_marker(dir)
+        .within(format!("reading {}", Home::Marker.at(dir).display()))?
+        .map(|marker| marker.id);
+    Ok(match (known, marker) {
+        (None, marker) => Judged::Unmarked(marker),
+        (Some(known), Some(id)) if id == known => Judged::Ours,
+        (Some(_), None) if dir.is_dir() && fresh(dir)? => Judged::Fresh,
+        (Some(_), _) => Judged::Lost,
     })
 }
 
@@ -308,21 +328,16 @@ pub fn find() -> anyhow::Result<Found> {
 fn find_in(home: &Path, machine: &Path) -> anyhow::Result<Found> {
     let mut settings = Settings::load_in(home, machine)?;
     let dir = link_dir_in(home, machine)?;
-    match (marker_id(&dir), &settings.id) {
-        (Some(id), Some(known)) if &id == known => Ok(Found::Here(dir)),
-        (_, Some(_)) => Ok(Found::Lost(dir)),
-        (Some(id), None) => {
-            settings.id = Some(id);
-            settings.save_in(home, machine)?;
-            Ok(Found::Here(dir))
-        }
-        (None, None) if dir.is_dir() => {
-            settings.id = Some(mark(&dir)?);
-            settings.save_in(home, machine)?;
-            Ok(Found::Here(dir))
-        }
-        (None, None) => Ok(Found::Here(dir)),
-    }
+    let id = match judge(&dir, settings.id.as_deref())? {
+        Judged::Ours => return Ok(Found::Here(dir)),
+        Judged::Lost => return Ok(Found::Lost(dir)),
+        Judged::Unmarked(None) if !dir.is_dir() => return Ok(Found::Here(dir)),
+        Judged::Unmarked(Some(id)) => id,
+        Judged::Fresh | Judged::Unmarked(None) => mark(&dir)?,
+    };
+    settings.id = Some(id);
+    settings.save_in(home, machine)?;
+    Ok(Found::Here(dir))
 }
 
 /// Marks folder `dir` as a Link folder, returning its ID: a new one, or
@@ -336,8 +351,8 @@ fn find_in(home: &Path, machine: &Path) -> anyhow::Result<Found> {
 fn mark(dir: &Path) -> anyhow::Result<String> {
     let path = Home::Marker.at(dir);
     let lock = link_files::settings::lock(&path)?;
-    if link_files::layout::read_marker(dir)?.is_some() {
-        return marker_id(dir).within(format!("{} holds a marker Link can't read", dir.display()));
+    if let Some(marker) = link_files::layout::read_marker(dir)? {
+        return Ok(marker.id);
     }
     let id = link_files::random_token()?;
     lock.write(&Marker { id: id.clone() })
@@ -345,8 +360,9 @@ fn mark(dir: &Path) -> anyhow::Result<String> {
     Ok(id)
 }
 
-/// Points this machine at the Link folder now at `dir`, which must hold
-/// a marker and be in the home folder.
+/// Points this machine at the Link folder now at `dir`, which must be in
+/// the home folder: a person naming a folder makes it theirs, so one
+/// with no marker is marked.
 pub fn point_at(dir: &Path) -> anyhow::Result<PathBuf> {
     point_in(&link_files::try_home_dir()?, &try_installation_dir()?, dir)
 }
@@ -355,20 +371,17 @@ fn point_in(home: &Path, machine: &Path, dir: &Path) -> anyhow::Result<PathBuf> 
     let dir = dir
         .canonicalize()
         .within(format!("finding {}", dir.display()))?;
-    // Read with its error kept: a folder on the way others may write is
-    // refused as untrusted, never taken for a missing marker.
-    let id = link_files::layout::read_marker(&dir)?
-        .map(|marker| marker.id)
-        .within(format!(
-            "{} isn't a Link folder: it has no {}",
-            dir.display(),
-            Home::Marker.relative()
-        ))?;
     anyhow::ensure!(
         dir.starts_with(home),
         "{} isn't in your home folder",
         dir.display()
     );
+    // Read with its error kept: a folder on the way others may write is
+    // refused as untrusted, never taken for a missing marker.
+    let id = match link_files::layout::read_marker(&dir)? {
+        Some(marker) => marker.id,
+        None => mark(&dir)?,
+    };
     let mut settings = Settings::load_at(machine, &dir)?;
     map::set(home, machine, Entry::Link, &dir)?;
     settings.id = Some(id);
@@ -384,7 +397,7 @@ pub fn make_new() -> anyhow::Result<PathBuf> {
 
 fn make_new_in(home: &Path, machine: &Path) -> anyhow::Result<PathBuf> {
     let dir = Folder::Home.default_in(home);
-    if dir.exists() && !only_empty_safe(&dir)? {
+    if dir.exists() && !fresh(&dir)? {
         return Err(link_format::refused(anyhow!(
             "{} is there already: point Link at it with lnk location set link {}",
             dir.display(),
@@ -403,12 +416,13 @@ fn make_new_in(home: &Path, machine: &Path) -> anyhow::Result<PathBuf> {
     Ok(dir)
 }
 
-/// Preparing a run can create the Safe. That empty protective skeleton
-/// is still a new Link folder; other existing contents are never adopted.
-fn only_empty_safe(dir: &Path) -> anyhow::Result<bool> {
+/// Whether folder `dir` holds nothing of anyone's: it's empty, or holds
+/// only the empty Safe that preparing a run makes. Other contents are
+/// never adopted without a person naming the folder.
+fn fresh(dir: &Path) -> anyhow::Result<bool> {
     let mut entries = std::fs::read_dir(dir)?;
     let Some(entry) = entries.next().transpose()? else {
-        return Ok(false);
+        return Ok(true);
     };
     Ok(entry.file_name() == LAYOUT.boundaries.home_safe.as_str()
         && entry.file_type()?.is_dir()

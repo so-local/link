@@ -10,16 +10,53 @@ and look up terms in the [Developer Glossary](../architecture/glossary.md).
 ## Run a Development Agent
 
 Start with Rust and the platform prerequisites in
-[Development Environment](setup/agents.md). Build the CLI, then let its
-agents selection build the required parts from the same checkout.
-Clone `https://github.com/so-local/link` and run `cargo build -p link-cli` in the checkout. Then `./target/debug/lnk up agents`, `./target/debug/lnk agent start` and `./target/debug/lnk agent chat` start a development agent, its first start asking for a model and configuration.
+[Development Environment](setup/agents.md). Clone the repository, install
+the CLI from your checkout, then let it build the required parts from
+the same checkout.
+
+```sh
+git clone https://github.com/so-local/link
+cd link
+```
+
+Install a development `lnk` from the checkout. It goes on your PATH,
+normally in `~/.cargo/bin`, so typing `lnk` runs your checkout's build.
+[Cargo (from Source)](setup/install.md#cargo-from-source) explains this
+install, and [Install `lnk`](setup/install.md) compares it with a
+release and a build you run from `target/debug`.
+
+```sh
+cargo install --locked --force --path core/cli --bin=lnk --target-dir target
+```
+
+Confirm that `lnk` runs. If it reports another version, a second install
+comes first on your PATH, and [Troubleshooting](troubleshooting.md) says
+how to pick one.
+
+```sh
+lnk --version
+```
+
+Then build the agents selection from the checkout, and start and chat
+with a development agent. Its first start asks for a model and
+configuration.
+
+```sh
+lnk up agents
+lnk agent start
+lnk agent chat
+```
 
 ### Update the Development Installation
 
 Rebuild the CLI after source changes, then refresh the installed parts.
 This reuses Cargo's build output and leaves missing parts uninstalled.
 [Source Installation](setup/install.md#refresh-installed-modules) explains
-selection, failure handling and how source installs differ from release installs. Run `cargo build -p link-cli`, then `./target/debug/lnk up --source . --stale`.
+selection, failure handling and how source installs differ from release installs.
+
+```sh
+lnk up --source . --stale
+```
 
 ## Check a Change
 
@@ -41,7 +78,12 @@ provides the shared fixtures and process helpers.
 [Link Bundle](../../../modules/tooling/bundle/docs/tooling/bundle/README.md)
 turns a committed checkout into a signed, installable folder. Start with
 the prerequisites, then choose a development, staging or production
-bundle. Bundle's documentation covers target selection, signing and installation. Run `./target/debug/lnk bundle list`, then `./target/debug/lnk bundle create devbox`.
+bundle. Bundle's documentation covers target selection, signing and installation.
+
+```sh
+lnk bundle list
+lnk bundle create devbox
+```
 
 ## Continuous Integration
 

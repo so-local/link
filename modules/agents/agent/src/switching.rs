@@ -279,13 +279,15 @@ pub(crate) fn arriving(agent: &Settings, to: (&str, &Adapter)) -> anyhow::Result
 /// the conversations [`arriving`] found, imported over ASP, its hub
 /// keeping each as its thread so each chat follows it; what it took and
 /// couldn't, said. Their mark goes only once every import is acknowledged.
+/// Whether it was: one that wasn't blocks messages until the switch is
+/// tried again.
 pub(crate) fn carry_in(
     notes: Notes,
     agent: &Settings,
     name: &str,
     mut arriving: Arriving,
     before: Option<link_secretive::Secret>,
-) {
+) -> bool {
     let (state, count) = (&arriving.state, arriving.count);
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -293,9 +295,10 @@ pub(crate) fn carry_in(
     {
         Ok(runtime) => runtime,
         Err(err) => {
-            return notes.note(Sentence::adopt(&format!(
+            notes.note(Sentence::adopt(&format!(
                 "Conversations from elsewhere can't be taken in: {err:#}."
             )));
+            return false;
         }
     };
     let mut window = Window::default();
@@ -356,12 +359,16 @@ pub(crate) fn carry_in(
                     not.kind, not.reason
                 )));
             }
+            true
         }
-        Err(err) => notes.note(Sentence::adopt(&format!(
-            "{count} conversations from elsewhere didn't reach {name} ({err:#}): they stay in the \
-             folder of {}. Messages remain blocked until you retry the switch to {name}.",
-            agent.name
-        ))),
+        Err(err) => {
+            notes.note(Sentence::adopt(&format!(
+                "{count} conversations from elsewhere didn't reach {name} ({err:#}): they stay in \
+                 the folder of {}.",
+                agent.name
+            )));
+            false
+        }
     }
 }
 

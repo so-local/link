@@ -220,6 +220,31 @@ mod tests {
         );
     }
 
+    /// A background command the sandbox refused a toolchain's program in
+    /// ends naming the owner's grant, as a call that waits for it does.
+    #[test]
+    fn an_ending_names_a_refused_toolchains_grant() {
+        let files = link_test_kit::TempDir::new("run-ending-refused");
+        let mut output = Output::create(&files, "c3", 4096).unwrap();
+        output
+            .push(
+                b"/usr/bin/sh: 1: cargo: Permission denied\n  lnk sandbox: refused /usr/local/bin/cargo: \
+                  grant its toolchain, rust (--commands.toolchains rust), or add it to [commands] allow.\n",
+            )
+            .unwrap();
+        let mut record = record_in(&files, "c3", 4096);
+        record.output_file = output.file_id();
+        record.exit = Some(126);
+        let ending = record.ending();
+        assert!(
+            ending.contains(
+                "cargo is the rust toolchain's, which this sandbox doesn't grant: your owner \
+                 grants it with lnk agent permission add --commands.toolchains rust"
+            ),
+            "{ending}"
+        );
+    }
+
     /// Past its most, the newest half is kept, copied a piece at a time:
     /// what's left is the output's end, after what was dropped.
     #[test]

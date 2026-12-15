@@ -22,15 +22,16 @@ pointer to `lnk mod list`; inspecting a module installs nothing.
 ## What Each Choice Installs
 
 Picking a part installs only its modules and what they need, and a few
-more come when you use them. The agents choice's tools are `code-tool`,
-`file-tool`, `run-tool` and `scheduler-tool`, and it needs `sandbox`,
-`mcp` and `manual`.
+more come when you use them. The agents choice installs `agent`,
+`harness`, `file-tool`, and `scheduler-tool`, the tools Link Up uses,
+and `manual`, these docs readable offline. It needs `sandbox` and
+`model`. Another tool comes when you add it,
+such as [`lnk agent tool add code`](../../../modules/agents/agent/docs/agents/README.md#tools).
 
 | You pick | Modules | `lnk` groups |
 |---|---|---|
-| [agents](../../../modules/agents/agent/docs/agents/README.md) | `agent`, `harness`, their tools and needs | `agent`, `sandbox`, `mcp`, `manual` |
+| [agents](../../../modules/agents/agent/docs/agents/README.md) | `agent`, `harness`, two tools, `manual`, and their needs | `agent`, `sandbox`, `model`, `manual` |
 | [boxes](../../../modules/compute/box/docs/services/boxes/README.md) | `box`, `cloud` | `box`, `cloud` |
-| [documentation](../../../modules/tooling/manual/docs/tooling/manual/README.md) | `manual` | `manual` (short `man`) |
 | [models](../../../modules/agents/agent/docs/agents/models/agent/README.md) | `model` | `model` |
 | [storage](../../../modules/storage/storage/docs/services/storage/README.md) | `storage` | `storage` |
 
@@ -104,8 +105,8 @@ command of a module whose companions you don't have asks once in a
 terminal; a no is kept
 in `~/.lnk/safe/link/modules/offers.toml` and not asked again, and `lnk mod
 add` adds one later. Without a terminal it says once what adds them.
-Link Harness's scheduler, run, file and code tools are in the agents
-choice beside it, so they come with it.
+Link Harness's file and scheduler tools are in the agents choice beside
+it, so they come with it.
 
 ### A Feature That Needs Another Module
 
@@ -289,17 +290,18 @@ installed with Homebrew and to use `brew` to change it: `brew upgrade lnk` upgra
 
 ## Uninstall
 
-`lnk uninstall` has each module stop and remove the background services
-it runs, such as your agents and your environments' services, and
-removes `lnk` and its modules. Each agent stops as [`lnk agent stop`](../../../modules/agents/agent/docs/agents/harnesses/use/README.md#one-running-in-a-terminal) stops
-it, with its sandbox, its bridges and its tools' servers. Everything Link kept stays
-unless you pick it, so installing again picks it up.
+`lnk uninstall` removes everything Local Link put on your machine, but
+the parts you name to keep. Each module first stops the background
+services it runs, such as your agents and your environments' services,
+and each agent stops as [`lnk agent stop`](../../../modules/agents/agent/docs/agents/harnesses/use/README.md#one-running-in-a-terminal) stops
+it, with its sandbox, its bridges and its tools' servers. Then `lnk`, its
+modules, `~/.lnk`, `~/Link`, Link's Keychain items and Link's runtime
+folder go. In a terminal, `lnk uninstall` asks whether to keep each part.
 
 ```sh
 lnk uninstall
 lnk uninstall --yes
-lnk uninstall --yes --delete agents
-lnk uninstall --yes --all
+lnk uninstall --yes --keep agents
 ```
 
 ### What Each Part Takes
@@ -313,26 +315,29 @@ passwords; `clouds`, cloud keys and Link's SSH key and authority for your boxes;
 and `rest`, everything else in `~/.lnk` and
 `~/Link`.
 
-### Remove Everything
+### Keep a Part
 
-`--all` picks every part, then removes `~/.lnk`, `~/Link` and Link's
-runtime folder whole: its sockets and locks, `lnk` in `$XDG_RUNTIME_DIR`,
-else `/tmp/lnk-run-<uid>`. No file of Local Link's is left in any of them.
+`--keep` names a part to keep, and the uninstall lists each path it
+keeps. Installing again picks up every part you kept. With no part kept,
+`~/.lnk`, `~/Link` and Link's runtime folder go whole, so no file of
+Local Link's is left in any of them. The runtime folder holds Link's
+sockets and locks: `lnk` in `$XDG_RUNTIME_DIR`, else `/tmp/lnk-run-<uid>`.
 
-### Before You Pick a Part
+### Before You Uninstall
 
-Move an agent you want to keep to another machine first with [`lnk agent move`](../../../modules/agents/agent/docs/agents/move/README.md#move-your-agent-to-the-cloud), because `agents`
-deletes its memory and conversations. `drive` deletes files you
-never pushed to a cloud, and `buckets` deletes the only copy of
-encrypted buckets' passwords. `clouds` leaves your boxes running, and
-billing. `rest` takes folders you made in `~/Link` too. On a Mac, each
-part's Keychain items go with it.
+Move an agent you want to keep to another machine first with [`lnk agent move`](../../../modules/agents/agent/docs/agents/move/README.md#move-your-agent-to-the-cloud), or keep
+`agents`, because the uninstall deletes its memory and conversations.
+Keep `drive` for files you never pushed to a cloud, and keep `buckets`
+for the only copy of encrypted buckets' passwords. Deleting `clouds`
+leaves your boxes running, and billing. `rest` takes folders you made in
+`~/Link` too. On a Mac, each part's Keychain items go with it.
 
 ### Installed Another Way
 
 Installed with Homebrew, it prints the command that removes the programs.
-Installed with cargo, it prints `cargo uninstall` with the crates cargo
-installed them from, and deletes any it doesn't track.
+Installed with cargo, it runs `cargo uninstall` with the crates cargo
+installed them from, and deletes any it doesn't track. When cargo fails, it
+says why and prints the command to run.
 
 ### What Stays
 
@@ -352,16 +357,16 @@ gone.
 
 #### What Root Keeps
 
-The keeper goes only once it keeps no one's secrets, so pick the
-secrets part to remove it with yours. The worker launcher keeps its
+The keeper goes only once it keeps no one's secrets, so it goes with
+yours unless you keep the secrets part. The worker launcher keeps its
 worker ID counter in Link Safe's system part, so no ID is ever given
 twice.
 
 #### Checking It's All Gone
 
 [Checking a Clean Removal](../reference/locations.md#checking-a-clean-removal)
-lists every place to look. Installing again picks up everything you
-kept, the same installation included, unless you picked `rest`.
+lists every place to look. Installing again picks up the parts you
+kept, the same installation included when you kept `rest`.
 
 ## Get Help
 

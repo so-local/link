@@ -99,12 +99,12 @@ fn fields_line_up_and_bold_only_the_key() {
     );
     assert_eq!(
         pipe,
-        "  Name     main\n  Model    qwen3:8b on Ollama\n  Harness  hermes\n"
+        "Name     main\nModel    qwen3:8b on Ollama\nHarness  hermes\n"
     );
     assert_eq!(
         term,
         format!(
-            "  Name     main\n  Model    {}\n  Harness  hermes\n",
+            "Name     main\nModel    {}\nHarness  hermes\n",
             bold("qwen3:8b on Ollama")
         )
     );
@@ -138,12 +138,12 @@ fn a_table_colors_only_its_states() {
     let (pipe, term, json) = shown(agents());
     assert_eq!(
         pipe,
-        "  NAME  STATE      SIZE\n  main  running    4 GB\n  work  failed   512 MB\n"
+        "NAME  STATE      SIZE\nmain  running    4 GB\nwork  failed   512 MB\n"
     );
     assert_eq!(
         term,
         format!(
-            "  NAME  STATE      SIZE\n  main  {}    4 GB\n  work  {}   512 MB\n",
+            "NAME  STATE      SIZE\nmain  {}    4 GB\nwork  {}   512 MB\n",
             tone(32, "running"),
             tone(31, "failed")
         )
@@ -163,7 +163,7 @@ fn a_table_colors_only_its_states() {
 fn an_empty_table_says_what_is_missing() {
     let t = Table::new(["Name"], sentence!("No agents yet."));
     let (pipe, term, json) = shown(t);
-    assert_eq!(pipe, "  No agents yet.\n");
+    assert_eq!(pipe, "No agents yet.\n");
     assert_eq!(term, pipe);
     assert_eq!(json["table"]["empty"], "No agents yet.");
 }
@@ -182,7 +182,7 @@ fn a_table_wider_than_its_terminal_keeps_every_value_as_fields() {
     let shown = render::block(&t.clone().into(), &ctx);
     assert_eq!(
         shown,
-        "  Name   web\n  About  Reads pages on the open web, and follows the links\n         it finds there\n"
+        "Name   web\nAbout  Reads pages on the open web, and follows the links it\n       finds there\n"
     );
     assert!(render::block(&t.into(), &plain()).ends_with("the links it finds there\n"));
 }
@@ -226,10 +226,7 @@ fn a_tree_draws_its_branches() {
             .child(Node::new(["b.jpg"])),
     );
     let (pipe, term, json) = shown(tree);
-    assert_eq!(
-        pipe,
-        "  photos/\n  \u{251c}\u{2500}\u{2500} 2026/\n  \u{2502}   \u{2514}\u{2500}\u{2500} a.jpg\n  \u{2514}\u{2500}\u{2500} b.jpg\n"
-    );
+    assert_eq!(pipe, "photos/\n├── 2026/\n│   └── a.jpg\n└── b.jpg\n");
     assert_eq!(term, pipe);
     assert_eq!(json["tree"]["roots"][0]["children"][1]["cells"][0], "b.jpg");
 }
@@ -239,9 +236,9 @@ fn text_wraps_on_a_terminal_and_never_in_a_pipe() {
     let words = "Each agent runs in its own sandbox, which lets it read and write only \
                  its own folder and reach only the hosts its spec allows.";
     let (pipe, term, json) = shown(Prose::from(words));
-    assert_eq!(pipe, format!("  {words}\n"));
+    assert_eq!(pipe, format!("{words}\n"));
     assert!(term.lines().all(|l| l.chars().count() <= 80));
-    assert!(term.lines().skip(1).all(|l| l.starts_with("  ")));
+    assert!(term.lines().all(|l| !l.starts_with(' ')));
     assert_eq!(json["text"], words);
 }
 
@@ -249,8 +246,8 @@ fn text_wraps_on_a_terminal_and_never_in_a_pipe() {
 fn a_section_bolds_its_heading_over_its_blocks() {
     let s = Section::new("Tools").with(Fields::new().row("web", "allowed"));
     let (pipe, term, json) = shown(s);
-    assert_eq!(pipe, "  Tools\n    web  allowed\n");
-    assert_eq!(term, format!("  {}\n    web  allowed\n", bold("Tools")));
+    assert_eq!(pipe, "Tools\n  web  allowed\n");
+    assert_eq!(term, format!("{}\n  web  allowed\n", bold("Tools")));
     assert_eq!(json["section"]["heading"], "Tools");
 }
 
@@ -258,10 +255,7 @@ fn a_section_bolds_its_heading_over_its_blocks() {
 fn a_tail_indents_another_programs_lines() {
     let t = Tail::last("first\n\nlast line\n", 5).log("/home/me/.lnk/logs/main.log");
     let (pipe, term, json) = shown(t);
-    assert_eq!(
-        pipe,
-        "    first\n    last line\n  Its log: ~/.lnk/logs/main.log\n"
-    );
+    assert_eq!(pipe, "first\nlast line\nIts log: ~/.lnk/logs/main.log\n");
     assert_eq!(term, pipe);
     assert_eq!(json["tail"]["log"], "/home/me/.lnk/logs/main.log");
 }
@@ -281,13 +275,12 @@ fn next_bolds_its_commands_and_lines_up_their_whys() {
     let (pipe, term, json) = shown(next());
     assert_eq!(
         pipe,
-        "  Next\n    lnk agent connect telegram   text it from your phone\n    \
-         lnk agent show               see what it's doing\n"
+        "Next\n  lnk agent connect telegram   text it from your phone\n  lnk agent show               see what it's doing\n"
     );
     assert_eq!(
         term,
         format!(
-            "  {}\n    {}   text it from your phone\n    {}               see what it's doing\n",
+            "{}\n  {}   text it from your phone\n  {}               see what it's doing\n",
             bold("Next"),
             bold("lnk agent connect telegram"),
             bold("lnk agent show")
@@ -313,11 +306,7 @@ fn a_report_has_its_why_tail_next_and_context() {
     let pipe = render::report(&r, Some(&footer), &plain());
     assert_eq!(
         pipe,
-        "\u{2717} Couldn't start main.\n  Ollama didn't answer at localhost:11434.\n\n    \
-         Error: could not connect to ollama\n\n  Next\n    lnk model show   see whether \
-         Ollama is up\n\n  lnk 0.0.2 \u{b7} linux x86_64 \u{b7} lnk agent start \u{b7} \
-         agent/src/launching.rs:88\n  Report it: lnk issue create \u{b7} everything is in \
-         ~/.lnk/data/logs/r.txt\n"
+        "✗ Couldn't start main.\n  Ollama didn't answer at localhost:11434.\n\n    Error: could not connect to ollama\n\nNext\n  lnk model show   see whether Ollama is up\n\n  lnk 0.0.2 · linux x86_64 · lnk agent start · agent/src/launching.rs:88\n  Report it: lnk issue create · everything is in ~/.lnk/data/logs/r.txt\n"
     );
     let term = render::report(&r, Some(&footer), &terminal());
     assert!(term.starts_with(&format!("\u{274c} {}\n", bold("Couldn't start main."))));
@@ -376,7 +365,7 @@ fn progress_counts_its_steps() {
 #[test]
 fn a_note_is_a_plain_line() {
     let (pipe, term, json) = shown(Note(sentence!("Tagged your box as yours in its cloud.")));
-    assert_eq!(pipe, "  Tagged your box as yours in its cloud.\n");
+    assert_eq!(pipe, "Tagged your box as yours in its cloud.\n");
     assert_eq!(term, pipe);
     assert_eq!(json["note"], "Tagged your box as yours in its cloud.");
 }
@@ -392,7 +381,7 @@ fn verbatim_lines_and_a_pairing_code() {
     assert_eq!(term, pipe);
     assert_eq!(json["verbatim"]["lines"][1]["comment"], "an interpreter");
     let (pipe, _, json) = shown(Verbatim::new().lead("Add them").line("\"git\","));
-    assert_eq!(pipe, "  Add them:\n\n  \"git\",\n");
+    assert_eq!(pipe, "Add them:\n\n  \"git\",\n");
     assert_eq!(json["verbatim"]["lead"], "Add them");
     let p = Pairing::new(
         sentence!("In the chat, mention the bot with this code."),
@@ -402,10 +391,10 @@ fn verbatim_lines_and_a_pairing_code() {
     let (pipe, term, json) = shown(p);
     assert_eq!(
         pipe,
-        "  In the chat, mention the bot with this code.\n\n    4FQ2\n\n  It expires in 10 min.\n"
+        "In the chat, mention the bot with this code.\n\n  4FQ2\n\nIt expires in 10 min.\n"
     );
     // Plain, so it copies as it is.
-    assert!(term.contains("    4FQ2\n") && !term.contains(&bold("4FQ2")));
+    assert!(term.contains("\n  4FQ2\n") && !term.contains(&bold("4FQ2")));
     assert_eq!(json["pairing"]["code"], "4FQ2");
 }
 

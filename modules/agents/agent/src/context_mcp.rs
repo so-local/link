@@ -118,11 +118,11 @@ pub(crate) fn context(agent: &Settings, action: &str, args: Value) -> anyhow::Re
                     actions,
                 });
             }
-            // Link MCP by the reads its grant opens; its other calls ask.
+            // Link MCP by its one call, which asks nothing.
             if let Some((name, _)) = crate::mcp_tool::handed(agent) {
                 namespaces.push(forms::Namespace {
                     name,
-                    actions: crate::mcp_tool::reads(agent)?,
+                    actions: vec![link_agent::constants::MCP_CALL.into()],
                 });
             }
             for name in agent.tools_of(agent.harness()) {

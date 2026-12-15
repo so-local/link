@@ -50,6 +50,16 @@ pub fn check_account(name: &str, kind: &str, is_kind: impl Fn(&str) -> bool) -> 
     Ok(())
 }
 
+/// A refusal unless `kind` may be a cloud to connect: one that only an
+/// account could be called, such as `work2`, is refused as a kind with no
+/// adapter, whose next step connects an account of that name.
+pub fn check_connect_kind(kind: &str) -> anyhow::Result<()> {
+    match link_cloud_contract::check_kind(kind) {
+        Err(_) if check_name(kind).is_ok() => Err(link_cloud_contract::unknown_kind(kind)),
+        checked => checked,
+    }
+}
+
 /// Whether `kind` is a cloud whose adapter, `lnk-<kind>`, is found here.
 pub fn adapter_found(kind: &str) -> bool {
     link_cloud_contract::check_kind(kind).is_ok() && link_core::find_module(kind).is_some()
@@ -369,6 +379,30 @@ mod tests {
             "lnk cloud connect gcp --name work"
         );
         assert_eq!(connect_again("gcp", "gcp").text(), "lnk cloud connect gcp");
+    }
+
+    /// `lnk cloud connect work2`, a name with a digit where a kind goes:
+    /// a refusal whose next step connects an account called work2, as for
+    /// any kind with no adapter.
+    #[test]
+    fn a_name_where_a_kind_goes_is_refused_naming_the_name_flag() {
+        let err = check_connect_kind("qa-no-cloud-adapter-33223").unwrap_err();
+        assert!(
+            err.chain().any(|c| c.is::<link_format::Refused>()),
+            "{err:#}"
+        );
+        let said = err.to_string();
+        assert!(
+            said.contains("lnk cloud connect aws --name qa-no-cloud-adapter-33223"),
+            "{said}"
+        );
+        let err = check_connect_kind("My Cloud").unwrap_err();
+        assert!(
+            err.chain().any(|c| c.is::<link_format::Refused>()),
+            "{err:#}"
+        );
+        assert!(!err.to_string().contains("--name"), "{err:#}");
+        check_connect_kind("aws").unwrap();
     }
 
     use std::collections::BTreeMap;

@@ -189,17 +189,18 @@ pub fn host_key(line: &str) -> Option<String> {
     base64.then(|| format!("{kind} {key}"))
 }
 
-/// An error unless `kind` can name a cloud's adapter (`lnk-<kind>`):
-/// lowercase letters and dashes, starting with a letter, at most 63.
+/// A refusal unless `kind` can name a cloud's adapter (`lnk-<kind>`):
+/// lowercase letters and dashes, starting with a letter, at most 63. A
+/// person's typo, never a fault to report.
 pub fn check_kind(kind: &str) -> anyhow::Result<()> {
     let plain = kind.len() <= 63
         && kind.starts_with(|c: char| c.is_ascii_lowercase())
         && kind.bytes().all(|b| b.is_ascii_lowercase() || b == b'-');
     if !plain {
-        bail!(
+        return Err(link_format::refused(anyhow::anyhow!(
             "{:?} isn't a cloud: lowercase letters and dashes, as its adapter lnk-<cloud> is named",
             link_format::clean(kind)
-        );
+        )));
     }
     Ok(())
 }
@@ -207,6 +208,20 @@ pub fn check_kind(kind: &str) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A kind no adapter can have is a person's typo: a refusal, never
+    /// a fault offering `lnk issue create`.
+    #[test]
+    fn a_kind_no_adapter_can_have_is_refused() {
+        for kind in ["Work", "work2", "my cloud", ""] {
+            let err = check_kind(kind).unwrap_err();
+            assert!(
+                err.chain().any(|c| c.is::<link_format::Refused>()),
+                "{kind}: {err:#}"
+            );
+        }
+        check_kind("aws").unwrap();
+    }
 
     const KEY: &str = "AAAAC3NzaC1lZDI1NTE5AAAAIGx1pZlbXq0WyU1b4v5r0Ke+ZtrQ2mX5d9J8lJk3aB7c";
 

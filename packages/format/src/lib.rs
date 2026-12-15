@@ -46,7 +46,7 @@ pub use block::*;
 pub use command::{Command, Word};
 pub use out::{
     Activity, Answer, Bar, Captured, Done, HAND_UP, HandOver, INNER, Live, Notes, OnStop, Out,
-    Question, Steps, select_json, set_invocation,
+    Question, Steps, hand_over, select_json, set_invocation,
 };
 pub use record::Record;
 pub use report::{
@@ -150,7 +150,7 @@ pub fn aside(block: impl Into<Block>) {
 }
 
 fn aside_to(to: &mut impl std::io::Write, block: &Block, ctx: &render::Ctx) {
-    let _ = to.write_all(render::block(block, ctx).as_bytes());
+    out::lent::aside(&render::block(block, ctx), to);
     ASIDE.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 

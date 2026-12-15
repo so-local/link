@@ -4,7 +4,7 @@
 
 Anyone can make an agent, and anyone can share one. Local Link's readymade agents are where you start: import one, make it yours, and share what you make.
 
-- [Start Me](start-me.md)
+- [Link Up](link-up.md)
 - [Vibe Coder](vibe-coder.md)
 - [Web Researcher](researcher.md)
 - [Fitness Coach](fitness-coach.md)
@@ -17,10 +17,10 @@ Anyone can make an agent, and anyone can share one. Local Link's readymade agent
 
 ## Choose an Agent
 
-**Pick the agent whose job is the one you want done.** To learn what
-Local Link can do, ask [Start Me](start-me.md), which your first
+**Pick the agent whose job is the one you want done.** To have Local Link
+do anything for you, ask [Link Up](link-up.md), which your first
 [`lnk agent start`](../../../../modules/agents/agent/docs/agents/README.md#start-your-agent)
-creates and which recommends an agent for your job. To have a change
+creates and which creates the agent for your job. To have a change
 made in a repository, use [Vibe Coder](vibe-coder.md). To answer a question from
 many sources, use [Web Researcher](researcher.md). To test the sandbox
 yourself, use [Hacker](hacker.md), which tries to escape it.
@@ -51,7 +51,7 @@ Chromium, Google Chrome, Microsoft Edge, or Brave.
 
 | Agent | Name | Needs | Tools | Programs |
 |---|---|---|---|---|
-| Start Me | `start-me` | Anthropic key | file, scheduler, and Link MCP | none |
+| Link Up | `link-up` | Anthropic key | file, scheduler, and Link MCP | none |
 | Vibe Coder | `vibe-coder` | Anthropic key, toolchains, and browser | run, file, scheduler, code, Link MCP, browser, and desktop | its toolchains, Git included |
 | Web Researcher | `researcher` | Anthropic key and search key | file, scheduler, and web | none |
 | Fitness Coach | `fitness-coach` | Anthropic key | file and scheduler | none |
@@ -252,9 +252,9 @@ face, a letter, or another company's logo, on a square of the agent's
 one color, a hue no other agent uses. The object is white, with details
 and a soft shadow at 45% opacity in a much darker shade of that color,
 and sunflower yellow, `#F5BF2B`, marks its one most important detail.
-Shapes are flat, with rounded corners and no gradients. Start Me alone
+Shapes are flat, with rounded corners and no gradients. Link Up alone
 draws the sunflower, Local Link's own mark, from the
-[flowers package](../../../../web/packages/flowers/browser/README.md#start-mes-picture).
+[flowers package](../../../../web/packages/flowers/browser/README.md#link-ups-picture).
 
 #### Picture File
 
@@ -340,7 +340,7 @@ name any it misses.
 
 ## Docs
 
-- [Start Me](start-me.md): Start Me is your first agent: ask what Local Link can do, and Start Me answers from Local Link's manual with the command to type
+- [Link Up](link-up.md): Link Up is your first agent, the Link agent: ask it for anything Local Link can do, and Link Up does it for you
 - [Vibe Coder](vibe-coder.md): Vibe Coder is a readymade coding agent that explores, plans, tests, reviews, and commits its own changes in one repository
 - [Web Researcher](researcher.md): Web Researcher is a readymade research agent that searches the web, reads its sources, and writes a cited report into its files folder
 - [Fitness Coach](fitness-coach.md): Fitness Coach is a readymade personal coach for running, cycling, swimming, lifting, team sports, and everyday eating

@@ -433,3 +433,58 @@ fn a_conversation_held_without_a_chat_comes_in_as_the_owners_link_chat() {
     let hub = format!("link:hermes-{}", &digest[..57]);
     assert_eq!(ids(coming), ["link:main", hub.as_str()]);
 }
+
+/// A native session Link took in as its Link chat comes again from the
+/// harness that first held it, beside Link's own copy, on a switch to a
+/// third harness (Link, Hermes, Link, then OpenClaw): one chat, never
+/// the same chat twice, which the destination refuses as a repeated
+/// routing identity and blocks every message after the switch
+/// (`harness/delete/readme-remaining/chain`). A version that parted
+/// from the other is kept beside it.
+#[test]
+fn a_native_session_and_its_link_chat_come_as_one() {
+    let digest = "cd".repeat(32);
+    let chat = format!("link:hermes-{}", &digest[..57]);
+    let session = |id: &str, harness: &str, texts: &[&str]| Session {
+        harness: Some(harness.into()),
+        ..Session::of_messages(
+            id.to_string().into(),
+            None,
+            &texts.iter().map(|t| said(By::User, t)).collect::<Vec<_>>(),
+        )
+    };
+    let ids = |coming: &asp::State| -> Vec<String> {
+        coming
+            .sessions
+            .iter()
+            .flatten()
+            .map(|s| s.session_id.0.to_string())
+            .collect()
+    };
+    let native = format!("native:hermes:{digest}");
+    let mut coming = asp::State {
+        sessions: Some(vec![
+            session("link:main", "link", &["remember", "again"]),
+            session(&chat, "link", &["hello", "and more"]),
+            session(&native, "hermes", &["hello"]),
+        ]),
+        ..asp::State::default()
+    };
+    chats(&mut coming);
+    assert_eq!(ids(&coming), ["link:main", chat.as_str()]);
+    let kept = &coming.sessions.as_ref().unwrap()[1];
+    assert_eq!(kept.updates.len(), 2, "the version that went on comes");
+
+    // Parted: both kept, the later beside.
+    let mut coming = asp::State {
+        sessions: Some(vec![
+            session("link:main", "link", &["remember"]),
+            session(&chat, "link", &["hello", "on link"]),
+            session(&native, "hermes", &["hello", "on hermes"]),
+        ]),
+        ..asp::State::default()
+    };
+    chats(&mut coming);
+    let beside = format!("{chat}~hermes");
+    assert_eq!(ids(&coming), ["link:main", chat.as_str(), beside.as_str()]);
+}

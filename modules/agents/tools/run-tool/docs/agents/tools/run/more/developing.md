@@ -6,7 +6,12 @@ agent's shell commands, each call in a sandbox of its own. How to use it:
 
 ## Build and test
 
-From the repository root, run `cargo build -p link-run-tool`, then `cargo test -p link-run-tool`.
+From the repository root, run:
+
+```sh
+cargo build -p link-run-tool
+cargo test -p link-run-tool
+```
 
 ## How it's put together
 

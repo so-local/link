@@ -330,10 +330,16 @@ pub fn ask_with(
         .ok();
     let desktop = link_sandbox_route::desktop::only_desktop(desktop);
     let presence = store.active_routes(&format!("sandbox:{}", proposal.sandbox))?;
+    // Its agent's owner can answer: on the chats its bridge asks on
+    // (`agent:`), or in a turn a person started and waits on, such as
+    // `lnk agent chat send` (`turn:`), whose questions `lnk agent question
+    // list` answers.
     let agent_present = proposal.agent.as_ref().is_some_and(|a| {
-        store
-            .active_routes(&format!("agent:{a}"))
-            .is_ok_and(|r| !r.is_empty())
+        ["agent", "turn"].iter().any(|kind| {
+            store
+                .active_routes(&format!("{kind}:{a}"))
+                .is_ok_and(|r| !r.is_empty())
+        })
     });
     let cancelled = AtomicBool::new(false);
     let snapshot = if waits == Waits::IfAnswered && presence.is_empty() && !agent_present {

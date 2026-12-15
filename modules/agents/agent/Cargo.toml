@@ -27,6 +27,8 @@ axum.workspace = true
 clap.workspace = true
 libc.workspace = true
 reqwest = { workspace = true, features = ["json", "query", "rustls-no-provider"] }
+# The chat's prompt: its line edited, and earlier messages recalled.
+rustyline.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

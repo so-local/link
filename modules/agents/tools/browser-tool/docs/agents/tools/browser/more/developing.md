@@ -142,7 +142,12 @@ of its own, so asking first lets the proxy stop Chromium before it ends.
 
 ## Build and test
 
-From the repository root, run `cargo build -p link-browser-tool`, then `cargo test -p link-browser-tool --test browser`.
+From the repository root, run:
+
+```sh
+cargo build -p link-browser-tool
+cargo test -p link-browser-tool --test browser
+```
 
 ### `tests/browser.rs`
 

@@ -521,13 +521,13 @@ mod tests {
     /// stopped agent isn't.
     #[test]
     fn a_running_agent_is_named_with_its_restart() {
-        let names = ["start-me".to_string(), "idle".to_string()];
+        let names = ["link-up".to_string(), "idle".to_string()];
         let running = running(&names, &[true, false]);
         assert_eq!(
             running,
             [link_core::uninstall::Running {
-                what: "Your agent start-me".into(),
-                restart: ["agent", "restart", "--agent", "start-me"]
+                what: "Your agent link-up".into(),
+                restart: ["agent", "restart", "--agent", "link-up"]
                     .map(Into::into)
                     .to_vec(),
             }]

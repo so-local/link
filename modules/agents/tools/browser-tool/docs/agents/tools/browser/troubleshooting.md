@@ -62,12 +62,16 @@ does not depend on host configuration scripts outside the sandbox.
 
 ### Find the denied resource
 
-After a failed attempt, run [`lnk agent log show`](../../../../../../agent/docs/agents/start/log/README.md#read-the-log). Tool failures include the
+After a failed attempt, [read the log](../../../../../../agent/docs/agents/start/log/README.md#read-the-log). Tool failures include the
 tool name, chat and error. If Chrome's dialog remains, its report's
 `Termination Reason` and framework path help identify the denial. Share
 those diagnostics without tokens or passwords. The browser's resource
 permissions belong to its module, so granting the agent your whole home
 is unnecessary.
+
+```sh
+lnk agent log show
+```
 
 ## "can't be kept to a route"
 

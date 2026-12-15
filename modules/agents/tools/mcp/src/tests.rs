@@ -2,73 +2,79 @@ use super::*;
 
 #[tokio::test]
 async fn protocol_errors_are_distinct_from_command_errors_and_notifications_have_no_reply() {
-    let catalog = Catalog::new([], Some("main".into())).unwrap();
-    assert_eq!(catalog.answer("{").await.unwrap()["error"]["code"], -32700);
-    assert_eq!(catalog.answer("[]").await.unwrap()["error"]["code"], -32600);
+    assert_eq!(answer("{").await.unwrap()["error"]["code"], -32700);
+    assert_eq!(answer("[]").await.unwrap()["error"]["code"], -32600);
     assert!(
-        catalog
-            .answer(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+        answer(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
             .await
             .is_none()
     );
     for request in [
-        json!({"jsonrpc":"2.0","id":[],"method":"tools/call","params":{"name":"manual"}}),
+        json!({"jsonrpc":"2.0","id":[],"method":"tools/call","params":{"name":"lnk"}}),
         json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":[]}),
     ] {
         assert_eq!(
-            catalog.answer(&request.to_string()).await.unwrap()["error"]["code"],
+            answer(&request.to_string()).await.unwrap()["error"]["code"],
             -32600
         );
     }
-    for name in [
-        "agent__allow",
-        "agent__tool__add",
-        "login",
-        "secret__get",
-        "unknown",
+    for params in [
+        json!({"name":"agent__list","arguments":{"command":"agent list"}}),
+        json!({"name":"lnk","arguments":{}}),
+        json!({"name":"lnk","arguments":{"command":"agent list","stdin":3}}),
+        json!({"name":"lnk","arguments":{"command":"agent 'list"}}),
+        json!({"name":"lnk","arguments":{"command":"lnk"}}),
     ] {
-        let message = json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":name,"arguments":{}}});
+        let message = json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":params});
         assert_eq!(
-            catalog.answer(&message.to_string()).await.unwrap()["error"]["code"],
-            -32602
+            answer(&message.to_string()).await.unwrap()["error"]["code"],
+            -32602,
+            "{params}"
         );
     }
-    let answer = catalog.answer(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#).await.unwrap();
-    assert!(
-        answer["result"]["instructions"]
-            .as_str()
-            .unwrap()
-            .contains("not necessarily enabled")
+}
+
+#[tokio::test]
+async fn the_server_offers_one_function_named_lnk() {
+    let listed = answer(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+        .await
+        .unwrap();
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0]["name"], "lnk");
+    assert_eq!(tools[0]["inputSchema"]["required"], json!(["command"]));
+}
+
+#[test]
+fn a_command_line_splits_as_a_shell_splits_words_with_no_shell() {
+    assert_eq!(
+        words(r#"lnk agent create "my helper" --from vibe-coder"#).unwrap(),
+        ["agent", "create", "my helper", "--from", "vibe-coder"]
     );
+    assert_eq!(
+        words("agent list; rm -rf ~").unwrap(),
+        ["agent", "list;", "rm", "-rf", "~"]
+    );
+    assert!(words("  ").is_err());
 }
 
 #[test]
-fn permission_and_credential_commands_are_absent_from_the_shipped_tools() {
-    let actions =
-        link_component::actions::parse(include_str!("../../../agent/actions.toml")).unwrap();
-    let commands = link_component::actions::commands(&actions);
-    for forbidden in [
-        "agent permission add",
-        "agent permission remove",
-        "agent tool add",
-        "agent tool remove",
-        "agent harness-permission add",
-    ] {
-        assert!(commands[forbidden].tool.is_none(), "{forbidden}");
-    }
-    assert!(commands["agent tool list"].tool.as_ref().unwrap().read_only);
+fn an_answer_holds_what_the_command_printed_and_marks_a_failure() {
+    let ok = content("listed\n", "", Some(0));
+    assert_eq!(ok["isError"], false);
+    assert_eq!(ok["content"][0]["text"], "listed\n");
+    let failed = content("", "no agent named x\n", Some(2));
+    assert_eq!(failed["isError"], true);
+    assert_eq!(
+        failed["content"][0]["text"],
+        "no agent named x\n(exit status 2)"
+    );
+    assert_eq!(content("", "", None)["isError"], true);
 }
 
 #[test]
-fn transport_settings_have_positive_bounds_and_a_protocol() {
-    assert!(SETTINGS.message_max > 0 && SETTINGS.stderr_max > 0 && SETTINGS.calls > 0);
-    assert!(!SETTINGS.protocol_version.is_empty() && !SETTINGS.instructions.is_empty());
-}
-
-#[test]
-fn list_outputs_keep_their_value_in_a_valid_mcp_structured_object() {
-    let result = content("[1,2]\n".into(), true).unwrap();
-    assert_eq!(result["structuredContent"], json!({"result":[1,2]}));
-    assert_eq!(result["content"][0]["text"], "[1,2]\n");
-    assert!(content("not JSON".into(), true).is_err());
+fn settings_have_positive_bounds_a_protocol_and_a_short_tool() {
+    assert!(SETTINGS.message_max > 0 && SETTINGS.answer_max > 0 && SETTINGS.calls > 0);
+    assert!(SETTINGS.time_ms > 0 && !SETTINGS.protocol_version.is_empty());
+    assert!(!SETTINGS.instructions.is_empty());
 }

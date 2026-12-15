@@ -77,9 +77,14 @@ each folder's plain files and folders sorted by name. Every entry has
 mode 644 or 755, time zero and no owner, so the same state writes the
 same archive on any machine. Each folder and file is opened by its
 folder's handle, never through a link, so a link swapped in while it's
-read isn't followed. A link, a device, a file with a second name (a hard
-link), a name that isn't UTF-8, or a path or size the reader wouldn't
-admit refuses the export, naming it.
+read isn't followed. A socket or a named pipe, where a running program
+such as a harness's store is reached, holds nothing and is left out.
+
+### What Refuses an Export
+
+A link, a device, a file with a second name (a hard link), a name that
+isn't UTF-8, or a path or size the reader wouldn't admit refuses the
+export, naming it.
 
 ### Exporting
 

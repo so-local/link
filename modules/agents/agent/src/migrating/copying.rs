@@ -88,46 +88,90 @@ fn copy(from: &Path, to: &Path, leaving: &[PathBuf]) -> anyhow::Result<()> {
     if leaving.iter().any(|l| l == from) {
         return Ok(());
     }
-    let meta = from.symlink_metadata()?;
+    let reading = || format!("reading {}", from.display());
+    // Gone since its folder was listed, as a running harness's passing
+    // files are: there's nothing of it to copy.
+    let Some(meta) = present(from.symlink_metadata()).within(reading())? else {
+        return Ok(());
+    };
     if meta.file_type().is_symlink() {
-        std::os::unix::fs::symlink(std::fs::read_link(from)?, to)?;
+        let Some(target) = present(std::fs::read_link(from)).within(reading())? else {
+            return Ok(());
+        };
+        std::os::unix::fs::symlink(target, to).within(format!("writing {}", to.display()))?;
     } else if meta.is_dir() {
+        let Some(entries) = present(std::fs::read_dir(from)).within(reading())? else {
+            return Ok(());
+        };
         std::fs::create_dir(to).within(format!("making {}", to.display()))?;
-        for entry in std::fs::read_dir(from)? {
-            let entry = entry?;
+        for entry in entries {
+            let entry = entry.within(reading())?;
             copy(&entry.path(), &to.join(entry.file_name()), leaving)?;
         }
         // After its contents, so a folder the original keeps read-only can
         // still be filled.
-        std::fs::set_permissions(to, meta.permissions())?;
+        std::fs::set_permissions(to, meta.permissions())
+            .within(format!("writing {}", to.display()))?;
     } else if meta.is_file() && is_main_database(from) {
         databases::backup(from, to).within(format!("copying {}", from.display()))?;
-        std::fs::set_permissions(to, meta.permissions())?;
+        std::fs::set_permissions(to, meta.permissions())
+            .within(format!("writing {}", to.display()))?;
     } else if meta.is_file() && !is_database(from) {
-        std::fs::copy(from, to).within(format!("copying {}", from.display()))?;
+        present(std::fs::copy(from, to)).within(format!("copying {}", from.display()))?;
     }
     // A database's log is in its copy; sockets and pipes are a running
     // harness's: not copied.
     Ok(())
 }
 
+/// `result`, nothing when what it read was gone.
+fn present<T>(result: std::io::Result<T>) -> std::io::Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+/// Each file copied to `to` checked against its original at `from`. One
+/// gone from the original since, or made there after the copy read its
+/// folder, is as a change after the copy: not the copy's to check.
 fn check(from: &Path, to: &Path, leaving: &[PathBuf]) -> anyhow::Result<()> {
     if leaving.iter().any(|l| l == from) {
         return Ok(());
     }
-    let meta = from.symlink_metadata()?;
+    let reading = || format!("reading {}", from.display());
+    let Some(meta) = present(from.symlink_metadata()).within(reading())? else {
+        return Ok(());
+    };
+    if to.symlink_metadata().is_err() {
+        return Ok(());
+    }
     if meta.is_dir() {
-        for entry in std::fs::read_dir(from)? {
-            let entry = entry?;
+        let Some(entries) = present(std::fs::read_dir(from)).within(reading())? else {
+            return Ok(());
+        };
+        for entry in entries {
+            let entry = entry.within(reading())?;
             check(&entry.path(), &to.join(entry.file_name()), leaving)?;
         }
     } else if meta.is_file() && is_main_database(from) {
         databases::check(to)?;
     } else if meta.is_file() && !is_database(from) {
-        let hash = |p: &Path| -> anyhow::Result<String> {
-            Ok(link_digest::sha256_of(std::fs::File::open(p)?)?)
+        let hash = |p: &Path| -> anyhow::Result<Option<String>> {
+            let Some(file) =
+                present(std::fs::File::open(p)).within(format!("reading {}", p.display()))?
+            else {
+                return Ok(None);
+            };
+            Ok(Some(
+                link_digest::sha256_of(file).within(format!("reading {}", p.display()))?,
+            ))
         };
-        if hash(from)? != hash(to)? {
+        let (Some(was), Some(now)) = (hash(from)?, hash(to)?) else {
+            return Ok(());
+        };
+        if was != now {
             return Err(link_format::refused(anyhow!(
                 "{} changed as it was copied: run lnk agent migrate again",
                 from.display()
@@ -146,4 +190,35 @@ pub(super) fn remove(path: &Path) -> anyhow::Result<()> {
         Err(_) => {}
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A file a running harness listed in its folder and removed before
+    /// the copy read it, as its passing files are, is left out, and its
+    /// check passes: a migration never stops on it (`migrate-hermes`).
+    #[test]
+    fn a_file_gone_between_its_listing_and_its_copy_is_left_out() {
+        let home = link_test_kit::TempDir::new("vanished");
+        let (from, to) = (home.join("was/gone.tmp"), home.join("copy/gone.tmp"));
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        copy(&from, &to, &[]).unwrap();
+        assert!(to.symlink_metadata().is_err());
+        check(&from, &to, &[]).unwrap();
+        // Gone from the original after its copy: nothing to check it by.
+        std::fs::write(&to, "copied").unwrap();
+        check(&from, &to, &[]).unwrap();
+    }
+
+    /// What the copy can't read is named, never a bare error.
+    #[test]
+    fn a_failure_to_read_names_the_file() {
+        let home = link_test_kit::TempDir::new("named");
+        let from = home.join("was");
+        std::fs::write(&from, "a file, not a folder").unwrap();
+        let err = copy(&from.join("inside"), &home.join("copy"), &[]).unwrap_err();
+        assert!(format!("{err:#}").contains("was/inside"), "{err:#}");
+    }
 }

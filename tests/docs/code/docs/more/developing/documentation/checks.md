@@ -215,4 +215,9 @@ but its nesting shouldn't.
 
 Run the inventory writer after changing a declaration or reference,
 then the reading-tree writer to persist any new page's navigation.
-The default inventory mode checks without writing. Run `cargo run -p link-docs-check-code --bin lnk-docs-inventories -- --write`, then `cargo run -p link-docs-check --bin lnk-docs-tree -- --root . --write`.
+The default inventory mode checks without writing.
+
+```sh
+cargo run -p link-docs-check-code --bin lnk-docs-inventories -- --write
+cargo run -p link-docs-check --bin lnk-docs-tree -- --root . --write
+```

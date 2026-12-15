@@ -302,7 +302,8 @@ pub fn elsewhere(own: &Path, to: &str) -> anyhow::Result<asp::State> {
 /// `link:qa-session`, and a session the hub exports as
 /// `native:hermes:<digest>` is `link:hermes-<digest>`, cut to a Link chat's
 /// length and the same every switch. A session naming a connection's chat
-/// (`link:main`, `telegram:42`) keeps it.
+/// (`link:main`, `telegram:42`) keeps it. Two that come to one chat are
+/// one ([`one_each`]).
 pub fn chats(coming: &mut asp::State) {
     let (Ok(main), Some(sessions)) = (
         crate::chat::thread(crate::chat::MAIN),
@@ -334,6 +335,41 @@ pub fn chats(coming: &mut asp::State) {
             session.session_id = chat.into();
         }
     }
+    one_each(sessions);
+}
+
+/// `sessions` with one session for each chat. A native session named as
+/// its Link chat meets that chat as another harness took it in and kept
+/// it ([`chats`]): one conversation, of which the version the other
+/// didn't go on from comes. Two that parted are both kept, the later
+/// beside as `<chat>~<harness>`.
+fn one_each(sessions: &mut Vec<Session>) {
+    let mut kept: Vec<Session> = Vec::with_capacity(sessions.len());
+    for mut session in sessions.drain(..) {
+        let Some(at) = kept.iter().position(|k| k.session_id == session.session_id) else {
+            kept.push(session);
+            continue;
+        };
+        if starts(&session.updates, &kept[at].updates) {
+            continue;
+        }
+        if starts(&kept[at].updates, &session.updates) {
+            kept[at] = session;
+            continue;
+        }
+        let chat = session.session_id.0.to_string();
+        let from = session
+            .harness
+            .clone()
+            .unwrap_or_else(|| "elsewhere".into());
+        let mut copy = format!("{chat}~{from}");
+        if copy.len() > 128 || kept.iter().any(|k| *k.session_id.0 == *copy) {
+            copy = branch(&chat, &from, &session.updates);
+        }
+        session.session_id = copy.into();
+        kept.push(session);
+    }
+    *sessions = kept;
 }
 
 /// Each session of `coming` for a thread `held` has a version of, that
@@ -361,15 +397,21 @@ pub fn beside(held: &asp::State, coming: &mut asp::State) -> Vec<(String, String
                     !session.updates.starts_with(old) && !old.starts_with(&session.updates)
                 })
             {
-                let bytes = serde_json::to_vec(&(&thread, &from, &session.updates))
-                    .expect("portable session updates");
-                copy = format!("branch:{}", link_digest::sha256(&bytes));
+                copy = branch(&thread, &from, &session.updates);
             }
             session.session_id = copy.clone().into();
             named.push((thread, copy, from));
         }
     }
     named
+}
+
+/// The name of `thread`'s version from harness `from`, holding
+/// `updates`, where `<thread>~<harness>` won't do: the same for the same
+/// version, another for another.
+fn branch(thread: &str, from: &str, updates: &[SessionUpdate]) -> String {
+    let bytes = serde_json::to_vec(&(thread, from, updates)).expect("portable session updates");
+    format!("branch:{}", link_digest::sha256(&bytes))
 }
 
 /// One harness's version of a thread's conversation: whose, the

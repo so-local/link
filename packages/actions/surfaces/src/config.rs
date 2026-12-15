@@ -91,9 +91,6 @@ pub(crate) struct Reference {
     pub functions: String,
     /// A section's page, in its folder.
     pub section: String,
-    /// The module whose program serves the catalog's commands as tools,
-    /// rather than calls of its own: its functions page lists those.
-    pub commands_server: String,
     /// The page saying what an MCP call answers, from the workspace's root,
     /// with its anchor.
     pub mcp_answers: String,

@@ -75,7 +75,7 @@ pub struct Running {
 /// user picks it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Part {
-    /// Lowercase, as the user types it (`lnk uninstall --delete agents`).
+    /// Lowercase, as the user types it (`lnk uninstall --keep agents`).
     pub name: String,
     /// What deleting it loses, for the question.
     pub about: String,

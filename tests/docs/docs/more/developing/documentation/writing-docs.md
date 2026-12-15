@@ -41,6 +41,7 @@ the limit it raises.
 | Links under a README's ## Code | 5 | Name the entry points, three or so. |
 | Lines in a Rust file | 1,000 | Split where a responsibility ends. |
 | Characters a section's lone paragraph has at least | 80 | Less is too thin to stand alone: fold it in. |
+| Bytes a tool's calls offer a model, as JSON | 8,192 | It rides in every conversation: teach with --help. |
 
 ## Terminal Source Discovery
 
@@ -99,7 +100,11 @@ tree is never reorganized for it alone.
 How many links a reader follows from a workspace's root README to each
 page, the fewest there are. The report prints each workspace's average,
 median and deepest clicks, naming the deepest pages, and the `clicks`
-and `average-clicks` limits hold the workspace there. Run `cargo run -p link-docs-check --bin lnk-docs-clicks -- --root .`.
+and `average-clicks` limits hold the workspace there.
+
+```sh
+cargo run -p link-docs-check --bin lnk-docs-clicks -- --root .
+```
 
 ### Lowering It
 
@@ -112,7 +117,12 @@ never raise them.
 
 Rank the documented features in one workspace using authored links and
 command mentions. The report reads that workspace's READMEs, English pages
-and action declarations, without reading case catalogues or execution history. Run `cargo run -p link-docs-check --bin lnk-docs-priority -- --root .`, then `cargo run -p link-docs-check --bin lnk-docs-priority -- --root . --json`.
+and action declarations, without reading case catalogues or execution history.
+
+```sh
+cargo run -p link-docs-check --bin lnk-docs-priority -- --root .
+cargo run -p link-docs-check --bin lnk-docs-priority -- --root . --json
+```
 
 ### Scoring
 

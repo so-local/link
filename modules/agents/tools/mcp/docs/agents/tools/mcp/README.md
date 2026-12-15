@@ -1,103 +1,85 @@
 # Link MCP
 
-> Local Link's Commands as Tools for Any Agent
+> One Tool That Runs Any Local Link Command
 
-**Link MCP lets an agent read Local Link's documentation and call the
-Local Link commands that installed modules expose to agents.** A Link
-agent gets Link MCP as a tool, any other client that speaks the Model
-Context Protocol (MCP) can add it as a server, and
-[MCP Functions](functions.md) lists every command it offers.
+**Link MCP gives an agent one tool, `lnk`, that runs any Local Link
+command as you, so the agent can do everything you can do with Local
+Link.** A Link agent gets it as a tool, any other client that speaks the
+Model Context Protocol (MCP) can add it as a server, and
+[MCP Functions](functions.md) shows its one function as the model
+receives it.
 
 ```sh
 lnk agent start
 lnk agent tool add mcp
 ```
 
-Start your agent and add Link MCP, which is off by default and on in
-the [Start Me](../../../../../../../../agents/docs/agents/readymade/start-me.md)
-and Vibe Coder readymade agents. Then ask your agent
-what it can do, or how to turn on a capability.
+Start your agent and add Link MCP. Link Up, the agent your first
+[`lnk agent start`](../../../../../../agent/docs/agents/README.md#start-your-agent) creates, has it already. Then ask your agent to make
+a new agent, import a team, or make a box.
 
 <!-- tool:works-on -->
 ## What Link MCP Works On
 
-Link MCP works on Local Link's own commands: each one an installed
-module declares as a tool for agents, routed as a command and offered
-on the `tool` surface, never a hidden one. [MCP Functions](functions.md)
-is generated from those declarations, so its list is always the set
-Link MCP serves. Login, credentials, permission grants, and tool
-installation are never offered.
+**Link MCP works on everything Local Link does.** Agents, teams, boxes,
+clouds, secrets, permissions and tools are all reached by `lnk`
+commands, and Link MCP runs every one of them. No command is left out.
 
 <!-- tool:functions -->
-## Link MCP Functions
+## One Function, `lnk`
 
-Each function is its command's words joined by two underscores, so
-[`lnk box list`](../../../../../../../compute/box/docs/services/boxes/guide.md#list-your-boxes) is [`box__list`](functions.md#box__list), and takes the
-command's declared arguments by name and type. A Link agent sees them
-as `mcp__manual__show` and so on, and Link MCP fills in the agent itself
-on every agent command, so the model never names one.
+**Link MCP has one function, `lnk`.** It takes a command line exactly
+as you'd type it after `lnk`, such as `agent create gardener --from
+vibe-coder`, and answers with what the command printed. A failed
+command's answer ends with its exit status and is marked as an error.
+The function also takes an optional `stdin`, for a command that reads
+its standard input, such as a secret's value.
 
-### Read the Manual and the Agent's Status
+### Learning a Command
 
-[`manual__show`](functions.md#manual__show) reads the offline manual,
-and [`agent__tool__list`](functions.md#agent__tool__list) lists the
-agent's tools, so the agent says what it can do and how to turn on
-more. Installing a module alone turns nothing on, and the agent can't
-grant itself more access.
+**The agent learns a command by running it.** `man` reads Local Link's
+manual, and `--help` on any command shows its flags. The function's own
+description is a few lines, so Link MCP adds almost nothing to the
+agent's context however many commands Local Link has.
 
-### Results
+### Splitting the Command Line
 
-A command that answers JSON comes back as text and as structured
-content, with a list or a single value under `result`. The manual and
-other text commands come back as text. A failed command is a tool
-error, and an unknown name or bad input is refused before anything
-runs.
+**Link MCP splits the command line as a shell splits words, with no
+shell.** Quotes group words, and a leading `lnk` is dropped, since a
+model often writes it. A pipe, a `;` or a `$` is an ordinary word, so a
+call runs exactly one command.
 
 <!-- tool:reach -->
 ## What Link MCP Reaches
 
-Link MCP runs outside the agent's sandbox, with Local Link's own
-command authority, and passes checked arguments straight to `lnk`, with
-no shell and no terminal input. The agent's definition binds the agent's
-ID outside the model's inputs, so a Link agent's reads show only its own
-capabilities. [Security](security.md) describes the boundary.
+**Link MCP runs outside the agent's sandbox, as you.** Your agent's own
+commands stay inside its sandbox. Its `lnk` calls run with your
+authority, so they reach Link Safe, where agents, permissions and
+secrets live. An agent with Link MCP can change any agent's permissions,
+its own included. [Security](security.md) describes the boundary.
 
 <!-- tool:asking -->
 ## When Link MCP Asks
 
-A function whose command only reads runs without asking, and every
-other, such as [`box__start`](functions.md#box__start), asks you first
-through the agent's sandbox. `lnk mcp --read-calls` prints the
-read-only names as a JSON array, which Local Link gives the sandbox as
-the calls it allows. A question waits as long as `[connections]
-ask_wait` says, ten minutes in Link's specification.
-
-### Another MCP Client
-
-A client that starts `lnk mcp` itself holds the command authority of
-the user running it. Local Link's sandbox asks nothing there, so the
-client's own approval policy decides which calls run, and may allow the
-read-only names without asking.
-
-```sh
-lnk mcp --read-calls
-```
+**Link MCP asks nothing.** An agent with Link MCP is an administrator,
+as you are at your terminal. A command that asks you to confirm takes
+`--yes` from the agent. To run Local Link a different way, make an agent
+without Link MCP.
 
 <!-- tool:runs -->
 ## How Link MCP Runs
 
-Link MCP runs each call as its `lnk` command, up to 8 at once, each
-held to the time limit and answer size its command declares. Cancelling
-a call or passing its deadline stops the command's whole process group.
+Link MCP runs each call as its `lnk` command with no terminal, up to 8
+at once. Cancelling a call or passing its time limit stops the
+command's whole process group.
 [How a Tool Call Runs](../../../../../docs/agents/tools/calls.md)
 follows the whole loop.
 
 <!-- tool:cost -->
 ## What Link MCP Costs
 
-Link MCP costs nothing of its own. A command it runs, such as starting
-a box in a cloud account, costs what that command costs when you run
-it.
+Link MCP costs nothing of its own. A command it runs, such as creating a
+box in a cloud account, costs what that command costs when you run it.
 
 <!-- tool:settings -->
 ## Link MCP Settings
@@ -109,9 +91,11 @@ describes the key.
 <!-- tool:limits -->
 ## Link MCP Limits
 
-A message is at most 1 MiB, and at most 16 KB of a command's error
-output is kept. Each command's own deadline and answer size bound a
-call, and no limit here bounds what an outside service bills.
+A message is at most 1 MiB. A command runs at most an hour, since moving
+an agent or making a box takes minutes. Link's specification gives the
+tool the same hour (`[tool.mcp] timeout`), so the agent's harness doesn't
+cut a command short first. At most 1 MiB of its output and its errors
+each is kept.
 
 <!-- inventory:tool-limits:mcp:start -->
 
@@ -122,9 +106,9 @@ Link MCP has no fixed limits of its own in a `limits.toml` file.
 <!-- tool:where -->
 ## Where Link MCP Works
 
-Link MCP works on Linux and macOS, in any harness and in any MCP client, such as Claude
-Code, Codex, or Claude Desktop, that starts `lnk mcp` over standard
-input and output.
+Link MCP works on Linux and macOS, in any harness and in any MCP client,
+such as Claude Code or Claude Desktop, that starts `lnk mcp` over
+standard input and output.
 
 ```sh
 lnk mcp
@@ -143,10 +127,10 @@ writable by the agent.
 
 ### References
 
-- [MCP Functions](functions.md): Every function the `mcp` module's program offers a model once an agent's harness adds the tool: each command an installed module offers its agent as a tool, named by its words joined with `__`, with its description and input schema as the…
+- [MCP Functions](functions.md): Every function the `mcp` module's program offers a model once an agent's harness adds the tool, each with its name, description, and input schema as the model receives them
 
 ### More
 
-- [Security](security.md): Command tools retain the calling client's approval boundary and bind agent reads to the selected agent
+- [Security](security.md): Link MCP is an administrator's tool: its one call runs any Local Link command with the authority of whoever started the server, and asks nothing
 
 <!-- docs-tree:end -->

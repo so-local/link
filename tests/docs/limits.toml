@@ -113,6 +113,11 @@ at_most = 1000
 of = "Lines in a Rust file"
 why = "Split where a responsibility ends."
 
+[limit.tool-context]
+at_most = 8192
+of = "Bytes a tool's calls offer a model, as JSON"
+why = "It rides in every conversation: teach with --help."
+
 [limit.paragraph-length]
 at_most = 600
 of = "Characters in a paragraph"
@@ -175,4 +180,4 @@ manifests = ["Cargo.toml", "package.json"]
 # clouds' own command lines, and the shell's two that set where and with
 # what the next command runs. A module's program runs as `lnk <module>`.
 [terminal-blocks]
-programs = ["lnk", "curl", "cargo", "npm", "git", "gh", "gcloud", "aws", "cd", "export"]
+programs = ["lnk", "curl", "cargo", "npm", "git", "gh", "gcloud", "aws", "cd", "export", "sudo", "mv", "brew", "apt-get"]

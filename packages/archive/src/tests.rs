@@ -796,6 +796,25 @@ fn export_refuses_a_hard_link_and_leaves_no_part_written() {
     assert_eq!(std::fs::read_dir(here.archive()).unwrap().count(), 0);
 }
 
+/// A named pipe in an agent's folder, where a running program is reached
+/// as a harness's store socket is, is left out and the rest exported,
+/// never the whole export refused (`removed-back-from-bucket`).
+#[test]
+fn export_leaves_out_where_a_program_is_reached() {
+    let dir = TempDir::new("archive-pipe");
+    let here = machine(&dir, "here");
+    agent(&here, "coder");
+    let pipe = here.link.join(CODER).join("home/store.sock");
+    let c = std::ffi::CString::new(pipe.as_os_str().as_encoded_bytes()).unwrap();
+    // SAFETY: a valid C string naming a path in the test's own folder.
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    let out = here.archive().join("coder.tar.gz");
+    export_one(&here, &Fake::default(), "coder", &out).unwrap();
+    let files = files_in(&out);
+    assert!(files.keys().any(|f| f.ends_with(HOME_NOTES)), "{files:?}");
+    assert!(!files.keys().any(|f| f.contains("store.sock")), "{files:?}");
+}
+
 #[test]
 fn a_name_the_layout_keeps_is_never_taken() {
     let dir = TempDir::new("archive-reserved");

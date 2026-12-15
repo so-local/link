@@ -276,16 +276,34 @@ pub struct Answered {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Stream {
-    Text { text: String },
-    Answer { answer: Answered },
-    Error { kind: Failure, message: String },
+    Text {
+        text: String,
+    },
+    Answer {
+        answer: Answered,
+    },
+    Error {
+        kind: Failure,
+        message: String,
+        /// What the model's provider or runtime said, for the agent's
+        /// log, never shown in the chat.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        said: Option<String>,
+    },
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Failure {
     Unreached,
     TooLong,
+    /// Over its provider's rate limit, a 429.
+    RateLimited,
+    /// Busy: a 503, Anthropic's 529, or an overloaded event.
     Overloaded,
+    /// Failing: any other 5xx.
+    Failing,
+    /// Its account has no credit left.
+    NoCredit,
     Unauthorized,
     Refused,
 }

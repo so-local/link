@@ -97,13 +97,13 @@ id = "a3"
         );
     }
 
-    /// Every list of members reads alike: commas, then `and`.
+    /// Every list of members reads alike: commas, the last before `and`.
     #[test]
     fn members_read_as_one_list() {
         let shown = link_format::render::value(
             &value(&names(&["ceo", "coo", "cfo"])),
             &link_format::render::Ctx::plain(),
         );
-        assert_eq!(shown, "ceo, coo and cfo");
+        assert_eq!(shown, "ceo, coo, and cfo");
     }
 }

@@ -502,6 +502,9 @@ pub(crate) async fn talk_or_later(
     let mut caught = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
         .within("catching Ctrl-C")?;
     let (interrupted, mut interrupts) = tokio::sync::mpsc::channel(4);
+    // Ctrl-C at an editor's prompt comes as a key, not a signal.
+    #[cfg(unix)]
+    let pressed_at_prompt = interrupted.clone();
     tokio::spawn(async move {
         loop {
             #[cfg(unix)]
@@ -514,24 +517,45 @@ pub(crate) async fn talk_or_later(
         }
     });
     if args.live {
-        out.block(Note(sentence!(
-            "Talking to {} in {}. Ctrl-C stops an answer; Ctrl-D leaves; lnk agent chat --chat {} comes back to it.",
-            Name::new("agent", name),
-            Name::new("chat", chat.thread()),
-            chat.thread()
-        )));
-        // Each line typed, read apart from the answers coming.
+        opening(out, name, chat.thread());
+        // Each line typed, read apart from the answers coming: on a
+        // terminal by a line editor, else as it's given.
         let (typed, mut lines) = tokio::sync::mpsc::channel(1);
-        std::thread::spawn(move || {
-            for line in std::io::stdin().lock().lines() {
-                let Ok(line) = line else { return };
-                if typed.blocking_send(line).is_err() {
-                    return;
-                }
+        let terminal = out.can_ask();
+        #[cfg(unix)]
+        let edited = match terminal {
+            true => crate::prompting::Edited::start(name, typed.clone(), pressed_at_prompt),
+            false => None,
+        };
+        #[cfg(not(unix))]
+        let edited: Option<chat::Plain> = None;
+        let mut prompt: Box<dyn chat::Prompting> = match edited {
+            Some(edited) => {
+                drop(typed);
+                Box::new(edited)
             }
-        });
+            None => {
+                std::thread::spawn(move || {
+                    for line in std::io::stdin().lock().lines() {
+                        let Ok(line) = line else { return };
+                        if typed.blocking_send(line).is_err() {
+                            return;
+                        }
+                    }
+                });
+                Box::new(chat::Plain)
+            }
+        };
         let mut pieces = Pieces { out, stream: false };
-        chat::converse(&chat, message, &mut lines, &mut interrupts, &mut pieces).await?;
+        chat::converse(
+            &chat,
+            message,
+            &mut lines,
+            &mut interrupts,
+            prompt.as_mut(),
+            &mut pieces,
+        )
+        .await?;
         return Ok(Ok(Done::shown()));
     }
     let Some(message) = message else {
@@ -579,6 +603,23 @@ pub(crate) async fn talk_or_later(
         }
     }
     Ok(Ok(Done::shown()))
+}
+
+/// What a live chat opens with: whom it talks to and its keys, then the
+/// way back to this conversation as a command of its own, kept whole
+/// as every next command is. The conversation's ID is never in the first
+/// line, where it read as the agent's name.
+fn opening(out: &mut Out, name: &str, thread: &str) {
+    out.block(Note(sentence!(
+        "Talking to {}. Ctrl-C stops an answer; Ctrl-D leaves.",
+        Name::new("agent", name)
+    )));
+    let mut back = link_format::Next::default();
+    back.push(
+        cmd!("lnk agent chat --chat {}", thread),
+        "come back to this chat",
+    );
+    out.block(back);
 }
 
 /// `lnk agent chat export --format <way>`: each of its conversations
@@ -786,6 +827,30 @@ mod tests {
         assert_eq!(super::only_chat("link:main", &[]), Ok(None));
         let two = chats(&["link:a", "link:b"]);
         assert_eq!(super::only_chat("link:main", &two), Err(&two[..]));
+    }
+
+    /// A live chat's first line names the agent alone, and the way back is
+    /// a command on a line of its own. The user read "Talking to
+    /// vibe-coder in link:a9fb..." as the agent's name on Dec 15 2026.
+    #[test]
+    fn a_chat_opens_with_the_agent_then_the_way_back() {
+        let (mut out, said) = link_format::Out::capture(false, &["lnk", "agent", "chat"]);
+        let thread = "link:a9fb7476711111abafc1af58a7a9c81f";
+        super::opening(&mut out, "vibe-coder", thread);
+        out.finish(Ok(link_format::Done::shown()));
+        let shown = said.stdout() + &said.stderr();
+        let lines: Vec<&str> = shown.lines().filter(|l| !l.trim().is_empty()).collect();
+        assert!(lines[0].contains("Talking to vibe-coder."), "{shown}");
+        assert!(!lines[0].contains("link:"), "{shown}");
+        let back = lines
+            .iter()
+            .find(|line| line.contains("--chat"))
+            .expect("the way back");
+        assert!(
+            back.trim()
+                .starts_with(&format!("lnk agent chat --chat {thread}")),
+            "{shown}"
+        );
     }
 
     /// `lnk agent chat list` shows its chats as a table a person reads,

@@ -172,7 +172,7 @@ a summary of each minute, 30 days; old files deleted whole. No sandbox
 is given the folder. Each agent's processes are shown and sent, not
 kept, unless your settings keep them (`lnk measure set --processes`).
 Your settings and the token counts stay in `~/.lnk/safe/measures/`.
-[`lnk uninstall --delete measures`](../../../../../../docs/more/modules/guide.md#uninstall) deletes both folders.
+[`lnk uninstall`](../../../../../../docs/more/modules/guide.md#uninstall) deletes both folders unless you keep `measures`.
 
 ### `counted.json`
 

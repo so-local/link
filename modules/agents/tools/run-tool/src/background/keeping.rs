@@ -182,7 +182,8 @@ impl Record {
                 text.push_str(&format!(
                     "\n\nIts output's end ({} of {total} bytes):\n{said}",
                     read.to - read.from,
-                ))
+                ));
+                text.push_str(&crate::grants(&plain, self.exit));
             }
             _ => text.push_str("\n\nIt printed nothing."),
         }

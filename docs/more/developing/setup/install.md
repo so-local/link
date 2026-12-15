@@ -180,13 +180,13 @@ built from its checkout the same way, and said as it's built.
 ## Switch Between Them
 
 Your agents, settings and files (`~/.lnk`, `~/Link`) are shared by
-every install and kept by default. These are shared data folders, not
-isolated production and development environments. [`lnk uninstall --yes`](../../modules/guide.md#uninstall)
-stops services. Script installations also remove their programs. Cargo
-installations print a `cargo uninstall` command you must run to finish.
-`--yes` only confirms the prompt. Start the agents again with
-the new install, because a running agent's service points at the old
-one's programs.
+every install. These are shared data folders, not isolated production
+and development environments. [`lnk uninstall`](../../modules/guide.md#uninstall)
+stops services and removes the programs, running `cargo uninstall` for a
+cargo installation. It deletes every part of your data you don't keep,
+so answer yes to each part it asks about to keep it for the next install.
+Start the agents again with the new install, because a running agent's
+service points at the old one's programs.
 
 ### Script to Cargo
 
@@ -195,7 +195,7 @@ Remove the script's programs, install with cargo as above, with
 start your agents again.
 
 ```sh
-lnk uninstall --yes
+lnk uninstall
 lnk up --source .
 lnk agent start
 ```
@@ -206,12 +206,11 @@ Remove the programs cargo installed, run the script, and start your
 agents again:
 
 ```sh
-lnk uninstall --yes
+lnk uninstall
 ```
 
-Run the complete `cargo uninstall` command it prints, including the module
-packages. The core package is `link-cli`, not `lnk`. Keep `~/.cargo/bin` on
-PATH because other Rust tools use it. Then install the release:
+Keep `~/.cargo/bin` on PATH because other Rust tools use it. Then install
+the release:
 
 ```sh
 curl -fsSL https://local.link/install.sh | sh

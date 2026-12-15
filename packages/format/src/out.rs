@@ -96,6 +96,9 @@ pub struct Out {
     inner: bool,
     /// Writes to this process's stderr, where [`crate::aside`] writes too.
     process: bool,
+    /// A block shown at once ended last, with the blank line after it, so
+    /// the next one opens without another: blocks sit one apart, never two.
+    at_gap: bool,
 }
 
 /// Set on a command another runs for its own (`link_core::lnk()`): an
@@ -151,6 +154,7 @@ impl Out {
             prepare_records: machine.prepare_records,
             inner: std::env::var_os(INNER).is_some_and(|v| !v.is_empty()),
             process: true,
+            at_gap: false,
         }
     }
 
@@ -180,6 +184,7 @@ impl Out {
             prepare_records: None,
             inner: false,
             process: false,
+            at_gap: false,
         };
         (o, Captured { out, err })
     }
@@ -209,6 +214,8 @@ impl Out {
     fn write_err(&mut self, text: &str) {
         let _ = self.err.lock().map(|mut e| e.write_all(text.as_bytes()));
         self.said.store(true, std::sync::atomic::Ordering::Relaxed);
+        // Anything else written ends the gap a block shown at once left.
+        self.at_gap = false;
     }
 
     fn write_out(&mut self, text: &str) {
@@ -284,7 +291,9 @@ impl Out {
             return;
         }
         let text = render::block(&block, &self.err_ctx);
-        self.write_err(&format!("\n{text}\n"));
+        let lead = if self.at_gap { "" } else { "\n" };
+        self.write_err(&format!("{lead}{}\n\n", text.trim_end_matches('\n')));
+        self.at_gap = true;
     }
 
     /// A block: the result is held for the end, a report (a warning)
@@ -457,7 +466,7 @@ impl Out {
         crate::stop::disarm();
         let _ = self.err.lock().map(|mut e| e.flush());
         let _ = self.out.lock().map(|mut o| o.flush());
-        HandOver(())
+        lent::hand_over()
     }
 
     /// Asks a question on the terminal; its variable answers it without
@@ -496,7 +505,7 @@ impl Out {
         // On a terminal, a blank line between Link's progress and the result.
         let said_before = self.said.load(std::sync::atomic::Ordering::Relaxed)
             || (self.process && crate::ASIDE.load(std::sync::atomic::Ordering::Relaxed));
-        let blank_first = said_before && self.out_tty;
+        let blank_first = said_before && self.out_tty && !self.at_gap;
         let mut results = Vec::new();
         let (exit, next, report) = match result {
             Ok(done) => {
@@ -609,22 +618,6 @@ impl Out {
         let text = format!("{doc}\n");
         self.write_out(&text);
         exit
-    }
-}
-
-/// Notes from another thread: see [`Out::notes`].
-#[derive(Clone)]
-pub struct Notes {
-    err: Sink,
-    ctx: Ctx,
-    said: Arc<std::sync::atomic::AtomicBool>,
-}
-
-impl Notes {
-    pub fn note(&self, says: Sentence) {
-        let text = render::block(&Note(says).into(), &self.ctx);
-        let _ = self.err.lock().map(|mut e| e.write_all(text.as_bytes()));
-        self.said.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -785,6 +778,7 @@ impl Activity {
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = stop.clone();
         let handle = std::thread::spawn(move || {
+            let spinning = lent::Spinning::start();
             let start = std::time::Instant::now();
             let mut i = 0;
             while !stopping.load(Ordering::Relaxed) {
@@ -798,9 +792,11 @@ impl Activity {
                 let frame = look::SPINNER[i % look::SPINNER.len()];
                 let clock = crate::time::clock(start.elapsed());
                 let shown = activity_frame(&line, frame, &clock, terminal_width());
-                let _ = err
-                    .lock()
-                    .map(|mut e| write!(e, "\r\x1b[2K{shown}").and_then(|_| e.flush()));
+                spinning.draw(|| {
+                    let _ = err
+                        .lock()
+                        .map(|mut e| write!(e, "\r\x1b[2K{shown}").and_then(|_| e.flush()));
+                });
                 i += 1;
                 #[expect(
                     clippy::disallowed_methods,
@@ -988,12 +984,13 @@ impl Live<'_> {
     }
 }
 
-/// The terminal, lent: see [`Out::hand_over`].
-pub struct HandOver(());
-
 pub use crate::ask::{Answer, Question};
 
+pub(crate) mod lent;
+mod notes;
+pub use lent::{HandOver, hand_over};
 mod stopping;
+pub use notes::Notes;
 pub use stopping::OnStop;
 
 #[cfg(test)]

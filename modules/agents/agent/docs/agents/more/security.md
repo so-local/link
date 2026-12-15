@@ -359,9 +359,9 @@ Who writes a harness's log, and where.
   the harness could replace it with a link to `~/.zshrc` and have its
   output written there.
 - `lnk` refuses a log that isn't a regular file.
-- `lnk agent log show` shows its last 200 lines without control characters
-  (no escape sequences), from where the last start began at the
-  earliest. A line that reads as Link's record shows its words and IDs
+- `lnk agent log show` shows every line, every run's, without control
+  characters (no escape sequences), read 4 MiB at a time so a long log
+  never sits whole in memory. A line that reads as Link's record shows its words and IDs
   cleaned the same way, so a harness that writes one can't style the
   terminal either. `lnk` records that
   point; it isn't a marker the harness could print.

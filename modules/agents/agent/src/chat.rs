@@ -657,6 +657,7 @@ pub async fn converse(
     first: Option<String>,
     lines: &mut tokio::sync::mpsc::Receiver<String>,
     interrupts: &mut tokio::sync::mpsc::Receiver<()>,
+    prompt: &mut dyn Prompting,
     out: &mut dyn Screen,
 ) -> anyhow::Result<()> {
     show_handed(out, &chat.handed().await?)?;
@@ -664,29 +665,36 @@ pub async fn converse(
     let mut typed = std::collections::VecDeque::new();
     let mut first = first;
     loop {
-        write!(out, "> ")?;
-        out.flush()?;
         // The first message given, shown as though typed.
         let line = if let Some(first) = first.take() {
-            writeln!(out, "{}", printable(&first))?;
+            writeln!(out, "> {}", printable(&first))?;
             Some(first)
+        } else if let Some(line) = typed.pop_front() {
+            // Shown already, as it was typed.
+            write!(out, "> ")?;
+            Some(line)
         } else {
+            if !prompt.ask() {
+                write!(out, "> ")?;
+                out.flush()?;
+            }
             loop {
-                // Shown already, as it was typed.
-                if let Some(line) = typed.pop_front() {
-                    break Some(line);
-                }
                 tokio::select! {
                     line = lines.recv() => break line,
                     Some(()) = interrupts.recv() => break None,
                     () = tokio::time::sleep(LOOK_EVERY * 4) => {
-                        // A reminder come meanwhile, above a new prompt; the
+                        // A reminder come meanwhile, above the prompt; the
                         // harness not answering is said at the next message.
                         if let Ok(handed) = chat.handed().await && !handed.is_empty() {
-                            writeln!(out)?;
-                            show_handed(out, &handed)?;
-                            write!(out, "> ")?;
-                            out.flush()?;
+                            let mut above = Vec::new();
+                            show_handed(&mut above, &handed)?;
+                            let above = String::from_utf8_lossy(&above).into_owned();
+                            if !prompt.above(&above) {
+                                writeln!(out)?;
+                                out.write_all(above.as_bytes())?;
+                                write!(out, "> ")?;
+                                out.flush()?;
+                            }
                         }
                     }
                 }
@@ -717,6 +725,32 @@ pub async fn converse(
             Ok(Said::Stopped) => writeln!(out, "{}", chat.stopped())?,
             Err(err) => writeln!(out, "{}", printable(&format!("{err:#}")))?,
         }
+    }
+}
+
+/// How a chat's prompt asks for the next line: as a plain line it writes
+/// `> ` before, read as the terminal gives it, or by a line editor that
+/// writes its own prompt and edits and recalls the line.
+pub trait Prompting: Send {
+    /// Asks for the next line, which comes on the chat's lines; false when
+    /// the chat writes its prompt itself.
+    fn ask(&mut self) -> bool;
+    /// Writes `text` above a prompt being edited; false when the chat
+    /// writes it itself.
+    fn above(&mut self, text: &str) -> bool;
+}
+
+/// A prompt the chat writes itself, its line read as the terminal or a
+/// pipe gives it.
+pub struct Plain;
+
+impl Prompting for Plain {
+    fn ask(&mut self) -> bool {
+        false
+    }
+
+    fn above(&mut self, _text: &str) -> bool {
+        false
     }
 }
 

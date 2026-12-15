@@ -7,7 +7,11 @@ use anstyle::{AnsiColor, Style};
 
 use crate::Tone;
 
-/// How far a result is indented.
+/// Where a block starts: the left edge. A heading, a paragraph, a
+/// question and a marked line all start here.
+pub const MARGIN: &str = "";
+/// How far what a block holds is indented under it: a heading's block, a
+/// report's why, Next's commands, a choice's options.
 pub const INDENT: &str = "  ";
 /// A list item's bullet, shared by terminal and plain output.
 pub const BULLET: &str = "- ";

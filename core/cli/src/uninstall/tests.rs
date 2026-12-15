@@ -59,13 +59,18 @@ fn parts_by_name_or_number() {
     assert!(named(&mut out, &parts, &[]).unwrap().is_empty());
 }
 
+/// Rest is every file no part claims, however deep: a part claiming
+/// `safe/agents` leaves `safe/link` to rest. Seen Dec 15 2026: keeping
+/// agents left `~/.lnk/safe/link`'s installation and update files after
+/// rest was deleted.
 #[test]
 fn rest_is_what_no_module_claims() {
     let dir = link_test_kit::TempDir::new("uninstall-rest");
     let (settings, files) = (dir.join("s"), dir.join("f"));
     for path in [
         "s/agents",
-        "s/installation.toml",
+        "s/safe/agents/main",
+        "s/safe/link/installation.toml",
         "s/sandbox",
         "f/Agents",
         "f/Personal",
@@ -74,7 +79,8 @@ fn rest_is_what_no_module_claims() {
         std::fs::create_dir_all(dir.join(path)).unwrap();
     }
     let json = serde_json::json!({"parts": [{"name": "agents", "about": "a",
-        "paths": [settings.join("agents"), files.join("Agents")], "keys": ["agent/"]}]});
+        "paths": [settings.join("agents"), settings.join("safe/agents"), files.join("Agents")],
+        "keys": ["agent/"]}]});
     let keepers = vec![Keeper {
         program: PathBuf::from("/x"),
         kept: serde_json::from_value(json).unwrap(),
@@ -88,7 +94,7 @@ fn rest_is_what_no_module_claims() {
             .map(String::from)
             .to_vec()),
     };
-    assert_eq!(kept.paths(0).len(), 2);
+    assert_eq!(kept.paths(0).len(), 3);
     let mut rest = kept.paths(kept.rest());
     rest.sort();
     assert_eq!(
@@ -96,7 +102,7 @@ fn rest_is_what_no_module_claims() {
         [
             files.join("Mine"),
             files.join("Personal"),
-            settings.join("installation.toml"),
+            settings.join("safe/link"),
             settings.join("sandbox")
         ]
     );
@@ -282,4 +288,82 @@ fn cargo_names_what_it_installed() {
     let (crates, untracked) = cargo_crates("", &programs);
     assert!(crates.is_empty());
     assert_eq!(untracked, programs);
+}
+
+/// A module is told to delete only a part the person was shown and didn't
+/// keep. Seen Dec 15 2026: a person kept agents, the only part shown, and
+/// the model module was still told `--delete models`, a part with nothing
+/// on disk that was never offered, so it started Ollama to delete every
+/// model and failed after half a minute.
+#[test]
+fn a_module_deletes_only_what_was_shown_and_not_kept() {
+    let dir = link_test_kit::TempDir::new("uninstall-told");
+    let (settings, files) = (dir.join(".lnk"), dir.join("Link"));
+    std::fs::create_dir_all(files.join("Agents/link-up")).unwrap();
+    let keeper = |json: serde_json::Value| Keeper {
+        program: PathBuf::from("/x"),
+        kept: serde_json::from_value(json).unwrap(),
+    };
+    let keepers = vec![
+        keeper(
+            serde_json::json!({"parts": [{"name": "agents", "about": "a",
+            "paths": [files.join("Agents")]}]}),
+        ),
+        keeper(
+            serde_json::json!({"parts": [{"name": "models", "about": "m",
+            "paths": [settings.join("safe/models/runtimes.toml")]}]}),
+        ),
+    ];
+    let kept = Kept {
+        parts: parts_of(&keepers, &[&settings, &files]),
+        settings: settings.clone(),
+        files: files.clone(),
+        runtime: None,
+        keys: Ok(Vec::new()),
+    };
+    let agents = kept.parts.iter().position(|p| p.name == "agents").unwrap();
+    let models = kept.parts.iter().position(|p| p.name == "models").unwrap();
+    assert!(kept.exists(agents) && !kept.exists(models));
+    let model = &keepers[1].kept.parts;
+    let agent = &keepers[0].kept.parts;
+    // Agents kept, so nothing chosen: neither module deletes anything.
+    assert_eq!(told(model, &kept, &[], true), ["uninstall"]);
+    assert_eq!(told(agent, &kept, &[], true), ["uninstall"]);
+    // Nothing kept, so agents, the one part there, is chosen: it goes,
+    // and models, never shown, stays.
+    assert_eq!(told(model, &kept, &[agents], true), ["uninstall"]);
+    assert_eq!(
+        told(agent, &kept, &[agents], true),
+        ["uninstall", "--delete", "agents"]
+    );
+}
+
+/// A module's failure shows what it printed line by line, by the
+/// program's name. Seen Dec 15 2026: the model module's report was
+/// joined into one paragraph under its full path, its log and
+/// `Report it` glued between its words.
+#[test]
+fn a_failed_module_says_its_own_lines() {
+    let said = "✗ removing what the models module installed.\n  Ollama didn't start, so its models weren't deleted.\n  Report it: lnk issue create\n";
+    let (mut out, captured) = Out::capture(false, &["lnk", "uninstall"]);
+    out.block(module_failed(
+        Path::new("/Users/me/.cargo/bin/lnk-model"),
+        &["uninstall".into(), "--delete".into(), "models".into()],
+        said,
+    ));
+    let shown = format!("{}{}", captured.stdout(), captured.stderr());
+    assert!(!shown.contains("/Users/me"), "{shown}");
+    assert!(
+        shown.contains("lnk-model uninstall --delete models failed"),
+        "{shown}"
+    );
+    for line in said.lines() {
+        assert!(
+            shown.lines().any(|l| l
+                .trim_start_matches(|c: char| !c.is_alphanumeric() && c != '✗')
+                .trim()
+                == line.trim()),
+            "{line:?} isn't a line of its own: {shown}"
+        );
+    }
 }

@@ -14,7 +14,12 @@ pub(super) fn failure(err: &anyhow::Error, stderr: &str) -> String {
         .map(|line| match line.starts_with(&settings.refused) {
             true => {
                 refused = true;
-                line.strip_suffix(&settings.refused_fix).unwrap_or(line)
+                // The fix after the program's path, whatever it says.
+                let path = line.len().min(settings.refused.len());
+                match line[path..].find(": ") {
+                    Some(at) => &line[..path + at],
+                    None => line,
+                }
             }
             false => line,
         })
@@ -75,7 +80,8 @@ mod tests {
     fn a_refusal_by_the_browsers_sandbox_names_its_program_setting() {
         let said = failure(
             &anyhow::anyhow!("it closed its pipe"),
-            "lnk sandbox: refused /usr/bin/id: add it to [commands] allow\n\
+            "lnk sandbox: refused /usr/bin/id: grant its toolchain, shell (--commands.toolchains \
+             shell), or add it to [commands] allow\n\
              lnk sandbox: refused /opt/pw-browsers/chromium: add it to [commands] allow\n",
         );
         assert!(
@@ -85,6 +91,7 @@ mod tests {
             "{said}"
         );
         assert!(!said.contains("add it to [commands] allow"), "{said}");
+        assert!(!said.contains("--commands.toolchains"), "{said}");
         assert!(said.contains("as [tool.browser] program"), "{said}");
     }
 

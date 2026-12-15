@@ -1,8 +1,8 @@
 //! Bounded concurrent requests and cancellation without blocking discovery.
-use crate::{Catalog, SETTINGS};
+use crate::SETTINGS;
 use anyhow::ensure;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, sync::Arc};
+use std::collections::BTreeMap;
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     sync::mpsc,
@@ -47,14 +47,12 @@ async fn write(output: &mut (impl AsyncWrite + Unpin), reply: Value) -> anyhow::
 
 /// EOF drains accepted calls. Cancellation drops the owned command future.
 pub async fn serve(
-    catalog: Catalog,
     input: impl AsyncBufRead + Send + Unpin + 'static,
     mut output: impl AsyncWrite + Unpin,
 ) -> anyhow::Result<()> {
     ensure!(SETTINGS.calls > 0, "MCP concurrency must be positive");
     let (sender, mut messages) = mpsc::channel(SETTINGS.calls);
     let reader = tokio::spawn(read(input, sender));
-    let catalog = Arc::new(catalog);
     let mut jobs = JoinSet::new();
     let mut handles = BTreeMap::new();
     let mut ended = false;
@@ -73,7 +71,7 @@ pub async fn serve(
                     continue;
                 }
                 if message["method"] != "tools/call" {
-                    if let Some(reply) = catalog.answer(&line).await { write(&mut output, reply).await?; }
+                    if let Some(reply) = crate::answer(&line).await { write(&mut output, reply).await?; }
                     continue;
                 }
                 let Some(id) = message.get("id") else { continue; };
@@ -82,9 +80,8 @@ pub async fn serve(
                     write(&mut output, json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":"Request capacity exceeded or duplicate ID"}})).await?;
                     continue;
                 }
-                let catalog = catalog.clone();
                 let task_key = key.clone();
-                let handle = jobs.spawn(async move { (task_key, catalog.answer(&line).await) });
+                let handle = jobs.spawn(async move { (task_key, crate::answer(&line).await) });
                 handles.insert(key, handle);
             }
             completed = jobs.join_next(), if !jobs.is_empty() => {

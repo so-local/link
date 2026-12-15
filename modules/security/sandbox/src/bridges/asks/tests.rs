@@ -131,6 +131,42 @@ fn an_ask_waits_in_the_machine_store_every_surface_delivers_from() {
     });
     assert!(machine.pending(now()).unwrap().is_empty());
 }
+/// A tool call of an agent whose owner waits on a turn of it, as `lnk
+/// agent chat send` does with no chat connected, is asked and waits for
+/// the owner's answer, which `lnk agent question list` gives: never
+/// refused at once for want of a dialog.
+#[test]
+fn an_ask_waits_while_its_agents_owner_waits_on_a_turn() {
+    use link_files::layout::Hidden;
+    let root = TempDir::new("approval-owner-turn");
+    let dir = Hidden::Sandboxes.at(&root);
+    let machine = Store::at(Hidden::Approvals.at(&root));
+    // The presence `lnk agent chat send` holds while its turn runs.
+    let _turn = machine.presence("turn:main", Some("link:main")).unwrap();
+    let dialog = Fake {
+        answer: None,
+        shown: AtomicUsize::new(0),
+    };
+    let proposal = proposal().for_agent(Some("main"));
+    std::thread::scope(|scope| {
+        let ask = scope.spawn(|| {
+            ask_with(
+                &dialog,
+                &dir,
+                &proposal,
+                &[],
+                Waits::IfAnswered,
+                Duration::from_secs(30),
+            )
+            .unwrap()
+        });
+        let envelope = wait::eventually("the question waiting", Duration::from_secs(10), || {
+            waiting(&dir).unwrap().into_iter().next()
+        });
+        assert!(answer(&dir, &envelope.response_code, true).unwrap());
+        assert_eq!(ask.join().unwrap().answer, Answer::Allowed);
+    });
+}
 #[test]
 fn absent_surfaces_cancel_the_record_instead_of_approving_outside_the_engine() {
     let root = TempDir::new("approval-unavailable");

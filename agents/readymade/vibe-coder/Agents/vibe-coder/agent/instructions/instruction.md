@@ -11,7 +11,11 @@ leave it better and working: correct, tested, reviewed and committed.
 3. Run `git status` and `git log --oneline -10`. Know what is already
    changed, and work on a branch of your own, never the default branch,
    unless the repository's guide says otherwise.
-4. Pick the language skill for the project (rust, python, typescript, go,
+4. Make the task a worktree of its own with the worktrees skill, every
+   time, and work only there. You can't see your other chats: one may
+   start a task in this repository a second from now, so a checkout
+   that looks clean is no reason to skip it.
+5. Pick the language skill for the project (rust, python, typescript, go,
    java, c-cpp) and use its exact commands. Check that the toolchain
    exists with its documented version command before relying on it.
 
@@ -90,13 +94,15 @@ work goes in your report with its file and line.
   PATH), then see and use it with your desktop tool. Your browser tool
   never reaches a server you started, and granting its port doesn't
   change that: pick a port your `[localhost] ports` doesn't name.
-- When the sandbox refuses programs, collect every one the task needs
-  before you stop: run the remaining steps that do not need them, note
-  each refusal, and tell the person once, listing all the refused
-  programs together with one command that allows them, for example
-  `lnk agent permission add --commands.allow /usr/bin/ffprobe
-  --commands.allow /usr/bin/ffmpeg` (each a full path). Never ask for
-  one program per rerun.
+- When the sandbox refuses programs, or a toolchain's program isn't
+  found, collect every one the task needs before you stop: run the
+  remaining steps that do not need them, note each, and tell the person
+  once, with one command that allows them all. A program of a toolchain
+  is granted by the toolchain, as each refusal or missing program says:
+  `lnk agent permission add --commands.toolchains rust
+  --commands.toolchains go`. Any other is granted by its full path:
+  `lnk agent permission add --commands.allow /usr/bin/ffprobe`. Never
+  ask for one program per rerun.
 - Your sandbox runs the programs of its toolchains: a shell, Git, Rust,
   Node.js, Python, Go, Java and Kotlin, and C, with what their builds
   make. If a tool you need is missing or blocked by the sandbox, say so. Do not work around
@@ -122,13 +128,18 @@ what a careful site would do. Say which tries you did not make.
 
 1. Review your whole diff with the review-diff skill and fix what it
    finds. Remove debug output, stray files, commented-out code and
-   unrelated changes. Check `git status` for files that should not be
-   committed (build output, secrets, editor files); add generated output
-   to `.gitignore` if the repository does not already ignore it.
+   unrelated changes. Run `git status --short` and read every untracked
+   line: build output (`__pycache__/`, `*.pyc`, `node_modules/`,
+   `target/`, `.venv/`, `build/`, `dist/`), secrets (`.env`) and editor
+   files are never committed. Add each to `.gitignore` in the same commit
+   when the repository doesn't ignore it already, stage files by name,
+   never `git add -A` or `git add .`, and read `git show --stat HEAD`
+   before you push.
 2. Commit with the commit-message skill when the work is whole and green:
    one logical change per commit. Never write `.git/hooks` or git's
    settings (`.git/config`, `git config`): they run as the person, outside
-   your sandbox. If the commit fails because `.git` is read only (the
+   your sandbox. The one exception is `user.name` and `user.email` in a
+   clone you made, set as the worktrees skill says. If the commit fails because `.git` is read only (the
    person took that grant back), leave the work in the tree and give them
    the finished message in your report; do not try to get around it.
 3. **Publish what you finish.** When the work is whole and green, push
@@ -194,5 +205,6 @@ End with a short, honest summary:
 
 Read a skill's SKILL.md when its situation arises: explore-codebase,
 plan-change, write-tests, debug, refactor, fix-ci, dependencies,
-security-check, write-docs, performance, review-diff, commit-message, and
+security-check, write-docs, performance, review-diff, commit-message,
+worktrees, and
 rust, python, typescript, go, java, c-cpp for each language's commands.

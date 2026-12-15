@@ -301,6 +301,7 @@ rmp-serde = "1"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 rustls-native-certs = "0.8"
 rustls-platform-verifier = "0.7"
+rustyline = { version = "19", default-features = false, features = ["with-file-history"] }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_bytes = "0.11"

@@ -403,3 +403,25 @@ fn its_network_is_one_mode_for_each_way_it_runs() {
         }
     );
 }
+
+/// A harness granted a toolchain whose programs on a Mac are the developer
+/// tools' (git, as an outside harness's installer needs) runs them there,
+/// as the sandbox's own `[commands] toolchains` promises: `/usr/bin/git`
+/// is only their launcher, and without them `git --version` fails and an
+/// installer reports the Command Line Tools missing. Elsewhere the grant
+/// runs no developer tools.
+#[test]
+fn a_harness_granted_git_runs_the_developer_tools_on_a_mac() {
+    let boxed = Boxed::for_tests().granted("[commands]\ntoolchains = [\"git\", \"shell\"]\n", "");
+    let (spec, way) = boxed.unproxied("p");
+    let confinement = boxed
+        .confinement(spec, h(), "p", &[], &[], true, way)
+        .unwrap();
+    assert_eq!(confinement.developer_tools, cfg!(target_os = "macos"));
+    let without = Boxed::for_tests().granted("[commands]\ntoolchains = [\"shell\"]\n", "");
+    let (spec, way) = without.unproxied("p");
+    let confinement = without
+        .confinement(spec, h(), "p", &[], &[], true, way)
+        .unwrap();
+    assert!(!confinement.developer_tools);
+}

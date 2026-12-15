@@ -8,7 +8,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use anyhow::{Context, bail, ensure};
-use link_files::nofollow::{Dir, Kind};
+use link_files::nofollow::{Dir, Kind, Stat};
 
 use crate::{Replaced, limits};
 
@@ -55,8 +55,9 @@ impl<W: Write> Writer<W> {
 
     /// Folder `from` whole, at `at`: its plain files and folders, by name,
     /// each opened by its folder's handle, never through a link, so one
-    /// swapped in while it's read isn't followed. A link, a device, a file
-    /// with a second name (a hard link) or anything else in it is refused,
+    /// swapped in while it's read isn't followed. A socket or a named pipe
+    /// is left out, as it holds nothing. A link, a device, a file with a
+    /// second name (a hard link) or anything else in it is refused,
     /// naming it, as is a path or a size the reader wouldn't admit.
     /// Returns the bytes of its files.
     pub fn tree(&mut self, at: &str, from: &Path) -> anyhow::Result<u64> {
@@ -97,7 +98,11 @@ impl<W: Write> Writer<W> {
                     path.display()
                 );
             };
-            let kind = dir.kind(&name)?;
+            let stat = dir.stat(&name)?;
+            if meeting_point(&stat) {
+                continue;
+            }
+            let kind = stat.kind;
             let swap = replaced.iter().find(|r| r.file == path);
             if matches!(kind, Kind::File | Kind::Folder) && swap.is_some_and(|r| r.with.is_none()) {
                 continue;
@@ -213,4 +218,16 @@ fn header(kind: tar::EntryType, mode: u32, size: u64) -> tar::Header {
     header.set_uid(0);
     header.set_gid(0);
     header
+}
+
+/// Whether `stat` is a socket or a named pipe: where a running program is
+/// reached, as a harness's store is, which holds nothing to carry and is
+/// made again when the program starts.
+#[allow(
+    clippy::unnecessary_cast,
+    reason = "mode_t is u32 on Linux and u16 on macOS: a cast that's a no-op on one widens on the other"
+)]
+fn meeting_point(stat: &Stat) -> bool {
+    let kind = stat.mode & libc::S_IFMT as u32;
+    kind == libc::S_IFSOCK as u32 || kind == libc::S_IFIFO as u32
 }

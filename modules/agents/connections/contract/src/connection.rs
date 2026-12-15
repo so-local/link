@@ -415,7 +415,17 @@ impl Bridge {
     /// Whether it answers the owner in a group, as the agent's spec says
     /// (`[connection.<name>] groups`): yes, to a mention, unless `never`.
     pub fn answers_groups(&self) -> bool {
-        self.spec.as_ref().and_then(|spec| spec.groups) != Some(crate::policy::Groups::Never)
+        self.groups() != crate::policy::Groups::Never
+    }
+
+    /// Which of the owner's messages in a group it answers, as the
+    /// agent's spec says (`[connection.<name>] groups`): a mention, where
+    /// the spec says nothing.
+    pub fn groups(&self) -> crate::policy::Groups {
+        self.spec
+            .as_ref()
+            .and_then(|spec| spec.groups)
+            .unwrap_or(crate::policy::Groups::Mention)
     }
 }
 
@@ -460,6 +470,9 @@ mod tests {
         assert!(bridge(None).answers_groups());
         assert!(Bridge::default().answers_groups());
         assert!(!bridge(Some(Groups::Never)).answers_groups());
+        assert!(bridge(Some(Groups::All)).answers_groups());
+        assert_eq!(bridge(Some(Groups::All)).groups(), Groups::All);
+        assert_eq!(bridge(None).groups(), Groups::Mention);
         let spec =
             crate::agent_spec::parse("schema = 1\n[connection.telegram]\ngroups = \"never\"\n")
                 .unwrap();
@@ -468,7 +481,7 @@ mod tests {
             crate::agent_spec::link().connection("slack").groups,
             Some(Groups::Mention)
         );
-        assert!(crate::agent_spec::parse("[connections]\ngroups = \"all\"\n").is_err());
+        assert!(crate::agent_spec::parse("[connections]\ngroups = \"every\"\n").is_err());
     }
 
     #[test]

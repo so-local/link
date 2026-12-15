@@ -5,7 +5,9 @@ use link_format::WithinExt;
 use std::process::Stdio;
 
 use link_cloud::cli::{self, Command};
-use link_cloud::{Accounts, adapter_found, check_account, connect_again, listed};
+use link_cloud::{
+    Accounts, adapter_found, check_account, check_connect_kind, connect_again, listed,
+};
 use link_cloud_contract::{self as cloud, Account};
 use link_format::clean;
 use link_format::{
@@ -127,6 +129,7 @@ fn connect_account(out: &mut Out, args: cli::CloudConnectArgs) -> Result<Done, R
     } = args;
     let name = name.unwrap_or_else(|| kind.clone());
     check_account(&name, &kind, adapter_found).map_err(refused)?;
+    check_connect_kind(&kind)?;
     let mut args = vec!["connect".to_string(), "--name".into(), name.clone()];
     for (flag, value) in [
         ("--region", region),
