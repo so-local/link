@@ -18,10 +18,13 @@ use link_format::{
 };
 
 use super::journal::{End, Journal, Step, Undone, hosted_unended, recover, undo_there, went};
-use super::machines::{Dest, bucket_credentials, clouds, destination, reach, ready_box, start_box};
+use super::machines::{
+    Dest, MadeBox, bucket_credentials, clouds, destination, reach, ready_box, start_box,
+};
 use super::receiving::{Target, settle_and_start_during};
+use super::said::Now;
 use super::sending::{Source, human};
-use super::{Header, find, hosted_place, lnk_at, place};
+use super::{Header, find_moving, hosted_place, lnk_at, place};
 
 pub fn move_to(
     out: &mut Out,
@@ -36,7 +39,7 @@ pub fn move_to(
         link_core::ensure("box", &format!("lnk agent move {to}"))?;
         link_core::ensure("cloud", &format!("lnk agent move {to}"))?;
     }
-    let mut found = find(named)?;
+    let mut found = find_moving(named, to)?;
     let id = found.id.clone().ok_or_else(|| {
         Report::error(sentence!(
             "{} has no ID yet.",
@@ -56,7 +59,7 @@ pub fn move_to(
     // the agent may be elsewhere by then.
     let recovered = recover(out, &id, false)?;
     if recovered {
-        found = find(named)?;
+        found = find_moving(named, to)?;
         if found.id.as_deref() != Some(id.as_str()) {
             return Err(Report::error(sentence!(
                 "{} is another agent now.",
@@ -104,7 +107,7 @@ pub fn move_to(
                 ))
                 .exit(Exit::Usage));
             };
-            if !clouds().iter().any(|c| c == cloud) {
+            if !clouds()?.iter().any(|c| c == cloud) {
                 return Err(Report::error(sentence!(
                     "{} starts a new box from your image, in a cloud account: {} isn't one of \
                      yours.",
@@ -336,9 +339,11 @@ pub fn move_to(
     // backups the storage module, before the agent comes.
     if let Some(box_name) = &to {
         ready_box(
+            out,
             box_name,
             bucket_credentials.is_some(),
             found.harness.as_deref(),
+            &agent,
         )
         .inspect_err(|_| {
             source.abort(out);
@@ -380,7 +385,7 @@ pub fn move_to(
     // there asked here, in this terminal; then started. Refused, or
     // failing, the copy there goes again (`left`, as a move away would),
     // and it answers where it was: one copy, never two.
-    let mut switched = None;
+    let (mut switched, mut warned) = (None, Vec::new());
     let mut machine = None;
     let mut hosted_machine = None;
     // How far it got, noted as it goes: a move that ends without a word
@@ -446,7 +451,7 @@ pub fn move_to(
         journal.reached(Step::Switched)?;
         guard.check()?;
         if !no_start && !target.is_hosted() {
-            settle_and_start_during(out, &name, &from_place, &to, Some(source.move_id()))?;
+            warned = settle_and_start_during(out, &name, &from_place, &to, Some(source.move_id()))?;
         }
         guard.check()?;
         switched = Some(started.elapsed());
@@ -598,22 +603,26 @@ pub fn move_to(
             .ok()
             .and_then(|[flag, owner]| super::buckets::bucket_run(&["export", &flag, &owner]))
             .is_some();
-    let _went = went(out, &journal, &source, &machine, new_box_keyless, false)?;
-    Ok(Done::success(sentence!(
-        "{} runs on {} now{}.",
-        &agent,
-        Foreign::new(&target.place()),
-        hosted_machine
-            .map(|m| format!(" (on its machine {m})"))
-            .unwrap_or_default()
-    ))
-    .next(
-        match to.is_some() {
-            true => cmd!("lnk agent move here --agent {}", &agent),
-            false => cmd!("lnk agent move --on <box> --agent {}", &agent),
+    let _went = went(
+        out,
+        &journal,
+        &source,
+        &machine,
+        (new_box_keyless, false),
+        true,
+    )?;
+    super::said::warn_once(out, &warned);
+    let now = match (&to, &target) {
+        (Some(box_name), _) => Now::on_box(box_name),
+        (None, Target::Hosted { account, .. }) => Now::Hosted {
+            account: account.name.clone(),
+            machine: hosted_machine,
         },
-        "move it again",
-    ))
+        (None, _) => Now::Here,
+    };
+    let (fields, done) = super::said::agent_moved(&name, &now, &target.place());
+    out.block(fields);
+    Ok(done)
 }
 
 /// Agent `name`'s copy on `to`, stopped there and removed again (`lnk
@@ -899,60 +908,6 @@ pub(crate) fn there(to: &Option<String>, name: &str, id: &str) -> There {
     match status["running"] == true {
         true => There::Running(at),
         false => There::Stopped(at),
-    }
-}
-
-/// A box `lnk agent move` made for itself (`lnk box create`), deleted
-/// with its disk when the move ends without the agent answering there
-/// (`lnk box delete --yes`), so a failed move leaves nothing billing.
-/// Kept once the agent answers there, or while it may run there.
-#[derive(Default)]
-pub(crate) struct MadeBox(Option<String>);
-
-impl MadeBox {
-    /// The box, while it's still to be deleted.
-    fn name(&self) -> Option<&str> {
-        self.0.as_deref()
-    }
-
-    /// `name`, just made: deleted unless kept.
-    pub(crate) fn made(&mut self, name: String) -> String {
-        self.0 = Some(name.clone());
-        name
-    }
-
-    /// Kept: the box outlives this guard.
-    pub(crate) fn disarm(&mut self) {
-        self.0 = None;
-    }
-}
-
-impl Drop for MadeBox {
-    fn drop(&mut self) {
-        let Some(name) = self.0.take() else {
-            return;
-        };
-        Out::from_env().block(Note(sentence!(
-            "The move didn't finish: deleting {}, made for it, so it doesn't bill.",
-            Name::new("box", &name)
-        )));
-        let deleted = link_core::lnk()
-            .args(["box", "delete", &name, "--yes"])
-            .stdin(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success());
-        if !deleted {
-            Out::from_env().block(
-                Report::warning(sentence!(
-                    "{}, made for this move, couldn't be deleted, and it bills while it's there.",
-                    Name::new("box", &name)
-                ))
-                .next(
-                    cmd!("lnk box delete {}", Name::new("box", &name)),
-                    "delete it",
-                ),
-            );
-        }
     }
 }
 

@@ -3,7 +3,7 @@
 
 use std::process::Stdio;
 
-use anyhow::{anyhow, bail, ensure};
+use anyhow::{anyhow, ensure};
 use link_agent::adapter::Adapter;
 use link_agent::layout;
 use link_agent::moved;
@@ -368,7 +368,12 @@ pub(crate) fn write_archive(
         std::ffi::OsString::from(format!("{name}.partial")),
     );
     match open.kind(&names.1) {
-        Ok(Kind::Folder) => bail!("{} is a folder: remove it to go on", partial.display()),
+        Ok(Kind::Folder) => {
+            return Err(link_format::refused(anyhow!(
+                "{} is a folder: remove it to go on",
+                partial.display()
+            )));
+        }
         Ok(_) => open.remove_file(&names.1)?,
         Err(_) => {}
     }

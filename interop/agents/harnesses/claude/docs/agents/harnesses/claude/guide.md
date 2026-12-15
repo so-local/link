@@ -39,8 +39,8 @@ lnk agent create work --harness claude
 
 Put a Claude Code agent on a team with a Link Harness agent, so the Link agent
 hands it work and brings the answer back to your chat. The Link agent
-sends it a message with its scheduler, and Claude Code's answer comes back as
-a message from it. Claude Code reads its team in Link's block of its
+sends it a message with its scheduler, and Claude Code's answer comes back in
+that message's call. Claude Code reads its team in Link's block of its
 `CLAUDE.md`: its own name, each teammate's name and agent ID, and the team's
 folder by its path on disk. [Create a Team](../../../../../../../../modules/agents/agent/docs/agents/team/README.md) explains teams.
 

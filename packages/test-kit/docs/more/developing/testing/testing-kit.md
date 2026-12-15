@@ -338,6 +338,11 @@ leaves them unset, and the tests that need them skip, saying why.
   `python3`, `git`, `ssh`, `Xvfb`, `rust-analyzer` and a Chromium.
 - **`LNK_REQUIRE_GENERATED`:** sources a step outside Cargo generates,
   such as a JavaScript workspace's modules.
+- **`LNK_REQUIRE_SANDBOX_NEW`:** a sandbox's full start from its static
+  init: bubblewrap with its own network, the init built for musl and a
+  user that isn't root.
+- **`LNK_REQUIRE_CGROUP`:** a cgroup v2 delegated to the test's user,
+  its memory, cpu and pids controllers given to its children.
 
 ### Root and Other Systems
 

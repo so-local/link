@@ -120,7 +120,8 @@ to `cli`, your terminal on this computer. Connect the service first, with
 
 A message to `cli` shows in an open `lnk agent chat`, or waits for the
 next one under "While you were away:", which shows only what you haven't
-seen: an answer a chat already printed never shows there again. An
+seen: a message the agent sent to `cli` in the turn a chat printed never
+shows there again. An
 agent's replies to its teammates never show there, since they went to
 those teammates. The agent
 knows the message is waiting and can tell you so. Local Link refuses a message for a service that isn't

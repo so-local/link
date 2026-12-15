@@ -17,6 +17,8 @@ pub struct How<'a> {
     /// A dev or prod build's own signer, the one allowed-signers line its
     /// `lnk` trusts.
     pub own_signer: Option<&'a str>,
+    /// The same signer's ML-DSA-65 line, which its `lnk` trusts beside it.
+    pub own_ml_dsa: Option<&'a str>,
     /// The component folders its `lnk` lists beyond its own workspace's,
     /// the spec's `components`, and no others.
     pub components: &'a [PathBuf],
@@ -107,6 +109,8 @@ fn cargo(
         .env("LNK_BUILD", how.build.word())
         .env_remove("LNK_DEV_SIGNER")
         .env_remove("LNK_PROD_SIGNER")
+        .env_remove("LNK_DEV_ML_DSA")
+        .env_remove("LNK_PROD_ML_DSA")
         .env_remove("LNK_COMPONENTS")
         .stdin(Stdio::null());
     if !how.components.is_empty() {
@@ -121,6 +125,13 @@ fn cargo(
             _ => "LNK_DEV_SIGNER",
         };
         command.env(variable, signer);
+    }
+    if let Some(line) = how.own_ml_dsa {
+        let variable = match how.build {
+            Build::Prod => "LNK_PROD_ML_DSA",
+            _ => "LNK_DEV_ML_DSA",
+        };
+        command.env(variable, line);
     }
     let names = group
         .iter()

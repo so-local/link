@@ -31,7 +31,7 @@ fn a_roster_maps_each_teammate_to_its_agent() {
         "You're writer on team research: drafts the report. Your teammates:\n\
          - checker (agent p3q4r5s6t7u8): checks every claim\n\
          Send them a message with agent__send, `to` one's name or research for all of them. \
-         Each answer comes back to you as a message from them, never from your owner.\n"
+         It waits for each answer and gives it to you, so answer with it in the same turn: an answer later than that comes to you as a message from them, never from your owner.\n"
     );
     let alone = TeamPlace {
         name: "press".into(),

@@ -227,9 +227,9 @@ pub fn sites(text: &str) -> usize {
             .map(|m| code.matches(m).count())
             .sum::<usize>();
         n += streams(&code);
-        n += BY_FILE
+        n += by_file(&code);
+        n += LOGGING
             .iter()
-            .chain(LOGGING)
             .map(|m| code.matches(m).count())
             .sum::<usize>();
         n += ESCAPES
@@ -256,6 +256,19 @@ fn streams(code: &str) -> usize {
                     && !before.ends_with(['.', '_'])
                     && !before.ends_with(|c: char| c.is_alphanumeric()))
         })
+        .count()
+}
+
+/// How many times `code` reaches a stream by its file or descriptor,
+/// each one of [`BY_FILE`] whole: a path ends where a device's name would
+/// go on, so `/dev/tty` is the terminal and `/dev/ttys0`, another device,
+/// isn't.
+fn by_file(code: &str) -> usize {
+    let continues = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.');
+    BY_FILE
+        .iter()
+        .flat_map(|m| code.match_indices(m))
+        .filter(|(i, m)| !code[i + m.len()..].starts_with(continues))
         .count()
 }
 
@@ -368,6 +381,23 @@ mod tests {
             "fn after() { eprintln!(\"y\"); }\n",
         );
         assert_eq!(sites(text), 5);
+    }
+
+    /// A stream's file is its path whole: another device whose name only
+    /// starts the same, as a Seatbelt profile names macOS's terminals
+    /// (`/dev/ttys000`), is no stream of this program's.
+    #[test]
+    fn a_streams_file_is_its_path_whole() {
+        let text = concat!(
+            "fn main() {\n",
+            "    let _ = File::open(\"/dev/tty\");\n",
+            "    let _ = File::open(\"/dev/tty\".to_string() + \"\");\n",
+            "    let _ = \"(allow file-ioctl (regex \\\"^/dev/ttys[0-9]+$\\\"))\";\n",
+            "    let _ = File::open(\"/dev/tty0\");\n",
+            "    let _ = File::open(\"/dev/stdout-copy\");\n",
+            "}\n",
+        );
+        assert_eq!(sites(text), 2);
     }
 
     #[test]

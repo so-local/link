@@ -1,6 +1,6 @@
 # Newsroom
 
-Newsroom is a readymade team of four agents that briefs you on the world from primary sources, with what's known and what's disputed told apart. You talk to the editor, and the editor publishes only what the fact-checker passed.
+Newsroom is a readymade team of four agents that briefs you on the world from primary sources, with what's known and what's disputed told apart. You talk to the editor, and the editor publishes every story the fact-checker passed.
 
 ## Understand the World on Your Own
 
@@ -54,8 +54,9 @@ subjects, assigns each story, and publishes only what passed.
 
 The fact-checker writes only in `checks/`, so a check is never an
 edit. A returned story goes back to the reporter with each claim that
-didn't hold and why. A claim resting on one source, or only on reports
-of reports, waits for a second, independent source.
+didn't hold and why. A claim resting on one source passes when the
+draft names that source and says it is unconfirmed, and a claim resting
+only on reports of reports waits for a primary source.
 
 ### Models Chosen for Each Job
 

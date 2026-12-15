@@ -202,7 +202,7 @@ pub enum Format {
     Regex,
     /// A Link ID, `<kind>:<id>`, of the kind `x-link-kind` names.
     LinkId,
-    /// A public key a secret is sealed to, X25519 in base64
+    /// A public key a secret is sealed to, X-Wing in base64
     /// ([`link_secretive::SealTo`]).
     SealTo,
 }

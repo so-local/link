@@ -40,7 +40,7 @@ connected or started.
 role = "primary"
 docs = "/tooling/archive#import"
 output = "core.report"
-next = ["agent.agent.start", "agent.team.start"]
+next = ["agent.team.start", "agent.agent.start", "agent.permission.remove"]
 
 [actions."archive.archive.import".args]
 path = { type = "string", x-link-path = true, description = "The archive, a .tar.gz file on disk", required = true, x-link-cli = { position = 1 } }

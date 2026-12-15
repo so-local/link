@@ -9,7 +9,7 @@ import { toJsxRuntime, type Components } from "hast-util-to-jsx-runtime";
 import Link from "next/link";
 import { isValidElement, type ComponentProps, type ElementType, type ReactElement, type ReactNode } from "react";
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";
-import { action } from "./card";
+import { action, terminal } from "./card";
 import { actionTitle } from "./action";
 import Command from "./command";
 import Cover from "./cover";
@@ -74,7 +74,7 @@ function components(words: Words): Components {
         return <Command text={body} copy={words.copy} copied={words.copied} />;
       }
       return (
-        <pre className="not-prose my-4 overflow-x-auto rounded-lg bg-zinc-900/5 px-4 py-3 font-mono text-sm leading-6 text-zinc-900 ring-1 ring-zinc-900/10">
+        <pre className={`not-prose my-4 overflow-x-auto px-4 py-3 font-mono text-sm leading-6 text-zinc-900 ${terminal}`}>
           <code>{body}</code>
         </pre>
       );

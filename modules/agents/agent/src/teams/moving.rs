@@ -88,9 +88,26 @@ pub(super) fn run(out: &mut Out, args: cli::TeamMoveArgs) -> Result<Done, Report
         return Ok(Done::success(Sentence::adopt(&said)));
     }
     if to == "here" {
+        // A team kept here is here already: never asked of the clouds,
+        // which hold none of that name.
+        if !args.team.contains('@') && settings::team_path(&args.team).exists() {
+            return Err(here_already(&args.team));
+        }
         return Ok(Done::success(Sentence::adopt(&fetch_here(out, args)?)));
     }
     Ok(Done::success(Sentence::adopt(&send(out, args)?)))
+}
+
+/// `lnk agent team move <team> --here` of team `team`, kept here: a
+/// usage refusal, with the moves that take it elsewhere.
+fn here_already(team: &str) -> Report {
+    let shown = link_format::Name::new("team", team);
+    Report::error(link_format::sentence!("Team {} is here already.", &shown))
+        .exit(link_format::Exit::Usage)
+        .next(
+            link_format::cmd!("lnk agent team move {} --on <box>", &shown),
+            "move it to one of your boxes",
+        )
 }
 
 /// Whether `to` is a cloud account that hosts teams, as its adapter
@@ -466,7 +483,12 @@ fn fetch_here(out: &mut Out, args: cli::TeamMoveArgs) -> anyhow::Result<String> 
                     )])),
                 );
             }
-            super::write_team(&team.name, &table)?;
+            // In the order its file in the cloud gave, the lead first.
+            super::write_team_listed(
+                &team.name,
+                &table,
+                &link_agent_spec::listed_members(&group.file)?,
+            )?;
             // Each member's stream is validated by the ordinary receiver;
             // none starts while another is still being prepared.
             for member in &group.members {
@@ -709,6 +731,28 @@ fn resume_finish(out: &mut Out, args: &cli::TeamMoveArgs) -> anyhow::Result<Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A team here already, moved here, is a usage refusal that says so
+    /// and ends on a Next its command declares.
+    #[test]
+    fn a_team_here_already_is_a_usage_refusal() {
+        let report = here_already("company");
+        assert_eq!(report.headline.to_string(), "Team company is here already.");
+        assert_eq!(report.exit, link_format::Exit::Usage);
+        let actions: toml::Value = crate::navigation::navigation();
+        let fail: Vec<String> = actions["agent team move"]["fail"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_owned())
+            .collect();
+        let typed = link_format::cmd!("lnk agent team move company --here");
+        let nexts: Vec<String> = report.next.0.iter().map(|n| n.command.text()).collect();
+        assert_eq!(nexts, ["lnk agent team move company --on <box>"]);
+        for next in &report.next.0 {
+            assert!(link_format::nexts::declares(&fail, &next.command, &typed));
+        }
+    }
 
     /// A member of a switched team move is finishing until the move's
     /// folder goes; a move not yet switched, with no finish of its own,

@@ -82,14 +82,3 @@ asks = "NPM_TOKEN"
 The environment module keeps them, and the secret module names no
 environment. The environment module reads your secrets as their holder,
 and leaves out an approval whose secret is no longer kept.
-
-<!-- docs-tree:start -->
-
-## Docs
-
-- [Your Yes](#your-yes): An environment you run acts as you, so it can be given the secrets you hold
-- [Say Yes](#say-yes): A run at a terminal asks you once for each secret its file names with no approval yet, and keeps your yes
-- [With No One There](#with-no-one-there): A run no one is there to answer, such as a script's, is refused a secret with no approval, naming the secret and the `lnk env approval add` command that gives it
-- [Kept in Link Safe](#kept-in-link-safe): The approvals are in `~/.lnk/safe/envs/approvals.toml` (600), in Link Safe, which no sandbox reaches
-
-<!-- docs-tree:end -->

@@ -216,7 +216,10 @@ fn a_fallback_is_handed_on_the_wire_as_the_model_is() {
         agent.wire_key().unwrap().unwrap().key,
         link_model_contract::route::HostedKey::Model
     );
-    assert!(agent.fallback_unwired().unwrap().is_some());
+    // Its reason names the command that keeps keys in the harness, `lnk
+    // agent secret agent`: there is no `lnk agent keys`.
+    let why = agent.fallback_unwired().unwrap().unwrap();
+    assert!(why.contains("(lnk agent secret agent)"), "{why}");
     assert!(agent.for_harness(&Rules::new()).is_err());
     // Keys in the harness: both handed as they are.
     agent.wire_keys = Some(false);

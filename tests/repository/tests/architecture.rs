@@ -331,7 +331,7 @@ fn only_link_secret_does_hmac() {
     ];
     // Spelled apart, so this file doesn't match itself.
     let marks = [
-        ["ring::", "hmac"].concat(),
+        ["aws_lc_rs::", "hmac"].concat(),
         ["use ", "hmac"].concat(),
         ["Hmac", "<"].concat(),
         ["fn ", "unhex"].concat(),

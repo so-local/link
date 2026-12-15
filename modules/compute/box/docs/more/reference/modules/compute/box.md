@@ -82,7 +82,7 @@ lnk box forward <name> [--port <port>] --proxy-port <proxy-port> [--socket <sock
 - `name`, position 1, string, required: The box (`lnk box list`)
 - `--port`, integer: The port on the box's loopback
 - `--proxy-port`, integer, required: A port on this machine's loopback, a SOCKS proxy the box's connections go to, one that refuses this machine and its networks. Needed: ssh's own SOCKS, which refuses nothing, is never used
-- `--socket`, string: A Unix socket instead, at this path in the box's home folder: only its user reaches it, and no SSH setting opens it to the network
+- `--socket`, string: A Unix socket instead, at this path in the box's runtime folder, which it says: only its user reaches it, and no SSH setting opens it to the network
 
 It answers `box.said`.
 

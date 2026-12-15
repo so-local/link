@@ -30,4 +30,5 @@ feature or a fix in the same commit.
    behavior changes (altered conditions, ordering, error messages, default
    values), and commit in steps a reviewer can follow, each green.
 
-Stop and report if a refactor needs more than the task justified.
+If a refactor grows past the task, finish the part that stands alone
+and is green, and report the rest.

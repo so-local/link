@@ -27,4 +27,5 @@ Docs change with the code, in the same commit.
 7. Check links and code blocks still work, and keep lines to the file's
    existing wrap width.
 
-Do not create new documentation files nobody asked for.
+Create a page only when the change adds something with no home in the
+existing docs.

@@ -10,10 +10,14 @@ Every command the `bundle` module offers, from its declarations, in order of the
 Build programs from source for their targets, then seal and sign them
 
 ```usage
-lnk bundle create [name] [--signing-secret <signing-secret>] [--spec <file>] [field flags]
+lnk bundle create [name] [--ml-dsa-secret <ml-dsa-secret>] [--signing-secret <signing-secret>] [--spec <file>] [field flags]
 ```
 
-It takes `name`, position 1, string: A built-in bundle by name (`lnk bundle list`), its paths the folder it's run in. It takes `--signing-secret`, path: The signer's secret file, read only once every program is built [default: the named signer's, in `~/.lnk/safe/bundles/signers/<name>/secret`]. It reads the [`bundle` specification](../../../../config/specs/bundle.md), from a file or its field flags. It answers `bundle.made`.
+- `--ml-dsa-secret`, path: The signer's ML-DSA-65 secret file, which signs SHA256SUMS a second time, post-quantum [default: the named signer's, in `~/.lnk/safe/bundles/signers/<name>/ml-dsa-secret`]
+- `name`, position 1, string: A built-in bundle by name (`lnk bundle list`), its paths the folder it's run in
+- `--signing-secret`, path: The signer's secret file, read only once every program is built [default: the named signer's, in `~/.lnk/safe/bundles/signers/<name>/secret`]
+
+It reads the [`bundle` specification](../../../../config/specs/bundle.md), from a file or its field flags. It answers `bundle.made`.
 
 ### `lnk bundle list`
 

@@ -464,7 +464,7 @@ fn a_command_denied_is_refused_to_the_harness_too() {
     world.toolchains_only("a");
     ok(&world.start("a", &["create", "a", "--harness", "plain"]));
     // A program no toolchain of Link's default names.
-    let id = link_harness_base::find_program("nproc", "/usr/bin:/bin").unwrap();
+    let id = link_harness_base::find_program("factor", "/usr/bin:/bin").unwrap();
     let id = id.display().to_string();
     let runs = || {
         let ran = world.lnk(&[

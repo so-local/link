@@ -39,15 +39,25 @@ account's agent. `lnk agent team-member add` invites that agent, and its owner
 joins, as [Team Members from Other Accounts](team-members/README.md)
 explains.
 
+### Members in the Team's Order
+
+Every command names a team's members in the team's order: its lead
+first, then the others as its file lists them. `lnk agent team show`
+lists them in that order, and a start, a move and an import name them
+as one list, `ceo, coo and cfo`.
+
 ## Work Together
 
 Members work together through messages to each other, conversations you start with the team, a shared folder, and a shared memory.
 
 ### Send Messages Between Members
 
-A member sends another member a message with its scheduler.
-The answer comes back as a message from that agent, never from
-you. The scheduler's caps stop two members that keep answering each other. A
+A member sends another member a message with its scheduler, and the
+message's call waits for the answer, so a lead you ask replies with its
+teammate's answer. A late answer comes back as a message from that
+agent, never from you, as
+[Message the Team](../../../../tools/scheduler-tool/docs/agents/tools/scheduler/README.md#message-the-team)
+explains. The scheduler's caps stop two members that keep answering each other. A
 new agent's scheduler is off, so `lnk agent team create` and `lnk agent
 team add` turn it on for a member whose harness says who a message is from, and say so.
 You talk to each member on the member's own connections.
@@ -117,17 +127,59 @@ accounts' agents may belong to that team.
 
 `lnk agent team create --spec <file>` reconciles declared members and settings.
 `lnk agent team start <team>` and `stop <team>` preserve the members' identities and files.
+Start starts every member as one act, and says so once.
 For a local team, every member must be here before either command changes a service.
 If a member needs a model and no terminal can answer, start gives
 `lnk agent model set <model> --agent <member>` to choose that member's model
 before trying the team again.
 The [Team Specification](../../config/specs/team.md) explains these controls.
 
-#### Start Members Without Asking Each
+#### Asked Once
 
-A member with no model yet starts on the one its own specification names.
-Start asks each question once, such as a provider's key, and every
-member after the first takes that answer.
+Before any member starts, start asks the team's questions once, and
+every member takes the answer. A member with no model yet starts on the
+one its own specification names, and a provider's key is asked once for
+every member that needs it. A model is chosen once for the members whose
+specifications name none, and each harness's needs are answered once.
+
+#### Link's Tools Asked Once
+
+Start asks once about each of Link's tools the members' sandbox files
+name but this machine hasn't given an agent, such as web and its search
+key. A tool declined is taken out of the sandbox file of every member
+that names it, so nothing warns about it again, and
+`lnk agent tool add web --agent <member>` gives it back.
+
+#### Started Quietly
+
+The sandbox is checked once, before the first member. Each member then
+starts as one counted step, `[2/6] Starting coo`, its spinner turning
+while it waits for the member to answer. A member's own lines, its
+sandbox check, its setup and its notes, are not shown. What a member
+was left without, a tool not on this machine, or that its sandbox opens
+beyond Link's defaults, is said once after the last member, as one line
+naming every member it applies to.
+
+#### What a Started Team Says
+
+A start that went well ends on the team's lead, its members running,
+and the commands that talk to it and move it.
+
+```text output
+✓ Started team company.
+
+  Lead     ceo
+  Running  ceo, coo, cfo, cto, cmo and cdo
+
+  Next
+    lnk agent chat send --team company            talk to the team's lead
+    lnk agent team move company --cloud <cloud>   move it to a cloud
+```
+
+A member that fails to start stops the start. The members already
+started keep running, the result names which did, and its Next is the
+failing member's own start, `lnk agent start --agent <member>`, which
+shows its whole output.
 
 ## Delete a Team
 

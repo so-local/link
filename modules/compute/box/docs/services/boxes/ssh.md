@@ -334,8 +334,9 @@ opened is refused.
 
 A box can send its traffic out through this computer, so sites see your
 home address. `lnk box forward` gives the box a SOCKS proxy that runs on
-this computer's loopback, on a Unix socket in the box's home folder or
-on a port of the box's loopback, until the SSH connection drops. SOCKS
+this computer's loopback, on a Unix socket in the box's runtime folder
+(`$XDG_RUNTIME_DIR/lnk`), whose whole path it says, or on a port of the
+box's loopback, until the SSH connection drops. SOCKS
 is a protocol a program speaks to a proxy, asking it to connect
 somewhere on its behalf.
 

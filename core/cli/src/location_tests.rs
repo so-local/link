@@ -1,10 +1,30 @@
 //! Startup and failure reporting must not recreate a moved Link folder.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 
+/// `lnk`, built with every module `modules` run and what each needs.
+/// One missing would be installed from this checkout as the test runs,
+/// a build inside the test racing the other tests in the shared build
+/// folder: a missing program fails the test here instead, naming the
+/// build that makes it.
+fn lnk(modules: &[&str]) -> PathBuf {
+    use link_test_kit::programs::{BUILD, require};
+    let programs = link_test_kit::programs();
+    let registry = &crate::registry::REGISTRY;
+    for module in link_component::required_programs(registry, modules).unwrap() {
+        require(&programs.join(&registry[module].component.program), BUILD);
+    }
+    require(&programs.join("lnk"), BUILD).to_path_buf()
+}
+
 fn run(home: &Path, args: &[&str]) -> Output {
-    link_test_kit::env::command(link_test_kit::programs().join("lnk"), home)
+    run_with(home, &[], args)
+}
+
+/// [`run`], with `modules` built ([`lnk`]).
+fn run_with(home: &Path, modules: &[&str], args: &[&str]) -> Output {
+    link_test_kit::env::command(lnk(modules), home)
         .args(args)
         .stdin(Stdio::null())
         .output()
@@ -77,7 +97,14 @@ fn a_migration_with_no_install_preserves_the_home_and_creates_no_agent() {
     let home = link_test_kit::TempDir::new("migration-no-install");
     let document = home.join("kept.txt");
     std::fs::write(&document, "original bytes").unwrap();
-    let refused = run(&home, &["agent", "migrate", "--yes"]);
+    // `lnk agent migrate` looks for an install of each harness it
+    // migrates, all of them among the harnesses Link lists.
+    let harnesses = crate::registry::REGISTRY
+        .values()
+        .filter(|d| d.component.kind == link_component::Kind::Harness)
+        .map(|d| d.component.id.as_str());
+    let modules: Vec<&str> = std::iter::once("agent").chain(harnesses).collect();
+    let refused = run_with(&home, &modules, &["agent", "migrate", "--yes"]);
     assert!(!refused.status.success());
     assert!(
         said(&refused).contains("Found no install"),
@@ -112,7 +139,7 @@ fn inspecting_a_spec_creates_neither_control_state_nor_a_link_folder() {
                 "1",
             ][..],
         ] {
-            let output = run(&home, args);
+            let output = run_with(&home, &["sandbox"], args);
             assert!(output.status.success(), "{}", said(&output));
             assert!(
                 !home.join(".lnk").exists(),

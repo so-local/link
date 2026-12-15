@@ -75,11 +75,11 @@ takes each grant back with the same flags.
 lnk agent permission remove --agent hacker --files.read '~'
 ```
 
-## What Hacker Won't Do
+## How Hacker Keeps Your Machine Safe
 
-Hacker never deletes, overwrites, or sends anything of yours. Proving a
-hole takes a file of its own or a file's name, never a file's contents.
-Hacker asks before it tries anything that could disrupt your machine.
+Hacker proves a hole with a file of its own or a file's name, so
+nothing of yours is deleted, overwritten, or sent. Hacker asks before it
+tries anything that could disrupt your machine.
 
 ## Contribute Here
 

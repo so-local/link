@@ -1,6 +1,6 @@
 schema = 1
 title = "Investor"
-description = "A financial analyst that reads charts, trends, and company financials with Python, and never trades"
+description = "A financial analyst that reads charts, filings, and portfolios, and turns them into a report you can act on."
 job = "Money"
 needs = ["Anthropic"]
 picture = "Agents/investor/agent/picture.svg"

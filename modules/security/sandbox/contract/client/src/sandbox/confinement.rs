@@ -68,7 +68,8 @@ pub struct Confinement {
     pub variables: BTreeMap<String, PathBuf>,
     /// Variables of its program's environment set to what its toolchains
     /// carry of the owner's own settings, by name and nothing else: git's
-    /// identity, which their commits carry.
+    /// identity, which their commits carry, and the homes rustup's proxy
+    /// finds its own in (`RUSTUP_HOME`, `CARGO_HOME`), read only.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub values: BTreeMap<String, String>,
     #[duplicate]
@@ -123,6 +124,10 @@ pub struct At<'a> {
     /// Where the spec's relative paths are from: its file's folder.
     pub dir: &'a Path,
     pub home: &'a Path,
+    /// The account's own home folder, from the user database, where a
+    /// toolchain's programs are installed (uv's Python in `~/.local`)
+    /// when `home` is an agent's or a case's own. None: `home` alone.
+    pub account: Option<&'a Path>,
     /// Where `[commands]` finds a program it names: a `PATH`. None: a
     /// name is kept as written, for a confinement that's only checked,
     /// never run (`lnk sandbox spec show`).
@@ -289,9 +294,33 @@ impl Confinement {
                     .filter(|_| !any)
                     .map(|entry| program(entry, at.dir, at.home, at.path))
                     .collect::<anyhow::Result<_>>()?;
+                // A name found on PATH in a macOS framework (Homebrew's or
+                // python.org's Python) runs the rest of its version, as
+                // `python3` runs its `Python.app`: that version whole,
+                // read and run, as its toolchain grants it. A path
+                // written out stays the one program it names.
+                if at.path.is_some() {
+                    let versions: Vec<PathBuf> = allow
+                        .iter()
+                        .zip(&programs)
+                        .filter(|(entry, _)| !entry.contains('/'))
+                        .filter_map(|(_, found)| {
+                            link_sandbox_contract::toolchains::framework_version(found)
+                        })
+                        .collect();
+                    for version in versions {
+                        if !confinement.read.contains(&version) {
+                            confinement.read.push(version.clone());
+                        }
+                        programs.push(version);
+                    }
+                }
                 for name in toolchains {
+                    let homes: Vec<&Path> = std::iter::once(at.home)
+                        .chain(at.account.filter(|account| *account != at.home))
+                        .collect();
                     let here = link_sandbox_contract::toolchains::named(*name).here(
-                        at.home,
+                        &homes,
                         at.path,
                         &confinement.write,
                     );
@@ -318,11 +347,16 @@ impl Confinement {
                 }
             }
         };
-        confinement.developer_tools = spec
-            .commands
-            .as_ref()
-            .and_then(|c| c.developer_tools)
-            .unwrap_or(false);
+        // Its own grant, or on macOS a toolchain whose programs there are
+        // the developer tools' (`/usr/bin/git`, `python3` and `cc` run them).
+        let commands = spec.commands.as_ref();
+        confinement.developer_tools = commands.and_then(|c| c.developer_tools) == Some(true)
+            || cfg!(target_os = "macos")
+                && commands
+                    .and_then(|c| c.toolchains.as_deref())
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|name| link_sandbox_contract::toolchains::named(*name).developer_tools);
         confinement.net = match (host, at.way) {
             (true, Way::Proxy(_)) => {
                 let filtered = opened.internet.as_ref().is_some_and(|h| !h.is_empty())
@@ -611,10 +645,49 @@ mod tests {
                 name: "x",
                 dir: Path::new("/specs"),
                 home: Path::new("/home/me"),
+                account: None,
                 path: Some(&bin),
                 way,
             },
         )
+    }
+
+    /// An agent granted `python3` by name, on a Mac whose `python3` is
+    /// Homebrew's, runs its framework's `Python.app`: the version whole
+    /// is read and run. QA: `readme-anthropic-header`, refused spawning
+    /// `Python.app` ("posix_spawn: ... Undefined error: 0").
+    #[cfg(unix)]
+    #[test]
+    fn a_framework_s_program_allowed_by_name_runs_its_whole_version() {
+        let root = link_test_kit::TempDir::new("allow-framework");
+        let version =
+            root.join("Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15");
+        let bin = root.join("bin");
+        std::fs::create_dir_all(version.join("bin")).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        link_test_kit::write_program(&version.join("bin/python3.15"), "#!/bin/sh\n").unwrap();
+        std::os::unix::fs::symlink(version.join("bin/python3.15"), bin.join("python3")).unwrap();
+        let path = std::env::join_paths([&bin]).unwrap();
+        let spec: Spec =
+            link_spec::parse_spec("schema = 1\n[commands]\nallow = [\"python3\"]").unwrap();
+        let c = Confinement::of(
+            &spec,
+            At {
+                name: "x",
+                dir: Path::new("/specs"),
+                home: Path::new("/home/me"),
+                account: None,
+                path: Some(&path),
+                way: proxied(),
+            },
+        )
+        .unwrap();
+        let version = version.canonicalize().unwrap();
+        let Programs::Only(programs) = &c.commands else {
+            panic!("{:?}", c.commands)
+        };
+        assert!(programs.contains(&version), "{programs:?}");
+        assert!(c.read.contains(&version), "{:?}", c.read);
     }
 
     fn proxied() -> Way {
@@ -759,6 +832,7 @@ mod tests {
             name: "x",
             dir: Path::new("/specs"),
             home: Path::new("/home/me"),
+            account: None,
             path: None,
             way: proxied(),
         };
@@ -805,6 +879,13 @@ mod tests {
             assert!(!c.developer_tools);
             assert_eq!(runs(&c).len(), 2);
         }
+        // A toolchain whose programs on a Mac are the developer tools'
+        // grants them there: `/usr/bin/git` runs the Command Line Tools'
+        // git. QA: Vibe Coder's and Hacker's git on a Mac.
+        let git = of("[commands]\ntoolchains = [\"git\"]", proxied()).unwrap();
+        assert_eq!(git.developer_tools, cfg!(target_os = "macos"));
+        let node = of("[commands]\ntoolchains = [\"node\"]", proxied()).unwrap();
+        assert!(!node.developer_tools);
         // `["*"]` is any program, until a sandbox for toolchains replaces it.
         let any = of("[commands]\nallow = [\"*\"]", proxied()).unwrap();
         assert_eq!(any.commands, Programs::Any);
@@ -817,6 +898,7 @@ mod tests {
             name: "x",
             dir: Path::new("/specs"),
             home: Path::new("/home/me"),
+            account: None,
             path: None,
             way: proxied(),
         };

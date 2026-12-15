@@ -96,8 +96,8 @@ fn relative(from: &Path, to: &Path) -> String {
 }
 
 /// `text` as a page writes it: each bare command (`lnk model list`), path
-/// (`~/Link/Files`, `/v1/models`) and environment variable (`AWS_PROFILE`)
-/// in a code span, as the docs write code, leaving text already in one as
+/// (`~/Link/Files`, `/v1/models`), environment variable (`AWS_PROFILE`)
+/// and address on this machine (`http://localhost:5000`) in a code span, as the docs write code, leaving text already in one as
 /// it is.
 pub(crate) fn code(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -148,7 +148,7 @@ fn spans(piece: &str, out: &mut String) {
             i = next;
             continue;
         }
-        match path(core) || variable(core) {
+        match path(core) || variable(core) || loopback(core) {
             true => out.push_str(&format!("{lead}`{core}`{tail}")),
             false => out.push_str(words[i]),
         }
@@ -179,6 +179,19 @@ fn path(word: &str) -> bool {
         && word.starts_with('/')
         && word[1..].starts_with(|c: char| c.is_ascii_alphanumeric());
     nested || route
+}
+
+/// Whether `word` is an address on the reader's own machine
+/// (`http://localhost:5000`): an example to type, never a page to open,
+/// so it's code, not a link.
+fn loopback(word: &str) -> bool {
+    let Some((_, rest)) = word.split_once("://") else {
+        return false;
+    };
+    ["localhost", "127.0.0.1", "[::1]"].iter().any(|name| {
+        rest.strip_prefix(name)
+            .is_some_and(|after| after.is_empty() || after.starts_with([':', '/']))
+    })
 }
 
 /// Whether `word` is an environment variable's name: `AWS_PROFILE`.
@@ -301,6 +314,12 @@ mod tests {
         assert_eq!(
             super::code("KEY=VALUE, lnk, and Link"),
             "KEY=VALUE, lnk, and Link"
+        );
+        assert_eq!(
+            super::code(
+                "Its address, e.g. http://localhost:5000. Or http://127.0.0.1:9000/v1, not https://docs.local.link"
+            ),
+            "Its address, e.g. `http://localhost:5000`. Or `http://127.0.0.1:9000/v1`, not https://docs.local.link"
         );
     }
 

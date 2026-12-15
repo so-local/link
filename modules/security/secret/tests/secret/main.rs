@@ -784,7 +784,8 @@ impl Drop for Keeper {
 #[test]
 fn the_keeper_takes_your_secrets_and_keeps_them_out_of_your_files() {
     let mut world = World::new("keeper");
-    // The first, with no terminal to ask in: your files, said so.
+    world.env = vec![("LNK_SUDO", world.dir.join("sudo"))];
+    // The first, with no terminal to ask in, where the keeper can run (sudo's stand-in): your files, said so.
     let out = world.add(&[
         "NPM_TOKEN",
         "--to",

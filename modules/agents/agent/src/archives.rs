@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, anyhow, ensure};
 use link_archive_contract::{
-    Adopt, Adopted, Carried, Carry, Checked, Missing, Need, Replaced, Running, Thing,
+    Adopt, Adopted, Carried, Carry, Checked, Missing, Need, Replaced, Running, Setup, Thing,
 };
 use link_files::layout::{Hidden, Home, map::Entry};
 use link_files::nofollow::{Dir, Kind};
@@ -113,7 +113,7 @@ pub fn check(thing: &Thing) -> anyhow::Result<Checked> {
     }
     let own = folder(thing, Home::Agents)?.join(link_agent_contract::folder::AGENT);
     crate::skills::list(&own).with_context(|| format!("reading {}'s skills", thing.name))?;
-    Ok(Checked {})
+    Ok(Checked::default())
 }
 
 /// `archive.running`: whether it runs here, as its service or in a
@@ -263,14 +263,14 @@ fn machine_neutral(line: &str) -> anyhow::Result<Option<String>> {
     }))
 }
 
-/// `archive.missing`: its model's credential, which its first start
-/// asks for, and each connection, whose secrets stayed behind.
+/// `archive.missing`: its model's credential, which its start asks for
+/// (its team's, for a member a team brought along, which asks each once
+/// for every member), and each connection, whose secrets stayed behind.
 pub fn missing(thing: &Thing) -> anyhow::Result<Missing> {
     if is_team(thing) {
         return teams::missing(thing);
     }
     let (settings, text) = settings_in(folder(thing, Home::AgentSettings)?, &thing.name)?;
-    let start = format!("lnk agent start --agent {}", thing.name);
     let mut needs = Vec::new();
     let default =
         settings::configuration::behavior_spec(&text)?.and_then(|spec| spec.model?.default);
@@ -279,13 +279,15 @@ pub fn missing(thing: &Thing) -> anyhow::Result<Missing> {
     if let Some(what) = model_need(settings.model.as_ref(), default.as_deref(), held) {
         needs.push(Need {
             what,
-            setup: start.clone(),
+            setup: Setup::Start,
         });
     }
     for connection in settings.connections() {
         needs.push(Need {
             what: format!("Its {connection} connection"),
-            setup: format!("lnk agent connect {connection} --agent {}", thing.name),
+            setup: Setup::Command {
+                command: format!("lnk agent connect {connection} --agent {}", thing.name),
+            },
         });
     }
     Ok(Missing { needs })
@@ -327,22 +329,15 @@ pub fn adopt(asked: &Adopt) -> anyhow::Result<Adopted> {
     );
     // What it was granted where it came from, said before it starts: a
     // team's folder aside, which it reaches only while it's on that team,
-    // as its team's import puts it. A comma follows the grants, never a
-    // full stop, which `--files.write .` would run into.
+    // as its team's import puts it. Everything it opens, Link's defaults
+    // among them: the internet they open too is said, never left for the
+    // person to know.
     let mut granted = crate::sandbox_file::load(&asked.thing.name)?;
     granted.spec.teams.clear();
-    // Everything it opens, Link's defaults among them: the internet
-    // they open too is said, never left for the person to know.
     let opens = crate::sandbox_file::opens(&granted);
-    let (_, mut notes) = Settings::adopt(&asked.thing.name, &asked.was)?;
-    if !opens.is_empty() {
-        notes.push(format!(
-            "Its sandbox file opens {}: lnk agent permission remove --agent {} \
-             takes each back before it starts",
-            opens.join(", "),
-            asked.thing.name
-        ));
-    }
+    let take_back = (!opens.is_empty())
+        .then(|| format!("lnk agent permission remove --agent {}", asked.thing.name));
+    let (_, notes) = Settings::adopt(&asked.thing.name, &asked.was)?;
     // An agent that works in a repository sees only the folder its start
     // names, and an empty one of its own until then.
     let (_, text) = settings_in(settings_dir, &asked.thing.name)?;
@@ -353,7 +348,13 @@ pub fn adopt(asked: &Adopt) -> anyhow::Result<Adopted> {
     if in_repository {
         next.push_str(" --run.files <folder>");
     }
-    Ok(Adopted { notes, next })
+    Ok(Adopted {
+        notes,
+        opens,
+        take_back,
+        next,
+        ..Adopted::default()
+    })
 }
 
 #[cfg(test)]

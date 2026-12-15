@@ -8,9 +8,10 @@ The commands other modules run, and what each may rely on from them.
 
 ### `lnk box forward <box> --socket <path> --proxy-port <local>`
 
-`ssh -R` to a Unix socket at `<path>` in the box's home folder, until it
-drops: a SOCKS proxy there, the one on this machine's loopback at
-`<local>`.
+`ssh -R` to a Unix socket at `<path>` in the box's runtime folder
+(`$XDG_RUNTIME_DIR/lnk`), until it drops: a SOCKS proxy there, the one on
+this machine's loopback at `<local>`. Once the socket's folder is ready, it
+says the socket's whole path on the box on standard error.
 
 #### Its socket
 

@@ -200,6 +200,11 @@ pub enum Binding {
 #[serde(deny_unknown_fields)]
 pub struct Requirement {
     pub dependency: String,
+    /// Why the module needs the dependency, or goes with it, in a person's
+    /// words: what `lnk up` says beside each module it installs. Every
+    /// module's own `requires` and `recommends` say it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -320,6 +325,10 @@ pub struct Menu {
     pub default: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<String>,
+    /// What `next` does for the person who set the use up, the reason its
+    /// Next gives: "start your first agent".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]

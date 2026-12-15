@@ -35,6 +35,21 @@ pub struct Adopted {
     pub next: String,
 }
 
+/// What an import shows of a thing it adopted, beside what its owner
+/// told ([`Adopted`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Shown {
+    /// What it is here, label by label, each value one list in its
+    /// order: a team's `Lead` and `Members`.
+    pub facts: Vec<(String, Vec<String>)>,
+    /// What it may reach here, each as the flag that grants it
+    /// (`--files.write .`).
+    pub opens: Vec<String>,
+    /// The command that takes back one of `opens`, given its flag: none
+    /// when it opens nothing.
+    pub take_back: Option<String>,
+}
+
 /// A thing that's running, so its files may change while they're copied.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Running {
@@ -42,12 +57,22 @@ pub struct Running {
     pub stop: String,
 }
 
-/// Something an imported thing needs before it runs here, and the one
-/// command that sets it up, which import names and never runs.
+/// Something an imported thing needs before it runs here, and how it's
+/// set up, which import names and never runs.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Missing {
     pub what: String,
-    pub setup: String,
+    pub setup: Setup,
+}
+
+/// How a [`Missing`] need is set up.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Setup {
+    /// The start that starts the thing asks it: its own, or that of the
+    /// thing that brought it along.
+    Start,
+    /// A command of its own (`lnk agent connect telegram --agent work`).
+    Command(String),
 }
 
 /// A file of a thing's that an export carries in place of its own, or a
@@ -76,6 +101,15 @@ pub trait Owner {
     /// Reads the thing's files with their owning types, refusing what
     /// they refuse, or what its files alone don't carry whole.
     fn check(&self, thing: &ThingFolders) -> anyhow::Result<()>;
+    /// The labels of the things it brings along ([`Carried::with`]) in
+    /// the order a person meets them, as a team's lead and then its
+    /// file's order: import asks of them, and lists them, in it, and a
+    /// label not here comes after, in its own order. Asked of a checked
+    /// thing that brings any; none, by default.
+    fn order(&self, thing: &ThingFolders) -> anyhow::Result<Vec<String>> {
+        let _ = thing;
+        Ok(Vec::new())
+    }
     /// Whether it's running here, so export refuses it.
     fn running(&self, thing: &ThingFolders) -> anyhow::Result<Option<Running>>;
     /// The files an export carries in place of the thing's own, or leaves
@@ -97,6 +131,16 @@ pub trait Owner {
         was: &str,
         with: &std::collections::BTreeMap<String, String>,
     ) -> anyhow::Result<Adopted>;
+    /// [`Owner::adopt`], and what an import shows of the thing: nothing
+    /// more, by default.
+    fn adopt_shown(
+        &self,
+        thing: &ThingFolders,
+        was: &str,
+        with: &std::collections::BTreeMap<String, String>,
+    ) -> anyhow::Result<(Adopted, Shown)> {
+        Ok((self.adopt(thing, was, with)?, Shown::default()))
+    }
 }
 
 /// The owners of the kinds an archive can carry here.

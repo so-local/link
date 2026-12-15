@@ -69,12 +69,18 @@ static MENU_ITEMS: LazyLock<BTreeMap<&'static str, Vec<&'static str>>> = LazyLoc
     groups
 });
 
+/// A use `lnk up` offers: its name, its label, its modules, and its Next,
+/// the command to run once it's set up and why, as its menu declares
+/// them.
 type Choice = (
     &'static str,
     &'static str,
     &'static [&'static str],
-    &'static str,
+    (&'static str, &'static str),
 );
+
+/// A use's Next where its menu declares none.
+const NO_NEXT: (&str, &str) = ("lnk module list", "see the modules");
 pub static USES: LazyLock<Vec<Choice>> = LazyLock::new(|| {
     MENU_ITEMS
         .iter()
@@ -84,7 +90,10 @@ pub static USES: LazyLock<Vec<Choice>> = LazyLock::new(|| {
                 *group,
                 menu.label.as_str(),
                 names.as_slice(),
-                menu.next.as_deref().unwrap_or("lnk module list"),
+                menu.next
+                    .as_deref()
+                    .zip(menu.why.as_deref())
+                    .unwrap_or(NO_NEXT),
             )
         })
         .collect()
@@ -125,6 +134,35 @@ fn module_edges(
         })
         .filter_map(|e| match d.dependencies.get(&e.dependency) {
             Some(Dependency::Module { id, .. }) => Some(id.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Which of a module's declared edges to other modules.
+#[derive(Clone, Copy, Debug)]
+pub enum Edge {
+    /// What it can't run without (`requires`).
+    Requires,
+    /// What it goes with (`recommends`).
+    Recommends,
+}
+
+/// The modules `module` requires or recommends, every edge whatever
+/// machine it's for, each with why, as its `module.toml` says it: none
+/// where it says nothing.
+pub fn reasons(module: &str, edge: Edge) -> Vec<(&'static str, Option<&'static str>)> {
+    let Some(d) = REGISTRY.get(module) else {
+        return Vec::new();
+    };
+    let edges = match edge {
+        Edge::Requires => &d.requires,
+        Edge::Recommends => &d.recommends,
+    };
+    edges
+        .iter()
+        .filter_map(|e| match d.dependencies.get(&e.dependency) {
+            Some(Dependency::Module { id, .. }) => Some((id.as_str(), e.why.as_deref())),
             _ => None,
         })
         .collect()

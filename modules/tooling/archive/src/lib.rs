@@ -5,6 +5,7 @@
 
 pub mod checks;
 pub mod cli;
+pub mod imported;
 pub mod owners;
 
 #[cfg(test)]

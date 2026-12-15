@@ -14,9 +14,10 @@ pub fn check_format(format: &schema::Format) -> Vec<String> {
 
 fn check_format_at(format: &schema::Format, release: &link_version::Version) -> Vec<String> {
     let mut problems = Vec::new();
-    if format.kind.is_empty() || !format.kind.bytes().all(|b| b.is_ascii_lowercase()) {
+    let worded = |word: &str| !word.is_empty() && word.bytes().all(|b| b.is_ascii_lowercase());
+    if !format.kind.split('-').all(worded) {
         problems.push(format!(
-            "the kind {:?} isn't one lowercase word",
+            "the kind {:?} isn't lowercase words joined by dashes",
             format.kind
         ));
     }

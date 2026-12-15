@@ -90,7 +90,7 @@ lnk model serve [--json] [--model <model>] [--port <port>] [--upstream <upstream
 - `--json`, boolean: Print the answer as JSON for other programs
 - `--model`, string: A model of `lnk model list`: serve just this one. Requests use it whatever model they ask for, and `/v1/models` lists only it [default: every model of the runtime]
 - `--port`, integer, default `0`: Port on 127.0.0.1 [default: any free one]
-- `--upstream`, string: Base URL of the model runtime, e.g. http://localhost:9000 [default: the one running on this machine, see `lnk model list`]
+- `--upstream`, string: Base URL of the model runtime, e.g. `http://localhost:9000` [default: the one running on this machine, see `lnk model list`]
 
 It answers `model.serving`.
 
@@ -134,7 +134,7 @@ Add a model runtime at an address of its own
 lnk model runtime add <url> [--name <name>]
 ```
 
-It takes `--name`, string, default `Your server`: What `lnk model runtime list` calls it. It takes `url`, position 1, string, required: Its address on this machine, e.g. http://localhost:5000. It answers `core.report`.
+It takes `--name`, string, default `Your server`: What `lnk model runtime list` calls it. It takes `url`, position 1, string, required: Its address on this machine, e.g. `http://localhost:5000`. It answers `core.report`.
 
 ### `lnk model runtime list`
 

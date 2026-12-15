@@ -17,7 +17,7 @@ serde.workspace = true
 serde_json.workspace = true
 # Its limits, read from `src/limits.toml`.
 toml.workspace = true
-# Pages and the search API, over HTTPS (rustls, `ring` as Link's own).
+# Pages and the search API, over HTTPS (rustls, `aws-lc-rs` as Link's own).
 reqwest = { workspace = true, features = ["blocking", "json", "query", "rustls-no-provider"] }
 # A page's HTML, parsed as a browser does into a tree of the tool's
 # own, which it writes as markdown: Servo's parser, no script run.

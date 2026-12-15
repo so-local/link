@@ -70,6 +70,9 @@ pub struct Allowed {
 /// One declared command: its words and its flags' long names.
 struct Command {
     words: Vec<String>,
+    /// How many of its first words name its module, a module's ID: a noun
+    /// it's named by, never a verb, whatever words it's made of.
+    named: usize,
     flags: Vec<String>,
     /// It holds commands of its own: its last word is a noun.
     group: bool,
@@ -121,8 +124,11 @@ fn version_one(file: &str, table: &toml::Table) -> Vec<Command> {
                 })
                 .map(|(name, _)| name.clone())
                 .collect();
+            let words: Vec<String> = id.typed().into_iter().map(str::to_string).collect();
+            let named = usize::from(words.first().map(String::as_str) == Some(id.namespace()));
             Command {
-                words: id.typed().into_iter().map(str::to_string).collect(),
+                words,
+                named,
                 flags,
                 group: false,
             }
@@ -148,6 +154,7 @@ fn unversioned(table: toml::Table) -> Vec<Command> {
                 .collect();
             Command {
                 words: name.split(' ').map(str::to_string).collect(),
+                named: 0,
                 flags,
                 group: false,
             }
@@ -162,7 +169,8 @@ fn hits(verbs: &Verbs, commands: &[Command]) -> BTreeSet<String> {
     let mut by_parent: BTreeMap<&[String], BTreeSet<&str>> = BTreeMap::new();
     for command in commands {
         let name = command.words.join(" ");
-        for word in command.words.iter().flat_map(|word| word.split('-')) {
+        let words = command.words.iter().skip(command.named);
+        for word in words.flat_map(|word| word.split('-')) {
             if let Some(instead) = verbs.banned.get(word) {
                 found.insert(format!("{name}: `{word}` is no verb, say {instead}"));
             }
@@ -270,6 +278,7 @@ mod tests {
             .iter()
             .map(|name| Command {
                 words: name.split(' ').map(str::to_string).collect(),
+                named: 0,
                 flags: vec![],
                 group: false,
             })
@@ -280,6 +289,19 @@ mod tests {
     fn a_banned_word_is_a_hit_even_inside_a_hyphenated_one() {
         let found = hits(&rule(), &commands(&["bucket forget", "vm cancel-request"]));
         assert_eq!(found.len(), 2, "{found:?}");
+    }
+
+    /// A module's ID names it, so a word of it that spells a banned verb
+    /// is no hit, where the same word in its commands is.
+    #[test]
+    fn a_modules_own_name_is_no_verb() {
+        let mut named = commands(&["sandbox-new run", "sandbox-new consent create"]);
+        for command in &mut named {
+            command.named = 1;
+        }
+        assert!(hits(&rule(), &named).is_empty());
+        let found = hits(&rule(), &commands(&["sandbox-new run"]));
+        assert_eq!(found.len(), 1, "{found:?}");
     }
 
     #[test]

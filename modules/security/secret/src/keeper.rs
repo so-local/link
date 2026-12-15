@@ -198,9 +198,7 @@ pub fn make(out: &mut Out) -> Result<Done, Report> {
             ))
             .next(cmd!("lnk secret list"), phrase!("see what is kept")));
     }
-    if !(Path::new("/run/systemd/system").exists()
-        || link_secretive::test_var("LNK_SUDO").is_some())
-    {
+    if !can_run() {
         return Err(Report::error(sentence!(
             "The keeper runs as a service of systemd, which this machine doesn't run."
         ))
@@ -463,14 +461,23 @@ fn unsteps(out: &mut Out, store: &Path, program: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Before your first secret on a Linux computer, where there's no keeper
-/// yet and you haven't said no: asks whether to make one, once. Yes
+/// Whether this machine can run the keeper: a service of the system's
+/// systemd, which a container, WSL or an SSH login may not run.
+fn can_run() -> bool {
+    Path::new("/run/systemd/system").exists() || link_secretive::test_var("LNK_SUDO").is_some()
+}
+
+/// Before your first secret on a Linux computer that can run the keeper
+/// ([`can_run`]), where there's none yet and you haven't said no: asks
+/// whether to make one, once. Where it can't run, nothing is offered or
+/// advised, and the secret is kept in your own file. Yes
 /// (`--yes` says it) makes it; no is remembered (`secret-settings.toml`'s
 /// `keeper = false`). Without a terminal nothing is asked, and it says
 /// where your secrets are kept.
 pub fn ask_first(out: &mut Out, yes: bool) -> Result<(), Report> {
     let first = !secrets::path().exists();
     if !cfg!(target_os = "linux")
+        || !can_run()
         || keeper::here()
         || !first
         || crate::settings::keeper_refused().map_err(crate::unreadable)?

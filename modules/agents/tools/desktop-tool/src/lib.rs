@@ -608,11 +608,10 @@ fn start(config: &Config) -> Result<Open> {
                 .errors
                 .recv_timeout(Duration::from_millis(limits().reply_ms))
                 .unwrap_or_default();
-            let said = String::from_utf8_lossy(&said);
-            let said: Vec<&str> = said.lines().filter(|l| !l.trim().is_empty()).collect();
             bail!(
-                "Xvfb ended ({status}): {}",
-                said[said.len().saturating_sub(3)..].join(" / ")
+                "Xvfb ended ({status}): {}{}",
+                ended_said(&String::from_utf8_lossy(&said)),
+                left_at(&socket)
             );
         }
         if Instant::now() > deadline {
@@ -811,6 +810,43 @@ fn holder(lock: &Path, socket: &Path, refused: &anyhow::Error) -> Option<String>
         }
         (None, true, false) => format!("its lock, {lock}, is there and names no process"),
     })
+}
+
+/// What an Xvfb that ended said of why, from what it wrote on its
+/// errors: its last lines (`limits.toml`'s `errors-said`), the frame X
+/// puts around a fatal error taken off, so the lines before it, which say
+/// why, are kept.
+fn ended_said(errors: &str) -> String {
+    let limits = limits();
+    let said: Vec<&str> = errors
+        .lines()
+        .map(|line| {
+            let line = line.trim();
+            let line = line
+                .strip_prefix(limits.errors_marker.as_str())
+                .unwrap_or(line);
+            let line = line
+                .strip_suffix(limits.errors_marker.as_str())
+                .unwrap_or(line);
+            line.trim()
+        })
+        .filter(|line| !line.is_empty() && *line != limits.errors_heading)
+        .collect();
+    said[said.len().saturating_sub(limits.errors_said)..].join(" / ")
+}
+
+/// What's at the display's `socket` when its server couldn't listen
+/// there: nothing said when nothing is.
+fn left_at(socket: &Path) -> String {
+    use std::os::unix::fs::MetadataExt;
+    match std::fs::symlink_metadata(socket) {
+        Ok(left) => format!(
+            "; {} is there, user {}'s, which this server couldn't replace",
+            socket.display(),
+            left.uid()
+        ),
+        Err(_) => String::new(),
+    }
 }
 
 /// The last `kept` bytes of what `errors` gives, read to its end.

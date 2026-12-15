@@ -28,9 +28,10 @@ rounds of questions.
    line of it, in this order, never dropping or merging one. Fill each
    `<...>` from the paste (the agent's name from agent__list), put
    `~/...` paths only from the pasted list or this skeleton, and mark
-   a path made when first used when the MADE column doesn't say `yes`
-   (never present, and never a path you only guess, such as a file in
-   a folder the paste doesn't list).
+   a path made when first used when the MADE column doesn't say `yes`,
+   `~/Link/Drive` among them (never present, and never a path you only
+   guess, such as a file in a folder the paste doesn't list, or one the
+   manual names that the paste's list doesn't).
 4. Write it to a file in your files folder, then read the skeleton
    once more against your file and fix what's missing before you send:
    - Does the map name `~/.lnk/safe/link/map.toml`?
@@ -62,7 +63,8 @@ Installation: `installation:<id>`, <name>, <operating system>.
 
 - Installation file: `~/.lnk/safe/link/installation.toml`
 - Map of locations: `~/.lnk/safe/link/map.toml`
-- <each other pasted location: `~/...`, what it holds in a few words>
+- <each other pasted location whose MADE column says `yes`: `~/...`,
+  what it holds in a few words>
 
 ## Link Safe
 
@@ -77,7 +79,11 @@ Installation: `installation:<id>`, <name>, <operating system>.
 ## Made When First Used
 
 - `~/...`: <each unmade pasted path, with what makes it> makes it when
-  first used.
+  first used. Every pasted path whose MADE column isn't `yes` goes
+  here, not under Link's Files, and so does every file path `lnk secret
+  list` shows after "Kept" (an agent's own credential, which its start
+  makes, and this installation's sealing secret), since the list shows
+  a path before its file is there.
 
 ## Back Up
 

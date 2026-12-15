@@ -29,7 +29,9 @@ pub use export::{Exported, default_name, everything, export};
 pub use import::{Imported, ImportedThing, import};
 pub use limits::{Limits, limits};
 pub use manifest::{Manifest, Thing};
-pub use owner::{Adopted, Carried, Missing, Owner, Owners, Replaced, Running, ThingFolders};
+pub use owner::{
+    Adopted, Carried, Missing, Owner, Owners, Replaced, Running, Setup, Shown, ThingFolders,
+};
 pub use packing::{pack, read_folder_manifest};
 pub use reading::{Folder, Staged, StagedThing, read_manifest, stage};
 pub use selection::{Pick, Selection, parse_picks};

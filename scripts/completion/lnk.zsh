@@ -1522,7 +1522,7 @@ user:Commands: add, list, remove'
 --zone:The region or zone containing --id'
   'lnk box forward' '--port:The port on the box'\''s loopback
 --proxy-port:A port on this machine'\''s loopback, a SOCKS proxy the box'\''s connections
---socket:A Unix socket instead, at this path in the box'\''s home folder: only its user reaches it, and no SSH setting opens it to the network'
+--socket:A Unix socket instead, at this path in the box'\''s runtime folder, which it says: only its user reaches it, and no SSH setting opens it to the network'
   'lnk box image' 'create:Save a box'\''s disk as an image in its cloud account
 delete:Delete an image, and its copy of the disk
 list:List the images Link made for you in a cloud account'
@@ -1596,6 +1596,7 @@ signer:Commands: create, show'
 --components:A component folder, outside the built `lnk`'\''s own workspace, whose module the bundle'\''s `lnk` lists, repeated for more. Its commands then answer on the machine the bundle installs to. A prod build lists it only if it'\''s released. It'\''s none when none is given, whatever the build'\''s shell or folder says.
 --file:A file sealed beside the programs, such as a manifest its installer reads, repeated for more.
 --from:Parts built before, unsigned, sealed instead of building, repeated for each part.
+--ml-dsa-secret:The signer'\''s ML-DSA-65 secret file, which signs SHA256SUMS a second time, post-quantum [default: the named signer'\''s, in `~/.lnk/safe/bundles/signers/<name>/ml-dsa-secret`]
 --out:Where the bundle goes, `~/.lnk/data/bundles/<name>/<version>` when none is given.
 --outside:A TOML file declaring programs Link doesn'\''t build, such as Caddy, repeated for more.
 --program:A program to build, by its file name, such as `lnk-measure` or a program of your own, repeated for more. It'\''s `lnk` and every module of the first source when none is given.

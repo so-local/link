@@ -7,7 +7,9 @@
 "schema" = 1
 # What leads into the module from `lnk up`.
 next = ["env.env.create", "env.image.create", "env.env.reset", "env.env.setup"]
-recommends = [{ dependency = "cloud" }]
+recommends = [
+  { dependency = "cloud", why = "An environment can set up a machine in one of your cloud accounts, which the cloud module connects." },
+]
 ["module"]
 id = "env"
 "kind" = "module"

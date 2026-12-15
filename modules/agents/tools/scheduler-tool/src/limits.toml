@@ -49,6 +49,22 @@ ended_max = 256
 # The most of an ended job's answer kept, in bytes.
 result_max = 16384
 
+# A message to a teammate.
+
+# How long a message to a teammate waits for its answer, in seconds, when
+# serve's --wait says nothing: the call gives the answer back, so the
+# asker answers with it in the same turn. Past it, the answer comes back
+# as a message from the teammate.
+send_wait_secs = 240
+
+# How often a waiting message looks whether its answer came, in
+# milliseconds.
+send_look_ms = 200
+
+# How long a waiting message, past its wait, still waits for an answer
+# the runner has already taken for it to be kept, in milliseconds.
+send_settle_ms = 5000
+
 # The runner.
 
 # How often the runner looks whether the jobs changed, in milliseconds:

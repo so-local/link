@@ -5,7 +5,8 @@ description: Write the brand guide: the name, the voice, the colors, and the typ
 
 # Brand Guide
 
-Ask the founder about the company's customers and what it should feel
-like. Write brand.md in the company folder: the name and how it's
+Read goals.md and marketing.md, then write a first brand.md in
+the company folder, with the choices you made and why, and ask the
+founder to change what feels off. It holds the name and how it's
 written, the voice in three words with an example sentence, the colors
 with their hex codes, and the typefaces.

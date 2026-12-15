@@ -13,8 +13,8 @@ lnk bundle create devbox --signer dev
 
 `lnk bundle signer create` makes a signer of your own before any bundle
 names it. Use it for a source whose `scripts/release/staging-signers` must
-name the signer's line first. It refuses a signer you already keep and
-Local Link's own signers.
+name the signer's line first. It refuses a signer you already keep. For
+Local Link's own signers it makes the ML-DSA-65 half alone.
 
 ```sh
 lnk bundle signer create qa
@@ -36,15 +36,36 @@ it.
 lnk bundle signer show qa --json
 ```
 
+### Two Signatures
+
+A signer signs a bundle's `SHA256SUMS` twice. Ed25519 makes
+`SHA256SUMS.sig`, and ML-DSA-65 makes `SHA256SUMS.ml-dsa.sig`. ML-DSA-65
+is the post-quantum signature NIST standardized as FIPS 204, so a forged
+bundle needs both keys broken.
+
+#### Each Signer's ML-DSA-65 Half
+
+The signer's folder holds its ML-DSA-65 half beside the rest:
+`ml-dsa-secret`, which only you read, and `ml-dsa`, its one line
+(`ml-dsa-65 <key> <name>`). A `lnk` compiled to trust a signer requires
+both signatures. A signer kept from before it had an ML-DSA-65 half gets
+one the next time a bundle names it.
+
 ## Use Local Link's Signers
 
 `link` and `staging` are Local Link's own signers. Their lines are in the
-public source's `scripts/release/`, `link-signers` and
-`staging-signers`, and their secrets aren't made here: a maintainer who
-holds one keeps it in its folder, and CI writes it from the signing
-environment's secret for one run. Named without its secret, one of them
+public source's `scripts/release/`: `link-signers` and `link-ml-dsa`, and
+`staging-signers` and `staging-ml-dsa`. Their secrets aren't made here: a
+maintainer who holds one keeps it in its folder, and CI writes each from
+the signing environment's secrets for one run. Named without its secret, one of them
 leaves the bundle unsigned, a part compiled to trust it, which [the job
 holding the secret seals](../README.md#seal-parts-built-elsewhere).
+
+### Local Link's ML-DSA-65 Halves
+
+`lnk bundle signer create link` makes Link's ML-DSA-65 half alone, in its
+folder here, and prints its line. `lnk bundle signer create staging`
+does the same for the staging signer.
 
 ### Moving Link's Signer to `link`
 

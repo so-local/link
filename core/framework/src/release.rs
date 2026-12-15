@@ -2,7 +2,9 @@
 //!
 //! Every release carries `SHA256SUMS` and `SHA256SUMS.sig`, an SSH signature
 //! (`ssh-keygen -Y sign -n link-release`) made by the signer its `lnk` was
-//! compiled to trust ([`crate::Build`]). A prod build (`LNK_BUILD=prod`)
+//! compiled to trust ([`crate::Build`]), and [`ML_DSA_SIG`], the same
+//! signer's ML-DSA-65 signature (FIPS 204, post-quantum) of the same list,
+//! which `lnk` requires whenever it trusts an ML-DSA key ([`ML_DSA`]). A prod build (`LNK_BUILD=prod`)
 //! trusts exactly the signer named in `LNK_PROD_SIGNER` as it's compiled:
 //! Link's public release is the prod build compiled with Link's signer,
 //! `link`, whose public half is `scripts/release/link-signers`, so a
@@ -17,11 +19,15 @@
 //! the same way wherever it's stored.
 
 use anyhow::{bail, ensure};
+use aws_lc_rs::{digest, signature};
 use base64::Engine;
 use link_format::WithinExt;
-use ring::{digest, signature};
 
+mod ml_dsa;
 mod source;
+pub use ml_dsa::{
+    LINK_ML_DSA, ML_DSA, ML_DSA_SIG, TRUSTED_ML_DSA, ml_dsa_keys, ml_dsa_message, verify_ml_dsa,
+};
 pub use source::{Bucket, Cloud, Folder, Followed, RELEASES_VAR, Source};
 
 /// Signature namespace, so a release signature can't be reused for (or
@@ -140,15 +146,19 @@ pub const TEST_SIGNERS: &str = "LNK_TEST_RELEASE_SIGNERS";
 pub mod advisories;
 pub mod archive;
 
+///
+/// Both kinds of line, Ed25519 allowed-signers lines and [`ML_DSA`] lines,
+/// as [`Release::open`] reads them: never a file `ssh-keygen` reads.
 pub fn trusted_signers() -> String {
+    let trusted = format!("{TRUSTED_SIGNERS}\n{TRUSTED_ML_DSA}\n");
     // Compiled into a debug build alone: a release never reads it.
     #[cfg(debug_assertions)]
     if let Some(test) =
         std::env::var_os(TEST_SIGNERS).and_then(|file| std::fs::read_to_string(file).ok())
     {
-        return format!("{TRUSTED_SIGNERS}{test}");
+        return format!("{trusted}{test}");
     }
-    TRUSTED_SIGNERS.to_string()
+    trusted
 }
 
 /// Link's own releases, where `lnk` installs from unless `LNK_RELEASES_URL`
@@ -322,14 +332,16 @@ pub struct Release {
     http: link_fetch::Client,
     /// Asset name -> SHA-256 (lowercase hex).
     sums: Vec<(String, String)>,
-    /// `SHA256SUMS` and `SHA256SUMS.sig`, as read and verified.
-    signed: (Vec<u8>, Vec<u8>),
+    /// `SHA256SUMS`, `SHA256SUMS.sig` and [`ML_DSA_SIG`] (when the trust
+    /// names an ML-DSA key), as read and verified.
+    signed: (Vec<u8>, Vec<u8>, Option<Vec<u8>>),
 }
 
 impl Release {
     /// `SHA256SUMS` and its signature from `base` (a release download URL
     /// such as `https://github.com/so-local/link-releases/releases/latest/download`),
-    /// verified against `signers`.
+    /// verified against `signers`: its Ed25519 signature always, and its
+    /// ML-DSA one whenever `signers` names an [`ML_DSA`] key.
     pub async fn fetch(base: &str, signers: &str) -> anyhow::Result<Self> {
         Self::open(&web(base)?, signers).await
     }
@@ -338,6 +350,7 @@ impl Release {
     /// [`Source`].
     pub async fn open(at: &Source, signers: &str) -> anyhow::Result<Self> {
         let keys = signer_keys(signers)?;
+        let post_quantum = ml_dsa_keys(signers)?;
         let release = Self {
             at: at.clone(),
             http: client()?,
@@ -350,18 +363,28 @@ impl Release {
             .await
             .within("the release has no signature; not installing it")?;
         verify(&sums, &String::from_utf8_lossy(&sig), &keys)?;
+        let pq = if post_quantum.is_empty() {
+            None
+        } else {
+            let pq = release
+                .get_raw(ML_DSA_SIG, MAX_SMALL_FILE)
+                .await
+                .within("the release has no ML-DSA signature; not installing it")?;
+            verify_ml_dsa(&sums, &String::from_utf8_lossy(&pq), &post_quantum)?;
+            Some(pq)
+        };
         let text = std::str::from_utf8(&sums).within("SHA256SUMS is not text")?;
         Ok(Self {
             sums: parse_sums(text),
-            signed: (sums, sig),
+            signed: (sums, sig, pq),
             ..release
         })
     }
 
     /// A copy of it in `dir`, a release's folder another `lnk` or
     /// `install.sh` reads as this one was read: its signed `SHA256SUMS`
-    /// and signature as they were verified, and each of `assets`, its
-    /// checksum the signed one. The files written, those two first.
+    /// and signatures as they were verified, and each of `assets`, its
+    /// checksum the signed one. The files written, those first.
     pub async fn save(
         &self,
         dir: &std::path::Path,
@@ -376,6 +399,9 @@ impl Release {
         };
         write("SHA256SUMS", &self.signed.0)?;
         write("SHA256SUMS.sig", &self.signed.1)?;
+        if let Some(pq) = &self.signed.2 {
+            write(ML_DSA_SIG, pq)?;
+        }
         for asset in assets {
             write(asset, &self.get(asset).await?)?;
         }

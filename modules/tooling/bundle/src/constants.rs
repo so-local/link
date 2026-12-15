@@ -26,3 +26,9 @@ pub const IMPORT: &str = "lnk archive import";
 /// The file, relative to a folder, that marks it as the root of Link's
 /// public source: the installer every bundle's seal reads.
 pub const INSTALLER: &str = "core/cli/install.sh";
+
+/// The command that starts talking to an imported agent, given its name.
+pub const CHAT: &str = "lnk agent chat --agent";
+
+/// The command that starts an imported team, given the team's name.
+pub const START_TEAM: &str = "lnk agent team start";

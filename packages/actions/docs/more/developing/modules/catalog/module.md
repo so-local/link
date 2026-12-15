@@ -10,7 +10,9 @@ covers what the installer reads.
 # module.toml
 schema = 1
 next = ["env.env.create", "env.env.setup"]
-recommends = [{ dependency = "sandbox" }]
+recommends = [
+  { dependency = "sandbox", why = "A machine it sets up can run its programs in a sandbox." },
+]
 
 [module]
 id = "env"
@@ -41,9 +43,17 @@ checks read.
 `kind` and `id` with that kind's own key where it has one: a `module`'s
 `protocol`, an `external` program's `version`, a `capability`'s
 `min_abi`, or a `package` whose shapes it names, such as a contract,
-with none. `recommends` names one it works better with. A shape of
-another module is named only where that module is a dependency, and [an
-implemented contract](actions.md#contracts) must be one.
+with none. A shape of another module is named only where that module is
+a dependency, and [an implemented contract](actions.md#contracts) must
+be one.
+
+### Requirements Say Why
+
+`requires` names a module it can't run without, and `recommends` one it
+works better with. Each says `why`: the reason, a sentence in a person's
+words, that [`lnk up`](../../../../../../../docs/more/modules/install.md#pick-your-modules)
+shows beside each module it installs. The core's tests refuse an edge
+without one.
 
 ### Needs of One Run
 

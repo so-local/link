@@ -569,8 +569,13 @@ impl Adapter {
             .stderr(Stdio::inherit())
             .output()
             .within(format!("running lnk-{} {step}", self.name))?;
+        // Its own refusal, said on stderr already, ends this one as a
+        // refusal too, never as a fault of Link's.
         if !output.status.success() {
-            bail!("lnk-{} {step} failed ({})", self.name, output.status);
+            return Err(link_format::child_failed(
+                output.status,
+                anyhow::anyhow!("lnk-{} {step} failed ({})", self.name, output.status),
+            ));
         }
         Ok(output.stdout)
     }
@@ -783,7 +788,7 @@ impl Adapter {
             .within(format!("running {}", self.program.display()))?;
         if !out.status.success() {
             return Err(link_format::refused(anyhow!(
-                "{} can't say which version wrote {}: update it (lnk module update)",
+                "{} can't say which version wrote {}: update it (lnk upgrade)",
                 self.program.display(),
                 home.display()
             )));
@@ -896,6 +901,24 @@ mod tests {
                 .err()
                 .unwrap();
         assert!(error.to_string().contains("name the harness"), "{error}");
+    }
+
+    /// An adapter too old to say which version wrote an install is
+    /// refused with a command that updates it, `lnk upgrade`: there is no
+    /// `lnk module update`.
+    #[test]
+    #[cfg(unix)]
+    fn an_adapter_that_cant_say_the_version_names_lnk_upgrade() {
+        let root = link_test_kit::TempDir::new("written");
+        let program = root.path().join("lnk-h");
+        link_test_kit::write_program(&program, "#!/bin/sh\nexit 2\n").unwrap();
+        let adapter = Adapter {
+            name: "h".into(),
+            program,
+        };
+        let said = adapter.written(root.path()).unwrap_err().to_string();
+        assert!(said.contains("(lnk upgrade)"), "{said}");
+        assert!(!said.contains("lnk module update"), "{said}");
     }
 
     /// Every `Adapter` of a program shares its answers, asked once; a

@@ -1,14 +1,14 @@
 # Investor
 
-Investor is a readymade financial analyst that reads price charts, trends, and company financials with Python, and writes each analysis as a report. Investor helps you decide where to put your money, and never places a trade.
+Investor is a readymade financial analyst that reads price charts, trends, and company financials with Python, and writes each analysis as a report. Investor helps you decide where to put your money, from one stock to a whole portfolio.
 
 ## Who Investor Is For
 
 Investor is for anyone who puts money into stocks or funds and wants an
 analyst's read before deciding. Every number in a report is computed in
 Python from data Investor fetched or you gave it, with its source and
-date. Investor gives the case for and against, says what the data can't
-tell you, and says plainly that it's not a licensed financial adviser.
+date. Investor gives the case for and against, with the evidence behind
+each, so you decide with an analyst's read.
 
 ## Start Investor
 
@@ -86,8 +86,7 @@ its charts beside it.
 Investor's sandbox writes only its files folder and its own
 instructions and skills. Investor runs Python, reaches any public host
 through its proxy, and calls Link Web. Investor holds no broker's or
-data provider's secret, never logs in to an account, and never places a
-trade.
+data provider's secret, so it analyzes and you decide.
 
 ## Make Investor Your Own
 

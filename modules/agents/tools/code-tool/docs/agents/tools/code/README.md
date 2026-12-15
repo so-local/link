@@ -204,8 +204,11 @@ A call waits on its server at most `[tool.code] timeout`, which is the
 agent's `[tools] timeout`, less a tenth, and at least 2 seconds.
 Diagnostics wait until the server is quiet. A definition or references
 call waits half that time for the server to finish its work, then asks,
-leaving the rest for its answer. An answer from a server still working
-says it may not be all, and its result's `complete` is `false`.
+leaving the rest for its answer. A server's start counts as its work.
+A call whose time runs out before the server finishes starting answers
+with nothing found yet, and the server keeps starting for the next
+call. An answer from a server still working says it may not be all, and
+its result's `complete` is `false`.
 
 ### When a Server Sees Your Files
 

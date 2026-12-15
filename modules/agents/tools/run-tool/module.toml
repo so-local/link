@@ -5,7 +5,9 @@
 # Reference: ../../../../docs/more/reference/files.md#component
 # Header maintained by lnk-docs-inventories; the declaration below is authored here.
 "schema" = 1
-recommends = [{ dependency = "agent" }]
+recommends = [
+  { dependency = "agent", why = "It lets an agent run programs in its files folder." },
+]
 ["module"]
 id = "run-tool"
 "kind" = "tool"
@@ -23,6 +25,7 @@ id = "sandbox"
 "group" = "agents"
 "default" = true
 "next" = "lnk agent start"
+"why" = "start your first agent"
 
 ["documentation"]
 "topic" = "agents/tools/run"

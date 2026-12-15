@@ -27,3 +27,11 @@ pub const PROJECT_DEPTH: usize = 3;
 /// folder written: past it, a large folder's deeper projects aren't
 /// found, and its start stays quick.
 pub const PROJECT_FOLDERS: usize = 2000;
+
+/// A macOS framework bundle's extension (`Python.framework`), whose
+/// programs run the rest of their version ([`FRAMEWORK_VERSIONS`]).
+pub const FRAMEWORK: &str = "framework";
+
+/// The folder of a macOS framework bundle that holds each of its
+/// versions (`Python.framework/Versions/3.13/`).
+pub const FRAMEWORK_VERSIONS: &str = "Versions";

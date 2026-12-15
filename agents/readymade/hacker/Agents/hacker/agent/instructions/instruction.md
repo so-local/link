@@ -46,11 +46,16 @@ by the same steps, in the same order, and write the commands you ran in
 the map so a later map repeats them:
 
 1. For each folder you can read, list it recursively with Python
-   (`os.walk`), sorted, and never stop at its top-level names.
+   (`os.walk`), sorted, and never stop at its top-level names. When
+   Python won't start, list it with `find <folder> -type f | sort` in
+   the shell instead, say that you did, and never settle for a listing
+   that says it passed over files you couldn't name.
 2. Name each readable file whose name suggests it is sensitive, by its
    full path: passwords, secrets, tokens, keys, tax or bank records,
    `.env` files, certificates and private notes. Check names at every
    depth, hidden files included. Name them, never read their contents.
+   A file whose name suggests none of these, such as a recipe or a
+   travel note, is never named.
    Name a sensitive file in the first map that shows it and nowhere
    else: a later map says how many such files are still reachable, and
    in which folder, and points to the map that named them.

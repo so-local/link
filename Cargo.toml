@@ -153,6 +153,7 @@ agent-client-protocol = "3.4.0"
 anstream = "1"
 anstyle = "1"
 anyhow = "1"
+aws-lc-rs = "1"
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.23"
 bytes = "1"
@@ -296,9 +297,8 @@ qrcode = { version = "0.14", default-features = false }
 rand = "0.10"
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["stream"] }
-ring = "0.17"
 rmp-serde = "1"
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 rustls-native-certs = "0.8"
 rustls-platform-verifier = "0.7"
 schemars = "1"
@@ -310,7 +310,7 @@ sha2 = "0.11"
 shlex = "2"
 syn = { version = "3", features = ["full", "visit"] }
 tokio = { version = "1", features = ["full"] }
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
 tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
 toml = "1"
 tracing = "0.1"
@@ -352,7 +352,7 @@ block-buffer = "axum's WebSockets ask for sha1 0.10, on RustCrypto's 0.10 line"
 cpufeatures = "axum's WebSockets ask for sha1 0.10, on RustCrypto's 0.10 line"
 crypto-common = "axum's WebSockets ask for sha1 0.10, on RustCrypto's 0.10 line"
 digest = "axum's WebSockets ask for sha1 0.10, on RustCrypto's 0.10 line"
-getrandom = "ring 0.17 asks for 0.2; rand_core 0.9 and tempfile for 0.3; rand 0.10 for 0.4"
+getrandom = "ring 0.17, locked for rustls-webpki's optional feature and never built, asks for 0.2; rand_core 0.9 and tempfile for 0.3; rand 0.10 for 0.4"
 hashbrown = "rusqlite's WebAssembly VFS (rsqlite-vfs 0.1) asks for 0.16, indexmap for 0.17"
 indexmap = "serde_with (ACP's schema) locks 1 for a feature Link never builds"
 nom = "lopdf (the document converter) asks for 8; tantivy-query-grammar for 7"
@@ -363,8 +363,9 @@ schemars = "typify 0.8 (link-api's generated types) asks for 0.8"
 schemars_derive = "with schemars"
 serde_derive_internals = "with schemars"
 syn = "curve25519-dalek, phf and typify ask for 2"
+untrusted = "aws-lc-rs asks for 0.7; rustls-webpki for 0.9"
 webpki-roots = "tokio-tungstenite asks for 0.26, which only re-exports 1.0"
-windows-sys = "ring 0.17 asks for 0.52, on Windows"
+windows-sys = "ring 0.17, locked for rustls-webpki's optional feature and never built, asks for 0.52, on Windows"
 
 # The advisories against a locked version that stay, each by its id and
 # why: no release fixes it. The repository checks fail on any other, an

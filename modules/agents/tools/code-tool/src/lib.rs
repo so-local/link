@@ -67,7 +67,8 @@ pub struct Code {
     running: Mutex<HashMap<(String, PathBuf), Arc<Slot>>>,
 }
 
-/// A server's place: empty until it starts, its lock held while it does.
+/// A server's place: empty until it starts, its lock held while its
+/// program does, never while it initializes.
 type Slot = Mutex<Option<Arc<Lsp>>>;
 
 impl Code {
@@ -354,15 +355,17 @@ fn root_of(code: &Code, file: &Path, server: &CodeServer) -> PathBuf {
 }
 
 /// The server of `asked`'s language for its root, started if it isn't,
-/// and given `asked` and every file it was given before as each is now,
-/// and told of the files changed under its root. Only a call to the same
-/// server waits on its start. How many times `asked`'s
-/// diagnostics were published before, none when it was given unchanged.
+/// waited on to initialize until `start_by`, and given `asked` and every
+/// file it was given before as each is now, and told of the files changed
+/// under its root. Only a call to the same server waits on its start. How
+/// many times `asked`'s diagnostics were published before, none when it
+/// was given unchanged. None: it's still starting, left so for a later
+/// call.
 fn server(
     code: &Code,
     asked: &Asked,
-    deadline: Instant,
-) -> anyhow::Result<(Arc<Lsp>, Option<u64>)> {
+    start_by: Instant,
+) -> anyhow::Result<Option<(Arc<Lsp>, Option<u64>)>> {
     let root = root_of(code, &asked.path, &asked.server);
     let key = (asked.language.clone(), root.clone());
     let slot = code
@@ -383,24 +386,34 @@ fn server(
                     link_harness_contract::harness::find_program(program, &code.config.path)
                         .with_context(|| format!("{program} isn't on this machine"))?;
                 let argv = server_argv(&code.config, &found, &asked.server.command()[1..]);
-                let lsp = Lsp::start(
-                    &argv,
-                    &root,
-                    &code.config.path,
-                    asked.server.settings(),
-                    deadline,
-                )
-                .with_context(|| format!("starting {program} for {}", asked.language))?;
+                let lsp = Lsp::start(&argv, &root, &code.config.path, asked.server.settings())
+                    .with_context(|| format!("starting {program} for {}", asked.language))?;
                 let lsp = Arc::new(lsp);
                 *slot = Some(lsp.clone());
                 lsp
             }
         }
     };
+    let ready = lsp.ready(start_by).with_context(|| {
+        let program = &asked.server.command()[0];
+        format!("starting {program} for {}", asked.language)
+    });
+    match ready {
+        Ok(true) => {}
+        Ok(false) => return Ok(None),
+        Err(err) => {
+            // Stopped: the next call starts it again.
+            let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+            if slot.as_ref().is_some_and(|kept| Arc::ptr_eq(kept, &lsp)) {
+                *slot = None;
+            }
+            return Err(err);
+        }
+    }
     refresh(code, &lsp, Some(&asked.path))?;
     lsp.look(|| watched(code, &root, &asked.server))?;
     let before = lsp.sync(&asked.path, &asked.language, asked.text.clone())?;
-    Ok((lsp, before))
+    Ok(Some((lsp, before)))
 }
 
 /// The files under `root` that `server` serves or that mark its roots, by
@@ -485,7 +498,7 @@ fn started(code: &Code) -> anyhow::Result<Vec<Arc<Lsp>>> {
             .try_lock()
             .ok()
             .and_then(|slot| slot.clone())
-            .filter(|lsp| lsp.ended().is_none())
+            .filter(|lsp| lsp.is_ready() && lsp.ended().is_none())
         else {
             continue;
         };
@@ -619,10 +632,15 @@ fn diagnostics(
     let (lsps, only, settled) = match file {
         Some(name) => {
             let asked = asked(code, name)?;
-            let (lsp, before) = server(code, &asked, deadline)?;
             let uri = lsp::uri_of(&asked.path);
-            let settled = lsp.settle(before.map(|before| (uri.as_str(), before)), deadline);
-            (vec![lsp], Some(uri), settled)
+            match server(code, &asked, deadline)? {
+                Some((lsp, before)) => {
+                    let settled = lsp.settle(before.map(|before| (uri.as_str(), before)), deadline);
+                    (vec![lsp], Some(uri), settled)
+                }
+                // Still starting: nothing found yet, and said so.
+                None => (Vec::new(), Some(uri), false),
+            }
         }
         None => {
             let lsps = started(code)?;
@@ -754,15 +772,24 @@ fn places(
         (None, Some(name), Some(line), Some(character)) => {
             let asked = asked(code, name)?;
             let position = position_of(&asked.text, line, character)?;
-            let (lsp, _) = server(code, &asked, deadline)?;
-            let settled = lsp.settle(None, limits().settle_by(deadline));
+            // Its start is the server's work too: half the time, the
+            // rest left to its answer.
+            let settle_by = limits().settle_by(deadline);
+            let Some((lsp, _)) = server(code, &asked, settle_by)? else {
+                return answer_places(call, Vec::new(), false, None);
+            };
+            let settled = lsp.settle(None, settle_by);
             (lsp, lsp::uri_of(&asked.path), position, settled)
         }
         (Some(symbol), file, None, None) => {
             let lsps = match file {
                 Some(name) => {
                     let asked = asked(code, name)?;
-                    vec![server(code, &asked, deadline)?.0]
+                    let start_by = limits().settle_by(deadline);
+                    let Some((lsp, _)) = server(code, &asked, start_by)? else {
+                        return answer_places(call, Vec::new(), false, None);
+                    };
+                    vec![lsp]
                 }
                 None => started(code)?,
             };

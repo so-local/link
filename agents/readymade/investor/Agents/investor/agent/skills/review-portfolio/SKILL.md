@@ -16,6 +16,6 @@ description: Review what the owner holds, its value, spread, and risk, against t
    - the largest single holding and the top five's share;
    - each holding's yearly volatility, and the portfolio's.
 4. Compare it with their goals, horizon, and risk. Say where it's
-   concentrated and what would spread it, without telling them what to
-   buy or sell.
+   concentrated and what to trim or add, to roughly what weights, with
+   your reasoning and what would change your mind.
 5. Write `reports/<date>-portfolio.md`.

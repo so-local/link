@@ -10,9 +10,9 @@ import type { ReactNode } from "react";
 import { GeistSans } from "geist/font/sans";
 import { GeistMono } from "geist/font/mono";
 import { notFound } from "next/navigation";
-import { isLanguage, languages, locale, site, siteUrl, shareImage, shareTitle } from "./docs";
+import { isLanguage, languages, locale, site, siteUrl, shareImage, shareTitle, word } from "./docs";
 import { FlowerBackground } from "@link-flowers/browser";
-import { column } from "./card";
+import { action, column } from "./card";
 import { treeScript } from "./tree";
 
 
@@ -60,8 +60,10 @@ export default async function RootLayout({ children, params, background, header,
         <script dangerouslySetInnerHTML={{ __html: treeScript }} />
         {analytics}
         {background ?? <FlowerBackground />}
+        {/* The first stop for a keyboard: past the tabs and the tree, to the page. */}
+        <a href="#content" className={`${action} sr-only focus:not-sr-only focus:fixed focus:top-4 focus:left-4 focus:z-20 focus:px-5 focus:py-2.5`}>{word(site(lang), "Skip to the Page")}</a>
         {header}
-        <main className={column}>{children}</main>
+        <main id="content" tabIndex={-1} className={`${column} outline-none`}>{children}</main>
       </body>
     </html>
   );

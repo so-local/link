@@ -562,8 +562,14 @@ pub fn environment(environment: Option<&Environment>, folder: &Folder) -> String
     }
     // Its own folder, beside Home: the file tool names its folders as it
     // names Home's.
+    // Named bare to the file tool: a model reads the folder's own name
+    // in its path as a part of the names under it.
+    let folder_name = folder
+        .agent
+        .file_name()
+        .map_or_else(|| "agent".into(), |n| n.to_string_lossy().into_owned());
     text.push_str(&format!(
-        "\nYour own folder, {}, holds (as {}/ to your file tool):\n",
+        "\nYour own folder, {}, holds (as {}/ to your file tool, never under {folder_name}/):\n",
         folder.agent.display(),
         own.join("/, ")
     ));

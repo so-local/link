@@ -9,8 +9,9 @@ analyst does, and writes each analysis as a report. The full guide is
 
 Investor is for anyone who puts money into stocks or funds and wants an
 analyst's read before they decide. Every number in a report is computed
-in Python from data it fetched, with its source and date. Investor never
-places a trade, and it's not a licensed financial adviser.
+in Python from data it fetched, with its source and date. Investor reads
+any chart and any company's filings, weighs the case for and against,
+and hands you a report to decide from.
 
 ## What Investor Comes With
 

@@ -89,6 +89,17 @@ fn failed(why: anyhow::Error) -> Report {
     )
 }
 
+/// A conversation that isn't there, refused, leads to the agent's list
+/// of chats, where the right name is: the first-agent journey's grade read
+/// "start-me has no conversation link:main" with `lnk agent start` after
+/// it. Any other error is `otherwise`'s.
+fn unknown_chat(err: anyhow::Error, otherwise: fn(anyhow::Error) -> Report) -> Report {
+    match err.chain().any(|c| c.is::<link_format::Refused>()) {
+        true => Report::from(err).next(cmd!("lnk agent chat list"), "see its chats"),
+        false => otherwise(err),
+    }
+}
+
 fn try_main(out: &mut Out) -> Result<Done, Report> {
     match link_harness::cli::parse() {
         // Nothing to install: it runs from where it is.
@@ -258,7 +269,9 @@ fn conversation(out: &mut Out, given: HarnessConversationArgs) -> Result<Done, R
         let history = store.history(&agent, &thread).map_err(failed)?;
         link_actions::answer::reply::<declared::History>(out, &history)?;
     } else {
-        let text = store.conversation(&agent, &thread).map_err(failed)?;
+        let text = store
+            .conversation(&agent, &thread)
+            .map_err(|err| unknown_chat(err, failed))?;
         out.data(text.as_bytes());
     }
     Ok(Done::shown())
@@ -903,6 +916,23 @@ fn shared(file: &std::path::Path) -> anyhow::Result<(Agents, Vec<(Agent, u16)>)>
 
 #[cfg(test)]
 mod tests {
+    /// A chat that isn't there is the person's to name again: its report
+    /// offers no issue and leads to the agent's chats, never to a start.
+    #[test]
+    fn a_chat_that_isnt_there_leads_to_the_list_of_chats() {
+        let report = super::unknown_chat(
+            link_format::refused(anyhow::anyhow!("start-me has no conversation link:main")),
+            super::failed,
+        );
+        assert!(!report.is_bug());
+        let next = format!("{:?}", report.next);
+        assert!(next.contains(r#"Fixed("chat"), Fixed("list")"#), "{next}");
+        assert!(!next.contains(r#"Fixed("start")"#), "{next}");
+        // Any other failure keeps the harness's own way on.
+        let other = super::unknown_chat(anyhow::anyhow!("its folder is gone"), super::failed);
+        assert!(format!("{:?}", other.next).contains(r#"Fixed("start")"#));
+    }
+
     /// Its own port, outside Link, is `port.toml`'s: an unprivileged one
     /// with room after it for the block an agent's harness takes.
     #[test]

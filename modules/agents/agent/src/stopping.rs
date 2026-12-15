@@ -36,10 +36,16 @@ pub(crate) fn stop(agent: &Settings) -> Result<Done, Report> {
     crate::environment::stop(&agent.name)?;
     // What every agent here shared, ended with the last.
     helpers_ended();
-    Ok(
-        Done::success(sentence!("{} is stopped.", Name::new("agent", &agent.name)))
-            .next(cmd!("lnk agent start"), "start it again"),
-    )
+    Ok(stopped(&agent.name))
+}
+
+/// What a stop says: the agent stopped, and the start that names it, so
+/// it starts this agent with others here (the share-agent journey's grade:
+/// a bare `lnk agent start` there asks which agent instead).
+fn stopped(name: &str) -> Done {
+    let agent = Name::new("agent", name);
+    Done::success(sentence!("{} is stopped.", &agent))
+        .next(cmd!("lnk agent start --agent {}", &agent), "start it again")
 }
 
 /// Once no agent is bound here, waits until what every agent shared has
@@ -74,5 +80,16 @@ pub(crate) fn helpers_ended() {
     let deadline = std::time::Instant::now() + link_agent::constants::HELPERS_END;
     while serving() && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Its Next starts this agent by name, never a bare `lnk agent start`.
+    #[test]
+    fn a_stop_names_the_agent_its_start_starts() {
+        let next = format!("{:?}", super::stopped("start-me").next);
+        assert!(next.contains(r#"Fixed("--agent")"#), "{next}");
+        assert!(next.contains("start-me"), "{next}");
     }
 }

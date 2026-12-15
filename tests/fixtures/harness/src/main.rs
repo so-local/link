@@ -30,7 +30,7 @@ fn describe() -> anyhow::Result<serde_json::Value> {
     let source = link_component::Source::parse(
         r#"schema = 1
 [module]
-id = "qa-outside"
+id = "harness-fixture"
 kind = "harness"
 [commands.contract]
 help = "Describe the current owned harness fixture protocol."
@@ -38,12 +38,12 @@ help = "Describe the current owned harness fixture protocol."
     )?;
     let descriptor = source.resolve(
         link_component::Component {
-            id: "qa-outside".into(),
+            id: "harness-fixture".into(),
             cargo_name: env!("CARGO_PKG_NAME").into(),
             version: env!("CARGO_PKG_VERSION").into(),
             license: env!("CARGO_PKG_LICENSE").into(),
             description: "An owned external harness fixture, never a vendor harness".into(),
-            program: "lnk-outside-harness".into(),
+            program: "lnk-harness-fixture".into(),
             kind: link_component::Kind::Harness,
             reads_control: true,
         },
@@ -63,4 +63,18 @@ fn serve() -> anyhow::Result<()> {
         .collect();
     let state = !std::env::var("LNK_HARNESS_FIXTURE_STATE").is_ok_and(|v| v == "none");
     link_mini_harness::fixture(model, tools, commands, state)
+}
+
+#[cfg(test)]
+link_test_kit::program!(unit);
+
+#[cfg(test)]
+mod tests {
+    /// A program answers `--link-describe`: the fixture's own description
+    /// is one the component contract accepts, as a release's must be.
+    #[test]
+    fn describes_itself() {
+        let value = super::describe().expect("the fixture describes itself");
+        assert_eq!(value["component"]["program"], "lnk-harness-fixture");
+    }
 }

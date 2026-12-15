@@ -3,12 +3,13 @@
 //! thing, each thing another brings along before it. Nothing is
 //! installed, connected or started.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail, ensure};
 
 use crate::names::{self, Ask};
-use crate::{Missing, Owners, Pick, Roots, Selection, StagedThing, ThingFolders, stage};
+use crate::{Missing, Owners, Pick, Roots, Selection, Setup, StagedThing, ThingFolders, stage};
 
 /// One thing imported.
 #[derive(Debug)]
@@ -17,18 +18,31 @@ pub struct ImportedThing {
     pub was: Selection,
     /// The name it took here.
     pub name: String,
-    /// What it still needs here, each with its setup command.
+    /// What it still needs here, each with how it's set up.
     pub missing: Vec<Missing>,
     /// What its owner said of adopting it.
     pub notes: Vec<String>,
+    /// What it is here, label by label, as its owner says, each value
+    /// one list in its order: a team's `Lead` and `Members`.
+    pub facts: Vec<(String, Vec<String>)>,
+    /// What it may reach here, each as the flag that grants it.
+    pub opens: Vec<String>,
+    /// The command that takes back one of `opens`, given its flag.
+    pub take_back: Option<String>,
     /// The command that starts it.
     pub next: String,
     /// Whether another thing imported with it brought it along, unpicked,
     /// whose command starts it too.
     pub brought: bool,
+    /// The things it brought along, each as it's selected here
+    /// (`agent.ceo`), in its owner's order.
+    pub with: Vec<Selection>,
 }
 
-/// What an import brought.
+/// What an import brought, in the archive's order: each thing asked for,
+/// then each thing it brings along in its owner's order
+/// ([`crate::Owner::order`]), as a team's lead and then its members.
+/// Its names were asked in the same order.
 #[derive(Debug)]
 pub struct Imported {
     pub things: Vec<ImportedThing>,
@@ -60,9 +74,12 @@ pub fn import(
         .flatten()
         .map(|pick| pick.thing.clone())
         .collect();
-    let chosen = with_brought(&staged, picked)?;
-    // Every thing checked before anything is asked or moved.
-    for (thing, _) in &chosen {
+    let all = with_brought(&staged, picked)?;
+    let adoption = adoption_order(&staged, &all)?;
+    // Every thing checked before anything is asked or moved, each owner
+    // saying the order of what it brings.
+    let mut orders: BTreeMap<Selection, Vec<String>> = BTreeMap::new();
+    for (thing, _) in &all {
         let Some(owner) = owners.of(thing.selection.kind()) else {
             bail!(
                 "no module here imports {}s, so {} can't be imported",
@@ -70,16 +87,28 @@ pub fn import(
                 thing.selection
             );
         };
-        owner.check(&staged_folders(thing)).with_context(|| {
+        let folders = staged_folders(thing);
+        owner.check(&folders).with_context(|| {
             format!(
                 "{} in {} can't be imported",
                 thing.selection,
                 archive.display()
             )
         })?;
+        if !brought(&staged, &thing.selection).is_empty() {
+            let order = owner.order(&folders).with_context(|| {
+                format!(
+                    "{} in {} can't be imported",
+                    thing.selection,
+                    archive.display()
+                )
+            })?;
+            orders.insert(thing.selection.clone(), order);
+        }
     }
+    let order = presented(&staged, &all, &orders);
     let mut names: Vec<(Selection, String)> = Vec::new();
-    for (thing, given) in &chosen {
+    for (thing, given) in &order {
         let kind = thing.selection.kind();
         let reserved = link_files::layout::reserved(&thing.owner);
         let taken = |name: &str| {
@@ -96,6 +125,13 @@ pub fn import(
         )?;
         names.push((thing.selection.clone(), name));
     }
+    let name_of = |selection: &Selection| {
+        names
+            .iter()
+            .find(|(s, _)| s == selection)
+            .map(|(_, n)| n.as_str())
+            .expect("every thing is named above")
+    };
     let mut things: Vec<ImportedThing> = Vec::new();
     // What's imported stays when a later thing fails, and the error says
     // which.
@@ -109,23 +145,31 @@ pub fn import(
                 .join(", ")
         )),
     };
-    for ((thing, _), (_, name)) in chosen.iter().zip(&names) {
+    for thing in &adoption {
+        let name = name_of(&thing.selection).to_string();
         let owner = owners.of(thing.selection.kind()).expect("checked above");
         // Each thing it brings, as it's selected here, adopted before it.
-        let with = brought(&staged, &thing.selection)
-            .into_iter()
-            .filter_map(|(label, other)| {
-                let (_, name) = names.iter().find(|(s, _)| *s == other)?;
-                Some((label, other.named(name).ok()?.to_string()))
-            })
-            .collect();
-        let placed = place(roots, thing, name).map_err(|e| so_far(&things, e))?;
+        let with: Vec<(String, Selection)> = in_order(
+            brought(&staged, &thing.selection),
+            orders
+                .get(&thing.selection)
+                .map(Vec::as_slice)
+                .unwrap_or_default(),
+        )
+        .into_iter()
+        .filter_map(|(label, other)| Some((label, other.named(name_of(&other)).ok()?)))
+        .collect();
+        let placed = place(roots, thing, &name).map_err(|e| so_far(&things, e))?;
         let folders = ThingFolders {
             kind: thing.selection.kind().into(),
             name: name.clone(),
             folders: placed.clone(),
         };
-        let adopted = match owner.adopt(&folders, thing.selection.name(), &with) {
+        let told = with
+            .iter()
+            .map(|(label, here)| (label.clone(), here.to_string()))
+            .collect();
+        let (adopted, shown) = match owner.adopt_shown(&folders, thing.selection.name(), &told) {
             Ok(adopted) => adopted,
             Err(err) => {
                 for (_, folder) in &placed {
@@ -143,13 +187,13 @@ pub fn import(
         let missing = owner.missing(&folders).unwrap_or_else(|err| {
             vec![Missing {
                 what: format!("What it needs couldn't be read: {err:#}"),
-                setup: adopted.next.clone(),
+                setup: Setup::Start,
             }]
         });
         // Brought along, and not picked by name: the bringer's command
         // starts it.
         let was_brought = !selected.contains(&thing.selection)
-            && chosen.iter().any(|(other, _)| {
+            && all.iter().any(|(other, _)| {
                 brought(&staged, &other.selection)
                     .iter()
                     .any(|(_, s)| *s == thing.selection)
@@ -157,12 +201,21 @@ pub fn import(
         things.push(ImportedThing {
             brought: was_brought,
             was: thing.selection.clone(),
-            name: name.clone(),
+            name,
             missing,
             notes: adopted.notes,
+            facts: shown.facts,
+            opens: shown.opens,
+            take_back: shown.take_back,
             next: adopted.next,
+            with: with.into_iter().map(|(_, here)| here).collect(),
         });
     }
+    things.sort_by_key(|imported| {
+        order
+            .iter()
+            .position(|(thing, _)| thing.selection == imported.was)
+    });
     Ok(Imported { things })
 }
 
@@ -180,9 +233,21 @@ fn brought(staged: &crate::Staged, selection: &Selection) -> Vec<(String, Select
         .collect()
 }
 
+/// `with`, labelled things a thing brings, in its owner's `order`: those
+/// it names first, as it names them, then the rest as they came.
+pub(crate) fn in_order<T>(with: Vec<(String, T)>, order: &[String]) -> Vec<(String, T)> {
+    let mut with = with;
+    with.sort_by_key(|(label, _)| {
+        order
+            .iter()
+            .position(|named| named == label)
+            .unwrap_or(order.len())
+    });
+    with
+}
+
 /// The things `picked` with each one they bring along, under its own
-/// name unless picked, in the order they're adopted: each after every
-/// thing it brings.
+/// name unless picked.
 fn with_brought<'a>(
     staged: &'a crate::Staged,
     picked: Vec<(&'a StagedThing, Option<&'a str>)>,
@@ -201,17 +266,25 @@ fn with_brought<'a>(
             all.push((found, None));
         }
     }
-    let mut ordered: Vec<(&StagedThing, Option<&str>)> = Vec::new();
+    Ok(all)
+}
+
+/// `all` in the order they're adopted: each after every thing it brings.
+fn adoption_order<'a>(
+    staged: &crate::Staged,
+    all: &[(&'a StagedThing, Option<&str>)],
+) -> anyhow::Result<Vec<&'a StagedThing>> {
+    let mut ordered: Vec<&StagedThing> = Vec::new();
     while ordered.len() < all.len() {
         let before = ordered.len();
-        for (thing, to) in &all {
-            let done = |s: &Selection| ordered.iter().any(|(t, _)| &t.selection == s);
+        for (thing, _) in all {
+            let done = |s: &Selection| ordered.iter().any(|t| &t.selection == s);
             if !done(&thing.selection)
                 && brought(staged, &thing.selection)
                     .iter()
                     .all(|(_, o)| done(o))
             {
-                ordered.push((thing, *to));
+                ordered.push(thing);
             }
         }
         ensure!(
@@ -220,6 +293,42 @@ fn with_brought<'a>(
         );
     }
     Ok(ordered)
+}
+
+/// `all` in the archive's order, the one its names are asked in and its
+/// result lists: each thing no other brings, as it was asked for, then
+/// what it brings in its owner's order (`orders`), each followed by what
+/// that brings in turn.
+fn presented<'a, 'b>(
+    staged: &crate::Staged,
+    all: &[(&'a StagedThing, Option<&'b str>)],
+    orders: &BTreeMap<Selection, Vec<String>>,
+) -> Vec<(&'a StagedThing, Option<&'b str>)> {
+    let brings = |selection: &Selection| -> Vec<Selection> {
+        let order = orders.get(selection).map(Vec::as_slice).unwrap_or_default();
+        in_order(brought(staged, selection), order)
+            .into_iter()
+            .map(|(_, other)| other)
+            .collect()
+    };
+    let roots = all.iter().filter(|(thing, _)| {
+        !all.iter()
+            .any(|(other, _)| brings(&other.selection).contains(&thing.selection))
+    });
+    let mut shown: Vec<(&StagedThing, Option<&str>)> = Vec::new();
+    let mut stack: Vec<&(&StagedThing, Option<&str>)> = roots.rev().collect();
+    while let Some(entry) = stack.pop() {
+        if shown.iter().any(|(t, _)| t.selection == entry.0.selection) {
+            continue;
+        }
+        shown.push(*entry);
+        for other in brings(&entry.0.selection).iter().rev() {
+            if let Some(found) = all.iter().find(|(t, _)| t.selection == *other) {
+                stack.push(found);
+            }
+        }
+    }
+    shown
 }
 
 fn staged_folders(thing: &StagedThing) -> ThingFolders {

@@ -221,3 +221,42 @@ fn no_xvfb_in_the_systems_folders_says_how_to_get_one() {
     assert!(said.contains("dnf install xorg-x11-server-Xvfb"), "{said}");
     assert!(said.contains("--xvfb"), "{said}");
 }
+
+/// An Xvfb that couldn't listen says why in the lines before its fatal
+/// error, which X frames with bare "(EE)" markers: what's said keeps the
+/// why, never only the frame.
+#[test]
+fn an_ended_xvfb_says_why_not_only_its_frame() {
+    let errors = "Warning: the -nolock option can only be used by root\n\
+        _XSERVTransSocketUNIXCreateListener: ...SocketCreateListener() failed\n\
+        _XSERVTransMakeAllCOTSServerListeners: server already running\n\
+        (EE) \n\
+        Fatal server error:\n\
+        (EE) Cannot establish any listening sockets - Make sure an X server isn't already running(EE) \n\
+        (EE) \n";
+    let said = ended_said(errors);
+    assert!(said.contains("server already running"), "{said}");
+    assert!(
+        said.contains("Cannot establish any listening sockets"),
+        "{said}"
+    );
+    assert!(
+        !said.contains("/ (EE) /") && !said.starts_with("(EE)"),
+        "{said}"
+    );
+}
+
+/// A server that couldn't listen is told what's at its socket, and
+/// whose: nothing when nothing is there.
+#[test]
+fn what_is_left_at_the_socket_is_said_with_its_owner() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = link_test_kit::TempDir::new("desktop-left");
+    let socket = dir.join("X120");
+    assert_eq!(left_at(&socket), "");
+    std::fs::write(&socket, "").unwrap();
+    let uid = std::fs::metadata(&socket).unwrap().uid();
+    let said = left_at(&socket);
+    assert!(said.contains(&socket.display().to_string()), "{said}");
+    assert!(said.contains(&format!("user {uid}'s")), "{said}");
+}

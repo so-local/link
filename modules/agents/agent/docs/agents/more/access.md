@@ -68,12 +68,3 @@ A team's file lists its members by their agent IDs, and each member's
 service is read from its settings when the team is read: a teammate's
 message is taken as from its service. Another account's agent is named
 in the file with its service, as that account gives it.
-
-<!-- docs-tree:start -->
-
-## Docs
-
-- [An Agent's Service](#an-agents-service): A service is a program acting on its own behalf, as opposed to you acting yourself
-- [What the Service Holds](#what-the-service-holds): A service holds what is given to it, and nothing else
-
-<!-- docs-tree:end -->

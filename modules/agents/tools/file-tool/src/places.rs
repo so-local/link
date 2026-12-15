@@ -136,9 +136,16 @@ impl Place {
     }
 
     /// The folder its first `n` parts are, each opened from the one
-    /// before, a link refused; `make`: each missing one made.
+    /// before, a link refused; `make`: each missing one made. Its root is
+    /// opened only to pass through, since a sandbox may grant only the
+    /// folders in it (an agent's `agent/`, whose `skills/` it reads), and
+    /// read only when it's the folder asked for.
     fn open(&self, n: usize, make: bool) -> anyhow::Result<Dir> {
-        let mut dir = Dir::open(&self.root).with_context(|| {
+        let root = Dir::open_passing(&self.root).and_then(|root| match n {
+            0 => root.readable(),
+            _ => Ok(root),
+        });
+        let mut dir = root.with_context(|| {
             format!(
                 "opening {}",
                 match self.shown.is_empty() {
@@ -389,6 +396,43 @@ impl Caller {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The agent's own folder, which a sandbox grants only the folders of
+    /// (Seatbelt: its `skills/` and `instructions/`, never `agent/`
+    /// itself), is passed through, never read: its skills are read, and
+    /// listed, though the folder itself can't be. A folder's mode stands
+    /// in for the sandbox here. QA: the macOS agent cases' "opening your
+    /// files folder: Operation not permitted".
+    #[test]
+    fn own_skills_are_read_where_only_they_are_granted() {
+        if !link_test_kit::gate::ordinary() {
+            return;
+        }
+        let dir = link_test_kit::TempDir::new("file-passing");
+        let home = dir.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let agent_dir = link_test_kit::TempDir::under(dir.path(), "agent");
+        let agent = agent_dir.path().to_path_buf();
+        std::fs::create_dir_all(agent.join("skills/news")).unwrap();
+        std::fs::write(agent.join("skills/news/SKILL.md"), "mine\n").unwrap();
+        let files = Files {
+            folder: link_agent_contract::folder::Folder::without_data(home, agent.clone()),
+            write: vec![],
+            teams: vec![],
+            yours: vec![],
+        };
+        // Passed through, never read: as Seatbelt grants it.
+        agent_dir.set_mode(0o300).unwrap();
+        let read = apply_call(
+            &files,
+            "read",
+            &json!({"file_path": "skills/news/SKILL.md"}),
+        );
+        let listed = apply_call(&files, "glob", &json!({"pattern": "*", "path": "skills"}));
+        agent_dir.set_mode(0o700).unwrap();
+        assert!(read.unwrap().to_string().contains("mine"));
+        assert!(listed.unwrap().to_string().contains("news"));
+    }
 
     /// A folder on the way swapped for a link after it was opened: what
     /// is read and written goes on in the folder opened, never through

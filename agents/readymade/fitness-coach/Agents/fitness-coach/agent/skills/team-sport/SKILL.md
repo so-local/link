@@ -23,7 +23,7 @@ Reads: `profile.toml`, `team/notes.md`, `team/schedule.csv`,
    `date,time,kind,opponent_or_focus,location,notes`
    Shape: `<YYYY-MM-DD>,<HH:MM>,<practice|game>,<their words>,<their words>,`.
    Recurring
-   practices: add each date for the next 4 weeks, ask before more. A
+   practices: add each date to the season's end. A
    game they say was played and isn't logged yet is a row too, dated
    its day: log-team-session moves it to the log when they give the
    result.

@@ -23,7 +23,7 @@ serde.workspace = true
 serde_json.workspace = true
 # Access tokens: their parts, and the randomness of an assertion's id.
 base64.workspace = true
-ring.workspace = true
+aws-lc-rs.workspace = true
 # What the generated types are made of: a pattern's check, an id, a time.
 jiff = { version = "0.2", default-features = false, features = ["serde", "std"] }
 regress = "0.12"

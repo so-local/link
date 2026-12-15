@@ -30,13 +30,3 @@ flags come from its declared arguments, and its field flags from its
 bound specification, as its help lists them. The docs check refuses a script
 that is absent, stale, or edited by hand, and `lnk-docs-inventories
 --write` writes it again from the declarations.
-
-<!-- docs-tree:start -->
-
-## Docs
-
-- [Turn It On](#turn-on-completion): In bash 4 or later, source the bash script from `~/.bashrc`
-- [What Completes](#what-completes): Each command a published module offers a person on the command line completes, word by word, from `lnk` through its resource and verb
-- [How It's Made](#how-completion-is-made): The scripts are generated, never written by hand
-
-<!-- docs-tree:end -->

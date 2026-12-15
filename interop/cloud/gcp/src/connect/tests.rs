@@ -203,3 +203,26 @@ fn a_missing_or_broken_file_is_refused() {
         assert!(said.contains("--credential-file key.json"), "{said}");
     }
 }
+
+#[test]
+fn a_refused_credential_file_names_the_flag_and_the_file() {
+    let (dir, note) = written("notes.txt", "this is a note, not a key\n");
+    let (_other, unknown) = written("unknown.json", r#"{"type":"something_else"}"#);
+    for path in [note, unknown, dir.join("missing.json")] {
+        let said = refusal(given_credential_file(&path));
+        assert!(said.contains("--credential-file"), "{said}");
+        assert!(said.contains(&path.display().to_string()), "{said}");
+    }
+}
+
+#[test]
+fn a_service_account_file_with_no_private_key_is_refused() {
+    let (_dir, path) = written(
+        "no-private-key.json",
+        r#"{"type":"service_account","project_id":"p","client_email":"qa@p.iam.gserviceaccount.com"}"#,
+    );
+    let said = refusal(given_credential_file(&path));
+    assert!(said.contains("--credential-file"), "{said}");
+    assert!(said.contains(&path.display().to_string()), "{said}");
+    assert!(said.contains("private_key"), "{said}");
+}

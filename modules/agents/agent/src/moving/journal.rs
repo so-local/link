@@ -354,20 +354,21 @@ fn listed(to: &Option<String>) -> bool {
 /// `new_box_keyless`: moving from a box to another, no key reaching its
 /// buckets could be made for the new one. `gone`: its copy where it was
 /// went already, a move cut just after it did, so `lnk agent left` isn't
-/// asked there again.
+/// asked there again. `say`: what of it stays where it was is said, as
+/// one agent's move does; a team's says it once for every member.
 pub(crate) fn went(
     out: &mut Out,
     journal: &Journal,
     source: &Source,
     machine: &moved::Place,
-    new_box_keyless: bool,
-    gone: bool,
+    (new_box_keyless, gone): (bool, bool),
+    say: bool,
 ) -> anyhow::Result<bool> {
     let to = journal.to.machine().flatten();
     let hosted_target = journal.to.machine().is_none();
     let id = &journal.id;
     let note = moved::of_id(id)?;
-    if !gone && !source.left(out, &journal.name, id, &to, machine) {
+    if !gone && !source.left(out, (&journal.name, id), &to, machine, say) {
         return Ok(false);
     }
     if let Some(from) = source.keys_at()
@@ -548,7 +549,7 @@ fn recover_one(out: &mut Out, mut journal: Journal, starting: bool) -> anyhow::R
         // Cut once its copy where it was had gone, before the move heard
         // it: nothing is left there to remove, so the rest goes on.
         let gone = source.gone(&name, id);
-        if !went(out, &journal, &source, &machine, false, gone)? {
+        if !went(out, &journal, &source, &machine, (false, gone), true)? {
             return Err(link_format::refused(anyhow!(
                 "{name} answers on {to}, but its copy on {from} couldn't be removed: it stays \
                  stopped there, so it never answers in both, and the next lnk agent move or lnk \

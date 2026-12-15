@@ -273,7 +273,7 @@ impl Settings {
                 format!(
                     "its fallback's key can't be kept on the wire beside its model's: its proxy \
                  holds one key. Fall back to a model of {}'s with the same key, or keep keys \
-                 in the harness (lnk agent keys agent)",
+                 in the harness (lnk agent secret agent)",
                     held.provider
                 )
             }),

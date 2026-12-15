@@ -32,7 +32,7 @@
       "description": "The programs it may run: a section needs `allow` or\n`toolchains`, and with a specification one left out runs nothing.\n",
       "properties": {
         "allow": {
-          "description": "Programs, folders of them ending `/`, or `[\"*\"]` for any.\n\nA program is a name on `PATH` or a path. `[\"*\"]` stands alone.\n",
+          "description": "Programs, folders of them ending `/`, or `[\"*\"]` for any.\n\nA program is a name on `PATH` or a path. `[\"*\"]` stands alone. A name\nfound in a macOS framework, such as Homebrew's `python3`, runs its whole\nversion, as `toolchains` does; a path is that one program.\n",
           "examples": [
             [
               "sh",
@@ -61,7 +61,7 @@
           "description": "macOS's own keys for this section: each one given replaces the section's there."
         },
         "toolchains": {
-          "description": "Toolchains, each standing for the programs it names (`lnk sandbox permission list` lists each one's programs).\n\nA toolchain also runs the programs its own programs keep, and those a\nbuild writes under the folders it writes, such as Rust's build scripts.\n",
+          "description": "Toolchains, each standing for the programs it names (`lnk sandbox permission list` lists each one's programs).\n\nA toolchain also runs the programs its own programs keep, and those a\nbuild writes under the folders it writes, such as Rust's build scripts.\nA program in a macOS framework, such as Homebrew's Python, runs its\nwhole version, and on macOS `git`, `python`, `rust` and `c` run the\ndeveloper tools, as `developer_tools` does, since `/usr/bin/git`,\n`python3` and `cc` run them. A toolchain's programs are found in your\nown home folder too, where uv keeps its Pythons, when the sandbox runs\nwith a home of its own, as an agent's does.\n",
           "examples": [
             [
               "rust",

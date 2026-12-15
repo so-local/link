@@ -27,6 +27,10 @@ pub(crate) fn show(
         None => std::env::current_dir().within("finding this folder")?,
     };
     let home = link_files::try_home_dir()?;
+    // The account's own home, where its tools are, when HOME is an
+    // agent's or a case's.
+    let account =
+        link_machine::machine::account_home().map(|home| home.canonicalize().unwrap_or(home));
     // Checked as a run would, but for finding its programs,
     // which run where it's run; then printed absolute.
     let confinement = Confinement::of(
@@ -35,6 +39,7 @@ pub(crate) fn show(
             name: "spec",
             dir: &dir,
             home: &home,
+            account: account.as_deref(),
             path: None,
             way: Way::Proxy(ProxyAt::default()),
         },

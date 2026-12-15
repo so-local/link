@@ -132,9 +132,30 @@ fn translation(path: &Path) -> bool {
         .is_some_and(|name| link_component::languages::translation(name).is_some())
 }
 
+/// The pages under `root`, with Cargo told to run the build again when
+/// one of them changes.
 fn pages(root: &Path) -> anyhow::Result<Vec<Page>> {
-    fn walk(root: &Path, directory: &Path, found: &mut Vec<Page>) -> anyhow::Result<()> {
-        cargo("rerun-if-changed", &directory.display().to_string());
+    let (found, watched) = read_pages(root)?;
+    watch(&watched);
+    Ok(found)
+}
+
+/// Tells Cargo to run the build again when anything under `folders` changes.
+fn watch(folders: &[PathBuf]) {
+    for folder in folders {
+        cargo("rerun-if-changed", &folder.display().to_string());
+    }
+}
+
+/// The pages under `root` and the folders they were read from.
+fn read_pages(root: &Path) -> anyhow::Result<(Vec<Page>, Vec<PathBuf>)> {
+    fn walk(
+        root: &Path,
+        directory: &Path,
+        found: &mut Vec<Page>,
+        watched: &mut Vec<PathBuf>,
+    ) -> anyhow::Result<()> {
+        watched.push(directory.to_path_buf());
         for entry in std::fs::read_dir(directory)? {
             let path = entry?.path();
             ensure!(
@@ -143,7 +164,7 @@ fn pages(root: &Path) -> anyhow::Result<Vec<Page>> {
                 path.display()
             );
             if path.is_dir() {
-                walk(root, &path, found)?;
+                walk(root, &path, found, watched)?;
             } else if path.extension().is_some_and(|e| e == "md")
                 && path != root.join("navigation.md")
                 && path != root.join("website.md")
@@ -168,17 +189,40 @@ fn pages(root: &Path) -> anyhow::Result<Vec<Page>> {
         Ok(())
     }
     let mut found = Vec::new();
+    let mut watched = Vec::new();
     if root.is_dir() {
-        walk(root, root, &mut found)?;
+        walk(root, root, &mut found, &mut watched)?;
     }
     found.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok((found, watched))
+}
+
+/// The pages an owner holds in its `docs` folders, its own and any nested
+/// in a folder of its, with Cargo told to run the build again when one
+/// changes.
+fn owned_pages(owner: &Path) -> anyhow::Result<Vec<Page>> {
+    let (found, watched) = read_owned_pages(owner)?;
+    watch(&watched);
     Ok(found)
 }
 
-fn owned_pages(owner: &Path) -> anyhow::Result<Vec<Page>> {
-    fn collect(owner: &Path, directory: &Path, result: &mut Vec<Page>) -> anyhow::Result<()> {
-        cargo("rerun-if-changed", &directory.display().to_string());
-        result.extend(pages(&directory.join("docs"))?);
+/// [`owned_pages`], with the folders read for them. Only `docs` folders
+/// are watched: Cargo watches a folder with everything in it, so watching
+/// the folders searched for them, `src` and `tests` among them, would run
+/// the build, and recompile everything built on it, after every edit to
+/// any of the owner's code. So a `docs` folder made where there was none
+/// is read once the build runs again for another reason: a change to a
+/// page it already reads, or to its manifest.
+fn read_owned_pages(owner: &Path) -> anyhow::Result<(Vec<Page>, Vec<PathBuf>)> {
+    fn collect(
+        owner: &Path,
+        directory: &Path,
+        result: &mut Vec<Page>,
+        watched: &mut Vec<PathBuf>,
+    ) -> anyhow::Result<()> {
+        let (found, read) = read_pages(&directory.join("docs"))?;
+        result.extend(found);
+        watched.extend(read);
         for entry in std::fs::read_dir(directory)? {
             let path = entry?.path();
             if !path.is_dir() || path.is_symlink() {
@@ -194,19 +238,20 @@ fn owned_pages(owner: &Path) -> anyhow::Result<Vec<Page>> {
             if path != owner && path.join("module.toml").is_file() {
                 continue;
             }
-            collect(owner, &path, result)?;
+            collect(owner, &path, result, watched)?;
         }
         Ok(())
     }
     let mut result = Vec::new();
-    collect(owner, owner, &mut result)?;
+    let mut watched = Vec::new();
+    collect(owner, owner, &mut result, &mut watched)?;
     result.sort_by(|a, b| a.path.cmp(&b.path));
     ensure!(
         !result.windows(2).any(|pair| pair[0].path == pair[1].path),
         "duplicate documentation topic in {}",
         owner.display()
     );
-    Ok(result)
+    Ok((result, watched))
 }
 
 fn resolve(directory: &Path, ws: &toml::Value, include_pages: bool) -> anyhow::Result<Resolved> {
@@ -578,6 +623,45 @@ mod navigation_tests {
         assert_eq!(embedded.len(), 1);
         assert_eq!(embedded[0].path, "guides/navigation");
         assert!(embedded[0].markdown.contains("Navigation Guide"));
+    }
+}
+
+#[cfg(test)]
+mod watched_tests {
+    use super::read_owned_pages;
+    use link_test_kit::temp::TempDir;
+
+    /// An owner's pages are read from its `docs` folders, nested ones too,
+    /// and only those folders are watched, so an edit to its code never
+    /// runs the build again.
+    #[test]
+    fn only_the_docs_folders_are_watched() {
+        let owner = TempDir::new("component-watched");
+        let owner = owner.path();
+        for (file, text) in [
+            ("src/main.rs", "fn main() {}\n"),
+            ("tests/main.rs", "\n"),
+            ("docs/README.md", "# Owner\n"),
+            ("docs/more/page.md", "# Page\n"),
+            ("part/src/lib.rs", "\n"),
+            ("part/docs/part.md", "# Part\n"),
+        ] {
+            let path = owner.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let (pages, mut watched) = read_owned_pages(owner).unwrap();
+        let topics: Vec<&str> = pages.iter().map(|page| page.path.as_str()).collect();
+        assert_eq!(topics, ["", "more/page", "part"]);
+        watched.sort();
+        assert_eq!(
+            watched,
+            [
+                owner.join("docs"),
+                owner.join("docs/more"),
+                owner.join("part/docs"),
+            ]
+        );
     }
 }
 

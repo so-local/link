@@ -321,7 +321,7 @@ fn read(at: &Place, headers: &dyn Headers, body: &[u8]) -> Vec<String> {
             .into_iter()
             .collect(),
         Place::BodyHash => vec![hmac::hex(
-            ring::digest::digest(&ring::digest::SHA256, body).as_ref(),
+            aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, body).as_ref(),
         )],
     }
 }

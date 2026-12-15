@@ -87,10 +87,11 @@ const MAX_REASON: usize = 512;
 /// doesn't name.
 const MAX_PATH: usize = 200;
 
-/// Selects rustls's `ring` crypto backend for this process. Call before
+/// Selects rustls's `aws-lc-rs` crypto backend, with hybrid post-quantum
+/// key exchange (X25519MLKEM768) first, for this process. Call before
 /// building any TLS client; repeated calls are harmless.
 pub fn install_crypto_provider() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
 #[cfg(test)]

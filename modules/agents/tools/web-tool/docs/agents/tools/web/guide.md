@@ -4,7 +4,7 @@ Put Web to work answering questions from the live web, reading the pages you poi
 
 ## Research a Question With Sources
 
-Some questions take an afternoon of reading, such as a purchase to compare or a claim to check. [Researcher](../../../../../../../../agents/docs/agents/readymade/researcher.md) is the readymade agent for this, and it uses Web to search and read.
+Some questions take an afternoon of reading, such as a purchase to compare or a claim to check. [Web Researcher](../../../../../../../../agents/docs/agents/readymade/researcher.md) is the readymade agent for this, and it uses Web to search and read.
 
 ### Ask Your Agent
 

@@ -329,6 +329,9 @@ lnk agent harness run --harness link -- sh
 lnk agent harness run --harness hermes -- sh -c 'ls ~'
 ```
 
+On macOS, behind its proxy, a command `run` starts can't listen on any
+port, since your agent's ports are its own.
+
 ## When Something Goes Wrong
 
 [Troubleshooting](../../../../../../security/sandbox/docs/tooling/sandbox/troubleshooting.md#your-agents-permissions) covers a debugger that fails, a start that refuses no sandbox, and an agent that can't reach a server, a NAS, or its model.

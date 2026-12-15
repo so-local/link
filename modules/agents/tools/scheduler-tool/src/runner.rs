@@ -274,8 +274,12 @@ pub(super) fn look_firing(
 /// teammate `job` was sent to, to the conversation it was sent from: a
 /// job of its own, so a failure to deliver it never sends the message
 /// again; never past the `hops` a chain may have. Nothing for a job that
-/// wasn't sent to a teammate.
+/// wasn't sent to a teammate, nor for one whose call still waits for it
+/// ([`Store::take_awaited`]), which gives it back itself once it ends.
 fn send_back(store: &Store, job: &Job, hops: u32, text: &str, what: &str) {
+    if job.kind == Kind::Send && store.take_awaited(&job.id) {
+        return;
+    }
     let Ok(id) = link_id::candidate() else {
         return;
     };

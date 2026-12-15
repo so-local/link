@@ -126,7 +126,7 @@ pub fn connect(out: &mut Out, options: Connect) -> Result<Account, Report> {
             )
             .exit(Exit::Usage));
         }
-        (Some(file), false) => credential_file(file)?,
+        (Some(file), false) => given_credential_file(file)?,
         (None, true) => this_machine(&metadata::Server::new()?, &options)?,
         (None, false) => your_login(out, gcloud.as_deref(), &get, named.as_deref())?,
     };
@@ -397,6 +397,14 @@ fn this_machine(metadata: &dyn Metadata, options: &Connect) -> Result<Who, Repor
     })
 }
 
+/// The file `--credential-file` names, any refusal of it saying so.
+fn given_credential_file(file: &Path) -> anyhow::Result<Who> {
+    credential_file(file).within(format!(
+        "--credential-file {} can't be used",
+        file.display()
+    ))
+}
+
 /// A credential file you gave: a service account's key, or a login's
 /// application default credentials.
 fn credential_file(file: &Path) -> anyhow::Result<Who> {
@@ -404,6 +412,9 @@ fn credential_file(file: &Path) -> anyhow::Result<Who> {
     let key: serde_json::Value = serde_json::from_str(&text)
         .within(format!("{} isn't a Google credential file", file.display()))?;
     let who = match key["type"].as_str() {
+        Some("service_account") if key["private_key"].as_str().is_none_or(str::is_empty) => {
+            bail!("the service account's file holds no private_key, so it isn't its key")
+        }
         Some("service_account") => Who::Service {
             email: key["client_email"]
                 .as_str()

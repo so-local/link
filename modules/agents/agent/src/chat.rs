@@ -72,31 +72,6 @@ pub(crate) fn saved() -> link_files::upgrade::Saved {
     link_files::upgrade::Saved::of::<HeldAnswer>()
 }
 
-/// An answer in a `link` thread its owner has seen, printed by a chat:
-/// a line of `shown.jsonl`, naming its schema, the answer by the SHA-256
-/// of its text, trimmed.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ShownAnswer {
-    thread: String,
-    digest: String,
-}
-
-link_files::specification!(ShownAnswer, include_str!("chat/shown.schema.toml"));
-
-/// Each shown answer, which an upgrade converts.
-pub(crate) fn saved_shown() -> link_files::upgrade::Saved {
-    link_files::upgrade::Saved::of::<ShownAnswer>()
-}
-
-/// How many shown answers are remembered, the latest.
-const SHOWN_KEPT: usize = 200;
-
-/// `text`'s digest, as [`ShownAnswer`] keeps it.
-fn shown_digest(text: &str) -> String {
-    link_digest::sha256(text.trim().as_bytes())
-}
-
 /// The answers in `link` threads to messages from others, which nobody
 /// waited for, held for the next chat on each thread: one JSON line each,
 /// in the agent's own folder for the connection, which only its user reads
@@ -146,73 +121,37 @@ impl Held {
         Ok(taken.into_iter().map(|answer| answer.text).collect())
     }
 
-    /// Of `answers` in `thread`, those its owner hasn't seen, each once;
-    /// all of them seen from now on: what a chat shows under
-    /// [`WHILE_AWAY`].
-    pub fn unseen(&self, thread: &str, answers: Vec<String>) -> anyhow::Result<Vec<String>> {
-        if answers.is_empty() {
-            return Ok(answers);
-        }
-        let (_lock, mut shown) = self.shown_locked()?;
-        let mut unseen = Vec::new();
-        for answer in answers {
-            let digest = shown_digest(&answer);
-            if shown
-                .iter()
-                .any(|seen| seen.thread == thread && seen.digest == digest)
-            {
-                continue;
-            }
-            shown.push(ShownAnswer {
-                thread: thread.to_string(),
-                digest,
-            });
-            unseen.push(answer);
-        }
-        self.write_shown(&shown)?;
-        Ok(unseen)
+    /// What a chat on `thread` shows under [`WHILE_AWAY`] of what's held:
+    /// the thread's own, then those sent to the terminal, no longer held.
+    /// The caller holds both threads' locks ([`Self::taking`]).
+    pub fn away(&self, thread: &str) -> anyhow::Result<Vec<String>> {
+        let mut away = self.take(thread)?;
+        away.extend(self.take(CONNECTION)?);
+        Ok(away)
     }
 
-    /// Marks `text`, an answer in `thread` a chat printed, seen.
+    /// Marks `text`, the answer a chat on `thread` printed as its turn
+    /// ended, seen: what that turn held in its words for the thread or the
+    /// terminal (the same message sent to `cli`) is no longer held, so it
+    /// never shows under [`WHILE_AWAY`]. An answer held after, in the same
+    /// words, is another, and shows.
     pub fn seen(&self, thread: &str, text: &str) -> anyhow::Result<()> {
-        self.unseen(thread, vec![text.to_string()]).map(drop)
-    }
-
-    /// Where its shown answers are kept: beside its held ones.
-    fn shown_path(&self) -> PathBuf {
-        self.path.with_file_name("shown.jsonl")
-    }
-
-    /// Its shown answers, locked for one reader and writer.
-    fn shown_locked(&self) -> anyhow::Result<(std::fs::File, Vec<ShownAnswer>)> {
-        let path = self.shown_path();
-        let dir = path.parent().within("no folder for shown answers")?;
-        link_files::create_private_dir(dir).within(format!("making {}", dir.display()))?;
-        let lock = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(path.with_extension("lock"))?;
-        lock.lock()?;
-        let shown = match std::fs::read_to_string(&path) {
-            Ok(text) => text
-                .lines()
-                .filter_map(|line| link_files::saved::parse_line(line.as_bytes()).ok())
-                .collect(),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(err) => return Err(err).within("reading the shown answers"),
-        };
-        Ok((lock, shown))
-    }
-
-    /// The latest [`SHOWN_KEPT`] of `shown`, written.
-    fn write_shown(&self, shown: &[ShownAnswer]) -> anyhow::Result<()> {
-        let path = self.shown_path();
-        let mut text = Vec::new();
-        for answer in &shown[shown.len().saturating_sub(SHOWN_KEPT)..] {
-            text.extend(link_files::saved::line(answer)?);
+        if !self.path.exists() {
+            return Ok(());
         }
-        link_files::write_private(&path, &text).within(format!("writing {}", path.display()))
+        let (_lock, held) = self.locked()?;
+        let before = held.len();
+        let kept: Vec<HeldAnswer> = held
+            .into_iter()
+            .filter(|answer| {
+                let here = answer.thread == thread || answer.thread == CONNECTION;
+                !(here && answer.text.trim() == cut(text, &answer.thread).trim())
+            })
+            .collect();
+        if kept.len() == before {
+            return Ok(());
+        }
+        self.write(&kept)
     }
 
     /// Thread `thread`'s lock, held while a chat on it takes what its
@@ -430,13 +369,12 @@ impl Chat {
             return Ok(Vec::new());
         };
         let _taking = held.taking(&self.thread)?;
-        let mut handed = held.take(&self.thread)?;
         let _inbox = held.taking(CONNECTION)?;
-        handed.extend(held.take(CONNECTION)?);
+        let mut handed = held.away(&self.thread)?;
         if *recover {
             handed.extend(way_in.recover_for(Some(&self.thread), &[]).await?);
         }
-        held.unseen(&self.thread, handed)
+        Ok(handed)
     }
 
     /// Sends `text` as the owner's, each piece of the answer to
@@ -586,8 +524,8 @@ impl Chat {
                 asked = &mut asking => {
                     let answer = asked?;
                     out.show(&shown.end(Some(&answer)))?;
-                    // Seen: held again (a relay the same turn answered),
-                    // it never shows under [`WHILE_AWAY`].
+                    // Seen: what the turn held in its words (a relay to
+                    // the terminal) never shows under [`WHILE_AWAY`].
                     if let Way::Here { held, .. } = &self.way {
                         held.seen(&self.thread, &answer)?;
                     }
@@ -884,6 +822,29 @@ mod tests {
         let held = cut(&long, "link:main");
         assert!(held.len() < HELD_MAX + 100, "{}", held.len());
         assert!(held.ends_with("\n[cut at 64 KB: lnk agent chat show link:main has it whole]"));
+    }
+
+    #[test]
+    fn a_later_answer_with_a_printed_answers_words_still_shows() {
+        let dir = link_test_kit::TempDir::new("chat-held-again");
+        let held = Held::at(&dir.join("held.jsonl"));
+        // A chat printed its turn's answer; later a background command's
+        // ending is answered in the same words, held for the next chat.
+        held.seen("link:main", "qa-ok").unwrap();
+        held.keep("link:main", "qa-ok").unwrap();
+        assert_eq!(held.away("link:main").unwrap(), ["qa-ok"]);
+    }
+
+    #[test]
+    fn a_message_sent_to_the_terminal_in_the_turn_a_chat_printed_never_shows_again() {
+        let dir = link_test_kit::TempDir::new("chat-held-relay");
+        let held = Held::at(&dir.join("held.jsonl"));
+        // The turn sends its answer to `cli` too, held as it runs; then the
+        // chat prints the turn's answer.
+        held.keep(CONNECTION, "Sent.").unwrap();
+        held.keep(CONNECTION, "Something else.").unwrap();
+        held.seen("link:main", "Sent.").unwrap();
+        assert_eq!(held.away("link:main").unwrap(), ["Something else."]);
     }
 
     #[test]

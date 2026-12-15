@@ -187,23 +187,12 @@ other OS warns about whatever that leaves unused or unreachable. Clippy
 for a Mac (`aarch64-apple-darwin`) catches those and must pass too, and
 `checks.yml` runs it on a Mac.
 
-#### Run it on Linux
+#### Run it on a Mac
 
-Clippy compiles the Rust and links nothing, so it runs on Linux without
-a Mac's SDK (Software Development Kit, the Mac's system headers). It
-needs `rustup target add aarch64-apple-darwin`, `clang` and
-`musl-tools`. The C that dependencies build (`ring`, `zstd` and SQLite)
-is compiled against musl's headers as plain Unix code (`-U__APPLE__`)
-and never run.
-
-##### The Variables Clippy Needs
-
-Set `CC_aarch64_apple_darwin` to `clang`, and
-`CFLAGS_aarch64_apple_darwin` to `--target=arm64-apple-macos11
--U__APPLE__ -nostdinc -isystem <clang's resource folder>/include -isystem
-/usr/include/x86_64-linux-musl`, where `clang -print-resource-dir` prints
-that folder. Then run `cargo clippy --locked --workspace --all-targets
---target aarch64-apple-darwin -- -D warnings`.
+Clippy for a Mac builds the C its dependencies compile for a Mac,
+`aws-lc-sys` among them, whose Mac assembly only a Mac's tools build.
+On a Mac, run `cargo clippy --locked --workspace --all-targets --target
+aarch64-apple-darwin -- -D warnings`.
 
 #### Fix a warning at its cause
 

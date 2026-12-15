@@ -1,7 +1,7 @@
 schema = 1
 title = "Newsroom"
-description = "A newsroom of four agents, led by an editor you talk to, that briefs you on the world from primary sources and publishes only what its fact checker passed"
-job = "Research"
+description = "A team of four agents that briefs you from primary sources, led by an editor."
+job = "Work"
 needs = ["Anthropic", "Search key"]
 picture = "Agents/editor/agent/picture.svg"
 

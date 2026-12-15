@@ -149,7 +149,7 @@ fn a_box_installs_gcloud_when_its_missing() {
     let key = dir.join("key.json");
     std::fs::write(
         &key,
-        r#"{"type": "service_account", "client_email": "ci@my-project.iam.gserviceaccount.com", "project_id": "my-project"}"#,
+        r#"{"type": "service_account", "client_email": "ci@my-project.iam.gserviceaccount.com", "project_id": "my-project", "private_key": "secret"}"#,
     )
     .unwrap();
     let output = lnk_gcp(&dir, Path::new("unused"))

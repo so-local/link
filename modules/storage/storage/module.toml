@@ -7,7 +7,9 @@
 "schema" = 1
 # What leads into the module from `lnk up`.
 next = ["storage.storage.clean", "storage.storage.connect", "storage.storage.create", "storage.storage.list", "storage.storage.pull", "storage.storage.push", "storage.storage.rclone", "storage.storage.remove"]
-"recommends" = [{ "dependency" = "cloud" }]
+"recommends" = [
+  { dependency = "cloud", why = "A bucket can live in one of your cloud accounts, which the cloud module connects." },
+]
 
 ["module"]
 id = "storage"
@@ -27,6 +29,7 @@ owner = "modules/storage/storage"
 "group" = "buckets"
 "default" = true
 "next" = "lnk storage create"
+"why" = "create a bucket to back up your files"
 
 ["documentation"]
 "topic" = "services/storage"

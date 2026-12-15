@@ -184,9 +184,16 @@ pub fn export(
                 .map
                 .insert(location.entry.name(), crate::archived(location.entry));
         }
-        for brought in carried.with.values() {
-            if !queue.contains(brought) {
-                queue.push(brought.clone());
+        // What it brings goes next, in its owner's order, as import
+        // lists it.
+        let with: Vec<(String, Selection)> = carried.with.clone().into_iter().collect();
+        let order = match with.is_empty() {
+            true => Vec::new(),
+            false => owner.order(&thing)?,
+        };
+        for (_, brought) in crate::import::in_order(with, &order) {
+            if !queue.contains(&brought) {
+                queue.push(brought);
             }
         }
         manifest.things.insert(

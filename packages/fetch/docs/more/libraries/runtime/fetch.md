@@ -36,6 +36,15 @@ to this machine's loopback addresses (`Loopback`), so network DNS cannot
 redirect them. The explicit `plain_http` exception resolves other names
 through normal DNS; metadata-server names use the fixed metadata address.
 
+### Post-Quantum Key Exchange
+
+TLS runs on rustls with the `aws-lc-rs` crypto provider, which
+`install_crypto_provider` installs for the process. Every handshake
+offers X25519MLKEM768 first, a hybrid of X25519 and ML-KEM-768 (the
+post-quantum key exchange NIST standardized as FIPS 203). Traffic
+recorded today stays private while either half holds. A server that
+offers no ML-KEM gets X25519 alone.
+
 ### An answer's size capped
 
 `MAX_ANSWER`, 1 MiB, or the call's own `Request::limit`, read so: a

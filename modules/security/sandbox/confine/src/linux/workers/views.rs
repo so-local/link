@@ -180,20 +180,36 @@ pub(super) fn mapping(controller: &Controller, account: &Account) -> anyhow::Res
         "creating an identity namespace: {}",
         std::io::Error::from_raw_os_error(error)
     );
-    // In a mount idmap the stored ID maps down to the exposed host ID.
-    std::fs::write(
-        format!("/proc/{pid}/uid_map"),
-        format!("{} {} 1\n", controller.uid, account.uid),
-    )?;
+    let (uids, gids) = maps(controller, account.uid, &account.groups);
+    std::fs::write(format!("/proc/{pid}/uid_map"), uids)?;
     std::fs::write(format!("/proc/{pid}/setgroups"), "deny")?;
-    let groups: String = controller
-        .groups
-        .iter()
-        .zip(&account.groups)
-        .map(|(from, (_, to))| format!("{from} {to} 1\n"))
-        .collect();
-    std::fs::write(format!("/proc/{pid}/gid_map"), groups)?;
+    std::fs::write(format!("/proc/{pid}/gid_map"), gids)?;
     Ok(File::open(format!("/proc/{pid}/ns/user"))?)
+}
+
+/// The view's user and group maps, as `/proc/<pid>/uid_map` and `gid_map`
+/// take them: in a mount idmap the stored ID maps down to the exposed host
+/// ID, so the controller's inodes are the worker's (`uid`, `groups`).
+/// Root's stay root's, as they are outside: unmapped, they'd show as the
+/// overflow ID, and a program that trusts a folder only when it's root's,
+/// as X trusts its sockets' `/tmp/.X11-unix`, would refuse it (QA's
+/// desktop readme-background cases, on a Google Cloud box: "Cannot
+/// establish any listening sockets"). A root controller, or one in root's
+/// group, has its own line instead.
+fn maps(controller: &Controller, uid: u32, groups: &[(String, u32)]) -> (String, String) {
+    let mut uids = String::new();
+    if controller.uid != 0 {
+        uids.push_str("0 0 1\n");
+    }
+    uids.push_str(&format!("{} {uid} 1\n", controller.uid));
+    let mut gids = String::new();
+    if !controller.groups.contains(&0) {
+        gids.push_str("0 0 1\n");
+    }
+    for (from, (_, to)) in controller.groups.iter().zip(groups) {
+        gids.push_str(&format!("{from} {to} 1\n"));
+    }
+    (uids, gids)
 }
 
 pub(super) fn mapped(source: File, at: &Path, mapping: Option<&File>) -> anyhow::Result<()> {
@@ -396,6 +412,33 @@ fn parents(path: &Path, out: &mut Vec<String>) {
 mod tests {
     use super::*;
     use std::os::unix::fs::{MetadataExt, symlink};
+
+    /// The view keeps root's inodes root's, beside the controller's made
+    /// the worker's: X refuses a sockets folder that isn't root's or its
+    /// own, so Xvfb on an ordinary box couldn't listen in `/tmp/.X11-unix`
+    /// (QA's desktop readme-background cases, "Cannot establish any
+    /// listening sockets"). A root controller keeps only its own line, as
+    /// two lines can't map one ID.
+    #[test]
+    fn roots_inodes_stay_roots_in_a_worker_s_view() {
+        let controller = Controller {
+            uid: 1000,
+            gid: 1000,
+            groups: vec![1000, 27],
+        };
+        let groups = [("w1".to_string(), 60001), ("w2".to_string(), 60002)];
+        let (uids, gids) = maps(&controller, 60000, &groups);
+        assert_eq!(uids, "0 0 1\n1000 60000 1\n");
+        assert_eq!(gids, "0 0 1\n1000 60001 1\n27 60002 1\n");
+        let root = Controller {
+            uid: 0,
+            gid: 0,
+            groups: vec![0],
+        };
+        let (uids, gids) = maps(&root, 60000, &groups[..1]);
+        assert_eq!(uids, "0 60000 1\n");
+        assert_eq!(gids, "0 60001 1\n");
+    }
 
     #[test]
     fn state_sources_are_pinned_and_links_are_refused() {

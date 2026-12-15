@@ -92,7 +92,7 @@ fn printable(bytes: &[u8]) -> Vec<u8> {
 /// A random word of 16 hex digits.
 pub fn random_hex(bytes: usize) -> anyhow::Result<String> {
     let mut buf = vec![0u8; bytes];
-    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut buf)
+    aws_lc_rs::rand::SecureRandom::fill(&aws_lc_rs::rand::SystemRandom::new(), &mut buf)
         .map_err(|_| anyhow::anyhow!("no randomness"))?;
     Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
 }

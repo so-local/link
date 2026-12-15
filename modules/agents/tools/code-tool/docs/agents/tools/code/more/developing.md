@@ -109,8 +109,14 @@ than one.
 ### Servers Starting
 
 Each server has a slot, found under one lock held only to find it. A
-call starts its server holding that slot's lock alone, so a server
-starting holds up only the calls to it.
+call starts its server's program holding that slot's lock alone, then
+waits on its `initialize` answer with the slot let go, so a server
+starting holds up only the calls to it. A call whose time runs out
+first leaves its `initialize` asked and the server running. The next
+call waits on that same answer, and nothing else is sent to the server
+until `initialized`. An `initialize` answered with an error, or a
+server that ends first, is stopped and its slot emptied, so the next
+call starts it again.
 
 ### `src/lib.rs`
 
@@ -130,7 +136,8 @@ publish immediately.
 
 The fake crashes on `CRASH`, begins work it never ends on `BUSY`, holds
 its start in a root named `slow` until the test releases it, and names a
-file outside the files folder.
+file outside the files folder. A two-second call to a held server
+answers as not complete, and the same server answers once released.
 
 ### Real Server Case
 

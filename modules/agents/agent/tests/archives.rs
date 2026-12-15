@@ -282,7 +282,10 @@ fn what_an_archive_grants_is_said_and_an_unknown_control_file_refused() {
     ));
     let path = here.join("Link/Archive/coder.tar.gz").display().to_string();
     let imported = ok(&archive(&there, &there_lnk, &["import", &path]));
-    assert!(imported.contains("Its sandbox file opens"), "{imported}");
+    assert!(
+        imported.contains("What Its Sandbox File Opens"),
+        "{imported}"
+    );
     // The grant `.` never runs into a full stop, as `--files.write ..`.
     assert!(imported.contains("--files.write ."), "{imported}");
     assert!(!imported.contains("--files.write .."), "{imported}");
@@ -467,10 +470,31 @@ fn the_executive_suite_imports_whole() {
         imported.contains("lnk agent team start company"),
         "{imported}"
     );
+    // A member's need is set up by the team's start, which asks it once
+    // for every member, never by the member's own start: said once.
+    assert!(!imported.contains("lnk agent start"), "{imported}");
     assert!(
-        !imported.contains("lnk agent start --agent cdo"),
+        imported.contains("  every member  Its model provider's credential (anthropic)\n"),
         "{imported}"
     );
+    // The members are one list, in the team's order, lead first.
+    assert!(
+        imported.contains("  Members  ceo, coo, cfo, cto, cmo and cdo\n"),
+        "{imported}"
+    );
+    // What every member opens is said once, then what each opens beyond
+    // it: every grant still named.
+    assert!(imported.contains("    every member  "), "{imported}");
+    for grant in [
+        "--files.write instructions",
+        "--files.write skills",
+        "--internet.hosts '*'",
+    ] {
+        assert_eq!(imported.matches(grant).count(), 1, "{grant}: {imported}");
+    }
+    for grant in ["--tools.names web", "--commands.allow curl"] {
+        assert!(imported.contains(grant), "{grant}: {imported}");
+    }
     assert_eq!(
         link_agent_names(&there),
         ["cdo", "ceo", "cfo", "cmo", "coo", "cto"]

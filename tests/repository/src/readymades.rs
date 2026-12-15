@@ -76,6 +76,8 @@ pub fn listing_problems(root: &Path, rules: &Path) -> Vec<String> {
     #[serde(deny_unknown_fields)]
     struct Jobs {
         jobs: Vec<String>,
+        #[serde(default)]
+        order: Vec<String>,
     }
     let jobs_file = root.join(&rules.archives).join(&rules.jobs);
     let jobs: Jobs = match std::fs::read_to_string(&jobs_file)
@@ -86,7 +88,19 @@ pub fn listing_problems(root: &Path, rules: &Path) -> Vec<String> {
         Err(err) => return vec![format!("{} isn't read: {err}", jobs_file.display())],
     };
     let mut found = Vec::new();
-    for archive in folders(&root.join(&rules.archives)) {
+    let archives = folders(&root.join(&rules.archives));
+    for name in &jobs.order {
+        if !archives
+            .iter()
+            .any(|a| a.file_name().is_some_and(|f| f == name.as_str()))
+        {
+            found.push(format!(
+                "{} orders {name}, which isn't an archive here",
+                rules.jobs
+            ));
+        }
+    }
+    for archive in archives {
         let manifest = archive.join("archive.toml");
         if !manifest.is_file() {
             continue;

@@ -1,0 +1,2 @@
+# The staging signer's ML-DSA-65 half, its public line (ml-dsa-65 <key>
+# staging): only staging builds trust it, beside staging-signers.

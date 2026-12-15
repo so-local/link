@@ -103,6 +103,14 @@ repository's root makes its own `.git`. A check that walks the checkout
 lists files from Git, or skips `.agents`, `.claude` and `.codex`, where
 coding tools keep worktrees.
 
+### Runtime Folders Off a Tmpfs
+
+A user's runtime folder, `/run/user/<uid>`, is a tmpfs on a machine
+that logs users in, so it never outlives a boot. A container often
+makes the folder on its own disk instead, where code that requires a
+tmpfs rightly refuses it. A test of the machine's own runtime folder
+skips through `gate::lacks` there.
+
 ## Programs and Processes
 
 A fake reads its whole input before it answers, as the program it

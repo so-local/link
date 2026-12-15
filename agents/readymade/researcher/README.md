@@ -1,20 +1,20 @@
-# Researcher
+# Web Researcher
 
-Researcher is a readymade research agent that searches the web, reads
+Web Researcher is a readymade research agent that searches the web, reads
 its sources, and writes a cited report into its files folder. The full
-guide is [Researcher](../../docs/agents/readymade/researcher.md) in Local Link's docs.
+guide is [Web Researcher](../../docs/agents/readymade/researcher.md) in Local Link's docs.
 
-## Who Researcher Is For
+## Who Web Researcher Is For
 
-Researcher is for anyone with a question that takes an afternoon of
+Web Researcher is for anyone with a question that takes an afternoon of
 reading to answer well: a purchase to compare, a technology to
 evaluate, or a claim to check. Every factual claim in a report cites its
 source by title and URL, conflicting sources are told apart, and what
-Researcher couldn't confirm is said rather than filled in.
+Web Researcher couldn't confirm is said rather than filled in.
 
-## What Researcher Comes With
+## What Web Researcher Comes With
 
-Researcher runs on Link Harness, stays awake, and reads no repository's
+Web Researcher runs on Link Harness, stays awake, and reads no repository's
 instructions. Its model is Link's default, `claude-haiku-5-5` on
 Anthropic, the current Haiku.
 
@@ -22,7 +22,7 @@ Anthropic, the current Haiku.
 - **Skills:** `plan-investigation`, which plans the question and when the report is done, and `check-claims`, which checks each claim against its source.
 - **Reports:** Markdown files in `reports/` in its files folder, such as `reports/2026-11-10-heat-pumps.md`.
 
-## Bring Researcher In
+## Bring Web Researcher In
 
 `lnk agent create researcher --from researcher`
 reads `link-researcher.tar.gz` from Local Link's
@@ -45,10 +45,10 @@ release does, then import `~/Link/Archive/researcher.tar.gz`.
 lnk archive export --from agents/readymade/researcher
 ```
 
-## Start Researcher and Chat
+## Start Web Researcher and Chat
 
-Bring Researcher in, then add Link's web tool, which installs the
-`web-tool` module and asks for a search key. Without the key, Researcher
+Bring Web Researcher in, then add Link's web tool, which installs the
+`web-tool` module and asks for a search key. Without the key, Web Researcher
 reads only the URLs and documents you give it. Then ask a question, such as
 `Compare heat pumps and gas boilers for a cold climate, with sources`.
 
@@ -58,11 +58,11 @@ lnk agent tool add web --agent researcher
 lnk agent chat --agent researcher
 ```
 
-## What Researcher Can Reach
+## What Web Researcher Can Reach
 
-Researcher's sandbox writes only its files folder and its own
+Web Researcher's sandbox writes only its files folder and its own
 instructions and skills, reaches the internet over HTTPS through its
-proxy, and calls Link Web. Researcher runs no program.
+proxy, and calls Link Web. Web Researcher runs no program.
 
 ```toml
 # ~/Link/Safe/Agents/researcher/sandbox.toml
@@ -83,9 +83,9 @@ lnk agent show --agent researcher --permissions
 ```
 
 
-## Make Researcher Your Own
+## Make Web Researcher Your Own
 
-**One skill makes Researcher an expert in your field.** An imported agent is yours. Edit its standing instructions in
+**One skill makes Web Researcher an expert in your field.** An imported agent is yours. Edit its standing instructions in
 `~/Link/Agents/researcher/agent/instructions/instruction.md`, or ask the agent
 to, since its sandbox writes them. Add or remove skills and tools, and
 change one key of its specification with a field flag on

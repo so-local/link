@@ -1,4 +1,4 @@
-//! The one HMAC (SHA-256, on `ring`) every signature Link makes or checks
+//! The one HMAC (SHA-256, on `aws-lc-rs`) every signature Link makes or checks
 //! is, and the one hex a signature is written in: an agent's proof, a
 //! bridge's, a webhook's ([`crate::inbound`]). No other workspace signs or
 //! decodes a signature itself.
@@ -9,9 +9,9 @@ const HEX: &[u8; 16] = b"0123456789abcdef";
 
 /// HMAC-SHA256 of `message` under `key`.
 pub fn sign(key: &[u8], message: &[u8]) -> [u8; 32] {
-    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, key);
+    let key = aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, key);
     let mut out = [0u8; 32];
-    out.copy_from_slice(ring::hmac::sign(&key, message).as_ref());
+    out.copy_from_slice(aws_lc_rs::hmac::sign(&key, message).as_ref());
     out
 }
 

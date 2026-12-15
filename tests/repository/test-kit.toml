@@ -5,7 +5,7 @@
 # it may only go down.
 
 [promises]
-left = 253
+left = 252
 
 [runtime-folders]
 files = [
@@ -181,7 +181,6 @@ files = [
     "modules/agents/tools/scheduler-tool/src/runner.rs",
     "modules/agents/tools/scheduler-tool/tests/scheduler/cron.rs",
     "modules/agents/tools/scheduler-tool/tests/scheduler/many.rs",
-    "modules/agents/tools/scheduler-tool/tests/scheduler/teams.rs",
     "modules/agents/tools/web-tool/tests/mcp.rs",
     "modules/security/sandbox/proxy/src/tests/relaying.rs",
     "modules/security/sandbox/proxy/src/wire/mod.rs",

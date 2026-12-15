@@ -34,6 +34,9 @@ pub struct Limits {
     pub ended_max: usize,
     /// The most of an ended job's answer kept, in bytes.
     pub result_max: usize,
+    send_wait_secs: u64,
+    send_look_ms: u64,
+    send_settle_ms: u64,
     look_every_ms: u64,
     /// The longest the runner sleeps between two looks at every job, in
     /// seconds.
@@ -45,6 +48,23 @@ pub struct Limits {
 }
 
 impl Limits {
+    /// How long a message to a teammate waits for its answer when
+    /// `serve --wait` says nothing.
+    pub fn send_wait(&self) -> Duration {
+        Duration::from_secs(self.send_wait_secs)
+    }
+
+    /// How long a waiting message, past its wait, still waits for an
+    /// answer the runner has already taken for it to be kept.
+    pub fn send_settle(&self) -> Duration {
+        Duration::from_millis(self.send_settle_ms)
+    }
+
+    /// How often a waiting message looks whether its answer came.
+    pub fn send_look(&self) -> Duration {
+        Duration::from_millis(self.send_look_ms)
+    }
+
     /// How often the runner looks whether the jobs changed: a job set for
     /// now fires within this.
     pub fn look_every(&self) -> Duration {
@@ -63,6 +83,8 @@ pub fn limits() -> &'static Limits {
                 && limits.look_every_ms > 0
                 && limits.look_every_ms <= limits.look_at_most_secs * 1000
                 && limits.retries < u64::BITS
+                && limits.send_look_ms > 0
+                && limits.send_look_ms < limits.send_wait_secs * 1000
         );
         limits
     });

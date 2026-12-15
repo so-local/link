@@ -96,8 +96,8 @@ fn names(hosts: &str, host: &str) -> bool {
         let (Ok(salt), Ok(hash)) = (b64.decode(salt), b64.decode(hash)) else {
             return false;
         };
-        let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &salt);
-        return ring::hmac::verify(&key, host.as_bytes(), &hash).is_ok();
+        let key = aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &salt);
+        return aws_lc_rs::hmac::verify(&key, host.as_bytes(), &hash).is_ok();
     }
     hosts.split(',').any(|name| name.eq_ignore_ascii_case(host))
 }

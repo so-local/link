@@ -54,6 +54,20 @@ impl Dir {
         owned(fd).map(File::from).map(Dir)
     }
 
+    /// The folder at `path`, a folder of Link's own (the files folder, an
+    /// agent's own folder, a team's), opened only to pass through to what
+    /// is in it, as [`Dir::passing`] is: a sandbox may grant a folder's
+    /// children but not the folder itself (Seatbelt refuses reading an
+    /// agent's `agent/` while granting its `skills/`). A link there is
+    /// followed, once, here. Reopen it with [`Dir::readable`] to list it.
+    pub fn open_passing(path: &Path) -> io::Result<Dir> {
+        let path = CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+        // SAFETY: a valid C string; the result is checked.
+        let fd = unsafe { libc::open(path.as_ptr(), PASS | libc::O_DIRECTORY | libc::O_CLOEXEC) };
+        owned(fd).map(File::from).map(Dir)
+    }
+
     /// The folder at `path`, a folder of Link's own whose last part is
     /// never a link: one there is refused, never followed.
     pub fn open_unlinked(path: &Path) -> io::Result<Dir> {

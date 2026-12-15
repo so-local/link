@@ -61,6 +61,14 @@ can't put a link where another sandbox's grant is and bind `~/.ssh`,
 another agent's keys or a folder on `PATH`, nor can a grant be such a
 link itself.
 
+#### Homebrew's Links
+
+Homebrew's own links are followed too, though the user who installed
+Homebrew owns them. A link counts only inside Homebrew's prefix, owned by
+that installer, and leading into the same prefix's `Cellar` or `opt`. The
+prefixes are data, in `homebrew.toml` beside the code. What this trust
+costs: [Homebrew's Own Links](../../../../../docs/tooling/sandbox/security.md#homebrews-own-links).
+
 #### Root's links
 
 Only root owns the system's own links (`/tmp` to `/private/tmp`), which

@@ -246,13 +246,15 @@ fn start_launchd(label: &str, job: &Job) -> anyhow::Result<()> {
 /// systemd stops a user's services when their last session ends, unless
 /// lingering is on for the user: on a server reached over SSH, `what`
 /// would stop at logout. Turns it on (systemd lets users do that for
-/// themselves on most systems), else says how. Nothing on macOS.
+/// themselves on most systems), else says how. Nothing on macOS. Asked
+/// and said once a process ([`first_time`]): a command starting a team's
+/// members says it once, not once a member.
 pub fn keep_after_logout(what: &str) {
     #[cfg(target_os = "linux")]
     if !matches!(crate::guest::selected(), Ok(None)) {
         return;
     }
-    if cfg!(target_os = "macos") || !managed() {
+    if cfg!(target_os = "macos") || !managed() || !first_time(&LINGER_ASKED) {
         return;
     }
     let uid = uid();
@@ -285,6 +287,14 @@ pub fn keep_after_logout(what: &str) {
             cmd!("sudo loginctl enable-linger {}", user)
         )));
     }
+}
+
+/// Whether [`keep_after_logout`] has asked about lingering in this process.
+static LINGER_ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether this is `asked`'s first time in this process, marking it asked.
+fn first_time(asked: &std::sync::atomic::AtomicBool) -> bool {
+    !asked.swap(true, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Refuses a job whose unit or plist could say more than it means: a
@@ -704,6 +714,16 @@ mod tests {
         super::write_file(&path, "[Service]\nEnvironment=LNK_URL=x\n").unwrap();
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    /// Lingering is asked about, and said, once a process: a team's start
+    /// says it once, not once a member.
+    #[test]
+    fn lingering_is_asked_once_a_process() {
+        let asked = std::sync::atomic::AtomicBool::new(false);
+        assert!(super::first_time(&asked));
+        assert!(!super::first_time(&asked));
+        assert!(!super::first_time(&asked));
     }
 
     /// A unit is handed Link's variables but none naming a secret.

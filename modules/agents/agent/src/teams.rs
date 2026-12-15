@@ -680,7 +680,7 @@ fn list(out: &mut Out, json: bool) -> Result<Done, Report> {
         ));
     }
     for team in &teams {
-        team_blocks(out, team, &ids, &running, None);
+        team_blocks(out, team, &ids, &running, None)?;
     }
     Ok(Done::shown())
 }
@@ -716,25 +716,25 @@ fn show(out: &mut Out, team: &str, member: Option<&str>) -> Result<Done, Report>
         .filter(|(_, running)| *running)
         .map(|(name, _)| name.clone())
         .collect();
-    team_blocks(out, found, &ids, &running, member);
+    team_blocks(out, found, &ids, &running, member)?;
     Ok(Done::shown().next(cmd!("lnk agent team list"), "see every team"))
 }
 
-/// `team`'s members as a table (only `only`, if named) under its heading.
+/// `team`'s members as a table (only `only`, if named) under its
+/// heading, in the team's order, its lead first.
 fn team_blocks(
     out: &mut Out,
     team: &Team,
     ids: &HashMap<String, String>,
     running: &BTreeSet<String>,
     only: Option<&str>,
-) {
+) -> Result<(), Report> {
     let mut table = Table::new(
         ["Member", "Agent", "Purpose", "State", "Reach", "Lead"],
         sentence!("No one is on it yet."),
     );
-    for (member, entry) in team
-        .members
-        .iter()
+    for (member, entry) in in_order(team)?
+        .into_iter()
         .filter(|(m, _)| only.is_none_or(|o| o == m.as_str()))
     {
         let agent = ids.get(&entry.id).cloned();
@@ -771,6 +771,20 @@ fn team_blocks(
         None => phrase!("{}", &name),
     };
     out.block(Section::new(heading).with(table));
+    Ok(())
+}
+
+/// `team`'s members, each by its name on it, in the team's order, its
+/// lead first ([`link_agent::team_members`]).
+fn in_order(
+    team: &Team,
+) -> anyhow::Result<Vec<(&String, &link_agent_team::Member<link_agent_spec::Spec>)>> {
+    let order =
+        link_agent::team_members::here(&team.name, team.lead.as_deref(), team.members.keys())?;
+    Ok(order
+        .iter()
+        .filter_map(|name| team.members.get_key_value(name))
+        .collect())
 }
 
 /// A team as `list --json` prints it, its members found in `ids`
@@ -851,9 +865,25 @@ fn read_team(team: &str) -> anyhow::Result<toml::Table> {
     toml::from_str(&text).within(format!("reading {}", path.display()))
 }
 
-/// Writes team `team`'s file from `table`, once it reads as a team's.
+/// Writes team `team`'s file from `table`, once it reads as a team's, its
+/// members in the order its file here lists them, any new one after.
 pub(crate) fn write_team(team: &str, table: &toml::Table) -> anyhow::Result<()> {
-    let text = settings::team_file_text(team, table)?;
+    let listed = match std::fs::read_to_string(settings::team_path(team)) {
+        Ok(text) => link_agent_spec::listed_members(&text)?,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(err) => return Err(err).within("reading the team's file"),
+    };
+    write_team_listed(team, table, &listed)
+}
+
+/// [`write_team`], its members in the order `listed` gives: a team that
+/// came from another machine keeps the order its file there gave.
+pub(crate) fn write_team_listed(
+    team: &str,
+    table: &toml::Table,
+    listed: &[String],
+) -> anyhow::Result<()> {
+    let text = settings::team_file_text(team, table, listed)?;
     link_agent_spec::parse_team(&text).within("the team's file")?;
     let path = settings::team_path(team);
     link_files::create_private_dir(&settings::teams_dir())

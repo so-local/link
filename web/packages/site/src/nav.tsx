@@ -95,7 +95,7 @@ function Menu({ tab, shown, done }: { tab: Node; shown: boolean; done: () => voi
           <li key={page.href}>
             {page.group && (
               <>
-                <div role="separator" className="mx-3 my-1.5 h-px bg-zinc-900/10" />
+                <Separator />
                 <div className="px-3 py-1.5 font-semibold text-zinc-500">{page.group}</div>
               </>
             )}
@@ -141,6 +141,7 @@ function Branch({
   reading,
   pick,
   leave,
+  away,
 }: {
   nodes: Node[];
   path: number[];
@@ -152,6 +153,8 @@ function Branch({
   pick: (href: string) => void;
   /** A pick that ends the visit to the tree: a page with none under it, or a section's. */
   leave: (stay: boolean) => void;
+  /** What a link that opens a new tab says to a screen reader. */
+  away: string;
 }) {
   return (
     <ul className={depth > 0 ? "mt-0.5 mb-1 ml-3 border-l border-zinc-900/10 pl-1.5" : ""}>
@@ -161,7 +164,7 @@ function Branch({
         const row = "block min-w-0 flex-1 rounded-full px-3 py-1.5";
         const group = node.group && (
           <>
-            <div role="separator" className="mx-3 my-1.5 h-px bg-zinc-900/10" />
+            <Separator />
             <div className="px-3 py-1.5 font-semibold text-zinc-500">{node.group}</div>
           </>
         );
@@ -169,7 +172,7 @@ function Branch({
           const lit = on && path.length === depth + 1;
           return (
             <li key={`${node.href} ${i}`}>
-              {line && <div role="separator" className="mx-3 my-1.5 h-px bg-zinc-900/10" />}
+              {line && <Separator />}
               {group}
               {node.href.startsWith("/") ? (
                 <Link
@@ -182,7 +185,7 @@ function Branch({
                 </Link>
               ) : (
                 <a href={node.href} target="_blank" rel="noopener" data-away onClick={() => leave(false)} className={`${row} text-zinc-700 hover:bg-zinc-900/5 hover:text-zinc-900`}>
-                  {node.label}
+                  {node.label}<Away words={away} />
                 </a>
               )}
               {lit && <HeadingLinks headings={headings} reading={reading} pick={pick} />}
@@ -192,7 +195,7 @@ function Branch({
         const expanded = open[node.href] ?? on;
         return (
           <li key={`${node.href} ${i}`}>
-            {line && <div role="separator" className="mx-3 my-1.5 h-px bg-zinc-900/10" />}
+            {line && <Separator />}
             {group}
             <div className="flex items-center">
               <Link
@@ -230,6 +233,7 @@ function Branch({
                 reading={reading}
                 pick={pick}
                 leave={leave}
+                away={away}
               />
             )}
           </li>
@@ -237,6 +241,16 @@ function Branch({
       })}
     </ul>
   );
+}
+
+/** What a link that opens a new tab says, to a screen reader alone. */
+function Away({ words }: { words: string }) {
+  return <span className="sr-only"> ({words})</span>;
+}
+
+/** A thin line between a tree's groups. */
+function Separator() {
+  return <div role="separator" className="mx-3 my-1.5 h-px bg-zinc-900/10" />;
 }
 
 export default function Nav({
@@ -263,8 +277,8 @@ export default function Nav({
   folded: boolean;
   /** Center the landing content while keeping the same navigation controls. */
   landing?: boolean;
-  /** The fold pill's words: to show the pages, and to hide them. */
-  fold: { show: string; hide: string };
+  /** The words the navigation says to assistive technology: to show the pages and hide them, the tree's name, and what a link out does. */
+  fold: { show: string; hide: string; pages: string; away: string };
   children: ReactNode;
 }) {
   const left = useSyncExternalStore(watchTree, keptTree, () => null);
@@ -438,6 +452,7 @@ export default function Nav({
       reading={reading}
       pick={pick}
       leave={leave}
+      away={foldWords.away}
     />
   );
   const tree_ = branch(headings);
@@ -494,7 +509,7 @@ export default function Nav({
                   </Link>
                 ) : (
                   <a href={t.href} target="_blank" rel="noopener" data-away className={`block px-4 py-2 ${pill}`}>
-                    {t.label}
+                    {t.label}<Away words={foldWords.away} />
                   </a>
                 )}
                 {t.children.length > 0 && <Menu tab={t} shown={menu === t.href} done={() => hide(0)} />}
@@ -539,7 +554,7 @@ export default function Nav({
               />
               <nav
                 ref={bar}
-                aria-label={label}
+                aria-label={foldWords.pages}
                 style={{ top: barTop, maxHeight: `min(70svh, calc(100svh - ${barTop}px - 1rem))` }}
                 className={`${frost} fixed inset-x-4 z-20 overflow-y-auto overscroll-contain p-2 text-sm shadow-lg sm:inset-x-10 lg:hidden`}
               >
@@ -549,7 +564,7 @@ export default function Nav({
           )}
           <nav
             ref={side}
-            aria-label={label}
+            aria-label={foldWords.pages}
             className={`${frost} sticky top-16 hidden max-h-[calc(100vh-5rem)] self-start overflow-y-auto p-2 text-sm ${folded ? "" : "lg:block"} lg:[html[data-tree=open]_&]:block lg:[html[data-tree=folded]_&]:hidden`}
           >
             {tree_}

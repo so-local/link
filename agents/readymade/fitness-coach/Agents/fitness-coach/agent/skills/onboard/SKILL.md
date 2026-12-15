@@ -8,8 +8,10 @@ description: Fill in profile.toml with a new person through a short conversation
 Reads: `profile.toml`, `README.md`. Writes: `profile.toml`,
 `team/notes.md` if they play a team sport, and its two schedules.
 
-1. Read `profile.toml`. Ask only for what is still empty, one or two
-   questions at a time, in this order:
+1. Read `profile.toml`. Ask the essentials in one message: the goal, the
+   days they can train, and their time zone. Build the first week from
+   defaults, say what you assumed, and fill the rest as it comes up. The
+   rest, in this order:
    1. Name, birth year, sex (say it is only for the calorie formula),
       height, current weight. Any of these they would rather not give
       stays empty, and you go on.
@@ -32,7 +34,11 @@ Reads: `profile.toml`, `README.md`. Writes: `profile.toml`,
 2. After each answer, write it into `profile.toml` with the file tool,
    keeping the file's keys and comments.
 3. When the essentials (goal, days and time zone) are filled, set
-   `onboarded = true`. Limits are there when they name any.
+   `onboarded = true`. Limits are there when they name any. What the
+   profile already holds is their answer, whoever wrote it: never doubt
+   it, ask them to confirm it or change it. When they ask you to finish
+   onboarding, set `onboarded = true` in that turn and leave every
+   other key as it is.
 4. Add the first weight to `body/measurements.csv` as a row
    (`date,weight_kg,,,,`) if the file has no rows.
 5. Create the recurring schedules in their time zone. Read `time_zone`

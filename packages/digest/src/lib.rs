@@ -15,7 +15,7 @@ pub fn sha256(bytes: &[u8]) -> String {
 
 /// The SHA-256 of `bytes`, its 32 bytes.
 pub fn sha256_bytes(bytes: &[u8]) -> [u8; 32] {
-    let digest = ring::digest::digest(&ring::digest::SHA256, bytes);
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, bytes);
     let mut out = [0; 32];
     out.copy_from_slice(digest.as_ref());
     out
@@ -23,7 +23,7 @@ pub fn sha256_bytes(bytes: &[u8]) -> [u8; 32] {
 
 /// The SHA-256 of what `input` reads, in lowercase hex.
 pub fn sha256_of(mut input: impl Read) -> io::Result<String> {
-    let mut context = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut context = aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256);
     let mut buffer = vec![0; 64 * 1024];
     loop {
         let n = match input.read(&mut buffer) {

@@ -34,10 +34,13 @@ use link_format::{
     Done, Exit, Foreign, Name, Note, Out, Report, Sentence, cmd, phrase, prose, sentence,
 };
 
-use super::away::{MadeBox, Unstoppable, arrived, moving_lock, there, try_moving_lock};
+use super::away::{Unstoppable, arrived, moving_lock, there, try_moving_lock};
 use super::journal::{End, Journal, Step, Undone, undo_there, went};
-use super::machines::{Dest, bucket_credentials, destination, reach, ready_box, start_box};
-use super::receiving::{Target, settle_and_start_during};
+use super::machines::{
+    Dest, MadeBox, bucket_credentials, destination, reach, ready_quietly, start_box,
+};
+use super::receiving::{Target, settle, start_there};
+use super::said::Now;
 use super::sending::Source;
 use super::{Header, place};
 use checks::{box_agents, lock_all, members_here, names_free};
@@ -163,6 +166,17 @@ pub(crate) fn to_box(
         Ok(box_name)
     })()?;
     let to_machine = Some(box_name.clone());
+    // One counted progress: the box made ready, the team copied, then
+    // each member moved.
+    let mut steps = link_format::Steps::new(members.len() + 2);
+    let readying_box = out.wait_step(
+        &mut steps,
+        phrase!(
+            "Getting box {} ready for team {}",
+            Name::new("box", &box_name),
+            &shown
+        ),
+    );
     // Each harness once, with storage when any member backs up.
     let buckets = members
         .iter()
@@ -171,8 +185,9 @@ pub(crate) fn to_box(
     harnesses.sort_unstable();
     harnesses.dedup();
     for harness in harnesses {
-        ready_box(&box_name, buckets, Some(harness))?;
+        ready_quietly(&box_name, buckets, Some(harness))?;
     }
+    drop(readying_box);
     guard.check()?;
     drop(readying);
     // Keys reaching only each member's buckets, made once the box is
@@ -229,20 +244,11 @@ pub(crate) fn to_box(
             })
             .collect(),
     };
-    out.step(
-        &mut link_format::Steps::new(1),
-        phrase!(
-            "Moving {} and its {} members from this computer to {}",
-            &shown,
-            moving_members.len(),
-            Name::new("box", &box_name)
-        ),
-    );
     let done = lockstep(
         out,
         journal,
         &moving_members,
-        &guard,
+        (&guard, &mut steps),
         (&None, &to_machine),
         Have::new(),
         |journal| {
@@ -267,19 +273,13 @@ pub(crate) fn to_box(
     match done {
         Ok(()) => {
             made.disarm();
-            Ok(Done::success(sentence!(
-                "{} runs on {} now, every member answering there.",
-                &shown,
-                Name::new("box", &box_name)
-            ))
-            .next(
-                cmd!("lnk agent chat send --team {} --message <message>", &shown),
-                "talk to the team there",
-            )
-            .next(
-                cmd!("lnk agent team move {} --here", &shown),
-                "bring it back",
-            ))
+            out.block(super::said::kept_here());
+            let names: Vec<String> = members.iter().map(|m| m.name.clone()).collect();
+            let names = super::said::in_team_order(&kept.file, team, &names)?;
+            let (fields, done) =
+                super::said::team_moved(name, &Now::on_box(&box_name), &names, None);
+            out.block(fields);
+            Ok(done)
         }
         Err(Ended::Held(err)) => {
             made.disarm();
@@ -376,6 +376,9 @@ pub(crate) fn back(
             header: Header::default(),
         });
     }
+    // Its members as the result names them, in the team's order.
+    let names: Vec<String> = members.iter().map(|m| m.name.clone()).collect();
+    let shown = super::said::in_team_order(&file, &team, &names)?;
     let _locks = members
         .iter()
         .map(|m| moving_lock(&m.id, &m.name))
@@ -411,30 +414,25 @@ pub(crate) fn back(
             .collect(),
     };
     let guard = Unstoppable::new();
-    out.step(
-        &mut link_format::Steps::new(1),
-        phrase!(
-            "Moving {} and its {} members from {} to this computer",
-            &shown,
-            members.len(),
-            Name::new("box", &box_name)
-        ),
-    );
+    // One counted progress: the team copied, then each member moved.
+    let mut steps = link_format::Steps::new(members.len() + 1);
     let done = lockstep(
         out,
         journal,
         &members,
-        &guard,
+        (&guard, &mut steps),
         (&from_machine, &None),
         copied,
         |journal| box_teams::forget(&journal.team_id),
     );
     drop(guard);
     match done {
-        Ok(()) => Ok(Done::success(sentence!(
-            "{} runs on this computer again, every member answering here.",
-            &shown
-        ))),
+        Ok(()) => {
+            let (fields, done) =
+                super::said::team_moved(&away.name, &Now::Here, &shown, Some(&box_name));
+            out.block(fields);
+            Ok(done)
+        }
         Err(Ended::Held(err) | Ended::Back(err)) => Err(err),
     }
 }
@@ -459,7 +457,7 @@ fn lockstep(
     out: &mut Out,
     mut journal: TeamJournal,
     members: &[Member],
-    guard: &Unstoppable,
+    (guard, steps): (&Unstoppable, &mut link_format::Steps),
     (from, to): (&Option<String>, &Option<String>),
     have: Have,
     arrived_there: impl FnOnce(&TeamJournal) -> anyhow::Result<()>,
@@ -481,7 +479,15 @@ fn lockstep(
             cmd!("lnk agent team move")
         )),
     );
+    // What each member's own steps say, kept: the team's progress counts
+    // them, and a failure says why.
+    let (mut kept, _said) = Out::capture(false, &["agent", "team", "move"]);
+    let mut warned = Vec::new();
     let moved = (|| -> anyhow::Result<()> {
+        let copying = out.wait_step(
+            steps,
+            phrase!("Copying team {} to {}", &shown, Foreign::new(&place(to))),
+        );
         let have = carry(
             &journal.team,
             &journal.team_id,
@@ -494,15 +500,17 @@ fn lockstep(
         let mut haves = Vec::new();
         for member in members {
             let already = target.have(&member.id)?;
-            haves.push(
-                member
-                    .source
-                    .copy(out, &member.name, &member.id, &target, &already)?,
-            );
+            haves.push(member.source.copy(
+                &mut kept,
+                &member.name,
+                &member.id,
+                &target,
+                &already,
+            )?);
         }
         journal.reached(Step::Paused)?;
         for member in members {
-            member.source.pause(out, &member.name, &member.id)?;
+            member.source.pause(&mut kept, &member.name, &member.id)?;
             guard.check()?;
         }
         // What changed of the team while it was copied, and the team's
@@ -551,25 +559,37 @@ fn lockstep(
             ) {
                 link_secret_contract::copied_without(&service, destination, Vec::new())?;
             }
-            member
-                .source
-                .switch(out, &member.name, &member.id, &target, &member.header, have)?;
+            member.source.switch(
+                &mut kept,
+                &member.name,
+                &member.id,
+                &target,
+                &member.header,
+                have,
+            )?;
             guard.check()?;
         }
         journal.reached(Step::Switched)?;
-        if !journal.no_start {
-            for member in members {
-                settle_and_start_during(
-                    out,
+        drop(copying);
+        // Each member a step: what its harness needs there asked first,
+        // then started there and answering.
+        for member in members {
+            if !journal.no_start {
+                settle(out, &member.name, to)?;
+            }
+            let _moving = out.wait_step(
+                steps,
+                phrase!("Moving {}", Name::new("agent", &member.name)),
+            );
+            if !journal.no_start {
+                warned.extend(start_there(
                     &member.name,
                     &from_place,
                     to,
                     Some(member.source.move_id()),
-                )?;
+                )?);
                 guard.check()?;
             }
-        }
-        for member in members {
             let at = arrived(to, &member.name, &member.id, journal.no_start).ok_or_else(|| {
                 link_format::refused(anyhow!(
                     "{} came to {} but didn't answer there as running",
@@ -590,14 +610,11 @@ fn lockstep(
         return Err(ended);
     }
     drop(on_stop);
+    out.flow_over();
+    super::said::warn_once(out, &warned);
     if let Err(err) = finish(out, &journal, false, arrived_there) {
         return Err(Ended::Held(err.into()));
     }
-    out.block(Note(sentence!(
-        "Every member of {} answers on {}.",
-        &shown,
-        Foreign::new(&place(to))
-    )));
     Ok(())
 }
 
@@ -620,7 +637,7 @@ fn finish(
         let at = member.at.clone().within("a member answered nowhere")?;
         let source = journal.source_of(member);
         let gone = recovering && source.gone(&member.name, &member.id);
-        all &= went(out, member, &source, &at, false, gone)?;
+        all &= went(out, member, &source, &at, (false, gone), false)?;
     }
     all &= team_left(
         &from,

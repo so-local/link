@@ -38,3 +38,19 @@ fn a_nonempty_user_store_refuses_keeper_before_privilege() {
         assert!(!text(output).contains(VALUE), "keeper exposed the value");
     }
 }
+
+#[test]
+fn an_image_must_never_carry_the_keepers_store() {
+    let world = World::new("uninstall-store");
+    let parts = world.run(&["uninstall", "--parts", "--json"]);
+    assert!(parts.status.success(), "{}", text(&parts.stderr));
+    let parts: serde_json::Value = serde_json::from_slice(&parts.stdout).unwrap();
+    let keeper_store = link_files::layout::System::SecretStore.path();
+    let secrets = parts["parts"][0]["secrets"].as_array().unwrap();
+    assert!(
+        secrets
+            .iter()
+            .any(|path| path.as_str() == keeper_store.to_str()),
+        "{secrets:?}"
+    );
+}

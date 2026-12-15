@@ -11,6 +11,9 @@ name = "lnk-bundle"
 path = "src/main.rs"
 
 [dependencies]
+# Signs a release's SHA256SUMS with ML-DSA-65 beside ssh-keygen's Ed25519.
+aws-lc-rs.workspace = true
+base64.workspace = true
 schemars.workspace = true
 anyhow.workspace = true
 clap.workspace = true

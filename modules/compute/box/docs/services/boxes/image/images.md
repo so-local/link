@@ -91,7 +91,9 @@ logins, the SSH key), [`lnk storage`](../../../../../../storage/storage/docs/ser
 and `~/Link/Drive`, the agents' folders, settings and notes
 (`~/Link/Agents`, `~/.lnk/data/agents/move`) are refused wherever their
 module keeps them; [`lnk measure`](../../../../../../tooling/measure/docs/tooling/measure/README.md#measure)'s numbers aren't secrets. Its login
-(`relay`) is signed out instead, above.
+(`relay`) is signed out instead, above. The keeper's store ([`lnk secret keeper delete`](../../../../../../security/secret/docs/config/secrets/keeper/README.md#remove-the-keeper) removes it, once it keeps no
+secrets) is refused too: it holds every user's secrets, sealed to the box's
+own TPM, which no other box can open.
 
 ### A path it can't read
 

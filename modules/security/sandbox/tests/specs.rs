@@ -195,6 +195,7 @@ fn came_out(dir: &Path, case: &Case, sandboxed: bool) -> Option<String> {
                 name: "case",
                 dir: &dir.join("case"),
                 home: &dir.join("home"),
+                account: None,
                 path: None,
                 way: link_sandbox_client::Way::Proxy(Default::default()),
             },

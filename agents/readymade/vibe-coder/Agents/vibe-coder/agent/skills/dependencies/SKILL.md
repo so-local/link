@@ -8,8 +8,9 @@ description: Add, upgrade or remove a dependency safely, with the right tool, th
 ## Before adding
 
 Ask: does the standard library or an existing dependency already do this?
-A new dependency is code you ship and maintain. Ask first if the
-repository's guide is silent and the change is not trivial. Prefer
+A new dependency is code you ship and maintain. Add it when the task
+needs it and the standard library or an existing dependency doesn't do
+it, and name it, its license and why in your report. Prefer
 widely used, maintained, permissively licensed packages. Check the
 name carefully for typosquats, and the license against the repository's.
 

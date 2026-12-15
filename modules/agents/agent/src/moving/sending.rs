@@ -359,14 +359,16 @@ impl Source {
     /// The agent answers on `machine` (`to`) now: where it was deletes its
     /// copy. An account that hosts it hands over what came for it while it
     /// was paused there (`agent-left`), and it's given them where it went
-    /// (`lnk agent deliver`). Whether it says it did.
+    /// (`lnk agent deliver`). Whether it says it did. What `lnk agent
+    /// left` says is kept: its notes, what of the agent stays there, are
+    /// said again only when `say` (a team's move says that once).
     pub(crate) fn left(
         &self,
         out: &mut Out,
-        agent: &str,
-        id: &str,
+        (agent, id): (&str, &str),
         to: &Option<String>,
         machine: &moved::Place,
+        say: bool,
     ) -> bool {
         match self {
             Source::Machine(from, move_id) => {
@@ -383,8 +385,13 @@ impl Source {
                 if let (false, Some(machine_id)) = (here, &machine.id) {
                     left.args(["--machine-id", machine_id]);
                 }
-                let left = left.stdin(Stdio::null()).status();
-                let done = left.is_ok_and(|s| s.success());
+                let left = super::said::Kept::of(&mut left);
+                let done = left.as_ref().is_ok_and(|kept| kept.status.success());
+                if let (true, Ok(kept)) = (done && say, &left) {
+                    for note in kept.notes() {
+                        out.block(note);
+                    }
+                }
                 if !done {
                     out.block(Report::warning(sentence!(
                         "Its copy on {} is stopped but couldn't be removed: don't start it there, \

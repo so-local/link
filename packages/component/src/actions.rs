@@ -206,8 +206,9 @@ pub(crate) fn checked(text: &str) -> anyhow::Result<Actions> {
         }
         if let Some(kind) = &action.spec {
             anyhow::ensure!(
-                !kind.is_empty() && kind.bytes().all(|b| b.is_ascii_lowercase()),
-                "{path}: spec names a spec kind by its one lowercase word, as its declaration does"
+                kind.split('-')
+                    .all(|word| !word.is_empty() && word.bytes().all(|b| b.is_ascii_lowercase())),
+                "{path}: spec names a spec kind by its lowercase words, joined by dashes, as its declaration does"
             );
         }
         for (name, arg) in &action.args {
@@ -793,7 +794,7 @@ spec = "box"
             checked(&worded)
                 .unwrap_err()
                 .to_string()
-                .contains("one lowercase word")
+                .contains("lowercase words, joined by dashes")
         );
     }
 }

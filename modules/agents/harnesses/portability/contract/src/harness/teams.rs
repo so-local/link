@@ -50,7 +50,7 @@ impl TeamPlace {
         }
         text.push_str(&format!(
             "Send them a message with agent__send, {} one's name or {} for all of them. \
-             Each answer comes back to you as a message from them, never from your owner.\n",
+             It waits for each answer and gives it to you, so answer with it in the same turn: an answer later than that comes to you as a message from them, never from your owner.\n",
             code("to"),
             self.name
         ));

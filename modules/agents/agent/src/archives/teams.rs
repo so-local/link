@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, anyhow, bail, ensure};
-use link_archive_contract::{Adopt, Adopted, Carried, Missing, Replaced, Running, Thing};
+use link_archive_contract::{Adopt, Adopted, Carried, Fact, Missing, Replaced, Running, Thing};
 use link_files::layout::{Home, map::Entry};
 
 use crate::settings;
@@ -100,9 +100,18 @@ fn shared_within(thing: &Thing, team: &link_agent_spec::TeamDefinition) -> Optio
 
 /// `archive.check`: its file read with its own type, and its folder
 /// there where it shares one.
+/// It says its members in [`order`].
 pub fn check(thing: &Thing) -> anyhow::Result<link_archive_contract::Checked> {
-    read(thing)?;
-    Ok(link_archive_contract::Checked {})
+    let (text, team) = read(thing)?;
+    Ok(link_archive_contract::Checked {
+        order: order(&text, &team)?,
+    })
+}
+
+/// A team's members in the order a person meets them, each by its name
+/// on the team ([`crate::team_members::in_order`]).
+pub fn order(text: &str, team: &link_agent_spec::TeamDefinition) -> anyhow::Result<Vec<String>> {
+    crate::team_members::in_order(text, team.lead.as_deref(), team.members.keys())
 }
 
 /// `archive.running`: a team never runs; its members are asked each for
@@ -144,7 +153,7 @@ pub fn carry(asked: &link_archive_contract::Carry) -> anyhow::Result<Carried> {
     let carried = asked
         .staging
         .join(link_files::layout::thing_file(&thing.name));
-    write_team_text(&carried, &thing.name, &table)?;
+    write_team_text(&carried, &thing.name, &table, &order(&text, &team)?)?;
     let mut replaced = vec![Replaced {
         file: file_of(thing)?.clone(),
         with: Some(carried),
@@ -209,6 +218,8 @@ pub fn adopt(asked: &Adopt) -> anyhow::Result<Adopted> {
     let text = link_files::fs::read_control(path, link_spec::MAX_BYTES, "a team's file")?.text;
     let team = link_agent_spec::parse_team_definition(&text)
         .with_context(|| format!("reading team {was}'s file"))?;
+    // Its order as it arrived, before its file is written again here.
+    let in_order = order(&text, &team)?;
     let members = members_here(asked, &team)?;
     let mut table: toml::Table = toml::from_str(&text)?;
     table.insert("name".into(), name.clone().into());
@@ -236,7 +247,7 @@ pub fn adopt(asked: &Adopt) -> anyhow::Result<Adopted> {
     let id = settings::ids::TEAMS.reserve();
     std::fs::rename(&aside, path).with_context(|| format!("moving {}", path.display()))?;
     table.insert("id".into(), id?.into());
-    write_team_text(path, name, &table)?;
+    write_team_text(path, name, &table, &in_order)?;
     if name != was {
         regrant(members.values().map(|(agent, _)| agent.as_str()), was, name)?;
     }
@@ -245,16 +256,22 @@ pub fn adopt(asked: &Adopt) -> anyhow::Result<Adopted> {
         std::fs::create_dir_all(shared)
             .with_context(|| format!("creating {}", shared.display()))?;
     }
-    let mut notes = vec![format!(
-        "Team {name}'s members are {}",
-        team.members.keys().cloned().collect::<Vec<_>>().join(", ")
-    )];
+    let mut facts = Vec::new();
     if let Some(lead) = &team.lead {
-        notes.push(format!("A message to team {name} reaches its lead, {lead}"));
+        facts.push(Fact {
+            label: "Lead".into(),
+            values: vec![lead.clone()],
+        });
     }
+    // One list, in the team's order, as every command shows its members.
+    facts.push(Fact {
+        label: "Members".into(),
+        values: in_order,
+    });
     Ok(Adopted {
-        notes,
+        facts,
         next: format!("lnk agent team start {name}"),
+        ..Adopted::default()
     })
 }
 
@@ -317,10 +334,15 @@ fn regrant<'a>(agents: impl Iterator<Item = &'a str>, was: &str, name: &str) -> 
     Ok(())
 }
 
-/// Writes team `team`'s file at `path` from `table`, as every team's file
-/// is written ([`settings::team_file_text`]).
-fn write_team_text(path: &Path, team: &str, table: &toml::Table) -> anyhow::Result<()> {
-    let text = settings::team_file_text(team, table)?;
+/// Writes team `team`'s file at `path` from `table`, its members in
+/// `order`, as every team's file is written ([`settings::team_file_text`]).
+fn write_team_text(
+    path: &Path,
+    team: &str,
+    table: &toml::Table,
+    order: &[String],
+) -> anyhow::Result<()> {
+    let text = settings::team_file_text(team, table, order)?;
     if let Some(parent) = path.parent() {
         link_files::create_private_dir(parent)
             .with_context(|| format!("creating {}", parent.display()))?;

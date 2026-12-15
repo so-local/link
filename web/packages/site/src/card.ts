@@ -101,3 +101,39 @@ export const disabled = "disabled:opacity-60";
 
 // A field to type in: a white pill, a rounded box when it takes lines.
 export const field = "w-full rounded-full bg-white px-4 py-2.5 text-base text-zinc-900 ring-1 ring-zinc-900/15 focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-900";
+
+// A terminal: the quiet box a command or a block of code sits in, wherever
+// it's drawn.
+export const terminal = "rounded-lg bg-zinc-900/5 ring-1 ring-zinc-900/10";
+
+// A card in a grid: the frost, its rows filling the cell so every card of
+// a row is as tall as the tallest, with its cover cut to its corners.
+export const tile = `${frost} flex h-full flex-col overflow-hidden`;
+
+// A link in a card's words: underlined, at the copy's size, never a pill.
+export const link = "text-base font-medium text-zinc-900 underline underline-offset-4 hover:text-zinc-600";
+
+// A gallery of cards: one column on a phone, two on a tablet, three wide.
+export const gallery = "grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3";
+
+// A card's picture, on top: a fixed shape, so every card's words start at
+// the same height.
+export const cover = "relative aspect-[4/3] w-full shrink-0 overflow-hidden bg-zinc-100";
+
+// A tag on a picture (picture-grid.tsx): solid enough to read over any
+// color: white, or dark for what to notice first.
+export const onPicture = {
+  note: "bg-white/90 text-zinc-900 ring-black/5",
+  strong: "bg-zinc-900 text-white ring-zinc-900",
+} as const;
+
+// A round action with a picture in place of words: a pill, square.
+export const icon = `grid size-12 shrink-0 place-items-center rounded-full ${pill}`;
+
+// A row of pills held in a card of its own, so none floats on the page.
+export const tray = `${frost} flex flex-wrap gap-2 p-3`;
+
+// A dialog (modal.tsx): a solid card over a dimmed page, as wide as its
+// words need, which no wider than the screen.
+export const dialog =
+  "m-auto w-[calc(100%-2rem)] max-w-xl rounded-2xl bg-white p-0 text-zinc-900 shadow-xl ring-1 ring-black/5 backdrop:bg-zinc-900/50 backdrop:backdrop-blur-sm";

@@ -46,6 +46,11 @@ pub struct Limits {
     pub depth_max: usize,
     /// The most hosts a pages client keeps pinned.
     pub pinned_max: usize,
+    /// The status Brave's search API answers an unknown key with, beside
+    /// 401 and 403.
+    pub brave_key_refused_status: u16,
+    /// The error codes of that answer that say the key is unknown.
+    pub brave_key_refused_codes: Vec<String>,
     /// The search APIs' addresses.
     pub addresses: Addresses,
 }

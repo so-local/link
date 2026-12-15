@@ -162,10 +162,22 @@ defines its fields and validation.
 
 A release is a production build (`LNK_BUILD=prod`) compiled to trust
 Link's signer, `link`, alone. `lnk bundle` seals it and signs its
-`SHA256SUMS` with that signer, whose secret is the `bundle-link`
-environment's `SIGNING_SECRET`. The signer was named `release`, and
+`SHA256SUMS` with that signer twice: with Ed25519, whose secret is the
+`bundle-link` environment's `SIGNING_SECRET`, and with ML-DSA-65, whose
+secret is its `SIGNING_SECRET_ML_DSA`. The signer was named `release`, and
 its key is unchanged. [A secret kept here moves](../../../../modules/tooling/bundle/docs/tooling/bundle/signers/README.md#moving-links-signer-to-link) from
 `~/.lnk/safe/bundles/signers/release/` to `signers/link/`.
+
+### Two Signatures
+
+ML-DSA-65 is the post-quantum signature NIST standardized as FIPS 204.
+A release carries both `SHA256SUMS.sig` (Ed25519) and
+`SHA256SUMS.ml-dsa.sig`, and a released `lnk` requires both, so a
+forged release needs both keys broken. [`lnk bundle signer create link`](../../../../modules/tooling/bundle/docs/tooling/bundle/signers/README.md#make-a-signer)
+makes the ML-DSA-65 half where Link's signer is kept. Its line goes in
+`scripts/release/link-ml-dsa`, and its secret file, `ml-dsa-secret`, in
+the `bundle-link` environment's `SIGNING_SECRET_ML_DSA`. A release can't
+be built until the line is committed.
 
 ### Built a target per runner
 
@@ -207,7 +219,10 @@ checkout alone, slower than a cached one.
 The installer, a release's updates and source-built programs trust the
 public line in `scripts/release/link-signers`. The installer embeds the
 same line, and the repository checks keep that copy aligned with its
-source.
+source. `lnk` and source-built programs also trust the ML-DSA-65 line in
+`scripts/release/link-ml-dsa`. The installer checks the Ed25519
+signature alone, since no tool a machine has before Local Link checks
+ML-DSA-65.
 
 ## A staging build
 

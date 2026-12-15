@@ -358,6 +358,19 @@ pub fn listed(account: &Account) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An account connected with `--name work` comes back as work only
+    /// with `--name work`: a bare `lnk cloud connect gcp` connects gcp,
+    /// and work's buckets and boxes keep waiting.
+    #[test]
+    fn connecting_again_keeps_the_accounts_own_name() {
+        assert_eq!(
+            connect_again("gcp", "work").text(),
+            "lnk cloud connect gcp --name work"
+        );
+        assert_eq!(connect_again("gcp", "gcp").text(), "lnk cloud connect gcp");
+    }
+
     use std::collections::BTreeMap;
 
     fn aws(region: &str) -> Account {
@@ -486,3 +499,20 @@ mod tests {
 
 #[cfg(test)]
 link_test_kit::program!(unit);
+
+/// What connects account `name` of kind `kind` again under its own name:
+/// `lnk cloud connect <kind>` names an account after its kind, so any
+/// other name needs `--name`, or its buckets and boxes stay waiting.
+pub fn connect_again(kind: &str, name: &str) -> link_format::Command {
+    match kind == name {
+        true => link_format::cmd!(
+            "lnk cloud connect {}",
+            link_format::Name::new("cloud", link_format::clean(kind))
+        ),
+        false => link_format::cmd!(
+            "lnk cloud connect {} --name {}",
+            link_format::Name::new("cloud", link_format::clean(kind)),
+            link_format::Name::new("account", link_format::clean(name))
+        ),
+    }
+}

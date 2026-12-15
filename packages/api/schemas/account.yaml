@@ -1171,7 +1171,7 @@ components:
         seal_to:
           description: >-
             What a connect's secrets are sealed to for this installation (`Sealed`):
-            the public half of its remote module's sealing key, X25519,
+            the public half of its remote module's sealing key, X-Wing,
             base64. Sent with `actions: true`, and kept with the installation;
             until a report has said one, no connect is asked of it.
           $ref: "#/components/schemas/SealTo"
@@ -1242,14 +1242,14 @@ components:
           maxLength: 500
 
     SealTo:
-      description: An X25519 public key, 32 bytes, base64.
+      description: An X-Wing public key (X25519 with ML-KEM-768), 1216 bytes, base64.
       type: string
-      pattern: "^[A-Za-z0-9+/]{43}=$"
+      pattern: "^[A-Za-z0-9+/]{1622}==$"
     Sealed:
       description: >-
         Secrets sealed to one installation's `seal_to`, as link-secretive seals them
         (`Sealed::seal_json`): a JSON object of them, sealed with HPKE (RFC
-        9180) in its base mode, X25519-HKDF-SHA256, HKDF-SHA256 and
+        9180) in its base mode, X-Wing, HKDF-SHA256 and
         ChaCha20-Poly1305, its info `link-secretive sealed`, its additional
         data `about` and the kind `bytes`. It opens only with that
         installation's sealing key, and only as what `about` says. Only it
@@ -1278,9 +1278,9 @@ components:
               minimum: 0
               maximum: 4294967295
         enc:
-          description: The sender's encapsulated key, 32 bytes, base64.
+          description: The sender's encapsulated key, X-Wing's 1120 bytes, base64.
           type: string
-          pattern: "^[A-Za-z0-9+/]{43}=$"
+          pattern: "^[A-Za-z0-9+/]{1494}==$"
         data:
           description: The ciphertext and its tag, base64.
           type: string

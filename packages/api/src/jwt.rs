@@ -91,7 +91,7 @@ fn signed_assertion(
     now: u64,
 ) -> Secret {
     let mut jti = [0u8; 16];
-    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut jti)
+    aws_lc_rs::rand::SecureRandom::fill(&aws_lc_rs::rand::SystemRandom::new(), &mut jti)
         .expect("the system's random source");
     let header = json!({ "alg": "EdDSA", "typ": "installation+jwt" });
     let claims = json!({
@@ -125,7 +125,7 @@ pub fn access_token(key: &SigningSecret, kid: &str, claims: &AccessTokenClaims) 
 /// account service names its keys by, and any service signing on these
 /// terms.
 pub fn key_id(x: &str) -> String {
-    let digest = ring::digest::digest(&ring::digest::SHA256, x.as_bytes());
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, x.as_bytes());
     let mut id = B64.encode(digest.as_ref());
     id.truncate(16);
     id

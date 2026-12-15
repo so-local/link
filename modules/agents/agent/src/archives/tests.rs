@@ -150,3 +150,42 @@ fn an_import_needs_only_what_its_archive_and_this_machine_lack() {
         Some("Its model provider's credential (openai)")
     );
 }
+
+/// A team's members in the order a person meets them, the one its import
+/// asks in: its lead, then the rest as its file lists them, never the
+/// alphabetical order its file is read into. Executive Suite's file says
+/// ceo, coo, cfo, cto, cmo and cdo.
+#[test]
+fn a_teams_order_is_its_lead_then_its_file() {
+    let suite =
+        include_str!("../../../../../agents/readymade/executive-suite/Safe/Teams/company.toml");
+    let team = link_agent_spec::parse_team_definition(suite).unwrap();
+    assert_eq!(
+        teams::order(suite, &team).unwrap(),
+        ["ceo", "coo", "cfo", "cto", "cmo", "cdo"]
+    );
+    let led = suite.replace("lead = \"ceo\"", "lead = \"cto\"");
+    let team = link_agent_spec::parse_team_definition(&led).unwrap();
+    assert_eq!(
+        teams::order(&led, &team).unwrap(),
+        ["cto", "ceo", "coo", "cfo", "cmo", "cdo"]
+    );
+}
+
+/// A team's file as Link writes it (an export, an import here) keeps its
+/// members in the order the team gave them, its lead first, never the
+/// alphabetical order its file is read into, so the next import asks in
+/// that order too.
+#[test]
+fn a_written_teams_file_keeps_its_order() {
+    let suite =
+        include_str!("../../../../../agents/readymade/executive-suite/Safe/Teams/company.toml");
+    let led = suite.replace("lead = \"ceo\"", "lead = \"cto\"");
+    let table: toml::Table = toml::from_str(&led).unwrap();
+    let listed = link_agent_spec::listed_members(&led).unwrap();
+    let written = crate::settings::team_file_text("company", &table, &listed).unwrap();
+    assert_eq!(
+        link_agent_spec::listed_members(&written).unwrap(),
+        ["cto", "ceo", "coo", "cfo", "cmo", "cdo"]
+    );
+}

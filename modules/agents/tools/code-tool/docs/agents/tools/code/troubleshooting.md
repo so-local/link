@@ -30,8 +30,9 @@ No language Link knows serves that extension. Add the language under
 
 ## Diagnostics say the server was still working
 
-A large project's first index took longer than the call waits: ask
-again, or raise `[tool.code] timeout`.
+A server's start or a large project's first index took longer than the
+call waits. The server keeps working: ask again, or raise `[tool.code]
+timeout`.
 
 ## A server finds no dependencies
 

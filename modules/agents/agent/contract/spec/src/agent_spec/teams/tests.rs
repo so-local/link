@@ -431,3 +431,24 @@ fn every_option_team_observations() -> Vec<serde_json::Value> {
 fn published_every_option_is_retained_by_both_team_readers_and_actual_flags() {
     assert_eq!(every_option_team_observations().len(), 2);
 }
+
+/// A team's file is written with its lead first, then its members as it
+/// listed them, then any new one: never in the order a table sorts them.
+#[test]
+fn a_team_file_is_written_in_its_own_order() {
+    let text = "name = \"research\"\nlead = \"writer\"\n\n[member.scout]\nid = \"scout0000000\"\n\n\
+                [member.writer]\nid = \"writer000000\"\n\n[member.checker]\nid = \"checker00000\"\n";
+    let table: toml::Table = toml::from_str(text).unwrap();
+    let listed = listed_members(text).unwrap();
+    assert_eq!(listed, ["scout", "writer", "checker"]);
+    let written = team_text_listed(&table, &listed).unwrap();
+    assert_eq!(
+        listed_members(&written).unwrap(),
+        ["writer", "scout", "checker"]
+    );
+    let written = team_text_listed(&table, &["checker".to_string()]).unwrap();
+    assert_eq!(
+        listed_members(&written).unwrap(),
+        ["writer", "checker", "scout"]
+    );
+}

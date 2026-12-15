@@ -100,7 +100,12 @@ impl link_archive::Owner for Answers {
             .into_iter()
             .map(|need| Missing {
                 what: need.what,
-                setup: need.setup,
+                setup: match need.setup {
+                    link_archive_contract::Setup::Start => link_archive::Setup::Start,
+                    link_archive_contract::Setup::Command { command } => {
+                        link_archive::Setup::Command(command)
+                    }
+                },
             })
             .collect())
     }

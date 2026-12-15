@@ -7,7 +7,7 @@
 // website's card and every app's is this one; share.tsx gives a website's
 // its tagline in the page's language.
 
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { ImageResponse } from "next/og";
@@ -34,13 +34,34 @@ const TAGLINE = 0.38;
 /** The flower's size, as a share of the wordmark's: larger than the header's, standing beside both lines. */
 const FLOWER = 1.55;
 
-/** Geist, the websites' typeface, from the nearest installed `geist`; none when it isn't found, and the renderer's own font draws the card. */
-async function geist(): Promise<{ name: string; data: Buffer; weight: 600; style: "normal" }[]> {
-  for (let dir = process.cwd(); dir !== dirname(dir); dir = dirname(dir)) {
-    const file = join(dir, "node_modules/geist/dist/fonts/geist-sans/Geist-SemiBold.ttf");
-    if (existsSync(file)) return [{ name: "Geist", data: await readFile(file), weight: 600, style: "normal" }];
-  }
-  return [];
+/** Where Geist's semibold face sits inside an installed `geist`. */
+const GEIST_FILE = "geist/dist/fonts/geist-sans/Geist-SemiBold.ttf";
+
+/** The folders a module resolves packages from, nearest first: `start`'s `node_modules` and each parent's. */
+function modules(start: string): string[] {
+  const dirs = [];
+  for (let dir = start; dir !== dirname(dir); dir = dirname(dir)) dirs.push(join(dir, "node_modules"));
+  return dirs;
+}
+
+/**
+ * Where Geist's file is, resolved as this package resolves `geist`: from
+ * the app's folder, and from this package's own folder wherever the app's
+ * workspace installed it, since a workspace may keep `geist` beside this
+ * package and not beside the app. None when neither finds it.
+ */
+export function geistFile(cwd: string = process.cwd()): string | undefined {
+  const site = modules(cwd)
+    .map((dir) => join(dir, "@link-web/site"))
+    .find((dir) => existsSync(join(dir, "package.json")));
+  const from = [...modules(cwd), ...(site ? modules(realpathSync(site)) : [])];
+  return from.map((dir) => join(dir, GEIST_FILE)).find((file) => existsSync(file));
+}
+
+/** Geist, the websites' typeface, when it's found; otherwise nothing is passed, and the renderer's own font draws the card. */
+async function geist(): Promise<{ fonts?: { name: string; data: Buffer; weight: 600; style: "normal" }[] }> {
+  const file = geistFile();
+  return file ? { fonts: [{ name: "Geist", data: await readFile(file), weight: 600, style: "normal" }] } : {};
 }
 
 /** The card: the wordmark over `tagline`. */
@@ -69,6 +90,6 @@ export async function shareCard(tagline: string = shareTagline): Promise<ImageRe
         </div>
       </div>
     ),
-    { ...shareSize, fonts: await geist() },
+    { ...shareSize, ...(await geist()) },
   );
 }

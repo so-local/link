@@ -1,0 +1,27 @@
+# Homebrew's prefixes, where Homebrew links the programs it installs.
+# Read once by `homebrew.rs`: a link a non-root user owns is followed only
+# where it lies inside one of these prefixes, its owner is the one who
+# installed Homebrew there, and it leads into one of the prefix's own
+# `targets`. Every other link a non-root user owns is refused.
+
+# The folders inside a prefix that Homebrew's links lead into: the
+# installed versions, and the links naming each one's current version.
+targets = ["Cellar", "opt"]
+
+# Apple silicon Macs.
+[[prefixes]]
+path = "/opt/homebrew"
+# Homebrew's own library: its presence says Homebrew manages the prefix,
+# and its owner is the user who installed it.
+library = "/opt/homebrew/Library/Homebrew"
+
+# Intel Macs, where Homebrew lives in `/usr/local/Homebrew` and manages
+# its links in `/usr/local`.
+[[prefixes]]
+path = "/usr/local"
+library = "/usr/local/Homebrew/Library/Homebrew"
+
+# Linux.
+[[prefixes]]
+path = "/home/linuxbrew/.linuxbrew"
+library = "/home/linuxbrew/.linuxbrew/Homebrew/Library/Homebrew"

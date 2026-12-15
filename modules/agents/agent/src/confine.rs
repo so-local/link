@@ -18,8 +18,8 @@ use crate::connecting::connection_module;
 use crate::shared;
 mod tools;
 pub(crate) use tools::{
-    defined_tools, forget_defined_tools, hand_grants, memory_env, reach_now, say_gone_once,
-    team_tools, tools_for,
+    LeftOut, defined_tools, forget_defined_tools, gather_left_out, hand_grants, left_out,
+    memory_env, reach_now, say_gone_once, team_tools, tools_for,
 };
 
 mod bound;
@@ -709,10 +709,21 @@ pub(crate) fn sleep_of(
 }
 
 /// Makes sure the sandbox can run on this machine (`lnk sandbox check --ready`,
-/// which offers, in a terminal, what it needs).
+/// which offers, in a terminal, what it needs): checked once a process,
+/// however many starts ask, so a team's start and each of its members'
+/// say it once.
 pub(crate) fn sandbox_can_run() -> Result<(), Report> {
-    link_sandbox_client::ready().map_err(|_| sandbox_cant_run())
+    use std::sync::atomic::Ordering;
+    if SANDBOX_READY.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    link_sandbox_client::ready().map_err(|_| sandbox_cant_run())?;
+    SANDBOX_READY.store(true, Ordering::Relaxed);
+    Ok(())
 }
+
+/// Whether [`sandbox_can_run`] found the sandbox ready in this process.
+static SANDBOX_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// What failed, and running without it the way on.
 fn sandbox_cant_run() -> Report {

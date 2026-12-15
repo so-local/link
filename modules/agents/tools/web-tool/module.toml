@@ -5,7 +5,9 @@
 # Reference: ../../../../docs/more/reference/files.md#component
 # Header maintained by lnk-docs-inventories; the declaration below is authored here.
 "schema" = 1
-recommends = [{ dependency = "agent" }]
+recommends = [
+  { dependency = "agent", why = "It lets an agent fetch pages and search the web." },
+]
 ["module"]
 id = "web-tool"
 "kind" = "tool"

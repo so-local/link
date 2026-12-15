@@ -7,7 +7,9 @@
 schema = 1
 # What leads into the module from `lnk up`.
 next = ["mcp.mcp.serve"]
-requires = [{ dependency = "manual" }]
+requires = [
+  { dependency = "manual", why = "The tools it offers are Local Link's commands, described by the manual's command reference." },
+]
 
 [module]
 id = "mcp"

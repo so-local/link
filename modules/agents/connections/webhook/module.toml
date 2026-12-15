@@ -5,7 +5,9 @@
 # Reference: ../../../../docs/more/reference/files.md#component
 # Header maintained by lnk-docs-inventories; the declaration below is authored here.
 "schema" = 1
-recommends = [{dependency = "agent"}]
+recommends = [
+  { dependency = "agent", why = "It checks each post to an agent's own webhooks, so another service can reach the agent." },
+]
 
 ["module"]
 id = "webhook-connection"

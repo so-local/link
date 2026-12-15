@@ -93,3 +93,21 @@ fn a_secret_of_an_agent_on_a_box_stays_here_and_says_how_to_add_it_there() {
     // Still granted here, for when it's back.
     assert_eq!(world.listed()[0]["to"][0]["name"], "main");
 }
+
+/// Listing for a workload that isn't here names what was typed and where
+/// the agents are listed, a refusal with no issue offered (the agent
+/// journeys' grades: "That isn't a workload here." with only `lnk secret
+/// list` after it).
+#[test]
+fn a_list_for_no_workload_here_names_what_was_typed() {
+    let world = World::new("list-nobody");
+    let out = world.run(&["list", "--to", "agent:nobody"]);
+    let said = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{said}");
+    assert!(
+        said.contains("\"agent:nobody\" isn't a workload here."),
+        "{said}"
+    );
+    assert!(said.contains("lnk agent list"), "{said}");
+    assert!(!said.contains("Report it"), "{said}");
+}

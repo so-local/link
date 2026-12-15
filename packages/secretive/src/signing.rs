@@ -17,8 +17,8 @@ pub struct SigningSecret(Secret<Vec<u8>>);
 impl SigningSecret {
     /// A new pair, from the system's random source.
     pub fn generate() -> std::io::Result<Self> {
-        let rng = ring::rand::SystemRandom::new();
-        let document = ring::signature::Ed25519KeyPair::generate_pkcs8(&rng)
+        let rng = aws_lc_rs::rand::SystemRandom::new();
+        let document = aws_lc_rs::signature::Ed25519KeyPair::generate_pkcs8(&rng)
             .map_err(|_| std::io::Error::other("no randomness for a key pair"))?;
         Ok(Self(Secret::new(document.as_ref().to_vec())))
     }
@@ -30,20 +30,20 @@ impl SigningSecret {
             .decode(kept.expose().trim())
             .ok()
             .map(Secret::new)?;
-        let pair = ring::signature::Ed25519KeyPair::from_pkcs8_maybe_unchecked(bytes.expose());
+        let pair = aws_lc_rs::signature::Ed25519KeyPair::from_pkcs8_maybe_unchecked(bytes.expose());
         pair.is_ok().then(|| Self(bytes))
     }
 
-    /// Its pair, made for one use: ring's pair isn't zeroed when
-    /// dropped, so none is kept.
-    fn pair(&self) -> ring::signature::Ed25519KeyPair {
-        ring::signature::Ed25519KeyPair::from_pkcs8_maybe_unchecked(self.0.expose())
+    /// Its pair, made for one use: aws-lc-rs promises no zeroing of its
+    /// pair when dropped, so none is kept.
+    fn pair(&self) -> aws_lc_rs::signature::Ed25519KeyPair {
+        aws_lc_rs::signature::Ed25519KeyPair::from_pkcs8_maybe_unchecked(self.0.expose())
             .expect("a signing secret is a key pair: checked when it was made or read")
     }
 
     /// The public half's 32 bytes.
     pub fn public(&self) -> [u8; 32] {
-        use ring::signature::KeyPair;
+        use aws_lc_rs::signature::KeyPair;
         let mut out = [0u8; 32];
         out.copy_from_slice(self.pair().public_key().as_ref());
         out
@@ -79,7 +79,7 @@ impl fmt::Debug for SigningSecret {
 
 /// Whether `signature` is `public`'s Ed25519 signature of `message`.
 pub fn verify(public: &[u8], message: &[u8], signature: &[u8]) -> bool {
-    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, public)
+    aws_lc_rs::signature::UnparsedPublicKey::new(&aws_lc_rs::signature::ED25519, public)
         .verify(message, signature)
         .is_ok()
 }

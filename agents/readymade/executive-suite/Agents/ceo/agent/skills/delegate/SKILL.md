@@ -9,7 +9,9 @@ description: Hand a task to the executive whose work it is, and follow it up.
    instructions.
 2. Message them with your scheduler: what to do, why, what done looks
    like, and when the founder needs it.
-3. Tell the founder who has it and when they'll hear.
-4. When the answer comes, check it against what done looks like, then
-   give the founder the result in a few lines, with every figure it
-   holds. Telling the founder that you asked is never the result.
+3. The message waits for their answer and gives it to you. Check it
+   against what done looks like, then give the founder the result in
+   the same reply, in a few lines, with every figure it holds. Telling
+   the founder that you asked is never the result.
+4. An answer too late for the message arrives as a message of its own:
+   check it the same way, and give the founder the result then.

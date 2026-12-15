@@ -12,6 +12,22 @@ Every release's `SHA256SUMS` is signed by Link's signer, `link`
 `install.sh`. Repository checks keep those public-key copies aligned.
 No release carries the signer's secret.
 
+### Post-Quantum Signature
+
+Every release's `SHA256SUMS` is signed a second time with ML-DSA-65, the
+post-quantum signature NIST standardized as FIPS 204, in
+`SHA256SUMS.ml-dsa.sig`. The signature covers `link-release`, a zero
+byte and `SHA256SUMS`. Its public line is in
+`scripts/release/link-ml-dsa`, built into `lnk` beside the Ed25519 line.
+
+### Who Requires the ML-DSA-65 Signature
+
+`lnk` requires the ML-DSA-65 signature whenever it trusts an ML-DSA-65
+key, and every released `lnk` does. A module from outside Local Link,
+which its author signs with one Ed25519 key, carries none.
+`install.sh` checks the Ed25519 signature alone, since no tool a
+machine has before Local Link checks ML-DSA-65.
+
 ## Who Checks
 
 [`lnk upgrade`](../../../../../../docs/more/modules/guide.md#upgrade) and the default `install.sh` path require a valid

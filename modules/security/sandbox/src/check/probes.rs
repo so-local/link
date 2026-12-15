@@ -284,11 +284,7 @@ pub fn probes(sandbox: &Confinement, bait: &Bait, os: Os, unlisted: Option<&str>
         for (what, service, expect) in services(sandbox) {
             all.push(Probe {
                 arg: Some(service.to_string()),
-                ..probe(
-                    what,
-                    r#""$LNK_PROBE_SANDBOX" sandbox lookup "$LNK_PROBE_ARG""#,
-                    expect,
-                )
+                ..probe(what, super::scripts::LOOKUP, expect)
             });
         }
     }

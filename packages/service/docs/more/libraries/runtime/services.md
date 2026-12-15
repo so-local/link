@@ -121,7 +121,8 @@ systemd stops a user's services when their last session ends, unless
 lingering is on for the user: on a server reached over SSH, a service
 would stop at logout. `keep_after_logout` turns it on, which systemd
 lets users do for themselves on most systems, or else says how.
-Nothing on macOS.
+The check runs once a process, so a command starting several services,
+such as a team's members, says it once. Nothing on macOS.
 
 ## No User Manager
 

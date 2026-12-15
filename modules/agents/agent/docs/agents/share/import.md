@@ -17,7 +17,7 @@ chose, as a new agent, and tells you the command that starts it.
 ```text
 This agent is named fitness-coach. Rename it? [y/N] y
 Name: my-fitness-coach
-✓ Imported my-fitness-coach.
+✓ Imported agent my-fitness-coach.
 ```
 
 ### Rename When a Name Is Taken

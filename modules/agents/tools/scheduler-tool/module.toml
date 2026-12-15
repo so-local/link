@@ -5,7 +5,9 @@
 # Reference: ../../../../docs/more/reference/files.md#component
 # Header maintained by lnk-docs-inventories; the declaration below is authored here.
 "schema" = 1
-recommends = [{ dependency = "agent" }]
+recommends = [
+  { dependency = "agent", why = "It lets an agent work on a schedule, sending it messages now or later." },
+]
 ["module"]
 id = "scheduler-tool"
 "kind" = "tool"
@@ -27,6 +29,7 @@ id = "sqlite-store"
 "group" = "agents"
 "default" = true
 "next" = "lnk agent start"
+"why" = "start your first agent"
 
 ["documentation"]
 "topic" = "agents/tools/scheduler"

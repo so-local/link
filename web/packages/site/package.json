@@ -11,6 +11,8 @@
     "./brand": "./src/brand.tsx",
     "./card": "./src/card.ts",
     "./command": "./src/command.tsx",
+    "./modal": "./src/modal.tsx",
+    "./picture-grid": "./src/picture-grid.tsx",
     "./look": "./src/look.ts",
     "./config": "./src/config.ts",
     "./docs": "./src/docs.ts",

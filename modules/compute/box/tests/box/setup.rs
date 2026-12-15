@@ -422,7 +422,7 @@ cat "{root}/$path""#,
         String::from_utf8_lossy(&said.stdout),
         String::from_utf8_lossy(&said.stderr)
     );
-    // Its copy: the signed sums and signature, VERSION, install.sh and
+    // Its copy: the signed sums and both signatures, VERSION, install.sh and
     // the archives for its processor, as they are in the bucket.
     let given = world
         .there()
@@ -437,6 +437,7 @@ cat "{root}/$path""#,
         names,
         [
             "SHA256SUMS",
+            "SHA256SUMS.ml-dsa.sig",
             "SHA256SUMS.sig",
             "VERSION",
             "install.sh",

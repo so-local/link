@@ -128,7 +128,7 @@ no timer is needed.
 ##### Teammate's Answer
 
 A teammate's answer to a message from another agent goes back to the agent
-that sent it. When the teammate's turn ends with no answer, the asker is
+that sent it, in the call that sent it while the call waits. When the teammate's turn ends with no answer, the asker is
 told instead, "`<teammate>` finished without an answer; ask again or check
 its files.", naming the teammate by its agent ID, so it never waits on
 silence. The notice goes only where an answer would have gone to an asking
@@ -228,9 +228,22 @@ the agent's specification plans is listed in the chat it fires in.
 ### Message the Team
 
 [`send`](functions.md#send), offered as `agent__send`, messages a
-teammate by its name, or every member by the team's name. The
-teammate's answer comes back to the conversation it was sent from, as a
-message from the teammate, never from you.
+teammate by its name, or every member by the team's name. The call
+waits for each answer and gives it back, so the agent answers with it
+in the turn it's in. A person who asks a team's lead something a
+teammate knows gets the teammate's answer in the lead's reply, never a
+promise to pass it on later.
+
+#### How Long a Call Waits
+
+The call waits as long as the agent's harness waits on a call to
+Scheduler, less a margin (`[tool.scheduler] timeout`, or `[tools]
+timeout`), so the answer comes back before the harness stops waiting.
+An answer later than that comes back to the conversation the message
+was sent from, as a message from the teammate, never from you. Each
+answer of a `send` to the whole team says one of three things: the
+teammate's answer, why the message failed, or that the answer comes
+back later as a message.
 
 ### Scheduler Actions From a Terminal
 
@@ -417,6 +430,10 @@ Scheduler bounds its jobs, their firings, and what it keeps of an ended job.
   - `ended_keep_secs = 604800`: How long an ended job is kept, with its outcome, for the jobs that wait on it and whoever reads it, in seconds: a week, the newest `ended_max` at most.
   - `ended_max = 256`: The most ended jobs kept: past it, the longest ended go first.
   - `result_max = 16384`: The most of an ended job's answer kept, in bytes.
+- A message to a teammate.
+  - `send_wait_secs = 240`: How long a message to a teammate waits for its answer, in seconds, when serve's --wait says nothing: the call gives the answer back, so the asker answers with it in the same turn. Past it, the answer comes back as a message from the teammate.
+  - `send_look_ms = 200`: How often a waiting message looks whether its answer came, in milliseconds.
+  - `send_settle_ms = 5000`: How long a waiting message, past its wait, still waits for an answer the runner has already taken for it to be kept, in milliseconds.
 - The runner.
   - `look_every_ms = 1000`: How often the runner looks whether the jobs changed, in milliseconds: a job set for now fires within this.
   - `look_at_most_secs = 60`: The longest the runner sleeps between two looks at every job, in seconds.

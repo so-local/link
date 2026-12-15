@@ -22,6 +22,68 @@ pub(crate) async fn start(
     agent: &mut Settings,
     starting: &Starting,
 ) -> Result<Done, Report> {
+    start_as(out, agent, starting, Starts::Alone).await
+}
+
+/// Whose a start is: an agent's own, which asks what it needs and says
+/// all it does; or a member's, in its team's start, which asked the
+/// team's questions once before any member started ([`ask_for_members`])
+/// and keeps a member's lines to itself ([`start_member`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Starts {
+    Alone,
+    Member,
+}
+
+/// Team member `agent`, started as its team's start starts each: asking
+/// nothing, since its team asked, and saying nothing, since its team
+/// says once what its members start with. Its own start, `lnk agent
+/// start --agent <member>`, says it all.
+pub(crate) async fn start_member(agent: &mut Settings) -> Result<(), Report> {
+    // The member's lines kept, never shown: an `Out` of its own, writing
+    // to no terminal.
+    let (mut kept, _lines) = Out::capture(false, &["agent", "start"]);
+    start_as(&mut kept, agent, &Starting::default(), Starts::Member)
+        .await
+        .map(drop)
+}
+
+/// What each of a team's members would ask at its start, asked once
+/// for them all before any starts: the model of each that has none yet
+/// (its own spec's, its key asked once a provider; or one chosen for
+/// them all), and each harness's needs. Each answer is this process's,
+/// so every member takes it unasked.
+pub(crate) async fn ask_for_members(out: &mut Out, members: &[Settings]) -> Result<(), Report> {
+    let mut asked = std::collections::BTreeSet::new();
+    for agent in members.iter().filter(|agent| agent.model.is_none()) {
+        let wanted = model_default(false, None, agent.own_spec()?.as_ref());
+        if !asked.insert(wanted.clone()) {
+            continue;
+        }
+        // Asked for a stand-in, never saved: its folder given, so only
+        // its model is asked.
+        let mut standin = Settings::new(&agent.name);
+        standin.files = Some(agent.files());
+        first_run(out, &mut standin, wanted, Some(&agent.spec()?)).await?;
+    }
+    let mut harnesses = std::collections::BTreeSet::new();
+    for agent in members {
+        let harness = agent.harness().to_string();
+        if harnesses.insert(harness.clone()) {
+            let adapter = Adapter::find_or_add(&harness)?;
+            crate::permissions::answer_needs(out, agent, &harness, &adapter)?;
+        }
+    }
+    Ok(())
+}
+
+/// [`start`], as `starts` says.
+async fn start_as(
+    out: &mut Out,
+    agent: &mut Settings,
+    starting: &Starting,
+    starts: Starts,
+) -> Result<Done, Report> {
     // Never started here: no settings saved yet.
     let new = !agent.path().exists();
     if new && let Some(guest) = crate::machine::create(&agent.name, None, starting)? {
@@ -126,10 +188,14 @@ pub(crate) async fn start(
     if new {
         sandbox_file::initialize(&agent.name)?;
     }
-    tools::offer(out, agent, first)?;
-    // What its sandbox file names that this machine hasn't defined, such
-    // as web for an agent just imported.
-    tools::provide(out, agent)?;
+    // A member's are what its sandbox file names, and its team asked about
+    // those this machine hasn't defined ([`tools::provide_team`]).
+    if starts == Starts::Alone {
+        tools::offer(out, agent, first)?;
+        // What its sandbox file names that this machine hasn't defined,
+        // such as web for an agent just imported.
+        tools::provide(out, agent)?;
+    }
     agent.save()?;
     // Its environment, set up natively the first time, and its services
     // started with it: in the agent's sandboxes, or directly as it runs.
@@ -174,19 +240,20 @@ pub(crate) fn new_in_guest(
     starting: &Starting,
     yes: bool,
 ) -> Result<Done, Report> {
-    let args = guest_args(on, name, harness, starting, yes)?;
+    let args = guest_args(out, on, name, harness, starting, yes)?;
     Ok(Done::passed(crate::machine::forward(out, on, args)?))
 }
 
 /// What `lnk agent create` is run with in the guest `on`, its inputs copied there.
 fn guest_args(
+    out: &mut Out,
     on: &str,
     name: &str,
     harness: Option<&str>,
     starting: &Starting,
     yes: bool,
 ) -> anyhow::Result<Vec<std::ffi::OsString>> {
-    moving::machines::ready_box(on, false, harness)?;
+    moving::machines::ready_box(out, on, false, harness, &Name::new("agent", name))?;
     let mut args: Vec<std::ffi::OsString> = ["agent", "create", name]
         .into_iter()
         .map(Into::into)
@@ -693,7 +760,7 @@ pub(crate) fn new_on(
         name,
         starting.given(&["model", "default"]).as_deref(),
     )?;
-    moving::machines::ready_box(on, false, harness)?;
+    moving::machines::ready_box(out, on, false, harness, &Name::new("agent", name))?;
     let mut args: Vec<std::ffi::OsString> = ["box", "run", on, "--", "agent", "create", name]
         .map(Into::into)
         .to_vec();

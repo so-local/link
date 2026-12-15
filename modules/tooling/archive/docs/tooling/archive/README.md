@@ -89,16 +89,82 @@ content before you share it, and export an agent prepared for its recipient.
 checks the whole archive, in a terminal offers each thing's name for you to keep or
 change, and moves the thing's state into place here. `--select` imports only
 the things you list. Import installs, connects and starts nothing. It ends
-with the setup command for each missing requirement, then the command that
-starts the thing.
+with what each thing still needs and how it's set up, then the command
+that starts the thing.
 
 ```text output
 This agent is named main. Rename it? [y/N] y
 Name: work
-✓ Imported work.
+✓ Imported agent work.
+
+  What Its Sandbox File Opens
+    work  --files.write ., --internet.hosts '*'
+
   Next
-    lnk agent start --agent work   start it
+    lnk agent start --agent work                      start it
+    lnk agent permission remove --agent work <flag>   take back what it opens
 ```
+
+### Import Members in the Team's Order
+
+`lnk archive import` asks about a team in the order its people meet it.
+The team's name comes first, then its lead's, then each other member's
+in the order the team's file lists them. Executive Suite asks about
+`company`, then `ceo`, then `coo`, `cfo`, `cto`, `cmo` and `cdo`. The
+result lists them as one list in the same order, and its Next starts the
+whole team.
+
+```text output
+✓ Imported team company and its 6 agents.
+
+  Lead     ceo
+  Members  ceo, coo, cfo, cto, cmo and cdo
+
+  NAME          NEEDS
+  every member  Its model provider's credential (anthropic)
+
+  What Each Sandbox File Opens
+    every member   --files.write ., --files.write instructions, --files.write skills, --internet.hosts '*'
+    ceo, coo, cdo  --tools.names web
+    cfo            --commands.toolchains shell, --commands.toolchains python
+    cto            --files.write_dot_files ., --commands.toolchains shell, --commands.toolchains git, --commands.toolchains rust, --commands.toolchains node, --commands.toolchains python, --commands.toolchains go, --commands.toolchains jvm, --commands.toolchains c
+    cmo            --tools.names web, --commands.allow curl, --commands.toolchains shell
+
+  Next
+    lnk agent team start company   start it, asking what it needs
+```
+
+A team's module says the order when it checks the team's files
+(`archive.check`), and the archive keeps it everywhere an import names
+its things. Each thing a team brings is still adopted before the team.
+
+### Set Up What Each Thing Needs
+
+Import lists what each thing still needs, such as its model provider's
+credential. A team's start asks each need once for all its members, so a
+member's need is set up by
+[`lnk agent team start <team>`](../../../../../agents/agent/docs/agents/team/README.md#its-file),
+never by the member's own start. Members needing the same share a row,
+`every member` when all of them do. When a start asks every need, the
+table lists only what is needed, since the Next names that start.
+
+#### Needs Set Up by a Command
+
+A need with a command of its own, such as a connection whose secrets
+stayed behind, shows that command in a `SET UP WITH` column, as
+[`lnk agent connect telegram --agent work`](../../../../../agents/agent/docs/agents/connections/connect/README.md#choose-an-app).
+
+### Say Once What Each Sandbox File Opens
+
+An agent's sandbox file comes with it, so it runs with what its author
+granted. Import names everything each file opens, Link's defaults among
+them, in one section after the result. What every member opens is one
+row, `every member`, and each member's row names only what it opens
+beyond that. Members whose files open the same beyond it share one row,
+so a team's import names every grant once.
+[`lnk agent permission remove --agent <name> <flag>`](../../../../../agents/agent/docs/tooling/sandbox/permissions/README.md#choose-what-your-agent-can-reach) takes a grant back
+before the agent starts, and a single agent's import names that command
+as its Next.
 
 ### Check Everything Before Anything Moves
 

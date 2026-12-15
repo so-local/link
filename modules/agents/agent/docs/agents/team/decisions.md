@@ -46,13 +46,16 @@ Through Link Scheduler, as subagents and schedules do: `send`, to a
 teammate by name or to the whole team. Its runner hands the message to
 the teammate's bridge, in that agent's conversation with the sender (or
 the team's), marked as from `agent:<id>`, never from you, and the
-teammate's answer comes back to the conversation it was sent from, as a
-message from it.
+teammate's answer comes back in the call that sent it.
 
 #### Its answer
 
-The answer comes back as a job of its own, so failing to deliver it
-never sends the message twice.
+The call waits for the answer, as long as the harness waits on the
+call, because a person who asks the lead waits for the lead's reply
+alone: an answer that came back after the reply ended would reach no
+one waiting. An answer later than that comes back as a job of its own,
+a message from the teammate, so failing to deliver it never sends the
+message twice.
 
 #### Who may send to whom
 

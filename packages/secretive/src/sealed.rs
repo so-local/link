@@ -1,7 +1,8 @@
 //! [`Sealed`]: a secret encrypted to one recipient, the only form one is
 //! saved or sent in as it is.
 //!
-//! HPKE (RFC 9180) in its base mode: X25519, HKDF-SHA256 and
+//! HPKE (RFC 9180) in its base mode: X-Wing (X25519 with ML-KEM-768, a
+//! hybrid post-quantum key exchange), HKDF-SHA256 and
 //! ChaCha20-Poly1305. What a sealed value is ([`About`]: whose, what
 //! kind, which version) is its additional data, so it opens only as what
 //! it was sealed as. A fresh session [`Recipient`] can be dropped after
@@ -19,7 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{OpaqueSecret, Secret};
 
-type Kem = hpke::kem::X25519HkdfSha256;
+type Kem = hpke::kem::XWing;
 type Kdf = hpke::kdf::HkdfSha256;
 type Aead = hpke::aead::ChaCha20Poly1305;
 
@@ -253,7 +254,7 @@ impl Recipient {
         let (private, public) = Kem::gen_keypair();
         Self {
             private,
-            public: SealTo(public),
+            public: SealTo(Box::new(public)),
         }
     }
 
@@ -264,13 +265,13 @@ impl Recipient {
             .ok()
             .map(Secret::new)?;
         let private = <Kem as hpke::Kem>::PrivateKey::from_bytes(bytes.expose()).ok()?;
-        let public = SealTo(Kem::sk_to_pk(&private));
+        let public = SealTo(Box::new(Kem::sk_to_pk(&private)));
         Some(Self { private, public })
     }
 
     /// As text where it's kept, for a receiver that's sealed to while
     /// it's away (a machine's actions, which wait for it): its private
-    /// half's 32 bytes, base64url. Every use is
+    /// half's 32-byte seed, base64url. Every use is
     /// reviewed.
     pub fn keep(&self) -> Secret {
         let mut bytes = self.private.to_bytes();
@@ -374,9 +375,10 @@ impl fmt::Debug for Recipient {
 }
 
 /// A recipient's public half: what a sender seals to. Public, so it's
-/// sent and printed as it is (base64).
+/// sent and printed as it is (base64). Boxed: an X-Wing key is 1216
+/// bytes, too large to carry inline in every value that holds one.
 #[derive(Clone)]
-pub struct SealTo(<Kem as hpke::Kem>::PublicKey);
+pub struct SealTo(Box<<Kem as hpke::Kem>::PublicKey>);
 
 impl SealTo {
     fn text(&self) -> String {
@@ -411,8 +413,8 @@ impl SealTo {
                 Some(text) => {
                     let bytes = from_base64(text).map_err(|_| invalid("not a key to seal to"))?;
                     return <Kem as hpke::Kem>::PublicKey::from_bytes(&bytes)
-                        .map(SealTo)
-                        .map_err(|_| invalid("not an X25519 public key"));
+                        .map(|key| SealTo(Box::new(key)))
+                        .map_err(|_| invalid("not an X-Wing public key"));
                 }
                 None => before(line),
             }
@@ -442,7 +444,7 @@ impl std::str::FromStr for SealTo {
     fn from_str(text: &str) -> Result<Self, Refused> {
         let bytes = from_base64(text)?;
         <Kem as hpke::Kem>::PublicKey::from_bytes(&bytes)
-            .map(SealTo)
+            .map(|key| SealTo(Box::new(key)))
             .map_err(|_| Refused)
     }
 }
@@ -464,8 +466,8 @@ impl<'de> Deserialize<'de> for SealTo {
         let text = String::deserialize(deserializer)?;
         let bytes = from_base64(&text).map_err(serde::de::Error::custom)?;
         <Kem as hpke::Kem>::PublicKey::from_bytes(&bytes)
-            .map(SealTo)
-            .map_err(|_| serde::de::Error::custom("not an X25519 public key"))
+            .map(|key| SealTo(Box::new(key)))
+            .map_err(|_| serde::de::Error::custom("not an X-Wing public key"))
     }
 }
 
@@ -753,9 +755,9 @@ mod tests {
         .unwrap();
         assert_eq!(
             recipient.seal_to().to_string(),
-            "o3qIUHlJZe4dAoYa9z+XBWcI8mKeRBKfm/dDHP7puV8="
+            "KUw8vWC/9RqmItCoxEqezWGQ6Iq6VbSNKAuAsfAhA9Ul5ZNu+OUKEWFHJwHOXBwrnTkulph1HcmqznNAXUnDokITxlHGtCttN+ayA8BeEgYrdstdrFE1sfk0ZOkTzNoBRZcGZQCp8wjJiQuhdBCetttR/sCPPMG/wleqjmZjcMCtr+Ox+WIsYWOmYHHB4OcUPpwE6Jlknoko99V5B2o2hke0Chs3uPoLm8dlKaNXi0GzqyFSnXTLFHKQVuBOzWwOsVeo2op7uCOQWrkBrowI38oPZdSGP/YUsEkLNFEqEzewP+ejGjJnqQnQIXIp7KiRRDdFdkBE4zHNPZhiTuUZ2xCq6OSeCDnIpaVn81gW2Zp8ymhetSUzHiWgp/RJPpaRY2vPlzkjhwcrjYoUkoyFOGpFnImEyzvBjmePF6MjyxI6ZPGwF8OmLpbKG6rEQKCLcvFU2XTJ6dt16Vu8jWilUOt8hEVr0FS1/GeoImlD/MuWlVxy+CYqBhM+cPoYM+tXtFim/CsZJng4Cat1SNhBgQuHw+IXV1m7A7OdyQY1v5h0vxgwBGiF4IND9MgGYPq26BpaNLEsGYw9podVDECyRplzwqBf/rbA1WEh1wpsdsA83pGzW7x0hjGQdfQq92ckEbCXlth1thDK2hgNL2d2aVS4YIAETsIKmPgV2eNlG5qI73aKzycNJbkDHnE5Ltae6txeUhkUZwC5khx+TTBf57ZcWTKJL1Rp4hqj2tNp8rYLk8Gc89LAfIEsUpOs14mF/uisiAgEEZGqFRF391tgQNwIaoyi12cCZpAh+PlNsuKz2IUfBawgd9WsG6BFHsmSvHd55GSmr6AXuFZL3nrG2ka0Q+dDpLC19exYfaZWI9ePHwMBvtWYmxII5RaM30ZaUbJxspQUBlsO4WCzg6F4NeNBJWPHZ5COlPyA3MGxhPE0eVy6eOeXGhFkmBQiJvh5jqEIdaCbQVWNB4GAAXlc/qduMxhoIVyyf+AONeotwvZOmYEh1RozfQtD51YIO5dlAkArYqhhRBFGnhgWXvfFR1tBXCF9RXd7ggRlULN8zJKs7po0ZjW2/dVDfcHCw0Shx3M+8GLLTYkf/AEMcWwdngZa1JS0IyDND0c+96A0BbMPQjlLTQaZTssJ0GUvpFINXupwUUuc8goVCIQKoyVUA8Er2/gKX+QVOsMgo8G0P8MR8tMPmBKxylAxyGUsUNl6AxGFz9oQr9yxmAAbBgaZDTO/ridCgUJg7HZvozQAwik1xUwWtvipEjQGd6l+nNgTycS1N7xDhTUxSZmSGBcVBFOvZjZCVcxvdzyWz2OycRF6pjNrdNA3Z2O+iEMgRqPDr6FMoyUIlciFzwJohzi/FvxRTBoldAQRsgRFopfEXpJdTQIIZDcpifA+17VMM9SR87RQx4NQNCQmFqCVV9STrmNG1/uq9KhtumEn13sFWLouQWhypriWCuoXrpALc8MLVqcFdGhfvigkqviagTas7qlOm+oUcuCVPUU/epyolEKfhcpb/PyNdXAgCOkxa9WElin0Q3Qmb2I8+TrEi6KuO2JrwCK6BW9bu264aTaxqua/TAVrWR1XlmXvYVG2b66VcqeBqFC2QpeR/mzx4eCgSw=="
         );
-        let wire = r#"{"about":{"owner":"7d0c4b1e-5b8f-4e2a-9c3d-2a1b0c9d8e7f/ada","kind":"connect-telegram","version":1},"enc":"Q5h/wh7plnhKxAU8EW71k3sIy3u4QajfZOhSCtKpaAA=","data":"IY6CwHtXkpmfMZi4ctBNAK8rQeEjNftjVmDsOnaXqHIYhuZ9VoJ/UaPZubb8mGI6cRjjvePpDEoE4JcEig=="}"#;
+        let wire = r#"{"about":{"owner":"7d0c4b1e-5b8f-4e2a-9c3d-2a1b0c9d8e7f/ada","kind":"connect-telegram","version":1},"enc":"FxlYYO84TmllWhLsAsJ+RWGYFFz+hEWXk19M60dssfRbhBn9QHUw6DD8kS6B0/7kYNzYqvBvz6VustoKH3HgY7tELU5mo/JsykREgu0SsPg+hdERkVBh0LUlXHqAZE8TJZa3Xxk1Am97oOJZJDfEjyYItRJN4aXskRV2MqtzU6+mzsnyprEca5w+TrmU6nbQyR0GCbAfW1PmtGINUShSuAjmrDST6bLULRS3lySHHD9f3R76IR/c+ksxLUL8+k40ZrqVTV+tI/CfSUyk2kuhViMu+Hkh7P3r+45KIz9FkcDcgQjDrvPe01DXC4iYUSRCgBuuR51cP6huWmiuWylN3RdMnBpKANwWzpHQL8P3+iZUeh7c+BPX3oTNyxWsypCq/9VIWD6NpoAft3nrdnEoZPjabS+pyWDu83UNy9B/FMb/PPpndIvgy4jVgxfTkwPWtBNA87TuOMSc5IE1xHjU5Jyl1dn5oqI8wXzw0LGal8xl/oJ7R4CyZj6eViU2WWbCEm6W/sQeXOF5NV8byxGOemikqAL4T5esXtmdK9t+QhKP+BeZOepCmdxyAj20JmwXacHCb+2cSiw0Tfh+1dWPzaUyCCa30ftM72rDY3YeoY6NPVC5Q5VXVF8Ti2DZrUTyCXz2HekAo7LgwJBM0cUK+gRJg3wgiYOU5G2B7zBwUGN0d1Ng3jt0ccly+Z7kCL5s2zaj5Hsy+3nDKd6H9+Xjh5St512UHEAMWjlSCsgL6SUc6kDE36i16h8K2ZelVAjN3SdfIX65QrMVnrfACD+2FAhfR/lsJ7eX6rogMY/JBJwBoKgctdI8TKqlT6pRgRxY0YgE8yTtQRWarqajIA5XD3GIIko+AdMaIWVjeUZvhwvhD8HW7p8WygxR8tvHDaQ9Ff/xChLJTCGGLk/p5Bm7BSjomyW1/+aay0AadYS92povQcxQzqmJ4n8imbsQOBIubZSMKbLmB7dCd0N5TzFIz72bkl+htwIINx0NlqqbRbTrGimCSMMz0AuYR0d2TY/zfoS+kXbiuWRasEi4kegQN2vl2otpdvgT1fE9wh8cwBUj838XnjD4C+S6cFwGXpyslelo78hxN3hsv1mvZXri7UUpXiRe8S54M9E6cKnj32uCUwciZehsLm+7+kT55DfBeKb8PHU6ayBt7GBv3d6J3a6hp1E9riDz9E0GBrxmfvo2IQYSxnqvzW3T8IvboP+K9O50Q7ItEj6poef+ghBNszcWb/YG5hoMTpW12cAKNStt4kN5YaKjMTrdwpakSG6qkrPDg+fI/McpkqBxNbNTWlXuC6xfipqPkKYcTukTpmh8prsvzi0TpVLmXl35BnMKjrnfyiMgvRM+TViSaVEo3L1/0LDbF2Dn/SFwGkX1nMmzoWdB9JAnoY9/zKAuU+et/dIi1GLz+260waMLRZSs6IXewIQKsdSR+FiaPrnjGfMkjLWS/RsvePG8NZcsG7BwNFyxWQNC8QrX1H51DkBACQ==","data":"uUn0M1Ji1AAwKZIl9CUC1wB9dZdbCx7SQrBZ2zMksaaogqAtAXEEnsy/y7j11GEs1YF3Eb3qeDpEL5aSuw=="}"#;
         let sealed: Sealed<Secret<Vec<u8>>> = serde_json::from_str(wire).unwrap();
         let about = About::connect(
             "7d0c4b1e-5b8f-4e2a-9c3d-2a1b0c9d8e7f",

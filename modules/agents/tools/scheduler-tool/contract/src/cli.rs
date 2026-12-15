@@ -25,6 +25,7 @@ impl Flags {
             late,
             time_zone,
             timeout,
+            wait,
             agent_id,
             team_id,
             teammate,
@@ -49,6 +50,7 @@ impl Flags {
         self.late = late.or(self.late);
         self.time_zone = time_zone.or(self.time_zone);
         self.timeout = timeout.or(self.timeout);
+        self.wait = wait.or(self.wait);
         self.agent_id = agent_id.or(self.agent_id);
         self.team_id.extend(team_id);
         self.teammate.extend(teammate);

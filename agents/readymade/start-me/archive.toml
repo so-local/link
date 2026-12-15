@@ -1,6 +1,6 @@
 schema = 1
 title = "Start Me"
-description = "Your first agent: ask it what it can do, and it answers from Local Link's manual"
+description = "Your first agent: ask it what Local Link can do, and it answers from the manual."
 job = "Start Here"
 needs = ["Anthropic"]
 picture = "Agents/start-me/agent/picture.svg"

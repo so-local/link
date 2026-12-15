@@ -103,6 +103,10 @@ impl Makes for Opening {
     fn opened(&self, name: &str) -> anyhow::Result<Opened> {
         let (spec, read) = self.spec()?;
         let home = link_files::try_home_dir()?;
+        // The account's own home, where its tools are, when HOME is an
+        // agent's or a case's.
+        let account =
+            link_machine::machine::account_home().map(|home| home.canonicalize().unwrap_or(home));
         let dir = match &read {
             Some(read) => read.dir.clone(),
             None => std::env::current_dir()?,
@@ -117,6 +121,7 @@ impl Makes for Opening {
                 name,
                 dir: &dir,
                 home: &home,
+                account: account.as_deref(),
                 path: Some(&path),
                 way: Way::Proxy(ProxyAt {
                     upstream: self.upstream.clone(),

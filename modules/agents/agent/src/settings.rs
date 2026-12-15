@@ -153,7 +153,7 @@ pub struct Settings {
     pub upstream: Option<String>,
     /// Behind its proxy: the harness holds a placeholder for its hosted
     /// model's key, and the proxy adds the real one, outside the sandbox
-    /// (`lnk agent keys wire`, or `agent` for the harness to hold it).
+    /// (`lnk agent secret wire`, or `agent` for the harness to hold it).
     /// None: the harness's default ([`takes_proxy`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wire_keys: Option<bool>,

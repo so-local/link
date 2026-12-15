@@ -254,6 +254,13 @@ fn every_rule_fails_where_it_is_broken() {
         "# Heredoc\n\nIt checks a file.\n\n```sh\ncat > env.toml <<'EOF'\nname = \"app\"\nEOF\nlnk env check --spec env.toml\n```\n\nThe file.\n\n```toml\n# env.toml\nname = \"app\" # its name\n```\n",
     );
     write(&root, "b/docs/skip.md", "# Skip\n\n### Deep\n\nText.\n");
+    // A heading linked in part, a chevron in a heading, and a Docs list
+    // that scrolls its own page.
+    write(
+        &root,
+        "b/docs/links.md",
+        "# Links\n\n## [Teams](other.md) of Agents\n\nText.\n\n## Agent \u{203a} Teams\n\nText.\n\n<!-- docs-tree:start -->\n\n## Docs\n\n- [Teams](#teams)\n\n<!-- docs-tree:end -->\n",
+    );
     write(
         &root,
         "b/docs/s/t/u/v/w/x/deep.md",

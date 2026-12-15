@@ -137,6 +137,31 @@ of its own (`kind` `reply`, from `agent:<teammate's ID>`, one hop on)
 to that conversation. So delivering the answer, failed and tried again,
 never sends the message twice.
 
+### The waiting call
+
+`send` waits for each job's answer, `serve --wait` at most (the agent
+gives its harness's call timeout less a margin), so its call gives the
+answer back and the model answers with it in the turn it's in. `serve`
+answers each `send` on a thread of its own, so a waiting call never
+holds up another conversation's calls.
+
+### The awaited mark
+
+Before `send` puts a job, it marks the job awaited, an empty file
+`awaited/<id>` in the state folder, which only this machine needs. The
+runner, about to keep a `reply` job for an awaited message, takes the
+mark instead and keeps none. Taking a mark is removing its file, so
+exactly one of the call and the runner takes it: the call says what
+came of the message by giving it back, the runner by keeping a `reply`.
+
+### Giving up waiting
+
+The call looks for each job's ended outcome every `send_look_ms`. Past
+its wait, it takes back the mark of each job not yet answered, whose
+answer then comes back as a `reply` job. A call that finds the mark
+already taken waits `send_settle_ms` at most for the outcome the runner
+is keeping.
+
 ### A refusal
 
 A way in that reads a firing and won't take it, by its terms or a cap,
@@ -432,7 +457,8 @@ wherever that agent is (`Address::send`).
 
 Nothing waits for the teammate's answer, which comes back as a message
 of its own: its thread is the teammate's, as a teammate's answer is on
-a machine that holds both.
+a machine that holds both. The call that sent it reports it as coming
+back later.
 
 ## The cron driver
 

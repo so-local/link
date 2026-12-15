@@ -5,7 +5,9 @@
 # Reference: ../../../docs/more/reference/files.md#component
 # Header maintained by lnk-docs-inventories; the declaration below is authored here.
 "schema" = 1
-"requires" = [{ "dependency" = "cloud" }]
+"requires" = [
+  { dependency = "cloud", why = "A Google Cloud account is one of the cloud accounts the cloud module connects and keeps." },
+]
 
 ["module"]
 id = "gcp"

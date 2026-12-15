@@ -223,6 +223,12 @@ stops the module and removes its program once the release is in place,
 and says why, keeping one that can't stop as a rename does. A module
 renamed to one removed since is removed by its old name the same way.
 
+#### Whether a Removed Module Is Asked
+
+The installed `lnk`'s registry says whether a removed module answers
+`uninstall`: one that declares no removal keeps and runs nothing, so it
+isn't asked, and one that registry doesn't know is asked to stop.
+
 #### A removed module's name
 
 A removed module's name, or one renamed to it, is refused with usage

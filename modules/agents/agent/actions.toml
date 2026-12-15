@@ -1836,7 +1836,7 @@ role = "secondary"
 output = "core.report"
 spec = "sandbox.sandbox"
 docs = "/tooling/sandbox/permissions#choose-what-your-agent-can-reach"
-next = ["agent.permission.remove"]
+next = ["agent.permission.remove", "agent.agent.show"]
 fail = ["agent.agent.show", "core.module.list", "agent.permission.add", "agent.agent.start", "agent.permission.remove"]
 
 [actions."agent.permission.remove"]
@@ -1853,7 +1853,7 @@ role = "secondary"
 output = "core.report"
 spec = "sandbox.sandbox"
 docs = "/tooling/sandbox/permissions#choose-what-your-agent-can-reach"
-next = ["agent.permission.add"]
+next = ["agent.permission.add", "agent.agent.show"]
 fail = ["agent.agent.show", "core.module.list", "agent.agent.start", "agent.harness-permission.remove", "agent.permission.remove"]
 
 [actions."agent.question.create"]
@@ -2426,8 +2426,8 @@ resource = "agent"
 role = "secondary"
 output = "core.report"
 docs = "/agents/team#its-file"
-next = ["agent.chat.send", "agent.team.show", "agent.team.stop"]
-fail = ["agent.model.set", "agent.team.list", "agent.agent.list", "box.box.start", "archive.archive.import"]
+next = ["agent.chat.send", "agent.team.move", "agent.team.show", "agent.team.stop"]
+fail = ["agent.agent.start", "agent.model.set", "agent.team.list", "agent.agent.list", "box.box.start", "archive.archive.import"]
 
 [actions."agent.team.start".args]
 cloud = { x-link-cli = { shared = "cloud" } }

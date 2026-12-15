@@ -150,8 +150,8 @@ error names them.
 `check` reads its files with their owning types, `running` says whether
 export must refuse it, `carry` names the files export writes in place of
 its own, or leaves out, so the archive holds nothing of this machine's,
-`missing` lists what it needs here with each
-setup command, and `adopt` writes the owner's records in `~/.lnk` for a
+`missing` lists what it needs here, each set up by a start or a
+command, and `adopt` writes the owner's records in `~/.lnk` for a
 thing under the name chosen. The archive module answers `Owner` by
 asking the owner's module questions. Tests answer it with a fake owner,
 so every kind shares one suite.
@@ -162,18 +162,3 @@ so every kind shares one suite.
 older than the retention limit and its filename still matches the deletion's
 `<name>-<date>.tar.gz` or numbered form. Renaming it prevents expiry. A normal
 export has no deletion marker, and unreadable archives are left alone.
-
-<!-- docs-tree:start -->
-
-## Docs
-
-- [What It Builds On](#what-it-builds-on)
-- [Selection](#selection)
-- [`archive.toml`](#archivetoml)
-- [Writing](#writing)
-- [Reading](#reading)
-- [Importing](#importing)
-- [Owners](#owners)
-- [Expiry](#expiry)
-
-<!-- docs-tree:end -->

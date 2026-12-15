@@ -5,7 +5,7 @@ use link_format::WithinExt;
 use std::io::BufRead;
 use std::process::Stdio;
 
-use anyhow::{anyhow, bail, ensure};
+use anyhow::{anyhow, ensure};
 use link_agent::adapter::Adapter;
 use link_agent::bridge;
 use link_agent::grants::Grants;
@@ -246,19 +246,30 @@ pub(crate) fn settle_and_start(
     from: &str,
     to: &Option<String>,
 ) -> anyhow::Result<()> {
-    settle_and_start_during(out, name, from, to, None)
+    let warned = settle_and_start_during(out, name, from, to, None)?;
+    super::said::warn_once(out, &warned);
+    Ok(())
 }
 
 /// [`settle_and_start`], its start a part of move `move_id` (`lnk agent
 /// start --during-move`), so the move holding the agent there lets it
-/// through.
+/// through. What the start there says is kept but for its warnings,
+/// which it returns for the move to say once.
 pub(crate) fn settle_and_start_during(
     out: &mut Out,
     name: &str,
     from: &str,
     to: &Option<String>,
     move_id: Option<&str>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Vec<String>> {
+    settle(out, name, to)?;
+    start_there(name, from, to, move_id)
+}
+
+/// What agent `name`'s harness needs where it came (`to`), asked in this
+/// process, which has the terminal, and granted there: before its start,
+/// which then asks nothing.
+pub(crate) fn settle(out: &mut Out, name: &str, to: &Option<String>) -> anyhow::Result<()> {
     let output = lnk_at(to, name, &["needs"])
         .stdin(Stdio::null())
         .output()
@@ -300,24 +311,35 @@ pub(crate) fn settle_and_start_during(
             place(to)
         );
     }
-    out.hand_over();
+    Ok(())
+}
+
+/// Agent `name`'s start where it came (`to`), from `from`, a part of
+/// move `move_id`: what it says kept, its warnings returned.
+pub(crate) fn start_there(
+    name: &str,
+    from: &str,
+    to: &Option<String>,
+    move_id: Option<&str>,
+) -> anyhow::Result<Vec<String>> {
     let mut start = vec!["start"];
     if let Some(move_id) = move_id {
         start.extend(["--during-move", move_id]);
     }
-    let started = lnk_at(to, name, &start)
-        .stdin(Stdio::null())
-        .status()
-        .within("starting your agent there")?;
+    // What the start says there, kept: the move says where it went, and
+    // the start's own words (its machine "this computer", there) aren't
+    // where the person is.
+    let started =
+        super::said::Kept::of(&mut lnk_at(to, name, &start)).within("starting your agent there")?;
     // Why, in the words the start there said; a failure of the move's to
     // report whatever its exit, since the move took the agent from `from`.
-    if !started.success() {
-        return Err(link_format::child_said(anyhow::anyhow!(
+    if !started.status.success() {
+        return Err(link_format::child_said(started.under(format!(
             "{name} didn't start on {}, coming from {from}",
             place(to),
-        )));
+        ))));
     }
-    Ok(())
+    Ok(super::said::warnings(&started))
 }
 
 /// `lnk agent permission add` of `flags`, as a sandbox file's grant is said: a flag
@@ -339,39 +361,41 @@ fn allow_command(flags: &str) -> link_format::Command {
 /// it is): an agent the account it's signed in as serves, not another
 /// of that name or with its ID here, and not running here.
 pub(crate) fn admit(named: Option<&str>, agent: &transfer::Agent) -> anyhow::Result<()> {
-    if let Some(named) = named {
-        ensure!(
-            named == agent.name,
+    // What the person can answer (the name they gave, the account this
+    // machine is signed in as, an agent of that name here) is refused,
+    // never Link's fault: it ends on what to do, with no issue offered.
+    if let Some(named) = named
+        && named != agent.name
+    {
+        return Err(link_format::refused(anyhow!(
             "the agent that came is {}, not {named}",
             agent.name
-        );
+        )));
     }
     if let Some(owner) = &agent.owner {
         let account = link_core::owner::account_owner();
-        ensure!(
-            link_agent_contract::identity::serves(owner, account.as_deref()),
-            "{}",
-            match account {
-                Some(account) => format!(
+        if !link_agent_contract::identity::serves(owner, account.as_deref()) {
+            return Err(link_format::refused(match account {
+                Some(account) => anyhow!(
                     "{} is another account's: this machine is signed in as {account}, and \
                      takes its agents only",
                     agent.name
                 ),
-                None => format!(
+                None => anyhow!(
                     "{} is an account's ({owner}): it moves only to a machine signed in as \
                      that account through its account provider",
                     agent.name
                 ),
-            }
-        );
+            }));
+        }
     }
     let settings = Settings::load(&agent.name)?;
     if settings.path().exists() && settings.agent_id() != Some(agent.id()) {
-        bail!(
+        return Err(link_format::refused(anyhow!(
             "another agent named {} is on this machine already: move it elsewhere, \
              or this one to another machine",
             agent.name
-        );
+        )));
     }
     // Its services, sockets and tools are keyed by its ID: no other
     // agent here may have it.

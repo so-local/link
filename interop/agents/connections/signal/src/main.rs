@@ -65,12 +65,7 @@ async fn connect(request: Request, out: &mut Out) -> Result<Connected, Report> {
              on, so it can't be yours."
         )));
     }
-    let agents = out.ask(
-        Question::text(sentence!(
-            "What is the agent's Signal number, with its country code (+1 555 ...)?"
-        ))
-        .variable("LNK_SIGNAL_NUMBER"),
-    )?;
+    let agents = out.ask(number_question())?;
     let Some(agents) = normalize_number(&agents) else {
         return Err(not_a_number(&agents, again()));
     };
@@ -113,10 +108,29 @@ async fn connect(request: Request, out: &mut Out) -> Result<Connected, Report> {
     })
 }
 
+/// The question for the agent's own number.
+fn number_question() -> Question<String> {
+    Question::text(sentence!(
+        "What is the agent's Signal number, with its country code (as +1 555 123 4567)?"
+    ))
+    .variable("LNK_SIGNAL_NUMBER")
+}
+
 /// What was typed isn't a number.
 fn not_a_number(typed: &str, again: link_format::Command) -> Report {
     Report::error(sentence!("{} isn't a phone number.", Foreign::new(typed)))
         .why(prose!("A number has its country code, as +1 555 123 4567."))
         .exit(Exit::Usage)
         .next(again, phrase!("connect again with a number"))
+}
+
+#[cfg(test)]
+mod tests {
+    /// The number's question is one the formatter takes: an ellipsis in
+    /// it is refused, as progress adds its own. QA: connect/signal on a
+    /// Mac, where `lnk signal connect` stopped at its first question.
+    #[test]
+    fn the_number_question_is_well_formed() {
+        super::number_question();
+    }
 }

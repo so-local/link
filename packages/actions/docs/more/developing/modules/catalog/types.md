@@ -81,7 +81,7 @@ are refused.
 Four formats are Link's own, each read into its own type: `duration`,
 as `30s`, `size`, as `16 MB` in B, KB, MB or GB, each a power of two,
 `rate`, as `10/s` per s, m or h, and `seal-to`, the public half of an
-X25519 key in base64, which a secret is sealed to on its way to the
+X-Wing key (X25519 with ML-KEM-768, a hybrid post-quantum key) in base64, which a secret is sealed to on its way to the
 key's holder. Other standard formats, such as
 `date-time`, describe a string and aren't checked.
 

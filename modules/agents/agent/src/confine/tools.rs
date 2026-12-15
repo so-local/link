@@ -68,6 +68,7 @@ pub(crate) fn tools_for(settings: &Settings, name: &str) -> Vec<String> {
                             "install it",
                         ),
                         tool,
+                        &settings.name,
                     );
                     false
                 }
@@ -76,7 +77,7 @@ pub(crate) fn tools_for(settings: &Settings, name: &str) -> Vec<String> {
         _ => true,
     });
     for tool in gone {
-        say_gone_once(gone_tool(settings, name, &tool), &tool);
+        say_gone_once(gone_tool(settings, name, &tool), &tool, &settings.name);
     }
     for tool in own {
         if defined.contains(&tool) && !kept.contains(&tool) {
@@ -102,9 +103,17 @@ fn served_by(tool: &str) -> Option<&'static str> {
 /// more than once, and says each once.
 static SAID_GONE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
-/// Says `report` of `tool`, left out of the agent's start, unless this
-/// process said one of it already.
-pub(crate) fn say_gone_once(report: Report, tool: &str) {
+/// Says `report` of `tool`, left out of agent `agent`'s start, unless
+/// this process said one of it already. While a team starts
+/// ([`gather_left_out`]), it's kept for the team to say once, with every
+/// member it applies to, instead.
+pub(crate) fn say_gone_once(report: Report, tool: &str, agent: &str) {
+    if let Ok(mut gathered) = LEFT_OUT.lock()
+        && let Some(gathered) = gathered.as_mut()
+    {
+        keep_left_out(gathered, tool, agent);
+        return;
+    }
     if let Ok(mut said) = SAID_GONE.lock() {
         if said.iter().any(|t| t == tool) {
             return;
@@ -112,6 +121,40 @@ pub(crate) fn say_gone_once(report: Report, tool: &str) {
         said.push(tool.to_string());
     }
     aside(report);
+}
+
+/// The tools left out of team members' starts, each with the members
+/// that start without it: gathered while a team starts, and said once
+/// after its last member, never once a member. None while no team starts.
+static LEFT_OUT: std::sync::Mutex<Option<LeftOut>> = std::sync::Mutex::new(None);
+
+/// Each tool left out, with the agents that start without it, in the
+/// order they started.
+pub(crate) type LeftOut = std::collections::BTreeMap<String, Vec<String>>;
+
+/// From now until [`left_out`], what [`say_gone_once`] would say is kept
+/// instead: a team's members start, and the team says it once.
+pub(crate) fn gather_left_out() {
+    if let Ok(mut gathered) = LEFT_OUT.lock() {
+        *gathered = Some(LeftOut::new());
+    }
+}
+
+/// What was left out since [`gather_left_out`], which ends the gathering.
+pub(crate) fn left_out() -> LeftOut {
+    LEFT_OUT
+        .lock()
+        .ok()
+        .and_then(|mut gathered| gathered.take())
+        .unwrap_or_default()
+}
+
+/// Notes `agent` starting without `tool` in `gathered`, once.
+fn keep_left_out(gathered: &mut LeftOut, tool: &str, agent: &str) {
+    let agents = gathered.entry(tool.to_string()).or_default();
+    if !agents.iter().any(|a| a == agent) {
+        agents.push(agent.to_string());
+    }
 }
 
 /// What's said of `tool`, named for harness `name` but not defined
@@ -320,11 +363,28 @@ mod tests {
     fn a_left_out_tool_is_said_once() {
         let said = |tool: &str| {
             let before = SAID_GONE.lock().unwrap().len();
-            say_gone_once(Report::warning(sentence!("Left out.")), tool);
+            say_gone_once(Report::warning(sentence!("Left out.")), tool, "main");
             SAID_GONE.lock().unwrap().len() - before
         };
         assert_eq!(said("qa-said-once"), 1);
         assert_eq!(said("qa-said-once"), 0);
+    }
+
+    /// While a team starts, a tool left out is kept with every member
+    /// that starts without it, each once, for the team to say once.
+    #[test]
+    fn a_tool_left_out_of_members_is_kept_with_each() {
+        let mut gathered = LeftOut::new();
+        for (tool, agent) in [
+            ("web", "ceo"),
+            ("web", "coo"),
+            ("web", "ceo"),
+            ("own", "coo"),
+        ] {
+            keep_left_out(&mut gathered, tool, agent);
+        }
+        assert_eq!(gathered["web"], ["ceo", "coo"]);
+        assert_eq!(gathered["own"], ["coo"]);
     }
 
     /// A team's memory searches all its shared folder: only a member

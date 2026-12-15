@@ -38,9 +38,9 @@ owner = "packages/secretive"
 ["dependencies"."hpke"]
 "version" = "0.14"
 "default-features" = false
-"features" = ["alloc", "getrandom", "x25519", "chacha"]
+"features" = ["alloc", "getrandom", "x25519", "mlkem", "chacha"]
 
-["dependencies"."ring"]
+["dependencies"."aws-lc-rs"]
 "workspace" = true
 
 ["dependencies"."serde"]
