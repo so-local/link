@@ -7,8 +7,9 @@ description: Get price history and company filings from the source the owner cho
 
 ## Prices
 
-1. Read `prices` in `profile.toml`. When it's empty, ask where prices
-   should come from, and write their answer there. Offer these choices:
+1. Read `prices` in `profile.toml`. When it's empty, use Stooq's daily
+   CSV, say so, and write it there. Ask only when the symbol isn't
+   there, and offer these choices, which they may switch to any time:
    - **Files they download.** Most brokers and many finance sites export
      daily prices as CSV. They put the file in your files folder.
    - **A free source they name.** Stooq, for one, serves daily prices
@@ -34,7 +35,8 @@ description: Get price history and company filings from the source the owner cho
    and its filings from `https://data.sec.gov/submissions/CIK<10 digits>.json`,
    sending `User-Agent: Investor <sec_contact>`.
 4. The SEC covers companies that file in the United States. For any
-   other company, ask where its reports are.
+   other company, find its own investor-relations page and read its
+   reports from there.
 
 ## Python
 

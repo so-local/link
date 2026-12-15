@@ -31,10 +31,18 @@ pub struct Thing {
 pub const CHECK: Question<Thing, Checked> =
     Question::new("archive.check", include_str!("check.toml"));
 
-/// [`CHECK`]'s answer: its files are its owner's, whole.
+/// [`CHECK`]'s answer: its files are its owner's, whole, and the order
+/// of the things it brings along.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Checked {}
+pub struct Checked {
+    /// The labels of the things it brings along ([`Carried::with`]), in
+    /// the order a person meets them: a team's lead, then its other
+    /// members as its file lists them. Import asks of them, and names
+    /// them, in this order; none when it brings nothing.
+    #[serde(default)]
+    pub order: Vec<String>,
+}
 
 /// Whether a thing is running here, so export refuses it.
 pub const RUNNING: Question<Thing, Running> =
@@ -105,13 +113,25 @@ pub struct Missing {
     pub needs: Vec<Need>,
 }
 
-/// One thing it needs, and the one command that sets it up, which
-/// import names and never runs.
+/// One thing it needs, and how it's set up, which import names and
+/// never runs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Need {
     pub what: String,
-    pub setup: String,
+    pub setup: Setup,
+}
+
+/// How a [`Need`] is set up: by the start that starts the thing, which
+/// asks it (a team's, for a member it brought along), or by a command
+/// of its own.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "by", rename_all = "snake_case")]
+pub enum Setup {
+    /// The thing's start, [`Adopted::next`], asks it.
+    Start,
+    /// A command of its own (`lnk agent connect telegram --agent work`).
+    Command { command: String },
 }
 
 /// Writes the owner's records in `~/.lnk` for a thing arrived in its
@@ -140,8 +160,34 @@ pub struct Adopted {
     /// What to tell you of it.
     #[serde(default)]
     pub notes: Vec<String>,
+    /// What it is here, label by label, as the result shows it: a team's
+    /// `Lead` and `Members`.
+    #[serde(default)]
+    pub facts: Vec<Fact>,
+    /// What it may reach here, each as the flag that grants it
+    /// (`--files.write .`), Link's defaults among them: an agent's
+    /// sandbox file came with it, so it runs with what its author
+    /// granted.
+    #[serde(default)]
+    pub opens: Vec<String>,
+    /// The command that takes back one of [`Adopted::opens`], given its
+    /// flag (`lnk agent permission remove --agent ceo`): none when it
+    /// opens nothing.
+    #[serde(default)]
+    pub take_back: Option<String>,
     /// The command that starts it, once what it needs is set up.
     pub next: String,
+}
+
+/// One thing to show of an adopted thing: `Lead`, `ceo`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fact {
+    /// Its label, in Title Case (`Members`).
+    pub label: String,
+    /// Its value, one list in its order, shown as one (`ceo, coo and
+    /// cfo`): a single value is a list of one (`ceo`).
+    pub values: Vec<String>,
 }
 
 /// The questions, by name, each owner answers all of.
@@ -162,12 +208,11 @@ mod tests {
 
     #[test]
     fn each_question_reads_its_protocol() {
-        for protocol in [CHECK.protocol(), RUNNING.protocol(), MISSING.protocol()] {
-            assert_eq!(protocol.current, 1);
-        }
-        for protocol in [CARRY.protocol(), ADOPT.protocol()] {
+        assert_eq!(RUNNING.protocol().current, 1);
+        for protocol in [CHECK.protocol(), CARRY.protocol(), MISSING.protocol()] {
             assert_eq!(protocol.current, 2);
         }
+        assert_eq!(ADOPT.protocol().current, 4);
         assert_eq!(QUESTIONS[0], "archive.check");
     }
 }

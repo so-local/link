@@ -154,14 +154,25 @@ pub fn show(folder: &Path, signer: Option<&str>, here: &Path) -> anyhow::Result<
         let sig = std::fs::read_to_string(dir.join("SHA256SUMS.sig"))?;
         match signer {
             Some(named) => {
-                let lines = if named == crate::constants::LINK {
-                    link_core::release::LINK_SIGNER.to_string()
+                let (lines, ml_dsa) = if named == crate::constants::LINK {
+                    (
+                        link_core::release::LINK_SIGNER.to_string(),
+                        link_core::release::LINK_ML_DSA.to_string(),
+                    )
                 } else {
-                    Signer::read(named, here)?.lines
+                    let signer = Signer::read(named, here)?;
+                    (signer.lines, signer.ml_dsa)
                 };
                 let keys = link_core::release::signer_keys(&lines)?;
                 link_core::release::verify(&sums, &sig, &keys)
                     .with_context(|| format!("its signature isn't {named}'s"))?;
+                let post_quantum = link_core::release::ml_dsa_keys(&ml_dsa)?;
+                if !post_quantum.is_empty() {
+                    let pq = std::fs::read_to_string(dir.join(link_core::release::ML_DSA_SIG))
+                        .with_context(|| format!("it has no {}", link_core::release::ML_DSA_SIG))?;
+                    link_core::release::verify_ml_dsa(&sums, &pq, &post_quantum)
+                        .with_context(|| format!("its ML-DSA signature isn't {named}'s"))?;
+                }
                 Signature::By(named.to_string())
             }
             None => {

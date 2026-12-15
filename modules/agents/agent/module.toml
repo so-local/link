@@ -8,7 +8,10 @@
 # What leads into the module from `lnk up`.
 next = ["agent.agent.start", "agent.agent.create", "agent.agent.list", "agent.agent.connect", "agent.agent.move", "agent.agent.migrate", "agent.question.list", "agent.harness.set", "agent.model.set", "agent.memory.start", "agent.webhook.create"]
 guest_service = true
-"requires" = [{ "dependency" = "sandbox" }, { "dependency" = "model" }]
+"requires" = [
+  { dependency = "sandbox", why = "Every agent works in a sandbox, walled off from the rest of this computer." },
+  { dependency = "model", why = "An agent thinks with a model, which the model module connects or serves." },
+]
 answers = ["archive.check", "archive.running", "archive.carry", "archive.missing", "archive.adopt", "storage.folders", "storage.home", "storage.owner", "measure.agents", "measure.inventory", "sandbox.grants", "box.held", "box.removed", "secret.copies", "secret.grantee", "secret.token"]
 
 ["module"]
@@ -141,6 +144,7 @@ id = "webhook-connection"
 "group" = "agents"
 "default" = true
 "next" = "lnk agent start"
+"why" = "start your first agent"
 
 ["documentation"]
 "topic" = "agents"

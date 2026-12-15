@@ -19,9 +19,12 @@ pub(in crate::teams) fn show(
         sentence!("No one is on it yet."),
     );
     let mut members = Vec::new();
-    for (name, member) in team
-        .members
+    // In the team's order, its lead first, as every command lists them.
+    let order =
+        link_agent::team_members::in_order(&kept.file, team.lead.as_deref(), team.members.keys())?;
+    for (name, member) in order
         .iter()
+        .filter_map(|name| team.members.get_key_value(name))
         .filter(|(name, _)| only.is_none_or(|only| only == name.as_str()))
     {
         let joined = match &member.owner {

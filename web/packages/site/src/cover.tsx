@@ -7,7 +7,7 @@ export default function Cover({ title, src }: { title: string; src?: string }) {
   const [failed, setFailed] = useState<string>();
   return (
     <span className="page-card-cover" aria-hidden="true">
-      <svg viewBox="0 0 80 64" fill="none" className="page-card-mark">
+      <svg viewBox="0 0 80 64" fill="none" aria-hidden="true" className="page-card-mark">
         <rect x="13" y="6" width="40" height="48" rx="6" stroke="currentColor" strokeWidth="2" />
         <path d="M24 19h18M24 28h18M24 37h11" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
         <rect x="48" y="31" width="21" height="21" rx="10.5" fill="currentColor" />

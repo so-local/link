@@ -122,19 +122,33 @@ checks that the wordmark's CSS in `globals.css` uses the look's sizes, and that
 `cardsWidth` gives the widths a browser measures for the column's classes. A
 change to one spelling without the other fails `npm test`.
 
+## Named Parts
+
+**A class list written twice is a name in `card.ts`.** A page that copies the
+same Tailwind into a second place drifts from the first, so the shared look
+names it once: `terminal` for a command's box, `tile` for a card in a grid,
+`tray` for a row of pills in a card, `icon` for a round action, `link` for a
+link in a card's words, and `dialog` for a modal. Two components draw them
+for every site: `picture-grid` (a gallery of cards, each a picture over a
+title, words and actions) and `modal` (a dialog).
+
+## Accessibility
+
+Every shared piece names itself to assistive technology, and a new one does
+the same.
+
+- A modal is the browser's `<dialog>`: Escape, its Close button and a click
+  on the dimmed page close it, the page behind it can't be reached, and focus
+  returns to what opened it.
+- A page starts with a skip link to its `main`, and each landmark has its own
+  name: the tabs, the tree (Pages) and the previous and next pages differ.
+- A link that opens a new tab says so to a screen reader, and a decorative
+  picture is hidden from it.
+- A change a person doesn't see, such as Copied after a copy or the count
+  after a filter, is a `role="status"` line.
+
 ## Change the Look
 
 Change a value or add a part in `look.ts` first, then spell it in `card.ts`,
 and run the package's tests. A website picks up the class. An app styled from
 the look picks up the value, with nothing of its own to change. Run `cd web/packages/site`, then `npm test`.
-
-<!-- docs-tree:start -->
-
-## Docs
-
-- [The Parts](#parts): A page sits in one column under the wordmark, the sunflower beside the name `local.link`
-- [Words](#words): Every interface writes in Geist, the websites' font, at three weights: regular for text, medium for buttons and badges, and semibold for headings
-- [One Look, Two Spellings](#one-look-two-spellings): The look's values live in `@link-web/site/look` (`web/packages/site/src/look.ts`), which imports nothing, so any app can read it
-- [Change the Look](#change-the-look): Change a value or add a part in `look.ts` first, then spell it in `card.ts`, and run the package's tests
-
-<!-- docs-tree:end -->

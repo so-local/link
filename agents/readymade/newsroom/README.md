@@ -2,7 +2,7 @@
 
 Newsroom is a readymade team of four agents that briefs you on the
 world from primary sources. You talk to the editor, and the editor
-publishes only what the fact-checker passed. The full guide is
+publishes every story the fact-checker passed. The full guide is
 [Newsroom](../../docs/agents/readymade/newsroom.md) in Local Link's docs.
 
 ## What Newsroom Comes With

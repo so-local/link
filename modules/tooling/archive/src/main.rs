@@ -7,8 +7,8 @@ use link_archive_module::cli::{
 };
 use link_archive_module::owners::Installed;
 use link_format::{
-    Command as Cmd, Done, Exit, Out, Path as Where, Prose, Question, Report, Sentence, Size, Table,
-    cmd, phrase, sentence,
+    Done, Exit, Out, Path as Where, Prose, Question, Report, Sentence, Size, Table, cmd, phrase,
+    sentence,
 };
 
 fn main() -> std::process::ExitCode {
@@ -31,11 +31,6 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
         Command::ArchiveExport(export) => export_things(out, &roots, &owners, export),
         Command::ArchiveImport(import) => import_archive(out, &roots, &owners, import),
     }
-}
-
-/// A command another program wrote, word by word.
-fn command_of(text: &str) -> Cmd {
-    Cmd::typed(text.split_whitespace().map(str::to_string))
 }
 
 fn today() -> String {
@@ -192,40 +187,5 @@ fn import_archive(
         link_archive::import(&import.path, roots, picks.as_deref(), owners, ask)
     }
     .map_err(|e| failed(sentence!("Nothing was imported."), e))?;
-    let mut done = Done::success(Sentence::adopt(&format!(
-        "Imported {}",
-        imported
-            .things
-            .iter()
-            .map(|t| t.name.as_str())
-            .collect::<Vec<_>>()
-            .join(", ")
-    )));
-    for thing in &imported.things {
-        for note in &thing.notes {
-            out.block(link_format::Note(Sentence::adopt(note)));
-        }
-        // A need its own start sets up, of a thing another brought along,
-        // is set up by the bringer's start.
-        let missing: Vec<_> = thing
-            .missing
-            .iter()
-            .filter(|need| !(thing.brought && need.setup == thing.next))
-            .collect();
-        if !missing.is_empty() {
-            let mut needs = Table::new(
-                ["It needs", "Set up with"],
-                sentence!("It needs nothing more."),
-            );
-            for need in missing {
-                needs.row([need.what.clone(), need.setup.clone()]);
-            }
-            out.block(needs);
-        }
-        // A thing another brought along starts with it, by its command.
-        if !thing.brought {
-            done.next.push(command_of(&thing.next), phrase!("start it"));
-        }
-    }
-    Ok(done)
+    Ok(link_archive_module::imported::show(out, &imported))
 }

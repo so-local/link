@@ -20,6 +20,14 @@ description = "The allowed-signers line of the key a dev build is signed with, w
 type = "string"
 description = "The allowed-signers line of the signer a prod build is signed with, which `lnk bundle` derives from the bundle's signer and a prod build reads as it's compiled, trusting it alone."
 
+[defines.LNK_DEV_ML_DSA]
+type = "string"
+description = "The ML-DSA-65 line (`ml-dsa-65 <key> <name>`) of the signer a dev build is signed with, which `lnk bundle create --build dev` derives from your signer and a dev build reads as it's compiled, refusing to compile without it."
+
+[defines.LNK_PROD_ML_DSA]
+type = "string"
+description = "The ML-DSA-65 line (`ml-dsa-65 <key> <name>`) of the signer a prod build is signed with, which `lnk bundle` derives from the bundle's signer and a prod build reads as it's compiled, requiring a release's ML-DSA signature by it."
+
 [[uses]]
 name = "LNK_EXE"
 access = ["read", "set"]

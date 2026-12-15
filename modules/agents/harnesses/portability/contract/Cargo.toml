@@ -42,7 +42,7 @@ workspace = true
 [dependencies.libc]
 workspace = true
 
-[dependencies.ring]
+[dependencies.aws-lc-rs]
 workspace = true
 
 [dependencies.tokio]

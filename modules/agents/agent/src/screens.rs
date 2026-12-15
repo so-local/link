@@ -117,6 +117,18 @@ pub fn runs_here(which: &str) -> bool {
     runs_on(which, cfg!(target_os = "linux"))
 }
 
+/// Whether the agent has screen `which` on this machine: defined for it
+/// (`defined`, its record there) and runnable here. A desktop a move
+/// brought to a Mac is kept for a Linux machine, and off here.
+pub fn on_here(which: &str, defined: bool) -> bool {
+    on(which, defined, cfg!(target_os = "linux"))
+}
+
+/// [`on_here`], on a machine that is Linux (`linux`), or one that isn't.
+fn on(which: &str, defined: bool, linux: bool) -> bool {
+    defined && runs_on(which, linux)
+}
+
 /// Whether screen `which` runs on a machine that is Linux (`linux`), or
 /// on one that isn't.
 fn runs_on(which: &str, linux: bool) -> bool {
@@ -742,6 +754,18 @@ mod tests {
         assert!(runs_on("browser", false));
         assert_eq!(runs_here("desktop"), cfg!(target_os = "linux"));
         assert!(runs_here("browser"));
+    }
+
+    /// A desktop's record a move brought to a Mac leaves it off there, as
+    /// `lnk agent tool list` says, and on on Linux: QA's moved-to-mac
+    /// listed it on. The browser is on wherever it's defined.
+    #[test]
+    fn a_desktop_defined_on_a_mac_is_off_there() {
+        assert!(!on("desktop", true, false));
+        assert!(on("desktop", true, true));
+        assert!(!on("desktop", false, true));
+        assert!(on("browser", true, false));
+        assert!(!on("browser", false, false));
     }
 
     /// A program the spec names is the one the browser is given, checked

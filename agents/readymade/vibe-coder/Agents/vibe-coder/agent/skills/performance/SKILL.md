@@ -7,7 +7,8 @@ description: Make code faster only after measuring: baseline, profile, change on
 
 1. **Define the goal.** What is slow, by how much, and what is fast
    enough (latency, throughput, memory, build time)? Without a number,
-   ask.
+   measure the baseline, set a target from it, say what you chose, and
+   go.
 2. **Measure a baseline** with a reproducible workload, in a release
    build, several runs, noting the machine's noise. Keep the command.
 3. **Profile; do not guess.** Find where the time or memory goes.

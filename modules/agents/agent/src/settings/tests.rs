@@ -135,3 +135,20 @@ fn a_model_named_by_no_one_is_shown_by_its_default_name() {
     agent.model.as_mut().unwrap().name = Some("an-explicit-id".into());
     assert_eq!(agent.model_shown(None).as_deref(), Some("an-explicit-id"));
 }
+
+/// Several agents here and none named is the person's question to
+/// answer, never Link's fault: a usage error with no issue offered, as
+/// Format's decisions say a refusal ends.
+#[test]
+fn several_agents_and_none_named_is_no_bug() {
+    if !own_config() {
+        return;
+    }
+    blank("cdo").save().unwrap();
+    blank("ceo").save().unwrap();
+    let err = Settings::here().unwrap_err();
+    let report = link_format::Report::from(err);
+    assert!(!report.is_bug(), "{}", report.headline);
+    assert_eq!(report.exit, link_format::Exit::Usage);
+    assert!(report.headline.to_string().contains("--agent <name>"));
+}

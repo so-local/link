@@ -269,6 +269,7 @@ pub(crate) fn bring_in(
             };
             return Err(
                 Report::error(sentence!("The migration of {} stopped.", &agent))
+                    .why(Sentence::adopt(&format!("{err:#}")))
                     .cause(err)
                     .next(again, "carry on")
                     .next(cmd!("lnk agent delete {}", &agent), "clear what it did"),

@@ -134,7 +134,7 @@ mod tests {
             return;
         }
         let home = link_test_kit::TempDir::new("run-handoff-exited-child");
-        let mut command = link_test_kit::env::command("/bin/true", &home);
+        let mut command = link_test_kit::env::command("/usr/bin/true", &home);
         let handoff = RunWith::default().hand_to(&mut command, 4).unwrap();
         assert!(command.spawn().unwrap().wait().unwrap().success());
         let error = handoff.send().unwrap_err();

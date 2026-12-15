@@ -407,7 +407,109 @@ discovery, including through user-owned package-manager links such as
 Homebrew's. The confinement carries that path into grant validation and
 wrapping, so changing the discovery link does not redirect the grant.
 An explicit path remains subject to the wall's refusal of non-root-owned
-links, as do file and folder grants.
+links, as do file and folder grants. The refusal names the real path, so
+a person can grant that path instead.
+
+#### Homebrew's Own Links
+
+Homebrew's links are trusted, though a non-root user owns them. Homebrew
+installs into a prefix the installing user owns: `/opt/homebrew` on Apple
+silicon, `/usr/local` on Intel Macs, and `/home/linuxbrew/.linuxbrew` on
+Linux. So `/opt/homebrew/bin/python3` is that user's link into the
+prefix's `Cellar`. Homebrew's Python is how most Mac users run Python, so
+`lnk sandbox wrap` runs it as named.
+
+#### What Counts as Homebrew's
+
+A link is Homebrew's when three things hold. The link lies inside a
+prefix where Homebrew's own library is installed. The user who installed
+that library owns the link. The link leads into the same prefix's
+`Cellar` or `opt`. The prefixes are listed in the wall's `homebrew.toml`.
+
+#### What Trusting Homebrew Costs
+
+Whoever can write Homebrew's prefix can repoint its links. That is the
+installing user, or any program running as that user. Such a program can
+point `python3` at a program of its choosing inside the `Cellar`, and
+`lnk sandbox wrap` then runs that program, confined by the sandbox's
+specification.
+
+#### What Trusting Homebrew Never Costs
+
+The sandbox still confines whatever runs. A repointed link runs a
+different program than the one meant, inside the same walls, and never
+escapes the sandbox. A sandboxed program can't repoint a link unless its
+specification grants a write of the prefix.
+
+#### What Stays Refused
+
+Every other link a non-root user owns stays refused. A link inside the
+prefix that leads out of it is refused. A link owned by someone other
+than Homebrew's installer is refused. A link elsewhere that leads into the
+`Cellar` is refused too, and its refusal names the real path to grant.
+
+#### Programs Found Beyond the Sandbox's Home
+
+Two grants run programs from folders a specification doesn't name one
+by one: a toolchain's folders in your own home, and the version folder
+of a framework named in `[commands]`.
+
+##### Toolchains in Your Own Home
+
+A toolchain's programs are found in your own home folder too, when the
+sandbox runs with a home of its own, as an agent's does. Your home is
+the one the system's user database names for your account, never one a
+variable gives. uv keeps its Pythons in `~/.local/share/uv/python` and
+links `python3` from `~/.local/bin`, and rustup keeps Rust in
+`~/.rustup`. Without this, an agent's sandbox can't start the Python
+you installed.
+
+##### What Your Home's Toolchains Cost
+
+Each toolchain folder found in your home is read and run, never
+written: `~/.local/bin` and uv's Pythons for `python`, for example. A
+sandbox therefore reads every program in those folders, your own
+scripts in `~/.local/bin` among them, and may run any of them. A program
+there runs inside the same walls as everything else in the sandbox, and
+reaches nothing the specification doesn't grant. Nothing else in your
+home is read: a folder is granted only when a toolchain declares it.
+
+##### Rust's Homes in Your Own Home
+
+Rust's programs found in your home are rustup's proxies, which find
+rustup's settings and toolchains through `RUSTUP_HOME`, and Cargo's home
+through `CARGO_HOME`. The sandbox sets both to the folders in the home
+where it found those programs, `~/.rustup` and `~/.cargo`, and writes
+neither. It reads `~/.rustup` whole, and of `~/.cargo` only its
+programs, downloaded crates and settings. Without this, the proxy finds
+no `.rustup` in the sandbox's own home and stops, so rust-analyzer and
+Cargo can't start.
+
+##### A Rust Installed Outside Your Home
+
+A Rust installed outside your home, as Rust's standalone installer puts
+it in `/usr/local`, keeps Cargo's home in `~/.cargo` all the same. The
+sandbox sets `CARGO_HOME` to it, read as above, so a crate's dependencies
+that `cargo fetch` downloaded there build in the sandbox, their proc
+macros and build scripts with them.
+
+##### What Rust's Homes Cost
+
+A sandbox granted the Rust toolchain reads your rustup settings, every
+installed toolchain, Cargo's downloaded crates and settings, and every
+program in `~/.cargo/bin`. It never reads the registry token that `cargo
+login` saves in `~/.cargo/credentials.toml` or `~/.cargo/credentials`. A
+build in the sandbox can't download a crate missing from Cargo's cache,
+and rustup can't install a toolchain or component there, since neither
+home is written.
+
+##### A Framework Named in `[commands]`
+
+A program named in `[commands] allow` that lives in a macOS framework,
+such as Homebrew's `python3`, runs its whole version folder
+(`<name>.framework/Versions/<version>/`), as a toolchain does, since
+Python can't start without `Python.app` beside it. Every program in that
+version may run. A path in `allow` is still that one program.
 
 ### Checking a sandbox
 

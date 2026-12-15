@@ -63,7 +63,7 @@ pub fn link_program(from: &Path, to: &Path) -> std::io::Result<()> {
 /// workspace, without the variables cargo sets for a test (its package's
 /// `CARGO_MANIFEST_DIR`, `CARGO_PKG_NAME`, ...). A build script that reads
 /// one reruns when it changes, so with them each test's build would
-/// recompile `ring` and everything above it, and the next `cargo test`
+/// recompile `aws-lc-sys` and everything above it, and the next `cargo test`
 /// would recompile it back.
 pub fn cargo() -> Command {
     link_component::cargo::for_test(link_secretive::process::command)

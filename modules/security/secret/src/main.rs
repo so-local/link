@@ -30,6 +30,26 @@ fn refused(headline: link_format::Sentence, err: anyhow::Error) -> Report {
         .next(cmd!("lnk secret list"), phrase!("see what is kept"))
 }
 
+/// `--to` names nothing here: what was typed, quoted, and where the
+/// workloads are listed. The agent journeys' grades read "That isn't a
+/// workload here." with only `lnk secret list` after it, which lists no
+/// workload.
+fn unknown_workload(to: &str, err: anyhow::Error) -> Report {
+    // An ID as typed, `<kind>:<name>`, quoted so an empty or spaced one
+    // shows. It names no one kind, and the refusal offers no issue, so
+    // it's text, not a name.
+    let typed = format!("\"{to}\"");
+    let report = failed(sentence!("{} isn't a workload here.", typed), err).exit(Exit::Usage);
+    match to.starts_with("agent:") {
+        true => report.next(cmd!("lnk agent list"), phrase!("see your agents' names")),
+        false => report,
+    }
+    .next(
+        cmd!("lnk secret list"),
+        phrase!("see where each secret is given"),
+    )
+}
+
 fn try_main(out: &mut Out) -> Result<Done, Report> {
     let command = cli::parse();
     match command {
@@ -40,7 +60,12 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
                     name: "secrets".into(),
                     about: "the secrets lnk secret keeps, and where each is granted".into(),
                     paths: vec![secrets::path(), link_secret::settings::path()?],
-                    secrets: Some(vec![secrets::path()]),
+                    // The keeper's store holds every user's secrets, sealed to
+                    // this machine's TPM: an image carries none of it.
+                    secrets: Some(vec![
+                        secrets::path(),
+                        link_files::layout::System::SecretStore.path(),
+                    ]),
                     keys: vec![secrets::KEYCHAIN.into()],
                     credentials: secrets::held(),
                     ..u::Part::default()
@@ -266,8 +291,7 @@ fn list(out: &mut Out, to: Option<String>) -> Result<Done, Report> {
     let mut listed =
         secrets::list().map_err(|err| failed(sentence!("The secrets can't be listed."), err))?;
     if let Some(to) = &to {
-        let here = secrets::grantee(to)
-            .map_err(|err| refused(sentence!("That isn't a workload here."), err))?;
+        let here = secrets::grantee(to).map_err(|err| unknown_workload(to, err))?;
         let of = here.service().clone();
         listed.retain(|l| l.to.iter().any(|g| g.principal == of));
     }

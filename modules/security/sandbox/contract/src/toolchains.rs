@@ -13,6 +13,8 @@ use std::sync::LazyLock;
 
 use serde::Deserialize;
 
+use crate::constants::{FRAMEWORK, FRAMEWORK_VERSIONS};
+
 pub use crate::spec::Toolchain;
 
 /// What the toolchains run, as declared.
@@ -38,6 +40,36 @@ pub struct Declared {
     /// identity, which their commits carry.
     #[serde(default)]
     pub identity: Option<Identity>,
+    /// Whether, on macOS, its programs are the developer tools' (Xcode's
+    /// or the Command Line Tools'), which `/usr/bin/git` and its like run
+    /// through xcrun: the sandbox reads and runs them, as `[commands]
+    /// developer_tools` grants.
+    #[serde(default)]
+    pub developer_tools: bool,
+    /// Variables its programs find their own homes by, each with its
+    /// folder in a home (`~/.rustup/`): set to that folder in the home its
+    /// programs were found in, where it's there, and what of it they read
+    /// granted, so a proxy found in the account's home (rustup's) runs from
+    /// the account's settings and toolchains, not the run's own home. Its
+    /// programs found outside every home (a Rust in `/usr/local`) find
+    /// theirs in `HOME`, as they do outside a sandbox: crates `cargo fetch`
+    /// downloaded there build in the sandbox.
+    #[serde(default)]
+    pub homes: BTreeMap<String, Home>,
+}
+
+/// A folder a toolchain's programs find their own home by, and what of
+/// it a sandbox reads.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Home {
+    /// The folder, in a home (`~/.cargo/`).
+    pub folder: String,
+    /// What in it is read, each relative (`bin/`, `config.toml`), those
+    /// there: never what holds a secret, such as the token `cargo login`
+    /// saves beside Cargo's settings. Left out, the folder whole.
+    #[serde(default)]
+    pub read: Option<Vec<String>>,
 }
 
 /// Settings of the owner's that a toolchain carries into its program's
@@ -200,7 +232,8 @@ pub struct Here {
     /// own name, and its toolchains in `~/.rustup/toolchains`.
     pub read: Vec<PathBuf>,
     /// Its [`Declared::identity`]'s variables, each set to the owner's
-    /// setting it names.
+    /// setting it names, and its [`Declared::homes`]' variables, each set
+    /// to its folder in the home its programs were found in.
     pub values: BTreeMap<String, String>,
 }
 
@@ -271,16 +304,45 @@ fn projects(write: &Path, beside: &str) -> Vec<PathBuf> {
     found
 }
 
+/// The version of the macOS framework bundle `program` is in
+/// (`<name>.framework/Versions/<version>/`), if it's in one.
+pub fn framework_version(program: &Path) -> Option<PathBuf> {
+    program
+        .ancestors()
+        .find(|at| {
+            let versions = at.parent();
+            versions.and_then(Path::file_name) == Some(OsStr::new(FRAMEWORK_VERSIONS))
+                && versions.and_then(Path::parent).and_then(Path::extension)
+                    == Some(OsStr::new(FRAMEWORK))
+        })
+        .map(Path::to_path_buf)
+}
+
 impl Declared {
-    /// What it lets run here, its folders' `~` being `home`.
-    pub fn here(&self, home: &Path, path: Option<&OsStr>, writes: &[PathBuf]) -> Here {
+    /// What it lets run here, its folders' `~` being each of `homes`:
+    /// `HOME`, the sandbox's own, and the account's, where the owner's
+    /// own tools are installed when an agent or a case runs with a home
+    /// of its own. A folder it finds in either is read, as the sandbox
+    /// reads nothing in a home it isn't given. Identity values are read
+    /// from the first.
+    pub fn here(&self, homes: &[&Path], path: Option<&OsStr>, writes: &[PathBuf]) -> Here {
+        let home = homes.first().copied().unwrap_or(Path::new("/"));
         let mut read: Vec<PathBuf> = Vec::new();
         let mut in_home = |dir: PathBuf| {
-            if dir.starts_with(home) && dir != home && !read.contains(&dir) {
+            if homes
+                .iter()
+                .any(|home| dir.starts_with(home) && dir != *home)
+                && !read.contains(&dir)
+            {
                 read.push(dir);
             }
         };
         let mut programs: Vec<PathBuf> = Vec::new();
+        // The first of `homes` a program is found in, by its place there.
+        let mut found_in: Option<usize> = None;
+        // Whether a program is found anywhere, a home or not.
+        let mut found_any = false;
+        let mut frameworks: Vec<PathBuf> = Vec::new();
         for name in &self.programs {
             let found = match path {
                 Some(path) => link_files::find_program(name, path).or_else(|| {
@@ -291,21 +353,43 @@ impl Declared {
             };
             let Some(found) = found else { continue };
             if let Some(dir) = found.parent().filter(|_| path.is_some()) {
+                found_any = true;
                 in_home(dir.to_path_buf());
+                if let Some(at) = homes.iter().position(|home| dir.starts_with(home)) {
+                    found_in = Some(found_in.map_or(at, |was| was.min(at)));
+                }
             }
             match path {
-                Some(_) => programs.extend(found.canonicalize().ok()),
+                Some(_) => {
+                    let real = found.canonicalize().ok();
+                    // A program in a macOS framework (Homebrew's or
+                    // python.org's Python) runs the rest of its version,
+                    // as `python3` runs its `Python.app`: that version
+                    // whole, read and run.
+                    if let Some(version) = real.as_deref().and_then(framework_version) {
+                        frameworks.push(version.clone());
+                        programs.push(version);
+                    }
+                    programs.extend(real);
+                }
                 None => programs.push(found),
             }
         }
         for folder in &self.folders {
-            let folder = match folder.strip_prefix("~/") {
-                Some(rest) => home.join(rest),
-                None => PathBuf::from(folder),
+            let folders: Vec<PathBuf> = match folder.strip_prefix("~/") {
+                Some(rest) => homes.iter().map(|home| home.join(rest)).collect(),
+                None => vec![PathBuf::from(folder)],
             };
-            if folder.is_dir() {
-                in_home(folder.clone());
-                programs.push(folder);
+            for folder in folders {
+                if folder.is_dir() && !programs.contains(&folder) {
+                    in_home(folder.clone());
+                    programs.push(folder);
+                }
+            }
+        }
+        for version in frameworks {
+            if !read.contains(&version) {
+                read.push(version);
             }
         }
         let mut builds: Vec<PathBuf> = Vec::new();
@@ -325,12 +409,42 @@ impl Declared {
                 }
             }
         }
-        let values = self
+        let mut values = self
             .identity
             .as_ref()
             .map_or_else(BTreeMap::new, |identity| {
                 identity.values(home, std::env::var_os("XDG_CONFIG_HOME").as_deref())
             });
+        for (name, declared) in &self.homes {
+            let Some(rest) = declared.folder.strip_prefix("~/") else {
+                continue;
+            };
+            // Programs found outside every home (a Rust in /usr/local) find
+            // their homes in `HOME`, the first, as they do outside a sandbox.
+            let at = found_in
+                .or(found_any.then_some(0))
+                .filter(|at| *at < homes.len());
+            let Some(folder) = at.map(|at| homes[at].join(rest.trim_end_matches('/'))) else {
+                continue;
+            };
+            if !folder.is_dir() {
+                continue;
+            }
+            let parts: Vec<PathBuf> = match &declared.read {
+                None => vec![folder.clone()],
+                Some(parts) => parts
+                    .iter()
+                    .map(|part| folder.join(part.trim_end_matches('/')))
+                    .filter(|part| part.exists())
+                    .collect(),
+            };
+            for part in parts {
+                if !read.contains(&part) {
+                    read.push(part);
+                }
+            }
+            values.insert(name.clone(), folder.display().to_string());
+        }
         Here {
             programs,
             builds,
@@ -342,344 +456,4 @@ impl Declared {
 }
 
 #[cfg(test)]
-mod tests {
-    use link_actions::value::Words;
-
-    /// The shell toolchain holds what an installer script runs for its
-    /// scratch folder (`mktemp`), a random name (`od` on `/dev/urandom`)
-    /// a download's checksum (`sha256sum`) and a folder it emptied
-    /// (`rmdir`).
-    #[test]
-    fn the_shell_runs_what_an_installer_script_runs() {
-        let shell = super::named(super::Toolchain::Shell);
-        for program in ["mktemp", "od", "sha256sum", "rmdir"] {
-            assert!(shell.programs.iter().any(|p| p == program), "{program}");
-        }
-    }
-
-    /// A toolchain that compiles to machine code, one that runs `ar`, runs
-    /// binutils whole, as its builds do: `ranlib` after `ar`, as make and
-    /// CMake run it, and the programs that read or trim what a build made.
-    #[test]
-    fn a_native_toolchain_runs_binutils_whole() {
-        let binutils = [
-            "as",
-            "ld",
-            "ar",
-            "ranlib",
-            "gcc-ar",
-            "gcc-nm",
-            "gcc-ranlib",
-            "nm",
-            "strip",
-            "objcopy",
-            "objdump",
-            "readelf",
-            "size",
-        ];
-        let native: Vec<_> = super::all()
-            .iter()
-            .filter(|(_, declared)| declared.programs.iter().any(|p| p == "ar"))
-            .collect();
-        assert!(native.len() >= 2, "rust and c run ar");
-        for (toolchain, declared) in native {
-            for program in binutils {
-                assert!(
-                    declared.programs.iter().any(|p| p == program),
-                    "{}: {program}",
-                    toolchain.word()
-                );
-            }
-        }
-    }
-
-    /// `toolchains.toml` has a table for each toolchain `types.toml`
-    /// declares, and none for a name it doesn't, so the two never drift;
-    /// and each declared toolchain says what it is.
-    #[test]
-    fn every_toolchain_has_one_table() {
-        let tables: toml::Table = toml::from_str(super::TOOLCHAINS).unwrap();
-        let declared: Vec<&str> = super::Toolchain::WORDS.iter().map(|(_, w)| *w).collect();
-        for key in tables.keys() {
-            assert!(declared.contains(&key.as_str()), "{key}: not in types.toml");
-        }
-        for word in &declared {
-            assert!(
-                tables.contains_key(*word),
-                "{word}: no table in toolchains.toml"
-            );
-        }
-        for toolchain in super::Toolchain::all() {
-            assert!(
-                toolchain.meaning().is_some_and(|m| !m.is_empty()),
-                "{}: what it is",
-                toolchain.word()
-            );
-        }
-        assert_eq!(super::all().len(), declared.len());
-    }
-
-    /// Each toolchain names programs by their plain names, folders as
-    /// absolute or home paths ending `/`, and builds as relative folders.
-    #[test]
-    fn every_toolchain_is_well_formed() {
-        assert!(!super::all().is_empty());
-        for (toolchain, declared) in super::all() {
-            let name = toolchain.word();
-            let toolchain = declared;
-            assert!(!toolchain.programs.is_empty(), "{name} names programs");
-            for program in &toolchain.programs {
-                assert!(
-                    !program.contains('/') && program != "*",
-                    "{name}: {program} is a name on PATH"
-                );
-            }
-            for folder in &toolchain.folders {
-                assert!(
-                    (folder.starts_with('/') || folder.starts_with("~/")) && folder.ends_with('/'),
-                    "{name}: {folder} is an absolute or home folder ending /"
-                );
-            }
-            for folder in &toolchain.installs {
-                assert!(
-                    folder.starts_with('/') && folder.ends_with('/'),
-                    "{name}: {folder} is an absolute folder ending /"
-                );
-            }
-            for build in &toolchain.builds {
-                let (folder, beside) = (&build.folder, &build.beside);
-                assert!(
-                    !folder.starts_with('/') && !folder.contains("..") && folder.ends_with('/'),
-                    "{name}: {folder} is a relative folder ending /"
-                );
-                assert!(
-                    !beside.is_empty() && !beside.contains('/'),
-                    "{name}: {beside} is a file's name"
-                );
-                for (variable, inside) in &build.variables {
-                    assert!(
-                        !variable.is_empty()
-                            && variable
-                                .chars()
-                                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'),
-                        "{name}: {variable} is a variable's name"
-                    );
-                    assert!(
-                        !inside.starts_with('/') && !inside.contains("..") && inside.ends_with('/'),
-                        "{name}: {inside} is a relative folder ending /"
-                    );
-                }
-            }
-        }
-    }
-
-    /// Git's identity, and only it, comes from the owner's own files: the
-    /// home folder's winning over `$XDG_CONFIG_HOME`'s, as git reads
-    /// them, and a credential helper beside it never read.
-    #[test]
-    fn git_carries_the_owners_identity_and_nothing_else() {
-        let home = link_test_kit::TempDir::new("git-identity");
-        let config = home.join("elsewhere");
-        std::fs::create_dir_all(config.join("git")).unwrap();
-        std::fs::write(
-            config.join("git/config"),
-            "[user]\n\tname = Old Name\n\temail = old@example.com\n",
-        )
-        .unwrap();
-        std::fs::write(
-            home.join(".gitconfig"),
-            "[credential]\n\thelper = store\n[user \"x\"]\n\tname = Other\n\
-             [User]\n\tName = \"Sam Owner\" # who\n[core]\n\teditor = vi\n",
-        )
-        .unwrap();
-        let git = super::named(super::Toolchain::Git)
-            .identity
-            .as_ref()
-            .unwrap();
-        let mut keys: Vec<&str> = git.keys.keys().map(String::as_str).collect();
-        keys.sort();
-        assert_eq!(keys, ["user.email", "user.name"]);
-        let values = git.values(&home, Some(config.as_os_str()));
-        assert_eq!(values["GIT_AUTHOR_NAME"], "Sam Owner");
-        assert_eq!(values["GIT_COMMITTER_NAME"], "Sam Owner");
-        assert_eq!(values["GIT_AUTHOR_EMAIL"], "old@example.com");
-        assert_eq!(values.len(), 4, "{values:?}");
-        assert!(git.values(&home.join("none"), None).is_empty());
-    }
-
-    /// A toolchain the sandbox doesn't declare is refused as the spec is
-    /// read, by its name, with those there are.
-    #[test]
-    fn an_unknown_toolchain_names_those_there_are() {
-        let error = toml::from_str::<crate::spec::Commands>("toolchains = [\"cobol\"]")
-            .unwrap_err()
-            .to_string();
-        assert!(
-            error.contains("cobol") && error.contains("rust") && error.contains("node"),
-            "{error}"
-        );
-    }
-
-    /// A build folder is in each folder written that holds its project
-    /// file, and nowhere else; a program this machine lacks is left out.
-    #[test]
-    fn a_toolchain_here_is_what_this_machine_has() {
-        let root = link_test_kit::TempDir::new("toolchain");
-        let (project, other) = (root.join("project"), root.join("other"));
-        std::fs::create_dir_all(&project).unwrap();
-        std::fs::create_dir_all(&other).unwrap();
-        std::fs::write(project.join("Cargo.toml"), "").unwrap();
-        let toolchain = super::Declared {
-            identity: None,
-            installs: vec![],
-            programs: vec!["sh".into(), "no-such-program-here".into()],
-            folders: vec!["/".into(), "/no/such/folder/".into()],
-            builds: vec![super::Build {
-                folder: "target/".into(),
-                beside: "Cargo.toml".into(),
-                variables: Default::default(),
-            }],
-        };
-        let here = toolchain.here(
-            std::path::Path::new("/home/x"),
-            Some(std::ffi::OsStr::new("/usr/bin:/bin")),
-            &[project.clone(), other],
-        );
-        assert_eq!(here.programs.len(), 2, "{here:?}");
-        assert_eq!(here.programs[1], std::path::PathBuf::from("/"));
-        assert_eq!(here.builds, [project.join("target/")]);
-        assert!(here.read.is_empty(), "nothing here is in /home/x: {here:?}");
-    }
-
-    /// A toolchain installed in the home folder, as rustup installs Rust,
-    /// is read where it is: the folder `PATH` finds its proxy in, which
-    /// runs the toolchain by the name it's linked as, and its toolchains'
-    /// folder. Only the resolved program runs.
-    #[cfg(unix)]
-    #[test]
-    fn a_toolchain_in_the_home_folder_is_read_where_it_is() {
-        let home = link_test_kit::TempDir::new("toolchain-home");
-        let bin = home.join(".cargo/bin");
-        let toolchains = home.join(".rustup/toolchains");
-        std::fs::create_dir_all(&bin).unwrap();
-        std::fs::create_dir_all(&toolchains).unwrap();
-        link_test_kit::write_program(&bin.join("rustup"), "#!/bin/sh\n").unwrap();
-        std::os::unix::fs::symlink("rustup", bin.join("cargo")).unwrap();
-        let toolchain = super::Declared {
-            identity: None,
-            installs: vec![],
-            programs: vec!["cargo".into(), "sh".into()],
-            folders: vec!["~/.rustup/toolchains/".into()],
-            builds: vec![],
-        };
-        let path = std::env::join_paths([bin.clone(), "/usr/bin".into(), "/bin".into()]).unwrap();
-        let here = toolchain.here(&home, Some(&path), &[]);
-        assert_eq!(here.read, [bin.clone(), toolchains.clone()], "{here:?}");
-        assert_eq!(
-            here.programs[0],
-            bin.join("rustup").canonicalize().unwrap(),
-            "{here:?}"
-        );
-        assert!(here.programs.contains(&toolchains), "{here:?}");
-    }
-
-    /// A project in a folder of the folder written, as an agent writing
-    /// its whole Home keeps one (`ledger/Cargo.toml`), has its build
-    /// folder, so the tests it builds run; a workspace's members are its
-    /// own, and a hidden folder's or a build folder's project is no
-    /// project, nor one deeper than the depth looked to.
-    #[test]
-    fn a_project_below_the_folder_written_has_its_build() {
-        let home = link_test_kit::TempDir::new("toolchain-nested");
-        for folder in [
-            "ledger/src",
-            "work/books/members/one",
-            ".hidden/app",
-            "ledger/target/debug/other",
-            "a/b/c/d/deep",
-        ] {
-            std::fs::create_dir_all(home.join(folder)).unwrap();
-        }
-        for file in [
-            "ledger/Cargo.toml",
-            "work/books/Cargo.toml",
-            "work/books/members/one/Cargo.toml",
-            ".hidden/app/Cargo.toml",
-            "ledger/target/debug/other/Cargo.toml",
-            "a/b/c/d/deep/Cargo.toml",
-        ] {
-            std::fs::write(home.join(file), "").unwrap();
-        }
-        let rust = super::named(super::Toolchain::Rust);
-        let here = rust.here(std::path::Path::new("/home/x"), None, &[home.to_path_buf()]);
-        assert_eq!(
-            here.builds,
-            [home.join("ledger/target/"), home.join("work/books/target/")]
-        );
-    }
-
-    /// A program a `PATH` lacks is found where its toolchain's standard
-    /// install puts it, and that folder is what a sandbox adds to its
-    /// `PATH`; an install this machine lacks adds nothing.
-    #[cfg(unix)]
-    #[test]
-    fn a_program_is_found_where_its_toolchain_installs_it() {
-        let root = link_test_kit::TempDir::new("toolchain-installs");
-        let bin = root.join("go/bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        link_test_kit::write_program(&bin.join("go"), "#!/bin/sh\n").unwrap();
-        let toolchain = super::Declared {
-            identity: None,
-            installs: vec![format!("{}/", bin.display()), "/no/such/install/".into()],
-            programs: vec!["go".into()],
-            folders: vec![],
-            builds: vec![],
-        };
-        // A `PATH` of an empty folder of its own: a machine's `/usr/bin`
-        // may hold the program (a CI runner links its Go there).
-        let empty = root.join("empty");
-        std::fs::create_dir_all(&empty).unwrap();
-        let here = toolchain.here(
-            std::path::Path::new("/home/x"),
-            Some(empty.as_os_str()),
-            &[],
-        );
-        assert_eq!(here.programs, [bin.join("go").canonicalize().unwrap()]);
-        let go = super::named(super::Toolchain::Go);
-        assert!(go.installs.iter().any(|i| i == "/usr/local/go/bin/"));
-        let found = super::installs(&[super::Toolchain::Go, super::Toolchain::Go]);
-        let mut unique = found.clone();
-        unique.dedup();
-        assert_eq!(found, unique);
-        assert!(found.iter().all(|f| f.is_dir()));
-    }
-
-    /// Go keeps no build folder: a Go project's scratch, where `go test`
-    /// links the test it runs, is pointed into a build folder beside its
-    /// `go.mod` (`GOTMPDIR`), which the sandbox runs programs from, never
-    /// `/tmp`; the first project found sets it, and a folder holding no Go
-    /// project sets nothing.
-    #[test]
-    fn a_go_project_keeps_its_scratch_in_its_build_folder() {
-        let root = link_test_kit::TempDir::new("toolchain-go");
-        let (first, second, other) = (root.join("a/words"), root.join("b/count"), root.join("c"));
-        for folder in [&first, &second, &other] {
-            std::fs::create_dir_all(folder).unwrap();
-        }
-        std::fs::write(first.join("go.mod"), "module words\n").unwrap();
-        std::fs::write(second.join("go.mod"), "module count\n").unwrap();
-        let go = super::named(super::Toolchain::Go);
-        let here = go.here(std::path::Path::new("/home/x"), None, &[root.to_path_buf()]);
-        assert_eq!(
-            here.builds,
-            [first.join(".go-build/"), second.join(".go-build/")]
-        );
-        let scratch = here.variables.get("GOTMPDIR").expect("GOTMPDIR is set");
-        assert!(scratch.starts_with(&here.builds[0]), "{scratch:?}");
-        let none = go.here(std::path::Path::new("/home/x"), None, &[other]);
-        assert!(
-            none.builds.is_empty() && none.variables.is_empty(),
-            "{none:?}"
-        );
-    }
-}
+mod tests;

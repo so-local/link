@@ -126,7 +126,7 @@ fail = ["box.box.forward", "box.box.start", "box.box.delete", "box.box.list", "c
 [actions."box.box.forward".args]
 name = { type = "string", description = "The box (`lnk box list`)", required = true, x-link-cli = { position = 1 } }
 port = { type = "integer", minimum = 0, maximum = 65535, description = "The port on the box's loopback" }
-socket = { type = "string", description = "A Unix socket instead, at this path in the box's home folder: only its user reaches it, and no SSH setting opens it to the network", x-link-cli = { conflicts = ["port"] } }
+socket = { type = "string", description = "A Unix socket instead, at this path in the box's runtime folder, which it says: only its user reaches it, and no SSH setting opens it to the network", x-link-cli = { conflicts = ["port"] } }
 
 [actions."box.box.forward".args.proxy-port]
 type = "integer"

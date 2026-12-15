@@ -96,6 +96,10 @@ module that supplied it to remove that connection.
 
 `connect` takes any kind whose adapter, `lnk-<kind>`, Link finds, with the adapter's own settings given as `--setting`. An adapter may say an account it connects is one machine rather than a cloud that makes machines: such an account is named with `--on`, bills no one and has no zones. A name a cloud goes by, its kind or its kind without `-cloud`, belongs to that cloud's own account, and an account of another kind never takes it.
 
+#### Account Names Given as a Kind
+
+A kind with no adapter, most often an account's name given where the kind goes, is refused with the command that connects an account by that name, `lnk cloud connect aws --name <name>`.
+
 ## Show an Account
 
 `lnk cloud show` shows one account's kind, place and the identity it signs in as, and never its secrets.
@@ -115,9 +119,11 @@ lnk cloud disconnect aws-work
 
 ### What Waits for It
 
-Its boxes and buckets wait until you connect it again, and `lnk storage
-disconnect` forgets its buckets. An access key keeps working until you
-delete it in the cloud's console.
+Its boxes and buckets wait until you connect it again by its own name,
+`lnk cloud connect aws --name aws-work`, which the disconnect prints as
+its next step: a bare `lnk cloud connect aws` connects an account called
+`aws`. [`lnk storage disconnect`](../../../../../storage/storage/docs/services/storage/guide.md#disconnect-or-delete-a-cloud) forgets its buckets. An access key keeps
+working until you delete it in the cloud's console.
 
 ## How It Runs
 

@@ -16,6 +16,7 @@ fn tool(name: &str, caps: Caps) -> (link_test_kit::TempDir, Tool) {
             address: None,
             floor: link_connection_contract::access::Standing::Owner,
             connections: Vec::new(),
+            wait: std::time::Duration::ZERO,
         },
     )
 }

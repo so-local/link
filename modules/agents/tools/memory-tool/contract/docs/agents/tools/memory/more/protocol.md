@@ -208,8 +208,9 @@ ranks its searches by meaning; `<agents>` may then be left out.
 
 ### Its agents changing
 
-A change to the agents served names a new socket, and the old service
-ends after its last session.
+A change to the agents served names a new socket. Each session moves
+to the new service at its next message, and the old service ends once
+its last session has moved on, so an owner's agents share one service.
 
 ## A session's first line
 

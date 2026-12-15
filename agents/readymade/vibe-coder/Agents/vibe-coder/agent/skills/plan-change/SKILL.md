@@ -25,9 +25,10 @@ language, with commands and idioms from the matching language skill.
 - **Choices:** explain material tradeoffs and compatibility constraints.
   Separate facts found in the repository from assumptions to confirm.
 - **Open questions:** anything the task leaves unclear. If the answer
-  changes the design, ask before building.
+  changes a public interface or a data format, ask before building;
+  otherwise choose, say what you chose, and build.
 
 Keep the plan to what was asked. If the task is trivial, a two-line plan
-is right. If it is large, split it into separate commits, and offer the
-split before starting. Something larger you notice goes in your report as
+is right. If it is large, split it into separate commits and start with the
+first. Something larger you notice goes in your report as
 a suggestion, not in the change.

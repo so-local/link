@@ -44,9 +44,9 @@ pub fn now() -> u64 {
 /// A new ID of 128 random bits, as 32 lowercase hex digits: a signature's,
 /// a token's or a credential's `jti`.
 pub fn jti() -> String {
-    use ring::rand::SecureRandom;
+    use aws_lc_rs::rand::SecureRandom;
     let mut bytes = [0u8; 16];
-    ring::rand::SystemRandom::new()
+    aws_lc_rs::rand::SystemRandom::new()
         .fill(&mut bytes)
         .expect("the system's random source");
     link_digest::hex(&bytes)

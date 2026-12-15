@@ -130,9 +130,11 @@ box's `sudo`, which asks nothing.
 
 An ordinary box keeps trusted controllers and proxies under its owner,
 while each sandboxed agent runs as a fresh locked Linux user. Agents are
-sandboxed by default. An owner may explicitly use `lnk agent start
---no-sandbox`; then the box remains the outer isolation boundary and the
-harness runs with the rights of that agent's box user. A trusted
+sandboxed by default. A box user other than the controller may
+explicitly use `lnk agent start --no-sandbox`; then the box remains the
+outer isolation boundary and the harness runs with the rights of that
+agent's box user. The controller is refused: it holds `sudo`, so an
+unsandboxed agent would run with `sudo`'s rights. A trusted
 `unsandboxed = false` in the box user's `agents.toml` refuses that choice.
 
 ### A fresh user
@@ -148,8 +150,10 @@ private files outside its grants.
 
 The launcher makes a private mount namespace and clones the granted
 state with kernel identity mappings. Controller-owned inodes appear as
-the worker's there; new `0600` files remain controller-owned
-underneath. Replacement, backup and moves can therefore read private
+the worker's there, root's stay root's, as they are outside, and new
+`0600` files remain controller-owned underneath. A program that trusts a
+folder only when it's root's, as X trusts `/tmp/.X11-unix` for its
+sockets, trusts it in a worker too. Replacement, backup and moves can therefore read private
 state without recursive ownership changes or lasting ACL grants.
 
 ### What it can't see

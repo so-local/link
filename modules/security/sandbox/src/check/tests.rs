@@ -461,3 +461,33 @@ fn a_planted_git_is_never_put_back() {
     super::run::put_back_git(&moved, 7, true);
     assert!(moved.join(".git").is_dir());
 }
+
+/// The probes that run this program inside say its command as its command
+/// line reads it (`lnk-sandbox lookup`, never `lnk-sandbox sandbox lookup`):
+/// a line it refuses fails before it tries anything, so an allowed service
+/// reads as broken and a blocked way as blocked though nothing was tried.
+/// QA: `service-lookups` on a Mac, each allowed lookup "allowed, but it
+/// didn't work here".
+#[test]
+fn the_probes_that_run_this_program_say_its_command() {
+    for (script, arg) in [
+        (super::scripts::LOOKUP, "com.apple.logd"),
+        (super::scripts::TRY_EXEC, "ldso"),
+    ] {
+        // Each optional `${VAR:+--flag "$VAR"}` left out, as when unset.
+        let words: Vec<String> = script
+            .split_whitespace()
+            .filter(|word| *word != "\\" && !word.starts_with("${") && !word.ends_with('}'))
+            .map(|word| match word {
+                r#""$LNK_PROBE_SANDBOX""# => "lnk-sandbox".to_string(),
+                r#""$LNK_PROBE_ARG""# => arg.to_string(),
+                r#""$LNK_PROBE_PAYLOAD""# => "/bin/true".to_string(),
+                other => other.to_string(),
+            })
+            .collect();
+        assert!(
+            crate::cli::parse_from(words.iter().map(Into::into)).is_ok(),
+            "{words:?}"
+        );
+    }
+}

@@ -14,6 +14,9 @@ pub enum Dependencies {
     Broken(String),
 }
 const JOBS_CONTROL: &str = "jobs-control.lock";
+/// The folder of the messages to teammates whose calls wait for their
+/// answers ([`Store::await_answer`]).
+const AWAITED: &str = "awaited";
 
 /// The store: the agent's jobs, kept by a [`JobStore`] (a folder of the
 /// agent's, [`store::Stored`], unless the machine gives another), and a
@@ -121,6 +124,26 @@ impl Store {
     pub fn with_interaction_agent(mut self, agent: Option<String>) -> Self {
         self.interaction_agent = agent;
         self
+    }
+
+    /// Marks message `id` to a teammate as awaited: its call waits for
+    /// the answer and gives it back, so the runner sends it back as no
+    /// message of its own. A mark of this machine's, beside the jobs.
+    pub(crate) fn await_answer(&self, id: &str) -> anyhow::Result<()> {
+        link_machine::machine::check_id(id)?;
+        let dir = self.dir.join(AWAITED);
+        link_files::create_private_dir(&dir)
+            .with_context(|| format!("creating {}", dir.display()))?;
+        std::fs::write(dir.join(id), b"")
+            .with_context(|| format!("marking {id} awaited in {}", dir.display()))
+    }
+
+    /// Takes message `id`'s awaited mark: true for the one of the call
+    /// and the runner that took it first, so exactly one says what came
+    /// of it, the call by giving it back, the runner by sending it back.
+    pub(crate) fn take_awaited(&self, id: &str) -> bool {
+        link_machine::machine::check_id(id).is_ok()
+            && std::fs::remove_file(self.dir.join(AWAITED).join(id)).is_ok()
     }
 
     /// Job `id`, waiting, if it's there.

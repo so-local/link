@@ -328,6 +328,9 @@ Markdown and Rust lengths, layers, and what a `docs/` folder holds.
   ignoring backticks, and says anything more before the link, as
   "Agents:". Prose keeps its own words, as do links to a heading, code,
   a navigation outline, and a generated inventory's entries.
+- A heading is a link whole or not at all (`heading-links`): no heading
+  links only part of itself, none holds a symbol (a non-ASCII character that is no letter, number or basic punctuation, such as a chevron, an arrow or an emoji), and a Docs list opens
+  only nested pages, never a heading of its own page.
 - A plural page lists its kinds up front (`plural-lists`): a page that
   describes the kinds of a thing, such as Tools or Harnesses, links
   each kind's page in a list right under its opening paragraph.
@@ -392,7 +395,9 @@ Markdown and Rust lengths, layers, and what a `docs/` folder holds.
   file joins it.
 - Only `link-format` prints (`output`): code `lnk` runs writes blocks
   to its `Out`, never `println!`, `eprintln!`, `print!`, an ANSI escape
-  or a backtick in a string. A file in `large-files.toml`'s `[output]`,
+  or a backtick in a string. A stream reached by its file counts by its
+  whole path, so `/dev/tty` is a site and `/dev/ttys000`, another
+  device, isn't. A file in `large-files.toml`'s `[output]`,
   with its print sites, may shrink, never grow, and none joins it.
 - Each group folder is a layer (`layers`): its `layer.toml` lists every
   group folder it is built on, with no cycle, and a crate depends on,

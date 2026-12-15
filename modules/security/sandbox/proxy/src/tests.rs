@@ -88,7 +88,7 @@ async fn through(rules: Filter, request: &str) -> String {
 
 /// The ClientHello a TLS client sends first, asking for `name`.
 fn client_hello(name: &str) -> Vec<u8> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let config = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .unwrap()

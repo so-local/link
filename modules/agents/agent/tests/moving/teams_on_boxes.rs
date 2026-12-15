@@ -480,3 +480,109 @@ fn a_second_move_of_a_team_waits_for_the_first() {
     held.unlock().unwrap();
     answers_here_alone(&world);
 }
+
+/// `lnk agent team move company --here` for a team kept here once
+/// answered "no team of that name here or in a cloud" (the Executive
+/// Suite chain's transcript): the move asked only the clouds that host
+/// teams. A team here already is a usage refusal, saying so, that ends
+/// on a Next, and nothing of it changes.
+#[test]
+fn a_team_here_already_is_refused_moving_here() {
+    let world = World::new("team-here-already");
+    company_here(&world);
+    let refused = world.lnk_agent(&["team", "move", "company", "--here", "--no-start"]);
+    let said = text(&refused);
+    assert_eq!(refused.status.code(), Some(2), "{said}");
+    assert!(said.contains("Team company is here already."), "{said}");
+    assert!(!said.contains("no team of that name"), "{said}");
+    assert!(
+        said.contains("lnk agent team move company --on <box>"),
+        "{said}"
+    );
+    assert!(!said.contains("lnk issue create"), "{said}");
+    answers_here_alone(&world);
+}
+
+/// A team's move reads as one: a counted step for the box, one for the
+/// team's copy and one for each member, then one result naming where
+/// the team is and every member, and its Nexts; back here, the same,
+/// ending on a Next too. No member's own lines, copies or Nexts show.
+#[test]
+fn a_team_move_reads_as_one() {
+    let world = World::new("team-box-reads");
+    company_here(&world);
+    let went = world.lnk_agent(&["team", "move", "company", "--on", "b1", "--no-start"]);
+    let said = ok(&went);
+    for (at, step) in [
+        "Getting box b1 ready for team company",
+        "Copying team company to your box b1",
+        "Moving main",
+        "Moving cfo",
+        "Moving cmo",
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert!(
+            said.contains(&format!("[{}/5] {step}", at + 1)),
+            "{step}: {said}"
+        );
+    }
+    let stdout = String::from_utf8_lossy(&went.stdout);
+    assert!(
+        stdout.contains("Moved team company to box b1, every member answering there."),
+        "{stdout}"
+    );
+    assert!(stdout.contains("Members"), "{stdout}");
+    assert!(!said.contains("Copied "), "{said}");
+    assert!(!said.contains("Copying main's files"), "{said}");
+    assert!(
+        said.contains("lnk agent team move company --here"),
+        "{said}"
+    );
+    assert_eq!(said.matches("Next").count(), 1, "{said}");
+    let back = world.lnk_agent(&["team", "move", "company", "--here", "--no-start"]);
+    let said = ok(&back);
+    assert!(
+        said.contains("[1/4] Copying team company to this computer"),
+        "{said}"
+    );
+    assert!(said.contains("[4/4] Moving cmo"), "{said}");
+    assert!(
+        said.contains("Moved team company back to this computer"),
+        "{said}"
+    );
+    assert!(
+        said.contains("lnk agent team move company --on b1"),
+        "{said}"
+    );
+    assert_eq!(said.matches("Next").count(), 1, "{said}");
+}
+
+/// A team's file that the box writes again (its folder named by a path
+/// only this computer reads) keeps its members in the order the team
+/// gave them, the lead first, never sorted, there and back.
+#[test]
+fn a_moved_team_keeps_its_members_in_order() {
+    let world = World::new("team-box-order");
+    company_here(&world);
+    let ordered = format!(
+        "schema = 1\nid = \"{TEAM}\"\nname = \"company\"\nlead = \"ceo\"\n\
+         [files]\nshared = \"{}\"\n\
+         [member.ceo]\nid = \"{ID}\"\n\
+         [member.cmo]\nid = \"{CMO}\"\n\
+         [member.cfo]\nid = \"{CFO}\"\n",
+        shared(&world.here).display()
+    );
+    write(&team_file(&world.here), &ordered);
+    let in_order = |text: &str| {
+        let at = |member: &str| text.find(&format!("[member.{member}]")).unwrap();
+        at("ceo") < at("cmo") && at("cmo") < at("cfo")
+    };
+    ok(&world.lnk_agent(&["team", "move", "company", "--on", "b1", "--no-start"]));
+    let there = std::fs::read_to_string(team_file(&world.there)).unwrap();
+    assert!(in_order(&there), "{there}");
+    ok(&world.lnk_agent(&["team", "move", "company", "--here", "--no-start"]));
+    let back = std::fs::read_to_string(team_file(&world.here)).unwrap();
+    assert!(in_order(&back), "{back}");
+}

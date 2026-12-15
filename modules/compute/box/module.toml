@@ -7,8 +7,12 @@
 "schema" = 1
 # What leads into the module from `lnk up`.
 next = ["box.box.create", "box.box.list", "box.box.ssh"]
-"requires" = [{ "dependency" = "cloud" }]
-recommends = [{ dependency = "agent" }]
+"requires" = [
+  { dependency = "cloud", why = "A box is a machine in one of your cloud accounts, which the cloud module connects." },
+]
+recommends = [
+  { dependency = "agent", why = "An agent can work on a box, away from this computer." },
+]
 ["module"]
 id = "box"
 "kind" = "module"
@@ -58,6 +62,7 @@ id = "bundle"
 "group" = "boxes"
 "default" = true
 "next" = "lnk box create"
+"why" = "create your first box"
 
 ["documentation"]
 "topic" = "services/boxes"

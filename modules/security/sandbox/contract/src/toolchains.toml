@@ -20,8 +20,18 @@
 # that the sandboxed program's environment points at: Go's own scratch
 # (`GOTMPDIR`), where `go test` links the test it runs, would otherwise be
 # in `/tmp`, which runs nothing. The first project found sets each one.
-# Its `identity`, where it has one, is what it carries of the owner's own
+# Its `developer_tools`, `true` where its programs on a Mac are the
+# developer tools' (`/usr/bin/git`, `python3` and `cc` run Xcode's or the
+# Command Line Tools' through xcrun), grants them as `[commands]
+# developer_tools` does. Its `identity`, where it has one, is what it carries of the owner's own
 # settings into the sandboxed program's environment, by name, and only that.
+# Its `homes`, where it has them, are variables its programs find their own
+# homes by, each set to its folder in the home its programs were found in,
+# where that folder is, and of it what its `read` names (the folder whole
+# where it names nothing): rustup's proxy in the account's
+# home runs from the account's `~/.rustup`, though the run has a home of its
+# own. Programs found outside every home (a Rust in /usr/local) find their
+# homes in `HOME`, the first, as they do outside a sandbox.
 
 [shell]
 installs = []
@@ -32,6 +42,10 @@ programs = [
   "curl", "true", "false", "echo", "printf", "test", "chmod", "ln",
   "readlink", "realpath", "pwd", "sleep", "id", "uname", "tar", "gzip", "seq", "stat",
   "mktemp", "od", "sha256sum", "rmdir",
+  "wget", "unzip", "zip", "bzip2", "xz", "zcat", "which", "file", "less", "tree", "cmp", "comm",
+  "paste", "join", "split", "tac", "rev", "nl", "fold", "column", "expr", "bc", "md5sum",
+  "sha1sum", "sha512sum", "cksum", "base64", "xxd", "hexdump", "du", "df", "timeout", "nproc",
+  "whoami", "hostname", "yes", "install", "patch", "egrep", "fgrep", "printenv", "nohup",
 ]
 folders = []
 builds = []
@@ -41,6 +55,7 @@ installs = []
 programs = ["git", "ssh"]
 folders = ["/usr/lib/git-core/", "/usr/libexec/git-core/"]
 builds = []
+developer_tools = true
 # The owner's own identity, which their commits carry, and nothing else of
 # their git settings: each of `keys` read from `files` in git's own order,
 # a later file's winning, and each variable it names set to it in the
@@ -65,6 +80,13 @@ programs = [
 # its own linker and helpers in lib/rustlib.
 folders = ["~/.rustup/toolchains/", "/usr/local/lib/rustlib/", "/usr/lib/rustlib/", "/usr/lib/gcc/", "/usr/libexec/gcc/"]
 builds = [{ folder = "target/", beside = "Cargo.toml" }]
+# Where rustup keeps its settings and toolchains, and Cargo its programs,
+# downloaded crates and settings, as rustup's proxies find them: those in
+# the home its programs were found in, read only. Of Cargo's home, never
+# the registry token `cargo login` saves (credentials.toml, or credentials).
+homes.RUSTUP_HOME = { folder = "~/.rustup/" }
+homes.CARGO_HOME = { folder = "~/.cargo/", read = ["bin/", "registry/", "git/", "config.toml", "config"] }
+developer_tools = true
 
 [node]
 installs = []
@@ -80,6 +102,7 @@ programs = [
 ]
 folders = ["~/.local/share/uv/python/"]
 builds = [{ folder = ".venv/", beside = "pyproject.toml" }, { folder = ".venv/", beside = "requirements.txt" }]
+developer_tools = true
 
 [go]
 installs = ["/usr/local/go/bin/", "/usr/lib/go/bin/"]
@@ -101,6 +124,7 @@ programs = [
 ]
 folders = ["/usr/lib/gcc/", "/usr/libexec/gcc/"]
 builds = [{ folder = "build/", beside = "CMakeLists.txt" }, { folder = "build/", beside = "Makefile" }]
+developer_tools = true
 
 [desktop]
 installs = []

@@ -41,7 +41,7 @@ and nothing builds one that takes anyone.
 
 The secret or its HMAC (at most eight listed signatures read, each 32
 bytes, against one HMAC per secret), which is
-the Secretive library's HMAC, on `ring`, the one HMAC and the one hex
+the Secretive library's HMAC, on `aws-lc-rs`, the one HMAC and the one hex
 decoder for a signature in every workspace (a repository check holds
 this; an OpenSSH `known_hosts`
 line's HMAC-SHA1, matched by [`lnk box`](../../../../compute/box/docs/services/boxes/README.md#boxes), is no signature).

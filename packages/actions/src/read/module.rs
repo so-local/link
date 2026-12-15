@@ -65,6 +65,10 @@ impl Dependency {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Recommend {
     pub dependency: String,
+    /// Why it goes with the module, which `lnk up` reads from
+    /// `link-component`'s declaration.
+    #[serde(default, rename = "why")]
+    _why: Option<String>,
 }
 
 pub(crate) struct File {

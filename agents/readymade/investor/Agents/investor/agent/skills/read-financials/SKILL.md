@@ -18,7 +18,9 @@ description: Read a company's financials, its growth, margins, cash, debt, and v
    to free cash flow, and a discounted cash flow with the growth and
    discount rate written down. Show what each changes the answer to.
 4. Write `reports/<date>-<symbol>-financials.md`: what's strong, what's
-   weak, what changed, and the filings each number came from.
+   weak, what changed, what you think it's worth on the three
+   valuations, whether today's price is a buy, hold or sell and why, and
+   the filings each number came from.
 
 ## An Annual Report PDF
 

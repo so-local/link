@@ -70,6 +70,31 @@ fn named(call: &str) -> String {
         .join(" ")
 }
 
+/// Requires every module the budgeted commands run, and what each needs,
+/// as the registry says. One missing would be installed from this
+/// checkout as the command runs, a build inside the test racing the
+/// other tests in the shared build folder: a missing program fails the
+/// test here instead, naming the build that makes it.
+fn required(budgets: &Budgets) {
+    use link_test_kit::programs::{BUILD, require};
+    let registry = &crate::registry::REGISTRY;
+    let modules: Vec<&str> = budgets
+        .command
+        .iter()
+        .filter_map(|budget| budget.args.first())
+        .filter_map(|group| {
+            crate::registry::GROUPS
+                .iter()
+                .find(|(g, _)| g == group)
+                .map(|(_, module)| *module)
+        })
+        .collect();
+    let programs = link_test_kit::programs();
+    for module in link_component::required_programs(registry, &modules).unwrap() {
+        require(&programs.join(&registry[module].component.program), BUILD);
+    }
+}
+
 #[test]
 fn commands_start_no_more_programs_than_their_budget() {
     if !link_test_kit::gate::program("strace", &["-f", "-o", "/dev/null", "true"]) {
@@ -78,6 +103,7 @@ fn commands_start_no_more_programs_than_their_budget() {
     let budgets: Budgets = toml::from_str(include_str!("spawns.toml")).unwrap();
     let lnk = link_test_kit::programs().join("lnk");
     link_test_kit::programs::require(&lnk, link_test_kit::programs::BUILD);
+    required(&budgets);
     let over: Vec<String> = std::thread::scope(|s| {
         let running: Vec<_> = budgets
             .command
@@ -98,8 +124,9 @@ fn commands_start_no_more_programs_than_their_budget() {
                         .unwrap();
                     assert!(
                         output.status.success(),
-                        "lnk {} failed: {}",
+                        "lnk {} failed ({}): {}",
                         budget.args.join(" "),
+                        output.status,
                         String::from_utf8_lossy(&output.stderr)
                     );
                     let started = started(&std::fs::read_to_string(&trace).unwrap());

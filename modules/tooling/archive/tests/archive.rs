@@ -38,7 +38,7 @@ name=$(printf '%s' "$asked" | sed 's/.*"name":"\([a-z0-9-]*\)".*/\1/')
 case "$*" in
   "--link-answer archive.check")
     case "$asked" in *'"name":"broken"'*) echo "its agent.toml is refused" >&2; exit 1 ;; esac
-    echo '{{"protocol": 1, "answer": {{}}}}' ;;
+    echo '{{"protocol": 2, "answer": {{}}}}' ;;
   "--link-answer archive.running")
     case "$asked" in
       *'"name":"busy"'*) echo '{{"protocol": 1, "answer": {{"stop": "lnk agent stop --agent busy"}}}}' ;;
@@ -47,9 +47,9 @@ case "$*" in
   "--link-answer archive.carry")
     echo '{{"protocol": 2, "answer": {{}}}}' ;;
   "--link-answer archive.missing")
-    echo '{{"protocol": 1, "answer": {{"needs": [{{"what": "Telegram", "setup": "lnk agent connect telegram"}}]}}}}' ;;
+    echo '{{"protocol": 2, "answer": {{"needs": [{{"what": "Telegram", "setup": {{"by": "command", "command": "lnk agent connect telegram"}}}}]}}}}' ;;
   "--link-answer archive.adopt")
-    echo '{{"protocol": 2, "answer": {{"notes": [], "next": "lnk agent start --agent '"$name"'"}}}}' ;;
+    echo '{{"protocol": 4, "answer": {{"notes": [], "next": "lnk agent start --agent '"$name"'"}}}}' ;;
   *) exit 1 ;;
 esac
 "#,
@@ -107,7 +107,7 @@ fn an_agent_goes_from_one_machine_to_another_as_a_new_copy() {
 
     let file = file.display().to_string();
     let imported = ok(&archive(&there, &["import", &file]));
-    assert!(imported.contains("Imported coder"), "{imported}");
+    assert!(imported.contains("Imported agent coder."), "{imported}");
     assert!(
         imported.contains("lnk agent connect telegram"),
         "{imported}"
@@ -297,7 +297,10 @@ fn an_archive_kept_as_a_folder_exports_from_it_and_imports() {
     let to = here.join("link-fitness-coach.tar.gz").display().to_string();
     ok(&archive(&here, &["export", "--from", &from, "--to", &to]));
     let imported = ok(&archive(&there, &["import", &to]));
-    assert!(imported.contains("Imported fitness-coach"), "{imported}");
+    assert!(
+        imported.contains("Imported agent fitness-coach."),
+        "{imported}"
+    );
     assert!(
         there
             .join("Link/Agents/fitness-coach/home/plan.md")

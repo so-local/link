@@ -17,6 +17,7 @@ pub struct Merged {
     pub name: String,
     pub fields: Bundle,
     pub signing_secret: Option<PathBuf>,
+    pub ml_dsa_secret: Option<PathBuf>,
 }
 
 /// `create`'s spec, a built-in bundle by name or its file, with `flags`
@@ -28,8 +29,10 @@ pub fn merged(create: BundleCreateArgs, flags: &FieldFlags, here: &Path) -> anyh
         name,
         spec,
         signing_secret,
+        ml_dsa_secret,
     } = create;
     let signing_secret = signing_secret.map(|path| absolute(&path, here));
+    let ml_dsa_secret = ml_dsa_secret.map(|path| absolute(&path, here));
     let (mut fields, dir) = match (&name, &spec) {
         (Some(_), Some(_)) => {
             anyhow::bail!("it takes a built-in bundle by name or a spec file (--spec), never both")
@@ -62,6 +65,7 @@ pub fn merged(create: BundleCreateArgs, flags: &FieldFlags, here: &Path) -> anyh
         name,
         fields,
         signing_secret,
+        ml_dsa_secret,
     })
 }
 

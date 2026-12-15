@@ -265,6 +265,7 @@ Desktop keeps its screen size, its waits, and the places of its X server fixed.
 - `system-folders = ["/usr", "/bin", "/sbin", "/lib", "/lib64"]`: The folders of the system's programs, which every sandbox reads already.
 - `reply-ms = 10000`: How long one reply from the X server may take, in milliseconds, before the server is taken as hung and the call fails.
 - `errors-kept = 4096`: How much of what Xvfb writes on its errors is kept, in bytes, to say why it ended.
+- `errors-said = 3`, `errors-marker = "(EE)"`, and `errors-heading = "Fatal server error:"`: How many of its last lines say why it ended, once the frame X puts around a fatal error is taken off: its marker on lines of their own and at their ends, and its heading.
 - `start-ms = 10000` and `start-poll-ms = 50`: How long the display may take to start, in milliseconds, and how often a starting server is asked whether it serves.
 - `stop-ms = 3000` and `stop-poll-ms = 20`: How long a stopping server may take before it's killed, and how often it's asked whether it ended, in milliseconds.
 - `sockets = "/tmp/.X11-unix"`: The folder every X server's socket is in, which X clients look in.
@@ -282,8 +283,8 @@ Desktop keeps its screen size, its waits, and the places of its X server fixed.
 Desktop works only on Linux, since it needs an `Xvfb` display, and in
 any harness. On any other machine, adding Desktop is refused, and an
 agent moved to a machine that isn't Linux starts without its desktop
-and says so, and the
-desktop is back when the agent starts on Linux again.
+and says so. The desktop is back when the agent starts on Linux
+again.
 
 <!-- tool:keeps -->
 ## What Desktop Keeps

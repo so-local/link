@@ -130,6 +130,8 @@ fn opened(
     file: Option<&Path>,
 ) -> Result<spec::Resolved, Report> {
     let home = link_files::try_home_dir()?;
+    let account =
+        link_machine::machine::account_home().map(|home| home.canonicalize().unwrap_or(home));
     let path = link_files::absolute_path(&std::env::var_os("PATH").unwrap_or_default());
     let confinement = spec::Resolved::new(Confinement::of(
         spec,
@@ -137,6 +139,7 @@ fn opened(
             name,
             dir: Path::new("/"),
             home: &home,
+            account: account.as_deref(),
             path: Some(&path),
             way: Way::Proxy(ProxyAt {
                 upstream: "direct".into(),

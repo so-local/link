@@ -15,7 +15,7 @@ impl OpaqueSecret {
     /// kept as text, [`OpaqueSecret::keep`]).
     pub fn random(len: usize) -> std::io::Result<Self> {
         let mut bytes = Secret::new(vec![0u8; len]);
-        ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut bytes.0)
+        aws_lc_rs::rand::SecureRandom::fill(&aws_lc_rs::rand::SystemRandom::new(), &mut bytes.0)
             .map_err(|_| std::io::Error::other("no randomness"))?;
         Ok(Self(
             bytes.expose_map(|bytes| hmac::hex(bytes).into_bytes()),

@@ -1,15 +1,16 @@
 //! A message between teammates, through the program as Link runs it:
 //! `serve` takes the agent's `send`, and `run` carries it to the
-//! teammate's bridge's way in (`--way-in-of`), then the teammate's answer
-//! to the agent's own, as a message from the teammate. Both ways in are
+//! teammate's bridge's way in (`--way-in-of`). The call waits for the
+//! teammate's answer and gives it back; one later than its wait comes
+//! back to the agent's own way in, as a message from the teammate. Both ways in are
 //! the test's, each a Unix socket taking a bridge's call, proved as the
 //! scout, and answering one line.
 
 use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use link_test_kit::TempDir;
 use serde_json::{Value, json};
@@ -62,30 +63,22 @@ fn args(state: &Path) -> Vec<String> {
     .collect()
 }
 
+/// A teammate that doesn't answer within the call's wait: the call says
+/// so, and the answer comes back later as a message from the teammate.
 #[test]
-#[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
 fn a_teammates_answer_comes_back_through_the_ways_in() {
     let dir = dir();
     let state = dir.join("state");
-    let program = env!("CARGO_BIN_EXE_lnk-scheduler-tool");
-    // The scout's `send`, in its Telegram conversation.
-    let mut serve = Command::new(program)
-        .arg("serve")
-        .args(["--floor", "owner"])
-        .args(args(&state))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut input = serve.stdin.take().unwrap();
-    let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
-        "name": "send", "arguments": {"to": "writer", "message": "Draft the report."},
-        "_meta": {"link.local/standing": "owner", "link.local/thread": "telegram:42", "link.local/hops": 0}}});
-    writeln!(input, "{call}").unwrap();
-    drop(input);
-    let output = serve.wait_with_output().unwrap();
-    let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
+    // The scout's `send`, in its Telegram conversation, with no runner
+    // yet to carry it: it waits a second and says the answer comes later.
+    let answer = sent(&dir, &state, &["--wait", "1s"], Duration::from_secs(30));
     assert_eq!(answer["result"]["isError"], Value::Null, "{answer}");
+    let reply = &answer["result"]["structuredContent"]["sent"][0]["reply"];
+    assert_eq!(reply["kind"], "later", "{answer}");
+    assert!(
+        reply["why"].as_str().unwrap().contains("comes back here"),
+        "{answer}"
+    );
 
     // The runner: the scout's way in, and the writer's.
     let (own, theirs) = (dir.join("scout.sock"), dir.join("writer.sock"));
@@ -93,20 +86,10 @@ fn a_teammates_answer_comes_back_through_the_ways_in() {
     link_store_contract::testing::bound(&keys, SCOUT);
     let scout = way_in(&own, &keys, "");
     let writer = way_in(&theirs, &keys, "Drafted: three pages.");
-    let mut run = Command::new(program)
-        .arg("run")
-        .args(args(&state))
-        .args(["--timeout", "30s", "--way-in", &own.display().to_string()])
-        .args(["--as", SCOUT, "--keyring", &keys.display().to_string()])
-        .args(["--way-in-of", &format!("{WRITER}={}", theirs.display())])
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while scout.lock().unwrap().is_empty() {
-        assert!(Instant::now() < deadline, "the answer never came back");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    let mut run = runner(&dir, &state, &own, &theirs, &keys);
+    link_test_kit::wait::eventually("the answer back", Duration::from_secs(30), || {
+        !scout.lock().unwrap().is_empty()
+    });
     let _ = run.kill();
     let _ = run.wait();
     let writer = writer.lock().unwrap().clone();
@@ -128,4 +111,86 @@ fn a_teammates_answer_comes_back_through_the_ways_in() {
     assert_eq!(scout[0]["text"], "Drafted: three pages.");
     assert_eq!(scout[0]["answer"], "chat");
     assert_eq!(scout[0]["hops"], 2);
+}
+
+/// The scout's `serve`, with `flags` besides the caps and teams: its
+/// answer to one `send` of "Draft the report." to the writer from the
+/// scout's Telegram conversation, within `deadline`.
+fn sent(dir: &Path, state: &Path, flags: &[&str], deadline: Duration) -> Value {
+    let program = env!("CARGO_BIN_EXE_lnk-scheduler-tool");
+    let mut serve = link_test_kit::env::command(program, dir);
+    serve
+        .arg("serve")
+        .args(["--floor", "owner"])
+        .args(args(state))
+        .args(flags)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut serve = serve.spawn().unwrap();
+    let mut input = serve.stdin.take().unwrap();
+    let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+        "name": "send", "arguments": {"to": "writer", "message": "Draft the report."},
+        "_meta": {"link.local/standing": "owner", "link.local/thread": "telegram:42", "link.local/hops": 0}}});
+    writeln!(input, "{call}").unwrap();
+    drop(input);
+    let (done, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(serve.wait_with_output());
+    });
+    let output = link_test_kit::wait::eventually("serve's answer to send", deadline, || {
+        ended.try_recv().ok()
+    })
+    .unwrap();
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+/// The scout's runner, carrying its jobs to the writer's way in at
+/// `theirs` and back to its own at `own`, proved with `keys`.
+fn runner(dir: &Path, state: &Path, own: &Path, theirs: &Path, keys: &Path) -> std::process::Child {
+    let program = env!("CARGO_BIN_EXE_lnk-scheduler-tool");
+    link_test_kit::env::command(program, dir)
+        .arg("run")
+        .args(args(state))
+        .args(["--timeout", "30s", "--way-in", &own.display().to_string()])
+        .args(["--as", SCOUT, "--keyring", &keys.display().to_string()])
+        .args(["--way-in-of", &format!("{WRITER}={}", theirs.display())])
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap()
+}
+
+/// A lead asked by a person asks a teammate: its `send` waits for the
+/// teammate's answer and gives it back as the call's result, so the
+/// lead answers the person with it in the same turn. The answer never
+/// comes back again as a message of its own, which would start a turn
+/// no one waits on.
+#[test]
+fn a_send_waits_for_the_teammates_answer_and_carries_it() {
+    let dir = dir();
+    let state = dir.join("state");
+    let (own, theirs) = (dir.join("scout.sock"), dir.join("writer.sock"));
+    let keys = dir.join("keys");
+    link_store_contract::testing::bound(&keys, SCOUT);
+    let scout = way_in(&own, &keys, "");
+    let writer = way_in(&theirs, &keys, "Drafted: three pages.");
+    let mut run = runner(&dir, &state, &own, &theirs, &keys);
+    let answer = sent(&dir, &state, &[], Duration::from_secs(30));
+    let _ = run.kill();
+    let _ = run.wait();
+    assert_eq!(answer["result"]["isError"], Value::Null, "{answer}");
+    let sent = &answer["result"]["structuredContent"]["sent"];
+    assert_eq!(sent[0]["to"], "writer", "{answer}");
+    assert_eq!(
+        sent[0]["reply"],
+        json!({"kind": "answered", "answer": "Drafted: three pages."}),
+        "{answer}"
+    );
+    assert_eq!(writer.lock().unwrap().len(), 1);
+    // Carried in the call, the answer isn't handed to the scout again.
+    assert!(
+        scout.lock().unwrap().is_empty(),
+        "{:?}",
+        scout.lock().unwrap()
+    );
 }

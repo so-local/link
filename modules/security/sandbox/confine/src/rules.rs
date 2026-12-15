@@ -10,6 +10,8 @@ use std::{
 use link_sandbox_client::{Confinement, Net};
 use link_secretive::Duplicate;
 
+use crate::homebrew::Homebrew;
+
 pub use crate::linux::Capabilities;
 
 /// What a sandboxed program may touch: a [`Confinement`] resolved on this
@@ -305,6 +307,9 @@ pub struct GrantRefused {
     pub at: PathBuf,
     /// Where that link leads, when it reads as one.
     pub target: Option<PathBuf>,
+    /// The grant with every link on the way followed: the path a person
+    /// can grant instead, when it resolves.
+    pub real: Option<PathBuf>,
 }
 
 impl std::fmt::Display for GrantRefused {
@@ -313,17 +318,19 @@ impl std::fmt::Display for GrantRefused {
         match &self.target {
             Some(target) => write!(
                 f,
-                "{} is a symbolic link to {}, which a non-root user controls; \
-                 grant the real path instead",
+                "{} is a symbolic link to {}, which a non-root user controls; ",
                 self.at.display(),
                 target.display()
-            ),
+            )?,
             None => write!(
                 f,
-                "{} can't be resolved without trusting what a non-root user controls; \
-                 grant the real path instead",
+                "{} can't be resolved without trusting what a non-root user controls; ",
                 self.at.display()
-            ),
+            )?,
+        }
+        match &self.real {
+            Some(real) => write!(f, "grant its real path, {}, instead", real.display()),
+            None => write!(f, "grant the real path instead"),
         }
     }
 }
@@ -337,17 +344,27 @@ impl std::error::Error for GrantRefused {}
 /// at the grant's own root as much as below it, since a sandboxed
 /// program, another agent with a writable shared folder, or another local
 /// user could point it at `~/.ssh`, Link's settings, or anything else the
-/// grant never named. A component that isn't there yet is taken literally
-/// under the real parent: the program makes it, so no link can lie on the
-/// way. Every raw grant reaching a backend passes here, and so does one
-/// added to a resolved snapshot (a run's given folders, a session's).
+/// grant never named. The one other link followed is Homebrew's own
+/// ([`Homebrew::followed`]): inside its prefix, owned by whoever installed
+/// it, and leading into that prefix's Cellar or `opt`, as
+/// `/opt/homebrew/bin/python3` does. A component that isn't there yet is
+/// taken literally under the real parent: the program makes it, so no
+/// link can lie on the way. Every raw grant reaching a backend passes
+/// here, and so does one added to a resolved snapshot (a run's given
+/// folders, a session's).
 pub fn resolve_grant(path: &Path) -> Result<PathBuf, GrantRefused> {
+    resolve_grant_with(path, Homebrew::here())
+}
+
+/// [`resolve_grant`], following `homebrew`'s links.
+fn resolve_grant_with(path: &Path, homebrew: &Homebrew) -> Result<PathBuf, GrantRefused> {
     use std::os::unix::fs::MetadataExt;
     use std::path::Component;
     let refuse = |at: PathBuf, target: Option<PathBuf>| GrantRefused {
         grant: path.to_path_buf(),
         at,
         target,
+        real: Some(resolve(path)).filter(|real| real != path),
     };
     let mut real = PathBuf::from("/");
     // Once a component isn't there, nothing below it is either: the rest
@@ -371,6 +388,12 @@ pub fn resolve_grant(path: &Path) -> Result<PathBuf, GrantRefused> {
         match std::fs::symlink_metadata(&next) {
             Ok(meta) if meta.file_type().is_symlink() => {
                 if meta.uid() != 0 {
+                    // Homebrew's own link, into its own prefix: followed
+                    // whole, as root's are.
+                    if let Some(followed) = homebrew.followed(&next, meta.uid()) {
+                        real = followed;
+                        continue;
+                    }
                     return Err(refuse(next.clone(), std::fs::read_link(&next).ok()));
                 }
                 // Root owns it, so no other user planted it or can swap
@@ -561,6 +584,7 @@ mod tests {
                     name: "homebrew",
                     dir: &root,
                     home: &root,
+                    account: None,
                     path: Some(bin.as_os_str()),
                     way: Way::Reaching(Vec::new()),
                 },
@@ -622,6 +646,101 @@ mod tests {
         let planted = project.join("sub");
         assert!(non_root_link(&planted, &secret));
         assert!(resolve_grant(&project.join("sub/key")).is_err());
+    }
+
+    /// A Homebrew prefix in `root`, its library owned as its links are:
+    /// by whoever runs the test, or by nobody when that's root.
+    fn homebrew_in(root: &Path) -> (Homebrew, PathBuf) {
+        let prefix = root.join("homebrew");
+        let library = prefix.join("Library/Homebrew");
+        std::fs::create_dir_all(&library).unwrap();
+        let version = prefix.join("Cellar/python@3.13/3.13.1/bin");
+        std::fs::create_dir_all(&version).unwrap();
+        std::fs::create_dir_all(prefix.join("bin")).unwrap();
+        let program = version.join("python3.13");
+        std::fs::write(&program, "").unwrap();
+        let homebrew = toml::from_str(&format!(
+            "targets = [\"Cellar\", \"opt\"]\n[[prefixes]]\npath = {:?}\nlibrary = {:?}\n",
+            prefix.display().to_string(),
+            library.display().to_string(),
+        ))
+        .unwrap();
+        (homebrew, prefix)
+    }
+
+    /// Hands `library` to whoever owns `link`.
+    fn owned_alike(library: &Path, link: &Path) {
+        use std::os::unix::fs::MetadataExt;
+        let owner = std::fs::symlink_metadata(link).unwrap().uid();
+        std::os::unix::fs::lchown(library, Some(owner), None).unwrap();
+    }
+
+    /// Homebrew's `python3`, a link its installer owns into its Cellar, is
+    /// followed to its real program; a link in its prefix leading out of
+    /// it is refused. QA: Finance's imports on a Mac, refused Homebrew's
+    /// `/opt/homebrew/bin/python3`.
+    #[test]
+    fn homebrew_s_own_links_are_followed_into_its_prefix_alone() {
+        let temp = link_test_kit::TempDir::new("grant-homebrew");
+        let root = temp.canonicalize().unwrap();
+        let (homebrew, prefix) = homebrew_in(&root);
+        let program = prefix.join("Cellar/python@3.13/3.13.1/bin/python3.13");
+        let python = prefix.join("bin/python3");
+        if !non_root_link(&python, &program) {
+            link_test_kit::gate::lacks(
+                "a link another user owns",
+                "root here can't hand a link to nobody (`lchown` is refused)",
+                None,
+            );
+            return;
+        }
+        owned_alike(&prefix.join("Library/Homebrew"), &python);
+        assert_eq!(resolve_grant_with(&python, &homebrew).unwrap(), program);
+
+        // In its prefix, but leading out of it: refused.
+        let secret = root.join("secret");
+        std::fs::create_dir_all(&secret).unwrap();
+        let out = prefix.join("bin/out");
+        assert!(non_root_link(&out, &secret));
+        let refused = resolve_grant_with(&out, &homebrew).unwrap_err();
+        assert_eq!(refused.at, out);
+
+        // Owned by someone but Homebrew's installer: refused. The link is
+        // never root's, and `/` always is, so a library there is another
+        // user's with no `lchown`, which a user but root can't make.
+        let elsewhere: Homebrew = toml::from_str(&format!(
+            "targets = [\"Cellar\", \"opt\"]\n[[prefixes]]\npath = {:?}\nlibrary = \"/\"\n",
+            prefix.display().to_string(),
+        ))
+        .unwrap();
+        assert!(resolve_grant_with(&python, &elsewhere).is_err());
+    }
+
+    /// A non-root link outside Homebrew's prefix stays refused, though it
+    /// leads into the Cellar, and the refusal names the real path to grant.
+    #[test]
+    fn a_non_root_link_elsewhere_is_refused_naming_its_real_path() {
+        let temp = link_test_kit::TempDir::new("grant-elsewhere");
+        let root = temp.canonicalize().unwrap();
+        let (homebrew, prefix) = homebrew_in(&root);
+        let program = prefix.join("Cellar/python@3.13/3.13.1/bin/python3.13");
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        let python = root.join("bin/python3");
+        if !non_root_link(&python, &program) {
+            link_test_kit::gate::lacks(
+                "a link another user owns",
+                "root here can't hand a link to nobody (`lchown` is refused)",
+                None,
+            );
+            return;
+        }
+        owned_alike(&prefix.join("Library/Homebrew"), &python);
+        let refused = resolve_grant_with(&python, &homebrew).unwrap_err();
+        assert_eq!(refused.at, python);
+        assert_eq!(refused.real.as_deref(), Some(program.as_path()));
+        let said = refused.to_string();
+        assert!(said.contains(&program.display().to_string()), "{said}");
+        assert!(said.contains("a non-root user controls"), "{said}");
     }
 
     #[test]

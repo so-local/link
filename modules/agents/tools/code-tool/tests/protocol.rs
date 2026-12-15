@@ -3,7 +3,9 @@
 //! A file's diagnostics wait on its server's work, a change is seen,
 //! definitions and references are found by place and by symbol, no line
 //! is shown from outside the files folder, an answer from a server still
-//! working says so, a server starting holds up no other, a server that
+//! working says so, a server starting holds up no other, a call that
+//! runs out of time while its server starts says it may not be all and
+//! leaves the server starting, a server that
 //! crashes says why, starts again, and leaves the others answering, a
 //! server outlives the call that started it, a file no server was given
 //! is still seen to change, and every server stops with the tool.
@@ -62,6 +64,10 @@ fn main() {
         (
             "one_server_starting_holds_up_no_other",
             one_server_starting_holds_up_no_other,
+        ),
+        (
+            "a_server_still_starting_answers_incomplete_and_stays",
+            a_server_still_starting_answers_incomplete_and_stays,
         ),
         (
             "a_crashed_server_says_why_and_starts_again",
@@ -706,6 +712,41 @@ fn one_server_starting_holds_up_no_other() {
         let (text, _, failed) = slow.join().unwrap();
         assert!(!failed && text.contains("slow/a.rs:1:1"), "{text}");
     });
+    code.stop();
+}
+
+/// A call whose time runs out while its server starts answers saying it
+/// may not be all, and the server stays, starting, for the next call:
+/// never stopped and started again.
+fn a_server_still_starting_answers_incomplete_and_stays() {
+    let world = world("still-starting");
+    let code = code_waiting(&world, Duration::from_secs(2));
+    std::fs::create_dir_all(world.files.join("slow")).unwrap();
+    std::fs::write(world.files.join("slow/Cargo.toml"), "").unwrap();
+    std::fs::write(
+        world.files.join("slow/a.rs"),
+        "pub fn helper() {} // ERROR\n",
+    )
+    .unwrap();
+    let file = "slow/a.rs";
+    let place = json!({"file_path": file, "line": 1, "character": 8});
+    for (name, arguments) in [
+        ("references", place.clone()),
+        ("definition", place.clone()),
+        ("references", json!({"file_path": file, "symbol": "helper"})),
+        ("diagnostics", json!({"file_path": file})),
+    ] {
+        let (text, value, failed) = call(&code, name, arguments);
+        assert!(!failed, "{name}: {text}");
+        assert_eq!(value["complete"], false, "{name}: {text}");
+        assert!(text.contains("may not be all"), "{name}: {text}");
+    }
+    assert_eq!(std::fs::read_dir(&world.pids).unwrap().count(), 1);
+    std::fs::write(&world.release, "").unwrap();
+    let (text, value, failed) = call(&code, "diagnostics", json!({"file_path": file}));
+    assert!(!failed && text.contains("slow/a.rs:1:"), "{text}");
+    assert_eq!(value["complete"], true, "{text}");
+    assert_eq!(std::fs::read_dir(&world.pids).unwrap().count(), 1);
     code.stop();
 }
 

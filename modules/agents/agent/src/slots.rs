@@ -39,7 +39,7 @@ pub(crate) fn target(slots: &Slots) -> Result<Option<Target>, Report> {
         .into_iter()
         .map(|b| b.name)
         .collect();
-    let clouds = clouds();
+    let clouds = clouds().unwrap_or_default();
     slots
         .resolve(&Known {
             machines: &machines,

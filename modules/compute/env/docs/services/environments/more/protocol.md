@@ -9,7 +9,7 @@ record and its output.
 
 This hidden command runs on the target machine. Its first output line
 is `lnk-seal-to <key>`, from `link_secretive::Recipient::announce`:
-a base64 X25519 public key made for this run. It then reads one JSON
+a base64 X-Wing public key (X25519 with ML-KEM-768) made for this run. It then reads one JSON
 request line and keeps the input open for the run's lifetime.
 
 ### Request fields

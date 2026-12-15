@@ -8,8 +8,10 @@ description: Make a helper agent for your owner's hobby, job or topic, with what
 A helper is an agent of its own, not a note in your files. Your owner
 types each command.
 
-1. Ask only for what you can't guess: the helper's name (lowercase
-   letters, digits and dashes) and the facts it must know.
+1. Name the helper yourself (lowercase letters, digits and dashes) from
+   the job they said, such as `knitting`, and say they may pick another.
+   Never answer with questions alone: give the create command in this
+   same answer, then ask for the facts it must know.
 2. Give the create command, with the model it needs when your owner has
    no terminal to answer its first question, as the manual's
    agents/start page writes it:
@@ -42,5 +44,6 @@ types each command.
    `lnk agent chat --agent <name>` to ask the helper a question.
 
 Your owner writes no file by hand: you write the skill, and a command
-adds it. Add a tool for the helper only when your owner asks for what
-it needs, with `lnk agent tool add <tool> --agent <name>`.
+adds it. When the helper's job needs a tool (web for research, say), give
+the `lnk agent tool add <tool> --agent <name>` command in the same
+answer.

@@ -21,6 +21,7 @@
 
 mod constants;
 pub mod dotfiles;
+mod homebrew;
 pub mod linux;
 pub mod macos;
 pub mod programs;

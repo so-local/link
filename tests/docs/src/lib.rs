@@ -16,6 +16,7 @@ pub mod outlines;
 mod plurals;
 
 mod groups;
+mod heading_links;
 pub mod kinds;
 mod layers;
 pub mod layout;
@@ -169,6 +170,7 @@ pub fn rules() -> Vec<Rule> {
         .chain(output::RULES)
         .chain(structure::RULES)
         .chain(words::RULES)
+        .chain(heading_links::RULES)
         .chain(list_titles::RULES)
         .chain(plurals::RULES)
         .chain(asides::RULES)

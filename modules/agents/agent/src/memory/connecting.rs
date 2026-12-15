@@ -8,6 +8,8 @@ use anyhow::anyhow;
 use link_format::WithinExt;
 use link_memory_tool_contract::declared::{Agent, Agents, MemoryServeManyArgs};
 
+mod moving;
+
 /// How long a session waits for its service to start: within the 30 s a
 /// harness gives a tool.
 const SERVICE_START: Duration = Duration::from_secs(20);
@@ -20,23 +22,45 @@ pub fn connect(dir: &Path, key: &str) -> anyhow::Result<()> {
     ensure!(dir.is_dir(), "no memory service in {}", dir.display());
     std::env::set_current_dir(working(dir)?)
         .within(format!("no memory service in {}", dir.display()))?;
-    let stamps = stamps(dir)?;
-    if !stamps.contains_key(key) {
+    let stamped = stamps(dir)?;
+    if !stamped.contains_key(key) {
         return Err(link_format::refused(anyhow!(
             "no memory of agent {key} here: lnk agent memory start sets it up"
         )));
     }
-    let generation = current_generation(dir, stamps)?;
-    let socket = socket_name(&generation);
+    let generation = current_generation(dir, stamped)?;
+    let first = session_on(dir, key, &generation)?;
+    // Each message to the service of the agents served when it's sent:
+    // a session whose agents changed moves to the new service, so the
+    // old one ends after its last session moves on.
+    let (owned, agent) = (dir.to_path_buf(), key.to_string());
+    let now = move || current_generation(&owned, stamps(&owned)?);
+    let owned = dir.to_path_buf();
+    let open = move |generation: &str| session_on(&owned, &agent, generation);
+    // Until the service it's on ends: the session ends with the harness's.
+    moving::relay(
+        std::io::BufReader::new(std::io::stdin()),
+        link_format::streams::protocol(),
+        generation,
+        first,
+        now,
+        open,
+    )
+}
+
+/// Agent `key`'s session on the service of `generation` in `dir`,
+/// started first when it isn't running, and welcomed.
+fn session_on(dir: &Path, key: &str, generation: &str) -> anyhow::Result<moving::Leg> {
+    let socket = socket_name(generation);
     let hello = link_memory_tool_contract::Hello {
         agent: key.into(),
         bound: bound_of(dir, key)?,
         team: None,
     };
-    let (mut writer, mut reader, welcome) = welcomed(
+    let (to, from, welcome) = welcomed(
         || match std::os::unix::net::UnixStream::connect(&socket) {
             Ok(stream) => Ok(stream),
-            Err(_) => start_service(dir, &generation),
+            Err(_) => start_service(dir, generation),
         },
         &hello,
         SERVICE_START,
@@ -47,12 +71,7 @@ pub fn connect(dir: &Path, key: &str) -> anyhow::Result<()> {
             welcome.error.unwrap_or_default()
         );
     }
-    // Each way until either ends: the session ends with the harness's.
-    std::thread::spawn(move || {
-        let _ = pass(&mut std::io::stdin().lock(), &mut writer);
-        let _ = writer.shutdown(std::net::Shutdown::Write);
-    });
-    pass(&mut reader, &mut link_format::streams::protocol())
+    Ok(moving::Leg { to, from })
 }
 
 /// A session's two ends and the service's welcome, `hello` said on a
@@ -181,22 +200,6 @@ fn bound_for(
         }),
         notes: None,
     }))
-}
-
-/// What `from` reads, written to `to` as it comes, until it ends: never
-/// held back for more (`std::io::copy` may wait to fill a pipe's splice).
-pub(super) fn pass(from: &mut impl std::io::Read, to: &mut impl Write) -> anyhow::Result<()> {
-    let mut buffer = vec![0; 64 << 10];
-    loop {
-        let n = match from.read(&mut buffer) {
-            Ok(0) => return Ok(()),
-            Ok(n) => n,
-            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(err) => return Err(err.into()),
-        };
-        to.write_all(&buffer[..n])?;
-        to.flush()?;
-    }
 }
 
 /// Starts the service of `generation` in `dir`, one start at a time, and

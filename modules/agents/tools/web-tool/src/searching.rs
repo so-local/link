@@ -179,27 +179,41 @@ impl Web {
             .map_err(|err| anyhow::anyhow!("{}", without_url(&err)))
             .with_context(|| format!("asking {name}'s search API"))?;
         let status = response.status();
-        if matches!(status.as_u16(), 401 | 403) {
+        if status.as_u16() == 429 {
+            bail!("{name}'s search API says too many searches for now ({status}): try again later");
+        }
+        let mut body = String::new();
+        let read = response
+            .take(crate::limits().page_max_bytes)
+            .read_to_string(&mut body);
+        if key_refused(search.provider, status.as_u16(), &body) {
             bail!(
                 "{name}'s search API refused the key ({status}): check {} in the tool's environment",
                 search.provider.key_env()
             );
         }
-        if status.as_u16() == 429 {
-            bail!("{name}'s search API says too many searches for now ({status}): try again later");
-        }
         ensure!(status.is_success(), "{name}'s search API answered {status}");
-        let mut body = String::new();
-        response
-            .take(crate::limits().page_max_bytes)
-            .read_to_string(&mut body)
-            .with_context(|| format!("reading {name}'s answer"))?;
+        read.with_context(|| format!("reading {name}'s answer"))?;
         let answer: Value = serde_json::from_str(&body)
             .with_context(|| format!("{name}'s search API answered something other than JSON"))?;
         let mut hits = hits(search.provider, &answer);
         hits.truncate(count);
         Ok(hits)
     }
+}
+
+/// Whether `provider`'s answer, its `status` and `body`, refuses the key.
+fn key_refused(provider: Provider, status: u16, body: &str) -> bool {
+    if matches!(status, 401 | 403) {
+        return true;
+    }
+    let limits = crate::limits();
+    provider == Provider::Brave
+        && status == limits.brave_key_refused_status
+        && serde_json::from_str::<Value>(body)
+            .ok()
+            .and_then(|answer| answer.pointer("/error/code")?.as_str().map(str::to_string))
+            .is_some_and(|code| limits.brave_key_refused_codes.contains(&code))
 }
 
 /// A search API's results, in our words.
@@ -254,6 +268,24 @@ mod tests {
         ] {
             assert!(test_url(url).is_err(), "{url}");
         }
+    }
+
+    /// A key refused is said as one, whichever way its API says it: Brave
+    /// answers an unknown key with 422 and its own code, which no other
+    /// 422 of its holds.
+    #[test]
+    fn a_refused_key_is_known_by_each_apis_answer() {
+        let brave_unknown = r#"{"type":"ErrorResponse","error":{"id":"x","status":422,"code":"SUBSCRIPTION_TOKEN_INVALID","detail":"The provided subscription token is invalid."}}"#;
+        let brave_query = r#"{"type":"ErrorResponse","error":{"status":422,"code":"VALIDATION","detail":"Unable to validate request parameter(s)"}}"#;
+        for provider in [Provider::Brave, Provider::Tavily] {
+            assert!(key_refused(provider, 401, ""));
+            assert!(key_refused(provider, 403, "{}"));
+            assert!(!key_refused(provider, 500, ""));
+        }
+        assert!(key_refused(Provider::Brave, 422, brave_unknown));
+        assert!(!key_refused(Provider::Brave, 422, brave_query));
+        assert!(!key_refused(Provider::Brave, 422, "not json"));
+        assert!(!key_refused(Provider::Tavily, 422, brave_unknown));
     }
 
     #[test]

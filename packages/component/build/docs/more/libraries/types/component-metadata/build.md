@@ -30,6 +30,16 @@ The pages are the package's `docs/` Markdown, except the root `navigation.md` an
 each translation (`<page>.<language>.md`, beside its English), and
 those of the folders under it that aren't another module's.
 
+### Rebuilds
+
+The build watches only the `docs` folders it reads pages from. Cargo
+watches a folder with everything in it, so watching the folders searched
+for pages, `src` and `tests` among them, would rerun the build, and
+recompile `lnk` and everything else built on it, after every edit to
+code. So a `docs` folder made where there was none is read at the next
+change to a page the build reads, or to the package's manifest. Touch
+the `build.rs` after making one.
+
 ## `core()`
 
 The core's registry, generated from the resolved source declarations:

@@ -11,7 +11,8 @@ Local Link's docs.
 Personal Finance is for anyone who wants to know where their money goes
 and spend it on what matters to them. You export statements from your
 bank and card, and it keeps every transaction in one CSV that opens in
-any spreadsheet. It never logs in to a bank or moves money.
+any spreadsheet. Bring a statement from any bank or card, and see where
+your money goes and what to change.
 
 ## What Personal Finance Comes With
 

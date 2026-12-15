@@ -15,6 +15,8 @@ pub const ALLOWED: &[&str] = &[
     "ISC",
     "Zlib",
     "Unicode-3.0",
+    // Unicode-3.0's older form, for Ruff's Unicode names.
+    "Unicode-DFS-2016",
     "Unlicense",
     "BSL-1.0",
     "CC0-1.0",

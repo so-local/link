@@ -321,6 +321,25 @@ fn a_box_is_made_set_up_stopped_started_and_removed() {
         "{}",
         world.read("ssh.log")
     );
+    // A socket is forwarded in the box's runtime folder, and forward says
+    // where, since that's where the box's programs reach the proxy.
+    let socket = world.lnk_box(&[
+        "box",
+        "forward",
+        "b1",
+        "--socket",
+        "proxy.sock",
+        "--proxy-port",
+        "5555",
+    ]);
+    let said = String::from_utf8_lossy(&socket.stderr);
+    assert!(said.contains("/run/user/1000/lnk/proxy.sock"), "{said}");
+    assert!(
+        world.read("ssh.log").lines().any(|l| l.contains("-N")
+            && l.ends_with("-R /run/user/1000/lnk/proxy.sock:127.0.0.1:5555 -- ubuntu@192.0.2.10")),
+        "{}",
+        world.read("ssh.log")
+    );
     // Whatever `~/.ssh/config` says, no connection hands the box this
     // machine's agent or X11, or runs a command here; and only the
     // forward's forwards a port.

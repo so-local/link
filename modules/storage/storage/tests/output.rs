@@ -563,6 +563,14 @@ fn push_of_a_path_not_in_link_drive_names_link_drive() {
         .output()
         .unwrap();
     let says = said(&out.stderr);
-    assert!(says.contains("nothing to do"), "{says}");
-    assert!(says.contains("~/Link/Drive"), "{says}");
+    assert_eq!(out.status.code(), Some(2), "{says}");
+    assert!(
+        says.contains("photos/2019 has no files in ~/Link/Drive"),
+        "{says}"
+    );
+    // Its Next names a folder to push, never a list that can't fix a
+    // path, and no issue is offered for a person's path.
+    assert!(says.contains("lnk storage push <folder>"), "{says}");
+    assert!(!says.contains("check the clouds they go to"), "{says}");
+    assert!(!says.contains("Report it"), "{says}");
 }

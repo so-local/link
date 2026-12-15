@@ -5,8 +5,9 @@ description: Close a month: clean the statement, categorize every row, total aga
 
 # Monthly Close
 
-1. Ask the founder for the month's bank and card statements, and the
-   budget if `budget.csv` is blank.
+1. Ask the founder for the month's bank and card statements. If
+   `budget.csv` is blank, propose categories from the statements with
+   limits taken from the averages, write them, and tell the founder.
 2. With Python, remove each exact duplicate (same date, amount and
    payee as another row), keeping one. Count the rows before and after.
 3. Add the cleaned rows to `transactions.csv`, each with a category

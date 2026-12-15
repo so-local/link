@@ -261,7 +261,7 @@ impl Builder {
             ));
         }
         // reqwest's TLS needs it. Errors only if one is already installed.
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let trust = match &self.trust {
             Some(pem) => {
                 let certs = reqwest::Certificate::from_pem_bundle(pem)
@@ -362,5 +362,18 @@ mod tests {
         ] {
             assert!(matches!(builder.build(), Err(Error::Setup(_))));
         }
+    }
+
+    /// Every connection Link makes offers the hybrid post-quantum key
+    /// exchange first, X25519MLKEM768, so traffic recorded today stays
+    /// private once X25519 alone breaks.
+    #[test]
+    fn the_installed_provider_offers_post_quantum_key_exchange_first() {
+        crate::install_crypto_provider();
+        let provider = rustls::crypto::CryptoProvider::get_default().unwrap();
+        assert_eq!(
+            provider.kx_groups[0].name(),
+            rustls::NamedGroup::X25519MLKEM768
+        );
     }
 }

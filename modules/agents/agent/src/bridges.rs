@@ -480,8 +480,8 @@ pub fn serve(dir: &Path) -> anyhow::Result<()> {
                 // One that stops when idle: its front door, and asked for
                 // what nobody took only as it wakes and sleeps.
                 Ok((plan, agent)) => {
-                    let sleeps = record.sleep.clone().filter(|_| cfg!(target_os = "linux"));
-                    let carried = Arc::new(bridge::carry(&agent, &plan, None, sleeps.is_none()));
+                    let (sleeps, held) = carried_as(record);
+                    let carried = Arc::new(bridge::carry(&agent, &plan, None, held));
                     let door = sleeps.map(|sleep| {
                         Door::open(
                             key,
@@ -521,8 +521,48 @@ pub fn serve(dir: &Path) -> anyhow::Result<()> {
     }
 }
 
+/// How the bridge carries `record`'s agent: its front door, for one that
+/// stops when idle, on any machine (a Mac's harness handed its port), and
+/// whether a connection is held to its harness to ask for what nobody
+/// took. Never one with a door: a connection open to its port would keep
+/// it awake, so it's asked as it wakes and sleeps instead.
+fn carried_as(record: &Record) -> (Option<crate::idle::Sleep>, bool) {
+    let sleeps = record.sleep.clone();
+    let held = sleeps.is_none();
+    (sleeps, held)
+}
+
 #[cfg(test)]
 mod tests {
+
+    /// An agent that stops when idle gets its door, a Mac's harness
+    /// handed its port too, and no connection held to its harness, which
+    /// would keep it awake for good; one that never sleeps is held.
+    #[test]
+    fn an_agent_that_sleeps_has_its_door_and_nothing_held_open() {
+        let sleep = crate::idle::Sleep {
+            port: 1,
+            net: "/n".into(),
+            after_ms: 60_000,
+            run: "/r".into(),
+            conversations: "/c".into(),
+            job: crate::idle::Job::Terminal("/t".into()),
+            handoff: true,
+            shared: None,
+        };
+        let record = super::Record {
+            name: "main".into(),
+            runner: None,
+            foreground: false,
+            sleep: Some(sleep.clone()),
+        };
+        assert_eq!(super::carried_as(&record), (Some(sleep), false));
+        let awake = super::Record {
+            sleep: None,
+            ..record
+        };
+        assert_eq!(super::carried_as(&awake), (None, true));
+    }
 
     /// A runner's line is its program, `run` and its flags, as the
     /// generated argv writes them; its zone's file lists its flags, typed,

@@ -1,7 +1,7 @@
 //! The one candidate generator: a new ID's id, drawn at random, which
 //! its owner reserves ([`crate::reserve`]) before it names anything.
 
-use ring::rand::SecureRandom;
+use aws_lc_rs::rand::SecureRandom;
 
 use crate::limits::limits;
 
@@ -26,7 +26,7 @@ pub fn candidate() -> Result<String, NoRandomness> {
     // The largest multiple of the alphabet's size a byte holds: a byte
     // above it is drawn again, so no byte of the alphabet is likelier.
     let fair = 256 - 256 % alphabet.len();
-    let rng = ring::rand::SystemRandom::new();
+    let rng = aws_lc_rs::rand::SystemRandom::new();
     let mut id = String::with_capacity(limits.candidate_length);
     while id.len() < limits.candidate_length {
         let mut byte = [0u8];

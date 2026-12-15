@@ -13,7 +13,7 @@
 //!   key), which signs, says its public half, and exports a [`Secret`]
 //!   only through reviewed [`SigningSecret::keep`] persistence.
 //! - [`Sealed`]: either, encrypted to one recipient (HPKE, RFC 9180:
-//!   X25519, HKDF-SHA256, ChaCha20-Poly1305), the only form that's
+//!   X-Wing, HKDF-SHA256, ChaCha20-Poly1305), the only form that's
 //!   saved or sent as it is.
 //!
 //! None prints what it holds: `Debug` writes `<redacted>`, so a log line,
@@ -23,7 +23,8 @@
 //! is exposed there, by name.
 //! [`Secret`] zeroes its held value on drop; byte secrets compare in
 //! constant time (`subtle`). [`SigningSecret`] keeps its PKCS #8 bytes
-//! in a secret, but ring's temporary signing key pairs are not zeroed.
+//! in a secret, but aws-lc-rs promises no zeroing of its temporary
+//! signing key pairs.
 //!
 //! Beside them are shared HMAC signatures ([`hmac`]) and signed inbound
 //! post verification ([`inbound`]); Ed25519 uses [`signing`].

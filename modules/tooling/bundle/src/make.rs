@@ -196,6 +196,10 @@ fn make(spec: Merged, here: &Path, note: &dyn Fn(String)) -> anyhow::Result<Made
         (Some(s), Build::Dev | Build::Prod) => Some(s.own_line()?.to_string()),
         _ => None,
     };
+    let dev_ml_dsa = match (&signer, build) {
+        (Some(s), Build::Dev | Build::Prod) => Some(s.own_ml_dsa()?.to_string()),
+        _ => None,
+    };
     let versioned = match &worktree {
         Some(w) => w.sources[0].clone(),
         None => first.clone(),
@@ -216,6 +220,7 @@ fn make(spec: Merged, here: &Path, note: &dyn Fn(String)) -> anyhow::Result<Made
         build,
         version: &version,
         own_signer: dev_line.as_deref(),
+        own_ml_dsa: dev_ml_dsa.as_deref(),
         components: &components,
         versioned: &versioned,
     };
@@ -252,8 +257,15 @@ fn make(spec: Merged, here: &Path, note: &dyn Fn(String)) -> anyhow::Result<Made
             .and_then(|s| s.secret.clone())
             .filter(|s| s.is_file())
     });
+    let ml_dsa_secret = spec
+        .ml_dsa_secret
+        .clone()
+        .or_else(|| signer.as_ref().and_then(|s| s.ml_dsa_secret.clone()));
     let signed = match (&signer, &secret) {
         (Some(signer), Some(key)) => {
+            let ml_dsa_secret = ml_dsa_secret
+                .as_deref()
+                .context("signing needs the signer's ML-DSA secret: give --ml-dsa-secret")?;
             // An unsigned part is programs alone: the job sealing the
             // parts packs the archives (`parts`).
             for folder in spec.fields.archives.as_deref().unwrap_or_default() {
@@ -271,6 +283,7 @@ fn make(spec: Merged, here: &Path, note: &dyn Fn(String)) -> anyhow::Result<Made
                         .context("signing needs Link's public source")?,
                     signer,
                     secret: key,
+                    ml_dsa_secret,
                     files: spec.fields.file.as_deref().unwrap_or_default(),
                 },
             )?;
@@ -492,6 +505,11 @@ fn parts(
         .or_else(|| signer.secret.clone().filter(|s| s.is_file()))
         .context("--from seals with a signer: name one kept here, or give --signing-secret")?;
     let key = key.as_path();
+    let ml_dsa_secret = spec
+        .ml_dsa_secret
+        .clone()
+        .or_else(|| signer.ml_dsa_secret.clone().filter(|s| s.is_file()))
+        .context("--from seals with a signer: name one kept here, or give --ml-dsa-secret")?;
     let out = match spec.fields.out.clone() {
         Some(out) => out,
         None => default_out(&spec.name.clone(), &version)?,
@@ -524,6 +542,7 @@ fn parts(
             public,
             signer: &signer,
             secret: key,
+            ml_dsa_secret: &ml_dsa_secret,
             files: spec.fields.file.as_deref().unwrap_or_default(),
         },
     )?;

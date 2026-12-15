@@ -130,7 +130,7 @@ impl Cipher {
         out: &mut dyn std::io::Write,
     ) -> anyhow::Result<()> {
         let mut nonce = [0u8; NONCE];
-        ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut nonce)
+        aws_lc_rs::rand::SecureRandom::fill(&aws_lc_rs::rand::SystemRandom::new(), &mut nonce)
             .map_err(|_| anyhow::anyhow!("no random nonce"))?;
         out.write_all(MAGIC)?;
         out.write_all(&nonce)?;
@@ -185,7 +185,7 @@ impl Cipher {
     /// `plain` encrypted, under a new random nonce.
     pub fn encrypt(&self, plain: &[u8]) -> anyhow::Result<Vec<u8>> {
         let mut nonce = [0u8; NONCE];
-        ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut nonce)
+        aws_lc_rs::rand::SecureRandom::fill(&aws_lc_rs::rand::SystemRandom::new(), &mut nonce)
             .map_err(|_| anyhow::anyhow!("no random nonce"))?;
         self.encrypt_with(plain, nonce)
     }

@@ -6,8 +6,8 @@ Personal Assistant is a readymade agent, named `personal-assistant`, that learns
 
 Personal Assistant is for anyone who wants one place to tell what
 matters, from a sister's birthday to a bill's due date, and be reminded
-of it at the right time. It answers in a few short lines, asks before
-assuming, and says in one line what it saved. What the agent knows is
+of it at the right time. It answers in a few short lines, acts on what it
+can infer, and says in one line what it saved. What the agent knows is
 only for you, never repeated to others, in a group chat included.
 
 ## Start Personal Assistant

@@ -6,8 +6,9 @@ description: Fix a bug by reproducing it, finding the cause, making the minimal 
 # Debug
 
 1. **Reproduce.** Get the exact command, input and environment that fail,
-   and run it. If you cannot reproduce it, say so and ask for more detail
-   rather than guessing a fix.
+   and run it. If you cannot reproduce it, say so, add logging or a
+   test at the likeliest cause, and ask for the one detail you still
+   need.
 2. **Read the error.** The first error, its full message, and the stack
    trace from the top frame in the repository's own code. Quote it
    accurately. Later errors are often consequences of the first.

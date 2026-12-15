@@ -40,7 +40,7 @@ with those tools on.
 | Fitness Coach | File and Scheduler |
 | Personal | File, Scheduler, and Browser, with Link Memory |
 | Vibe Coder | Run, File, Scheduler, Link MCP, and Code |
-| Researcher | File and Scheduler |
+| Web Researcher | File and Scheduler |
 
 ### Questions From a Sandboxed Agent
 

@@ -8,7 +8,7 @@ use anyhow::{anyhow, ensure};
 use link_agent::hosted;
 use link_box_contract::Listed;
 use link_format::{
-    Exit, Foreign, Name, Note, Out, Question, Report, cmd, prose, refused, sentence,
+    Exit, Foreign, Name, Note, Out, Question, Report, cmd, phrase, prose, refused, sentence,
 };
 use link_workplace::Target;
 use serde::Deserialize;
@@ -33,8 +33,26 @@ fn box_modules(bucket: bool) -> Vec<&'static str> {
 /// --default`). A box starts with `lnk` and your login alone; each step
 /// leaves what's there as it is. With `harness` one added from outside
 /// Link here, the box adds it too, from the same repository, trusting
-/// only the key this computer pinned for it.
-pub fn ready_box(name: &str, bucket: bool, harness: Option<&str>) -> anyhow::Result<()> {
+/// only the key this computer pinned for it. What each step says there (a
+/// package manager's lines among it) is kept behind one line of progress,
+/// for `who` the box is made ready, and shown only when a step fails.
+pub fn ready_box(
+    out: &mut Out,
+    name: &str,
+    bucket: bool,
+    harness: Option<&str>,
+    who: &Name,
+) -> anyhow::Result<()> {
+    let _readying = out.activity(phrase!(
+        "Getting box {} ready for {}",
+        Name::new("box", name),
+        who
+    ));
+    ready_quietly(name, bucket, harness)
+}
+
+/// [`ready_box`]'s steps, each kept quiet.
+pub(crate) fn ready_quietly(name: &str, bucket: bool, harness: Option<&str>) -> anyhow::Result<()> {
     let mut add = vec!["module", "add"];
     add.extend(box_modules(bucket));
     let outside = harness.and_then(|h| {
@@ -73,19 +91,19 @@ pub fn ready_box(name: &str, bucket: bool, harness: Option<&str>) -> anyhow::Res
     for args in steps {
         // Ctrl-C stopped the move: no step after it.
         ensure!(!link_format::stopping(), "stopped (Ctrl-C)");
-        let status = link_core::lnk()
-            .args(["box", "run", name, "--"])
-            .args(&args)
-            .stdin(Stdio::null())
-            .status()
-            .within("running lnk box run")?;
-        if !status.success() {
+        let kept = super::said::Kept::of(
+            link_core::lnk()
+                .args(["box", "run", name, "--"])
+                .args(&args),
+        )
+        .within("running lnk box run")?;
+        if !kept.status.success() {
             return Err(link_format::child_failed(
-                status,
-                anyhow::anyhow!(
-                    "couldn't get your box {name} ready for an agent: lnk {} failed there (above)",
+                kept.status,
+                kept.under(format!(
+                    "couldn't get your box {name} ready for an agent: lnk {} failed there",
                     args.join(" ")
-                ),
+                )),
             ));
         }
     }
@@ -268,7 +286,8 @@ pub(crate) fn destination(out: &mut Out, to: &Target, agent: &str) -> Result<Des
     };
     let clouds = match to {
         Target::Cloud { .. } => connected(out, name)?,
-        Target::Here | Target::On(_) => clouds(),
+        // Only a cloud's move asks which accounts there are.
+        Target::Here | Target::On(_) => clouds().unwrap_or_default(),
     };
     // An account that hosts agents has no box: the agent goes to it.
     if matches!(to, Target::Cloud { .. })
@@ -333,24 +352,28 @@ pub(crate) fn destination(out: &mut Out, to: &Target, agent: &str) -> Result<Des
 }
 
 /// Your cloud accounts' names, with `name` among them: when it isn't
-/// connected, in a terminal, `lnk cloud connect <name>` runs here once you
-/// say yes; without one, or with a no, a usage error naming that command.
+/// connected and is a kind of cloud, in a terminal, `lnk cloud connect
+/// <name>` runs here once you say yes; otherwise, or with a no, a usage
+/// error naming what connects it: `lnk cloud connect <name>` for a kind,
+/// and for any other name `lnk cloud connect <kind> --name <name>`, since
+/// connect takes a kind.
 fn connected(out: &mut Out, name: &str) -> Result<Vec<String>, Report> {
-    let known = clouds();
+    let known = clouds()?;
     if known.iter().any(|c| c == name) {
         return Ok(known);
     }
+    let is_kind = link_cloud_contract::KNOWN.iter().any(|(k, _)| *k == name);
     let connect = cmd!("lnk cloud connect {}", Name::new("cloud", name));
     let unconnected = || {
-        Report::error(sentence!(
+        let report = Report::error(sentence!(
             "No cloud account is named {}, so nothing moved.",
             Name::new("cloud", name)
-        ))
-        .next(connect.clone(), "connect it, then move again")
-        .next(cmd!("lnk cloud list"), "list the accounts you connected")
-        .exit(Exit::Usage)
+        ));
+        connect_steps(report, name)
+            .next(cmd!("lnk cloud list"), "list the accounts you connected")
+            .exit(Exit::Usage)
     };
-    if !out.can_ask() {
+    if !is_kind || !out.can_ask() {
         return Err(unconnected());
     }
     let yes = out.ask(Question::confirm(
@@ -370,7 +393,7 @@ fn connected(out: &mut Out, name: &str) -> Result<Vec<String>, Report> {
         .args(["cloud", "connect", name])
         .status()
         .within("running lnk cloud connect")?;
-    let clouds = clouds();
+    let clouds = clouds()?;
     match status.success() && clouds.iter().any(|c| c == name) {
         true => Ok(clouds),
         false => Err(Report::error(sentence!(
@@ -381,6 +404,34 @@ fn connected(out: &mut Out, name: &str) -> Result<Vec<String>, Report> {
         .next(connect, "try connecting again")
         .exit(Exit::Usage)),
     }
+}
+
+/// `report` with what connects an account called `name`: `lnk cloud
+/// connect <name>` where `name` is a kind of cloud, else `lnk cloud connect
+/// <kind> --name <name>` for each kind Link has.
+fn connect_steps(report: Report, name: &str) -> Report {
+    if link_cloud_contract::KNOWN.iter().any(|(k, _)| *k == name) {
+        return report.next(
+            cmd!("lnk cloud connect {}", Name::new("cloud", name)),
+            "connect it, then move again",
+        );
+    }
+    link_cloud_contract::KNOWN
+        .iter()
+        .fold(report, |report, (kind, what)| {
+            report.next(
+                cmd!(
+                    "lnk cloud connect {} --name {}",
+                    Name::new("cloud", *kind),
+                    Name::new("cloud", name)
+                ),
+                phrase!(
+                    "connect a {} account called {}, then move again",
+                    Foreign::new(what),
+                    Name::new("cloud", name)
+                ),
+            )
+        })
 }
 
 /// [`destination`], given your boxes and your cloud accounts' names: for
@@ -401,9 +452,16 @@ pub(crate) fn choose(to: &Target, boxes: &[Listed], clouds: &[String]) -> anyhow
         Target::Here => return Ok(Chosen::Is(Dest::Here)),
     };
     if !clouds.iter().any(|c| c == to) {
+        let connect = match link_cloud_contract::KNOWN.iter().any(|(k, _)| *k == to) {
+            true => format!("lnk cloud connect {to}"),
+            false => {
+                let kinds: Vec<_> = link_cloud_contract::KNOWN.iter().map(|(k, _)| *k).collect();
+                format!("lnk cloud connect <{}> --name {to}", kinds.join(" or "))
+            }
+        };
         return Err(refused(anyhow!(
-            "no cloud account named {to:?}: lnk cloud connect {to} connects one, and lnk \
-             cloud list lists yours"
+            "no cloud account named {to:?}: {connect} connects one, and lnk cloud list lists \
+             yours"
         )));
     }
     let mut in_cloud: Vec<&Listed> = boxes.iter().filter(|b| b.account == to).collect();
@@ -444,22 +502,31 @@ pub(crate) fn boxes(here: bool) -> anyhow::Result<Vec<Listed>> {
     serde_json::from_slice(&output.stdout).within("reading lnk box list --json")
 }
 
-/// Your cloud accounts' names (`lnk cloud list --json`); none when that
-/// can't say.
-pub(crate) fn clouds() -> Vec<String> {
+/// Your cloud accounts' names (`lnk cloud list --json`), or why they
+/// can't be read: a move told none is connected would offer to connect
+/// an account that is.
+pub(crate) fn clouds() -> anyhow::Result<Vec<String>> {
     #[derive(Deserialize)]
     struct Account {
         name: String,
     }
-    link_core::lnk()
+    // Its reason, on this terminal as it says it.
+    let output = link_core::lnk()
         .args(["cloud", "list", "--json"])
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::inherit())
         .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| serde_json::from_slice::<Vec<Account>>(&o.stdout).ok())
-        .map_or_else(Vec::new, |a| a.into_iter().map(|a| a.name).collect())
+        .within("running lnk cloud list")?;
+    if !output.status.success() {
+        return Err(link_format::child_failed(
+            output.status,
+            anyhow!("reading your cloud accounts failed (above)"),
+        ));
+    }
+    let accounts: Vec<Account> =
+        // Not a refusal: lnk cloud list's own output is unreadable.
+        serde_json::from_slice(&output.stdout).within("reading lnk cloud list --json")?;
+    Ok(accounts.into_iter().map(|a| a.name).collect())
 }
 
 /// A new box in cloud account `account` (`lnk box create <account>`), from
@@ -509,7 +576,7 @@ pub(crate) fn start_box(
         // a box made for a move that didn't finish is.
         let made = left_made(&before, &mine(boxes(true).unwrap_or_default()));
         for name in &made {
-            let mut deleted = super::away::MadeBox::default();
+            let mut deleted = MadeBox::default();
             deleted.made(name.clone());
             drop(deleted);
         }
@@ -542,6 +609,60 @@ fn left_made(before: &[String], after: &[String]) -> Vec<String> {
         .filter(|name| !before.contains(name))
         .cloned()
         .collect()
+}
+
+/// A box `lnk agent move` made for itself (`lnk box create`), deleted
+/// with its disk when the move ends without the agent answering there
+/// (`lnk box delete --yes`), so a failed move leaves nothing billing.
+/// Kept once the agent answers there, or while it may run there.
+#[derive(Default)]
+pub(crate) struct MadeBox(Option<String>);
+
+impl MadeBox {
+    /// The box, while it's still to be deleted.
+    pub(crate) fn name(&self) -> Option<&str> {
+        self.0.as_deref()
+    }
+
+    /// `name`, just made: deleted unless kept.
+    pub(crate) fn made(&mut self, name: String) -> String {
+        self.0 = Some(name.clone());
+        name
+    }
+
+    /// Kept: the box outlives this guard.
+    pub(crate) fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for MadeBox {
+    fn drop(&mut self) {
+        let Some(name) = self.0.take() else {
+            return;
+        };
+        Out::from_env().block(Note(sentence!(
+            "The move didn't finish: deleting {}, made for it, so it doesn't bill.",
+            Name::new("box", &name)
+        )));
+        let deleted = link_core::lnk()
+            .args(["box", "delete", &name, "--yes"])
+            .stdin(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+        if !deleted {
+            Out::from_env().block(
+                Report::warning(sentence!(
+                    "{}, made for this move, couldn't be deleted, and it bills while it's there.",
+                    Name::new("box", &name)
+                ))
+                .next(
+                    cmd!("lnk box delete {}", Name::new("box", &name)),
+                    "delete it",
+                ),
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -666,7 +787,15 @@ mod tests {
         };
         let unknown = refusal(pick(&cloud("azure")).unwrap_err());
         assert!(unknown.contains("no cloud account"), "{unknown}");
-        assert!(unknown.contains("lnk cloud connect azure"), "{unknown}");
+        // azure is a name, not a kind Link has: lnk cloud connect takes a
+        // kind, so what connects an account called azure names --name.
+        assert!(
+            unknown.contains("lnk cloud connect <aws or gcp> --name azure"),
+            "{unknown}"
+        );
+        // aws is a kind: connecting it needs no name.
+        let kind = refusal(choose(&cloud("aws"), &boxes, &[]).unwrap_err());
+        assert!(kind.contains("lnk cloud connect aws connects"), "{kind}");
         let no_box = refusal(pick(&Target::On("azure".into())).unwrap_err());
         assert!(no_box.contains("no box named"), "{no_box}");
         refusal(pick(&cloud("gcp")).unwrap_err());

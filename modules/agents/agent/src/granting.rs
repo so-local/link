@@ -225,12 +225,18 @@ pub(crate) async fn allow_or_deny(
     if sandbox == before {
         // A file that couldn't be read is written anew, as what it was
         // taken for.
+        // Nothing to change is the command's result, said as one, with
+        // where every grant shows (`published-refusal-names-next-step`'s
+        // grade: "starter has --files.write . already." stood alone).
         if readable {
-            out.block(Note(match allow {
-                true => sentence!("{} has {} already.", &shown, named),
-                false => sentence!("{} doesn't have {}.", &shown, named),
-            }));
-            return Ok(Done::shown());
+            return Ok(Done::success(match allow {
+                true => sentence!("{} has {} already, so nothing changed.", &shown, named),
+                false => sentence!("{} doesn't have {}, so nothing changed.", &shown, named),
+            })
+            .next(
+                cmd!("lnk agent show --agent {} --permissions", &shown),
+                "see every grant it has",
+            ));
         }
         sandbox_file::save(&agent, &sandbox)?;
         restart_agent_now(out, settings).await?;
@@ -614,12 +620,15 @@ pub(crate) async fn allow_need(out: &mut Out, name: &str, given: Given) -> Resul
     }
     grants.check()?;
     if grants == before && readable {
-        out.block(Note(sentence!(
-            "{} has {} already.",
+        return Ok(Done::success(sentence!(
+            "{} has {} already, so nothing changed.",
             &harness,
             Value::from(key)
-        )));
-        return Ok(Done::shown());
+        ))
+        .next(
+            cmd!("lnk agent harness-permission list --harness {}", &harness),
+            "see what it asks for",
+        ));
     }
     grants.save(name)?;
     restart_running(out, name).await?;

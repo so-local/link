@@ -418,10 +418,11 @@ which the shared layout mounts unless a site passes another background.
 A link to a site, posted on X, in Messages or anywhere else that reads
 Open Graph, shows the site's share card. The card is the header's
 wordmark, large, on white: "local.link" in the header's type (`brand` in
-`look.ts`), the tagline "Own Your Intelligence" under it at exactly its width, and
-the sunflower beside both lines. The tagline is the catalog's `Tagline`,
-translated with the other labels. Nothing else is on the card, so it still
-reads as a thumbnail. Next draws it at build time in Geist.
+`look.ts`), the tagline "Own Your Intelligence" under it at exactly its
+width, and the sunflower beside both lines. The tagline is the catalog's
+`Tagline`, translated with the other labels. Nothing else is on the card,
+so it still reads as a thumbnail. Next draws it in Geist, or in its own
+font without Geist.
 
 #### Share Titles
 

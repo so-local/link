@@ -628,10 +628,17 @@ pub fn forward(ip: &str, port: u16, to: u16) -> anyhow::Result<ExitStatus> {
     .within("running ssh")
 }
 
-/// [`forward`] to a Unix socket on the box, `socket` in its home folder,
-/// made only its user's: its folder made and a socket a connection
-/// before left removed first, over a connection of their own.
-pub fn forward_socket(ip: &str, socket: &str, to: u16) -> anyhow::Result<ExitStatus> {
+/// [`forward`] to a Unix socket on the box, `socket` in its runtime
+/// folder, made only its user's: its folder made and a socket a
+/// connection before left removed first, over a connection of their own.
+/// `ready` is handed the socket's whole path on the box before the
+/// forward runs.
+pub fn forward_socket(
+    ip: &str,
+    socket: &str,
+    to: u16,
+    ready: impl FnOnce(&str),
+) -> anyhow::Result<ExitStatus> {
     let prepare = link_box_contract::forward::socket_forward_prepare(socket)?;
     let mut made = command(ip, &["-o", "BatchMode=yes"])?
         .arg(prepare)
@@ -651,6 +658,12 @@ pub fn forward_socket(ip: &str, socket: &str, to: u16) -> anyhow::Result<ExitSta
         socket,
         &to.to_string(),
     )?;
+    // The forward is `<path>:127.0.0.1:<port>`; the path holds no `:`.
+    ready(
+        remote
+            .split_once(':')
+            .map_or(remote.as_str(), |(path, _)| path),
+    );
     connection(
         ip,
         &[

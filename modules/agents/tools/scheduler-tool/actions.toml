@@ -37,6 +37,7 @@ args.team-relay = { type = "string", description = "The team relay reaching team
 args.teammate = { type = "array", items = { type = "string", pattern = "^[^/=]+/[^=]+=" }, description = "Another member of a team it's on, <team>/<name>=<agent id> (repeatable)" }
 args.time-zone = { type = "string", description = "Its times' time zone: local, or a zone such as Europe/Paris" }
 args.timeout = { type = "string", format = "duration", description = "How long the runner waits on a firing" }
+args.wait = { type = "string", format = "duration", description = "How long a message to a teammate waits for its answer, which its call then gives back, serve's: less than the harness waits on a call. Past it, the answer comes back as a message from the teammate. Left out, the scheduler's own limit" }
 args.way-in = { type = "string", x-link-path = true, description = "The agent's bridge's way in, each firing a call through it" }
 args.way-in-of = { type = "array", items = { type = "string", pattern = "^[^=]+=" }, description = "A teammate's way in on this machine, <agent id>=<socket> (repeatable)" }
 
@@ -167,7 +168,7 @@ recurring = { type = "boolean", x-link-asks = true, description = "true (the def
 answer = { type = "string", x-link-fill = "answers", description = "Where your answer goes: here for this chat, nowhere to keep it private, cli for your owner's command line, or a connected service's name, for your owner's direct chat there. nowhere, with a prompt that messages your owner with agent__send when there's news, is a check that speaks only then." }
 
 [actions."scheduler-tool.scheduler-tool.send"]
-description = "Send a message to a teammate now, or to every one of a team ('to' the team's name). It lands in your conversation with them, and each answer comes back here as a message from them, so say you've sent it and end your turn."
+description = "Send a message to a teammate now, or to every one of a team ('to' the team's name). It lands in your conversation with them, and the call waits for each answer and gives it to you, so answer with it in this turn, never by promising to pass it on later. An answer later than the call waits comes back here as a message from them."
 surfaces = ["tool"]
 output = "core.mcp"
 

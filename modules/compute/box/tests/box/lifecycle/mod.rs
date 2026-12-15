@@ -127,7 +127,8 @@ esac"#,
         );
         // ssh: logs its arguments and whatever it's given to run; a box
         // made elsewhere lets this computer in only once its key is added
-        // (`let-in`); a script giving a box its ID is answered with one. A
+        // (`let-in`); a script giving a box its ID is answered with one; a
+        // socket's folder for a forward is its runtime folder. A
         // shared connection has a `master/<destination>` entry; the
         // directory goes once the last connection closes.
         script(
@@ -154,6 +155,8 @@ case "$*" in
   *ControlMaster=yes*) mkdir -p "$masters"; touch "$master"; exit 0 ;;
 esac
 case "$*" in *192.0.2.20\ true) [ -f {dir}/let-in ] || exit 255 ;; esac
+# A socket's folder made for a forward: the box's runtime folder.
+case "$*" in *lnk_runtime*) echo /run/user/1000/lnk; exit 0 ;; esac
 if [ ! -t 0 ]; then input=$(cat); printf '%s
 ' "$input" >> {ssh}; case "$input" in *"getent group lnk-users"*) [ -f {dir}/users ] && echo alice ;; *"auth key"*) echo '{{"public_key": "ssh-ed25519 PUB"}}' ;; *installation.toml*) echo 'lnk-installation abcdefabcdef' ;; *user-cas.pub*) touch {dir}/trusted ;; esac; fi
 exit 0"#,

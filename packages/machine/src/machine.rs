@@ -5,6 +5,7 @@
 //! changes, and is what Link keys things on, so two machines' or two
 //! users' `main` never collide.
 
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use anyhow::Context;
@@ -142,6 +143,22 @@ pub fn user_name() -> Option<String> {
 /// The name of the user whose ID is `uid`, as [`user_name`] reads it:
 /// none where no entry names it, or it can't be read.
 pub fn user_name_of(uid: u32) -> Option<String> {
+    entry_of(uid).map(|(name, _)| name)
+}
+
+/// The home folder the user database gives the user this program runs
+/// as: where their own tools are installed (uv's Python in
+/// `~/.local`), which `HOME` may not be: an agent and a QA case each run
+/// with a home of their own. None where no entry names it, or it can't
+/// be read.
+pub fn account_home() -> Option<std::path::PathBuf> {
+    // SAFETY: geteuid has no failure.
+    entry_of(unsafe { libc::geteuid() }).and_then(|(_, home)| home)
+}
+
+/// The user database's entry for `uid`: its name and its absolute home
+/// folder, if it has one. Read into a buffer of its own (`getpwuid_r`).
+fn entry_of(uid: u32) -> Option<(String, Option<std::path::PathBuf>)> {
     let mut size = 1024;
     loop {
         let mut buffer = vec![0 as libc::c_char; size];
@@ -158,7 +175,17 @@ pub fn user_name_of(uid: u32) -> Option<String> {
             0 if !found.is_null() && !entry.pw_name.is_null() => {
                 // SAFETY: a NUL-ended name in `buffer`, still alive.
                 let name = unsafe { std::ffi::CStr::from_ptr(entry.pw_name) }.to_string_lossy();
-                return (!name.is_empty()).then(|| name.into_owned());
+                if name.is_empty() {
+                    return None;
+                }
+                let home = (!entry.pw_dir.is_null())
+                    .then(|| {
+                        // SAFETY: a NUL-ended path in `buffer`, still alive.
+                        let dir = unsafe { std::ffi::CStr::from_ptr(entry.pw_dir) };
+                        std::path::PathBuf::from(std::ffi::OsStr::from_bytes(dir.to_bytes()))
+                    })
+                    .filter(|home| home.is_absolute());
+                return Some((name.into_owned(), home));
             }
             _ => return None,
         }

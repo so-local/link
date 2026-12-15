@@ -22,6 +22,16 @@ pub const PROGRAMS: &str = "LNK_REQUIRE_PROGRAMS";
 /// such as a JavaScript workspace's generated modules, which a check
 /// reads as they're written.
 pub const GENERATED: &str = "LNK_REQUIRE_GENERATED";
+/// The variable that requires a sandbox's full start from its static
+/// init: bubblewrap with a network of its own, the init built for musl,
+/// a user that isn't root and every need its wall has. Apart from
+/// [`SANDBOX`], so a machine set up for one sandbox's tests never fails
+/// on what only the other needs.
+pub const SANDBOX_NEW: &str = "LNK_REQUIRE_SANDBOX_NEW";
+/// The variable that requires a cgroup v2 delegated to the test's user,
+/// its memory, cpu and pids controllers given to its children, as
+/// `systemd-run --user --scope -p Delegate=yes` makes.
+pub const CGROUP: &str = "LNK_REQUIRE_CGROUP";
 
 /// Whether a fixture's file and ancestors meet production ownership
 /// checks. Container roots or writable temp ancestors cannot stand in
@@ -185,6 +195,12 @@ pub fn sandbox(lnk_sandbox: &Path, home: &Path) -> bool {
 /// run as root before it merges.
 pub fn root() -> bool {
     crate::users::root() || lacks("root", "it runs as an ordinary user", None)
+}
+
+/// Whether the test runs as an ordinary user, for a test of what a
+/// folder's mode refuses, which root reads past whatever it says.
+pub fn ordinary() -> bool {
+    !crate::users::root() || lacks("an ordinary user", "it runs as root", None)
 }
 
 /// Whether the host program `program` runs here: `program args` exits

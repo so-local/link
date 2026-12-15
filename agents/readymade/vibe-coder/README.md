@@ -12,9 +12,10 @@ it built, taken from a request to a reviewed commit on a branch, with
 tests to prove it, so the code is checked even when you don't read it.
 Vibe Coder reads the
 repository's own `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, or
-`README.md` first and follows it. Vibe Coder never pushes, merges, or
-releases unless you ask, and ends every task with a report of what
-changed, what it ran, and what it couldn't verify.
+`README.md` first and follows it. Vibe Coder ends every task with a
+report of what changed, what it ran, and what it verified, pushes its
+branch, and opens a draft pull request. It merges and releases whenever
+you ask.
 
 ## What Vibe Coder Comes With
 
@@ -70,8 +71,23 @@ skills, reaches any public host through its proxy, and runs its
 toolchains' programs and what their builds make. It writes the
 repository's `.git` so it can commit. A hook or Git setting written
 there runs as you the next time you run Git, so review `.git/hooks` and
-`.git/config`, or take the grant back. Your Git credentials and `~/.ssh`
-stay outside the sandbox, so you push.
+`.git/config`, or take the grant back. Your own Git credentials and
+`~/.ssh` stay outside the sandbox. Give Vibe Coder GitHub as the next
+section says, and it pushes and opens a draft pull request itself.
+
+## Push and Open a Draft Pull Request
+
+Four commands give Vibe Coder GitHub through sealed secrets, which the
+agent uses without ever holding their value. Create a GitHub token
+limited to the repository, with write access to its contents and pull
+requests, and enter it when each command asks.
+
+```sh
+lnk secret create GITHUB_TOKEN --internet-host github.com --basic-user x-access-token
+lnk secret add GITHUB_TOKEN --to agent:vibe-coder
+lnk secret create GITHUB_API_TOKEN --internet-host api.github.com
+lnk secret add GITHUB_API_TOKEN --to agent:vibe-coder
+```
 
 ```toml
 # ~/Link/Safe/Agents/vibe-coder/sandbox.toml

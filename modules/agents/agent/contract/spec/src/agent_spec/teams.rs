@@ -289,14 +289,91 @@ pub fn team_document(text: &str) -> anyhow::Result<String> {
 }
 
 /// A team's file holding `table`'s keys, as Link writes one: naming its
-/// kind and schema, checked as a team's.
+/// kind and schema, checked as a team's. Its members are its lead first,
+/// then as `table` holds them ([`team_text_listed`]).
 pub fn team_text(table: &toml::Table) -> anyhow::Result<String> {
+    team_text_listed(table, &[])
+}
+
+/// [`team_text`], its members in the order the team gave them, never
+/// sorted: its lead first, then as `listed` names them, then any `listed`
+/// doesn't name. A table is read sorted, so a writer takes `listed` from
+/// the file it read ([`listed_members`]).
+pub fn team_text_listed(table: &toml::Table, listed: &[String]) -> anyhow::Result<String> {
     let mut body = table.clone();
     body.remove("schema");
     body.remove("kind");
-    let written = TeamFile::format().print(&body)?;
+    let written = TeamFile::format().print(&InOrder {
+        body: &body,
+        listed,
+    })?;
     parse_team_definition(&written)?;
     Ok(written)
+}
+
+/// The members a team's file `text` lists, by name, in the order of their
+/// tables in it.
+pub fn listed_members(text: &str) -> anyhow::Result<Vec<String>> {
+    let parsed = toml::de::DeTable::parse(text).map_err(|err| anyhow::anyhow!("{err}"))?;
+    let mut placed: Vec<(usize, String)> = parsed
+        .get_ref()
+        .iter()
+        .filter(|(key, _)| key.get_ref() == "member")
+        .filter_map(|(_, members)| match members.get_ref() {
+            toml::de::DeValue::Table(members) => Some(members),
+            _ => None,
+        })
+        .flatten()
+        .map(|(name, _)| (name.span().start, name.get_ref().to_string()))
+        .collect();
+    placed.sort();
+    Ok(placed.into_iter().map(|(_, name)| name).collect())
+}
+
+/// A team's file's keys, its members in the order [`team_text`] writes.
+struct InOrder<'a> {
+    body: &'a toml::Table,
+    listed: &'a [String],
+}
+
+impl Serialize for InOrder<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let lead = self.body.get("lead").and_then(toml::Value::as_str);
+        serializer.collect_map(self.body.iter().map(|(key, value)| {
+            let value = match (key.as_str(), value) {
+                ("member", toml::Value::Table(members)) => {
+                    let mut order: Vec<&str> = lead.into_iter().collect();
+                    order.extend(self.listed.iter().map(String::as_str));
+                    order.extend(members.keys().map(String::as_str));
+                    let mut seen = std::collections::BTreeSet::new();
+                    Ordered::Members(
+                        order
+                            .into_iter()
+                            .filter(|name| seen.insert(*name))
+                            .filter_map(|name| members.get_key_value(name))
+                            .collect(),
+                    )
+                }
+                _ => Ordered::Value(value),
+            };
+            (key, value)
+        }))
+    }
+}
+
+/// A value of a team's file as written: its members as a map in order.
+enum Ordered<'a> {
+    Value(&'a toml::Value),
+    Members(Vec<(&'a String, &'a toml::Value)>),
+}
+
+impl Serialize for Ordered<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Value(value) => value.serialize(serializer),
+            Self::Members(members) => serializer.collect_map(members.iter().copied()),
+        }
+    }
 }
 
 /// Materialize a desired roster before creating agents. Assignments may

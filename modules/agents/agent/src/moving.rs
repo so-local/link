@@ -21,7 +21,7 @@
 
 use std::process::Command;
 
-use anyhow::{anyhow, bail};
+use anyhow::anyhow;
 use link_agent::adapter::Adapter;
 use link_agent::grants::Grants;
 use link_agent::sandbox_file::Sandbox;
@@ -38,6 +38,7 @@ pub(crate) mod delivering;
 pub(crate) mod journal;
 pub(crate) mod machines;
 pub(crate) mod receiving;
+pub(crate) mod said;
 pub(crate) mod sending;
 pub(crate) mod teams;
 
@@ -304,18 +305,158 @@ pub fn find(named: Option<&str>) -> anyhow::Result<Found> {
             ))),
         },
         many => {
-            let names: Vec<String> = many
+            let agents = many
                 .iter()
                 .map(|a| {
-                    format!(
-                        "{}@{}",
-                        a["name"].as_str().unwrap_or_default(),
-                        a["machine"]["name"].as_str().unwrap_or_default()
-                    )
+                    let name = a["name"].as_str().unwrap_or_default().to_string();
+                    let here = this_id(crate::listing::machine_of(a))
+                        || a["machine"]["name"].as_str().is_none_or(is_here);
+                    let id = crate::listing::workload_of(a);
+                    Ok(Candidate {
+                        typed: match here {
+                            true => name,
+                            false => format!(
+                                "{name}@{}",
+                                a["machine"]["name"].as_str().unwrap_or_default()
+                            ),
+                        },
+                        here,
+                        team: match &id {
+                            Some(id) => team_of(id)?,
+                            None => None,
+                        },
+                    })
                 })
-                .collect();
-            bail!("which agent? {}", names.join(", "))
+                .collect::<anyhow::Result<Vec<_>>>()?;
+            Err(link_format::refused(anyhow::Error::new(Which { agents })))
         }
+    }
+}
+
+/// The agent `lnk agent move <to>` moves, as [`find`] finds it: with no
+/// one agent named, which, each with the move that takes it
+/// ([`Which::moving`]).
+fn find_moving(
+    named: Option<&str>,
+    to: &link_workplace::Target,
+) -> Result<Found, link_format::Report> {
+    find(named).map_err(|err| match Which::of(&err) {
+        Some(which) => which.moving(to),
+        None => link_format::Report::from(err),
+    })
+}
+
+/// The one team agent `id` is on, kept here or on one of your boxes: what
+/// moves it, when the agent is a member.
+fn team_of(id: &str) -> anyhow::Result<Option<String>> {
+    if let [team] = settings::teams_of(id)?.as_slice() {
+        return Ok(Some(team.name.clone()));
+    }
+    Ok(link_agent::box_teams::of_member(id)?.map(|(_, team)| team.name))
+}
+
+/// One of the agents a person may have meant.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Candidate {
+    /// As the person types it: its name for one here, `name@<box>` for
+    /// one elsewhere, never an ID.
+    pub typed: String,
+    /// Whether it's on this computer.
+    pub here: bool,
+    /// The one team it's a member of, if it is.
+    pub team: Option<String>,
+}
+
+/// No agent named and several yours, or a name more than one machine
+/// answers to: a question the person answers by naming one, never a
+/// fault of Link's ([`find`] marks it refused).
+#[derive(Debug)]
+pub struct Which {
+    pub agents: Vec<Candidate>,
+}
+
+impl std::fmt::Display for Which {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names: Vec<&str> = self.agents.iter().map(|a| a.typed.as_str()).collect();
+        write!(
+            f,
+            "which agent? {}: name one with --agent <name>",
+            names.join(", ")
+        )
+    }
+}
+
+impl std::error::Error for Which {}
+
+impl Which {
+    /// The [`Which`] `err` is, as [`find`] refuses it.
+    pub fn of(err: &anyhow::Error) -> Option<&Which> {
+        err.downcast_ref::<link_format::Refused>()
+            .map_or(err, |refused| &refused.0)
+            .downcast_ref::<Which>()
+    }
+
+    /// What `lnk agent move <to>` says with no one agent named: the agents
+    /// it could move, each with its command, and their team's move first
+    /// when they're all one team's. One already where it would go isn't
+    /// a way on.
+    pub fn moving(&self, to: &link_workplace::Target) -> link_format::Report {
+        use link_format::{Command, Exit, Name, Report, Value, phrase, prose, sentence};
+        let to_words: Vec<String> = to
+            .to_string()
+            .split_whitespace()
+            .map(str::to_string)
+            .collect();
+        let movable: Vec<&Candidate> = self
+            .agents
+            .iter()
+            .filter(|a| !(a.here && *to == link_workplace::Target::Here))
+            .collect();
+        let names = |agents: &[&Candidate]| {
+            Value::List(
+                agents
+                    .iter()
+                    .map(|a| Value::from(Name::new("agent", &a.typed)))
+                    .collect(),
+            )
+        };
+        if movable.is_empty() {
+            let all: Vec<&Candidate> = self.agents.iter().collect();
+            return Report::error(sentence!("Your agents are all on this computer already."))
+                .why(prose!("{} run here.", names(&all)))
+                .exit(Exit::Usage)
+                .next(
+                    link_format::cmd!("lnk agent list"),
+                    "see where each agent is",
+                );
+        }
+        let mut report = Report::error(sentence!("Name the agent to move."))
+            .why(prose!("{} could each be the one.", names(&movable)))
+            .exit(Exit::Usage);
+        let command = |words: &[&str], after: &[&str]| {
+            Command::typed(
+                words
+                    .iter()
+                    .map(|w| w.to_string())
+                    .chain(to_words.iter().cloned())
+                    .chain(after.iter().map(|w| w.to_string())),
+            )
+        };
+        if let Some(team) = movable[0].team.as_deref()
+            && movable.iter().all(|a| a.team.as_deref() == Some(team))
+        {
+            report = report.next(
+                command(&["lnk", "agent", "team", "move", team], &[]),
+                phrase!("move team {} whole", Name::new("team", team)),
+            );
+        }
+        for agent in &movable {
+            report = report.next(
+                command(&["lnk", "agent", "move"], &["--agent", &agent.typed]),
+                phrase!("move {}", Name::new("agent", &agent.typed)),
+            );
+        }
+        report
     }
 }
 
@@ -370,4 +511,102 @@ fn connection_state(connection: &str) -> Vec<String> {
                 })
                 .collect()
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use link_format::render::{Ctx, Footer, report};
+    use link_workplace::Target;
+
+    fn agent(typed: &str, here: bool, team: Option<&str>) -> Candidate {
+        Candidate {
+            typed: typed.into(),
+            here,
+            team: team.map(str::to_string),
+        }
+    }
+
+    /// The report as a person reads it, with the footer a bug would end on.
+    fn shown(which: &Which, to: &Target) -> String {
+        let footer = Footer {
+            version: "lnk 0.0.2".into(),
+            platform: "linux x86_64".into(),
+            command: "lnk agent move".into(),
+            record: None,
+        };
+        report(&which.moving(to), Some(&footer), &Ctx::plain())
+    }
+
+    /// `lnk agent move --here --yes` with a team's six members here and
+    /// none named once ended on "which agent? cdo@lnk-7k6rjkwrtffm, ..."
+    /// and the crash footer (the Executive Suite journey's transcript).
+    /// Each named as typed, a question with its Next, never a bug.
+    #[test]
+    fn which_agent_to_move_is_a_question_with_its_next() {
+        let which = Which {
+            agents: vec![
+                agent("ceo@work", false, Some("company")),
+                agent("cfo@work", false, Some("company")),
+                agent("notes", true, None),
+            ],
+        };
+        let said = shown(&which, &Target::Here);
+        assert!(said.starts_with("✗ Name the agent to move.\n"), "{said}");
+        assert!(!said.contains("Report it"), "{said}");
+        assert!(!said.contains("lnk 0.0.2"), "{said}");
+        // The team's move first, then each agent elsewhere; none here.
+        let team = said
+            .find("lnk agent team move company --here")
+            .expect(&said);
+        let ceo = said
+            .find("lnk agent move --here --agent ceo@work")
+            .expect(&said);
+        assert!(team < ceo, "{said}");
+        assert!(
+            said.contains("lnk agent move --here --agent cfo@work"),
+            "{said}"
+        );
+        assert!(!said.contains("--agent notes"), "{said}");
+        assert_eq!(which.moving(&Target::Here).exit, link_format::Exit::Usage);
+    }
+
+    /// Every agent here already: nothing to move here, said with the list.
+    #[test]
+    fn every_agent_here_already_names_the_list() {
+        let which = Which {
+            agents: vec![
+                agent("cdo", true, Some("company")),
+                agent("ceo", true, Some("company")),
+            ],
+        };
+        let said = shown(&which, &Target::Here);
+        assert!(said.contains("all on this computer already"), "{said}");
+        assert!(said.contains("cdo and ceo"), "{said}");
+        assert!(said.contains("lnk agent list"), "{said}");
+        assert!(!said.contains("Report it"), "{said}");
+        // To a box, the team kept here moves whole, and each alone.
+        let said = shown(&which, &Target::On("work".into()));
+        assert!(
+            said.contains("lnk agent team move company --on work"),
+            "{said}"
+        );
+        assert!(
+            said.contains("lnk agent move --on work --agent cdo"),
+            "{said}"
+        );
+    }
+
+    /// What `find` refuses with reads as a question everywhere, and the
+    /// move finds its candidates in it.
+    #[test]
+    fn find_refuses_which_as_no_bug() {
+        let err = link_format::refused(anyhow::Error::new(Which {
+            agents: vec![agent("cdo", true, None), agent("cdo@work", false, None)],
+        }));
+        assert_eq!(Which::of(&err).map(|w| w.agents.len()), Some(2));
+        let report = link_format::Report::from(err);
+        assert!(!report.is_bug());
+        assert!(report.headline.to_string().contains("cdo, cdo@work"));
+    }
 }

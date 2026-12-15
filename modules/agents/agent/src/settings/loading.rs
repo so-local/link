@@ -112,18 +112,20 @@ impl Settings {
                     "no agent here yet: lnk agent start creates your first"
                 ))),
                 [one] => Ok(Self::new(one)),
-                many => bail!(
+                // A question the person answers by naming one: never a
+                // fault of Link's, so no issue is offered.
+                many => Err(link_format::refused(anyhow!(
                     "this machine's {} agents moved away ({}): name one with --agent <name>",
                     many.len(),
                     many.join(", ")
-                ),
+                ))),
             },
             [one] => Self::load_with(one, keys),
-            many => bail!(
+            many => Err(link_format::refused(anyhow!(
                 "this machine has {} agents ({}): name one with --agent <name>",
                 many.len(),
                 many.join(", ")
-            ),
+            ))),
         }
     }
 

@@ -15,7 +15,6 @@ owner = "tests/fixtures/harness"
 [[bin]]
 name = "lnk-harness-fixture"
 path = "src/main.rs"
-test = false
 
 [dependencies]
 link-mini-harness = { workspace = true, features = ["fixture"] }
@@ -26,6 +25,9 @@ link-spec.workspace = true
 link-secretive.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
+
+[dev-dependencies]
+link-test-kit.workspace = true
 
 [lints]
 workspace = true

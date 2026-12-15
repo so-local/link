@@ -166,12 +166,14 @@ properties.architecture = "architecture"
 
 [signer]
 type = "object"
-description = "A signer of your own, kept in Link Safe: its name, its folder, its allowed-signers file and the one line in it"
+description = "A signer kept in Link Safe: its name, its folder, its allowed-signers file and the one line in it, and its ML-DSA-65 line's file and line"
 x-link-display = { key = "folder" }
 x-link-resource = { id = "name" }
-required = ["name", "folder", "signers", "line"]
+required = ["name", "folder", "signers", "line", "ml_dsa", "ml_dsa_line"]
 additionalProperties = false
 properties.name = { type = "string", description = "Its name, which `--signer` takes" }
-properties.folder = { type = "string", x-link-path = true, description = "Its folder, `~/.lnk/safe/bundles/signers/<name>`, holding `secret` and `signers`" }
+properties.folder = { type = "string", x-link-path = true, description = "Its folder, `~/.lnk/safe/bundles/signers/<name>`, holding `secret`, `signers`, `ml-dsa-secret` and `ml-dsa`" }
 properties.signers = { type = "string", x-link-path = true, description = "Its allowed-signers file, which a machine trusts it by" }
 properties.line = { type = "string", description = "The one line in it: link-release namespaces=\"link-release\" ssh-ed25519 <key> <name>" }
+properties.ml_dsa = { type = "string", x-link-path = true, description = "Its ML-DSA-65 line's file, `ml-dsa`, beside its `ml-dsa-secret`" }
+properties.ml_dsa_line = { type = "string", description = "Its ML-DSA-65 line: ml-dsa-65 <key> <name>, which a release's second, post-quantum signature is checked against" }

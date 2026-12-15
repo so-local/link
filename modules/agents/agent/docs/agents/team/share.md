@@ -37,6 +37,13 @@ member arrives first, then the team, with an ID of its own, each member
 pointing at the agent it became here. A team renamed on import takes its
 shared folder and each member's grant to its new name.
 
+### Members Keep the Team's Order
+
+Import asks about the lead first, then each member in the order the
+team's file lists them. Every write of a team's file keeps that order,
+the lead first, so an export carries it and the next import asks in it
+too.
+
 ### Archives Never Join Your Agents
 
 A team's members are exactly the agents its archive brought. A member

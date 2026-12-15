@@ -8,7 +8,8 @@ Personal Finance is for anyone who wants to know where their money goes
 and spend it on what matters to them. Every transaction lands in one
 CSV that opens in any spreadsheet, sorted into categories you agree to.
 Personal Finance says what it sees plainly and without judgment, and
-never logs in to a bank or moves money.
+works from a statement from any bank or card, and shows where the money
+goes and what to change.
 
 ## Start Personal Finance
 
@@ -16,8 +17,8 @@ Bring Personal Finance in as [Readymade Agents](README.md#bring-one-in)
 describes, which starts it, and ask it to set up your budget. Personal Finance
 asks what you spend on each month and proposes a limit for each of its
 starting categories, such as Dining and Subscriptions, which it saves
-only once you say yes. Until then it sorts with those categories, so a
-gym membership counts as a subscription and a cafe as dining.
+and says you can change. It sorts with those categories, so a gym
+membership counts as a subscription and a cafe as dining.
 
 ```sh
 lnk agent create personal-finance --from personal-finance

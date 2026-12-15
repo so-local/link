@@ -139,7 +139,8 @@ pub(crate) fn has(settings: &Settings, name: &str) -> bool {
         "scheduler" | "file" | "code" | "mcp" => settings
             .spec()
             .is_ok_and(|spec| spec.tool(name).enabled == Some(true)),
-        "browser" | "desktop" => run_file::tool(settings, name).is_some(),
+        // Defined, and runnable here: a desktop on a Mac is off.
+        "browser" | "desktop" => screens::on_here(name, run_file::tool(settings, name).is_some()),
         // Named in its sandbox file, and defined on this machine: a tool
         // named but never defined here is one a start leaves out.
         other => {
@@ -207,9 +208,84 @@ pub fn provide(out: &mut Out, settings: &Settings) -> Result<(), Report> {
                 "add it",
             ),
             "web",
+            &settings.name,
         );
     }
     Ok(())
+}
+
+/// What a team's start does, before any member starts, about Link's
+/// tools its members' sandbox files name that this machine hasn't
+/// defined, such as web for a team just imported: asked once, in a
+/// terminal, whether they get it. Given, it's defined once for them all,
+/// as [`provide`] defines it for one; declined, it's taken out of each
+/// member's sandbox file, so nothing warns of it again. Each tool that
+/// couldn't be defined, with the members that start without it.
+pub(crate) fn provide_team(
+    out: &mut Out,
+    members: &[Settings],
+) -> Result<crate::confine::LeftOut, Report> {
+    let mut left_out = crate::confine::LeftOut::new();
+    let naming: Vec<&str> = members
+        .iter()
+        .filter(|m| m.tools_of(m.harness()).iter().any(|t| t == "web"))
+        .map(|m| m.name.as_str())
+        .collect();
+    if naming.is_empty() || crate::confine::defined_tools()?.iter().any(|t| t == "web") {
+        return Ok(left_out);
+    }
+    if may_ask() {
+        let web = OFFERED
+            .iter()
+            .find(|o| o.name == "web")
+            .within("Link's web tool")?;
+        let give = Question::confirm(
+            sentence!(
+                "Give your agents {}: {} ({})?",
+                Name::new("tool", web.name),
+                web.about,
+                web.needs
+            ),
+            true,
+        )
+        .why(prose!(
+            "{} name it in their sandbox files, and No starts them without it.",
+            Value::List(
+                naming
+                    .iter()
+                    .map(|n| Name::new("agent", *n).into())
+                    .collect()
+            )
+        ));
+        if !out.ask(give)? {
+            for agent in naming {
+                taken(agent, "web")?;
+            }
+            return Ok(left_out);
+        }
+    }
+    if define_web(out).is_err() {
+        left_out.insert("web".into(), naming.iter().map(|n| n.to_string()).collect());
+    }
+    Ok(left_out)
+}
+
+/// `tool` taken out of agent `agent`'s sandbox file: whether it had it.
+fn taken(agent: &str, tool: &str) -> Result<bool, Report> {
+    let mut sandbox = sandbox_file::load_or_warn(agent);
+    if !has_tool(&sandbox, tool) {
+        return Ok(false);
+    }
+    if let Some(why) = sandbox.spec.widened_by_taking(&tool_spec(tool))? {
+        return Err(Report::error(sentence!(
+            "{} is still allowed, since taking it away would widen.",
+            Name::new("tool", tool)
+        ))
+        .why(Sentence::adopt(&why.to_string())));
+    }
+    sandbox.spec = sandbox.spec.without(&tool_spec(tool));
+    sandbox_file::save(agent, &sandbox)?;
+    Ok(true)
 }
 
 /// `lnk agent tool list`.
@@ -301,21 +377,11 @@ pub fn remove(out: &mut Out, settings: &mut Settings, tool: &str) -> Result<Chan
         }
         other => {
             let name = settings.name.clone();
-            let tool = Name::new("tool", other);
-            let mut sandbox = sandbox_file::load_or_warn(&name);
-            if !has_tool(&sandbox, other) {
+            if !taken(&name, other)? {
+                let tool = Name::new("tool", other);
                 out.block(Note(sentence!("{} doesn't have {}.", &agent, &tool)));
                 return Ok((false, Done::shown()));
             }
-            if let Some(why) = sandbox.spec.widened_by_taking(&tool_spec(other))? {
-                return Err(Report::error(sentence!(
-                    "{} is still allowed, since taking it away would widen.",
-                    &tool
-                ))
-                .why(Sentence::adopt(&why.to_string())));
-            }
-            sandbox.spec = sandbox.spec.without(&tool_spec(other));
-            sandbox_file::save(&name, &sandbox)?;
             Ok((true, removed_tool(&name, other, &sandbox_file::path(&name))))
         }
     }

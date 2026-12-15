@@ -33,4 +33,4 @@ only (the person took back that grant), do not look for a way around it:
 leave the changes in the working tree, and put the branch name, the files
 and the finished message in your report so the person can commit them.
 
-Do not push unless asked.
+Commit, then publish with the instructions' publish rule: push the branch and open a draft pull request.

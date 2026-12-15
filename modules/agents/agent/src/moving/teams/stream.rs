@@ -220,7 +220,12 @@ pub(super) fn place_team(root: &std::path::Path, file: &str) -> anyhow::Result<(
             link_files::write_private(&path, file.as_bytes())
                 .within(format!("writing {}", path.display()))?;
         }
-        false => crate::teams::write_team(&team.name, &table)?,
+        // In the order its file where it was gave, the lead first.
+        false => crate::teams::write_team_listed(
+            &team.name,
+            &table,
+            &link_agent_spec::listed_members(file)?,
+        )?,
     }
     Ok(())
 }

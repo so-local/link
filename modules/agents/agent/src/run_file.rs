@@ -295,7 +295,7 @@ fn home_flags(sandbox: &Sandbox) -> Vec<String> {
 /// server: less than the agent's spec gives the call (`[tool.<which>]
 /// timeout`) by its margin ([`margin_ms`]), so what it has comes back
 /// before the harness stops waiting.
-fn command_ms(agent: &Settings, which: &str) -> anyhow::Result<u64> {
+pub(crate) fn command_ms(agent: &Settings, which: &str) -> anyhow::Result<u64> {
     let spec = agent.spec()?;
     let all = spec.spec.tools.as_ref().and_then(|tools| tools.timeout);
     command_ms_of(which, spec.tool(which).timeout, all)

@@ -784,6 +784,7 @@ mod tests {
                         name: "x",
                         dir: Path::new("/u/.config"),
                         home: Path::new("/u"),
+                        account: None,
                         path: None,
                         way: way(),
                     },

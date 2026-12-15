@@ -28,4 +28,6 @@ description: Fix a failing CI run by reading its log, reproducing the failing st
    threshold, or add `|| true` to make CI pass.
 6. **Verify** by running the failing command locally to green, then the
    repository's full checks. Say which CI steps you could not run locally.
-7. Commit with the commit-message skill. Do not push unless asked.
+7. Commit with the commit-message skill, then publish with the
+   instructions' publish rule: push the branch, and open or update its
+   draft pull request.

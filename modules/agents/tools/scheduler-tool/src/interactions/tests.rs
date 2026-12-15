@@ -44,6 +44,7 @@ fn world() -> World {
         address: None,
         floor: link_connection_contract::access::Standing::Owner,
         connections: Vec::new(),
+        wait: std::time::Duration::ZERO,
     };
     World {
         _root: root,

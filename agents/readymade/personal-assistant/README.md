@@ -10,8 +10,7 @@ Personal Assistant is for anyone who wants one place to tell what
 matters and be reminded of it at the right time. The agent keeps what it
 learns in plain Markdown files, one for each part of your life, such as
 people, work, health, money, and dates, with to-do and shopping lists.
-The agent never records a password, card number, or code, and keeps what
-it knows for you alone.
+The agent keeps what it knows for you alone, so tell it what matters.
 
 ## What Personal Assistant Comes With
 

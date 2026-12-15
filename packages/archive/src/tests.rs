@@ -57,7 +57,7 @@ impl Owner for Fake {
     fn missing(&self, _: &ThingFolders) -> anyhow::Result<Vec<Missing>> {
         Ok(vec![Missing {
             what: "a credential".into(),
-            setup: "lnk agent start".into(),
+            setup: crate::Setup::Start,
         }])
     }
     fn adopt(

@@ -134,6 +134,19 @@ pub fn level(word: &str) -> Option<Thinking> {
     .find(|level| level.word() == word)
 }
 
+/// The name `asked` has on `provider`, the conversation's: a full ID of
+/// that provider (`local/qwen3:8b`, `openrouter/deepseek/deepseek-v4`), as
+/// `lnk agent model set --chat` gives it, is its id there (`qwen3:8b`);
+/// any other name stays as asked, so an OpenRouter conversation still
+/// takes `openai/gpt-6-luna`, which OpenRouter offers by that name.
+pub fn on_provider(asked: &str, provider: &str) -> String {
+    use link_model_contract::selection::Route;
+    match Route::said(asked).then(|| Route::parse(asked)) {
+        Some(Ok(route)) if route.may_be(provider) => route.id,
+        _ => asked.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -192,5 +205,30 @@ mod tests {
         );
         assert_eq!(level("medium"), Some(Thinking::Medium));
         assert_eq!(level("max"), None);
+    }
+
+    #[test]
+    fn a_full_model_id_is_its_id_on_the_conversations_provider() {
+        assert_eq!(on_provider("local/qa-standin-b", "local"), "qa-standin-b");
+        assert_eq!(on_provider("local/qwen3:8b", "ollama"), "qwen3:8b");
+        assert_eq!(
+            on_provider("anthropic/claude-sonnet-5-5", "anthropic"),
+            "claude-sonnet-5-5"
+        );
+        assert_eq!(
+            on_provider("openrouter/deepseek/deepseek-v4", "openrouter"),
+            "deepseek/deepseek-v4"
+        );
+        // OpenRouter offers another vendor's model by its own full name.
+        assert_eq!(
+            on_provider("openai/gpt-6-luna", "openrouter"),
+            "openai/gpt-6-luna"
+        );
+        // Another provider's ID, or a bare name, is left as asked.
+        assert_eq!(
+            on_provider("anthropic/claude-sonnet-5-5", "local"),
+            "anthropic/claude-sonnet-5-5"
+        );
+        assert_eq!(on_provider("b", "local"), "b");
     }
 }

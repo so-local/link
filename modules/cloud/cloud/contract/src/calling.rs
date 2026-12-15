@@ -12,9 +12,19 @@ pub fn adapter(kind: &str) -> anyhow::Result<PathBuf> {
     if known {
         return link_core::modules::add(kind, &format!("A {kind} account"));
     }
+    link_core::find_module(kind).ok_or_else(|| unknown_kind(kind))
+}
+
+/// No adapter for `kind`: a refusal, since a person most often gave an
+/// account's name where a kind goes, and its next step connects an
+/// account of a kind Link has under that name.
+fn unknown_kind(kind: &str) -> anyhow::Error {
     let known: Vec<_> = KNOWN.iter().map(|(k, _)| *k).collect();
-    link_core::find_module(kind).within(format!(
-        "no adapter for {kind} (lnk-{kind}) next to lnk or on your PATH; Link's are {}",
+    let first = known.first().copied().unwrap_or("gcp");
+    link_format::refused(anyhow::anyhow!(
+        "{kind} isn't a kind of cloud Link has an adapter for (lnk-{kind}, next to lnk or on \
+         your PATH); Link's are {}. To call an account {kind}: lnk cloud connect {first} \
+         --name {kind}",
         known.join(", ")
     ))
 }
@@ -411,5 +421,25 @@ mod tunnel_tests {
             assert!(Tunnel::new("work", invalid, "id").is_err());
             assert!(Tunnel::new("work", "zone", invalid).is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `lnk cloud connect work`, an account's name where a kind goes: a
+    /// refusal whose next step connects an account called work, never a
+    /// fault offering `lnk issue create`.
+    #[test]
+    fn a_kind_with_no_adapter_is_refused_naming_the_name_flag() {
+        let err = unknown_kind("work");
+        assert!(
+            err.chain().any(|c| c.is::<link_format::Refused>()),
+            "{err:#}"
+        );
+        let said = err.to_string();
+        assert!(said.contains("lnk cloud connect aws --name work"), "{said}");
+        assert!(said.contains("Link's are aws, gcp"), "{said}");
     }
 }

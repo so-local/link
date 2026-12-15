@@ -8,7 +8,8 @@ use std::process::Stdio;
 
 use anyhow::Context;
 use link_archive::{
-    Adopted, Carried, Missing, Owner, Owners, Replaced, Running, Selection, ThingFolders,
+    Adopted, Carried, Missing, Owner, Owners, Replaced, Running, Selection, Setup, Shown,
+    ThingFolders,
 };
 use link_archive_contract as contract;
 use link_core::answers::Answerer;
@@ -54,6 +55,10 @@ impl Owner for Asked {
         self.ask(&contract::CHECK, &thing(folders)).map(|_| ())
     }
 
+    fn order(&self, folders: &ThingFolders) -> anyhow::Result<Vec<String>> {
+        Ok(self.ask(&contract::CHECK, &thing(folders))?.order)
+    }
+
     fn running(&self, folders: &ThingFolders) -> anyhow::Result<Option<Running>> {
         let running = self.ask(&contract::RUNNING, &thing(folders))?;
         Ok(running.stop.map(|stop| Running { stop }))
@@ -91,7 +96,10 @@ impl Owner for Asked {
             .into_iter()
             .map(|need| Missing {
                 what: need.what,
-                setup: need.setup,
+                setup: match need.setup {
+                    contract::Setup::Start => Setup::Start,
+                    contract::Setup::Command { command } => Setup::Command(command),
+                },
             })
             .collect())
     }
@@ -102,6 +110,16 @@ impl Owner for Asked {
         was: &str,
         with: &BTreeMap<String, String>,
     ) -> anyhow::Result<Adopted> {
+        self.adopt_shown(folders, was, with)
+            .map(|(adopted, _)| adopted)
+    }
+
+    fn adopt_shown(
+        &self,
+        folders: &ThingFolders,
+        was: &str,
+        with: &BTreeMap<String, String>,
+    ) -> anyhow::Result<(Adopted, Shown)> {
         let adopted = self.ask(
             &contract::ADOPT,
             &contract::Adopt {
@@ -110,10 +128,22 @@ impl Owner for Asked {
                 with: with.clone(),
             },
         )?;
-        Ok(Adopted {
-            notes: adopted.notes,
-            next: adopted.next,
-        })
+        let shown = Shown {
+            facts: adopted
+                .facts
+                .into_iter()
+                .map(|fact| (fact.label, fact.values))
+                .collect(),
+            opens: adopted.opens,
+            take_back: adopted.take_back,
+        };
+        Ok((
+            Adopted {
+                notes: adopted.notes,
+                next: adopted.next,
+            },
+            shown,
+        ))
     }
 }
 

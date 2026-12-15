@@ -135,6 +135,7 @@ jobs:
           BUNDLE: ${{ inputs.bundle }}
           SIGNER: ${{ inputs.signer }}
           SIGNING_SECRET: ${{ secrets.SIGNING_SECRET }}
+          SIGNING_SECRET_ML_DSA: ${{ secrets.SIGNING_SECRET_ML_DSA }}
           FILE: ${{ inputs.file }}
         # Says first what reached this job, never the secret itself.
         run: |
@@ -142,8 +143,14 @@ jobs:
             echo "::error::SIGNING_SECRET is empty in this job (environment bundle-$SIGNER)"
             exit 1
           fi
+          if [ -z "$SIGNING_SECRET_ML_DSA" ]; then
+            echo "::error::SIGNING_SECRET_ML_DSA is empty in this job (environment bundle-$SIGNER)"
+            exit 1
+          fi
           lines=$(printf '%s\n' "$SIGNING_SECRET" | wc -l)
           echo "SIGNING_SECRET reached this job: ${#SIGNING_SECRET} characters on $lines lines"
+          lines=$(printf '%s\n' "$SIGNING_SECRET_ML_DSA" | wc -l)
+          echo "SIGNING_SECRET_ML_DSA reached this job: ${#SIGNING_SECRET_ML_DSA} characters on $lines lines"
           secret="$RUNNER_TEMP/signing-secret"
           # ssh-keygen reads no key with a blank line before it, spaces
           # around its lines or Windows line endings, all of which a paste
@@ -151,6 +158,10 @@ jobs:
           (umask 077 && printf '%s\n' "$SIGNING_SECRET" \
             | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e '/^$/d' > "$secret")
           unset SIGNING_SECRET
+          ml_dsa_secret="$RUNNER_TEMP/ml-dsa-secret"
+          (umask 077 && printf '%s\n' "$SIGNING_SECRET_ML_DSA" \
+            | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e '/^$/d' > "$ml_dsa_secret")
+          unset SIGNING_SECRET_ML_DSA
           # The bundle is named again so its `archives` are packed here,
           # before the seal: the parts hold programs alone.
           case $BUNDLE in */*) given=(--spec "$GITHUB_WORKSPACE/$BUNDLE") ;; *) given=("$BUNDLE") ;; esac
@@ -159,8 +170,9 @@ jobs:
           files=()
           if [ -n "$FILE" ]; then files+=(--file "$GITHUB_WORKSPACE/$FILE"); fi
           ./target/debug/lnk-bundle create "${given[@]}" "${from[@]}" "${files[@]}" \
-            --signer "$SIGNER" --signing-secret "$secret" --out "$RUNNER_TEMP/bundle"
-          rm -f "$secret"
+            --signer "$SIGNER" --signing-secret "$secret" --ml-dsa-secret "$ml_dsa_secret" \
+            --out "$RUNNER_TEMP/bundle"
+          rm -f "$secret" "$ml_dsa_secret"
           ./target/debug/lnk-bundle show "$RUNNER_TEMP/bundle" --signer "$SIGNER"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

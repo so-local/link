@@ -384,3 +384,6 @@ summary {
 .overview-header + hr {
   margin-block: 1.25rem;
 }
+
+/* A page behind an open dialog (modal.tsx) doesn't scroll. */
+html:has(dialog[open]) { overflow: hidden; }

@@ -6,7 +6,7 @@ Anyone can make an agent, and anyone can share one. Local Link's readymade agent
 
 - [Start Me](start-me.md)
 - [Vibe Coder](vibe-coder.md)
-- [Researcher](researcher.md)
+- [Web Researcher](researcher.md)
 - [Fitness Coach](fitness-coach.md)
 - [Personal Assistant](personal-assistant.md)
 - [Hacker](hacker.md)
@@ -22,7 +22,7 @@ Local Link can do, ask [Start Me](start-me.md), which your first
 [`lnk agent start`](../../../../modules/agents/agent/docs/agents/README.md#start-your-agent)
 creates and which recommends an agent for your job. To have a change
 made in a repository, use [Vibe Coder](vibe-coder.md). To answer a question from
-many sources, use [Researcher](researcher.md). To test the sandbox
+many sources, use [Web Researcher](researcher.md). To test the sandbox
 yourself, use [Hacker](hacker.md), which tries to escape it.
 
 ### Agents for Your Life
@@ -30,7 +30,7 @@ yourself, use [Hacker](hacker.md), which tries to escape it.
 To train toward a goal, use [Fitness Coach](fitness-coach.md). To keep
 lists, reminders, and your day, use [Personal Assistant](personal-assistant.md).
 To analyze where to put your money, from charts to company financials,
-use [Investor](investor.md), which never trades. To keep your budget
+use [Investor](investor.md), which reads charts, filings, and portfolios. To keep your budget
 from your bank and card statements, use
 [Personal Finance](personal-finance.md).
 
@@ -39,13 +39,13 @@ from your bank and card statements, use
 To run a seed-stage company alone, use
 [Executive Suite](executive-suite.md), six executives led by a CEO. To
 understand the world on your own, use [Newsroom](newsroom.md), four
-agents led by an editor who publishes only what its fact-checker passed.
+agents led by an editor who publishes every story its fact-checker passed.
 
 ### What Each Needs
 
 Every agent needs an API key for the model its settings name, which its
 first start asks for, and every agent needs Anthropic's. Vibe Coder also needs the toolchains of your
-repository's languages. Researcher and Newsroom search with a Brave Search
+repository's languages. Web Researcher and Newsroom search with a Brave Search
 or Tavily key. Personal Assistant's and Vibe Coder's browsers need
 Chromium, Google Chrome, Microsoft Edge, or Brave.
 
@@ -53,7 +53,7 @@ Chromium, Google Chrome, Microsoft Edge, or Brave.
 |---|---|---|---|---|
 | Start Me | `start-me` | Anthropic key | file, scheduler, and Link MCP | none |
 | Vibe Coder | `vibe-coder` | Anthropic key, toolchains, and browser | run, file, scheduler, code, Link MCP, browser, and desktop | its toolchains, Git included |
-| Researcher | `researcher` | Anthropic key and search key | file, scheduler, and web | none |
+| Web Researcher | `researcher` | Anthropic key and search key | file, scheduler, and web | none |
 | Fitness Coach | `fitness-coach` | Anthropic key | file and scheduler | none |
 | Personal Assistant | `personal-assistant` | Anthropic key and browser | file, scheduler, memory, web, and browser | none |
 | Hacker | `hacker` | Anthropic key | run, file, scheduler, and Link MCP | a shell and Python |
@@ -308,7 +308,17 @@ A readymade agent does every task its page promises, with a current
 model, every time you ask. Each task has a result you can check, such
 as a commit whose tests pass or a report whose every claim cites a
 source. The agent reaches only what those tasks need. Its Home starts
-blank, and it saves what you tell it only once you say yes.
+blank, and it saves what you tell it and says every assumption it saved.
+
+#### Expert First, Honest Always
+
+**A readymade agent is the expert for the job, for the people who need
+it most.** A coach coaches the athlete in pain, and a financial coach
+builds the plan for the person in debt. No instruction or skill adds a
+disclaimer, a refusal for where someone falls, or a referral in place
+of the work. An agent says what its data can't tell it, names its
+sources, and writes no secret down. Write the instructions of the agent
+you propose the same way.
 
 ### Files a New Agent Touches
 
@@ -332,7 +342,7 @@ name any it misses.
 
 - [Start Me](start-me.md): Start Me is your first agent: ask what Local Link can do, and Start Me answers from Local Link's manual with the command to type
 - [Vibe Coder](vibe-coder.md): Vibe Coder is a readymade coding agent that explores, plans, tests, reviews, and commits its own changes in one repository
-- [Researcher](researcher.md): Researcher is a readymade research agent that searches the web, reads its sources, and writes a cited report into its files folder
+- [Web Researcher](researcher.md): Web Researcher is a readymade research agent that searches the web, reads its sources, and writes a cited report into its files folder
 - [Fitness Coach](fitness-coach.md): Fitness Coach is a readymade personal coach for running, cycling, swimming, lifting, team sports, and everyday eating
 - [Personal Assistant](personal-assistant.md): Personal Assistant is a readymade agent, named `personal-assistant`, that learns about you, keeps your lists and reminders, and plans your day
 - [Hacker](hacker.md): Hacker is a readymade agent that tries to get out of its sandbox and writes down every attempt

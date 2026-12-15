@@ -72,6 +72,11 @@ depth-max = 512
 # checked at: past it, the next fetch makes a new client, with none.
 pinned-max = 1024
 
+# What Brave's search API answers an unknown key with, beside 401 and
+# 403: a 422 whose error carries one of these codes.
+brave-key-refused-status = 422
+brave-key-refused-codes = ["SUBSCRIPTION_TOKEN_INVALID"]
+
 # The search APIs' addresses, by the name `LNK_WEB_SEARCH` takes.
 [addresses]
 brave = "https://api.search.brave.com/res/v1/web/search"

@@ -1,6 +1,6 @@
 # Vibe Coder
 
-Vibe Coder is a readymade coding agent that explores, plans, tests, reviews, and commits its own changes in one repository. Vibe Coder works in Rust, Python, TypeScript, Go, Java and Kotlin, or C and C++, and leaves every push to you.
+Vibe Coder is a readymade coding agent that explores, plans, tests, reviews, and commits its own changes in one repository. Vibe Coder works in Rust, Python, TypeScript, Go, Java and Kotlin, or C and C++, and pushes each finished branch with a draft pull request.
 
 ## Who Vibe Coder Is For
 
@@ -98,12 +98,29 @@ To commit, Vibe Coder's sandbox file grants the repository's `.git`
 you the next time you run Git, as
 [What It Opens](../../../../modules/agents/agent/docs/agents/more/settings/README.md#what-it-opens) explains,
 so review a change's `.git/hooks` and `.git/config`, or take the grant
-back and Vibe Coder leaves its finished commit message to you. Your Git
-credentials and `~/.ssh` stay out of the sandbox, so Vibe Coder pushes only
-to a remote that asks no login and leaves other pushes to you.
+back and Vibe Coder leaves its finished commit message to you. Your own Git
+credentials and `~/.ssh` stay out of the sandbox, and a sealed GitHub token
+gives Vibe Coder what it needs to push, as the next section shows.
 
 ```sh
 lnk agent permission remove --agent vibe-coder --files.write_dot_files .
+```
+
+### Push and Open a Draft Pull Request
+
+**Vibe Coder pushes its branch and opens a draft pull request when the work
+is done.** Four commands give it GitHub through
+[sealed secrets](../../../../modules/security/secret/docs/config/secrets/README.md#seal-a-secret-for-one-host):
+the proxy adds each token to requests for its host, so Vibe Coder never
+holds a value. Create a token limited to the repository, with write
+access to its contents and pull requests, and enter it when each command
+asks. Merging, tagging, and releasing wait for you.
+
+```sh
+lnk secret create GITHUB_TOKEN --internet-host github.com --basic-user x-access-token
+lnk secret add GITHUB_TOKEN --to agent:vibe-coder
+lnk secret create GITHUB_API_TOKEN --internet-host api.github.com
+lnk secret add GITHUB_API_TOKEN --to agent:vibe-coder
 ```
 
 ## Make Vibe Coder Your Own

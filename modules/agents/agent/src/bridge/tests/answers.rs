@@ -485,14 +485,16 @@ fn a_chat_takes_its_threads_kept_answers_and_leaves_the_rest() {
     assert_eq!(held.take("link:other").unwrap(), ["Once.", "Once."]);
 }
 
-/// "While you were away" shows only what the owner hasn't seen: an
-/// answer a chat already printed, held again by the bridge (a teammate's
-/// relay answered by the same turn), never shows again, and what shows
-/// once is seen, never shown at the next message.
+/// "While you were away" shows only what the owner hasn't seen: what a
+/// turn sent to the terminal in the words a chat then printed never shows,
+/// what shows once never shows again, and an answer held after, in the
+/// same words (a background command's ending answered as the turn was),
+/// is another answer, and shows.
 #[test]
 fn while_away_shows_only_answers_the_owner_has_not_seen() {
     let fake = Fake::new("chat-seen", serde_json::json!([]));
     let chat = chat_on(&fake, "link:main");
+    let held = crate::chat::Held::at(&fake.dir.join("held.jsonl"));
     let send = |text: &str| {
         let mut out = Vec::new();
         fake.runtime
@@ -505,9 +507,9 @@ fn while_away_shows_only_answers_the_owner_has_not_seen() {
             .unwrap();
         String::from_utf8(out).unwrap()
     };
+    // The turn sends its answer to `cli` as it runs.
+    held.keep(crate::chat::CONNECTION, "On Hello").unwrap();
     assert!(send("Hello").contains("On Hello"));
-    let held = crate::chat::Held::at(&fake.dir.join("held.jsonl"));
-    held.keep("link:main", "On Hello").unwrap();
     held.keep("link:main", "Stretch!").unwrap();
     let next = send("Thanks");
     assert!(
@@ -515,9 +517,14 @@ fn while_away_shows_only_answers_the_owner_has_not_seen() {
         "{next}"
     );
     assert!(!next.contains("On Hello"), "{next}");
-    held.keep("link:main", "Stretch!").unwrap();
     let last = send("Bye");
     assert!(!last.contains("While you were away:"), "{last}");
+    held.keep("link:main", "On Bye").unwrap();
+    let again = send("Hello again");
+    assert!(
+        again.starts_with("While you were away:\nOn Bye\n\n"),
+        "{again}"
+    );
 }
 
 /// A conversation: what was held shows first, each line typed is

@@ -196,9 +196,11 @@ signs a production bundle.
 
 `--signer` names who signs the bundle: `link`, `staging`, or a signer of
 your own by name or by an allowed-signers file. `--signing-secret` names the
-signer's secret file. It is a runtime flag and never a field of a specification.
-The secret is read only once every program is built, and the signature is
-checked against the signer before the command ends. A wrong secret fails
+signer's secret file, and `--ml-dsa-secret` its ML-DSA-65 secret file, a
+named signer's own by default. Each is a runtime flag and never a field of
+a specification. The secrets are read only once every program is built,
+and both signatures are checked against the signer before the command
+ends. A wrong secret fails
 here, not on the machines that install the bundle.
 
 #### Unreadable Secrets
@@ -264,7 +266,7 @@ the parts with `--from`.
 
 ```sh
 lnk bundle create --target aarch64-apple-darwin --build prod --signer link --out part-mac
-lnk bundle create --from part-mac --from part-linux --signer link --signing-secret link-secret --out dist
+lnk bundle create --from part-mac --from part-linux --signer link --signing-secret link-secret --ml-dsa-secret link-ml-dsa-secret --out dist
 ```
 
 ## Make a Dev Box

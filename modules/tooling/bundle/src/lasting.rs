@@ -211,10 +211,19 @@ fn a_sealed_release_is_what_the_oldest_reads() {
         reader.namespace,
         public_line.trim()
     );
+    let ml_dsa_secret = root.join("ml-dsa-secret");
+    std::fs::copy(fixtures.join("test-release-ml-dsa-secret"), &ml_dsa_secret).unwrap();
+    std::fs::set_permissions(
+        &ml_dsa_secret,
+        std::os::unix::fs::PermissionsExt::from_mode(0o600),
+    )
+    .unwrap();
     let signer = super::seal::Signer {
         name: "test".into(),
         lines: lines.clone(),
+        ml_dsa: std::fs::read_to_string(fixtures.join("test-release-ml-dsa")).unwrap(),
         secret: None,
+        ml_dsa_secret: None,
         made: false,
     };
     let version = "1.2.3";
@@ -236,6 +245,7 @@ fn a_sealed_release_is_what_the_oldest_reads() {
             public: &public(),
             signer: &signer,
             secret: &secret,
+            ml_dsa_secret: &ml_dsa_secret,
             files: &[],
         },
     )

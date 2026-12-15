@@ -39,8 +39,8 @@ use link_spec::Specification;
 pub use resolving::{Known, resolve, resolve_member, unusual};
 pub(crate) use teams::check_team;
 pub use teams::{
-    PURPOSE_MAX, TEAM_ACCESS, TeamDefinition, TeamFile, assign_team_ids, parse_team,
-    parse_team_definition, shared_folder, team_document, team_text,
+    PURPOSE_MAX, TEAM_ACCESS, TeamDefinition, TeamFile, assign_team_ids, listed_members,
+    parse_team, parse_team_definition, shared_folder, team_document, team_text, team_text_listed,
 };
 use tools::{BACKGROUND_MAX, COUNT_MAX, MEMORY_ONLY, RUN_ONLY, SCHEDULER_ONLY, UNUSUAL};
 pub use tools::{

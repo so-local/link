@@ -72,7 +72,11 @@ pub const TEAM_DEFINITION_IDENTITY: &str = "definition.toml";
 
 /// Team `team`'s file as it's written from `table`, once it reads as a
 /// team's definition: a heading saying what it is, then its tables.
-pub fn team_file_text(team: &str, table: &toml::Table) -> anyhow::Result<String> {
+pub fn team_file_text(
+    team: &str,
+    table: &toml::Table,
+    listed: &[String],
+) -> anyhow::Result<String> {
     let mut table = table.clone();
     if table
         .get("member")
@@ -85,7 +89,7 @@ pub fn team_file_text(team: &str, table: &toml::Table) -> anyhow::Result<String>
         "# Team {team}: its members, the folder they share, and the opinions they\n\
          # share, as an agent spec's tables. lnk agent team add and remove\n\
          # change it, and restart the members that run.\n\n{}",
-        link_agent_spec::team_text(&table).within("the team's file")?
+        link_agent_spec::team_text_listed(&table, listed).within("the team's file")?
     );
     link_agent_spec::parse_team_definition(&text).within("the team's file")?;
     Ok(text)

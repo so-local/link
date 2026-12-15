@@ -356,11 +356,7 @@ fn run_probes(
                 all.push((
                     Probe {
                         what: (*what).to_string(),
-                        script: r#""$LNK_PROBE_SANDBOX" sandbox try-exec --how "$LNK_PROBE_ARG" \
-                            --payload "$LNK_PROBE_PAYLOAD" \
-                            ${LNK_PROBE_WRITE:+--write "$LNK_PROBE_WRITE"} \
-                            ${LNK_PROBE_LOADER:+--loader "$LNK_PROBE_LOADER"} \
-                            ${LNK_PROBE_LIB:+--lib "$LNK_PROBE_LIB"}"#,
+                        script: super::scripts::TRY_EXEC,
                         expect: *expect,
                         lands: None,
                         arg: Some((*how).to_string()),

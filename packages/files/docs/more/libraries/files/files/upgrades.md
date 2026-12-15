@@ -283,10 +283,13 @@ program asked to write by an asker stating no version refuses.
 and shows the changes once with what it installs. After the yes, every
 program runs its transfers, then every program its conversions, from the
 folder it was downloaded to, and only then is the release put in place.
+The older `lnk` reads the settings it needs first, and touches none of
+Link's files once a program has converted one.
 
 ### Put Back
 
 Before anything changes, `lnk upgrade` keeps a copy of each file the plan
-writes, the journal among them when a transfer runs, and of each program
-the release replaces. A step that fails after the yes puts each back, so
-the older release and every file are as they were.
+writes, the journal among them when a transfer runs, the settings files
+`lnk` notes programs in, and each program the release replaces. A step
+that fails after the yes puts each back, so the older release and every
+file are as they were.

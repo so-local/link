@@ -532,6 +532,7 @@ mod tests {
                 name: "x",
                 dir: Path::new("/specs"),
                 home: Path::new("/home/me"),
+                account: None,
                 path: Some(&std::ffi::OsString::from("/usr/bin:/bin")),
                 way: link_sandbox_client::Way::Proxy(Default::default()),
             },

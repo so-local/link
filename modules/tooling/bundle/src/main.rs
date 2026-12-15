@@ -153,6 +153,8 @@ fn signer(
         folder: kept.folder,
         signers: kept.signers,
         line: kept.line,
+        ml_dsa: kept.ml_dsa,
+        ml_dsa_line: kept.ml_dsa_line,
     };
     if json {
         out.reply(&shown);
@@ -163,7 +165,9 @@ fn signer(
             .row("Signer", shown.name.clone())
             .row("Folder", shown.folder.display().to_string())
             .row("Signers", shown.signers.display().to_string())
-            .row("Line", shown.line.clone()),
+            .row("Line", shown.line.clone())
+            .row("ML-DSA", shown.ml_dsa.display().to_string())
+            .row("ML-DSA Line", shown.ml_dsa_line.clone()),
     );
     let mut done = match made {
         true => Done::success(sentence!(

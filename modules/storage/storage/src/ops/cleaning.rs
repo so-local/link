@@ -135,7 +135,7 @@ pub fn plan_clean(
     if clouds.is_empty() {
         bail!("no clouds connected, so nothing is safe to delete");
     }
-    let files = locals(root, paths)?;
+    let files = locals(root, paths, link_format::cmd!("lnk storage clean <folder>"))?;
     let under = clean_folders(paths, &files);
     // Each cloud on its own, side by side: its listings and its check.
     let found: Vec<std::sync::Mutex<Option<anyhow::Result<CleanCheck>>>> =

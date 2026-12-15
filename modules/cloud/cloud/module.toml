@@ -7,7 +7,10 @@
 "schema" = 1
 # What leads into the module from `lnk up`.
 next = ["cloud.cloud.connect", "cloud.cloud.list"]
-recommends = [{ dependency = "box" }, { dependency = "storage" }]
+recommends = [
+  { dependency = "box", why = "Boxes are machines in the cloud accounts it connects." },
+  { dependency = "storage", why = "Buckets can live in the cloud accounts it connects." },
+]
 ["module"]
 id = "cloud"
 "kind" = "module"

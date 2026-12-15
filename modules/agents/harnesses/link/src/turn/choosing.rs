@@ -130,7 +130,8 @@ impl Harness {
                 Ok(offered) => offered,
                 Err(told) => return Ok(Done::refused(format!("{told}, so it stays."))),
             };
-            let name = config.opinions().model_named(&name);
+            let name =
+                commands::models::on_provider(&config.opinions().model_named(&name), &provider);
             let (to, told) = commands::model(&current, &name, &offered, asked.agent);
             let Some(to) = to else {
                 return Ok(match name == current && asked.fast.is_some() {

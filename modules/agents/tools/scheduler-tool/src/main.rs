@@ -513,6 +513,10 @@ fn try_main(_out: &mut Out) -> anyhow::Result<Done> {
                 teams: args.teams,
                 floor,
                 connections: flags.connection.clone(),
+                wait: flags.wait.map_or_else(
+                    || link_scheduler_tool::limits().send_wait(),
+                    |wait| wait.get(),
+                ),
             };
             mcp::serve(
                 &tool,

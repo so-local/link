@@ -9,13 +9,18 @@ use std::path::Path;
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
 
-use crate::constants::{IMPORT, INDEX, JOBS};
+use crate::constants::{CHAT, IMPORT, INDEX, JOBS, START_TEAM};
 
-/// `agents.toml`, beside the archives: their jobs, in order.
+/// `agents.toml`, beside the archives: their jobs, in the order a reader
+/// filters by, and the archives' own order.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Jobs {
     jobs: Vec<String>,
+    /// Archives, by folder name, in the order a reader shows them; any
+    /// not named follow, by job and then name.
+    #[serde(default)]
+    order: Vec<String>,
 }
 
 /// `agents.json`.
@@ -25,7 +30,7 @@ pub struct Index {
     pub version: String,
     /// The jobs, in the order a reader shows them.
     pub jobs: Vec<String>,
-    /// Each archive, its job's in order, then by name.
+    /// Each archive in `agents.toml`'s `order`, then any left by job and name.
     pub agents: Vec<Listed>,
 }
 
@@ -49,8 +54,13 @@ pub struct Listed {
     pub description: String,
     pub job: String,
     pub needs: Vec<String>,
+    /// The agents it brings, by name: one for an agent, each member of a team.
+    pub members: Vec<String>,
     /// The command that imports it once downloaded.
     pub command: String,
+    /// The command that starts it once imported: a chat with an agent, a
+    /// team's own start.
+    pub start: String,
     /// Its file in the release (`link-vibe-coder.tar.gz`).
     pub archive: String,
     /// Its picture's file in the release (`link-vibe-coder.svg`).
@@ -96,21 +106,51 @@ pub fn write(folder: &Path, names: &[String], dist: &Path, version: &str) -> any
         std::fs::copy(folder.join(name).join(picture), dist.join(&shown))
             .with_context(|| format!("copying {name}'s picture {picture}"))?;
         let archive = format!("link-{name}.tar.gz");
-        let team = manifest.things.keys().any(|key| key.starts_with("team."));
+        let team = manifest
+            .things
+            .keys()
+            .find_map(|key| key.strip_prefix("team."));
+        let members: Vec<String> = manifest
+            .things
+            .keys()
+            .filter_map(|key| key.strip_prefix("agent.").map(str::to_string))
+            .collect();
+        ensure!(!members.is_empty(), "{name}'s archive.toml holds no agent");
+        let start = match team {
+            Some(team) => format!("{START_TEAM} {team}"),
+            None => format!("{CHAT} {}", members[0]),
+        };
         agents.push(Listed {
-            kind: if team { Kind::Team } else { Kind::Agent },
+            kind: if team.is_some() {
+                Kind::Team
+            } else {
+                Kind::Agent
+            },
             name: name.clone(),
             title: manifest.title,
             description: manifest.description,
             job: manifest.job,
             needs: manifest.needs,
+            members,
+            start,
             command: format!("{IMPORT} {archive}"),
             archive,
             picture: shown,
         });
     }
     let place = |job: &str| jobs.jobs.iter().position(|j| j == job);
-    agents.sort_by(|a, b| place(&a.job).cmp(&place(&b.job)).then(a.name.cmp(&b.name)));
+    let rank = |name: &str| {
+        jobs.order
+            .iter()
+            .position(|n| n == name)
+            .unwrap_or(usize::MAX)
+    };
+    agents.sort_by(|a, b| {
+        rank(&a.name)
+            .cmp(&rank(&b.name))
+            .then(place(&a.job).cmp(&place(&b.job)))
+            .then(a.name.cmp(&b.name))
+    });
     let index = Index {
         version: version.to_string(),
         jobs: jobs.jobs,
@@ -167,6 +207,10 @@ mod tests {
             .map(|a| (a.name.as_str(), a.kind))
             .collect();
         assert_eq!(order, [("desk", Kind::Team), ("coder", Kind::Agent)]);
+        assert_eq!(index.agents[0].members, ["lead"]);
+        assert_eq!(index.agents[0].start, "lnk agent team start desk");
+        assert_eq!(index.agents[1].members, ["coder"]);
+        assert_eq!(index.agents[1].start, "lnk agent chat --agent coder");
         assert_eq!(
             index.agents[1].command,
             "lnk archive import link-coder.tar.gz"
@@ -176,6 +220,27 @@ mod tests {
             "<svg/>"
         );
         assert!(dist.join("link-desk.png").is_file());
+        // `order` puts an archive ahead of the rest, whatever its job.
+        std::fs::write(
+            folder.join(JOBS),
+            "jobs = [\"Start Here\", \"Code\"]\norder = [\"zeta\", \"coder\"]\n",
+        )
+        .unwrap();
+        let ordered = dir.path().join("ordered");
+        std::fs::create_dir_all(&ordered).unwrap();
+        std::fs::create_dir_all(folder.join("zeta/Agents/zeta/agent")).unwrap();
+        std::fs::write(folder.join("zeta/Agents/zeta/agent/picture.svg"), "<svg/>").unwrap();
+        std::fs::write(
+            folder.join("zeta/archive.toml"),
+            "schema = 1\ntitle = \"Zeta\"\ndescription = \"Last by name\"\njob = \"Code\"\n\
+             needs = [\"Anthropic\"]\npicture = \"Agents/zeta/agent/picture.svg\"\n\
+             [map]\n\"link.agents\" = \"Agents\"\n\"link.agent-settings\" = \"Safe/Agents\"\n[\"agent.zeta\"]\n",
+        )
+        .unwrap();
+        let all = ["coder".to_string(), "desk".to_string(), "zeta".to_string()];
+        let listed = write(&folder, &all, &ordered, "0.4.0").unwrap();
+        let shown: Vec<_> = listed.agents.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(shown, ["zeta", "coder", "desk"]);
         // A job the list lacks is refused.
         std::fs::write(folder.join(JOBS), "jobs = [\"Code\"]\n").unwrap();
         let other = dir.path().join("other");

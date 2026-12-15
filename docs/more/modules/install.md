@@ -47,6 +47,10 @@ source build.
 
 Run `lnk up` and choose the parts you need when prompted. It installs
 their modules; you can also add an individual module with [`lnk mod add`](guide.md#add-or-remove-a-module).
+Before it installs, it lists each module with why: the choice you made,
+a module that requires it, or one it's only recommended with. When
+everything is already installed, it says so in one line and asks
+nothing.
 
 ```sh
 lnk up

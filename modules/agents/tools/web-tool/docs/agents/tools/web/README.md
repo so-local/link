@@ -257,6 +257,7 @@ how it shares the work.
 - `conversions = 2`: How many pages are made markdown at once: a page's tree and its markdown take up to about 18 times the page, 90 MB for one of 5 MB, so the rest wait their turn.
 - `depth-max = 512`: The deepest a page's elements may nest for its markdown: far past any page of content, well within the stack. A deeper page is read as text.
 - `pinned-max = 1024`: The most hosts a pages client keeps pinned to the addresses they were checked at: past it, the next fetch makes a new client, with none.
+- `brave-key-refused-status = 422` and `brave-key-refused-codes = ["SUBSCRIPTION_TOKEN_INVALID"]`: What Brave's search API answers an unknown key with, beside 401 and 403: a 422 whose error carries one of these codes.
 - `addresses.brave = "https://api.search.brave.com/res/v1/web/search"` and `addresses.tavily = "https://api.tavily.com/search"`: The search APIs' addresses, by the name `LNK_WEB_SEARCH` takes.
 
 <!-- inventory:tool-limits:web:end -->

@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 
 use crate::said;
 use anyhow::{anyhow, bail, ensure};
+use aws_lc_rs::rand::SecureRandom;
 use link_format::{Foreign, WithinExt, sentence};
-use ring::rand::SecureRandom;
 
 use crate::clouds::{Account, Bucket, Cloud, Clouds, Kind, check_name};
 use crate::files::{Folder, PERSONAL};
@@ -832,7 +832,7 @@ fn check_folder_name(name: &str) -> anyhow::Result<()> {
 /// `len` random lowercase letters and digits.
 fn random_text(len: usize) -> anyhow::Result<String> {
     const CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
-    let rng = ring::rand::SystemRandom::new();
+    let rng = aws_lc_rs::rand::SystemRandom::new();
     let mut text = String::new();
     while text.len() < len {
         let mut byte = [0u8];

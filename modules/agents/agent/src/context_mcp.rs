@@ -299,6 +299,7 @@ async fn send(agent: &Settings, args: Value, meta: Value) -> anyhow::Result<Valu
                 id,
                 delegation: None,
                 held,
+                reply: None,
             }],
         })?);
     }

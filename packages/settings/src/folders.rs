@@ -187,6 +187,17 @@ impl Settings {
         self.save_in(&link_files::try_home_dir()?, &try_installation_dir()?)
     }
 
+    /// Every file [`Settings::save`] may write: the machine's settings,
+    /// yours, and the map it pins.
+    pub fn files() -> anyhow::Result<Vec<PathBuf>> {
+        let (home, machine) = (link_files::try_home_dir()?, try_installation_dir()?);
+        Ok(vec![
+            Self::path_in(&machine),
+            Home::Settings.at(&link_dir_in(&home, &machine)?),
+            Hidden::Map.at_default(&machine),
+        ])
+    }
+
     fn path_in(machine: &Path) -> PathBuf {
         Hidden::Settings.at(machine)
     }

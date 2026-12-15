@@ -90,7 +90,10 @@ takes back every grant to it.
 ### Finish When the Agent Answers
 
 Once the agent answers on the new machine, the machine it left deletes its copy and
-keeps its files for 30 days. That machine's
+keeps its files for 30 days. The move's result says where the agent runs
+now: its box and the box's cloud, the cloud that hosts it, or this
+computer. A box's own setup and the agent's start there show their lines
+only when they fail. That machine's
 [interaction store](../../../../../../packages/interactions/docs/more/libraries/interactions/interactions.md#a-subscriber-that-never-reads-again)
 forgets the agent's reader, as when it's deleted. If the agent doesn't answer, the old machine
 keeps its copy, stopped.

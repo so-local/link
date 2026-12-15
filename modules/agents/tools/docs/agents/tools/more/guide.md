@@ -39,7 +39,7 @@ Get the most from the combination by putting your own documents in the
 agent's files folder and naming them in the question, so the report
 cites a path where no web source exists. Without a search credential,
 Web still fetches the pages you name, as [Web Functions](../../../../web-tool/docs/agents/tools/web/README.md#web-functions)
-says. [Researcher](../../../../../../../agents/docs/agents/readymade/researcher.md)
+says. [Web Researcher](../../../../../../../agents/docs/agents/readymade/researcher.md)
 is this use case as a readymade agent.
 
 ## Fix and Test a Project

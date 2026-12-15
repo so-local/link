@@ -7,7 +7,9 @@
 "schema" = 1
 # What leads into the module from `lnk up`.
 next = ["model.model.install", "model.model.list", "model.model.serve"]
-recommends = [{ dependency = "agent" }]
+recommends = [
+  { dependency = "agent", why = "Agents think with the models it finds and serves." },
+]
 ["module"]
 id = "model"
 "kind" = "module"
@@ -18,6 +20,7 @@ owner = "modules/agents/model"
 "group" = "models"
 "default" = true
 "next" = "lnk model list"
+"why" = "see the models you can serve"
 
 ["documentation"]
 "topic" = "agents/models"

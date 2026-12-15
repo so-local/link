@@ -19,7 +19,7 @@ their logs measure their own maintenance (step 8), that replaces it.
 2. BMR (Mifflin-St Jeor): `10 x weight_kg + 6.25 x height_cm - 5 x age`,
    then plus 5 for men or minus 161 for women. Ask if sex is empty.
    If they prefer not to provide it, offer the mean of the two (minus
-   78), use it only with their agreement, and explain the estimate.
+   78), use it, say it is an estimate, and ask for sex to firm it up.
 3. Activity factor from the profile's `activity_level`: sedentary 1.2,
    light 1.375, moderate 1.55, very 1.725, extreme 1.9. If missing, ask
    about ordinary activity as well as training. Do not infer activity

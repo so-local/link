@@ -16,6 +16,12 @@ reply-ms = 10000
 # How much of what Xvfb writes on its errors is kept, in bytes, to say
 # why it ended.
 errors-kept = 4096
+# How many of its last lines say why it ended, once the frame X puts
+# around a fatal error is taken off: its marker on lines of their own and
+# at their ends, and its heading.
+errors-said = 3
+errors-marker = "(EE)"
+errors-heading = "Fatal server error:"
 # How long the display may take to start, in milliseconds, and how
 # often a starting server is asked whether it serves.
 start-ms = 10000

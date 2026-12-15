@@ -93,11 +93,13 @@ fn copy(from: &Path, to: &Path, leaving: &[PathBuf]) -> anyhow::Result<()> {
         std::os::unix::fs::symlink(std::fs::read_link(from)?, to)?;
     } else if meta.is_dir() {
         std::fs::create_dir(to).within(format!("making {}", to.display()))?;
-        std::fs::set_permissions(to, meta.permissions())?;
         for entry in std::fs::read_dir(from)? {
             let entry = entry?;
             copy(&entry.path(), &to.join(entry.file_name()), leaving)?;
         }
+        // After its contents, so a folder the original keeps read-only can
+        // still be filled.
+        std::fs::set_permissions(to, meta.permissions())?;
     } else if meta.is_file() && is_main_database(from) {
         databases::backup(from, to).within(format!("copying {}", from.display()))?;
         std::fs::set_permissions(to, meta.permissions())?;

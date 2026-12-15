@@ -1,7 +1,7 @@
 schema = 1
 title = "Executive Suite"
-description = "A seed-stage company's executive team: six agents led by the CEO, sharing a team folder whose finance folder only the CEO and CFO reach"
-job = "Business"
+description = "A seed-stage executive team of six agents, led by a CEO, that shares one team folder."
+job = "Work"
 needs = ["Anthropic"]
 picture = "Agents/ceo/agent/picture.svg"
 

@@ -11,8 +11,8 @@ description: Report an assigned story from its sources, and draft it in drafts/ 
    the reporting of outlets across the spectrum.
 3. Read each source yourself. Write down each claim with its source and
    the passage that says it. A story answers one question: stop
-   searching once each claim has its source, which takes a handful of
-   sources, never every report there is.
+   when each claim has a primary source and each disputed claim has each
+   side's own source, however many that takes.
 4. Write `drafts/<slug>.md`:
    - what happened, in a few sentences;
    - what's known, each claim with its source;

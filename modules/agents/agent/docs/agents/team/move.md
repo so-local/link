@@ -136,6 +136,16 @@ member's folder grant is derived there from that file. Each member
 switches and starts. The team is on the box only once every member
 answers there.
 
+### What the Team Move Says
+
+The move reads as one counted progress: a step that gets the box ready,
+one that copies the team, and one for each member. What each step runs
+on the box, a package manager's lines among it, shows only when the step
+fails. The result names the box, its cloud and every member, once. Its
+Next talks to the team there and brings it back. The move back ends the
+same way, with a Next that moves the team to its box again. A team kept
+here already refuses `--here`, saying so.
+
 ### Recover from a Failed Team Move
 
 A step can fail, or the move can be stopped with Ctrl-C. Each leaves the

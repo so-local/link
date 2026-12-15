@@ -12,6 +12,14 @@ lnk agent show
 Bring it back first, with `lnk agent move here --agent <name>`, then
 start it here.
 
+## A move asks which agent
+
+With several agents and none named, nothing moves. The answer lists
+each agent the move could take, by the name you type for it, with the
+command that moves it, and the team's own move first when they're all
+one team's members, since a team moves whole. An agent already where
+you asked it to go isn't listed.
+
 ## A move says the agent is in another format
 
 Run [`lnk upgrade`](../../../../../../docs/more/modules/guide.md#upgrade) on both machines, then move again: both ends must

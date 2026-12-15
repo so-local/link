@@ -27,16 +27,36 @@ impl Checked {
 }
 
 /// The files here under each of `paths` (in the bucket), without repeats.
-pub fn locals(root: &Path, paths: &[String]) -> anyhow::Result<Vec<Local>> {
+/// A path with none is the person's to fix, refused with `again`, the
+/// command that names one that has files.
+pub fn locals(
+    root: &Path,
+    paths: &[String],
+    again: link_format::Command,
+) -> anyhow::Result<Vec<Local>> {
+    use link_format::{Exit, Foreign, Report, prose, sentence};
     let mut all: Vec<Local> = Vec::new();
     for path in paths {
         let found = files::walk(root, path)?;
         if found.is_empty() {
             let shown = if path.is_empty() { "the bucket" } else { path };
-            bail!(
-                "nothing to do: {shown} has no files in {}, where a path starts unless you're in another of Link's folders",
-                files::tilde(root)
-            );
+            let root = link_format::Path::new(root);
+            // The storage push journey's grade: "nothing to do: photos/2019
+            // has no files in ~/Link/Drive" ended on `lnk storage list`,
+            // which can't fix a path.
+            return Err(crate::said::said(
+                Report::error(sentence!(
+                    "{} has no files in {}.",
+                    Foreign::new(shown),
+                    root.clone()
+                ))
+                .why(prose!(
+                    "A path starts in {} unless you're in another of Link's folders.",
+                    root
+                ))
+                .exit(Exit::Usage)
+                .next(again, "name a folder there that holds files"),
+            ));
         }
         all.extend(found);
     }
@@ -187,7 +207,7 @@ pub fn push(
     paths: &[String],
     options: &Push,
 ) -> anyhow::Result<Vec<Checked>> {
-    let locals = locals(root, paths)?;
+    let locals = locals(root, paths, link_format::cmd!("lnk storage push <folder>"))?;
     if options.archive
         && let Some(cloud) = clouds.iter().find(|c| c.kind.archive_class().is_none())
     {

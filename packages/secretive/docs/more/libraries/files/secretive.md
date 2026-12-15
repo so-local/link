@@ -35,8 +35,12 @@ as a `Secret` for reviewed persistence; `from_kept` reads it back.
 ### `Sealed`
 
 Either, encrypted to one recipient, the only form that's saved or sent
-as it is: HPKE (RFC 9180) in its base mode, with X25519, HKDF-SHA256
-and ChaCha20-Poly1305. What a sealed value is (`About`: whose, what
+as it is: HPKE (RFC 9180) in its base mode, with X-Wing, HKDF-SHA256
+and ChaCha20-Poly1305. X-Wing combines X25519 with ML-KEM-768, the
+post-quantum key exchange NIST standardized as FIPS 203, so a value
+recorded today stays sealed while either half holds. A recipient's
+public half is 1216 bytes, and each sealed value carries 1120 bytes of
+encapsulated key. What a sealed value is (`About`: whose, what
 kind, which version) is its additional data, so it opens only as what
 it was sealed as.
 
@@ -63,13 +67,13 @@ time (`subtle`).
 #### Key Material in Memory
 
 `SigningSecret` keeps its PKCS #8 bytes in a `Secret`,
-but each signing or public-key operation creates a temporary `ring` key
-pair whose internal memory is not zeroed on drop. These types cannot
+but each signing or public-key operation creates a temporary `aws-lc-rs` key
+pair whose memory aws-lc-rs does not promise to zero on drop. These types cannot
 erase copies made before wrapping a value or after explicitly exposing it.
 
 ## `hmac`
 
-Shared HMAC-SHA256 signing and verification on `ring`, with one hex
+Shared HMAC-SHA256 signing and verification on `aws-lc-rs`, with one hex
 encoding for HMAC signatures such as agent proofs and signed webhooks.
 Ed25519 uses the separate `signing` module above.
 

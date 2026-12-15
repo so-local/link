@@ -90,6 +90,23 @@ pub struct Recipient {
     /// delivered to a service.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub held: bool,
+    /// For a message to a teammate: what came of it while the call
+    /// waited. None for a message to the owner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply: Option<Reply>,
+}
+/// What came of a message to a teammate while its call waited, by its
+/// kind.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+pub enum Reply {
+    /// The teammate's answer, whole.
+    Answered { answer: String },
+    /// It wasn't answered, and why: refused, given up on or cancelled.
+    Failed { why: String },
+    /// No answer yet: it comes back to the conversation as a message
+    /// from the teammate, and why.
+    Later { why: String },
 }
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

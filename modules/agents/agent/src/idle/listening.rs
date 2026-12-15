@@ -228,6 +228,7 @@ impl State {
     pub(super) fn watch(self: Arc<Self>) {
         let after = Duration::from_millis(self.sleep.after_ms);
         let mut was_busy = false;
+        let mut held = None;
         while !self.stop.load(Ordering::Relaxed) {
             std::thread::sleep(LOOK);
             // Started without a message (its start, or a restart of its
@@ -256,6 +257,14 @@ impl State {
                 });
             }
             was_busy = busy;
+            // Said when it changes, so an agent that never sleeps says why.
+            let holding = self.holding();
+            if holding != held {
+                if let Some(why) = holding.filter(|why| *why != "asleep") {
+                    link_format::daemon::info!("{}: not idle: {why}", self.key);
+                }
+                held = holding;
+            }
             if self.idle_for() >= after
                 && let Err(err) = self.put_to_sleep()
             {
@@ -269,12 +278,7 @@ impl State {
     /// zero while it has, or it's asleep. A connection its client keeps
     /// open, idle, isn't something to do.
     fn idle_for(&self) -> Duration {
-        let connected = self.sleep.handoff && connected(self.sleep.port);
-        if *self.asleep.lock().unwrap_or_else(|e| e.into_inner())
-            || connected
-            || self.answering()
-            || busy(&self.sleep)
-        {
+        if self.holding().is_some() {
             *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
             return Duration::ZERO;
         }
@@ -282,6 +286,21 @@ impl State {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .elapsed()
+    }
+
+    /// What keeps it from being idle now, if anything, in words.
+    fn holding(&self) -> Option<&'static str> {
+        if *self.asleep.lock().unwrap_or_else(|e| e.into_inner()) {
+            Some("asleep")
+        } else if self.sleep.handoff && connected(self.sleep.port) {
+            Some("a connection to its port is open")
+        } else if self.answering() {
+            Some("an answer is still coming through its door")
+        } else if busy(&self.sleep) {
+            Some("a turn or a background command is running")
+        } else {
+            None
+        }
     }
 
     /// Stops its job, unless something came to do meanwhile.

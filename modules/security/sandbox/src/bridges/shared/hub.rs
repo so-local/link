@@ -28,8 +28,14 @@ const UNREAD_ANSWERS: usize = 64;
 const VERSION: &str = "2025-06-18";
 
 /// Passes `from` on to `to`, at most `max` bytes of it, then a line
-/// saying the rest is left out; reads it all, so its writer never waits.
-fn copy_capped(mut from: impl std::io::Read, mut to: impl Write, max: u64) {
+/// saying the rest is left out; reads it all, so its writer never waits,
+/// and gives `each` every piece read, past `max` too.
+fn copy_capped(
+    mut from: impl std::io::Read,
+    mut to: impl Write,
+    max: u64,
+    mut each: impl FnMut(&[u8]),
+) {
     let mut written = 0u64;
     let mut buf = [0u8; 8192];
     loop {
@@ -37,6 +43,7 @@ fn copy_capped(mut from: impl std::io::Read, mut to: impl Write, max: u64) {
             Ok(0) | Err(_) => return,
             Ok(n) => n,
         };
+        each(&buf[..n]);
         if written < max {
             let keep = n.min((max - written) as usize);
             let _ = to.write_all(&buf[..keep]);
@@ -49,6 +56,46 @@ fn copy_capped(mut from: impl std::io::Read, mut to: impl Write, max: u64) {
                 let _ = to.flush();
             }
         }
+    }
+}
+
+/// The end of what a server wrote on its errors, at most
+/// [`crate::constants::SERVER_ERRORS_KEPT`] bytes, and whether they've
+/// closed.
+#[derive(Default)]
+struct Kept {
+    end: Mutex<(std::collections::VecDeque<u8>, bool)>,
+    closed: std::sync::Condvar,
+}
+
+impl Kept {
+    fn keep(&self, bytes: &[u8]) {
+        let mut end = self.end.lock().unwrap_or_else(|e| e.into_inner());
+        end.0.extend(bytes);
+        let over = end
+            .0
+            .len()
+            .saturating_sub(crate::constants::SERVER_ERRORS_KEPT);
+        end.0.drain(..over);
+    }
+
+    fn close(&self) {
+        self.end.lock().unwrap_or_else(|e| e.into_inner()).1 = true;
+        self.closed.notify_all();
+    }
+
+    /// What it kept, once its errors have closed: a process the server
+    /// left behind can hold them open, so waited for no longer than
+    /// [`crate::constants::SERVER_ERRORS_WAIT`].
+    fn end(&self) -> String {
+        let end = self.end.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut end, _) = self
+            .closed
+            .wait_timeout_while(end, crate::constants::SERVER_ERRORS_WAIT, |end| !end.1)
+            .unwrap_or_else(|e| e.into_inner());
+        String::from_utf8_lossy(end.0.make_contiguous())
+            .trim()
+            .to_string()
     }
 }
 
@@ -336,14 +383,19 @@ fn start_server(tool: &Tool) -> anyhow::Result<(Server, Hub, Output)> {
                 tool.argv.join(" ")
             ))?,
     );
-    // Its output, to the hub's log, at most MAX_LOG of it.
+    // Its errors, to the hub's log, at most MAX_LOG of it, and their end
+    // kept, to say why it ended if it ends before it starts.
+    let kept = Arc::new(Kept::default());
     if let Some(errors) = child.stderr.take() {
+        let kept = kept.clone();
         std::thread::spawn(move || {
             copy_capped(
                 errors,
                 link_format::streams::passed(link_format::streams::Stream::Err),
                 MAX_LOG,
-            )
+                |bytes| kept.keep(bytes),
+            );
+            kept.close();
         });
     }
     let mut input = child.stdin.take().within("the server's input")?;
@@ -357,7 +409,13 @@ fn start_server(tool: &Tool) -> anyhow::Result<(Server, Hub, Output)> {
     input.flush()?;
     let initialized = loop {
         let Some(line) = read_line(&mut output)? else {
-            bail!("tool {} ended before it started", tool.name);
+            match kept.end() {
+                said if said.is_empty() => bail!("tool {} ended before it started", tool.name),
+                said => bail!(
+                    "tool {} ended before it started; it said:\n{said}",
+                    tool.name
+                ),
+            }
         };
         let Ok(message) = serde_json::from_slice::<Value>(&line) else {
             continue;
@@ -534,12 +592,12 @@ mod tests {
     fn the_log_is_capped() {
         let from = [b'x'; 100];
         let mut to = Vec::new();
-        copy_capped(&from[..], &mut to, 10);
+        copy_capped(&from[..], &mut to, 10, |_| {});
         let text = String::from_utf8(to).unwrap();
         assert!(text.starts_with("xxxxxxxxxx\n(the rest"), "{text}");
         assert_eq!(text.matches('x').count(), 10);
         let mut to = Vec::new();
-        copy_capped(&b"short"[..], &mut to, 10);
+        copy_capped(&b"short"[..], &mut to, 10, |_| {});
         assert_eq!(to, b"short");
     }
 
@@ -552,6 +610,25 @@ mod tests {
         let tool = Tool::here("fake", argv, &[], Default::default(), vec![]).unwrap();
         let (child, hub, output) = start_server(&tool).unwrap();
         (child, Arc::new(hub), output)
+    }
+
+    /// A server that ends before it answers `initialize` is reported with
+    /// the end of what it wrote on its errors, which its hub's log alone
+    /// held before. QA: `macos-sign-in`, "tool browser ended before it
+    /// started", and nothing more.
+    #[test]
+    fn a_server_that_ends_before_it_starts_says_why() {
+        let script = "read -r l; echo 'no profile folder here' >&2; exit 3";
+        let argv = ["sh", "-c", script].map(String::from).to_vec();
+        let tool = Tool::here("fake", argv, &[], Default::default(), vec![]).unwrap();
+        let Err(err) = start_server(&tool) else {
+            panic!("a server that ended started");
+        };
+        let said = format!("{err:#}");
+        assert!(
+            said.contains("ended before it started") && said.contains("no profile folder here"),
+            "{said}"
+        );
     }
 
     /// Answers the server's `initialize`, and takes its notification.

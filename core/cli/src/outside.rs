@@ -24,7 +24,7 @@ pub const KNOWN_LIST: &str = link_core::docs!("more/modules/install");
 
 /// The modules added from outside Link, pinned in this machine's
 /// settings (`~/Link/Safe/Link/settings.toml`), and the programs noted once in Hidden.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Pinned {
     /// Each module added from outside Link, by name.
     pub modules: BTreeMap<String, Source>,
@@ -422,10 +422,11 @@ fn replaces(
 }
 
 /// `lnk upgrade` for the modules added from outside Link, in `dir`: each
-/// from its own repository's latest release, signed by its pinned key.
-/// A module that can't be upgraded is said, and left as it is.
-pub async fn upgrade(out: &mut Out, dir: &Path) -> Result<(), Report> {
-    let pinned = Pinned::load()?;
+/// of `pinned`'s from its own repository's latest release, signed by its
+/// pinned key. A module that can't be upgraded is said, and left as it
+/// is. It reads none of Link's files, so it runs after a release whose
+/// programs changed their shapes.
+pub async fn upgrade(out: &mut Out, dir: &Path, pinned: &Pinned) -> Result<(), Report> {
     for (name, from) in &pinned.modules {
         let path = dir.join(format!("lnk-{name}"));
         // One that's Link's own now comes with Link's release.
@@ -575,9 +576,16 @@ async fn upgrade_one(
 /// which they no longer do. `lnk upgrade` leaves them as they are, and
 /// says once, for each, how to keep it updated.
 pub fn note_strays(out: &mut Out, dir: &Path, link: &[String]) -> Result<(), Report> {
-    let mut pinned = Pinned::load()?;
+    let pinned = Pinned::load()?;
+    let found = strays(dir, &pinned, link);
+    Ok(note(out, &pinned, found)?)
+}
+
+/// The programs in `dir` named like modules that are none of `link`'s,
+/// Link's own, nor among `pinned`'s modules or the programs it noted.
+pub fn strays(dir: &Path, pinned: &Pinned, link: &[String]) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(dir) else {
-        return Ok(());
+        return Vec::new();
     };
     let mut strays: Vec<String> = entries
         .flatten()
@@ -590,10 +598,15 @@ pub fn note_strays(out: &mut Out, dir: &Path, link: &[String]) -> Result<(), Rep
         })
         .filter(|name| check_name(name).is_ok())
         .filter(|name| !pinned.modules.contains_key(name) && !pinned.noted.contains(name))
-        // Link's own, as the release just installed names them.
         .filter(|name| !link.contains(name))
         .collect();
     strays.sort();
+    strays
+}
+
+/// Says, for each of `strays`, how to keep it updated, and notes them in
+/// this machine's settings beside `pinned`'s, so each is said once.
+pub fn note(out: &mut Out, pinned: &Pinned, strays: Vec<String>) -> anyhow::Result<()> {
     if strays.is_empty() {
         return Ok(());
     }
@@ -613,8 +626,9 @@ pub fn note_strays(out: &mut Out, dir: &Path, link: &[String]) -> Result<(), Rep
             ),
         );
     }
+    let mut pinned = pinned.clone();
     pinned.noted.extend(strays);
-    Ok(pinned.save()?)
+    pinned.save()
 }
 
 #[cfg(test)]

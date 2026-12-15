@@ -119,7 +119,7 @@ export default async function Page({ params, rendering = {} }: PageProps<"/[lang
   const { previous, next } = neighbors(lang, found.url);
   const step = `${action} gap-2`;
   const steps = (previous || next) && (
-    <nav key="steps" className="flex flex-wrap justify-between gap-4">
+    <nav key="steps" aria-label={word(s, "Previous and Next")} className="flex flex-wrap justify-between gap-4">
       {previous && (
         <Link href={previous.href} className={step}>
           <span aria-hidden className="text-zinc-400">‹</span>
@@ -147,7 +147,7 @@ export default async function Page({ params, rendering = {} }: PageProps<"/[lang
       routes={routes()}
       folded={folded}
       landing={landing}
-      fold={{ show: word(s, "Show pages"), hide: word(s, "Hide pages") }}
+      fold={{ show: word(s, "Show pages"), hide: word(s, "Hide pages"), pages: word(s, "Pages"), away: word(s, "Opens in a new tab") }}
     >
       <div className={landing ? `${section} landing w-full` : path.length ? body : alone}>{[notice, ...cards, rendering.pagination !== false && !landing && steps]}</div>
     </Nav>

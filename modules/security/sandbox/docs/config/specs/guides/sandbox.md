@@ -106,7 +106,8 @@ section missing `allow`, is invalid.
 A name found on `PATH` grants the executable's real path, following
 installed links such as Homebrew's `python3`. Link keeps that path for
 the launch, so changing the link after discovery cannot redirect the
-grant. Explicit paths still refuse links a non-root user owns.
+grant. Explicit paths still refuse links a non-root user owns, but for
+[Homebrew's own links](../../../tooling/sandbox/security.md#homebrews-own-links).
 
 #### What it refuses
 

@@ -254,7 +254,7 @@ fn dispatch(out: &mut Out) -> anyhow::Result<Done> {
             }
             let ip = reachable(out, Some(&name))?;
             // A port on the box's loopback is every user's of it: with
-            // users of its own, only a socket in your home is yours alone.
+            // users of its own, only a socket in your runtime folder is yours alone.
             if socket.is_none() && port.is_some() {
                 let users = image::box_users(&ip, None)
                     .within(format!("listing {name}'s users before forwarding a port"))?;
@@ -265,7 +265,7 @@ fn dispatch(out: &mut Out) -> anyhow::Result<Done> {
                             shown(&name)
                         ))
                         .why(prose!(
-                            "A port on its loopback is every one of its users' to reach, so your proxy would be theirs too; a socket in your home folder is yours alone."
+                            "A port on its loopback is every one of its users' to reach, so your proxy would be theirs too; a socket in your runtime folder is yours alone."
                         ))
                         .next(out.typed().and("--socket <path>"), "forward a socket")
                         .exit(Exit::Usage),
@@ -273,7 +273,13 @@ fn dispatch(out: &mut Out) -> anyhow::Result<Done> {
                 }
             }
             let status = match (socket, port) {
-                (Some(socket), _) => ssh::forward_socket(&ip, &socket, proxy_port)?,
+                (Some(socket), _) => ssh::forward_socket(&ip, &socket, proxy_port, |at| {
+                    out.now(Note(sentence!(
+                        "{} reaches your proxy at {} until the connection drops.",
+                        shown(&name),
+                        link_format::Path::new(at)
+                    )));
+                })?,
                 (None, Some(port)) => ssh::forward(&ip, port, proxy_port)?,
                 (None, None) => {
                     return Err(said(

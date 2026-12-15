@@ -474,6 +474,45 @@ mod tests {
         assert!(told[0].text.contains(WRITER), "{}", told[0].text);
     }
 
+    /// A message whose call waits for its answer: the runner takes its
+    /// mark and keeps no reply job, so the answer is given back once, in
+    /// the call, and the outcome holds it. One whose call gave up waiting
+    /// (its mark taken back) comes back as a reply job, as before.
+    #[test]
+    fn an_awaited_message_keeps_no_reply() {
+        for wakes in EVERY_DRIVER {
+            let (_dir, store) = store(&format!("awaited-{wakes:?}"));
+            let driver: Arc<dyn Driver> = Arc::new(Pair(
+                |_: &Firing| Ok(Fired::default()),
+                |_: &str, _: &Firing| {
+                    Ok(Fired {
+                        answer: "Drafted.".into(),
+                    })
+                },
+            ));
+            store.await_answer("aaaaaaaaaaw1").unwrap();
+            store.put(&sent("aaaaaaaaaaw1")).unwrap();
+            fire_at(wakes, &store, &driver, &CAPS, 5);
+            assert!(store.jobs().is_empty(), "{:?}", store.jobs());
+            assert!(!store.take_awaited("aaaaaaaaaaw1"), "the runner took it");
+            let ended = store.ended("aaaaaaaaaaw1").expect("kept ended");
+            assert_eq!(
+                ended.outcome.unwrap().how,
+                How::Done {
+                    answer: "Drafted.".into()
+                }
+            );
+            // Given up on by its call: the answer comes back as a job.
+            store.await_answer("aaaaaaaaaaw2").unwrap();
+            assert!(store.take_awaited("aaaaaaaaaaw2"));
+            store.put(&sent("aaaaaaaaaaw2")).unwrap();
+            fire_at(wakes, &store, &driver, &CAPS, 5);
+            let replies = store.jobs();
+            assert_eq!(replies.len(), 1);
+            assert_eq!(replies[0].kind, Kind::Reply);
+        }
+    }
+
     /// A message to a teammate goes to its bridge, from this agent, its
     /// answer not sent anywhere there; the answer comes back as a job of
     /// its own, to the conversation it was sent from, from the teammate,
@@ -565,6 +604,7 @@ mod tests {
             address: None,
             floor: link_connection_contract::access::Standing::Owner,
             connections: Vec::new(),
+            wait: std::time::Duration::ZERO,
         });
         let b = Arc::new(mcp::Tool {
             store: b_store.clone(),
@@ -573,6 +613,7 @@ mod tests {
             address: None,
             floor: link_connection_contract::access::Standing::Owner,
             connections: Vec::new(),
+            wait: std::time::Duration::ZERO,
         });
         let said = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
         // Each agent's turn: send to the other, from the conversation the

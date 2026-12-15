@@ -3,6 +3,7 @@
 // Each complete command in a terminal example has its own copy button.
 
 import { useId, useState, type ReactNode } from "react";
+import { terminal } from "./card";
 import { shellCommands, type ShellCommand } from "./shell";
 
 export default function Command({
@@ -15,7 +16,7 @@ export default function Command({
   copied: string;
 }) {
   return (
-    <div data-terminal className="not-prose my-4 min-w-0 max-w-full divide-y divide-zinc-900/10 rounded-lg bg-zinc-900/5 ring-1 ring-zinc-900/10">
+    <div data-terminal className={`not-prose my-4 min-w-0 max-w-full divide-y divide-zinc-900/10 ${terminal}`}>
       {shellCommands(text).map((command, index) => <CommandRow key={index} command={command} copy={copy} copied={copied} />)}
     </div>
   );
@@ -53,6 +54,7 @@ function CommandRow({ command, copy: copyWord, copied: copiedWord }: { command: 
       >
         {copied ? copiedWord : copyWord}
       </button>}
+      <span role="status" className="sr-only">{copied ? copiedWord : ""}</span>
       <pre className="pl-[2ch] -indent-[2ch] sm:min-w-0 sm:flex-1 font-mono text-xs leading-6 break-words whitespace-pre-wrap text-zinc-900 sm:text-sm">
         <code id={id}>{shown(command.text)}</code>
       </pre>

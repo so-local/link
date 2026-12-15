@@ -191,7 +191,9 @@ The programs it may run: a section needs `allow` or
 
 Programs, folders of them ending `/`, or `["*"]` for any.
 
-A program is a name on `PATH` or a path. `["*"]` stands alone.
+A program is a name on `PATH` or a path. `["*"]` stands alone. A name
+found in a macOS framework, such as Homebrew's `python3`, runs its whole
+version, as `toolchains` does; a path is that one program.
 
 ### `developer_tools`
 
@@ -223,6 +225,12 @@ Toolchains, each standing for the programs it names (`lnk sandbox permission lis
 
 A toolchain also runs the programs its own programs keep, and those a
 build writes under the folders it writes, such as Rust's build scripts.
+A program in a macOS framework, such as Homebrew's Python, runs its
+whole version, and on macOS `git`, `python`, `rust` and `c` run the
+developer tools, as `developer_tools` does, since `/usr/bin/git`,
+`python3` and `cc` run them. A toolchain's programs are found in your
+own home folder too, where uv keeps its Pythons, when the sandbox runs
+with a home of its own, as an agent's does.
 
 - `shell`: A shell and the everyday programs a script runs
 - `git`: Git, with its own programs and ssh, which it runs for a remote, and your git identity (user.name and user.email) for its commits

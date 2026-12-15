@@ -427,7 +427,7 @@ pub use link_format::clean;
 /// A new challenge: 64 random hex characters.
 fn challenge() -> anyhow::Result<String> {
     let mut bytes = [0u8; 32];
-    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut bytes)
+    aws_lc_rs::rand::SecureRandom::fill(&aws_lc_rs::rand::SystemRandom::new(), &mut bytes)
         .map_err(|_| anyhow::anyhow!("no random bytes for a challenge"))?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }

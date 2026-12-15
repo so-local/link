@@ -517,6 +517,7 @@ fn together(
             name: &name,
             dir,
             home: &link_files::home_dir(),
+            account: None,
             path: None,
             way: Way::Reaching(members.values().map(|m| m.reached.clone()).collect()),
         },

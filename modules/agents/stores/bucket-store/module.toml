@@ -5,7 +5,9 @@
 # Reference: ../../../../docs/more/reference/files.md#component
 # Header maintained by lnk-docs-inventories; the declaration below is authored here.
 "schema" = 1
-"requires" = [{ "dependency" = "storage" }]
+"requires" = [
+  { dependency = "storage", why = "It keeps an agent's files in a bucket, which the storage module makes and reaches." },
+]
 
 ["dependencies".storage]
 kind = "module"

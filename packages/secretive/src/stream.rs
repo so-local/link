@@ -5,7 +5,7 @@
 
 use std::io::{self, Read, Write};
 
-use ring::{
+use aws_lc_rs::{
     aead,
     rand::{SecureRandom, SystemRandom},
 };

@@ -106,12 +106,15 @@ impl Files {
             Some(_) => (true, self.read(agent, thread)?),
             None => (false, Vec::new()),
         };
-        anyhow::ensure!(
-            kept,
-            "{} has no conversation {}",
-            agent.name(),
-            thread.name()
-        );
+        // A conversation the person named that isn't there is theirs to
+        // name again, never a fault of Link's.
+        if !kept {
+            return Err(link_format::refused(anyhow::anyhow!(
+                "{} has no conversation {}",
+                agent.name(),
+                thread.name()
+            )));
+        }
         Ok(markdown(thread, &events))
     }
 

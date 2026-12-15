@@ -218,6 +218,7 @@ mod tests {
                 name: "capability-test",
                 dir: Path::new("/project"),
                 home: Path::new("/home/test-user"),
+                account: None,
                 path: None,
                 way: Way::Loopback("/run/sandbox-test".into()),
             },

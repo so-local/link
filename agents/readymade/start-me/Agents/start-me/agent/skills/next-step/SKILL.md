@@ -10,5 +10,7 @@ description: Help your owner set up one thing, from its manual page, one command
    flag only when that page or the command's reference page lists it.
 3. When they've run it, check it worked, then give the next one.
 
-One step at a time. Stop when the page's steps are done, and say what
-they can try next.
+Give the next step. When the next steps don't depend on what the last
+prints, give them together in one block; keep one step for a command
+whose output decides the next. Stop when the page's steps are done, and
+say what they can try next.

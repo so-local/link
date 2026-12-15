@@ -19,6 +19,12 @@ pub struct Limits {
     pub reply_ms: u64,
     /// How much of `Xvfb`'s errors is kept, in bytes.
     pub errors_kept: usize,
+    /// How many of its last lines, its frame taken off, say why it ended.
+    pub errors_said: usize,
+    /// The marker X puts on a fatal error's lines.
+    pub errors_marker: String,
+    /// The heading X puts over a fatal error.
+    pub errors_heading: String,
     /// How long the display may take to start, in milliseconds.
     pub start_ms: u64,
     /// How often a starting server is asked whether it serves.

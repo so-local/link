@@ -639,3 +639,40 @@ fn a_deleted_teams_id_is_never_given_again() {
     ok(&world.lnk(&["team", "create", "solo", "--no-folder"]));
     assert_ne!(id(&world), first);
 }
+
+/// A team starts as one: the sandbox checked once, before the first
+/// member; each member one counted step, its own setup and notes kept to
+/// itself; what members run with beyond Link's defaults said once, naming
+/// each; and a success with the Nexts that talk to it and move it.
+#[test]
+fn a_team_starts_as_one() {
+    let world = World::new("start");
+    for agent in ["scout", "writer"] {
+        world.add(agent);
+    }
+    ok(&world.lnk(&[
+        "team", "create", "research", "--with", "scout", "--with", "writer", "--write", ".",
+    ]));
+    let started = ok(&world.lnk(&["team", "start", "research"]));
+    for step in ["[1/2] Starting scout", "[2/2] Starting writer"] {
+        assert!(started.contains(step), "{started}");
+    }
+    assert!(!started.contains("Setting up"), "{started}");
+    let checks = started.matches("can run here").count();
+    assert_eq!(checks, usize::from(world.sandboxed), "{started}");
+    let beyond: Vec<&str> = started
+        .lines()
+        .filter(|line| line.contains("beyond Link's defaults"))
+        .collect();
+    assert_eq!(beyond.len(), 1, "{started}");
+    assert!(beyond[0].contains("scout and writer run"), "{started}");
+    assert!(started.contains("✓ Started team research."), "{started}");
+    assert!(started.contains("Running  scout and writer"), "{started}");
+    let next = &started[started.rfind("Next").expect(&started)..];
+    for command in [
+        "lnk agent chat send --team research",
+        "lnk agent team move research --cloud <cloud>",
+    ] {
+        assert!(next.contains(command), "{started}");
+    }
+}

@@ -388,7 +388,7 @@ fn the_environment_says_the_folders_and_connections() {
     assert!(
         text.contains(
             "Your own folder, /f/main/agent, holds (as instructions/, skills/, \
-             chats/ to your file tool):"
+             chats/ to your file tool, never under agent/):"
         ),
         "{text}"
     );

@@ -15,6 +15,7 @@ For each source, say:
 
 A primary record holds a claim about what it records on its own: a
 dataset for its figures, a filing or a law for what it says, a speech's
-transcript for what was said. Any other claim resting on one source, or
-only on reports of reports, is marked `unsupported` until a second,
-independent source holds it.
+transcript for what was said. A claim resting on one source is marked `single-source`: it
+passes when the draft attributes it to that source by name and says it
+is unconfirmed. A claim resting only on reports of reports is
+`unsupported`.

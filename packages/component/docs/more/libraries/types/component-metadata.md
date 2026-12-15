@@ -27,6 +27,12 @@ hidden, plumbing between programs a person never runs, and where it's
 offered (`Surface`), on the CLI, as an agent's command, a route or a
 tool. A field either type doesn't know is refused.
 
+### What a use's Next says
+
+A module's menu entry names the Next its use ends on. `next` is the
+command a person runs once the use is set up, and `why` says what that
+command does for them, such as "start your first agent".
+
 ### What a hidden command is
 
 A hidden command, or a command under a hidden group, is Link's and not a

@@ -347,7 +347,7 @@ Every step names the release that brought it, `since`, and the release
 that deletes it, `until`, after `since`. `check_format`, which a kind's
 registration test runs, fails once the current release reaches a step's
 `until`, naming any code the step runs to delete with it, and it holds
-every kind's name to one lowercase word.
+every kind's name to lowercase words joined by dashes, as a module's ID.
 
 ### Retired flags
 

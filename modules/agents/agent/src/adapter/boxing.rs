@@ -438,6 +438,8 @@ impl Boxed {
                 name: profile,
                 dir: &self.dir,
                 home: &home,
+                // Its PATH is the system's and Homebrew's, never a home's.
+                account: None,
                 path: Some(std::ffi::OsStr::new(crate::sandbox_file::PATH)),
                 way,
             },

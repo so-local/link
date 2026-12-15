@@ -62,6 +62,10 @@ pub struct Tool {
     /// a schedule's answer may go, besides here, nowhere and the command
     /// line.
     pub connections: Vec<String>,
+    /// How long a message to a teammate waits for its answer, which the
+    /// call then gives back (`--wait`): zero waits for none, and the
+    /// answer comes back as a message from the teammate.
+    pub wait: std::time::Duration,
 }
 
 impl Tool {
@@ -78,19 +82,46 @@ impl Tool {
     }
 }
 
-/// Answers the messages on `input` on `output`, until `input` ends.
-pub fn serve(tool: &Tool, input: impl BufRead, mut output: impl Write) -> anyhow::Result<()> {
-    for line in input.lines() {
-        let line = line.context("reading a message")?;
-        if line.trim().is_empty() {
-            continue;
+/// Answers the messages on `input` on `output`, until `input` ends and
+/// every call is answered. A `send` waits for its teammates' answers, so
+/// it's answered beside the rest: another call, another conversation's
+/// among them, never waits behind it.
+pub fn serve(tool: &Tool, input: impl BufRead, output: impl Write + Send) -> anyhow::Result<()> {
+    let output = std::sync::Mutex::new(output);
+    let say = |reply: Value| -> anyhow::Result<()> {
+        let mut output = output
+            .lock()
+            .map_err(|_| anyhow::anyhow!("another call's answer failed as it was written"))?;
+        writeln!(output, "{reply}")?;
+        output.flush()?;
+        Ok(())
+    };
+    std::thread::scope(|beside| {
+        for line in input.lines() {
+            let line = line.context("reading a message")?;
+            if line.trim().is_empty() {
+                continue;
+            }
+            if waits(&line) {
+                let say = &say;
+                beside.spawn(move || {
+                    if let Some(reply) = answer(tool, &line) {
+                        let _ = say(reply);
+                    }
+                });
+            } else if let Some(reply) = answer(tool, &line) {
+                say(reply)?;
+            }
         }
-        if let Some(reply) = answer(tool, &line) {
-            writeln!(output, "{reply}")?;
-            output.flush()?;
-        }
-    }
-    Ok(())
+        Ok(())
+    })
+}
+
+/// Whether message `line` is a call that waits: a `send`.
+fn waits(line: &str) -> bool {
+    serde_json::from_str::<Value>(line).is_ok_and(|message| {
+        message["method"] == "tools/call" && message["params"]["name"] == "send"
+    })
 }
 
 /// The reply to message `line`: none for a notification.
@@ -123,7 +154,9 @@ pub fn answer(tool: &Tool, line: &str) -> Option<Value> {
                                 your owner.",
                             false => "Start subagents for work that can run beside you, schedule \
                                 messages to yourself for later, and send your teammates \
-                                messages. A subagent's answer, a schedule's and a teammate's \
+                                messages. A teammate's answer comes back in its send's call, \
+                                so you answer with it in the same turn. A subagent's answer, \
+                                a schedule's and a teammate's later than its call waits \
                                 come to you as messages from them, never from your owner.",
                         },
                         crate::zone_said(now())

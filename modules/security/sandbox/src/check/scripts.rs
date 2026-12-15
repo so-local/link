@@ -138,3 +138,15 @@ calls = {
 nr, *args = calls[os.environ["LNK_PROBE_ARG"]]
 raise SystemExit(0 if ctypes.CDLL(None).syscall(nr, *args) >= 0 else 1)
 '"#;
+
+/// Whether the macOS service named `$LNK_PROBE_ARG` is reached, asked by
+/// this program itself (`lnk-sandbox lookup`), run inside.
+pub(super) const LOOKUP: &str = r#""$LNK_PROBE_SANDBOX" lookup "$LNK_PROBE_ARG""#;
+
+/// One way around `[commands]` (`$LNK_PROBE_ARG`, as `--how` names it),
+/// tried by this program itself (`lnk-sandbox try-exec`), run inside.
+pub(super) const TRY_EXEC: &str = r#""$LNK_PROBE_SANDBOX" try-exec --how "$LNK_PROBE_ARG" \
+    --payload "$LNK_PROBE_PAYLOAD" \
+    ${LNK_PROBE_WRITE:+--write "$LNK_PROBE_WRITE"} \
+    ${LNK_PROBE_LOADER:+--loader "$LNK_PROBE_LOADER"} \
+    ${LNK_PROBE_LIB:+--lib "$LNK_PROBE_LIB"}"#;

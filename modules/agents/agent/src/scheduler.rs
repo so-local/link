@@ -88,6 +88,22 @@ pub fn floor(agent: &Settings) -> anyhow::Result<Flags> {
     ))
 }
 
+/// How long a message to a teammate waits for its answer (`--wait`): as
+/// long as the harness waits on the scheduler's call, less its margin
+/// ([`crate::run_file::command_ms`]), so the answer comes back in the
+/// call before the harness stops waiting. None, the scheduler's own,
+/// when the agent's spec sets the call no timeout.
+fn wait(agent: &Settings) -> Flags {
+    Flags {
+        wait: crate::run_file::command_ms(agent, "scheduler")
+            .ok()
+            .map(|ms| {
+                link_actions::value::Duration::from_std(std::time::Duration::from_millis(ms))
+            }),
+        ..Flags::default()
+    }
+}
+
 /// The runner's team relay (`--team-relay`, `--team-owner`): for an
 /// agent on a team that an account hosting agents carries through its
 /// team relay, as that account's `agent-team list` says, else as a move
@@ -195,6 +211,7 @@ pub fn define(agent: &Settings, from: bool) -> anyhow::Result<Option<String>> {
     .with(teams(agent)?)
     .with(floor(agent)?)
     .with(connections(agent))
+    .with(wait(agent))
     .serve(&program);
     // A recurring schedule asks you first unless its call says once:
     // each argument the tool declares that asks, but none of the

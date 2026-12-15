@@ -5,7 +5,7 @@ use link_format::WithinExt;
 use std::process::Stdio;
 
 use link_cloud::cli::{self, Command};
-use link_cloud::{Accounts, adapter_found, check_account, listed};
+use link_cloud::{Accounts, adapter_found, check_account, connect_again, listed};
 use link_cloud_contract::{self as cloud, Account};
 use link_format::clean;
 use link_format::{
@@ -152,7 +152,12 @@ fn connect_account(out: &mut Out, args: cli::CloudConnectArgs) -> Result<Done, R
     }
     // The adapter signs in on this terminal.
     let _ = out.hand_over();
-    let account = connect(&kind, &args)?;
+    let account = match connect(&kind, &name, &args)? {
+        Connected::Account(account) => *account,
+        // Its own refusal and Next are what a person reads: this ends as
+        // it did, adding no second report.
+        Connected::Refused(code) => return Ok(Done::passed(code)),
+    };
     if account.name != name || account.kind != kind {
         return Err(Report::error(sentence!(
             "The adapter for {} described another account, {} on {}.",
@@ -234,10 +239,7 @@ fn disconnect(out: &mut Out, name: &str) -> Result<Done, Report> {
         "forget its buckets",
     )
     .next(
-        cmd!(
-            "lnk cloud connect {}",
-            Name::new("cloud", clean(&account.kind))
-        ),
+        connect_again(&account.kind, name),
         "connect it again; its buckets and boxes wait until you do",
     ))
 }
@@ -297,9 +299,27 @@ fn check_setting(setting: &str) -> Result<(), Report> {
     }
 }
 
+/// What an adapter's `connect` ended with.
+enum Connected {
+    /// The account it signed in to.
+    Account(Box<Account>),
+    /// Its exit code where it refused, its report said already.
+    Refused(i32),
+}
+
+/// Whether an adapter's exit `code` is a refusal it reported: a usage
+/// error, a refusal, or a module not installed.
+fn refused_exit(code: Option<i32>) -> Option<i32> {
+    let refusals = [Exit::Usage, Exit::Refused, Exit::NotInstalled].map(|e| i32::from(e.code()));
+    code.filter(|code| refusals.contains(code))
+}
+
 /// `lnk-<kind> connect`: signs in on this terminal, and describes the
-/// account.
-fn connect(kind: &str, args: &[String]) -> Result<Account, Report> {
+/// account. A refusal of the adapter's own ends it as the adapter did
+/// (the connect-without-terminal journey's grade: "Connecting gcp didn't
+/// finish. The reason is above." and a retry that would fail the same,
+/// after the adapter's own refusal and its Next).
+fn connect(kind: &str, name: &str, args: &[String]) -> Result<Connected, Report> {
     let adapter = cloud::adapter(kind)?;
     let output = link_secretive::process::ours(&adapter)
         .args(args)
@@ -307,20 +327,21 @@ fn connect(kind: &str, args: &[String]) -> Result<Account, Report> {
         .stderr(Stdio::inherit())
         .output()
         .within(format!("running {}", adapter.display()))?;
+    if let Some(code) = refused_exit(output.status.code()) {
+        return Ok(Connected::Refused(code));
+    }
     if !output.status.success() {
         return Err(Report::error(sentence!(
             "Connecting {} didn't finish.",
             Name::new("cloud", clean(kind))
         ))
         .why(prose!("The reason is above."))
-        .next(
-            cmd!("lnk cloud connect {}", Name::new("cloud", clean(kind))),
-            "try again",
-        ));
+        .next(connect_again(kind, name), "try again"));
     }
-    Ok(serde_json::from_slice(&output.stdout).within(format!(
+    let account: Account = serde_json::from_slice(&output.stdout).within(format!(
         "reading the account the adapter for {kind} described"
-    ))?)
+    ))?;
+    Ok(Connected::Account(Box::new(account)))
 }
 
 /// `lnk cloud show <name>`: one account, without its credential.

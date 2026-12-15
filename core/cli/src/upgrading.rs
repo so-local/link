@@ -8,6 +8,9 @@ use super::*;
 
 mod before;
 mod migrating;
+mod retiring;
+
+use retiring::retire;
 
 /// This program, its links resolved.
 pub(super) fn this_lnk() -> anyhow::Result<PathBuf> {
@@ -111,7 +114,10 @@ pub(super) async fn upgrade(
         version.as_ref(),
         Some(&current),
     )?;
-    let (done, put) = if said == current && current_here(&dir) {
+    // Read before any file changes: once the release's programs have
+    // converted the files, this lnk reads none of them.
+    let pinned = outside::Pinned::load()?;
+    let (done, installed) = if said == current && current_here(&dir) {
         let done = Done::success(sentence!(
             "{} {} and its modules are this release already: nothing downloaded.",
             Product::new("lnk"),
@@ -136,12 +142,12 @@ pub(super) async fn upgrade(
         retire(out, incoming, &dir, &renamed, &removed)
             .within("finishing an earlier upgrade's removals")?;
         match finish(out, &exe, &dir, yes)? {
-            Some(plan) => (migrating::next(done, &plan), Vec::new()),
+            Some(plan) => (migrating::next(done, &plan), false),
             None => return Ok(Done::success(sentence!("Nothing changed."))),
         }
     } else {
         match install(out, &release, &said, &exe, &dir, yes).await? {
-            Some(installed) => installed,
+            Some(done) => (done, true),
             None => {
                 return Ok(Done::success(sentence!(
                     "Nothing installed: {} {} and its modules are as they were.",
@@ -154,9 +160,12 @@ pub(super) async fn upgrade(
     // Those from outside Link, each from its own place, when no version
     // was asked for (which is Link's).
     if version.is_none() {
-        outside::upgrade(out, &dir).await?;
+        outside::upgrade(out, &dir, &pinned).await?;
     }
-    outside::note_strays(out, &dir, &put)?;
+    // An install noted them before its release's programs changed a file.
+    if !installed {
+        outside::note_strays(out, &dir, &[])?;
+    }
     let left = root_programs::follow(out, &exe, &dir, yes)?;
     Ok(left.into_iter().fold(done, |done, command| {
         done.next(command, phrase!("bring root's copy to the new build"))
@@ -207,7 +216,8 @@ fn finish(out: &mut Out, exe: &Path, dir: &Path, yes: bool) -> Result<Option<Vec
 
 /// Installs `release`, which says it is `said`, once the person agrees
 /// to it and to what its programs will change: its core in place of
-/// `exe`, and the modules in `dir` as its own registry selects them.
+/// `exe`, and the modules in `dir` as its own registry selects them,
+/// noting the programs there that are neither Link's nor from outside.
 /// `None` when they said no, and nothing's installed.
 async fn install(
     out: &mut Out,
@@ -216,7 +226,7 @@ async fn install(
     exe: &Path,
     dir: &Path,
     yes: bool,
-) -> Result<Option<(Done, Vec<String>)>, Report> {
+) -> Result<Option<Done>, Report> {
     // The incoming core supplies the incoming release's registry and migrations.
     let work = dir.join(format!("lnk-upgrade-{}", std::process::id()));
     std::fs::create_dir_all(&work).within("making a folder to upgrade in")?;
@@ -236,7 +246,7 @@ async fn install(
                 .collect()
         )
     ));
-    Ok(Some((migrating::next(done, &plan), installed)))
+    Ok(Some(migrating::next(done, &plan)))
 }
 
 /// [`install`], downloading into `work`: the modules it put and what
@@ -304,9 +314,10 @@ async fn install_from(
     // and each program the release replaces is kept, so a step that
     // fails puts everything back as it was.
     let files = before::written(&plan)
-        .map(|mut files| {
+        .and_then(|mut files| {
             files.push(link_core::update::file());
-            files
+            files.extend(link_settings::folders::Settings::files()?);
+            Ok(files)
         })
         .and_then(|files| before::Before::keep(&files, &work.join("files")))
         .map_err(refused)?;
@@ -329,6 +340,28 @@ async fn install_from(
         );
         report.next(cmd!("lnk upgrade"), phrase!("try the upgrade again"))
     };
+    // The programs that are neither Link's nor from outside are noted
+    // while this release still reads the settings they're noted in.
+    let link: Vec<String> = fetched
+        .selected
+        .iter()
+        .cloned()
+        .chain(
+            fetched
+                .renamed
+                .iter()
+                .map(|(program, _)| program)
+                .chain(fetched.removed.iter().map(|(program, _)| program))
+                .map(|program| program.strip_prefix("lnk-").unwrap_or(program).to_string()),
+        )
+        .collect();
+    let noted = outside::Pinned::load().and_then(|pinned| {
+        let strays = outside::strays(dir, &pinned, &link);
+        outside::note(out, &pinned, strays)
+    });
+    if let Err(err) = noted {
+        return Err(unchanged(out, err));
+    }
     let made = migrating::apply(&programs, &spoken, &plan);
     let made = match made {
         Ok(made) => made,
@@ -505,121 +538,6 @@ fn put(
     }
     release::put(&work.join("lnk"), exe)?;
     retire(out, incoming, dir, &fetched.renamed, &fetched.removed)
-}
-
-/// Removes from `dir` each program `renamed` names, once its new name,
-/// by `incoming`, is in place, and each program `removed` names, saying
-/// why. Each is stopped first, through `lnk module remove`'s own path, so
-/// nothing it runs is left with no program to stop it: one that can't
-/// stop is kept, and named, for `lnk module remove` or a rerun to take.
-/// One already gone is passed over, so a rerun finishes what an upgrade
-/// stopped partway left.
-fn retire(
-    out: &mut Out,
-    incoming: &std::collections::BTreeMap<String, link_component::Resolved>,
-    dir: &Path,
-    renamed: &[(String, String)],
-    removed: &[(String, link_spec::history::WireRemoved)],
-) -> anyhow::Result<()> {
-    // What it said stopping it, once it's stopped and gone; none where it
-    // was gone already or couldn't stop, which is said. One whose module
-    // declares no removal keeps and runs nothing, so it isn't asked.
-    let gone = |out: &mut Out,
-                program: &str,
-                why: &str,
-                declared: bool|
-     -> anyhow::Result<Option<crate::installing::Stopped>> {
-        let path = dir.join(program);
-        if !path.is_file() {
-            return Ok(None);
-        }
-        let stopped = match declared {
-            true => crate::installing::stop_module(&path),
-            false => Ok(crate::installing::Stopped {
-                kept: Vec::new(),
-                stops: String::new(),
-            }),
-        };
-        let stopped = match stopped {
-            Ok(stopped) => stopped,
-            Err(err) => {
-                let module = program.strip_prefix("lnk-").unwrap_or(program);
-                out.block(
-                    Report::warning(sentence!(
-                        "Kept {}: it couldn't stop what it runs.",
-                        Product::new(program.to_string())
-                    ))
-                    .why(format::Prose::from(format::Sentence::adopt(
-                        &link_format::clean(&format!("{err:#}")),
-                    )))
-                    .next(
-                        lnk_command(["module", "remove", module]),
-                        phrase!("remove it once it can stop"),
-                    ),
-                );
-                return Ok(None);
-            }
-        };
-        match std::fs::remove_file(&path) {
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            removed => removed
-                .within(format!("removing {program}, {why}"))
-                .map(|()| Some(stopped)),
-        }
-    };
-    for (program, now) in renamed {
-        let Some(resolved) = incoming.get(now) else {
-            continue;
-        };
-        let new = &resolved.component.program;
-        if !dir.join(new).is_file() {
-            continue;
-        }
-        let declared = resolved.removal.is_some();
-        let Some(stopped) = gone(out, program, &format!("now lnk-{now}"), declared)? else {
-            continue;
-        };
-        out.block(Note(sentence!(
-            "Replaced {} with {}, its new name.",
-            Product::new(program.clone()),
-            Product::new(new.clone())
-        )));
-        // What the old one ran stopped with it, and runs again once
-        // started under the new name.
-        if !stopped.stops.is_empty() {
-            out.block(Note(format::Sentence::adopt(&stopped.stops)));
-            out.block(Note(sentence!(
-                "Start them again as the {} module: {} says how.",
-                module_name(now),
-                lnk_command([now.as_str(), "--help"])
-            )));
-        }
-    }
-    // A module the release no longer ships: uninstalled, saying why.
-    for (program, removed) in removed {
-        // The release no longer knows it, so it's asked to stop.
-        let Some(stopped) = gone(out, program, "a module removed", true)? else {
-            continue;
-        };
-        let kept = stopped.kept;
-        out.block(Note(sentence!(
-            "Removed {}: the {} module is removed since {}.",
-            Product::new(program.clone()),
-            link_format::clean(&removed.module),
-            Version::new(removed.since.to_string())
-        )));
-        out.block(Note(format::Sentence::adopt(&link_format::clean(
-            &removed.why,
-        ))));
-        if !kept.is_empty() {
-            out.block(Note(sentence!(
-                "Its {} stay: {} deletes them.",
-                Value::List(kept.iter().map(|k| Value::from(k.as_str())).collect()),
-                cmd!("lnk uninstall")
-            )));
-        }
-    }
-    Ok(())
 }
 
 /// The bridge release a protocol refusal in `err` names, the one to

@@ -20,5 +20,15 @@ name = "LNK_PROD_SIGNER"
 access = ["unset"]
 context = "runtime"
 
+[[uses]]
+name = "LNK_DEV_ML_DSA"
+access = ["unset"]
+context = "runtime"
+
+[[uses]]
+name = "LNK_PROD_ML_DSA"
+access = ["unset"]
+context = "runtime"
+
 [readers]
-"compile::cargo" = "The signer's variable the build reads, `LNK_DEV_SIGNER` or `LNK_PROD_SIGNER`, set from the bundle's signer."
+"compile::cargo" = "The signer's variables the build reads, `LNK_DEV_SIGNER` or `LNK_PROD_SIGNER`, and `LNK_DEV_ML_DSA` or `LNK_PROD_ML_DSA`, set from the bundle's signer."

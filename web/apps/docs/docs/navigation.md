@@ -18,7 +18,7 @@
   - [Readymade Agents](../../../../agents/docs/agents/readymade/README.md)
     - [Start Me](../../../../agents/docs/agents/readymade/start-me.md)
     - [Vibe Coder](../../../../agents/docs/agents/readymade/vibe-coder.md)
-    - [Researcher](../../../../agents/docs/agents/readymade/researcher.md)
+    - [Web Researcher](../../../../agents/docs/agents/readymade/researcher.md)
     - [Fitness Coach](../../../../agents/docs/agents/readymade/fitness-coach.md)
     - [Personal Assistant](../../../../agents/docs/agents/readymade/personal-assistant.md)
     - [Hacker](../../../../agents/docs/agents/readymade/hacker.md)

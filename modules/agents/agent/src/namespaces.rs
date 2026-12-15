@@ -137,22 +137,33 @@ fn source(namespace: &str, managed: Option<String>, named: Vec<String>) -> Optio
     managed.or_else(|| named.into_iter().find(|name| name == namespace))
 }
 
+/// The `--env` flags of the context provider's definition, from the names
+/// of this process's variables: Link's installation folder, and each
+/// connection's test address the bridge is handed too
+/// ([`crate::services::passed_to_bridge`]), since the provider sends the
+/// owner's messages on a connection as the bridge does.
+fn context_env(names: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut passed: Vec<String> = names
+        .into_iter()
+        .filter(|name| crate::services::passed_to_bridge(name))
+        .collect();
+    passed.sort();
+    std::iter::once("LNK_INSTALLATION_DIR".to_string())
+        .chain(passed)
+        .flat_map(|name| ["--env".to_string(), name])
+        .collect()
+}
+
 /// Register each available namespace before the harness receives its tools.
 pub(crate) fn define(agent: &Settings) -> anyhow::Result<()> {
     let context = context(agent);
     let output = link_core::lnk()
         .env("LNK_INSTALLATION_DIR", link_files::try_installation_dir()?)
-        .args([
-            "sandbox",
-            "tool",
-            "add",
-            &context,
-            "--ask",
-            "none",
-            "--env",
-            "LNK_INSTALLATION_DIR",
-            "--",
-        ])
+        .args(["sandbox", "tool", "add", &context, "--ask", "none"])
+        .args(context_env(
+            link_secretive::process::variables(|_| true).map(|(name, _)| name),
+        ))
+        .arg("--")
         .arg(std::env::current_exe()?)
         .args([
             "--agent",
@@ -276,6 +287,33 @@ fn question_wait(agent: &Settings) -> anyhow::Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The context provider sends the owner's messages on a connection, so
+    /// it reaches a connection where the bridge does: a connection's test
+    /// address goes to both, and a secret to neither.
+    #[test]
+    fn the_context_provider_is_handed_the_connections_addresses_the_bridge_is() {
+        let names = [
+            "LNK_TELEGRAM_API",
+            "LNK_SIGNAL_CLI",
+            "LNK_TELEGRAM_TOKEN",
+            "ANTHROPIC_API_KEY",
+            "PATH",
+        ]
+        .map(String::from);
+        let flags = context_env(names);
+        let handed: Vec<&str> = flags
+            .chunks(2)
+            .map(|pair| {
+                assert_eq!(pair[0], "--env", "{flags:?}");
+                pair[1].as_str()
+            })
+            .collect();
+        assert_eq!(
+            handed,
+            ["LNK_INSTALLATION_DIR", "LNK_SIGNAL_CLI", "LNK_TELEGRAM_API"]
+        );
+    }
 
     /// A provider for every kind but the context service, which a
     /// machine's agent alone has.

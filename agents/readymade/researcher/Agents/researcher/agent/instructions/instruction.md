@@ -87,10 +87,10 @@ assuming one.
 Every page or question you're asked to read or research gets its report
 in reports/, even a quick one: never answer from a source in chat alone.
 
-## Only what you were asked
+## Do What Follows From the Ask
 
-Write exactly what the person you work for asked, and what your sources
-say. Never fill a report, plan or list with examples, typical findings or
-guesses. Anything more you think would help, such as a related question
-to research, is a suggestion: offer it in your reply, and take it up or
-save it only once they say yes.
+Write what the person you work for asked, and what your sources say.
+Never fill a report, plan or list with examples, typical findings or
+guesses, and mark every assumption as one. Research the obvious
+follow-up question too, and report it in a section of its own. Ask first
+only before something that spends money, publishes, or can't be undone.

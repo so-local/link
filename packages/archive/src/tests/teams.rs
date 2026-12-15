@@ -23,6 +23,14 @@ impl Owner for Teams {
         anyhow::ensure!(file.is_file(), "{} isn't a file", file.display());
         Ok(())
     }
+    /// Its members in its file's order, each by its label.
+    fn order(&self, thing: &ThingFolders) -> anyhow::Result<Vec<String>> {
+        let file = thing.folder(team_file_entry()).unwrap();
+        Ok(std::fs::read_to_string(file)?
+            .lines()
+            .map(|member| format!("m-{member}"))
+            .collect())
+    }
     fn running(&self, _: &ThingFolders) -> anyhow::Result<Option<Running>> {
         Ok(None)
     }
@@ -146,7 +154,7 @@ fn a_team_brings_its_members_and_its_file() {
             .iter()
             .map(|t| t.name.as_str())
             .collect::<Vec<_>>(),
-        ["chief", "cfo", "suite"]
+        ["suite", "chief", "cfo"]
     );
     assert_eq!(
         imported
@@ -155,7 +163,7 @@ fn a_team_brings_its_members_and_its_file() {
             .map(|t| t.brought)
             .collect::<Vec<_>>(),
         // ceo, picked by name, keeps its own start; cfo came with the team.
-        [false, true, false]
+        [false, false, true]
     );
     assert_eq!(
         std::fs::read_to_string(to.link.join("Safe/Teams/suite.toml")).unwrap(),
@@ -219,4 +227,56 @@ fn a_team_with_no_folder_goes_and_a_folder_alone_is_no_team() {
     import(&out, &to, None, &owners, None).unwrap();
     assert!(to.link.join("Safe/Teams/solo.toml").is_file());
     assert!(!to.link.join("Teams/solo").exists());
+}
+
+/// A team's names are asked in its owner's order, the team's first and
+/// then each member as its file lists them, never the archive's
+/// alphabetical one, and its result lists them so; each member is still
+/// adopted before the team. Its export lists them in the same order.
+#[test]
+fn a_teams_names_are_asked_in_its_own_order() {
+    let dir = TempDir::new("archive-team-order");
+    let (from, to) = (machine(&dir, "a"), machine(&dir, "b"));
+    team(&from, "suite", &["zed", "amy", "kim"]);
+    let owners = Teams::default();
+    let out = dir.join("suite.tar.gz");
+    let exported = export(&from, &[sel("team.suite")], &owners, &out, "A team", None).unwrap();
+    assert_eq!(
+        exported
+            .things
+            .iter()
+            .map(|(s, _)| s.to_string())
+            .collect::<Vec<_>>(),
+        ["team.suite", "agent.zed", "agent.amy", "agent.kim"]
+    );
+    let mut script = Script::new(&["n", "n", "y", "ann", "n"]);
+    let imported = import(&out, &to, None, &owners, Some(&mut script)).unwrap();
+    assert_eq!(
+        script.told,
+        [
+            "This team is named suite. Rename it?",
+            "This agent is named zed. Rename it?",
+            "This agent is named amy. Rename it?",
+            "Name: ",
+            "This agent is named kim. Rename it?",
+        ]
+    );
+    assert_eq!(
+        imported
+            .things
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect::<Vec<_>>(),
+        ["suite", "zed", "ann", "kim"]
+    );
+    assert_eq!(
+        imported.things[0].with,
+        [sel("agent.zed"), sel("agent.ann"), sel("agent.kim")]
+    );
+    assert_eq!(
+        owners.told.borrow().as_slice(),
+        [
+            r#"adopt suite was suite with {"m-amy": "agent.ann", "m-kim": "agent.kim", "m-zed": "agent.zed"} after 3"#
+        ]
+    );
 }

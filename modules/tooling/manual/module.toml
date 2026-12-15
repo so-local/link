@@ -21,6 +21,7 @@ owner = "modules/tooling/manual"
 "group" = "documentation"
 "default" = true
 "next" = "lnk manual"
+"why" = "read the manual"
 
 ["documentation"]
 "topic" = "tooling/manual"

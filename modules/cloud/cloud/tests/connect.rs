@@ -347,3 +347,30 @@ fn an_accounts_keys_never_reach_a_terminal() {
         assert!(text.contains("lnk cloud list"), "{text}");
     }
 }
+
+/// An adapter that refuses (exit 2, its own report and Next said) ends the
+/// connect as it did: no second report, and no retry that would fail the
+/// same (the connect-without-terminal journey's grade read "Connecting gcp
+/// didn't finish. The reason is above." and `lnk cloud connect gcp` again).
+#[test]
+fn an_adapters_refusal_is_the_connects_whole_answer() {
+    let dir = TempDir::new("connect-refused");
+    let home = dir.join("home");
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+    link_test_kit::write_program(
+        &bin.join("lnk-fake"),
+        "#!/bin/sh\necho 'signing in needs a terminal' >&2\nexit 2\n",
+    )
+    .unwrap();
+    let output = lnk_cloud(&home, &bin)
+        .args(["connect", "fake", "--name", "work"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("signing in needs a terminal"), "{stderr}");
+    assert!(!stderr.contains("didn't finish"), "{stderr}");
+    assert!(!stderr.contains("try again"), "{stderr}");
+}

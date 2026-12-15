@@ -9,9 +9,12 @@ schema = 1
 default = "anthropic/claude-haiku-5-5"
 
 
-# It keeps what you ask it to as plain files.
+# It keeps what you ask it to as plain files. It searches no code and
+# shows no diffs, which it has no use for, so every harness runs it.
 [behavior.tool.file]
 enabled = true
+find = false
+diffs = false
 
 # It can remind you and work on a schedule.
 [behavior.tool.scheduler]

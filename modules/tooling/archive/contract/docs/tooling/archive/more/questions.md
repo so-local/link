@@ -35,7 +35,10 @@ others of the folders in place, under the name chosen.
 Reads the thing's files with their owning types, refusing what they
 refuse, or what its files alone don't carry whole. It answers `{}`, or
 fails, saying why on stderr, which refuses the export or the whole
-import.
+import. A thing that brings others along answers their labels in the
+order a person meets them, as a team's lead and then its file's order:
+`{"order": ["ceo", "coo", "cfo"]}`. Import asks their names and lists
+them in that order, and export writes them in it. Its protocol is 2.
 
 ## `archive.running`
 
@@ -65,9 +68,14 @@ them along even when only the thing is selected. Its protocol is 2.
 ## `archive.missing`
 
 What an imported thing still needs to run here, read from its files,
-each with the one command that sets it up, which import names and never
-runs: `{"needs": [{"what": "Telegram", "setup": "lnk agent connect
-telegram"}]}`.
+each with how it's set up, which import names and never runs. `setup`
+says its kind by `by`: `start` for a need the thing's start asks, which
+for a thing another brought along is its bringer's start, as a team's
+asks each need once for every member, or `command` with a command of its
+own: `{"needs": [{"what": "Its model provider's credential (anthropic)",
+"setup": {"by": "start"}}, {"what": "Its telegram connection", "setup":
+{"by": "command", "command": "lnk agent connect telegram --agent
+work"}}]}`. Its protocol is 2.
 
 ## `archive.adopt`
 
@@ -78,6 +86,18 @@ to tell you and the command that starts it: `{"notes": [], "next": "lnk
 agent start --agent work"}`. When it fails, import removes the
 folders it placed.
 
+### What the Result Shows
+
+The answer also says what the result shows of the thing. `facts` are
+labelled values, each one list in its order, which the result shows
+as one, as a team's `{"label": "Members", "values": ["ceo", "coo",
+"cfo"]}`, shown `ceo, coo and cfo`, and `{"label": "Lead", "values":
+["ceo"]}`.
+`opens` is what it may reach here, each as the flag that grants it, as
+an agent's `--files.write .`. `take_back` is the command that takes one
+back, given its flag, as [`lnk agent permission remove --agent work`](../../../../../../../agents/agent/docs/tooling/sandbox/permissions/README.md#choose-what-your-agent-can-reach).
+Its protocol is 4.
+
 ### Names of What Was Brought
 
 Import adopts each thing a thing brings before the thing itself, and
@@ -85,18 +105,4 @@ asks with `with`, each one as it's selected here, by its label:
 `{"thing": ..., "was": "research", "with": {"scout": "agent.my-scout"}}`.
 The owner checks each one's kind, since an archive is a stranger's
 data: a team refuses a member that came as anything but an agent, or
-any member that didn't come. Its protocol is 2.
-
-<!-- docs-tree:start -->
-
-## Docs
-
-- [Who Answers](#who-answers)
-- [The Thing Asked About](#the-thing-asked-about)
-- [`archive.check`](#archivecheck)
-- [`archive.running`](#archiverunning)
-- [`archive.carry`](#archivecarry)
-- [`archive.missing`](#archivemissing)
-- [`archive.adopt`](#archiveadopt)
-
-<!-- docs-tree:end -->
+any member that didn't come.

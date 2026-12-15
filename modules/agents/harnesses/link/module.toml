@@ -5,7 +5,9 @@
 # Reference: ../../../../docs/more/reference/files.md#component
 # Header maintained by lnk-docs-inventories; the declaration below is authored here.
 "schema" = 1
-recommends = [{ dependency = "agent" }]
+recommends = [
+  { dependency = "agent", why = "An agent thinks and acts through a harness, and Link Harness is Local Link's own." },
+]
 ["module"]
 id = "harness"
 "kind" = "harness"
@@ -59,6 +61,7 @@ id = "sqlite-store"
 "group" = "agents"
 "default" = true
 "next" = "lnk agent start"
+"why" = "start your first agent"
 
 ["documentation"]
 "topic" = "agents/harnesses/link"
