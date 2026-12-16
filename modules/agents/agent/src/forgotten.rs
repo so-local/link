@@ -90,9 +90,9 @@ fn box_gone(name: &str) -> bool {
 
 /// `lnk agent delete <name>` of agent `name`, which `note` puts on a box:
 /// deleted there (`lnk box run <box> -- agent delete`), as typed, then its
-/// note forgotten. An agent the box no longer has, or whose box is gone,
-/// is only forgotten here, which is said. A box that doesn't answer
-/// deletes nothing.
+/// note forgotten. An agent the box no longer has, or whose box is gone
+/// (listed so, or found so when it's asked), is only forgotten here,
+/// which is said. A box that doesn't answer deletes nothing.
 pub(crate) fn delete_on_box(
     out: &mut Out,
     name: &str,
@@ -102,9 +102,15 @@ pub(crate) fn delete_on_box(
 ) -> Result<Done, Report> {
     let agent = Name::new("agent", name);
     let on = Name::new("box", &note.to.name);
-    let agents = match box_gone(&note.to.name) {
+    // A box deleted in its cloud is found so only once something tries to
+    // reach it, as asking it for its agents does, which keeps it as gone.
+    let mut lost = box_gone(&note.to.name);
+    let agents = match lost {
         true => Some(Vec::new()),
-        false => agents_on(&note.to.name),
+        false => agents_on(&note.to.name).or_else(|| {
+            lost = box_gone(&note.to.name);
+            lost.then(Vec::new)
+        }),
     };
     let Some(agents) = agents else {
         return Err(Report::error(sentence!(
@@ -119,6 +125,14 @@ pub(crate) fn delete_on_box(
             "start the box if it's stopped",
         ));
     };
+    if lost {
+        forgotten(out, note)?;
+        return Ok(Done::success(sentence!(
+            "Deleted {} here: your box {} is gone from its cloud, and it with it.",
+            &agent,
+            &on
+        )));
+    }
     if gone(note, &agents) {
         forgotten(out, note)?;
         return Ok(Done::success(sentence!(

@@ -66,19 +66,123 @@ impl std::fmt::Display for TooLong {
 
 impl std::error::Error for TooLong {}
 
-/// The model's provider answered busy or failing, HTTP 429 or a 5xx
-/// (Anthropic's 529, overloaded, among them), before anything of an
-/// answer went out.
+/// Why a model's provider didn't take a request it could take later: over
+/// its rate limit (429), busy (503, Anthropic's 529, an overloaded event)
+/// or failing (any other 5xx). A fallback model may answer each instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unavailable {
+    RateLimited,
+    Busy,
+    Failing,
+}
+
+impl Unavailable {
+    /// Its kind on the wire.
+    pub fn kind(self) -> Failure {
+        match self {
+            Unavailable::RateLimited => Failure::RateLimited,
+            Unavailable::Busy => Failure::Overloaded,
+            Unavailable::Failing => Failure::Failing,
+        }
+    }
+
+    /// The one `kind` is, if it's one.
+    pub fn of(kind: Failure) -> Option<Self> {
+        match kind {
+            Failure::RateLimited => Some(Unavailable::RateLimited),
+            Failure::Overloaded => Some(Unavailable::Busy),
+            Failure::Failing => Some(Unavailable::Failing),
+            _ => None,
+        }
+    }
+
+    /// Which a provider's HTTP `status` says, if it says one.
+    pub fn of_status(status: u16) -> Option<Self> {
+        match status {
+            429 => Some(Unavailable::RateLimited),
+            503 | 529 => Some(Unavailable::Busy),
+            500..=599 => Some(Unavailable::Failing),
+            _ => None,
+        }
+    }
+}
+
+/// The model's provider answered unavailable, as `why` says, before
+/// anything of an answer went out. Shown as `message`; `said` is what the
+/// provider said, for the agent's log.
 #[derive(Debug)]
-pub struct Overloaded(pub String);
+pub struct Overloaded {
+    pub why: Unavailable,
+    pub message: String,
+    pub said: Option<String>,
+}
+
+impl Overloaded {
+    /// The provider's own words, `said`, shown as they are.
+    pub fn said(why: Unavailable, said: String) -> Self {
+        Self {
+            why,
+            message: said.clone(),
+            said: Some(said),
+        }
+    }
+}
 
 impl std::fmt::Display for Overloaded {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.message)
     }
 }
 
 impl std::error::Error for Overloaded {}
+
+/// The model's provider refused the request as its account has no credit
+/// left, before anything of an answer went out. Shown as `message`;
+/// `said` is what the provider said, for the agent's log.
+#[derive(Debug)]
+pub struct NoCredit {
+    pub message: String,
+    pub said: Option<String>,
+}
+
+impl std::fmt::Display for NoCredit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for NoCredit {}
+
+/// What the model's provider said when it didn't answer, as `error`
+/// carries it for the agent's log: an [`Overloaded`]'s or a
+/// [`NoCredit`]'s, else nothing.
+pub fn said(error: &anyhow::Error) -> Option<&str> {
+    if let Some(error) = error.downcast_ref::<Overloaded>() {
+        return error.said.as_deref();
+    }
+    error
+        .downcast_ref::<NoCredit>()
+        .and_then(|error| error.said.as_deref())
+}
+
+/// `no_credit.toml`: the statuses and words of a refusal that says the
+/// account has no credit left.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Credit {
+    statuses: Vec<u16>,
+    words: Vec<String>,
+}
+
+/// Whether a refusal with `status` and its provider's `why` says the
+/// account has no credit left.
+fn no_credit(status: u16, why: &str) -> bool {
+    static CREDIT: std::sync::LazyLock<Credit> = std::sync::LazyLock::new(|| {
+        toml::from_str(include_str!("client/no_credit.toml")).expect("no_credit.toml is a Credit")
+    });
+    let why = why.to_lowercase();
+    CREDIT.statuses.contains(&status) && CREDIT.words.iter().any(|word| why.contains(word))
+}
 
 /// The model's provider refused the key it was sent, HTTP 401, before
 /// anything of an answer went out: a key the owner hands over again,
@@ -93,6 +197,21 @@ impl std::fmt::Display for Unauthorized {
 }
 
 impl std::error::Error for Unauthorized {}
+
+/// The model's provider answered 402, payment required, before anything
+/// of an answer went out: the account the key bills is out of credit, a
+/// refusal its owner settles with the provider, never a key to hand over
+/// again or a request to change.
+#[derive(Debug)]
+pub struct OutOfCredit(pub String);
+
+impl std::fmt::Display for OutOfCredit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for OutOfCredit {}
 
 /// The answer stopped after some of its text went out, as `kind`: its
 /// provider failed partway ([`Failure::Overloaded`]), the stream dropped
@@ -146,8 +265,8 @@ pub async fn answer(
 /// [`answer`], [`Unreached`] when the model's runtime refuses the
 /// connection or, with `first`, sends nothing back within it; [`TooLong`]
 /// when it refuses the prompt as past its window; [`Unauthorized`] when
-/// its provider refuses the key; [`Overloaded`] when its
-/// provider answers 429 or a 5xx.
+/// its provider refuses the key; [`OutOfCredit`] when it answers 402;
+/// [`Overloaded`] when its provider answers 429 or a 5xx.
 pub async fn answer_within(
     client: &reqwest::Client,
     model: &Model,
@@ -210,11 +329,21 @@ pub async fn answer_within(
             .into());
         }
         let said = format!("the model answered {status} {}", link_format::clean(&why));
-        if status.as_u16() == 429 || status.is_server_error() {
-            return Err(Overloaded(said).into());
+        if no_credit(status.as_u16(), &why) {
+            return Err(NoCredit {
+                message: said.clone(),
+                said: Some(said),
+            }
+            .into());
+        }
+        if let Some(why) = Unavailable::of_status(status.as_u16()) {
+            return Err(Overloaded::said(why, said).into());
         }
         if status == reqwest::StatusCode::UNAUTHORIZED {
             return Err(Unauthorized(said).into());
+        }
+        if status == reqwest::StatusCode::PAYMENT_REQUIRED {
+            return Err(OutOfCredit(said).into());
         }
         bail!(said);
     }

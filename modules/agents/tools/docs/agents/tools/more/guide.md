@@ -107,27 +107,26 @@ uses schedules the same way.
 
 ## Ask About Local Link
 
-A question about a command, a box, or the agent's own status has an
-answer in the offline manual. [Link MCP](../../../../mcp/docs/agents/tools/mcp/README.md)
-offers Local Link's commands as tools, so the agent reads the manual and
-checks its own state without a guess.
+Anything you'd type after `lnk`, the agent can do for you.
+[Link MCP](../../../../mcp/docs/agents/tools/mcp/README.md)
+gives the agent one tool, `lnk`, so the agent reads the manual, runs the
+commands, and checks the result without a guess.
 
 ```sh
-lnk agent tool add mcp --agent start-me
+lnk agent tool add mcp --agent link-up
 ```
 
 ### Ask for the Work
 
 Ask in plain words, and name where the result goes.
 
-> How do I move this agent to another machine, and is it running now?
+> Make me a box in Google Cloud, and leave my notes file on it.
 
 ### See What the Tools Do
 
-The agent reads the manual, checks its status, and answers with the
-exact commands. A command that changes something, such as starting or
-stopping a box, asks you first, as [When Link MCP Asks](../../../../mcp/docs/agents/tools/mcp/README.md#when-link-mcp-asks)
-says. [Start Me](../../../../../../../agents/docs/agents/readymade/start-me.md)
+The agent reads the manual, runs each command, and shows each one with
+what it did. Link MCP asks nothing first, as [When Link MCP Asks](../../../../mcp/docs/agents/tools/mcp/README.md#when-link-mcp-asks)
+says. [Link Up](../../../../../../../agents/docs/agents/readymade/link-up.md)
 starts with Link MCP on for this reason.
 
 ### Get the Most Value

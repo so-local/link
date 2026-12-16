@@ -230,7 +230,7 @@ mod tests {
         }));
         assert_eq!(
             said,
-            "  Base url  http://x\n  Loaded    qwen3:8b\n  Ready     yes\n"
+            "Base url  http://x\nLoaded    qwen3:8b\nReady     yes\n"
         );
     }
 
@@ -263,7 +263,7 @@ mod tests {
             "content": [{"type": "text", "text": "{\"jobs\":[]}"}],
             "structuredContent": {"jobs": []},
         }));
-        assert_eq!(said, "  Jobs  none\n");
+        assert_eq!(said, "Jobs  none\n");
         let said = shown(serde_json::json!({
             "content": [{"type": "text", "text": "No background commands."}],
             "isError": false,

@@ -90,7 +90,8 @@ answer = "32 KB"                  # what's kept of a tool's answer
 timeout = "5m"                    # a call, beside [connections] ask_wait for you to allow it
 
 [tool.mcp]
-enabled = false                   # add Link MCP explicitly: Link documentation and declared commands
+enabled = false                   # add Link MCP explicitly: it runs any Local Link command as you
+timeout = "1h"                    # a call: as long as Link MCP lets one command run (its time_ms)
 
 [tool.memory]
 keep = "10m"                      # its session, once no turn uses it
@@ -156,7 +157,7 @@ activity = "replace"              # each tool it calls above it, as it calls it:
 activity_mark = "›"               # what leads each call's line
 activity_separator = ": "         # between the call and what it works on: › file read: notes.md
 pace = "1s"                       # how often it's shown again, at least
-groups = "mention"                # in a group, only a message that mentions it
+groups = "mention"                # in a group, only a message that mentions it: "all", every one of yours; "never", none
 images = true                     # a message's images reach it
 documents = true                  # a message's documents (PDF or text) reach it
 voice = false                     # true: a message's voice notes reach it, heard as their words by [model] transcribe, OpenAI's whatever its provider

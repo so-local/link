@@ -29,8 +29,11 @@ make the sandbox.
 
 ## Linux: the agent stops when you log out
 
-Run `sudo loginctl enable-linger $USER`, so your services keep running
-once you log out.
+Enable lingering, so your services keep running once you log out.
+
+```sh
+sudo loginctl enable-linger $USER
+```
 
 ## `start` says a socket is past the bytes a socket's path may be
 
@@ -40,17 +43,25 @@ characters makes them too long: run it as a user with a shorter home.
 ## `chat` Says the Agent Isn't Running
 
 Nothing answered at the agent's endpoint, so its harness isn't running.
-Run the command it names, `lnk agent start --agent agent:<id>`, and read
-`lnk agent log show` if it stops again.
+Run the command it names, and read the log if it stops again.
+
+```sh
+lnk agent start --agent agent:<id>
+lnk agent log show
+```
 
 ## Linux: The Agent Doesn't Start Again After a Reboot
 
 Over SSH without lingering, in WSL or in a container there's no systemd
 for your user, so `lnk agent start` runs the agent as a background
 process of yours. It keeps running after you close the terminal, but it
-isn't restarted if it dies or started at boot: run `lnk agent start`
-again, or `sudo loginctl enable-linger $USER` on a machine with systemd
-and log in again.
+isn't restarted if it dies or started at boot: start it again, or enable
+lingering on a machine with systemd and log in again.
+
+```sh
+lnk agent start
+sudo loginctl enable-linger $USER
+```
 
 ## `status` says it isn't answering
 

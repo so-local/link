@@ -40,6 +40,36 @@ pub fn key_for_provider(provider: &str, saved: Option<&Model>) -> Option<Secret>
     })
 }
 
+/// Every hosted model's key already kept on this installation: those saved
+/// with each agent's model and fallback, agents in name order.
+fn kept_keys() -> Vec<Model> {
+    let Ok(names) = super::names() else {
+        return Vec::new();
+    };
+    names
+        .iter()
+        .filter_map(|name| Settings::load(name).ok())
+        .flat_map(|agent| [agent.model, agent.fallback])
+        .flatten()
+        .filter(|model| !model.api_key.is_empty())
+        .collect()
+}
+
+/// Hosted provider `provider`'s key already kept on this installation. For
+/// a command with no terminal and no variable to answer its question, such
+/// as one Link Up runs through its tool. Never another provider's key.
+pub fn kept_key_for_provider(provider: &str) -> Option<Secret> {
+    kept_keys()
+        .iter()
+        .find_map(|model| key_for_provider_in(provider, Some(model), |_| None))
+}
+
+/// Any hosted key already kept on this installation, the first agent's:
+/// what answers "which model" for an agent made with no terminal to ask in.
+pub fn kept_key() -> Option<Secret> {
+    kept_keys().first().map(|model| model.api_key.duplicate())
+}
+
 pub(super) fn key_for_provider_in(
     provider: &str,
     saved: Option<&Model>,

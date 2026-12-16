@@ -31,6 +31,9 @@ pub struct ImportedThing {
     pub take_back: Option<String>,
     /// The command that starts it.
     pub next: String,
+    /// The command that moves it to a cloud, `<cloud>` in the cloud's
+    /// place.
+    pub moves: Option<String>,
     /// Whether another thing imported with it brought it along, unpicked,
     /// whose command starts it too.
     pub brought: bool,
@@ -207,6 +210,7 @@ pub fn import(
             facts: shown.facts,
             opens: shown.opens,
             take_back: shown.take_back,
+            moves: shown.moves,
             next: adopted.next,
             with: with.into_iter().map(|(_, here)| here).collect(),
         });

@@ -5,10 +5,10 @@ Every command the `mcp` module offers, from its declarations, in order of the re
 
 ## `lnk mcp serve`
 
-Serve Link's declared command tools over the Model Context Protocol on stdio
+Serve one tool, `lnk`, which runs any Local Link command as you, over the Model Context Protocol on stdio
 
 ```usage
-lnk mcp serve [--read-calls]
+lnk mcp serve
 ```
 
-It takes `--read-calls`, boolean: Print the names of read-only calls for sandbox tool registration, without serving. It answers `mcp.served`.
+It answers `core.mcp`.

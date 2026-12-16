@@ -384,9 +384,7 @@ fn core(out: &mut Out, command: cli::Command) -> Result<Done, Report> {
             out.reply(&uninstall::parts()?);
             Ok(Done::shown())
         }
-        cli::Command::CoreUninstall(asked) => {
-            uninstall::uninstall(out, asked.yes, &asked.delete, asked.all)
-        }
+        cli::Command::CoreUninstall(asked) => uninstall::uninstall(out, asked.yes, &asked.keep),
         cli::Command::IssueCreate(asked) => issue::run(out, asked.open),
         cli::Command::LocationCheck(asked) => staging::run(out, &asked),
     }

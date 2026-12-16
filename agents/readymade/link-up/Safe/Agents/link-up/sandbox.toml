@@ -1,0 +1,10 @@
+# What link-up may do on this machine: write its files folder and its
+# own instructions and skills, and reach its hosted model through its
+# proxy. It runs no program of its own: its Local Link commands run
+# outside, through Link MCP.
+schema = 1
+[files]
+write = [".", "instructions", "skills"]
+
+[internet]
+hosts = ["*"]

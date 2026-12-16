@@ -418,10 +418,10 @@ and passwords Link writes are in the Keychain instead.
 
 ### Removing it
 
-[`lnk mod remove storage`](../../../../../../docs/more/modules/guide.md#add-or-remove-a-module) and [`lnk uninstall`](../../../../../../docs/more/modules/guide.md#uninstall) keep this folder, and
-neither deletes anything in your clouds. `lnk uninstall --delete
-buckets` deletes it, along with the only copy of the encryption
-passwords Link made, so save them first.
+[`lnk mod remove storage`](../../../../../../docs/more/modules/guide.md#add-or-remove-a-module) keeps this folder, and
+neither it nor [`lnk uninstall`](../../../../../../docs/more/modules/guide.md#uninstall) deletes anything in your clouds. `lnk uninstall`
+deletes the folder unless you keep `buckets`, along with the only copy
+of the encryption passwords Link made, so save them first.
 
 ## More about it
 

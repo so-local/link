@@ -9,8 +9,12 @@ lnk agent show
 
 ## `start` says your agent runs on a box
 
-Bring it back first, with `lnk agent move here --agent <name>`, then
-start it here.
+Bring it back first, then start it here.
+
+```sh
+lnk agent move here --agent <name>
+lnk agent start
+```
 
 ## A move asks which agent
 
@@ -22,8 +26,12 @@ you asked it to go isn't listed.
 
 ## A move says the agent is in another format
 
-Run [`lnk upgrade`](../../../../../../docs/more/modules/guide.md#upgrade) on both machines, then move again: both ends must
+[Upgrade](../../../../../../docs/more/modules/guide.md#upgrade) both machines, then move again: both ends must
 speak the same format.
+
+```sh
+lnk upgrade
+```
 
 ## A move is refused by where it's going
 
@@ -47,8 +55,13 @@ up where it stopped.
 
 ## `start` says an earlier move may have started it on a box that doesn't answer
 
-Run [`lnk box start <box>`](../../../../../compute/box/docs/services/boxes/lifecycle/README.md#start-a-box) if the box is stopped, then `lnk agent start`
+[Start the box](../../../../../compute/box/docs/services/boxes/lifecycle/README.md#start-a-box) if it is stopped, then start the agent
 again, so the move is finished or taken back.
+
+```sh
+lnk box start <box>
+lnk agent start
+```
 
 ## A move says the agent came but didn't answer
 

@@ -1,7 +1,7 @@
 // The scene's vector artwork at one moment, with no state and no
 // effects: what FlowerScene draws and then animates in a browser, and
 // what a server draws once (HeadArt, a share card's sunflower, and
-// StartMePicture, the readymade agent Start Me's picture).
+// LinkUpPicture, the readymade agent Link Up's picture).
 
 import type { CSSProperties } from "react";
 import { arc, arcPath, headRadius, leafPath, petalPaths, pose, resolveFlower, svgNumber as n, type FlowerSettings, type Plant, type SceneSettings } from "@link-flowers/shared";
@@ -78,8 +78,8 @@ export function HeadArt({ size }: { size: number }) {
   </svg>;
 }
 
-/** Start Me's picture: the sunflower's head on Start Me's sky blue, in the readymade agents' picture style, which its file in the agent's folder holds. */
-export function StartMePicture() {
+/** Link Up's picture: the sunflower's head on Link Up's sky blue, in the readymade agents' picture style, which its file in the agent's folder holds. */
+export function LinkUpPicture() {
   const flower = resolveFlower();
   const petals = petalPaths(flower);
   const scale = picture.headRadius / headRadius(flower);

@@ -442,10 +442,20 @@ pub fn code_servers(
             continue;
         };
         if !allows(allow, program, path) {
-            unavailable.insert(
-                language.clone(),
-                "your sandbox file's [commands] doesn't allow it".to_string(),
-            );
+            // A toolchain's own server names the owner's grant, as the run
+            // tool names it for the toolchain's other programs.
+            let name = Path::new(program)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(program);
+            let why = match link_sandbox_contract::toolchains::providing(name) {
+                Some((_, word)) => format!(
+                    "the {word} toolchain isn't granted: your owner grants it with lnk agent \
+                     permission add --commands.toolchains {word}"
+                ),
+                None => "your sandbox file's [commands] doesn't allow it".to_string(),
+            };
+            unavailable.insert(language.clone(), why);
         } else if link_harness_contract::harness::find_program(program, path).is_none() {
             unavailable.insert(language.clone(), "this machine doesn't have it".to_string());
         }

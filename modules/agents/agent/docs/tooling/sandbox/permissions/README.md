@@ -15,6 +15,7 @@ foreground agent from its own terminal.
 
 ```sh
 lnk agent show --permissions
+lnk agent permission add --commands.toolchains rust
 lnk agent permission add --files.read '~'
 lnk agent permission add --files.read '~/Documents'
 lnk agent permission remove --internet.hosts '*'
@@ -25,6 +26,37 @@ lnk agent permission add --internet.per_minute 600
 lnk agent permission add --localhost.ports 5432
 lnk agent start --sandbox sandbox.toml
 ```
+
+### Let It Run a Language's Programs
+
+A toolchain is a language's programs in one word, with what its builds
+run: `rust` is Cargo, rustc and a build's scripts and tests, and
+`python` is Python, pip and uv. Grant one with `--commands.toolchains`,
+and it runs from the agent's next start. [`lnk sandbox permission list`](../../../../../../security/sandbox/docs/tooling/sandbox/security/permission/README.md#list-the-permissions)
+lists every toolchain and its programs.
+
+```sh
+lnk sandbox permission list
+lnk agent permission add --commands.toolchains rust
+lnk agent permission add --commands.toolchains node --commands.toolchains python
+lnk agent permission remove --commands.toolchains go
+```
+
+#### When a Program Is Missing
+
+A program of a toolchain your agent isn't granted is refused, or not
+found at all. Either way the agent's answer names the toolchain and the
+command above that grants it, such as `lnk agent permission add
+--commands.toolchains rust` for `cargo`. The same holds for a command
+the agent runs in the background, and for a language server its code
+tool can't start, such as `gopls` without the `go` toolchain.
+
+#### When a File Is Outside
+
+A file the agent names by an absolute path, in no folder it was given,
+is refused with the command that grants that folder, such as
+`lnk agent permission add --files.read /srv/data`, or `--files.write`
+for a file it writes.
 
 ### Add and Remove Grants
 
@@ -76,7 +108,8 @@ ports = [5432]
 names = ["gh"]
 
 [commands]
-allow = ["sh", "python3", "git", "/opt/tools/bin/convert"]
+toolchains = ["shell", "git", "python"]
+allow = ["/opt/tools/bin/convert"]
 
 [commands.macos]
 developer_tools = true

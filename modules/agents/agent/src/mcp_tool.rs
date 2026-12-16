@@ -1,5 +1,6 @@
-//! Link MCP, the tool `[tool.mcp]` gives an agent, served by `lnk-mcp`
-//! behind the ordinary sandbox MCP approval boundary.
+//! Link MCP, the tool `[tool.mcp]` gives an agent: one call, `lnk`, which
+//! runs any Local Link command as the owner, outside the agent's sandbox,
+//! and asks nothing.
 use link_agent::settings::Settings;
 
 /// The Link MCP module, `lnk-mcp`, which serves the tool.
@@ -10,23 +11,6 @@ pub(crate) fn handed(agent: &Settings) -> Option<(String, String)> {
         .then(|| ("mcp".into(), format!("mcp-{}", agent.key())))
 }
 
-/// The calls of Link MCP an agent makes without asking, its reads
-/// (`manual`, `agent__list`), as the Link MCP module declares them: what its
-/// grant opens, the rest asking first.
-pub(crate) fn reads(agent: &Settings) -> anyhow::Result<Vec<String>> {
-    let selector = link_agent::settings::ids::written(&agent.key());
-    let program = crate::run_file::program(MODULE)?;
-    let output = link_secretive::process::command(&program)
-        .args(read_calls(&selector))
-        .output()?;
-    anyhow::ensure!(
-        output.status.success(),
-        "the Link MCP module could not describe its read calls: {}",
-        link_format::clean(&String::from_utf8_lossy(&output.stderr))
-    );
-    Ok(serde_json::from_slice(&output.stdout)?)
-}
-
 pub(crate) fn define(agent: &Settings) -> anyhow::Result<()> {
     let name = format!("mcp-{}", agent.key());
     let Some(_) = handed(agent) else {
@@ -35,30 +19,11 @@ pub(crate) fn define(agent: &Settings) -> anyhow::Result<()> {
             .output();
         return Ok(());
     };
-    let selector = link_agent::settings::ids::written(&agent.key());
     let program = crate::run_file::program(MODULE)?;
-    let reads = reads(agent)?;
-    let mut command = link_core::lnk();
-    command
+    let output = link_core::lnk()
         .env("LNK_INSTALLATION_DIR", link_files::try_installation_dir()?)
-        .args([
-            "sandbox",
-            "tool",
-            "add",
-            &name,
-            "--ask",
-            "all",
-            "--env",
-            "LNK_INSTALLATION_DIR",
-        ]);
-    // Only declared reads bypass approval. An empty list grants nothing.
-    for read in reads {
-        command.args(["--add", &read]);
-    }
-    let output = command
-        .arg("--")
+        .args(registering(&name))
         .arg(program)
-        .args(serving(&selector))
         .output()?;
     anyhow::ensure!(
         output.status.success(),
@@ -69,50 +34,45 @@ pub(crate) fn define(agent: &Settings) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// What `lnk-mcp` is given to list `selector`'s read calls. Its program
-/// never sees its namespace word: `--agent` goes to its default, `serve`.
-fn read_calls(selector: &str) -> [&str; 3] {
-    ["--agent", selector, "--read-calls"]
-}
-
-/// What `lnk-mcp` is given to serve Link MCP to `selector`.
-fn serving(selector: &str) -> [&str; 2] {
-    ["--agent", selector]
+/// What `lnk sandbox tool add` is given to register Link MCP as `name`,
+/// before its program: its call asks nothing, as an administrator's
+/// commands don't.
+fn registering(name: &str) -> [&str; 9] {
+    [
+        "sandbox",
+        "tool",
+        "add",
+        name,
+        "--ask",
+        "none",
+        "--env",
+        "LNK_INSTALLATION_DIR",
+        "--",
+    ]
 }
 
 #[cfg(test)]
 mod tests {
-    /// The built `lnk-mcp` takes what the agent gives it: its read calls
-    /// answer as a JSON list, and serving parses (its help, so nothing
-    /// waits on a client).
+    /// Link MCP is registered asking nothing, and its program serves with
+    /// no argument.
     #[test]
-    fn the_mcp_program_takes_what_the_agent_gives_it() {
-        let home = link_test_kit::TempDir::new("mcp-tool");
-        let programs = link_test_kit::programs();
-        let program = programs.join("lnk-mcp");
-        let run = |args: &[&str]| {
-            link_test_kit::env::command(&program, &home)
-                .env("LNK_SERVICES", "off")
-                .env("LNK_EXE", programs.join("lnk"))
-                .args(args)
-                .output()
-                .unwrap()
-        };
-        let reads = run(&super::read_calls("main"));
-        assert!(
-            reads.status.success(),
-            "{}",
-            String::from_utf8_lossy(&reads.stderr)
-        );
-        let calls: Vec<String> = serde_json::from_slice(&reads.stdout).unwrap();
-        assert!(calls.iter().all(|call| !call.is_empty()));
-        let mut serve = super::serving("main").to_vec();
-        serve.push("--help");
-        let help = run(&serve);
-        assert!(
-            help.status.success(),
-            "{}",
-            String::from_utf8_lossy(&help.stderr)
-        );
+    fn link_mcp_is_registered_asking_nothing() {
+        let args = super::registering("mcp-main");
+        let ask = args.iter().position(|a| *a == "--ask").unwrap();
+        assert_eq!(args[ask + 1], "none");
+        assert_eq!(args.last(), Some(&"--"));
+    }
+
+    /// The harness cuts a call at the tool's `timeout`, and Link MCP kills
+    /// its command at its own `time_ms`: Link's specification gives the
+    /// tool the time Link MCP allows, so a long command isn't cut short.
+    #[test]
+    fn links_specification_gives_link_mcp_the_time_it_allows_a_command() {
+        let settings =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tools/mcp/settings.toml");
+        let settings: toml::Table = std::fs::read_to_string(settings).unwrap().parse().unwrap();
+        let allowed = u128::try_from(settings["time_ms"].as_integer().unwrap()).unwrap();
+        let given = link_agent_spec::link().tool("mcp").timeout.unwrap();
+        assert_eq!(given.get().as_millis(), allowed);
     }
 }

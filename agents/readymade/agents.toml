@@ -5,4 +5,4 @@
 # named follows, by job and then name. Each agent's own words (title,
 # description) are its `archive.toml`'s alone.
 jobs = ["Start Here", "Work", "Money", "Life"]
-order = ["start-me", "vibe-coder", "executive-suite", "newsroom", "investor", "personal-finance", "fitness-coach", "personal-assistant", "researcher", "hacker"]
+order = ["link-up", "vibe-coder", "executive-suite", "newsroom", "investor", "personal-finance", "fitness-coach", "personal-assistant", "researcher", "hacker"]

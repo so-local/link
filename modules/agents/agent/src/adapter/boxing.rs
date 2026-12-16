@@ -133,11 +133,10 @@ impl Boxed {
         settings::check_teams()?;
         let net = agent.wires();
         let spec = agent.spec_of(name, Route::Direct);
-        let developer_tools = spec
-            .commands
-            .as_ref()
-            .and_then(|c| c.developer_tools)
-            .unwrap_or(false);
+        // Its own grant, or on macOS a toolchain such as git whose programs
+        // there are the developer tools': its PATH finds the real ones.
+        let developer_tools =
+            link_sandbox_contract::toolchains::developer_tools(spec.commands.as_ref());
         // Granted the network, through its proxy or as it is: each setup
         // step behind a proxy of its own.
         let wires = (sandbox && spec.internet.is_some()).then(|| net.clone());
@@ -394,7 +393,11 @@ impl Boxed {
         // developer tools with no program (an empty `allow`) are granted
         // apart.
         let mut spec = spec.on(link_sandbox_contract::spec::Os::here())?;
-        let developer_tools = spec.commands.as_ref().and_then(|c| c.developer_tools);
+        // Asked before `allow` and `toolchains` are narrowed to what's here,
+        // and granted apart: the developer tools with no program (an empty
+        // `allow`) leave no `[commands]` to ask.
+        let developer_tools =
+            link_sandbox_contract::toolchains::developer_tools(spec.commands.as_ref());
         spec.commands = spec.commands.take().and_then(|mut commands| {
             let allow: Vec<String> = commands
                 .allow
@@ -455,7 +458,7 @@ impl Boxed {
             programs.extend(interpreter(&program));
             programs.push(program);
         }
-        confinement.developer_tools = developer_tools.unwrap_or(false);
+        confinement.developer_tools = developer_tools;
         // Its own folders are its own: nothing of yours runs there, and a
         // harness keeps a repository in them (a workspace it commits).
         // The files folder is yours, so its dot files that run outside

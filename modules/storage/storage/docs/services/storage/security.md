@@ -43,7 +43,7 @@ one connected, never whatever the shell says at that moment.
 
 Encryption passwords are kept in the same file, obscured. That is not
 encryption: the file's permissions protect it. It's the only stored
-copy. [`lnk uninstall`](../../../../../../docs/more/modules/guide.md#uninstall) keeps it unless you pick `buckets`, and says so.
+copy. [`lnk uninstall`](../../../../../../docs/more/modules/guide.md#uninstall) deletes it unless you keep `buckets`, and says so.
 
 ### On a Mac
 

@@ -102,6 +102,7 @@ Name: work
 
   Next
     lnk agent start --agent work                      start it
+    lnk agent move <cloud> --agent work               move it to a cloud
     lnk agent permission remove --agent work <flag>   take back what it opens
 ```
 
@@ -112,7 +113,7 @@ The team's name comes first, then its lead's, then each other member's
 in the order the team's file lists them. Executive Suite asks about
 `company`, then `ceo`, then `coo`, `cfo`, `cto`, `cmo` and `cdo`. The
 result lists them as one list in the same order, and its Next starts the
-whole team.
+whole team or moves it to a cloud.
 
 ```text output
 ✓ Imported team company and its 6 agents.
@@ -131,7 +132,8 @@ whole team.
     cmo            --tools.names web, --commands.allow curl, --commands.toolchains shell
 
   Next
-    lnk agent team start company   start it, asking what it needs
+    lnk agent team start company                  start it, asking what it needs
+    lnk agent team move company --cloud <cloud>   move it to a cloud
 ```
 
 A team's module says the order when it checks the team's files

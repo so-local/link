@@ -90,7 +90,7 @@ pub fn refusal(program: &Path) -> String {
     format!(
         "lnk sandbox: refused {}: {}",
         program.display(),
-        crate::programs::fix(program, &[])
+        crate::programs::fix(program, program, &[])
     )
 }
 
@@ -387,7 +387,8 @@ mod tests {
         );
         assert_eq!(
             refusal(Path::new("/usr/bin/id")),
-            "lnk sandbox: refused /usr/bin/id: add it to [commands] allow"
+            "lnk sandbox: refused /usr/bin/id: grant its toolchain, shell \
+             (--commands.toolchains shell), or add it to [commands] allow"
         );
         assert!(stream_args().iter().any(|a| a.contains("process-exec")));
         // Seatbelt's own lines only, the kernel's, not one another

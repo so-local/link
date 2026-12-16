@@ -1,0 +1,6 @@
+# Words in a provider's refusal that say its account has no credit left,
+# matched in lowercase: Anthropic's "Your credit balance is too low",
+# and OpenAI's insufficient_quota, "You exceeded your current quota,
+# please check your plan and billing details", which comes as a 429.
+statuses = [400, 402, 403, 429]
+words = ["credit balance", "exceeded your current quota", "billing details", "insufficient_quota"]

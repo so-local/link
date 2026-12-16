@@ -1,4 +1,4 @@
-//! The real stdio server uses the CLI's output and refuses calls before execution.
+//! The real stdio server runs any command line through its one function.
 
 link_test_kit::program!(system);
 
@@ -18,61 +18,21 @@ fn fixture() -> TempDir {
         &dir.join("lnk-mcp"),
     )
     .unwrap();
-    let declaration = r#"schema = 1
-
-[actions."example.example.show"]
-description = "Show an example"
-role = "secondary"
-surfaces = ["cli", "tool"]
-route = { bridge = "command", callers = ["agent"], limits = { bytes = 4096, time_ms = 2000 } }
-
-[actions."example.example.show".args]
-json = { x-link-cli = { shared = "json" } }
-agent = { type = "string", description = "The agent it shows" }
-
-[actions."example.example.slow"]
-description = "Wait until cancelled"
-role = "secondary"
-surfaces = ["cli", "tool"]
-route = { bridge = "command", callers = ["agent"], limits = { bytes = 4096, time_ms = 600000 } }
-
-[actions."example.example.stop"]
-description = "Stop an example"
-role = "secondary"
-surfaces = ["cli", "tool"]
-route = { bridge = "command", callers = ["agent"], limits = { bytes = 4096, time_ms = 2000 } }
-"#;
-    let timeout = wait::scaled(Duration::from_secs(2)).as_millis();
-    let actions = link_component::actions::parse(
-        &declaration.replace("time_ms = 2000", &format!("time_ms = {timeout}")),
-    )
-    .unwrap();
-    let registry = json!({"example":{
-        "protocol":1,"component":{"id":"example","cargo_name":"link-example","program":"lnk-example","kind":"module","version":"1.0.0","license":"MIT","description":"A fixture"},
-        "commands":link_component::actions::commands(&actions)
-    }});
-    write_program(&dir.join("lnk-example"), "#!/bin/sh\nexit 0\n").unwrap();
     write_program(
         &dir.join("lnk"),
-        format!(
-            r#"#!/bin/sh
+        r#"#!/bin/sh
 case "$1" in
---link-registry) cat <<'REGISTRY'
-{registry}
-REGISTRY
-;;
-example)
+agent)
   case "$2" in
-    show) test "$3" = '--agent=main' && test "$4" = '--json' || exit 4
-          echo '{{"name":"main","enabled":["memory"]}}' ;;
-    slow) /bin/sleep 600 & touch "$HOME/started"; wait ;;
-    stop) echo 'stopped' ;;
-    *) exit 7 ;;
+    list) echo 'main' ;;
+    create) echo "created $3" ;;
+    *) echo "no command agent $2" >&2; exit 2 ;;
   esac ;;
+secret) printf 'kept %s=' "$3"; cat ;;
+slow) /bin/sleep 600 & touch "$HOME/started"; wait ;;
 *) exit 9 ;;
 esac
-"#
-        ),
+"#,
     )
     .unwrap();
     dir
@@ -81,25 +41,18 @@ esac
 fn command(dir: &Path) -> std::process::Command {
     let mut command = env::command(dir.join("lnk-mcp"), dir);
     command
-        .args(["--agent", "main"])
         .env("LNK_EXE", dir.join("lnk"))
         .env("PATH", format!("{}:/usr/bin:/bin", dir.display()));
     command
 }
 
+fn call(id: u64, arguments: Value) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"lnk","arguments":arguments}})
+}
+
 #[test]
-fn stdio_discovery_and_calls_preserve_cli_outputs_and_only_reads_bypass_approval() {
+fn any_command_runs_through_the_one_function_with_its_output_and_status() {
     let dir = fixture();
-    let reads = command(&dir).arg("--read-calls").output().unwrap();
-    assert!(
-        reads.status.success(),
-        "{}",
-        String::from_utf8_lossy(&reads.stderr)
-    );
-    assert_eq!(
-        serde_json::from_slice::<Value>(&reads.stdout).unwrap(),
-        json!(["example__show"])
-    );
     let mut command = command(&dir);
     command
         .stdin(Stdio::piped())
@@ -109,10 +62,10 @@ fn stdio_discovery_and_calls_preserve_cli_outputs_and_only_reads_bypass_approval
     let mut input = child.take_stdin().unwrap();
     let messages = [
         json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
-        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"example__show","arguments":{}}}),
-        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"example__show","arguments":{"agent":"other"}}}),
-        json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"example__stop","arguments":{}}}),
-        json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"login","arguments":{}}}),
+        call(2, json!({"command":"agent list"})),
+        call(3, json!({"command":"lnk agent create 'my helper'"})),
+        call(4, json!({"command":"secret set weather","stdin":"k-123"})),
+        call(5, json!({"command":"agent fly"})),
     ];
     for message in messages {
         writeln!(input, "{message}").unwrap();
@@ -139,24 +92,19 @@ fn stdio_discovery_and_calls_preserve_cli_outputs_and_only_reads_bypass_approval
     replies.sort_by_key(|reply| reply["id"].as_u64());
     assert_eq!(replies.len(), 5);
     let tools = replies[0]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 3);
-    let shown = tools
-        .iter()
-        .find(|tool| tool["name"] == "example__show")
-        .unwrap();
-    assert!(shown["inputSchema"]["properties"].get("agent").is_none());
-    let direct = env::command(dir.join("lnk"), &dir)
-        .args(["example", "show", "--agent=main", "--json"])
-        .output()
-        .unwrap();
-    assert_eq!(
-        replies[1]["result"]["content"][0]["text"],
-        String::from_utf8(direct.stdout).unwrap()
-    );
-    assert_eq!(replies[1]["result"]["structuredContent"]["name"], "main");
-    assert_eq!(replies[2]["error"]["code"], -32602);
-    assert_eq!(replies[3]["result"]["content"][0]["text"], "stopped\n");
-    assert_eq!(replies[4]["error"]["code"], -32602);
+    assert_eq!(tools.len(), 1);
+    let text = |reply: &Value| {
+        reply["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(text(&replies[1]), "main\n");
+    assert_eq!(replies[1]["result"]["isError"], false);
+    assert_eq!(text(&replies[2]), "created my helper\n");
+    assert_eq!(text(&replies[3]), "kept weather=k-123");
+    assert_eq!(replies[4]["result"]["isError"], true);
+    assert_eq!(text(&replies[4]), "no command agent fly\n(exit status 2)");
 }
 
 #[test]
@@ -177,12 +125,7 @@ fn cancellation_stops_the_command_and_discovery_stays_responsive() {
         .stderr(Stdio::piped());
     let mut child = ChildGroup::spawn(&mut command).unwrap();
     let mut input = child.take_stdin().unwrap();
-    writeln!(
-        input,
-        "{}",
-        json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"example__slow"}})
-    )
-    .unwrap();
+    writeln!(input, "{}", call(1, json!({"command":"slow"}))).unwrap();
     wait::appears(
         "the command starts before cancellation",
         &dir.join("started"),

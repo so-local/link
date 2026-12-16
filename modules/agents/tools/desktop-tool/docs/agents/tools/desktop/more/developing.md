@@ -56,7 +56,12 @@ to say why a server ended.
 
 ## Build and test
 
-From the repository root, run `cargo build -p link-desktop-tool`, then `cargo test -p link-desktop-tool --test desktop`.
+From the repository root, run:
+
+```sh
+cargo build -p link-desktop-tool
+cargo test -p link-desktop-tool --test desktop
+```
 
 ### `tests/desktop.rs`
 

@@ -207,6 +207,29 @@ fn a_way_in_parses_its_agents_spec_once() {
     assert_eq!(parses() - before, 1);
 }
 
+/// `lnk agent chat`'s way in is the `link` connection's, as its agent's
+/// spec says it: Link's base spec shows each tool call as it's made, so a
+/// new terminal chat shows them with nothing set, never a bare prompt for
+/// half a minute.
+#[test]
+fn a_way_in_shows_tool_calls_as_its_spec_says() {
+    if !crate::settings::tests::own_config() {
+        return;
+    }
+    let mut agent = crate::settings::tests::blank("main");
+    agent.save().unwrap();
+    let way_in = WayIn::new(&agent, &Plan::default());
+    let spec = way_in
+        .endpoint()
+        .spec
+        .as_ref()
+        .expect("the link connection's spec");
+    assert!(
+        spec.activity.is_some_and(|activity| activity.shows()),
+        "{spec:?}"
+    );
+}
+
 /// Forgetting an agent's owner reader frees the events only it would
 /// read; another agent's reader keeps its cursor and what it hasn't read.
 /// `lnk agent delete` and `left` forgetting it are the agent's own tests'

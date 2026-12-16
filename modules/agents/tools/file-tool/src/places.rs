@@ -208,6 +208,7 @@ pub(super) fn inside(files: &Files, path: &str) -> anyhow::Result<Place> {
         return Ok(yours_place(yours, parts));
     }
     let path = &given(files, path);
+    outside(files, path, "read")?;
     if let Some((team, rest)) = team_of(files, path)? {
         ensure!(
             team.reaches(rest.first().map(String::as_str), false),
@@ -232,6 +233,22 @@ pub(super) fn inside(files: &Files, path: &str) -> anyhow::Result<Place> {
     })
 }
 
+/// Refuses `path` when [`given`] left it absolute outside the files
+/// folder: in no folder the agent was given, which its owner may grant to
+/// `verb` (read or write), as a refused program names its toolchain's grant.
+fn outside(files: &Files, path: &str, verb: &str) -> anyhow::Result<()> {
+    let at = Path::new(path);
+    if !at.is_absolute() || at.starts_with(&files.folder.home) {
+        return Ok(());
+    }
+    let folder = at.parent().unwrap_or(at).display();
+    Err(link_format::refused(anyhow::anyhow!(
+        "{path:?} isn't in your files folder or a folder you were given: give it relative, as \
+         'work/notes.md', or ask your owner, who grants its folder with lnk agent permission \
+         add --files.{verb} {folder}"
+    )))
+}
+
 /// Path `path`, in a folder the agent may write: a team's as its grants
 /// say, else Home's or its own folder's as [`home_writable`] says.
 pub(super) fn writable(files: &Files, path: &str) -> anyhow::Result<Place> {
@@ -245,6 +262,7 @@ pub(super) fn writable(files: &Files, path: &str) -> anyhow::Result<Place> {
         return Ok(yours_place(yours, parts));
     }
     let path = &given(files, path);
+    outside(files, path, "write")?;
     let parts = parts(path)?;
     refuse_dot_files(&parts, path)?;
     if let Some((team, rest)) = team_of(files, path)? {
@@ -587,6 +605,35 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(why.contains("isn't a path in your files folder"), "{why}");
+        assert!(!why.contains("permission add"), "{why}");
+        // Outside every folder it was given: the owner's grant, to read
+        // or to write, as a refused program names its toolchain's.
+        let outside = dir.join("elsewhere/notes.md");
+        let why = apply_call(&files, "read", &json!({"file_path": at(&outside)}))
+            .unwrap_err()
+            .to_string();
+        let folder = dir.join("elsewhere");
+        assert!(
+            why.contains(&format!(
+                "lnk agent permission add --files.read {}",
+                folder.display()
+            )),
+            "{why}"
+        );
+        let why = apply_call(
+            &files,
+            "write",
+            &json!({"file_path": at(&outside), "content": "x"}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            why.contains(&format!(
+                "lnk agent permission add --files.write {}",
+                folder.display()
+            )),
+            "{why}"
+        );
     }
 
     /// A name a person's tools run outside the sandbox is never written,

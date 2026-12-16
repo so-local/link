@@ -12,7 +12,11 @@ lnk agent show
 The tool found no `Xvfb` to start the display with in `/usr/bin`,
 `/usr/local/bin`, or `/bin`, owned and written only by root. It never
 looks on your `PATH`. Install it from your system's packages, or name
-its program with `--xvfb <program>` when you register the tool by hand. Run `sudo apt-get install -y xvfb`.
+its program with `--xvfb <program>` when you register the tool by hand.
+
+```sh
+sudo apt-get install -y xvfb
+```
 
 ## "display :120 is taken"
 

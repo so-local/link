@@ -14,6 +14,7 @@
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, anyhow};
+use link_connection_contract::policy::Groups;
 use link_connection_contract::{self as connection, Bridge};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -99,7 +100,7 @@ fn shared_code(
     me: &Me,
     code: &link_secretive::Secret,
 ) -> Option<Message> {
-    let carried = carried(message, allowed, &[], me)?;
+    let carried = carried(message, allowed, &[], me, Groups::Mention)?;
     let text = message["text"].as_str()?;
     (carried.chat < 0
         && carried.reply_to.is_some()
@@ -218,6 +219,13 @@ pub async fn carry(bridge: Bridge) -> anyhow::Result<()> {
     let bot = Bot::new(&settings.bot_token);
     link_connection_contract::note(&format!("Carrying {}'s Telegram messages", bridge.agent));
     let me = bot.me().await;
+    if bridge.groups() == Groups::All && !me.reads_groups {
+        link_connection_contract::warn(
+            "Telegram: groups = \"all\", but the bot's privacy mode is on, so Telegram gives \
+             it only mentions and replies in a group: make the bot the group's admin, or turn \
+             privacy mode off with BotFather's /setprivacy",
+        );
+    }
     // Telegram is polled while answers are written: one at a time and in
     // order in each chat, chats side by side.
     let (queue, messages) = mpsc::unbounded_channel::<Message>();
@@ -243,7 +251,7 @@ pub async fn carry(bridge: Bridge) -> anyhow::Result<()> {
         },
     );
     tokio::select! {
-        () = poll(&bot, &settings, &bridge.shared, &me, queue) => {}
+        () = poll(&bot, &settings, &bridge.shared, &me, bridge.groups(), queue) => {}
         () = answering => {}
     }
     Ok(())
@@ -260,6 +268,7 @@ async fn poll(
     settings: &link_harness_contract::harness::Telegram,
     shared: &[String],
     me: &Me,
+    groups: Groups,
     queue: mpsc::UnboundedSender<Message>,
 ) {
     let mut offset: Option<i64> = None;
@@ -296,8 +305,13 @@ async fn poll(
         for update in updates.as_array().into_iter().flatten() {
             let id = update["update_id"].as_i64().unwrap_or(0);
             offset = Some(offset.unwrap_or(0).max(id + 1));
-            if let Some(message) = carried(&update["message"], &settings.allowed_users, shared, me)
-            {
+            if let Some(message) = carried(
+                &update["message"],
+                &settings.allowed_users,
+                shared,
+                me,
+                groups,
+            ) {
                 let _ = queue.send(message);
             }
         }
@@ -309,6 +323,11 @@ async fn poll(
 pub(crate) struct Me {
     pub(crate) id: i64,
     pub(crate) username: String,
+    /// Whether Telegram gives it every message of a group it's in
+    /// (`can_read_all_group_messages`: its privacy mode is off), not
+    /// only mentions of it and replies to it. A group's admin gets them
+    /// all either way.
+    pub(crate) reads_groups: bool,
 }
 
 impl Me {
@@ -317,6 +336,7 @@ impl Me {
         Self {
             id: me["id"].as_i64().unwrap_or(0),
             username: me["username"].as_str().unwrap_or_default().to_string(),
+            reads_groups: me["can_read_all_group_messages"] == true,
         }
     }
 }
@@ -387,14 +407,20 @@ pub(crate) struct Member {
 /// Anything else, and a mention with no text left, is left unanswered.
 #[cfg(test)]
 fn owners(message: &Value, allowed: &[i64], me: &Me) -> Option<Message> {
-    carried(message, allowed, &[], me)
+    carried(message, allowed, &[], me, Groups::Mention)
 }
 
+/// The same, where `groups` says which of the owner's messages in a
+/// group are the agent's: with [`Groups::All`], every one, with no
+/// mention, and with [`Groups::Never`] every one too, for the bridge to
+/// leave and note. A member's message in a shared group is carried only
+/// when it's addressed to the bot, whatever `groups` says.
 pub(crate) fn carried(
     message: &Value,
     allowed: &[i64],
     shared: &[String],
     me: &Me,
+    groups: Groups,
 ) -> Option<Message> {
     let from = message["from"]["id"].as_i64()?;
     let human = message["from"]["is_bot"] != true;
@@ -449,7 +475,11 @@ pub(crate) fn carried(
             reply_to: None,
             from: None,
         }),
-        Some("group" | "supergroup") if addressed(message, me) => {
+        // The owner's every message in a group is carried with `all`, to
+        // be answered, and with `never`, to be left with a word in the log.
+        Some("group" | "supergroup")
+            if addressed(message, me) || (owner && groups != Groups::Mention) =>
+        {
             let (text, entities) = match message["text"].as_str() {
                 Some(text) => (text, &message["entities"]),
                 None => (
@@ -594,6 +624,10 @@ impl Message {
         }
         // In a group, as the agent's spec says.
         if self.reply_to.is_some() && !bridge.answers_groups() {
+            link_connection_contract::note(&format!(
+                "Telegram: not answering in group {}, as groups = \"never\" says",
+                self.chat
+            ));
             return Ok(());
         }
         // Where an answer nobody waits for may go too.
@@ -943,6 +977,7 @@ mod forward_tests {
         let me = Me {
             id: 123456,
             username: "link_main_bot".into(),
+            reads_groups: false,
         };
         let forwarded = serde_json::json!({"from": {"id": 42, "is_bot": false},
             "chat": {"id": 42, "type": "private"}, "text": "/stop\nnow",

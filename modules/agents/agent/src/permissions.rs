@@ -157,7 +157,7 @@ pub(crate) fn permissions(out: &mut Out, settings: &Settings, name: &str) -> Res
     Ok(done
         .next(
             cmd!("lnk agent permission add"),
-            "grant a spec's flag, kept for any harness (--internet.hosts api.openai.com, --internet.tcp github.com:22, --files.read '~')",
+            "grant a spec's flag, kept for any harness (--commands.toolchains rust, --internet.hosts api.openai.com, --files.read '~')",
         )
         .next(cmd!("lnk agent permission remove"), "take one back")
         .next(
@@ -542,19 +542,7 @@ pub(crate) fn print_lines(out: &mut Out, name: &str, lines: &[Line]) {
     }
     out.now(table);
     // What it would run, each named: a program, or a toolchain's.
-    let programs: Vec<String> = lines
-        .iter()
-        .filter_map(|l| {
-            l.key
-                .strip_prefix("--commands.allow ")
-                .map(str::to_string)
-                .or_else(|| {
-                    l.key
-                        .strip_prefix("--commands.toolchains ")
-                        .map(|t| format!("the {t} toolchain's programs"))
-                })
-        })
-        .collect();
+    let programs: Vec<String> = lines.iter().flat_map(|l| programs_in(&l.key)).collect();
     let harness = Name::new("harness", name);
     if !programs.is_empty() {
         out.now(Text(prose!(
@@ -563,6 +551,54 @@ pub(crate) fn print_lines(out: &mut Out, name: &str, lines: &[Line]) {
             Value::List(programs.iter().map(|p| Value::from(p.as_str())).collect())
         )));
     }
+}
+
+/// The programs grant `key` (a spec's flags, as `deny` names it) lets run,
+/// each named: a program or folder its `--commands.allow` gives, or a
+/// toolchain's programs. One need can hold several flags, so each flag is
+/// read on its own, never the key as one.
+fn programs_in(key: &str) -> Vec<String> {
+    let words = words(key);
+    words
+        .windows(2)
+        .filter_map(|pair| match pair[0].as_str() {
+            "--commands.allow" => Some(pair[1].clone()),
+            "--commands.toolchains" => Some(format!("the {} toolchain's programs", pair[1])),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The words of `key`, as [`link_sandbox_client::flags::shown`] wrote
+/// them: split at spaces outside quotes, each kept as written, so a
+/// quoted word ('*', or a path with a space) stays one word, quoted as
+/// the grant's own row shows it.
+fn words(key: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut quoted = false;
+    let mut escaped = false;
+    for c in key.chars() {
+        let literal = escaped;
+        escaped = false;
+        match c {
+            _ if literal => {}
+            '\\' if !quoted => escaped = true,
+            '\'' => quoted = !quoted,
+            _ => {}
+        }
+        if c.is_whitespace() && !quoted && !literal {
+            if !word.is_empty() {
+                words.push(std::mem::take(&mut word));
+            }
+        } else {
+            word.push(c);
+        }
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    words
 }
 
 /// What a question about a harness's grants is for.
@@ -716,18 +752,19 @@ pub(crate) fn confirm_switch(
     // What it asks for now, then what its grants already open beyond the
     // other harness's: either way, more than the agent had.
     let mut lines: Vec<Line> = ask.iter().map(|a| Line::need(&a.key, &a.why)).collect();
+    // Its grants are read before the needs asked now join them: a need
+    // holds several flags, which the grants would list one by one, each
+    // a second row with no why.
+    for (key, about) in grants.wider_than(&old, &own) {
+        lines.push(Line {
+            key,
+            about,
+            why: None,
+        });
+    }
     let mut after = grants.clone();
     for need in &ask {
         grant(&mut after, need);
-    }
-    for (key, about) in after.wider_than(&old, &own) {
-        if !ask.iter().any(|a| a.key == key) {
-            lines.push(Line {
-                key,
-                about,
-                why: None,
-            });
-        }
     }
     let narrower = after.narrower_than(&old, &own);
     if !lines.is_empty() {
@@ -829,6 +866,28 @@ pub(crate) fn grant(grants: &mut Grants, need: &Ask) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One need's key holds several flags: each program and toolchain it
+    /// runs is named on its own, a quoted word kept whole as written.
+    #[test]
+    fn a_need_with_several_flags_names_each_program() {
+        assert_eq!(
+            programs_in(
+                "--commands.allow /opt/h/ --commands.toolchains shell --commands.toolchains git"
+            ),
+            [
+                "/opt/h/",
+                "the shell toolchain's programs",
+                "the git toolchain's programs"
+            ]
+        );
+        assert_eq!(programs_in("--commands.allow '*'"), ["'*'"]);
+        assert_eq!(
+            programs_in("--commands.allow '/a b/it'\\''s/' --files.read '~'"),
+            ["'/a b/it'\\''s/'"]
+        );
+        assert!(programs_in("--network.mode host").is_empty());
+    }
 
     #[test]
     fn the_question_names_every_agent_it_holds_for() {

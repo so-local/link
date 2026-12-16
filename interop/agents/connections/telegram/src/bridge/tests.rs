@@ -65,6 +65,7 @@ fn me() -> Me {
     Me {
         id: 123456,
         username: "link_main_bot".into(),
+        reads_groups: true,
     }
 }
 
@@ -140,13 +141,13 @@ fn shared_members_and_sharing_are_separate_permissions() {
         "chat": {"id": -1001234, "type": "supergroup"}, "text": "@link_main_bot K7Q2M9XA",
         "entities": [{"type": "mention", "offset": 0, "length": 14}]});
     let code = link_secretive::Secret::new("K7Q2M9XA".to_string());
-    let member = carried(&message, &owners, &shared, &me())
+    let member = carried(&message, &owners, &shared, &me(), Groups::Mention)
         .unwrap()
         .from
         .unwrap();
     assert_eq!(member.person.as_str(), "member:telegram:43");
     assert_eq!(member.name.as_deref(), Some("Alice Jones"));
-    assert!(carried(&message, &owners, &[], &me()).is_none());
+    assert!(carried(&message, &owners, &[], &me(), Groups::Mention).is_none());
     assert!(shared_code(&message, &owners, &me(), &code).is_none());
     message["from"]["id"] = json!(42);
     assert!(shared_code(&message, &owners, &me(), &code).is_some());
@@ -168,7 +169,7 @@ fn shared_members_and_sharing_are_separate_permissions() {
         refused["from"]["id"] = json!(43);
         refused[field] = value;
         assert!(
-            carried(&refused, &owners, &shared, &me()).is_none(),
+            carried(&refused, &owners, &shared, &me(), Groups::Mention).is_none(),
             "{field}"
         );
     }
@@ -176,7 +177,7 @@ fn shared_members_and_sharing_are_separate_permissions() {
     message["text"] = json!("reply");
     message["entities"] = json!([]);
     message["reply_to_message"] = json!({"from": {"id": 123456}});
-    assert!(carried(&message, &owners, &shared, &me()).is_some());
+    assert!(carried(&message, &owners, &shared, &me(), Groups::Mention).is_some());
     assert!(shared_code(&message, &owners, &me(), &code).is_none());
 }
 
@@ -275,4 +276,34 @@ fn a_thread_is_the_chats_id() {
     for bad in ["", "me", "42.", ".7", "42.x", "42.7.1", "-42.-7", "-42.0"] {
         assert_eq!(place(bad), None, "{bad}");
     }
+}
+
+/// With `groups = "all"`, the owner's every message in a group is the
+/// agent's, a forum topic's in its topic, with no mention; a member's
+/// still needs one, and with `mention` the owner's plain message isn't.
+#[test]
+fn the_owners_every_message_in_a_group_when_all() {
+    let plain = |from: i64, topic: Option<i64>| {
+        let mut message = json!({"message_id": 9, "from": {"id": from, "is_bot": false},
+            "chat": {"id": -1001234567890i64, "type": "supergroup", "is_forum": true},
+            "text": "fix the date parser"});
+        if let Some(topic) = topic {
+            message["message_thread_id"] = json!(topic);
+            message["is_topic_message"] = json!(true);
+        }
+        message
+    };
+    let shared = ["-1001234567890".to_string()];
+    let all = carried(&plain(42, Some(5)), &[42], &shared, &me(), Groups::All).unwrap();
+    assert_eq!(all.topic, Some(5));
+    assert_eq!(all.text.as_deref(), Some("fix the date parser"));
+    assert_eq!(all.reply_to, Some(9));
+    assert_eq!(thread(all.chat, all.topic), "telegram:-1001234567890.5");
+    assert!(carried(&plain(42, None), &[42], &shared, &me(), Groups::All).is_some());
+    assert!(carried(&plain(42, Some(5)), &[42], &shared, &me(), Groups::Mention).is_none());
+    assert!(carried(&plain(77, Some(5)), &[42], &shared, &me(), Groups::All).is_none());
+    // With `never`, the owner's message is carried, for the bridge to
+    // leave with a note in the log, never answered.
+    assert!(carried(&plain(42, Some(5)), &[42], &shared, &me(), Groups::Never).is_some());
+    assert!(carried(&plain(77, Some(5)), &[42], &shared, &me(), Groups::Never).is_none());
 }

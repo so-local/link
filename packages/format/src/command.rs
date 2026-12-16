@@ -60,6 +60,21 @@ impl Command {
         )
     }
 
+    /// A command another program wrote, its words split on spaces: `<x>`
+    /// a placeholder, any other a value.
+    pub fn written(text: &str) -> Self {
+        Command(
+            text.split_whitespace()
+                .map(
+                    |w| match w.strip_prefix('<').and_then(|w| w.strip_suffix('>')) {
+                        Some(name) if !name.is_empty() => Word::Placeholder(crate::clean(name)),
+                        _ => Word::Value(crate::clean(w)),
+                    },
+                )
+                .collect(),
+        )
+    }
+
     pub fn words(&self) -> &[Word] {
         &self.0
     }
@@ -185,6 +200,15 @@ mod tests {
             serde_json::to_string(&c).unwrap(),
             r#"["lnk","box","ssh","qa 1","--port","<port>"]"#
         );
+    }
+
+    /// Another program's command keeps its placeholders as placeholders,
+    /// never quoted as values, wherever they are.
+    #[test]
+    fn a_written_command_keeps_its_placeholders() {
+        let c = Command::written("lnk agent move <cloud> --agent work");
+        assert_eq!(c.text(), "lnk agent move <cloud> --agent work");
+        assert_eq!(Command::written("lnk x <>").text(), "lnk x '<>'");
     }
 
     #[test]

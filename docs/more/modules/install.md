@@ -47,8 +47,8 @@ source build.
 
 Run `lnk up` and choose the parts you need when prompted. It installs
 their modules; you can also add an individual module with [`lnk mod add`](guide.md#add-or-remove-a-module).
-Before it installs, it lists each module with why: the choice you made,
-a module that requires it, or one it's only recommended with. When
+Before it installs, it lists each module and what it's for: the choice you made,
+a module that requires it, or one it goes with. When
 everything is already installed, it says so in one line and asks
 nothing.
 
@@ -61,9 +61,8 @@ lnk mod add slack
 |---|---|
 | [agents](../../../modules/agents/agent/docs/agents/README.md) | Your own AI, running here in a sandbox |
 | [models](../../../modules/agents/agent/docs/agents/models/agent/README.md) | The models on this computer, as an API |
-| [buckets](../../../modules/storage/storage/docs/services/storage/README.md) | Your files, backed up to your clouds |
+| [storage](../../../modules/storage/storage/docs/services/storage/README.md) | Your files, backed up to your clouds |
 | [boxes](../../../modules/compute/box/docs/services/boxes/README.md) | Machines in your own AWS or Google Cloud account |
-| [documentation](../../../modules/tooling/manual/docs/tooling/manual/README.md) | These docs, readable with no internet |
 
 `lnk up` takes choices only; a module's name, or a module from outside
 Link, is `lnk mod add`'s. Only `lnk up` asks when you name none.

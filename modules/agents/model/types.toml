@@ -197,14 +197,14 @@ properties.interrupted = { type = "boolean", description = "Whether it was stopp
 
 [failure]
 description = "Why a chat failed"
-enum = ["unreached", "too_long", "overloaded", "unauthorized", "refused"]
+enum = ["unreached", "too_long", "rate_limited", "overloaded", "failing", "no_credit", "unauthorized", "refused"]
 
 [stream]
 description = "A model chat's stream: text as it comes, then one completed response, or an error, each told apart by its event"
 oneOf = [
     { type = "object", required = ["event", "text"], additionalProperties = false, properties = { event = { const = "text" }, text = { type = "string" } } },
     { type = "object", required = ["event", "answer"], additionalProperties = false, properties = { event = { const = "answer" }, answer = "answered" } },
-    { type = "object", required = ["event", "kind", "message"], additionalProperties = false, properties = { event = { const = "error" }, kind = "failure", message = { type = "string" } } },
+    { type = "object", required = ["event", "kind", "message"], additionalProperties = false, properties = { event = { const = "error" }, kind = "failure", message = { type = "string" }, said = { type = "string", description = "What the model's provider or runtime said, for the agent's log, never shown in the chat" } } },
 ]
 
 # What the commands a person runs here answer with --json.

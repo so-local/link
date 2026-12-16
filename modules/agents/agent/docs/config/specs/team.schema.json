@@ -1704,7 +1704,7 @@
         },
         "groups": {
           "$ref": "#/$defs/connection-policy.groups",
-          "description": "Which of the owner's messages in a group an agent answers. `mention`, those that mention it, or answer one of its messages; `never`, none: it talks in direct messages only."
+          "description": "Which of the owner's messages in a group an agent answers. `all`, every one, in every topic, with no mention, where the connection has it (Telegram, while the agent runs); `mention`, those that mention it, or answer one of its messages; `never`, none: it talks in direct messages only. A shared group's members are answered on a mention or a reply whichever it is."
         },
         "images": {
           "description": "Whether a message's images reach the agent; false or left out,\neach is left out and the agent told so.\n",
@@ -1759,8 +1759,9 @@
       "type": "object"
     },
     "connection-policy.groups": {
-      "description": "Which of the owner's messages in a group an agent answers. `mention`, those that mention it, or answer one of its messages; `never`, none: it talks in direct messages only.",
+      "description": "Which of the owner's messages in a group an agent answers. `all`, every one, in every topic, with no mention, where the connection has it (Telegram, while the agent runs); `mention`, those that mention it, or answer one of its messages; `never`, none: it talks in direct messages only. A shared group's members are answered on a mention or a reply whichever it is.",
       "enum": [
+        "all",
         "mention",
         "never"
       ],

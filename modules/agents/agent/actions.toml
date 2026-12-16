@@ -302,7 +302,8 @@ refresh = { type = "boolean", description = "Ask your clouds for boxes made on y
 description = """
 Show your agent's log, or watch what it does as it does it
 
-Each line shows its time on this machine's clock, a mark for a warning
+It shows every line of every run; cut it with `tail`. Each line shows
+its time on this machine's clock, a mark for a warning
 or an error, and the IDs that place it, short: its conversation (`chat`),
 turn and tool call. The same line written again in a row shows once,
 with how many times (`×3`). `--json` prints every line's record, one
@@ -624,8 +625,8 @@ Start your agent (Link Harness by default), in the background
 
 Installs the harness the first time, gives it your settings, and keeps
 it running, sandboxed, and enables startup at login after a reboot.
-With no agent here, it creates the first, Start Me, which answers
-what Local Link can do. With several, `--agent` names one and `--all`
+With no agent here, it creates the first, Link Up, which does
+anything Local Link can do. With several, `--agent` names one and `--all`
 starts every one. It ends with what `lnk agent show` shows, then
 `lnk agent chat` to talk to it.
 

@@ -177,6 +177,11 @@ pub struct Adopted {
     pub take_back: Option<String>,
     /// The command that starts it, once what it needs is set up.
     pub next: String,
+    /// The command that moves it to a cloud, `<cloud>` in the cloud's
+    /// place (`lnk agent team move company --cloud <cloud>`): none when
+    /// it moves only with what brought it.
+    #[serde(default)]
+    pub moves: Option<String>,
 }
 
 /// One thing to show of an adopted thing: `Lead`, `ceo`.

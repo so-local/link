@@ -9,8 +9,12 @@ lnk agent show
 
 ## "Your agent's memory isn't served" at a start
 
-Run [`lnk agent memory start`](../../../../../../agent/docs/agents/state/files.md#lnksafesandboxestoolsmemory-idjson-600) again: it says what failed, and serves
+[Start memory](../../../../../../agent/docs/agents/state/files.md#lnksafesandboxestoolsmemory-idjson-600) again: it says what failed, and serves
 your agent's memory once that's fixed.
+
+```sh
+lnk agent memory start
+```
 
 ## `$LNK_MEMORY` is empty in `lnk agent harness run`
 

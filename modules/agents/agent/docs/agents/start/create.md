@@ -44,7 +44,9 @@ Its summary names the box as the machine it runs on.
 computer's note of it. An agent the box no longer has, such as one
 deleted on the box itself, is only forgotten here, and the delete says
 so. `lnk agent list` forgets it too once the box answers without it. A
-box that doesn't answer deletes nothing.
+box deleted in its cloud, outside Link, took the agent with it, so the
+delete finds it gone and deletes the agent here, saying so. A box that
+doesn't answer for another reason deletes nothing.
 
 ### Named by ID
 
@@ -78,8 +80,19 @@ lnk agent create work --from vibe-coder
 A name the release doesn't hold is refused, and the refusal lists every
 agent the release holds. Executive Suite is a team, so `--from` refuses
 it and names the [`lnk archive import`](../../../../../tooling/archive/docs/tooling/archive/README.md#import) command that brings the team in
-whole. An agent made from another is made here, then moved to a box with
-`lnk agent move`.
+whole.
+
+### On a Box or a Cloud
+
+`--from` with `--on <box>` makes the agent here, then moves it to that
+box, as [`lnk agent move`](../move/README.md) does, in one command.
+`--from` with `--cloud <cloud>`, for a cloud that doesn't host agents,
+makes a box of that cloud for it first, as a move to `--cloud` does, and
+asks before the box is billed unless `--yes` answers.
+
+```sh
+lnk agent create work --from vibe-coder --cloud gcp
+```
 
 ## Create on a Hosting Account
 

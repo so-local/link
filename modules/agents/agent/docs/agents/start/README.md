@@ -2,8 +2,8 @@
 
 > Start Small, Keep Your Choices
 
-Your first `lnk agent start` creates [Start Me](../../../../../../agents/docs/agents/readymade/start-me.md), an agent that
-answers what Local Link can do. Start more agents, blank or from an
+Your first `lnk agent start` creates [Link Up](../../../../../../agents/docs/agents/readymade/link-up.md), an agent that
+does anything Local Link can do for you. Start more agents, blank or from an
 archive someone shared, and each keeps its settings for later starts.
 
 ```sh
@@ -26,7 +26,7 @@ provider bills you.
 
 A start installs only what your agent runs, in one go. That is its
 harness and the modules of the tools its specification turns on that
-aren't here yet. Start Me's are Link Harness, Link File, Link Scheduler,
+aren't here yet. Link Up's are Link Harness, Link File, Link Scheduler,
 and Link MCP. A messaging app's module comes with `lnk agent connect`,
 and a cloud's with `lnk agent move`.
 
@@ -66,13 +66,13 @@ Brave Search or Tavily key for its search. Browser needs Chromium or Google
 Chrome on this computer. Desktop needs Linux's `Xvfb`. Later starts reuse what
 you chose.
 
-### Ask Start Me About Local Link
+### Ask Link Up for Anything
 
-On a computer with no agent, `lnk agent start` creates Start Me from
+On a computer with no agent, `lnk agent start` creates Link Up from
 the archive the agent module carries, so it needs no download. Ask
-Start Me "What can you do?" or "How do I start another agent?", and
-it answers from Local Link's offline manual with the command to type.
-Start Me reads the manual through [Link MCP](../../../../tools/mcp/docs/agents/tools/mcp/README.md),
+Link Up "Make me a new agent" or "Make a box, and leave a file on it",
+and Link Up runs the commands itself and shows each one. Link Up runs
+them through [Link MCP](../../../../tools/mcp/docs/agents/tools/mcp/README.md),
 which any agent gets with `lnk agent tool add mcp`.
 
 ### Start Several Agents

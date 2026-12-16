@@ -25,6 +25,7 @@ fn agent(name: &str, brought: bool, opens: &[&str]) -> ImportedThing {
         opens: opens.iter().map(|o| o.to_string()).collect(),
         take_back: Some(format!("lnk agent permission remove --agent {name}")),
         next: format!("lnk agent start --agent {name}"),
+        moves: Some(format!("lnk agent move <cloud> --agent {name}")),
         brought,
         with: Vec::new(),
     }
@@ -43,7 +44,8 @@ fn shown(imported: &Imported) -> (String, String) {
 /// members as one list in that order, what every member needs said once,
 /// which the team's start asks, what every member opens said once and
 /// then what each opens beyond it, rows shared by members opening the
-/// same, and the team's start as the Next.
+/// same, and the team's start and its move to a cloud as the Next, never
+/// a member's own.
 #[test]
 fn a_team_reads_as_one_in_its_own_order() {
     const WEB: &[&str] = &["--files.write .", "--tools.names web"];
@@ -60,6 +62,7 @@ fn a_team_reads_as_one_in_its_own_order() {
         opens: Vec::new(),
         take_back: None,
         next: "lnk agent team start company".into(),
+        moves: Some("lnk agent team move company --cloud <cloud>".into()),
         brought: false,
         with: members.iter().map(|m| sel("agent", m)).collect(),
     };
@@ -90,18 +93,21 @@ fn a_team_reads_as_one_in_its_own_order() {
     assert_eq!(
         stdout,
         "✓ Imported team company and its 6 agents.\n\
-         \n  Lead     ceo\
-         \n  Members  ceo, coo, cfo, cto, cmo and cdo\n\
-         \n  NAME          NEEDS\
-         \n  every member  Its model provider's credential (anthropic)\n\
-         \n  What Each Sandbox File Opens\
-         \n    every member        --files.write .\
-         \n    ceo, coo, cmo, cdo  --tools.names web\
-         \n    cto                 --files.write_dot_files ., --commands.toolchains jvm\n",
+         \nLead     ceo\
+         \nMembers  ceo, coo, cfo, cto, cmo, and cdo\n\
+         \nNAME          NEEDS\
+         \nevery member  Its model provider's credential (anthropic)\n\
+         \nWhat Each Sandbox File Opens\
+         \n  every member        --files.write .\
+         \n  ceo, coo, cmo, cdo  --tools.names web\
+         \n  cto                 --files.write_dot_files ., --commands.toolchains jvm\n",
         "{stdout}"
     );
     assert_eq!(
-        stderr, "\n  Next\n    lnk agent team start company   start it, asking what it needs\n",
+        stderr,
+        "\nNext\
+         \n  lnk agent team start company                  start it, asking what it needs\
+         \n  lnk agent team move company --cloud <cloud>   move it to a cloud\n",
         "{stderr}"
     );
 }
@@ -120,6 +126,7 @@ fn a_members_need_is_set_up_by_its_teams_start() {
         opens: Vec::new(),
         take_back: None,
         next: "lnk agent team start company".into(),
+        moves: Some("lnk agent team move company --cloud <cloud>".into()),
         brought: false,
         with: vec![sel("agent", "ceo"), sel("agent", "cto")],
     };
@@ -134,22 +141,24 @@ fn a_members_need_is_set_up_by_its_teams_start() {
     });
     assert!(
         stdout.contains(
-            "  NAME  NEEDS                                        SET UP WITH\
-             \n  cto   Its model provider's credential (anthropic)  lnk agent team start company\
-             \n  cto   Its slack connection                         lnk agent connect slack --agent cto\n"
+            "NAME  NEEDS                                        SET UP WITH\
+             \ncto   Its model provider's credential (anthropic)  lnk agent team start company\
+             \ncto   Its slack connection                         lnk agent connect slack --agent cto\n"
         ),
         "{stdout}"
     );
     assert!(!stdout.contains("lnk agent start"), "{stdout}");
     assert!(
-        stderr.contains("lnk agent team start company   start it, asking what it needs"),
+        stderr.contains(
+            "lnk agent team start company                  start it, asking what it needs"
+        ),
         "{stderr}"
     );
 }
 
 /// One agent reads the same way: the success names it, its section says
 /// what its sandbox file opens, what it still needs is a table, and the
-/// Next starts it and takes a grant back.
+/// Next starts it, moves it to a cloud and takes a grant back.
 #[test]
 fn one_agent_reads_the_same_way() {
     let mut work = agent("work", false, &["--files.write .", "--internet.hosts '*'"]);
@@ -170,15 +179,16 @@ fn one_agent_reads_the_same_way() {
     }
     assert!(
         stdout.contains(
-            "  What Its Sandbox File Opens\n    work  --files.write ., --internet.hosts '*'\n"
+            "What Its Sandbox File Opens\n  work  --files.write ., --internet.hosts '*'\n"
         ),
         "{stdout}"
     );
     assert_eq!(
         stderr,
-        "\n  Next\
-         \n    lnk agent start --agent work                      start it, asking what it needs\
-         \n    lnk agent permission remove --agent work <flag>   take back what it opens\n",
+        "\nNext\
+         \n  lnk agent start --agent work                      start it, asking what it needs\
+         \n  lnk agent move <cloud> --agent work               move it to a cloud\
+         \n  lnk agent permission remove --agent work <flag>   take back what it opens\n",
         "{stderr}"
     );
 }

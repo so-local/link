@@ -91,7 +91,7 @@ fn failed(why: anyhow::Error) -> Report {
 
 /// A conversation that isn't there, refused, leads to the agent's list
 /// of chats, where the right name is: the first-agent journey's grade read
-/// "start-me has no conversation link:main" with `lnk agent start` after
+/// "link-up has no conversation link:main" with `lnk agent start` after
 /// it. Any other error is `otherwise`'s.
 fn unknown_chat(err: anyhow::Error, otherwise: fn(anyhow::Error) -> Report) -> Report {
     match err.chain().any(|c| c.is::<link_format::Refused>()) {
@@ -921,7 +921,7 @@ mod tests {
     #[test]
     fn a_chat_that_isnt_there_leads_to_the_list_of_chats() {
         let report = super::unknown_chat(
-            link_format::refused(anyhow::anyhow!("start-me has no conversation link:main")),
+            link_format::refused(anyhow::anyhow!("link-up has no conversation link:main")),
             super::failed,
         );
         assert!(!report.is_bug());

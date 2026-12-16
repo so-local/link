@@ -160,3 +160,27 @@ fn inspecting_a_spec_creates_neither_control_state_nor_a_link_folder() {
         }
     }
 }
+
+/// `lnk location set link ~/Link` once said "link is ~/Link" and the next
+/// command said the folder was lost. Setting the
+/// Link folder to a folder of the person's, marked or not, leaves Link
+/// working there, and every Next the refusal names gets there.
+#[test]
+fn setting_the_link_folder_where_it_already_is_leaves_link_working() {
+    let home = link_test_kit::TempDir::new("set-where-it-is");
+    let created = run(&home, &["location", "create"]);
+    assert!(created.status.success(), "{}", said(&created));
+    let link = home.join("Link");
+    std::fs::remove_dir_all(&link).unwrap();
+    std::fs::create_dir_all(link.join("Projects")).unwrap();
+    let lost = run(&home, &["module", "list"]);
+    assert!(!lost.status.success(), "{}", said(&lost));
+    for next in ["lnk location create", "lnk location set link"] {
+        assert!(said(&lost).contains(next), "no {next} in {}", said(&lost));
+    }
+    let set = run(&home, &["location", "set", "link", link.to_str().unwrap()]);
+    assert!(set.status.success(), "{}", said(&set));
+    let after = run(&home, &["module", "list"]);
+    assert!(after.status.success(), "{}", said(&after));
+    assert!(link.join("Projects").is_dir());
+}

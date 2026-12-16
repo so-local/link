@@ -526,6 +526,7 @@ impl Ran {
                 ));
             }
         }
+        text.push_str(&grants(&self.stderr.text(), self.exit));
         Ok(text)
     }
 
@@ -540,6 +541,60 @@ impl Ran {
             "seconds": self.took.as_secs_f64(),
         })
     }
+}
+
+/// The exit status a shell gives a program it can't find.
+const NOT_FOUND: i32 = 127;
+
+/// What the owner runs to grant each toolchain's program that `said` (a
+/// command's error output) shows refused or, with the shell's not-found
+/// status for `exit`, not found: a paragraph each, or nothing.
+pub(crate) fn grants(said: &str, exit: Option<i32>) -> String {
+    ungranted(said, exit == Some(NOT_FOUND))
+        .into_iter()
+        .map(|(program, word)| {
+            format!(
+                "\n\n{program} is the {word} toolchain's, which this sandbox doesn't grant: \
+                 your owner grants it with lnk agent permission add --commands.toolchains {word}"
+            )
+        })
+        .collect()
+}
+
+/// The sandbox's refusal of a program, before its path: `lnk sandbox:
+/// refused /usr/local/bin/cargo: grant its toolchain, ...`.
+const REFUSED: &str = "lnk sandbox: refused ";
+
+/// The programs a toolchain names that `stderr` says the sandbox refused
+/// (its own refusal line), or, when a shell's status says it couldn't find
+/// one (`not_found`), that the shell couldn't find (`sh: 1: cargo: not
+/// found`, `bash: cargo: command not found`, `zsh: command not found:
+/// cargo`), each once with that toolchain's word.
+fn ungranted(stderr: &str, not_found: bool) -> Vec<(String, &'static str)> {
+    let mut found: Vec<(String, &'static str)> = Vec::new();
+    for line in stderr.lines() {
+        let program = if let Some(rest) = line.split(REFUSED).nth(1) {
+            let path = rest.split(": ").next().unwrap_or(rest);
+            path.rsplit('/').next().unwrap_or(path).trim()
+        } else if !not_found {
+            continue;
+        } else if let Some(rest) = line.split("command not found: ").nth(1) {
+            rest.trim()
+        } else if let Some(before) = line
+            .strip_suffix(": command not found")
+            .or_else(|| line.strip_suffix(": not found"))
+        {
+            before.rsplit(": ").next().unwrap_or(before).trim()
+        } else {
+            continue;
+        };
+        if let Some((_, word)) = link_sandbox_contract::toolchains::providing(program)
+            && !found.iter().any(|(p, _)| p == program)
+        {
+            found.push((program.to_string(), word));
+        }
+    }
+    found
 }
 
 /// What's kept of a stream: its start and its end, each up to half the

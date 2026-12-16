@@ -20,10 +20,16 @@ pub fn check(out: &mut Out) -> Result<(), Report> {
     let Found::Lost(dir) = folders::inspect().map_err(untrusted)? else {
         return Ok(());
     };
-    let lost = sentence!(
-        "Link can't find your Link folder: it isn't at {} anymore.",
-        Shown::new(&dir)
-    );
+    let lost = match dir.exists() {
+        true => sentence!(
+            "{} holds files, but not the Link folder this machine used.",
+            Shown::new(&dir)
+        ),
+        false => sentence!(
+            "Link can't find your Link folder: it isn't at {} anymore.",
+            Shown::new(&dir)
+        ),
+    };
     if !out.can_ask() {
         return Err(Report::error(lost)
             .why(prose!("Nothing was run."))
@@ -195,11 +201,14 @@ pub fn set(out: &mut Out, location: &str, path: &Path) -> Result<Done, Report> {
         )
         .exit(Exit::Usage)
     };
-    let now = if key == Entry::Link && !was.exists() {
-        folders::point_at(&to).map_err(unset)?
-    } else {
+    // Setting the Link folder ends pointed at it, marked as the person's,
+    // whether its files moved here or were already where they say.
+    if key != Entry::Link || was.exists() {
         map::set(&home, &machine, key, &to).map_err(unset)?;
-        to.clone()
+    }
+    let now = match key {
+        Entry::Link => folders::point_at(&to).map_err(unset)?,
+        _ => to.clone(),
     };
     moved(out, &was, &now)?;
     Ok(Done::success(sentence!(

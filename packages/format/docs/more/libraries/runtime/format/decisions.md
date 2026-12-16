@@ -161,9 +161,10 @@ The same layout in every command, so a reader knows where to look.
 
 ### Where does each part go?
 
-Progress comes flush left, then a blank line, then the result indented two
-spaces, then Next last, just above the prompt. Columns are as wide as their
-widest cell, and labels and headers are plain.
+Progress comes first, then a blank line, then the result, then Next last,
+just above the prompt. Each starts at the left edge, and only what one
+holds sits two spaces in. Columns are as wide as their widest cell, and
+labels and headers are plain.
 
 ```text output
 [1/3] Installing the hermes harness...
@@ -172,20 +173,20 @@ widest cell, and labels and headers are plain.
 
 ✅ Started my-otter.
 
-  Name     my-otter
-  Model    qwen3:8b on Ollama
-  Harness  hermes
+Name     my-otter
+Model    qwen3:8b on Ollama
+Harness  hermes
 
-  Next
-    lnk agent connect telegram   text it from your phone
-    lnk agent show             inspect its current state
+Next
+  lnk agent connect telegram   text it from your phone
+  lnk agent show               inspect its current state
 ```
 
 ### How does a report look?
 
-A report is its mark and headline, its why indented under it, another
-program's tail indented four, Next, and one context line when it is Link's
-own fault.
+A report is its mark and headline, its why two spaces under it, another
+program's tail four in, Next, and one context line when it is Link's own
+fault.
 
 ### Why does Next go to stderr?
 
@@ -209,6 +210,31 @@ A terminal wraps a long line at its edge, back to the first column,
 where the label or the mark is. A field's value then reads as if it
 were the next field. Link wraps a value itself, under where the value
 starts, so the labels stay a clear column of their own.
+
+### One screen
+
+A person reads `lnk` on one screen of 80 columns and 24 rows, and what
+scrolls away is lost. So a command's output keeps six rules.
+
+1. **Lines start at the left edge.** A heading, a paragraph, a question,
+   a marked line and a step all start there. Two spaces in means "held
+   by the line above": a heading's block, a report's why, Next's
+   commands, or a question's options. Nothing is four spaces in but
+   what a held block holds itself, such as a quoted program's lines.
+2. **A result opens with its mark.** A command that only does or shows
+   one thing opens with its marked line or its block, with no heading
+   above it.
+3. **Each phase has a heading.** A command that asks, then downloads,
+   then installs heads each part, such as Set Up Local Link, so a person
+   sees where it is. A question always sits under one.
+4. **A heading holds one block.** Under each heading sits at most one
+   paragraph, one list, or one table, as a docs page's section does.
+5. **What a person needs fits the screen.** The lines above a question
+   fit in 24 rows, and no line is wider than 80 columns. A detail that
+   would push them off belongs to a command the output names, such as
+   [`lnk mod show <module>`](../../../../../../../docs/more/modules/guide.md#inspect-a-module).
+6. **Words are current.** A use, a module, or a command is named as
+   `lnk` takes it today, so a person can type what they read.
 
 ## Values
 

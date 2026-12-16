@@ -62,9 +62,10 @@ output = "steps"
 
 [actions."core.core.uninstall"]
 description = """
-Uninstall `lnk` and its modules, stopping what they run.
+Uninstall `lnk` and its modules, stopping what they run, and delete
+everything of Link's but the parts you keep.
 
-Saved data stays unless you select its part. Installed modules declare the parts they keep and explain what deleting each loses. In a terminal, `lnk` asks about each part in turn. Use rest for unclaimed data, or --all for every part."""
+Installed modules declare the parts they keep and explain what deleting each loses. In a terminal, `lnk` asks whether to keep each part. Use rest for unclaimed data."""
 role = "secondary"
 docs = "/more/modules/guide#uninstall"
 output = "kept"
@@ -72,9 +73,8 @@ checks = ["parts_with_json"]
 
 [actions."core.core.uninstall".args]
 yes = { x-link-cli = { shared = "yes" } }
-delete = { type = "array", items = { type = "string" }, description = "Also delete a named part (repeat, or comma-separated)" }
-all = { type = "boolean", description = "Also delete every part", x-link-cli = { conflicts = ["delete"] } }
-parts = { type = "boolean", description = "With --json: list what installed modules keep, grouped by their declared parts. Removes nothing.", x-link-cli = { hidden = true, conflicts = ["yes", "delete", "all"] } }
+keep = { type = "array", items = { type = "string" }, description = "Keep a named part (repeat, or comma-separated)" }
+parts = { type = "boolean", description = "With --json: list what installed modules keep, grouped by their declared parts. Removes nothing.", x-link-cli = { hidden = true, conflicts = ["yes", "keep"] } }
 
 [actions."core.core.up"]
 description = """

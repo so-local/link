@@ -28,8 +28,12 @@ the release lacks, as a version that doesn't exist would.
 ### "Your modules are another release's"
 
 The installer replaced `lnk` and left the modules an older install put
-beside it. Run `lnk upgrade` to bring them, and your files, to the new
+beside it. Upgrade to bring them, and your files, to the new
 release.
+
+```sh
+lnk upgrade
+```
 
 ### "ssh-keygen (OpenSSH) is needed to check the release signature"
 
@@ -55,8 +59,12 @@ is a module `lnk` can't take, or one installed another way.
 
 ### A Command Says Its Module Isn't Installed
 
-Run [`lnk mod add <module>`](guide.md#add-or-remove-a-module). Typed, `lnk` installs it itself: this
+[Add the module](guide.md#add-or-remove-a-module). Typed, `lnk` installs it itself: this
 is a module's call underneath, or you said no.
+
+```sh
+lnk mod add <module>
+```
 
 ### "a standalone program is not an installable module"
 

@@ -118,6 +118,21 @@ fn an_agent_deleted_on_its_box_is_forgotten_here() {
     assert!(listed(&world, "side").is_empty());
 }
 
+/// Its box deleted in its cloud's console, unknown here until something
+/// tries to reach it: `lnk agent delete` finds the box gone and deletes
+/// the agent here, saying so, rather than refusing because the box didn't
+/// answer (`agent-on-a-deleted-box`).
+#[test]
+fn an_agent_whose_box_was_deleted_outside_link_is_deleted_here() {
+    let world = World::new("made-on-box-vanished");
+    ok(&made_on_b1(&world));
+    world.mark("vanished-b1");
+    let deleted = ok(&world.lnk_agent(&["delete", "side", "--yes"]));
+    assert!(deleted.contains("Deleted side here"), "{deleted}");
+    assert!(notes(&world).is_empty(), "{deleted}");
+    assert!(listed(&world, "side").is_empty());
+}
+
 /// Deleted on its box after the list learned its ID: the next list drops
 /// this computer's note of it, saying so, rather than listing an agent
 /// that's gone.

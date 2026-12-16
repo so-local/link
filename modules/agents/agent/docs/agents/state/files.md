@@ -16,7 +16,7 @@ of its agent's own folder.
 
 The agent's files folder, unless `--run.files` named another.
 [`lnk uninstall`](../../../../../../docs/more/modules/guide.md#uninstall)
-keeps it unless you pick `agents`. Link Harness's sandbox reads it and
+deletes it unless you keep `agents`. Link Harness's sandbox reads it and
 writes only the folders the agent's sandbox file lets it (`[files]
 write`: `work/` by default). A harness from outside Link writes the whole
 folder.

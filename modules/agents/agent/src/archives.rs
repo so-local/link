@@ -353,6 +353,10 @@ pub fn adopt(asked: &Adopt) -> anyhow::Result<Adopted> {
         opens,
         take_back,
         next,
+        moves: Some(format!(
+            "lnk agent move <cloud> --agent {}",
+            asked.thing.name
+        )),
         ..Adopted::default()
     })
 }

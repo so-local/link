@@ -441,10 +441,17 @@ fn ports() -> Vec<u16> {
         .collect()
 }
 
-/// OpenClaw's file helper (`@openclaw/fs-safe`) on its own fallbacks:
-/// its native one opens files with `openat2`, which the sandbox answers
-/// as unsupported (ENOSYS), and fails rather than falling back.
-const FS_SAFE: (&str, &str) = ("FS_SAFE_NATIVE_MODE", "off");
+/// OpenClaw's file helper (`@openclaw/fs-safe`) on its own fallbacks, on
+/// Linux: its native one opens files with `openat2`, which the sandbox
+/// answers as unsupported (ENOSYS), and fails rather than falling back.
+/// On a Mac its native one is the only one that makes a private file
+/// (the fallback refuses: "private Darwin creation requires native
+/// descriptor ACL inspection"), and Seatbelt has no `openat2` to refuse.
+const FS_SAFE: Option<(&str, &str)> = if cfg!(target_os = "linux") {
+    Some(("FS_SAFE_NATIVE_MODE", "off"))
+} else {
+    None
+};
 
 /// Its programs' environment, as the gateway and `openclaw acp` run.
 fn env() -> std::collections::BTreeMap<String, String> {
@@ -459,9 +466,10 @@ fn env() -> std::collections::BTreeMap<String, String> {
         // No announcing itself on the local network (Bonjour/mDNS): the
         // sandbox blocks what that needs anyway, and it warned every 15 s.
         ("OPENCLAW_DISABLE_BONJOUR".into(), "1".into()),
-        (FS_SAFE.0.into(), FS_SAFE.1.into()),
     ]
-    .into()
+    .into_iter()
+    .chain(FS_SAFE.map(|(k, v)| (k.into(), v.into())))
+    .collect()
 }
 
 fn launch() -> Launch {
@@ -721,8 +729,8 @@ mod tests {
         }
     }
 
-    /// Its file helper runs on its own fallbacks, in the gateway and in
-    /// each `openclaw` command Link runs: natively it opens with
+    /// On Linux its file helper runs on its own fallbacks, in the gateway
+    /// and in each `openclaw` command Link runs: natively it opens with
     /// `openat2`, which the sandbox answers as unsupported, and fails.
     #[test]
     fn its_file_helper_never_needs_openat2() {
@@ -732,11 +740,14 @@ mod tests {
                 .find(|(k, _)| *k == "FS_SAFE_NATIVE_MODE")
                 .and_then(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
         };
+        // On a Mac, natively: Seatbelt has no openat2 to refuse, and the
+        // fallback can't make a private file there.
+        let mode = cfg!(target_os = "linux").then_some("off");
         assert_eq!(
             launch().env.get("FS_SAFE_NATIVE_MODE").map(String::as_str),
-            Some("off")
+            mode
         );
-        assert_eq!(given(&configuring::openclaw()).as_deref(), Some("off"));
+        assert_eq!(given(&configuring::openclaw()).as_deref(), mode);
     }
 
     #[test]

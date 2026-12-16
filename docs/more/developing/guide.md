@@ -203,7 +203,12 @@ import moved under it, or the dead code deleted. Never
 ## Ship it
 
 A change goes on a branch of its own off `main`, and into `main` by a
-pull request. Run `git checkout -b my-change origin/main`.
+pull request.
+
+```sh
+git checkout -b my-change origin/main
+```
+
 Try committed changes on a cloud machine with
 [Developer Boxes](../../../scripts/docs/more/developing/setup/dev-boxes.md).
 A release is a version bump merged into `main`, as [Branches and

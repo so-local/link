@@ -127,8 +127,8 @@ export const motionConstants = {
   revealTime: 500,
 } as const;
 
-// Start Me's picture, the readymade agent drawn in the agents' one
-// picture style: the sunflower's head on Start Me's sky blue, with the
+// Link Up's picture, the readymade agent drawn in the agents' one
+// picture style: the sunflower's head on Link Up's sky blue, with the
 // style's soft shadow in its shade, on a square of `size` units, the
 // drawing shrunk to `drawing` of its size around the square's middle, as
 // every readymade agent's is.

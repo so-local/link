@@ -14,7 +14,12 @@ a fetch that comes without it is refused (`asked` in `src/mcp.rs`).
 
 ## Build and test
 
-From the repository root, run `cargo build -p link-web-tool`, then `cargo test -p link-web-tool`.
+From the repository root, run:
+
+```sh
+cargo build -p link-web-tool
+cargo test -p link-web-tool
+```
 
 ### Its tests
 

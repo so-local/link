@@ -518,3 +518,70 @@ fn the_owners_list_names_no_conversation() {
         "{listed}"
     );
 }
+
+/// A program the shell can't find (exit 127) that a toolchain names is
+/// said with that toolchain and the command that grants it, after what
+/// the command printed, whichever shell said it; one no toolchain names,
+/// or another exit, adds nothing.
+#[test]
+fn a_missing_toolchain_program_names_its_grant() {
+    for said in [
+        "sh: 1: cargo: not found\n",
+        "bash: line 1: cargo: command not found\n",
+        "zsh: command not found: cargo\n",
+    ] {
+        let mut stderr = Kept::new(1024);
+        stderr.push(said.as_bytes());
+        let ran = Ran {
+            exit: Some(127),
+            stopped: false,
+            stdout: Kept::new(1024),
+            stderr,
+            took: Duration::from_secs(1),
+        };
+        let text = ran.text("cargo test").unwrap();
+        assert!(
+            text.ends_with(
+                "cargo is the rust toolchain's, which this sandbox doesn't grant: your owner \
+                 grants it with lnk agent permission add --commands.toolchains rust"
+            ),
+            "{said}: {text}"
+        );
+    }
+    let mut stderr = Kept::new(1024);
+    stderr.push(b"sh: 1: frobnicate: not found\n");
+    let ran = Ran {
+        exit: Some(127),
+        stopped: false,
+        stdout: Kept::new(1024),
+        stderr,
+        took: Duration::from_secs(1),
+    };
+    assert!(!ran.text("frobnicate").unwrap().contains("toolchain"));
+}
+
+#[test]
+fn a_refused_toolchain_program_names_its_grant() {
+    // What a QA driver box said, where cargo is installed and the sandbox
+    // refuses it: exit 126, and the sandbox's own refusal line.
+    let mut stderr = Kept::new(4096);
+    stderr.push(
+        b"/usr/bin/sh: 1: cargo: Permission denied\n  lnk sandbox: refused /usr/local/bin/cargo: \
+          grant its toolchain, rust (--commands.toolchains rust), or add it to [commands] allow.\n",
+    );
+    let ran = Ran {
+        exit: Some(126),
+        stopped: false,
+        stdout: Kept::new(1024),
+        stderr,
+        took: Duration::from_secs(1),
+    };
+    let text = ran.text("cargo --version").unwrap();
+    assert!(
+        text.ends_with(
+            "cargo is the rust toolchain's, which this sandbox doesn't grant: your owner \
+             grants it with lnk agent permission add --commands.toolchains rust"
+        ),
+        "{text}"
+    );
+}

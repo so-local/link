@@ -191,6 +191,13 @@ pub(crate) async fn first_run(
                 }
                 None => {
                     settings.model = Some(match settings::keys_from_env().as_slice() {
+                        // With no terminal to ask in, a key kept here picks
+                        // its provider's model, as one in a variable does.
+                        [] if !out.can_ask()
+                            && let Some(key) = settings::kept_key() =>
+                        {
+                            hosted(&key, None)?
+                        }
                         [] => choose(out, &settings.name)?,
                         [set] => hosted(&set.key, None)?,
                         several => hosted(&pick_key(out, &settings.name, several)?, None)?,
@@ -452,9 +459,21 @@ fn said(out: &mut Out, wanted: &str, route: &Route) {
 }
 
 /// `provider`'s key for model `wanted`: the one this process was
-/// answered already ([`answered`]), else asked for.
+/// answered already ([`answered`]), else, with no terminal and no
+/// variable, the one kept on this installation for that provider, else
+/// asked for.
 pub(crate) fn ask_key(out: &mut Out, provider: &str, wanted: &str) -> Result<Secret, Report> {
-    answered::key(provider, || asked_key(out, provider, wanted))
+    answered::key(provider, || {
+        // With no terminal to ask in, and no variable to answer, the key
+        // already kept here for this provider answers.
+        if !out.can_ask()
+            && settings::key_for_provider(provider, None).is_none()
+            && let Some(key) = settings::kept_key_for_provider(provider)
+        {
+            return Ok(key);
+        }
+        asked_key(out, provider, wanted)
+    })
 }
 
 /// Asks for provider `provider`'s key for model `wanted`, in a terminal;

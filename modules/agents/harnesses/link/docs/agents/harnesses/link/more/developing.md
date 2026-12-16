@@ -77,7 +77,15 @@ attempt, and following the instructions are separate assertions.
 
 ## Build and test
 
-From the repository root, with the programs its tests run already built, run `cargo build --locked -p link-harness`, `cargo test --locked -p link-harness`, `cargo test --locked -p link-harness --test harness turns::`, `cargo fmt --check`, then `cargo clippy --all-targets --locked -- -D warnings`.
+From the repository root, with the programs its tests run already built, run:
+
+```sh
+cargo build --locked -p link-harness
+cargo test --locked -p link-harness
+cargo test --locked -p link-harness --test harness turns::
+cargo fmt --check
+cargo clippy --all-targets --locked -- -D warnings
+```
 
 ### Its fake model
 

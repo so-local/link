@@ -136,6 +136,7 @@ impl Owner for Asked {
                 .collect(),
             opens: adopted.opens,
             take_back: adopted.take_back,
+            moves: adopted.moves,
         };
         Ok((
             Adopted {

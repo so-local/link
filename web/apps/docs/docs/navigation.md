@@ -16,7 +16,7 @@
     - [Decisions](../../../../modules/agents/agent/docs/agents/chat/decisions.md)
     - [Security](../../../../modules/agents/agent/docs/agents/chat/security.md)
   - [Readymade Agents](../../../../agents/docs/agents/readymade/README.md)
-    - [Start Me](../../../../agents/docs/agents/readymade/start-me.md)
+    - [Link Up](../../../../agents/docs/agents/readymade/link-up.md)
     - [Vibe Coder](../../../../agents/docs/agents/readymade/vibe-coder.md)
     - [Web Researcher](../../../../agents/docs/agents/readymade/researcher.md)
     - [Fitness Coach](../../../../agents/docs/agents/readymade/fitness-coach.md)

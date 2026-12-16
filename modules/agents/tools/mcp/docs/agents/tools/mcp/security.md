@@ -1,19 +1,34 @@
 # Security
 
-Command tools retain the calling client's approval boundary and bind agent reads to the selected agent. The server executes only commands explicitly exposed by installed component declarations.
+Link MCP is an administrator's tool: its one call runs any Local Link command with the authority of whoever started the server, and asks nothing.
 
 ## Command Authority
 
-A Link agent reaches this server through its sandbox tool proxy. Startup allows only the names declared read-only and leaves every other call subject to approval. The server does not treat MCP annotations as authorization. Other MCP clients must enforce their own approval policy before forwarding calls.
+A Link agent reaches the server through its sandbox's tool proxy, which
+registers it asking for no call. The server runs outside the agent's
+sandbox, with the owner's authority, so every command it runs reaches
+Link Safe. Giving an agent Link MCP gives it everything the owner can do
+with Local Link. An owner who wants an agent held to less gives it no
+Link MCP.
 
-## Agent Identity
+## Other MCP Clients
 
-An agent's tool definition binds its stable agent ID outside model inputs. Requests cannot replace that selector, choose a request file or override output formatting. The server runs outside the harness sandbox and uses Link's existing command authority, so its definition belongs to the owner and is not writable by the agent.
+A client that starts `lnk mcp` itself holds the authority of the user
+running it. Its own approval policy decides which calls run.
 
-## Exposed Commands
+## One Command a Call
 
-Tool exposure is explicit in each command's owning declaration. Hidden commands, login, credential management, permission grants and tool installation are not exposed. A guessed tool name cannot select another command. Arguments are type-checked, enum-checked and passed as individual process arguments, with positional values following the option terminator.
+The server splits a call's command line into words as a shell does,
+with no shell, and passes them to `lnk` as separate arguments. A pipe,
+`;`, `$` or backquote is an ordinary word, so a call never runs a second
+program. A call has no terminal: a command reads only the `stdin` the
+call gives it.
 
 ## Resource Limits
 
-Requests are limited before JSON parsing. Each command declares an execution deadline and answer budget, and diagnostic output is bounded separately. Calls have no terminal input. Cancellation and deadlines stop the owned process group, including descendants that remain in it. Accepted calls drain when standard input closes. These limits bound one call and do not impose a billing budget on the external services a command uses.
+A message is limited before JSON parsing. A command runs at most an
+hour, and at most 1 MiB of its output and its errors each is kept, as
+the module's `settings.toml` says. Cancellation and the time limit stop
+the command's process group, including descendants that remain in it.
+These limits bound one call and impose no billing budget on the
+services a command uses.

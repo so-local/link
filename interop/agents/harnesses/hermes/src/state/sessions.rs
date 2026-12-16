@@ -32,13 +32,38 @@ pub(super) struct Native {
     pub is_summary: Option<bool>,
 }
 
+/// A tool call as Hermes keeps it: Chat Completions' `id`, and for a
+/// call through a Responses API its pairing `call_id` and the
+/// `response_item_id` of the item that made it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Call {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_item_id: Option<String>,
     #[serde(rename = "type")]
     pub kind: String,
     pub function: Function,
+}
+
+impl Call {
+    /// The ID its result names in `tool_call_id`, as Hermes pairs them:
+    /// `call_id` where there is one, its part before a `|`, else `id`.
+    fn pairing(&self) -> &str {
+        let id = [self.call_id.as_deref(), Some(self.id.as_str())]
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .find(|id| !id.is_empty())
+            .unwrap_or_default();
+        id.split('|')
+            .next()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .unwrap_or(id)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -195,10 +220,13 @@ pub(super) fn exported(native: &Exported) -> Session {
                     let input = serde_json::from_str::<Value>(&call.function.arguments)
                         .unwrap_or_else(|_| json!(call.function.arguments));
                     updates.push(SessionUpdate::ToolCall(
-                        ToolCall::new(ToolCallId::new(call.id.clone()), call.function.name.clone())
-                            .name(call.function.name.clone())
-                            .status(ToolCallStatus::InProgress)
-                            .raw_input(input),
+                        ToolCall::new(
+                            ToolCallId::new(call.pairing().to_string()),
+                            call.function.name.clone(),
+                        )
+                        .name(call.function.name.clone())
+                        .status(ToolCallStatus::InProgress)
+                        .raw_input(input),
                     ));
                 }
             }
@@ -378,6 +406,8 @@ fn complete(messages: &mut Vec<Native>, call: ToolCall) {
     let mut assistant = Native::message("assistant", json!(""));
     assistant.tool_calls = Some(vec![Call {
         id: id.clone(),
+        call_id: None,
+        response_item_id: None,
         kind: "function".into(),
         function: Function {
             name,
@@ -565,6 +595,8 @@ mod tests {
                 content: Some(json!("done")),
                 tool_calls: Some(vec![Call {
                     id: "c1".into(),
+                    call_id: None,
+                    response_item_id: None,
                     kind: "function".into(),
                     function: Function {
                         name: "file__read".into(),
@@ -586,5 +618,35 @@ mod tests {
         );
         let wire = serde_json::to_string(&exported).unwrap();
         assert!(wire.contains("Thought") && wire.contains("signature") && wire.contains("kept"));
+    }
+
+    /// A call Hermes made through a Responses API carries its pairing
+    /// `call_id` and its `response_item_id` beside `id`, as the pinned
+    /// Hermes's export writes it: read, and its result paired by
+    /// `call_id`.
+    #[test]
+    fn a_responses_call_with_its_call_id_is_read_and_paired() {
+        let native: Exported = serde_json::from_value(json!({
+            "id": "native", "title": null, "messages": [
+                {"role": "assistant", "content": "", "tool_calls": [{
+                    "id": "fc_1", "call_id": "call_1|fc_1", "response_item_id": "fc_1",
+                    "type": "function",
+                    "function": {"name": "file__read", "arguments": "{\"file_path\":\"notes\"}"}
+                }]},
+                {"role": "tool", "content": "notes", "tool_call_id": "call_1"}
+            ]
+        }))
+        .unwrap();
+        let exported = exported(&native);
+        let call = exported.updates.iter().find_map(|update| match update {
+            SessionUpdate::ToolCall(call) => Some(call.tool_call_id.0.to_string()),
+            _ => None,
+        });
+        let result = exported.updates.iter().find_map(|update| match update {
+            SessionUpdate::ToolCallUpdate(update) => Some(update.tool_call_id.0.to_string()),
+            _ => None,
+        });
+        assert_eq!(call.as_deref(), Some("call_1"));
+        assert_eq!(result, call);
     }
 }

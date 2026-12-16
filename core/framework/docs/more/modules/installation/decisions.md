@@ -68,7 +68,7 @@ module's files.
 
 So the core knows no module's files: it asks each installed module
 (`lnk-<module> uninstall --parts --json`) what it keeps, by part, and
-has it stop its services and delete what was picked (`uninstall
+has it stop its services and delete each part not kept (`uninstall
 --delete <part>`) before its program goes. A module from outside Link
 is only told to stop, once you've said yes: its parts are never
 offered, so what it keeps in `~/.lnk` or `~/Link` is `rest`.

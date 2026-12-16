@@ -60,11 +60,20 @@ falls back to its second model on the first three.
 #### Refused key
 
 A hosted model's `unauthorized` message names whose key was refused and
-the provider's variable, such as `ANTHROPIC_API_KEY`, and ends with the
-one command that hands over the right key. The command is `lnk agent
-model set <model> --agent agent:<id>`, filled in with the agent's model
-and ID. The message never holds a key, and its command runs as written
-once the provider's variable holds the right key.
+the provider's variable, such as `ANTHROPIC_API_KEY`, and the one
+command that hands over the right key. The command is `lnk agent model
+set <model> --agent agent:<id>`, filled in with the agent's model and
+ID, and words follow it, so no full stop touches what a person copies.
+The message never holds a key, and its command runs as written once
+the provider's variable holds the right key.
+
+#### Out of credit
+
+A provider that answers 402, payment required, refuses the request
+because the account its key bills is out of credit. Its `refused`
+message says so and names whose account it is, such as OpenRouter's,
+so the owner adds credit there or picks another model with `lnk agent
+model set`.
 
 #### Cut short partway
 

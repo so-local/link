@@ -822,7 +822,7 @@ case \"$*\" in\nuninstall) echo mute >> '{}' ;;\n*) exit 1 ;;\nesac\n",
         };
         module(
             "lnk-agent",
-            r#"{"parts": [], "running": [{"what": "Your agent start-me", "restart": ["agent", "restart", "--agent", "start-me"]}]}"#,
+            r#"{"parts": [], "running": [{"what": "Your agent link-up", "restart": ["agent", "restart", "--agent", "link-up"]}]}"#,
         );
         module("lnk-quiet", r#"{"parts": []}"#);
         link_test_kit::write_program(&dir.join("lnk-mute"), "#!/bin/sh\nexit 1\n").unwrap();
@@ -835,12 +835,9 @@ case \"$*\" in\nuninstall) echo mute >> '{}' ;;\n*) exit 1 ;;\nesac\n",
         restarts(&mut out, &programs);
         out.finish(Ok(Done::success(sentence!("Installed."))));
         let said = format!("{}{}", captured.stdout(), captured.stderr());
-        assert!(said.contains("Your agent start-me"), "{said}");
+        assert!(said.contains("Your agent link-up"), "{said}");
         assert!(said.contains("earlier release"), "{said}");
-        assert!(
-            said.contains("lnk agent restart --agent start-me"),
-            "{said}"
-        );
+        assert!(said.contains("lnk agent restart --agent link-up"), "{said}");
         let (mut out, captured) = Out::capture(false, &["lnk", "upgrade"]);
         restarts(&mut out, &programs[1..]);
         out.finish(Ok(Done::success(sentence!("Installed."))));

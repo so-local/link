@@ -388,8 +388,10 @@ async fn chatting<S: AsyncRead + AsyncWrite + Hangup + Unpin>(
                 kind,
                 message: match cut {
                     true => cut_short(kind, backend),
+                    false if error.is::<chat::client::OutOfCredit>() => out_of_credit(model),
                     false => failed(kind, backend, model, agent),
                 },
+                said: chat::client::said(&error).map(str::to_string),
             }
         }
     };
@@ -410,8 +412,12 @@ fn failure(error: &anyhow::Error, streamed: bool) -> (chat::Failure, bool) {
         chat::Failure::TooLong
     } else if error.is::<chat::client::Unauthorized>() && !streamed {
         chat::Failure::Unauthorized
-    } else if error.is::<chat::client::Overloaded>() || streamed {
+    } else if streamed {
         chat::Failure::Overloaded
+    } else if let Some(unavailable) = error.downcast_ref::<chat::client::Overloaded>() {
+        unavailable.why.kind()
+    } else if error.is::<chat::client::NoCredit>() {
+        chat::Failure::NoCredit
     } else {
         chat::Failure::Refused
     };
@@ -430,22 +436,54 @@ fn cut_short(kind: chat::Failure, backend: &Backend) -> String {
         }
         (chat::Failure::TooLong, _) => "it passed the most an answer may be".into(),
         (
-            chat::Failure::Overloaded | chat::Failure::Unauthorized | chat::Failure::Refused,
+            chat::Failure::RateLimited
+            | chat::Failure::Overloaded
+            | chat::Failure::Failing
+            | chat::Failure::NoCredit
+            | chat::Failure::Unauthorized
+            | chat::Failure::Refused,
             Backend::Local { .. },
         ) => "the model's runtime failed partway".into(),
         (
-            chat::Failure::Overloaded | chat::Failure::Unauthorized | chat::Failure::Refused,
+            chat::Failure::RateLimited
+            | chat::Failure::Overloaded
+            | chat::Failure::Failing
+            | chat::Failure::NoCredit
+            | chat::Failure::Unauthorized
+            | chat::Failure::Refused,
             Backend::Hosted { .. },
         ) => "its provider failed partway, busy or overloaded".into(),
     };
     format!("the answer was cut short: {why}: ask again")
 }
+/// What a chat whose provider answered 402 says, a refusal of kind
+/// `refused` as any other: whose account is out of credit, and how to go
+/// on meanwhile.
+fn out_of_credit(model: &chat::client::Model) -> String {
+    let whose = whose(model).map_or_else(
+        || "its provider's".to_string(),
+        |route| format!("{}'s", route.provider.title()),
+    );
+    format!(
+        "its provider refused the request because the account is out of credit, {whose}: add credit there, or lnk agent model set picks another model"
+    )
+}
+
+/// The route `model` goes by, which names its provider.
+fn whose(model: &chat::client::Model) -> Option<link_model_contract::selection::Route> {
+    model
+        .name
+        .as_deref()
+        .and_then(|name| link_model_contract::selection::Route::of_saved(&model.provider, name))
+}
+
 /// What a chat that failed as `kind` says, in Link's own words, never the
 /// provider's or its client's, which may name a URL, a host path or a
 /// credential: what went wrong, and what shows or fixes it. A hosted
 /// model's refused key names the one command that hands over the right
-/// one, `lnk agent model set` with `model` and `agent`'s ID, last, so
-/// nothing but the sentence's end follows it.
+/// one, `lnk agent model set` with `model` and `agent`'s ID, followed by
+/// words, never by the sentence's end mark, which a person copying the
+/// command would copy with it.
 fn failed(
     kind: chat::Failure,
     backend: &Backend,
@@ -460,7 +498,27 @@ fn failed(
             "its provider wasn't reached: lnk agent show shows whether the model answers".into()
         }
         (chat::Failure::TooLong, _) => "the prompt is longer than the model's window".into(),
-        (chat::Failure::Overloaded, _) => "the model is busy or failing: try again shortly".into(),
+        (chat::Failure::RateLimited, Backend::Local { port }) => format!(
+            "the model's runtime on port {port} refused it over its rate limit: wait a minute, and lnk agent log show has what it said"
+        ),
+        (chat::Failure::RateLimited, Backend::Hosted { .. }) => {
+            "its provider refused it over your rate limit: wait a minute or raise the limit with the provider, and lnk agent log show has what it said".into()
+        }
+        (chat::Failure::Overloaded, Backend::Local { port }) => {
+            format!("the model's runtime on port {port} is busy: try again shortly")
+        }
+        (chat::Failure::Overloaded, Backend::Hosted { .. }) => {
+            "its provider is busy: try again shortly".into()
+        }
+        (chat::Failure::Failing, Backend::Local { port }) => format!(
+            "the model's runtime on port {port} is failing: lnk agent log show has what it said"
+        ),
+        (chat::Failure::Failing, Backend::Hosted { .. }) => {
+            "its provider is failing: its status page says when it's back, and lnk agent log show has what it said".into()
+        }
+        (chat::Failure::NoCredit, _) => {
+            "the model's account has no credit left: add credit with its provider, and lnk agent log show has what it said".into()
+        }
         (chat::Failure::Unauthorized | chat::Failure::Refused, Backend::Local { .. }) => {
             "the model's runtime refused the request: lnk model runtime list shows what it serves"
                 .into()
@@ -468,9 +526,7 @@ fn failed(
         (chat::Failure::Unauthorized, Backend::Hosted { hosted })
             if hosted.key == link_model_contract::route::HostedKey::Model =>
         {
-            let route = model.name.as_deref().and_then(|name| {
-                link_model_contract::selection::Route::of_saved(&model.provider, name)
-            });
+            let route = whose(model);
             // Whose key it was, and the variable the right one goes in.
             let (whose, variable) = match route.as_ref().map(|route| route.provider) {
                 Some(provider) => (
@@ -485,7 +541,7 @@ fn failed(
                 false => format!(" --agent agent:{agent}"),
             };
             format!(
-                "its provider refused the agent's key, {whose}: with the right one in {variable}, run lnk agent model set {route}{named}"
+                "its provider refused the agent's key, {whose}: run lnk agent model set {route}{named} once {variable} holds the right one"
             )
         }
         (chat::Failure::Unauthorized, Backend::Hosted { .. }) => {

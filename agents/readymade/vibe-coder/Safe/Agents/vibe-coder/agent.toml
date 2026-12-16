@@ -17,7 +17,7 @@ owner = "none"   # vibe-coder needs nothing of you beyond the task and the repos
 repository = "link"   # the repository's AGENTS.md or CLAUDE.md is in its prompt, so its own rules reach it before it edits
 
 [behavior.connections]
-groups = "never"   # a coder is asked in private, never pulled into a group chat
+groups = "all"   # each topic of your own group is a task, so every message there is one, with no mention
 
 [behavior.tools]
 timeout = "10m"    # every call waits as long as a build or test suite may run (Link's 5 minutes is less)

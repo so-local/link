@@ -548,3 +548,35 @@ fn a_harness_asking_for_programs_says_so_plainly() {
         "{refused}"
     );
 }
+
+/// A switch to a harness whose one need asks for a folder of programs and
+/// toolchains, as Hermes's does, shows that need once, on one row with its
+/// why, never again a row a flag with no why; and says plainly which
+/// programs it may run, each named, never a flag.
+#[test]
+fn a_switch_shows_each_need_once_and_names_its_programs() {
+    let world = World::new("swprog");
+    if !world.sandboxed {
+        // `harness set` runs the harness sandboxed, which needs bubblewrap here.
+        return;
+    }
+    world.needs(
+        r#"{"needs": [{"spec": {"commands": {"allow": ["/opt/needy/"], "toolchains": ["shell", "git"]}}, "why": "it runs what it installed"}]}"#,
+    );
+    world.toolchains_only("main");
+    ok(&world.start("main", &["create", "main", "--harness", "plain"]));
+    let refused = failed(&world.lnk(&["harness", "set", "needy", "--foreground"]));
+    // Its one row's "It opens", and no row for each flag after it.
+    assert_eq!(
+        refused.matches("beyond your [commands]").count(),
+        1,
+        "{refused}"
+    );
+    assert!(
+        refused.contains(
+            "This changes which programs needy may run: /opt/needy/, the shell toolchain's \
+             programs, and the git toolchain's programs, beside those [commands] lists"
+        ),
+        "{refused}"
+    );
+}

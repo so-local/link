@@ -549,6 +549,7 @@ fn a_conversation_answers_each_line() {
             None,
             &mut lines,
             &mut interrupts,
+            &mut crate::chat::Plain,
             &mut out,
         ))
         .unwrap();
@@ -564,6 +565,43 @@ fn a_conversation_answers_each_line() {
         .map(|a| a.0.clone())
         .collect();
     assert_eq!(asked, ["link:main", "link:main"]);
+}
+
+/// A line editor writes its own prompt: the chat writes no `> ` and asks
+/// it once for each line it reads, so arrow keys edit the line and never
+/// print `^[[A`.
+#[test]
+fn a_line_editor_writes_its_own_prompt() {
+    struct Editor(usize);
+    impl crate::chat::Prompting for Editor {
+        fn ask(&mut self) -> bool {
+            self.0 += 1;
+            true
+        }
+        fn above(&mut self, _text: &str) -> bool {
+            true
+        }
+    }
+    let fake = Fake::new("chat-edited", serde_json::json!([]));
+    let chat = chat_on(&fake, "link:main");
+    let (typed, mut lines) = tokio::sync::mpsc::channel(4);
+    let (_interrupt, mut interrupts) = tokio::sync::mpsc::channel(1);
+    typed.try_send("Hello".to_string()).unwrap();
+    drop(typed);
+    let mut out = Vec::new();
+    let mut editor = Editor(0);
+    fake.runtime
+        .block_on(crate::chat::converse(
+            &chat,
+            None,
+            &mut lines,
+            &mut interrupts,
+            &mut editor,
+            &mut out,
+        ))
+        .unwrap();
+    assert_eq!(String::from_utf8(out).unwrap(), "On Hello\n\n");
+    assert_eq!(editor.0, 2);
 }
 
 /// A conversation opened with a first message shows it after the first
@@ -583,6 +621,7 @@ fn a_conversation_opens_with_its_first_message() {
             Some("What can you do?".to_string()),
             &mut lines,
             &mut interrupts,
+            &mut crate::chat::Plain,
             &mut out,
         ))
         .unwrap();

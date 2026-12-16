@@ -66,7 +66,7 @@ pub(crate) struct Settings {
     /// What the sandbox's line refusing a program starts with, and the
     /// fix it ends with, which names a spec's `[commands] allow`.
     pub refused: String,
-    pub refused_fix: String,
+
     /// The keys `key` presses, by name.
     pub keys: std::collections::BTreeMap<String, Key>,
     /// The modifiers a `key` combination holds, by name.

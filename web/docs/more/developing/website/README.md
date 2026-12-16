@@ -18,17 +18,32 @@ that websites and apps alike read.
 ## Start the Development Server
 
 Install the web dependencies and start the development server.
-The docs site runs on port 3001, as [Develop](guide.md#develop) explains. Run `cd web`, `npm install`, then `npm run dev`.
+The docs site runs on port 3001, as [Develop](guide.md#develop) explains.
+
+```sh
+cd web
+npm install
+npm run dev
+```
 
 ## Check the Website
 
 From the web workspace, check code, navigation, and shared rendering behavior.
-The checks for website changes are in [Before Pushing](guide.md#before-pushing). Run `npm run lint`, then `npm test`.
+The checks for website changes are in [Before Pushing](guide.md#before-pushing).
+
+```sh
+npm run lint
+npm test
+```
 
 ## Build the Website
 
 Build the site and validate its generated pages.
-Page ownership, navigation, and indexes are covered in [Add a Page](guide.md#add-a-page). Run `npm run build`.
+Page ownership, navigation, and indexes are covered in [Add a Page](guide.md#add-a-page).
+
+```sh
+npm run build
+```
 
 ## Find Design Decisions and Moved Pages
 

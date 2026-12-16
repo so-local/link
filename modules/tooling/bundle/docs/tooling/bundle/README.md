@@ -45,14 +45,16 @@ The `devbox` bundle holds this computer's `lnk`, the modules that make a
 box and reach its cloud, and the `secret` and `sandbox` modules every box
 installs beside `lnk`. It also holds what an agent moved there runs: `agent`,
 its `harness`, `model`, which serves its model calls, and `mcp` with the
-`manual` it needs. It builds for this computer and for the box, and your own
+`manual` it needs, and the readymade agents an agent made there with
+`--from` starts from. It builds for this computer and for the box, and your own
 `dev` signer signs it. The programs for this computer land in the bundle's
 `bin` folder, ready to [make a dev box](#make-a-dev-box).
 
 ### link
 
-The `link` bundle is Local Link's public release. It holds `lnk` and every
-module the release ships, for every target. It is a production build
+The `link` bundle is Local Link's public release. It holds `lnk`, every
+module the release ships, for every target, and the readymade agents
+[`lnk agent create --from`](../../../../../agents/agent/docs/agents/start/create.md#create-on-a-hosting-account) reads. It is a production build
 compiled to trust Local Link's signer, `link`, and signed by that signer.
 CI builds it one target per runner and [seals the parts](#build-in-ci), and
 the release workflow publishes it.
@@ -70,8 +72,8 @@ the seal to that record.
 ### prodbox
 
 The `prodbox` bundle makes a production box of your own. It holds `lnk` and
-every module Local Link's release ships, for this computer and Linux boxes,
-and your own `prod` signer signs it. Its `lnk` trusts that signer alone, so
+every module and readymade agent Local Link's release ships, for this
+computer and Linux boxes, and your own `prod` signer signs it. Its `lnk` trusts that signer alone, so
 the box installs only what you signed and never Local Link's own releases.
 
 ```sh
@@ -82,8 +84,8 @@ lnk box create gcp --name prod-1 --bundle prodbox
 
 ### staging
 
-The `staging` bundle holds `lnk` and every module, for Linux on x86_64 and
-arm64, where boxes run them. The staging signer signs it, so you can try a
+The `staging` bundle holds `lnk`, every module and the readymade agents,
+for Linux on x86_64 and arm64, where boxes run them. The staging signer signs it, so you can try a
 commit on boxes before it ships. Copy it to a bucket, and it installs as a
 release does.
 

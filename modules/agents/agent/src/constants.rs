@@ -17,3 +17,11 @@ pub const HELPERS_END: std::time::Duration = std::time::Duration::from_secs(15);
 /// staging folder: short, as an installer writes its programs' paths into
 /// their first lines, which have a limit of their own.
 pub const STAGING_NAME: usize = 16;
+
+/// The file in an agent's logs folder that keeps what its owner typed at
+/// `lnk agent chat`'s prompt, for the arrow keys to recall.
+pub const CHAT_HISTORY: &str = "chat.history";
+
+/// Link MCP's one call, as its `actions.toml` names it: what an agent
+/// with Link MCP is granted.
+pub const MCP_CALL: &str = "lnk";

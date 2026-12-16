@@ -61,11 +61,11 @@ fn a_pipe_gets_the_result_on_stdout_and_the_rest_on_stderr() {
     assert_eq!(exit, 0);
     assert_eq!(
         c.stdout(),
-        "\u{2713} Started my-otter.\n\n  Name   my-otter\n  Model  qwen3:8b\n"
+        "\u{2713} Started my-otter.\n\nName   my-otter\nModel  qwen3:8b\n"
     );
     assert_eq!(
         c.stderr(),
-        "[1/2] Pulling qwen3:8b...\n[2/2] Starting my-otter...\n\n  Next\n    lnk agent show   see what it's doing\n"
+        "[1/2] Pulling qwen3:8b...\n[2/2] Starting my-otter...\n\nNext\n  lnk agent show   see what it's doing\n"
     );
 }
 
@@ -288,7 +288,7 @@ fn a_failure_names_its_record() {
 fn a_block_needed_now_shows_at_once() {
     let (mut out, c) = Out::capture(false, &["lnk-agent", "agent", "connect"]);
     out.now(Fields::new().key("Code", "ABCD-EFGH"));
-    assert_eq!(c.stderr(), "\n  Code  ABCD-EFGH\n\n");
+    assert_eq!(c.stderr(), "\nCode  ABCD-EFGH\n\n");
     assert_eq!(out.finish(Ok(Done::shown())), 0);
     assert_eq!(c.stdout(), "");
 }
@@ -308,7 +308,7 @@ fn a_reply_a_line_at_a_time_keeps_its_lines() {
         out.block(Fields::new().row("Id", 1u64));
         Ok(Done::shown())
     });
-    assert_eq!(c.stdout(), "  Id  1\n");
+    assert_eq!(c.stdout(), "Id  1\n");
 }
 
 #[test]
@@ -361,7 +361,7 @@ fn a_block_needed_now_reaches_stderr_under_json_too() {
         "4FQ2",
         in_ten,
     ));
-    assert!(c.stderr().contains("    4FQ2\n"), "{}", c.stderr());
+    assert!(c.stderr().contains("  4FQ2\n"), "{}", c.stderr());
     assert_eq!(out.finish(Ok(Done::success(sentence!("Shared it.")))), 0);
     let doc: serde_json::Value = serde_json::from_str(&c.stdout()).unwrap();
     assert_eq!(doc["blocks"][0]["pairing"]["code"], "4FQ2");
@@ -378,7 +378,7 @@ fn notes_come_from_another_thread_in_their_place() {
     out.block(Progress::new(phrase!("Waiting")));
     assert_eq!(
         c.stderr(),
-        "Starting it...\n  Brought in 3 conversations.\nWaiting...\n"
+        "Starting it...\nBrought in 3 conversations.\nWaiting...\n"
     );
 }
 
@@ -506,4 +506,24 @@ fn a_wait_with_no_terminal_says_it_is_still_going_until_it_ends() {
     // Dropping it joined its thread: nothing more is said after.
     let said = text();
     assert_eq!(said.lines().count(), still(&said), "{said}");
+}
+
+/// Blocks shown as a command runs sit one blank line apart, never two.
+/// Seen Dec 15 2026: `lnk uninstall` printed two blank lines after its
+/// list of what stops and after its list of what stays.
+#[test]
+fn blocks_shown_at_once_sit_one_blank_line_apart() {
+    let (mut out, captured) = Out::capture(false, &["lnk", "uninstall"]);
+    out.now(
+        Section::new(phrase!("Uninstall Local Link"))
+            .with(List::new(sentence!("Nothing.")).item(prose!("Your agents stop."))),
+    );
+    out.now(Text(prose!(
+        "Everything of Link's goes, unless you keep a part."
+    )));
+    out.now(List::new(sentence!("Nothing.")).item(prose!("Your boxes stay.")));
+    out.block(Note(sentence!("Deleted agents.")));
+    out.now(Section::new(phrase!("What Goes")).with(Note(sentence!("Only the programs go."))));
+    let shown = captured.stderr();
+    assert!(!shown.contains("\n\n\n"), "{shown:?}");
 }

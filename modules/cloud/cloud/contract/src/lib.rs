@@ -170,7 +170,7 @@ pub mod ownership;
 mod spec;
 pub use calling::{
     NoCommand, Tunnel, account, adapter, ask, call, call_as, call_quietly, call_quietly_as,
-    read_request, read_request_line, read_stdin, reply, spawn,
+    read_request, read_request_line, read_stdin, reply, spawn, unknown_kind,
 };
 pub use messages::{
     Found, FoundBucket, FoundImage, MAX_DELETE_OBJECTS, Reply, Request, carried, said,

@@ -176,6 +176,27 @@ fn git_carries_the_owners_identity_and_nothing_else() {
     assert!(git.values(&home.join("none"), None).is_empty());
 }
 
+/// Git and npm read none of the owner's settings files: each is pointed
+/// at none, so a Mac's Seatbelt refusing `~/.gitconfig` or `~/.npmrc`
+/// with EPERM, which git takes for a fatal "unable to access", as Linux
+/// leaves them out, never fails them.
+#[test]
+fn git_and_npm_read_no_settings_file_of_the_owners() {
+    let home = link_test_kit::TempDir::new("settings-files");
+    let writes = [home.join("work")];
+    for (toolchain, name) in [
+        (super::Toolchain::Git, "GIT_CONFIG_GLOBAL"),
+        (super::Toolchain::Node, "NPM_CONFIG_USERCONFIG"),
+    ] {
+        let here = super::named(toolchain).here(&[&home], None, &writes);
+        assert_eq!(
+            here.values.get(name).map(String::as_str),
+            Some("/dev/null"),
+            "{toolchain:?}: {here:?}"
+        );
+    }
+}
+
 /// A toolchain the sandbox doesn't declare is refused as the spec is
 /// read, by its name, with those there are.
 #[test]
@@ -202,6 +223,7 @@ fn a_toolchain_here_is_what_this_machine_has() {
         identity: None,
         developer_tools: false,
         homes: Default::default(),
+        settings: Default::default(),
         installs: vec![],
         programs: vec!["sh".into(), "no-such-program-here".into()],
         folders: vec!["/".into(), "/no/such/folder/".into()],
@@ -244,6 +266,7 @@ fn a_toolchain_in_the_home_folder_is_read_where_it_is() {
         folders: vec!["~/.rustup/toolchains/".into()],
         builds: vec![],
         homes: Default::default(),
+        settings: Default::default(),
     };
     let path = std::env::join_paths([bin.clone(), "/usr/bin".into(), "/bin".into()]).unwrap();
     let here = toolchain.here(&[&home], Some(&path), &[]);
@@ -501,6 +524,7 @@ fn a_program_is_found_where_its_toolchain_installs_it() {
         folders: vec![],
         builds: vec![],
         homes: Default::default(),
+        settings: Default::default(),
     };
     // A `PATH` of an empty folder of its own: a machine's `/usr/bin`
     // may hold the program (a CI runner links its Go there).
@@ -552,4 +576,31 @@ fn a_go_project_keeps_its_scratch_in_its_build_folder() {
         none.builds.is_empty() && none.variables.is_empty(),
         "{none:?}"
     );
+}
+
+/// On macOS a toolchain whose programs are the developer tools' runs them
+/// as `developer_tools` does, so a grant of git alone runs the real git
+/// behind `/usr/bin/git`; elsewhere only the key itself does, and no
+/// grant runs nothing.
+#[test]
+fn a_developer_toolchain_runs_the_developer_tools_on_macos() {
+    use crate::spec::{Commands, Toolchain};
+    let git = Commands {
+        toolchains: Some(vec![Toolchain::Git]),
+        ..Default::default()
+    };
+    assert!(super::developer_tools_on(Some(&git), true));
+    assert!(!super::developer_tools_on(Some(&git), false));
+    let node = Commands {
+        toolchains: Some(vec![Toolchain::Node, Toolchain::Shell]),
+        ..Default::default()
+    };
+    assert!(!super::developer_tools_on(Some(&node), true));
+    let granted = Commands {
+        developer_tools: Some(true),
+        ..Default::default()
+    };
+    assert!(super::developer_tools_on(Some(&granted), true));
+    assert!(super::developer_tools_on(Some(&granted), false));
+    assert!(!super::developer_tools_on(None, true));
 }

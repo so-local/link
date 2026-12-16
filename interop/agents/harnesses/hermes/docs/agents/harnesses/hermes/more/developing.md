@@ -9,7 +9,13 @@ How to build and test `lnk-hermes`, and how it's released and licensed.
 ### Build and test
 
 `lnk-hermes` depends on `link-core` from the core, beside it in the public
-workspace. From its own folder, run `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, then `cargo test --locked`.
+workspace. From its own folder, run:
+
+```sh
+cargo fmt --check
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --locked
+```
 
 ### Release
 

@@ -392,7 +392,11 @@ fn install(modules: &[&str]) -> anyhow::Result<()> {
             add.stdout(stderr);
         }
     }
+    // Its lines and Cargo's are its own: no spinner of the command that
+    // needs the module draws among them.
+    let lent = link_format::hand_over();
     let status = add.status().within("running lnk module add");
+    drop(lent);
     forget();
     let status = status?;
     if !status.success() {

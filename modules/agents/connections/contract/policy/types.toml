@@ -134,8 +134,8 @@ examples = [["1m", "20m", "8h"]]
 
 [groups]
 type = "string"
-description = "Which of the owner's messages in a group an agent answers. `mention`, those that mention it, or answer one of its messages; `never`, none: it talks in direct messages only."
-enum = ["mention", "never"]
+description = "Which of the owner's messages in a group an agent answers. `all`, every one, in every topic, with no mention, where the connection has it (Telegram, while the agent runs); `mention`, those that mention it, or answer one of its messages; `never`, none: it talks in direct messages only. A shared group's members are answered on a mention or a reply whichever it is."
+enum = ["all", "mention", "never"]
 
 [activity]
 type = "string"

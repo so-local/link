@@ -36,7 +36,7 @@ with those tools on.
 
 | Readymade agent | Tools on |
 |---|---|
-| [Start Me](../../../../../../../agents/docs/agents/readymade/start-me.md) | File, Scheduler, and Link MCP |
+| [Link Up](../../../../../../../agents/docs/agents/readymade/link-up.md) | File, Scheduler, and Link MCP |
 | Fitness Coach | File and Scheduler |
 | Personal | File, Scheduler, and Browser, with Link Memory |
 | Vibe Coder | Run, File, Scheduler, Link MCP, and Code |

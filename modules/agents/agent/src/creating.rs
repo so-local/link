@@ -646,6 +646,38 @@ pub(crate) async fn route_default(out: &mut Out, upstream: &str) -> anyhow::Resu
     Ok(())
 }
 
+/// Whether the cloud account `cloud` hosts agents itself, so an agent is
+/// made there by asking it rather than on a box of it.
+pub(crate) fn hosts_agents(cloud: &str) -> bool {
+    link_agent_place::account(cloud)
+        .is_some_and(|account| link_agent::hosted::runs_agents(&account))
+}
+
+/// `lnk agent create <name> --from <agent> --on <box>` or `--cloud <cloud>`:
+/// made here from the agent's archive, as [`new_from`] makes it, then moved
+/// to `to`, as `lnk agent move` moves it, a new box for a cloud with none.
+pub(crate) async fn new_from_then_moved(
+    out: &mut Out,
+    name: &str,
+    from: &str,
+    harness: Option<&str>,
+    starting: &Starting,
+    to: &link_workplace::Target,
+    yes: bool,
+) -> Result<Done, Report> {
+    if starting.foreground {
+        return Err(
+            Report::error(sentence!("An agent on a box runs in the background."))
+                .why(prose!("Leave out --foreground."))
+                .exit(Exit::Usage),
+        );
+    }
+    new_from(out, name, from, harness.map(str::to_string), starting).await?;
+    let done = crate::moving::away::move_to(out, Some(name), to, None, false, yes)?;
+    crate::machine::left_guests()?;
+    Ok(done)
+}
+
 /// `lnk agent create --cloud <cloud>`: made by a cloud account that hosts
 /// agents, with its defaults or from the agent `from` it lists, and billed by
 /// that cloud: made once you say yes (`yes`, `--yes`).

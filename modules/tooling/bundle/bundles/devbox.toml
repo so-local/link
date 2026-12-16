@@ -10,3 +10,6 @@ program = ["lnk", "lnk-box", "lnk-cloud", "lnk-aws", "lnk-gcp", "lnk-secret", "l
 target = ["host", "x86_64-unknown-linux-musl"]
 build = "dev"
 signer = "dev"
+# The readymade agents, packed and sealed beside the programs, which
+# lnk agent create --from reads from the release this bundle names.
+archives = ["agents/readymade"]

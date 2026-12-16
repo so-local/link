@@ -17,7 +17,7 @@ Tools let your agent do more than talk. Each tool is a module that runs outside 
 - [Link Code](code-tool/README.md): Link Code (`lnk-code-tool`) lets an agent ask a project's language servers for diagnostics, definitions, and references, each server in a sandbox
 - [Link Desktop](desktop-tool/README.md): Link Desktop (`lnk-desktop-tool`) gives an agent a virtual desktop of its own, which the agent sees as screenshots and works with the mouse and keys
 - [Link File](file-tool/README.md): Link File (`lnk-file-tool`) lets an agent `read`, `write`, `edit`, `glob`, and `grep` its files, each call in a sandbox of its own
-- [Link MCP](mcp/README.md): Link MCP offers Local Link commands as tools to a client that speaks the Model Context Protocol (MCP)
+- [Link MCP](mcp/README.md): Link MCP gives a client that speaks the Model Context Protocol (MCP) one tool, `lnk`, which runs any Local Link command as the person who started it
 - [Link Memory](memory-tool/README.md): Link Memory (`lnk-memory-tool`) runs locally and lets an agent search, read, and list its folder with no API key
 - [Link Run](run-tool/README.md): Link Run (`lnk-run-tool`) lets an agent run programs in its files folder, each call in a sandbox of its own, and keeps background commands running past the turn
 - [Link Scheduler](scheduler-tool/README.md): Link Scheduler (`lnk-scheduler-tool`) sends an agent messages from someone other than you, now or later

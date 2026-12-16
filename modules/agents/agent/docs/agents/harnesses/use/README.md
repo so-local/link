@@ -66,6 +66,13 @@ chat, so your next message goes on with it on any harness. Each other
 one becomes the Link chat of its name, such as `link:20261020_a1`, the
 same at every switch, which Link Harness's `lnk agent chat list` lists.
 
+#### Chats Found Twice
+
+A later switch can find that chat twice, once in the harness that held
+it and once in the harness that took it in. Both copies come as one
+chat, the version the other went on from left behind, and a version
+that parted from the other comes beside it as `<chat>~<harness>`.
+
 #### Wait Out a Harness's Install
 
 The new harness's install and start, minutes for Hermes, count against
@@ -73,7 +80,9 @@ no deadline: it has five minutes from when it first answers to take the
 conversations in. A try that fails while the harness answers says its
 error as it happens, each error once, and the next try follows a second
 later. A failed or expired transfer refuses messages until a successful
-retry, so a timeout cannot start an empty conversation.
+retry, so a timeout cannot start an empty conversation. The switch then
+ends in an error, though the agent runs on the new harness, and names
+`lnk agent harness set <harness>` to take the conversations in again.
 
 #### Carry Non-Text State
 

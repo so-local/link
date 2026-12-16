@@ -27,8 +27,8 @@ its `rest` part.** [Install](../../../../docs/more/modules/install.md)
 puts `lnk` on this computer, and the first command writes
 `installation.toml`. [`lnk upgrade`](../../../../docs/more/modules/guide.md#upgrade)
 keeps the file and its ID. [`lnk uninstall`](../../../../docs/more/modules/guide.md#uninstall)
-keeps the file too unless you pick `rest`, so installing again is the
-same installation.
+keeps the file only when you keep `rest`, so installing again is then
+the same installation.
 
 ## Settings Owned by Modules
 

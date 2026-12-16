@@ -32,7 +32,7 @@ impl Reply {
         if let Some(why) = failed {
             let said = format!("the model failed: {}", link_format::clean(why));
             if busy(event) {
-                return Err(Overloaded(said).into());
+                return Err(Overloaded::said(Unavailable::Busy, said).into());
             }
             bail!(said);
         }

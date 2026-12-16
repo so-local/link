@@ -190,7 +190,8 @@ fn a_refused_program_is_named_and_learn_finds_it_first() {
         .iter()
         .any(|id| {
             err.contains(&format!(
-                "lnk sandbox: refused {id}: add it to [commands] allow"
+                "lnk sandbox: refused {id}: grant its toolchain, shell \
+                 (--commands.toolchains shell), or add it to [commands] allow"
             ))
         });
     assert!(named, "{err}");
@@ -246,7 +247,7 @@ done; true"#;
     );
     // Its own output (a pipe of this test's) may hold the line; the list
     // after it never does.
-    let listed = out.rsplit_once("\n  It ran").map_or("", |(_, l)| l);
+    let listed = out.rsplit_once("\nIt ran").map_or("", |(_, l)| l);
     assert!(!listed.is_empty() && !listed.contains("forged"), "{out}");
 }
 

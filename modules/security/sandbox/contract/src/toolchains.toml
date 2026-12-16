@@ -31,7 +31,11 @@
 # where it names nothing): rustup's proxy in the account's
 # home runs from the account's `~/.rustup`, though the run has a home of its
 # own. Programs found outside every home (a Rust in /usr/local) find their
-# homes in `HOME`, the first, as they do outside a sandbox.
+# homes in `HOME`, the first, as they do outside a sandbox. Its
+# `settings`, where it has them, are variables set so its programs read
+# none of the owner's own settings files, which a sandbox keeps out: on
+# a Mac, Seatbelt refuses them where Linux leaves them out, and git fails
+# on a refused `~/.gitconfig` though it runs with none.
 
 [shell]
 installs = []
@@ -60,8 +64,14 @@ developer_tools = true
 # their git settings: each of `keys` read from `files` in git's own order,
 # a later file's winning, and each variable it names set to it in the
 # sandboxed program's environment. No credential or other setting is read.
+# Git itself opens neither file (`GIT_CONFIG_GLOBAL` names an empty one):
+# on macOS the sandbox refuses them with EPERM, which git takes for a
+# fatal "unable to access '~/.gitconfig'".
 identity.files = ["$XDG_CONFIG_HOME/git/config", "~/.gitconfig"]
 identity.keys = { "user.name" = ["GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"], "user.email" = ["GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"] }
+# None of `~/.gitconfig` or `$XDG_CONFIG_HOME/git/config`: the identity
+# above is all git takes of them.
+settings = { GIT_CONFIG_GLOBAL = "/dev/null" }
 
 [rust]
 installs = []
@@ -93,6 +103,8 @@ installs = []
 programs = ["node", "npm", "npx", "corepack", "pnpm", "yarn", "bun", "typescript-language-server"]
 folders = []
 builds = [{ folder = "node_modules/", beside = "package.json" }]
+# None of `~/.npmrc`, which can hold a registry's token.
+settings = { NPM_CONFIG_USERCONFIG = "/dev/null" }
 
 [python]
 installs = []

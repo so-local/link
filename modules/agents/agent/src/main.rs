@@ -57,6 +57,8 @@ mod naming;
 #[cfg(test)]
 mod navigation;
 mod permissions;
+#[cfg(unix)]
+mod prompting;
 mod question_mcp;
 mod questions_cli;
 mod read_sources;

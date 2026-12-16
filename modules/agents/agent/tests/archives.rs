@@ -474,17 +474,17 @@ fn the_executive_suite_imports_whole() {
     // for every member, never by the member's own start: said once.
     assert!(!imported.contains("lnk agent start"), "{imported}");
     assert!(
-        imported.contains("  every member  Its model provider's credential (anthropic)\n"),
+        imported.contains("\nevery member  Its model provider's credential (anthropic)\n"),
         "{imported}"
     );
     // The members are one list, in the team's order, lead first.
     assert!(
-        imported.contains("  Members  ceo, coo, cfo, cto, cmo and cdo\n"),
+        imported.contains("\nMembers  ceo, coo, cfo, cto, cmo, and cdo\n"),
         "{imported}"
     );
     // What every member opens is said once, then what each opens beyond
     // it: every grant still named.
-    assert!(imported.contains("    every member  "), "{imported}");
+    assert!(imported.contains("\n  every member  "), "{imported}");
     for grant in [
         "--files.write instructions",
         "--files.write skills",

@@ -1,0 +1,28 @@
+# link-up: the Link agent. Ask it for anything Local Link can do, and it
+# runs the commands itself through Link MCP. Only what differs from
+# Link's defaults, where every tool is off, is set here.
+schema = 1
+
+# It thinks with Claude Haiku 5.5, Anthropic's current Haiku: running
+# Local Link's commands from its manual needs a quick model, not a large one.
+# lnk agent model set changes it.
+[behavior.model]
+default = "anthropic/claude-haiku-5-5"
+
+
+# It keeps what you ask it to as plain files, and writes the skills it
+# gives the agents it makes. It searches no code and shows no diffs,
+# which it has no use for, so every harness runs it.
+[behavior.tool.file]
+enabled = true
+find = false
+diffs = false
+
+# It can remind you and work on a schedule.
+[behavior.tool.scheduler]
+enabled = true
+
+# Link MCP: its one tool, lnk, runs any Local Link command as you,
+# outside its sandbox. Link Up is why it's on here.
+[behavior.tool.mcp]
+enabled = true

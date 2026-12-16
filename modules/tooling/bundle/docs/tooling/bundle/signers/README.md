@@ -72,4 +72,8 @@ does the same for the staging signer.
 Local Link's approved signing secret belongs in the named `link` folder. A
 maintainer whose approved secret is kept under `release` can move that
 folder to `link`. `--signer release` names a custom signer. It does not
-select Local Link's committed signer declaration. Run `mv ~/.lnk/safe/bundles/signers/release ~/.lnk/safe/bundles/signers/link`.
+select Local Link's committed signer declaration.
+
+```sh
+mv ~/.lnk/safe/bundles/signers/release ~/.lnk/safe/bundles/signers/link
+```

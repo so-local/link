@@ -47,4 +47,9 @@ query and selected language. Unknown fragments remain unchanged.
 The docs app tests its actual Next configuration, including nested
 paths, language prefixes, query strings, unrelated routes and shared
 headers. Run its routing tests from the web workspace after changing a
-redirect, then build the sites to validate the configuration. Run `npm run test --workspace @link-web/docs`, then `npm run build`.
+redirect, then build the sites to validate the configuration.
+
+```sh
+npm run test --workspace @link-web/docs
+npm run build
+```

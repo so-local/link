@@ -35,6 +35,15 @@ fn a_teammate_is_sent_a_message() {
         .iter()
         .find(|t| t["name"] == "send")
         .unwrap();
+    // A teammate asked answers in its reply, which goes back by itself,
+    // never with a send of its own that lands in another conversation of
+    // the asker's than the one waiting on it (`lead-asks-a-teammate`).
+    let described = send["description"].as_str().unwrap();
+    assert!(
+        described.contains("answered by your reply in that turn")
+            && described.contains("never send them your answer"),
+        "{described}"
+    );
     let to: Vec<&str> = send["inputSchema"]["properties"]["to"]["enum"]
         .as_array()
         .unwrap()

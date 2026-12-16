@@ -7,3 +7,6 @@ schema = 1
 target = ["host", "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"]
 build = "prod"
 signer = "prod"
+# The readymade agents, packed and sealed beside the programs, which
+# lnk agent create --from reads from the release this bundle names.
+archives = ["agents/readymade"]

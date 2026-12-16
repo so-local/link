@@ -73,7 +73,7 @@ ask_wait = "10m"
 cache = "auto"
 compact_after = "auto"
 documents = true
-groups = "mention"
+groups = "all"
 images = true
 pace = "1s"
 pauses = [
@@ -536,9 +536,9 @@ or left out, each is left out and the agent told so.
 
 #### `groups`
 
-> **Type** one of `mention`, `never` · **Flag** `--connection.<name>.groups`
+> **Type** one of `all`, `mention`, `never` · **Flag** `--connection.<name>.groups`
 
-Which of the owner's messages in a group an agent answers. `mention`, those that mention it, or answer one of its messages; `never`, none: it talks in direct messages only.
+Which of the owner's messages in a group an agent answers. `all`, every one, in every topic, with no mention, where the connection has it (Telegram, while the agent runs); `mention`, those that mention it, or answer one of its messages; `never`, none: it talks in direct messages only. A shared group's members are answered on a mention or a reply whichever it is.
 
 #### `images`
 
@@ -669,9 +669,9 @@ or left out, each is left out and the agent told so.
 
 ### `groups`
 
-> **Type** one of `mention`, `never` · **Flag** `--connections.groups`
+> **Type** one of `all`, `mention`, `never` · **Flag** `--connections.groups`
 
-Which of the owner's messages in a group an agent answers. `mention`, those that mention it, or answer one of its messages; `never`, none: it talks in direct messages only.
+Which of the owner's messages in a group an agent answers. `all`, every one, in every topic, with no mention, where the connection has it (Telegram, while the agent runs); `mention`, those that mention it, or answer one of its messages; `never`, none: it talks in direct messages only. A shared group's members are answered on a mention or a reply whichever it is.
 
 ### `images`
 

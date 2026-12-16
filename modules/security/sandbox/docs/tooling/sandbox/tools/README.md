@@ -247,7 +247,7 @@ says where it asks.
 
 #### Only while someone can answer
 
-A tool's call that nobody but a dialog would see is recorded before showing that dialog and refused at once if no surface is available. Otherwise it waits while a proxy's terminal or its agent's owner chats can answer. Kernel-locked presence records track these routes without holding the interaction transaction lock while the owner considers the request.
+A tool's call that nobody but a dialog would see is recorded before showing that dialog and refused at once if no surface is available. Otherwise it waits while a proxy's terminal, its agent's owner chats, or a turn its agent's owner waits on, such as [`lnk agent chat send`](../../../../../../agents/agent/docs/agents/chat/README.md#talk-to-it-here)'s, can answer. Kernel-locked presence records track these routes without holding the interaction transaction lock while the owner considers the request.
 
 ### What a Sandbox Can't Do to a Question
 

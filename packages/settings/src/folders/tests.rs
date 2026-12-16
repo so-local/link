@@ -47,6 +47,13 @@ fn preparing_a_safe_never_adopts_existing_user_data() {
     assert_eq!(std::fs::read_to_string(home.join("notes")).unwrap(), "mine");
 }
 
+/// The ID in folder `dir`'s marker, if it has one.
+fn marker_id(dir: &Path) -> Option<String> {
+    link_files::layout::read_marker(dir)
+        .unwrap()
+        .map(|marker| marker.id)
+}
+
 fn home(name: &str) -> link_test_kit::TempDir {
     link_test_kit::TempDir::new(name)
 }
@@ -140,14 +147,6 @@ fn a_moved_folder_is_lost_until_pointed_at_then_found_by_its_relative_place() {
         find_in(&home, &home.join(".lnk")).unwrap(),
         Found::Lost(home.join("Link"))
     );
-    // A fresh folder made at the old place isn't the one this machine used.
-    std::fs::create_dir(home.join("Link")).unwrap();
-    assert_eq!(
-        find_in(&home, &home.join(".lnk")).unwrap(),
-        Found::Lost(home.join("Link"))
-    );
-    assert!(point_in(&home, &home.join(".lnk"), &home.join("Link")).is_err());
-    std::fs::remove_dir(home.join("Link")).unwrap();
     point_in(&home, &home.join(".lnk"), &home.join("Documents/Link")).unwrap();
     let map = std::fs::read_to_string(home.join(".lnk/safe/link/map.toml")).unwrap();
     assert!(map.contains("link = \"Documents/Link\""), "{map}");
@@ -169,10 +168,72 @@ fn a_new_folder_replaces_a_lost_one_but_never_what_is_there() {
         find_in(&home, &home.join(".lnk")).unwrap(),
         Found::Lost(_)
     ));
+    // An empty folder at the default place is nothing of anyone's.
+    std::fs::create_dir(home.join("Link")).unwrap();
     make_new_in(&home, &home.join(".lnk")).unwrap();
     assert_eq!(
         find_in(&home, &home.join(".lnk")).unwrap(),
         Found::Here(home.join("Link"))
+    );
+}
+
+/// After an uninstall kept `~/.lnk` and `~/Link` was emptied, every
+/// command said the folder had moved. An
+/// emptied Link folder where the machine expects it is marked again,
+/// with no question, and the machine remembers the new mark.
+#[test]
+fn an_emptied_link_folder_is_marked_again_without_asking() {
+    let home = home("emptied");
+    let hidden = home.join(".lnk");
+    std::fs::create_dir(home.join("Link")).unwrap();
+    need_in(&home, &hidden).unwrap();
+    std::fs::remove_dir_all(home.join("Link/Safe")).unwrap();
+    assert_eq!(
+        inspect_in(&home, &hidden).unwrap(),
+        Found::Here(home.join("Link"))
+    );
+    assert_eq!(need_in(&home, &hidden).unwrap(), home.join("Link"));
+    assert_eq!(
+        Settings::load_in(&home, &hidden).unwrap().id,
+        marker_id(&home.join("Link"))
+    );
+}
+
+/// A person who answers where their folder went names it: Link takes
+/// the folder they name, marked or not, and is found there after.
+#[test]
+fn pointing_at_an_unmarked_folder_makes_it_the_link_folder() {
+    let home = home("adopt");
+    let hidden = home.join(".lnk");
+    std::fs::create_dir(home.join("Link")).unwrap();
+    need_in(&home, &hidden).unwrap();
+    std::fs::remove_dir_all(home.join("Link")).unwrap();
+    std::fs::create_dir_all(home.join("Work/Link")).unwrap();
+    std::fs::write(home.join("Work/Link/notes.txt"), "mine").unwrap();
+    point_in(&home, &hidden, &home.join("Work/Link")).unwrap();
+    assert_eq!(
+        find_in(&home, &hidden).unwrap(),
+        Found::Here(home.join("Work/Link"))
+    );
+    assert_eq!(
+        std::fs::read_to_string(home.join("Work/Link/notes.txt")).unwrap(),
+        "mine"
+    );
+}
+
+/// A marker Link can't read is that reason, never a folder that moved.
+#[test]
+fn an_unreadable_marker_says_why_rather_than_that_the_folder_moved() {
+    let home = home("garbled");
+    let hidden = home.join(".lnk");
+    std::fs::create_dir(home.join("Link")).unwrap();
+    need_in(&home, &hidden).unwrap();
+    let marker = Home::Marker.at(&home.join("Link"));
+    link_files::write_private(&marker, b"not a marker").unwrap();
+    let err = inspect_in(&home, &hidden).unwrap_err();
+    assert!(
+        format!("{err:#}").contains("folder.toml"),
+        "the error doesn't name the marker: {err:#}"
     );
 }
 

@@ -455,7 +455,7 @@ fn it_writes_only_where_it_may_and_never_through_a_link() {
         (
             "write",
             json!({"file_path": "/etc/escaped.txt", "content": "x"}),
-            "isn't a path in your files folder",
+            "lnk agent permission add --files.write /etc",
         ),
         (
             "edit",

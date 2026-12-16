@@ -233,7 +233,16 @@ fn code_starts_the_servers_its_commands_allow_and_this_machine_has() {
     let (usable, unavailable) = code_servers(&servers, &allow, sandbox_file::PATH);
     assert_eq!(usable.keys().collect::<Vec<_>>(), ["shell"]);
     assert_eq!(unavailable["missing"], "this machine doesn't have it");
-    assert!(unavailable["refused"].contains("[commands] doesn't allow it"));
+    assert!(unavailable["refused"].contains("--commands.toolchains shell"));
+    // A toolchain's own server names the owner's grant, as the run tool
+    // names it for the toolchain's other programs.
+    let go = BTreeMap::from([("go".to_string(), server("gopls"))]);
+    let (_, unavailable) = code_servers(&go, &[], sandbox_file::PATH);
+    assert_eq!(
+        unavailable["go"],
+        "the go toolchain isn't granted: your owner grants it with lnk agent permission add \
+         --commands.toolchains go"
+    );
     assert!(!unavailable.contains_key("off"));
     let allow = ["sh", "cat"].map(String::from);
     let (usable, unavailable) = code_servers(&servers, &allow, sandbox_file::PATH);

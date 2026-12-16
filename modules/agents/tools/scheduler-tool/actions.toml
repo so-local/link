@@ -168,7 +168,7 @@ recurring = { type = "boolean", x-link-asks = true, description = "true (the def
 answer = { type = "string", x-link-fill = "answers", description = "Where your answer goes: here for this chat, nowhere to keep it private, cli for your owner's command line, or a connected service's name, for your owner's direct chat there. nowhere, with a prompt that messages your owner with agent__send when there's news, is a check that speaks only then." }
 
 [actions."scheduler-tool.scheduler-tool.send"]
-description = "Send a message to a teammate now, or to every one of a team ('to' the team's name). It lands in your conversation with them, and the call waits for each answer and gives it to you, so answer with it in this turn, never by promising to pass it on later. An answer later than the call waits comes back here as a message from them."
+description = "Send a message to a teammate now, or to every one of a team ('to' the team's name). It lands in your conversation with them, and the call waits for each answer and gives it to you, so answer with it in this turn, never by promising to pass it on later. An answer later than the call waits comes back here as a message from them. A teammate's message to you is answered by your reply in that turn, which goes back to them by itself: never send them your answer."
 surfaces = ["tool"]
 output = "core.mcp"
 

@@ -56,6 +56,12 @@ pub struct Declared {
     /// downloaded there build in the sandbox.
     #[serde(default)]
     pub homes: BTreeMap<String, Home>,
+    /// Variables that point its programs at none of the owner's own
+    /// settings files, each with its value (`GIT_CONFIG_GLOBAL =
+    /// "/dev/null"`): a sandbox keeps those files out, and a program told
+    /// nothing fails on one it can't read where a Mac's Seatbelt refuses it.
+    #[serde(default)]
+    pub settings: BTreeMap<String, String>,
 }
 
 /// A folder a toolchain's programs find their own home by, and what of
@@ -208,10 +214,49 @@ pub fn all() -> &'static BTreeMap<Toolchain, Declared> {
 
 /// What `toolchain` runs: `toolchains.toml` has a table for each one, as
 /// a test here proves.
+/// The toolchain whose programs include `program`, by its name on
+/// `PATH` (`python3`), and that toolchain's word (`python`): the first
+/// in the order they're declared, `shell` last, since its everyday
+/// programs are the fallback of every other.
+pub fn providing(program: &str) -> Option<(Toolchain, &'static str)> {
+    use link_actions::value::Words;
+    let mut found: Vec<(Toolchain, &'static str)> = Toolchain::WORDS
+        .iter()
+        .filter(|(toolchain, _)| named(*toolchain).programs.iter().any(|p| p == program))
+        .copied()
+        .collect();
+    found.sort_by_key(|(toolchain, _)| *toolchain == Toolchain::Shell);
+    found.into_iter().next()
+}
+
 pub fn named(toolchain: Toolchain) -> &'static Declared {
     all()
         .get(&toolchain)
         .expect("toolchains.toml declares what every toolchain runs")
+}
+
+/// Whether `commands` runs the developer tools here: its own
+/// `developer_tools`, or on macOS a toolchain whose programs there are
+/// theirs (`/usr/bin/git`, `python3` and `cc` run them). Every sandbox
+/// that grants `[commands]` asks this one question, so a toolchain's grant
+/// means the same wherever it's given.
+pub fn developer_tools(commands: Option<&crate::spec::Commands>) -> bool {
+    developer_tools_on(commands, cfg!(target_os = "macos"))
+}
+
+/// [`developer_tools`], on macOS when `macos`.
+fn developer_tools_on(commands: Option<&crate::spec::Commands>, macos: bool) -> bool {
+    let Some(commands) = commands else {
+        return false;
+    };
+    commands.developer_tools == Some(true)
+        || macos
+            && commands
+                .toolchains
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .any(|name| named(*name).developer_tools)
 }
 
 /// What a toolchain lets run on this machine: each of its programs found
@@ -232,8 +277,9 @@ pub struct Here {
     /// own name, and its toolchains in `~/.rustup/toolchains`.
     pub read: Vec<PathBuf>,
     /// Its [`Declared::identity`]'s variables, each set to the owner's
-    /// setting it names, and its [`Declared::homes`]' variables, each set
-    /// to its folder in the home its programs were found in.
+    /// setting it names, its [`Declared::homes`]' variables, each set to
+    /// its folder in the home its programs were found in, and its
+    /// [`Declared::settings`].
     pub values: BTreeMap<String, String>,
 }
 
@@ -415,6 +461,7 @@ impl Declared {
             .map_or_else(BTreeMap::new, |identity| {
                 identity.values(home, std::env::var_os("XDG_CONFIG_HOME").as_deref())
             });
+        values.extend(self.settings.clone());
         for (name, declared) in &self.homes {
             let Some(rest) = declared.folder.strip_prefix("~/") else {
                 continue;

@@ -250,7 +250,7 @@ mod tests {
             rows,
             [
                 ("Lead".into(), "ceo".into()),
-                ("Running".into(), "ceo, coo and cfo".into())
+                ("Running".into(), "ceo, coo, and cfo".into())
             ]
         );
         let success = done.success.as_ref().unwrap();
@@ -304,7 +304,7 @@ mod tests {
         assert_eq!(said.len(), 1);
         assert_eq!(
             said[0].to_string(),
-            "ceo, coo and cmo start without tool web, which isn't on this machine, and lnk \
+            "ceo, coo, and cmo start without tool web, which isn't on this machine, and lnk \
              agent tool add web --agent <name> adds it."
         );
     }

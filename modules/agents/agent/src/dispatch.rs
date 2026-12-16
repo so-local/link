@@ -305,6 +305,18 @@ pub(crate) async fn try_main(
                     .exit(Exit::Usage));
                 }
                 let from = args.from.as_deref();
+                // A cloud that doesn't host agents gets a box of its own,
+                // which the agent made here moves to.
+                if let Some(from) = from.filter(|_| !crate::creating::hosts_agents(cloud)) {
+                    let to = link_workplace::Target::Cloud {
+                        cloud: cloud.clone(),
+                        zone: None,
+                    };
+                    return crate::creating::new_from_then_moved(
+                        out, name, from, harness, &starting, &to, args.yes,
+                    )
+                    .await;
+                }
                 return crate::creating::new_hosted(
                     out, cloud, name, from, harness, &starting, args.yes,
                 );
@@ -313,30 +325,15 @@ pub(crate) async fn try_main(
                 Some(link_workplace::Target::On(machine)) => Some(machine.as_str()),
                 _ => None,
             };
-            // An agent to start from is, here, its archive from Local
-            // Link's release, imported. Elsewhere it's made here and moved.
+            // An agent to start from is its archive from Local Link's
+            // release, imported here, then moved where `--on` says.
             if let Some(from) = &args.from {
                 if let Some(on) = on {
-                    return Err(Report::error(sentence!(
-                        "An agent made from another is made here, then moved."
-                    ))
-                    .exit(Exit::Usage)
-                    .next(
-                        cmd!(
-                            "lnk agent create {} --from {}",
-                            Name::new("agent", name),
-                            from
-                        ),
-                        "make it here",
+                    let to = link_workplace::Target::On(on.to_string());
+                    return crate::creating::new_from_then_moved(
+                        out, name, from, harness, &starting, &to, args.yes,
                     )
-                    .next(
-                        cmd!(
-                            "lnk agent move --agent {} --on {}",
-                            Name::new("agent", name),
-                            on
-                        ),
-                        "then move it",
-                    ));
+                    .await;
                 }
                 return crate::creating::new_from(
                     out,
@@ -557,7 +554,7 @@ pub(crate) async fn try_main(
             .next(cmd!("lnk agent start --agent <name>"), "start one of them")
             .next(cmd!("lnk agent start --all"), "start every one"));
         }
-        // The first start on a machine with no agent creates Start Me
+        // The first start on a machine with no agent creates Link Up
         // from the archive carried in, then starts it.
         Command::AgentStart(_)
             if named.is_none() && settings::names()?.is_empty() && settings::away()?.is_empty() =>

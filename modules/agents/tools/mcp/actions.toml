@@ -4,12 +4,24 @@ schema = 1
 serve = { description = "Answer a client over a protocol until it stops", effect = "insert" }
 
 [actions."mcp.mcp.serve"]
-description = "Serve Link's declared command tools over the Model Context Protocol on stdio"
+description = "Serve one tool, `lnk`, which runs any Local Link command as you, over the Model Context Protocol on stdio"
 role = "primary"
 docs = "/agents/tools/mcp#where-link-mcp-works"
 default = true
-output = "served"
+output = "core.mcp"
 
-[actions."mcp.mcp.serve".args]
-agent = { type = "string", description = "Bind agent commands to this agent, hiding the selector from model inputs; `lnk agent` passes it when it registers the tool", x-link-cli = { hidden = true } }
-read-calls = { type = "boolean", description = "Print the names of read-only calls for sandbox tool registration, without serving" }
+# The one call a model makes, as `serve` offers it (`tools/list`). Keep
+# it to a few lines: the model learns each command from `man` and
+# `--help`, by running them, never from this description.
+[actions."mcp.mcp.run"]
+description = "Run a Local Link command as the owner, outside the sandbox: `command` is what follows `lnk` on a command line, such as `agent list` or `agent create gardener --from vibe-coder`. Start with `man` or `--help`. Give a command's standard input, such as a secret's value, in `stdin`."
+surfaces = ["tool"]
+output = "core.mcp"
+
+[actions."mcp.mcp.run".tool]
+name = "lnk"
+open-world = true
+
+[actions."mcp.mcp.run".args]
+command = { type = "string", description = "The command line after `lnk`, split as a shell splits words, with no shell", required = true, x-link-summary = 1 }
+stdin = { type = "string", description = "What the command reads on its standard input, if anything" }

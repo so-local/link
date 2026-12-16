@@ -7,7 +7,12 @@ durable-job and conversation-scope choices behind these mechanisms.
 
 ## Build and test
 
-From the repository root, run `cargo build -p link-scheduler-tool`, then `cargo test -p link-scheduler-tool`.
+From the repository root, run:
+
+```sh
+cargo build -p link-scheduler-tool
+cargo test -p link-scheduler-tool
+```
 
 ## Its two programs
 

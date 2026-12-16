@@ -95,8 +95,13 @@ impl World {
         }
     }
 
-    #[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
     fn lnk(&self, args: &[&str]) -> Output {
+        self.lnk_keyed(args, true)
+    }
+
+    /// [`World::lnk`], with Anthropic's variable set or not.
+    #[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
+    fn lnk_keyed(&self, args: &[&str], variable: bool) -> Output {
         let mut command = Command::new(env!("CARGO_BIN_EXE_lnk-agent"));
         command
             .args(args)
@@ -108,22 +113,28 @@ impl World {
             )
             .env("PATH", format!("{}:/usr/bin:/bin", self.bin.display()))
             .env("LNK_EXE", &self.core)
-            .env("ANTHROPIC_API_KEY", "sk-ant-test-key")
             .env("LNK_TELEGRAM_API", "http://127.0.0.1:9")
             .stdin(Stdio::null());
+        if variable {
+            command.env("ANTHROPIC_API_KEY", "sk-ant-test-key");
+        }
         command.output().unwrap()
     }
 
     /// `lnk agent <args>` for starting agent `name`, in the foreground,
     /// in its default files folder, sandboxed if the sandbox can run here.
     fn start(&self, name: &str, args: &[&str]) -> Output {
+        self.start_keyed(name, args, true)
+    }
+
+    fn start_keyed(&self, name: &str, args: &[&str], variable: bool) -> Output {
         let files = self.agent(name).join("home").display().to_string();
         let mut args = args.to_vec();
         args.extend(["--foreground", "--run.files", &files]);
         if !self.sandboxed {
             args.push("--no-sandbox");
         }
-        self.lnk(&args)
+        self.lnk_keyed(&args, variable)
     }
 
     fn agent(&self, name: &str) -> PathBuf {
@@ -201,8 +212,8 @@ fn read(path: &Path) -> String {
 }
 
 /// Without a terminal to ask in, a first start takes the folder it would
-/// offer, and says which. Given Link MCP, it registers the tool with
-/// its reads allowed.
+/// offer, and says which. Given Link MCP, it registers the tool asking
+/// nothing.
 #[test]
 fn a_first_start_without_a_terminal_takes_the_default_folder() {
     let world = World::new("no-folder");
@@ -229,7 +240,7 @@ fn a_first_start_without_a_terminal_takes_the_default_folder() {
     // Its tools, not asked: what adds them said, once.
     assert!(
         said.contains(
-            "Your agent can also have memory, web, browser and desktop, and lnk agent tool add <tool> adds one."
+            "Your agent can also have memory, web, browser, and desktop, and lnk agent tool add <tool> adds one."
         ),
         "{said}"
     );
@@ -258,7 +269,7 @@ fn a_first_start_without_a_terminal_takes_the_default_folder() {
                 .is_some_and(|name| name.starts_with("mcp-"))
         })
         .expect("an agent given Link MCP has it");
-    assert_eq!(mcp["ask"], "all");
+    assert_eq!(mcp["ask"], "none");
     assert!(
         mcp["argv"]
             .as_array()
@@ -267,16 +278,8 @@ fn a_first_start_without_a_terminal_takes_the_default_folder() {
             .unwrap()
             .as_str()
             .unwrap()
-            .starts_with("agent:")
+            .ends_with("lnk-mcp")
     );
-    let allow = mcp["allow"].as_array().unwrap();
-    assert!(
-        allow.contains(&serde_json::json!("manual__show")),
-        "{allow:?}"
-    );
-    assert!(allow.contains(&serde_json::json!("agent__tool__list")));
-    assert!(!allow.contains(&serde_json::json!("box__start")));
-    assert!(!allow.contains(&serde_json::json!("box__stop")));
     let context = world.lnk(&["tool", "list", "--json"]);
     assert!(
         context.status.success(),
@@ -284,14 +287,14 @@ fn a_first_start_without_a_terminal_takes_the_default_folder() {
         String::from_utf8_lossy(&context.stderr)
     );
     let context: serde_json::Value = serde_json::from_slice(&context.stdout).unwrap();
-    // Listed by the reads its grant opens, never as an empty grant.
+    // Listed by its one call.
     let listed = context["namespaces"]
         .as_array()
         .unwrap()
         .iter()
         .find(|namespace| namespace["name"] == "mcp")
         .unwrap_or_else(|| panic!("{context}"));
-    assert_eq!(listed["actions"], mcp["allow"], "{context}");
+    assert_eq!(listed["actions"], serde_json::json!(["lnk"]), "{context}");
 }
 
 /// A new agent saves Link's behavior, written out, beside its setup,
@@ -461,7 +464,7 @@ fn two_agents_on_one_machine_stay_apart() {
     let text = ok(&world.lnk(&["list"]));
     assert!(
         text.lines()
-            .any(|l| l.starts_with("  moltbot-2  fake") && l.contains("stopped")),
+            .any(|l| l.starts_with("moltbot-2  fake") && l.contains("stopped")),
         "{text}"
     );
 

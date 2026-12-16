@@ -41,6 +41,13 @@ pub const RULES: &[Rule] = &[
               Tools' alone, so the page never shows lnk agent tool list",
         check: Check::Whole(tool_quickstart),
     },
+    Rule {
+        id: "tool-context",
+        scope: Scope::Site,
+        fix: "a tool's calls offer a model more than its limit, which rides in every conversation: \
+              shorten their descriptions, and teach the rest through the manual and --help",
+        check: Check::Whole(tool_context),
+    },
 ];
 
 /// What lists an agent's tools, which only Manage Tools shows.
@@ -357,6 +364,53 @@ fn opening_links(text: &str, page: &Path, target: &Path) -> bool {
     })
 }
 
+/// Each tool module whose calls, as a model is offered them, hold more
+/// bytes of JSON than `tool-context` allows: their names, descriptions
+/// and input schemas, which ride in every conversation that has the tool.
+fn tool_context(tree: &Tree) -> Vec<Finding> {
+    if !tree.root.join("Cargo.toml").is_file() {
+        return Vec::new();
+    }
+    let catalog = match catalog(&tree.root) {
+        Ok(catalog) => catalog,
+        Err(error) => return vec![fail(format!("the modules can't be read: {error:#}"))],
+    };
+    let most = tree.limits.of("tool-context");
+    let mut found = Vec::new();
+    for module in catalog
+        .modules()
+        .filter(|m| m.directory.starts_with(&tree.root))
+    {
+        let id = &module.identity.id;
+        match offered_bytes(&catalog, module) {
+            Ok(bytes) if bytes > most => found.push(fail(format!(
+                "{id}: its calls offer a model {bytes} bytes, over {most}"
+            ))),
+            Ok(_) => {}
+            Err(error) => found.push(fail(format!("{id}: {error:#}"))),
+        }
+    }
+    found
+}
+
+/// The bytes of JSON `module`'s calls offer a model: each call's name,
+/// description and input schema, as compact JSON. A module with no call
+/// of its own offers none.
+pub fn offered_bytes(catalog: &Catalog, module: &link_actions::Module) -> anyhow::Result<usize> {
+    if !module.actions.values().any(|action| action.tool.is_some()) {
+        return Ok(0);
+    }
+    let template = link_actions_surfaces::tools::template(catalog, &module.identity.id)?;
+    template.tools.iter().try_fold(0, |sum, tool| {
+        let offered = serde_json::json!({
+            "name": tool.name,
+            "description": tool.description,
+            "inputSchema": tool.input_schema,
+        });
+        Ok(sum + serde_json::to_string(&offered)?.len())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -475,5 +529,17 @@ mod tests {
                      <!-- tool:b -->\n## B\n\nB.\n";
         assert_eq!(super::outline_problems(early, &subjects).len(), 1);
         assert!(!super::read_outline().subjects.is_empty());
+    }
+
+    /// Every tool offers a model some definitions, and Link MCP's one
+    /// call stays a small part of the limit.
+    #[test]
+    fn each_tool_offers_its_calls_and_link_mcp_offers_few_bytes() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let catalog = super::catalog(&root).unwrap();
+        let bytes = |id: &str| super::offered_bytes(&catalog, catalog.module(id).unwrap()).unwrap();
+        assert!(bytes("run-tool") > 0);
+        let mcp = bytes("mcp");
+        assert!(mcp > 0 && mcp < 1024, "{mcp}");
     }
 }

@@ -4,7 +4,7 @@ use crate::event::{self, Event, Kind, Media, Part};
 use crate::event::{Call, Tokens};
 #[cfg(test)]
 use crate::tools::Tool;
-pub use client::{Overloaded, TooLong, Unreached, asked_to_end};
+pub use client::{Overloaded, TooLong, Unreached, asked_to_end, said};
 use link_harness_contract::harness::Model;
 use link_model_contract::chat::client;
 pub use link_model_contract::chat::{

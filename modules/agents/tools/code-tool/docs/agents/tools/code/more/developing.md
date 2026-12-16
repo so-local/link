@@ -7,7 +7,12 @@ Code](../README.md).
 
 ## Build and test
 
-From the repository root, run `cargo build -p link-code-tool`, then `cargo test -p link-code-tool`.
+From the repository root, run:
+
+```sh
+cargo build -p link-code-tool
+cargo test -p link-code-tool
+```
 
 ## How it's put together
 

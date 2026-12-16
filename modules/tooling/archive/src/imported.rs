@@ -9,11 +9,6 @@ use link_format::{
     Command, Done, Fields, Note, Out, Section, Sentence, Table, Value, phrase, sentence,
 };
 
-/// A command another program wrote, word by word.
-fn command_of(text: &str) -> Command {
-    Command::typed(text.split_whitespace().map(str::to_string))
-}
-
 /// Writes what `imported` says to `out`, and the result it ends on.
 pub fn show(out: &mut Out, imported: &Imported) -> Done {
     let things = &imported.things;
@@ -56,7 +51,13 @@ pub fn show(out: &mut Out, imported: &Imported) -> Done {
                 true => phrase!("start it, asking what it needs"),
                 false => phrase!("start it"),
             };
-            done.next.push(command_of(&thing.next), why);
+            done.next.push(Command::written(&thing.next), why);
+            // And it moves to a cloud by its own command, its members
+            // with it.
+            if let Some(moves) = &thing.moves {
+                done.next
+                    .push(Command::written(moves), phrase!("move it to a cloud"));
+            }
         }
     }
     // One thing's grants are taken back by its own command; several
@@ -66,7 +67,7 @@ pub fn show(out: &mut Out, imported: &Imported) -> Done {
         && let Some(take_back) = &thing.take_back
     {
         done.next.push(
-            command_of(take_back).and("<flag>"),
+            Command::written(take_back).and("<flag>"),
             phrase!("take back what it opens"),
         );
     }

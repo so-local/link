@@ -18,7 +18,7 @@ pub fn adapter(kind: &str) -> anyhow::Result<PathBuf> {
 /// No adapter for `kind`: a refusal, since a person most often gave an
 /// account's name where a kind goes, and its next step connects an
 /// account of a kind Link has under that name.
-fn unknown_kind(kind: &str) -> anyhow::Error {
+pub fn unknown_kind(kind: &str) -> anyhow::Error {
     let known: Vec<_> = KNOWN.iter().map(|(k, _)| *k).collect();
     let first = known.first().copied().unwrap_or("gcp");
     link_format::refused(anyhow::anyhow!(

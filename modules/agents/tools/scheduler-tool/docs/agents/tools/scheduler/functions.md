@@ -264,7 +264,7 @@ It is always offered. It only reads (`readOnlyHint` true). It stays on the machi
 
 ## `send`
 
-Send a message to a teammate now, or to every one of a team ('to' the team's name). It lands in your conversation with them, and the call waits for each answer and gives it to you, so answer with it in this turn, never by promising to pass it on later. An answer later than the call waits comes back here as a message from them.
+Send a message to a teammate now, or to every one of a team ('to' the team's name). It lands in your conversation with them, and the call waits for each answer and gives it to you, so answer with it in this turn, never by promising to pass it on later. An answer later than the call waits comes back here as a message from them. A teammate's message to you is answered by your reply in that turn, which goes back to them by itself: never send them your answer.
 
 It is offered only while the program says `team`. It changes state (`readOnlyHint` false), only adds (`destructiveHint` false), and changes more each time it's called (`idempotentHint` false). It stays on the machine (`openWorldHint` false). Its call's title shows `to`. It takes `message`, string, required: The message, whole: they see nothing else of this conversation. It takes `to`, string, its choices the program's `{teammates}`, required: A teammate's name, or your team's for all of them.
 
@@ -272,7 +272,7 @@ It is offered only while the program says `team`. It changes state (`readOnlyHin
 ```json
 {
   "name": "send",
-  "description": "Send a message to a teammate now, or to every one of a team ('to' the team's name). It lands in your conversation with them, and the call waits for each answer and gives it to you, so answer with it in this turn, never by promising to pass it on later. An answer later than the call waits comes back here as a message from them.",
+  "description": "Send a message to a teammate now, or to every one of a team ('to' the team's name). It lands in your conversation with them, and the call waits for each answer and gives it to you, so answer with it in this turn, never by promising to pass it on later. An answer later than the call waits comes back here as a message from them. A teammate's message to you is answered by your reply in that turn, which goes back to them by itself: never send them your answer.",
   "inputSchema": {
     "additionalProperties": false,
     "properties": {

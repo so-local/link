@@ -166,7 +166,15 @@ async fn start_ollama_with(
             .args(["is-enabled", "--quiet", "ollama"])
             .status()
             .is_ok_and(|s| s.success());
-        if service {
+        // A service already running, as Ollama's installer leaves it, is
+        // only awaited: starting it again asks for an authorization a
+        // machine with no one at its terminal refuses.
+        let active = service
+            && link_secretive::process::command(controller)
+                .args(["is-active", "--quiet", "ollama"])
+                .status()
+                .is_ok_and(|s| s.success());
+        if service && !active {
             // Keep systemctl's normal authorization and terminal interaction.
             // A refusal must not fall back to a competing unmanaged server.
             if !link_secretive::process::command(controller)
@@ -176,7 +184,7 @@ async fn start_ollama_with(
             {
                 return false;
             }
-        } else {
+        } else if !service {
             let mut command = link_secretive::process::command(installed);
             command
                 .arg("serve")
@@ -647,6 +655,7 @@ mod tests {
                 "printf '%s\\n' \"$*\" >>\"$dir/calls\"\n",
                 "case \"$1\" in\n",
                 "is-enabled) test ! -f \"$dir/manual-only\";;\n",
+                "is-active) test -f \"$dir/active\";;\n",
                 "start) test ! -f \"$dir/deny\" || exit 1; touch \"$dir/started\";;\n",
                 "*) exit 2;;\nesac\n",
             ),
@@ -689,7 +698,7 @@ mod tests {
         );
         assert_eq!(
             std::fs::read_to_string(dir.join("calls")).unwrap(),
-            "is-enabled --quiet ollama\nstart ollama\n"
+            "is-enabled --quiet ollama\nis-active --quiet ollama\nstart ollama\n"
         );
         assert!(attempts.load(Ordering::SeqCst) >= 3);
         assert!(!dir.join("manual").exists());
@@ -706,8 +715,23 @@ mod tests {
         assert!(!dir.join("manual").exists());
         assert_eq!(
             std::fs::read_to_string(dir.join("calls")).unwrap(),
-            "is-enabled --quiet ollama\nstart ollama\n"
+            "is-enabled --quiet ollama\nis-active --quiet ollama\nstart ollama\n"
         );
+
+        // A service already active, as Ollama's installer leaves it, is
+        // awaited, never started again: a start a machine with no one at
+        // its terminal would refuse.
+        std::fs::write(dir.join("active"), "").unwrap();
+        std::fs::remove_file(dir.join("calls")).unwrap();
+        assert!(
+            start_ollama_with(&installed, &controller, &endpoint, Duration::from_secs(3)).await
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("calls")).unwrap(),
+            "is-enabled --quiet ollama\nis-active --quiet ollama\n"
+        );
+        assert!(!dir.join("manual").exists());
+        std::fs::remove_file(dir.join("active")).unwrap();
 
         // A manual installation still launches its own serve command.
         std::fs::remove_file(dir.join("deny")).unwrap();
