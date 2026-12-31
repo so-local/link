@@ -49,13 +49,12 @@ inherited, for as long as it lives.
 
 ### Inherited Signals
 
-A shell without job control, such as a script's, starts each job it puts
-in the background with Ctrl-C (SIGINT) and SIGQUIT ignored, and every
-program a test starts would inherit that and never end on the Ctrl-C a
-test sends. `env::command` gives each child both back at their default
-action, as it gives the child nothing else of how the run was started,
-so a test behaves the same whoever started the run. A test that wants a
-child started ignoring Ctrl-C sets that after it.
+A run under `nohup` ignores a hang-up (SIGHUP), and a job a script puts in
+the background ignores Ctrl-C (SIGINT) and SIGQUIT. Every program a test
+starts would inherit that and never end on the signal a test sends.
+`env::command` gives each child all three back at their default action, so
+a test behaves the same whoever started the run. A test that wants a child
+started ignoring one sets that after it.
 
 ### System Programs
 

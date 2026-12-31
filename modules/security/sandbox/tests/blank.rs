@@ -323,8 +323,10 @@ fn a_blank_sandbox_reaches_nothing_but_its_proxys_folder() {
         }
         open
     };
-    let machine = TcpListener::bind("127.0.0.1:0").unwrap();
-    let machine_port = machine.local_addr().unwrap().port();
+    // Held, never the system's to pick: it can pick the proxy's own.
+    let held = link_test_kit::HeldNumber::port();
+    let machine_port = held.port_number();
+    let _machine = TcpListener::bind(("127.0.0.1", machine_port)).unwrap();
     for as_nobody in [false, true] {
         if as_nobody && !nobody {
             continue;

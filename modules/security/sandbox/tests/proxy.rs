@@ -69,10 +69,11 @@ fn a_proxied_sandbox_reaches_nothing_but_its_proxy_and_its_ports() {
     let held = free_port();
     let port = held.number() as u16;
     // A server on this machine it must not reach, and a "model" it may.
-    // The model's port is opened into the sandbox, so it comes from the
-    // held range, never the system's, which holds the proxy's own port.
-    let host = TcpListener::bind("127.0.0.1:0").unwrap();
-    let host_port = host.local_addr().unwrap().port();
+    // Both are tried in the sandbox, so they come from the held range,
+    // never the system's, which holds the proxy's own port.
+    let host_held = free_port();
+    let host_port = host_held.number() as u16;
+    let _host = TcpListener::bind(("127.0.0.1", host_port)).unwrap();
     let model_held = free_port();
     let model = TcpListener::bind(("127.0.0.1", model_held.number() as u16)).unwrap();
     let model_port = model.local_addr().unwrap().port();

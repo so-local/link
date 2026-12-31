@@ -100,30 +100,33 @@ pub fn clean<'a>(command: &'a mut Command, home: &Path) -> &'a mut Command {
     command.envs(crate::keychain::isolated(home))
 }
 
-/// Gives this process Ctrl-C (SIGINT) and SIGQUIT their default action,
-/// for a test whose own code starts a child that is sent Ctrl-C, or whose
-/// fake traps it, as a shell without job control starts each job it puts
-/// in the background with both ignored and a child inherits that. Call it
-/// before the child starts; a test that wants one ignored sets it after.
+/// Gives this process a hang-up (SIGHUP), Ctrl-C (SIGINT) and SIGQUIT
+/// their default action, for a test whose own code starts a child that is
+/// sent one, or whose fake traps it: a run under `nohup`, or in a shell's
+/// background, ignores some and a child inherits that. Call it before the
+/// child starts; a test that wants one ignored sets it after.
 pub fn own_stops_default() {
     #[cfg(unix)]
-    // SAFETY: signal is async-signal-safe and sets only these two.
+    // SAFETY: signal is async-signal-safe and sets only these three.
     unsafe {
+        libc::signal(libc::SIGHUP, libc::SIG_DFL);
         libc::signal(libc::SIGINT, libc::SIG_DFL);
         libc::signal(libc::SIGQUIT, libc::SIG_DFL);
     }
 }
 
-/// Gives the child Ctrl-C (SIGINT) and SIGQUIT their default action, as
-/// it gets nothing else of how the test was started: a shell without job
-/// control starts each job it puts in the background with both ignored,
-/// and a child inheriting that never ends on the Ctrl-C a test sends. A
-/// test that wants a child started ignoring one sets it after this.
+/// Gives the child a hang-up (SIGHUP), Ctrl-C (SIGINT) and SIGQUIT their
+/// default action, as it gets nothing else of how the test was started:
+/// `nohup` ignores the first, a shell without job control starts each job
+/// it puts in the background with the others ignored, and a child
+/// inheriting that never ends on what a test sends. A test that wants a
+/// child started ignoring one sets it after this.
 fn default_stops(command: &mut Command) {
     #[cfg(unix)]
     // SAFETY: signal is async-signal-safe, as pre_exec needs.
     unsafe {
         std::os::unix::process::CommandExt::pre_exec(command, || {
+            libc::signal(libc::SIGHUP, libc::SIG_DFL);
             libc::signal(libc::SIGINT, libc::SIG_DFL);
             libc::signal(libc::SIGQUIT, libc::SIG_DFL);
             Ok(())
@@ -136,14 +139,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_process_that_inherited_ignored_ctrl_c_takes_it_back_to_default() {
-        // SAFETY: reads the disposition, setting it as it was found.
-        unsafe {
-            libc::signal(libc::SIGINT, libc::SIG_IGN);
-            own_stops_default();
-            let seen = libc::signal(libc::SIGINT, libc::SIG_DFL);
-            assert_eq!(seen, libc::SIG_DFL);
+    fn a_process_that_inherited_ignored_stops_takes_them_back_to_default() {
+        for signal in [libc::SIGHUP, libc::SIGINT, libc::SIGQUIT] {
+            // SAFETY: reads the disposition, setting it as it was found.
+            unsafe {
+                libc::signal(signal, libc::SIG_IGN);
+                own_stops_default();
+                let seen = libc::signal(signal, libc::SIG_DFL);
+                assert_eq!(seen, libc::SIG_DFL, "{signal}");
+            }
         }
+    }
+
+    /// As a run under `nohup`, whose programs inherit an ignored hang-up.
+    #[test]
+    fn a_child_ends_on_a_hang_up_its_starter_ignores() {
+        let home = crate::TempDir::new("hang-up");
+        let mut shell = command("sh", &home);
+        shell.args(["-c", "kill -HUP $$; echo outlived"]);
+        // SAFETY: puts back what it found once the child has started.
+        let output = unsafe {
+            let found = libc::signal(libc::SIGHUP, libc::SIG_IGN);
+            let output = shell.output();
+            libc::signal(libc::SIGHUP, found);
+            output.unwrap()
+        };
+        let ended = std::os::unix::process::ExitStatusExt::signal(&output.status);
+        assert_eq!(ended, Some(libc::SIGHUP), "{output:?}");
     }
 
     #[test]
