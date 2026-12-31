@@ -6,4 +6,5 @@ tool_starts = 2                   # tool servers one sandbox starts at once; ano
 tool_sessions = 8                 # sessions one sandbox keeps of each tool; a new one ends that tool's least recently called
 tool_idle = "5m"                  # how long a tool's session stays with no call, its server with it
 shared_idle = "10m"               # how long a shared tool's server stays up with no session open
+tunnel_quiet = "12h"               # how long a connection through the proxy may carry nothing before it is ended
 tool_stop = "2s"                  # how long a tool's server has to end once its input closes, then again once asked

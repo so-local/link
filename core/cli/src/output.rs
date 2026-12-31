@@ -55,8 +55,7 @@ pub fn get(out: &mut Out, key: OutputKey) -> Result<Done, Report> {
 /// settings file, refused with what it takes when it's given something
 /// else.
 pub fn set(out: &mut Out, key: OutputKey, value: &str) -> Result<Done, Report> {
-    let mut settings = Settings::load()
-        .map_err(|err| failed(sentence!("Couldn't read your settings."), err).exit(Exit::Usage))?;
+    let mut settings = Settings::load().map_err(unread)?;
     settings.output = settings.output.set(key.word(), value).map_err(|takes| {
         Report::error(sentence!(
             "{} isn't a value of {}.",
@@ -94,9 +93,14 @@ pub fn set(out: &mut Out, key: OutputKey, value: &str) -> Result<Done, Report> {
 
 /// The settings file's `[output]`, or the defaults where there's none.
 fn file() -> Result<look::Settings, Report> {
-    Settings::load()
-        .map(|s| s.output)
-        .map_err(|err| failed(sentence!("Couldn't read your settings."), err).exit(Exit::Usage))
+    Settings::load().map(|s| s.output).map_err(unread)
+}
+
+/// The refusal of `err`, of reading the settings.
+fn unread(err: anyhow::Error) -> Report {
+    crate::locations::unread_or(err, |err| {
+        failed(sentence!("Couldn't read your settings."), err).exit(Exit::Usage)
+    })
 }
 
 /// `key` as it applies now: the file's value under the variables, and

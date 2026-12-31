@@ -27,6 +27,43 @@ pub enum Kind {
     Other,
 }
 
+/// The entries that can't be looked at, each with why.
+pub type Unlooked = Vec<(String, io::Error)>;
+
+/// `names`' entries, as `look` finds each, and those it can't.
+fn looked(
+    names: Vec<std::ffi::OsString>,
+    look: impl Fn(&OsStr) -> io::Result<nofollow::Stat>,
+) -> (Vec<Entry>, Unlooked) {
+    let (mut entries, mut unlooked) = (Vec::new(), Vec::new());
+    for name in names {
+        let looking = look(&name);
+        let Ok(name) = name.into_string() else {
+            continue;
+        };
+        let stat = match looking {
+            Ok(stat) => stat,
+            // Gone since it was listed.
+            Err(err) if refused(&err) => continue,
+            Err(err) => {
+                unlooked.push((name, err));
+                continue;
+            }
+        };
+        entries.push(Entry {
+            name,
+            kind: match stat.kind {
+                nofollow::Kind::Folder => Kind::Folder,
+                nofollow::Kind::File => Kind::File,
+                nofollow::Kind::Link | nofollow::Kind::Other => Kind::Other,
+            },
+            size: stat.size,
+            modified: stat.modified_ns,
+        });
+    }
+    (entries, unlooked)
+}
+
 /// An open folder: a view of [`nofollow::Dir`], by names that are text.
 pub struct Dir(nofollow::Dir);
 
@@ -48,29 +85,11 @@ impl Dir {
         self.0.folder(OsStr::new(name)).map(Dir)
     }
 
-    /// Its entries that are text, as they are.
-    pub fn entries(&self) -> io::Result<Vec<Entry>> {
-        let mut entries = Vec::new();
-        for name in self.0.names()? {
-            let Ok(stat) = self.0.stat(&name) else {
-                // Gone since it was listed.
-                continue;
-            };
-            let Ok(name) = name.into_string() else {
-                continue;
-            };
-            entries.push(Entry {
-                name,
-                kind: match stat.kind {
-                    nofollow::Kind::Folder => Kind::Folder,
-                    nofollow::Kind::File => Kind::File,
-                    nofollow::Kind::Link | nofollow::Kind::Other => Kind::Other,
-                },
-                size: stat.size,
-                modified: stat.modified_ns,
-            });
-        }
-        Ok(entries)
+    /// Its entries that are text, as they are, and those that can't be
+    /// looked at (a network folder that's gone away), each with why: one
+    /// hides none of the others.
+    pub fn entries(&self) -> io::Result<(Vec<Entry>, Unlooked)> {
+        Ok(looked(self.0.names()?, |name| self.0.stat(name)))
     }
 
     /// The file at `rel` (names joined by `/`) under this folder, at most
@@ -220,7 +239,7 @@ impl Dir {
             .and_then(|()| self.0.rename(temp, OsStr::new(name)))
             .and_then(|()| self.0.sync_all());
         if renamed.is_err() {
-            let _ = self.0.remove_file(temp);
+            link_format::Reported::reported(self.0.remove_file(temp), "remove the temporary file");
         }
         renamed
     }
@@ -256,7 +275,7 @@ impl Dir {
 
 /// A link where a file or folder was (`O_NOFOLLOW`), something that isn't
 /// a folder on the way, or a name gone since the walk.
-fn refused(err: &io::Error) -> bool {
+pub(crate) fn refused(err: &io::Error) -> bool {
     nofollow::is_link(err)
         || matches!(
             err.raw_os_error(),
@@ -299,6 +318,7 @@ mod tests {
         let kinds: Vec<(String, bool)> = dir
             .entries()
             .unwrap()
+            .0
             .into_iter()
             .map(|e| (e.name, e.kind == Kind::File))
             .collect();
@@ -319,9 +339,30 @@ mod tests {
         let left: Vec<String> = notes
             .entries()
             .unwrap()
+            .0
             .into_iter()
             .map(|e| e.name)
             .collect();
         assert_eq!(left.len(), 2, "{left:?}");
+    }
+
+    /// An entry that can't be looked at is said to be, and the rest are
+    /// listed.
+    #[test]
+    fn an_entry_that_cant_be_looked_at_hides_no_other() {
+        let dir = link_test_kit::TempDir::new("folder-looked");
+        for name in ["a.md", "b.md", "gone.md", "share"] {
+            std::fs::write(dir.join(name), name).unwrap();
+        }
+        let folder = nofollow::Dir::open(dir.as_ref()).unwrap();
+        let (entries, unlooked) = looked(folder.names().unwrap(), |name| match name.to_str() {
+            Some("share") => Err(io::Error::from_raw_os_error(libc::ESTALE)),
+            Some("gone.md") => Err(io::Error::from_raw_os_error(libc::ENOENT)),
+            _ => folder.stat(name),
+        });
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["a.md", "b.md"]);
+        assert_eq!(unlooked.len(), 1);
+        assert_eq!(unlooked[0].0, "share");
     }
 }

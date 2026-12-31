@@ -203,6 +203,12 @@ pub fn response(q: &QuestionSet, response: &ResponseValue) -> anyhow::Result<()>
     Ok(())
 }
 
+/// Whether a surface shows all of `q` ([`render::longest`]), as it was
+/// when it was asked, so the answer never changes while it waits.
+pub fn shows_whole(q: &QuestionSet, caps: &SurfaceCapabilities) -> bool {
+    render::longest(q, q.created_at) <= caps.max_review_bytes
+}
+
 pub fn delivery(q: &QuestionSet, caps: &SurfaceCapabilities) -> anyhow::Result<()> {
     ensure!(
         caps.free_response && (q.questions.len() == 1 || caps.sets),
@@ -218,9 +224,6 @@ pub fn delivery(q: &QuestionSet, caps: &SurfaceCapabilities) -> anyhow::Result<(
             "unsupported surface answer shape"
         );
     }
-    ensure!(
-        serde_json::to_vec(q)?.len() <= caps.max_review_bytes,
-        "surface cannot show full review"
-    );
+    ensure!(shows_whole(q, caps), "surface cannot show full review");
     Ok(())
 }

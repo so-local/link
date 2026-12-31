@@ -1,12 +1,10 @@
-//! Optional team commands of a cloud that hosts agents: `agent-team`'s
-//! request and reply, generated from the contract's declarations
+//! A team's move on a cloud that hosts agents: `agent-team`'s request
+//! and reply, and the shapes a cloud keeps a team in, generated from the contract's declarations
 //! (`types.toml`).
 
 pub use crate::declared::{
-    HostedTeam, Invitation, Movement, MovingMember, TeamAction as Action, TeamActionApply,
-    TeamActionBackup, TeamActionBeginIn, TeamActionBeginOut, TeamActionChat, TeamActionDelete,
-    TeamActionFolder, TeamActionGet, TeamActionInvites, TeamActionJoin, TeamActionLeave,
-    TeamActionList, TeamActionPut, TeamActionRestore, TeamActionStart, TeamActionStop, TeamFile,
+    HostedTeam, Invitation, Movement, MovingMember, TeamAction as Action, TeamActionBeginIn,
+    TeamActionBeginOut, TeamActionFolder, TeamActionGet, TeamActionList, TeamFile, TeamMemberIn,
     TeamReply as Reply,
 };
 

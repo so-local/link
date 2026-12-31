@@ -3,12 +3,26 @@
 
 use super::*;
 
+/// How long a start in a terminal may take from its door to its child.
+const STARTS: Duration = Duration::from_secs(5);
+
 /// Starts an agent's job: its service, or its start's child in a
 /// terminal.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "polls for a starting agent's control socket"
+)]
 pub(super) fn start_job(job: &Job) -> anyhow::Result<()> {
     match job {
         Job::Service { label, unit } => link_service::resume(label, unit),
-        Job::Terminal(control) => tell(control, "wake"),
+        Job::Terminal(control) => {
+            // Its door opens a moment before its start listens there.
+            let started = Instant::now();
+            while !control.exists() && started.elapsed() < STARTS {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            tell(control, "wake").map(drop)
+        }
     }
 }
 
@@ -16,20 +30,42 @@ pub(super) fn start_job(job: &Job) -> anyhow::Result<()> {
 pub(super) fn stop_job(job: &Job) -> anyhow::Result<()> {
     match job {
         Job::Service { label, unit } => link_service::pause(label, unit),
-        Job::Terminal(control) => tell(control, "sleep"),
+        Job::Terminal(control) => tell(control, "sleep").map(drop),
+    }
+}
+
+/// The process an agent's job runs as now, if it runs.
+pub(super) fn job_pid(job: &Job) -> anyhow::Result<Option<u32>> {
+    match job {
+        Job::Service { label, unit } => Ok(link_service::status(label, unit).pid),
+        Job::Terminal(control) => Ok(tell(control, "pid")?.parse().ok()),
+    }
+}
+
+/// Whether an agent's job runs.
+pub(super) fn job_runs(job: &Job) -> bool {
+    match job {
+        Job::Service { label, unit } => link_service::running(label, unit),
+        // Its door opens as its start does, which may not listen yet: only
+        // a start that says it runs nothing doesn't.
+        Job::Terminal(_) => !matches!(job_pid(job), Ok(None)),
     }
 }
 
 /// Tells an agent's start in a terminal, at `control`, to `sleep` or
-/// `wake`: answered `ok` once done.
-fn tell(control: &Path, what: &str) -> anyhow::Result<()> {
+/// `wake`, answered `ok` once done, or asks for its child's `pid`,
+/// answered after the `ok`, `-` with none.
+fn tell(control: &Path, what: &str) -> anyhow::Result<String> {
     let mut stream = UnixStream::connect(control)
         .map_err(|err| anyhow::anyhow!("its start in a terminal isn't there: {err}"))?;
     stream.write_all(format!("{what}\n").as_bytes())?;
     let mut answer = String::new();
     std::io::BufReader::new(stream).read_line(&mut answer)?;
-    anyhow::ensure!(answer.trim() == "ok", "its start said {:?}", answer.trim());
-    Ok(())
+    let said = answer.trim();
+    let told = said
+        .strip_prefix("ok")
+        .ok_or_else(|| anyhow::anyhow!("its start said {said:?}"))?;
+    Ok(told.trim().to_string())
 }
 
 /// Starts the harness an owner's agents share, unless it runs: its
@@ -59,7 +95,7 @@ pub(super) fn start_shared(shared: &Shared) {
 
 /// Runs `argv` in a terminal's agent start (`lnk agent start
 /// --foreground`), stopped and started again as the bridge says at
-/// `control` (`sleep`, `wake`), until it ends of its own accord, or,
+/// `control` (`sleep`, `wake`, `pid`), until it ends of its own accord, or,
 /// once `stopped` (a SIGTERM or SIGHUP the start caught), ends while
 /// asleep. `children` hears each child's process ID as it starts, and
 /// none as it's stopped, so a stop is passed on to the one running.
@@ -75,7 +111,7 @@ pub fn run_in_terminal(
     dir: &Path,
     log: &crate::service::Log,
     control: &Path,
-    children: fn(Option<u32>),
+    children: impl Fn(Option<u32>) + Send + Sync + 'static,
     stopped: &'static AtomicBool,
 ) -> anyhow::Result<std::process::ExitStatus> {
     use std::os::unix::process::ExitStatusExt;
@@ -84,21 +120,25 @@ pub fn run_in_terminal(
         file: log.file.try_clone()?,
         agent: log.agent.clone(),
     };
+    let children = Arc::new(children);
+    let told_of = children.clone();
     let spawn = move || {
         // Ended with the start, however it ends: killed outright, it can
         // pass nothing on. Each thread starting one lives as long as it.
         let child = crate::service::spawn_logged(
             link_secretive::process::ends_with_parent(
-                std::process::Command::new(&argv[0])
-                    .args(&argv[1..])
-                    .env_clear()
-                    .envs(&env)
-                    .current_dir(&dir),
+                link_secretive::process::persons_umask(
+                    std::process::Command::new(&argv[0])
+                        .args(&argv[1..])
+                        .env_clear()
+                        .envs(&env)
+                        .current_dir(&dir),
+                ),
                 libc::SIGTERM,
             ),
             &log,
         )?;
-        children(Some(child.id()));
+        told_of(Some(child.id()));
         Ok::<_, std::io::Error>(child)
     };
     let child = Arc::new(Mutex::new(Some(spawn()?)));
@@ -115,6 +155,15 @@ pub fn run_in_terminal(
             }
             let mut held = told.lock().unwrap_or_else(|e| e.into_inner());
             let done = match line.trim() {
+                "pid" => {
+                    let pid = held.as_ref().map(std::process::Child::id);
+                    let pid = pid.map_or("-".to_string(), |pid| pid.to_string());
+                    link_format::Reported::reported(
+                        (&stream).write_all(format!("ok {pid}\n").as_bytes()),
+                        "write to a stream",
+                    );
+                    continue;
+                }
                 "sleep" => {
                     if let Some(mut running) = held.take() {
                         children(None);
@@ -137,7 +186,10 @@ pub fn run_in_terminal(
                 _ => false,
             };
             let mut stream = stream;
-            let _ = stream.write_all(if done { b"ok\n" } else { b"no\n" });
+            link_format::Reported::reported(
+                stream.write_all(if done { b"ok\n" } else { b"no\n" }),
+                "write to a stream",
+            );
         }
     });
     loop {
@@ -150,7 +202,7 @@ pub fn run_in_terminal(
             None => None,
         };
         if let Some(status) = status {
-            let _ = std::fs::remove_file(control);
+            link_format::aside_unless_missing(control, std::fs::remove_file(control));
             return Ok(status);
         }
     }
@@ -184,8 +236,8 @@ fn end_tree(child: &mut std::process::Child) {
         std::thread::sleep(Duration::from_millis(50));
     }
     signal(&pids[1..], libc::SIGKILL);
-    let _ = child.kill();
-    let _ = child.wait();
+    link_format::Reported::reported(child.kill(), "stop a child program");
+    link_format::Reported::reported(child.wait(), "wait for a child program");
 }
 
 /// Process `pid`'s children: from `/proc` on Linux, else `pgrep -P`.

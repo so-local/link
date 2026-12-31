@@ -6,14 +6,13 @@ use link_harness_contract::asp::{
         Content, ContentBlock, ContentChunk, SessionId, SessionUpdate, TextContent, ToolCall,
         ToolCallContent, ToolCallId, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields,
     },
-    forms::Session,
+    forms::{Session, is_command},
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct Native {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw: Option<Value>,
@@ -30,13 +29,15 @@ pub(super) struct Native {
     pub reasoning_details: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_summary: Option<bool>,
+    /// What Hermes keeps that Link doesn't know.
+    #[serde(flatten)]
+    pub other: Map<String, Value>,
 }
 
 /// A tool call as Hermes keeps it: Chat Completions' `id`, and for a
 /// call through a Responses API its pairing `call_id` and the
 /// `response_item_id` of the item that made it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct Call {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -46,6 +47,9 @@ pub(super) struct Call {
     #[serde(rename = "type")]
     pub kind: String,
     pub function: Function,
+    /// What Hermes keeps that Link doesn't know.
+    #[serde(flatten)]
+    pub other: Map<String, Value>,
 }
 
 impl Call {
@@ -67,10 +71,12 @@ impl Call {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct Function {
     pub name: String,
     pub arguments: String,
+    /// What Hermes keeps that Link doesn't know.
+    #[serde(flatten)]
+    pub other: Map<String, Value>,
 }
 
 #[derive(Deserialize)]
@@ -114,7 +120,21 @@ impl Native {
             reasoning_content: None,
             reasoning_details: None,
             is_summary: None,
+            other: Map::new(),
         }
+    }
+
+    /// It without its row, and without what Link doesn't know: what an
+    /// imported message is told by.
+    fn known(&self) -> Self {
+        let mut known = self.clone();
+        known.raw = None;
+        known.other.clear();
+        for call in known.tool_calls.iter_mut().flatten() {
+            call.other.clear();
+            call.function.other.clear();
+        }
+        known
     }
 }
 
@@ -258,6 +278,7 @@ pub(super) fn exported(native: &Exported) -> Session {
     Session {
         evidence: None,
         harness: None,
+        tools: None,
         session_id: SessionId::new(native.id.clone()),
         title: native.title.clone(),
         updates,
@@ -344,8 +365,12 @@ fn append_chunk(messages: &mut Vec<Native>, role: &str, chunk: &ContentChunk) {
 pub(super) fn projected(session: &Session) -> Vec<Native> {
     let mut messages = Vec::new();
     let mut calls: BTreeMap<String, ToolCall> = BTreeMap::new();
-    for update in &session.updates {
+    // What was said before it was cleared stays in its archive.
+    for at in link_harness_contract::harness::transcript::current(&session.updates) {
+        let update = &session.updates[at];
         match update {
+            // Typed to its harness, never to the model.
+            SessionUpdate::UserMessageChunk(chunk) if is_command(chunk) => {}
             SessionUpdate::UserMessageChunk(chunk) => append_chunk(&mut messages, "user", chunk),
             SessionUpdate::AgentMessageChunk(chunk) => {
                 append_chunk(&mut messages, "assistant", chunk)
@@ -405,11 +430,13 @@ fn complete(messages: &mut Vec<Native>, call: ToolCall) {
     let id = call.tool_call_id.0.to_string();
     let mut assistant = Native::message("assistant", json!(""));
     assistant.tool_calls = Some(vec![Call {
+        other: Map::new(),
         id: id.clone(),
         call_id: None,
         response_item_id: None,
         kind: "function".into(),
         function: Function {
+            other: Map::new(),
             name,
             arguments: arguments.to_string(),
         },
@@ -458,12 +485,7 @@ impl Archive {
     /// starts with their projection; append only the native work since.
     pub fn restore(&self, native: &Exported) -> Option<Session> {
         if native.messages.len() < self.projected.len()
-            || !native.messages.iter().zip(&self.projected).all(|(a, b)| {
-                let (mut a, mut b) = (a.clone(), b.clone());
-                a.raw = None;
-                b.raw = None;
-                a == b
-            })
+            || !(native.messages.iter().zip(&self.projected)).all(|(a, b)| a.known() == b.known())
         {
             return None;
         }
@@ -541,7 +563,8 @@ mod tests {
         let session = Session {
             evidence: None,
             harness: None,
-            session_id: SessionId::new("link:main"),
+            tools: None,
+            session_id: SessionId::new("chat:mainmainmain"),
             title: None,
             updates,
         };
@@ -590,15 +613,18 @@ mod tests {
             id: "native".into(),
             title: None,
             messages: vec![Native {
+                other: Map::new(),
                 raw: None,
                 role: "assistant".into(),
                 content: Some(json!("done")),
                 tool_calls: Some(vec![Call {
+                    other: Map::new(),
                     id: "c1".into(),
                     call_id: None,
                     response_item_id: None,
                     kind: "function".into(),
                     function: Function {
+                        other: Map::new(),
                         name: "file__read".into(),
                         arguments: "{\"file_path\":\"notes\"}".into(),
                     },
@@ -648,5 +674,49 @@ mod tests {
         });
         assert_eq!(call.as_deref(), Some("call_1"));
         assert_eq!(result, call);
+    }
+
+    /// What Hermes adds to an imported message makes it no other one.
+    #[test]
+    fn a_field_hermes_adds_parts_no_imported_conversation() {
+        let row = json!({"role": "assistant", "content": "hi", "tool_calls": [{"id": "c1",
+            "type": "function", "function": {"name": "file__read", "arguments": "{}"}}]});
+        let mut later = row.clone();
+        later["refusal"] = json!("new");
+        later["tool_calls"][0]["extra_content"] = json!({"google": {}});
+        later["tool_calls"][0]["function"]["strict"] = json!(true);
+        let archive = Archive {
+            session: Session::of_messages(SessionId::new("chat:one"), None, &[]),
+            projected: vec![serde_json::from_value(row).unwrap()],
+        };
+        let native: Exported =
+            serde_json::from_value(json!({"id": "native", "title": null, "messages": [later]}))
+                .unwrap();
+        assert!(archive.restore(&native).is_some());
+    }
+
+    /// A command its owner typed to another harness is never shown to
+    /// Hermes's model as their message.
+    #[test]
+    fn a_command_is_no_message() {
+        let said = |text: &str, meta: Value| -> SessionUpdate {
+            serde_json::from_value(json!({"sessionUpdate": "user_message_chunk",
+                "content": {"type": "text", "text": text}, "_meta": meta}))
+            .unwrap()
+        };
+        let mut session = Session::of_messages(SessionId::new("chat:one"), None, &[]);
+        session.updates = vec![
+            said("/model big", json!({"link.local/command": "ran"})),
+            said("hello", json!({})),
+        ];
+        let kept = projected(&session);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].content, Some(json!("hello")));
+        // Nor what was said before it was cleared.
+        let cleared = said("/chat:reset", json!({"link.local/command": "ran"}));
+        session.updates.extend([cleared, said("after", json!({}))]);
+        let kept = projected(&session);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].content, Some(json!("after")));
     }
 }

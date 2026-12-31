@@ -1,13 +1,8 @@
 //! One word per meaning in the docs' prose: `words.toml` lists the
-//! phrases that never name a Link concept, from `AGENTS.md`'s Words, and
-//! what to say instead. A page that used one when the rule came in is
-//! held in `large-files.toml`'s `[held]`.
+//! phrases that never name a Link concept, and what to say instead. A
+//! page that used one when the rule came in is held in
+//! `large-files.toml`'s `[held]`.
 //!
-//! IAM's pages also never say The IAM Model's retired words, each in its
-//! retired sense (`words.toml`'s `[[retired]]`): the folders holding
-//! them are each workspace's own list, `iam-pages.toml` beside its
-//! `large-files.toml`, so no workspace names another's folders.
-
 use std::path::Path;
 
 use serde::Deserialize;
@@ -29,13 +24,6 @@ pub const RULES: &[Rule] = &[
               words.toml lists: say what the sandbox can reach, not what it can",
         check: Check::Each(title_pronouns),
     },
-    Rule {
-        id: "retired-words",
-        scope: Scope::Every,
-        fix: "an IAM page says a word The IAM Model retired, in its retired sense: \
-              say what words.toml's [[retired]] says instead",
-        check: Check::Each(retired),
-    },
 ];
 
 #[derive(Deserialize)]
@@ -43,7 +31,6 @@ pub const RULES: &[Rule] = &[
 struct File {
     word: Vec<Word>,
     title_pronouns: Vec<String>,
-    retired: Vec<Word>,
 }
 
 /// What to say, the phrases never said for it, and why.
@@ -139,34 +126,15 @@ fn words(tree: &Tree, path: &Path, text: &str) -> Vec<Finding> {
     .collect()
 }
 
-/// An IAM page, Markdown in a folder its workspace's `iam-pages.toml`
-/// lists, says none of the retired words, outside code and link targets.
-fn retired(tree: &Tree, path: &Path, text: &str) -> Vec<Finding> {
-    let iam = path.extension().is_some_and(|e| e == "md")
-        && tree
-            .large
-            .iam
-            .iter()
-            .any(|folder| path.starts_with(tree.root.join(folder)));
-    if !iam {
-        return Vec::new();
-    }
-    let said = said_of(&file().retired, text);
-    held(
-        tree,
-        "retired-words",
-        &tree.shown(path),
-        said.is_empty(),
-        || format!("{}: {}", tree.shown(path), said.join("; ")),
-    )
-    .into_iter()
-    .collect()
+/// Authored prose with code, link destinations, and comments removed.
+pub fn prose_words(text: &str) -> String {
+    crate::abbreviations::plain(&uncommented(&crate::navigation::authored(text)))
 }
 
 /// Each of `words`' phrases `text`'s prose says, with what to say. An
 /// HTML comment is a marker a tool reads, never prose.
 fn said_of(words: &[Word], text: &str) -> Vec<String> {
-    let prose = crate::abbreviations::plain(&uncommented(&crate::navigation::authored(text)));
+    let prose = prose_words(text);
     words
         .iter()
         .flat_map(|w| {
@@ -195,7 +163,7 @@ fn uncommented(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{file, listed, said_of, says};
+    use super::{listed, said_of, says};
 
     /// "Spec" is the command line's word: prose writes it out, and a
     /// marker, a flag in code or a link's target keeps it.
@@ -217,42 +185,6 @@ mod tests {
                 said_of(listed(), kept).is_empty(),
                 "{kept}: {:?}",
                 said_of(listed(), kept)
-            );
-        }
-    }
-
-    /// Each retired word is refused in its retired sense, and its
-    /// neighbours in a sense that stays are not.
-    #[test]
-    fn the_retired_iam_words_are_refused_in_their_retired_sense() {
-        let retired = &file().retired;
-        for said in [
-            "The customer signs in with the app.",
-            "A wake proof is traded once.",
-            "Each service holds a service credential.",
-            "The renewal token is kept.",
-            "The IAM service decides.",
-            "A grant gives the role.",
-            "The token's scope lists actions.",
-            "Its identity is checked.",
-            "Rotate the key.",
-        ] {
-            assert!(!said_of(retired, said).is_empty(), "{said}");
-        }
-        for kept in [
-            "The customer logs in with the app.",
-            "A one-time code is traded once.",
-            "Each service holds a client secret.",
-            "The refresh token is kept.",
-            "Assign the role.",
-            "The issuer's public key and private key.",
-            "The resource server decides.",
-            "A `scope` in code is code.",
-        ] {
-            assert!(
-                said_of(retired, kept).is_empty(),
-                "{kept}: {:?}",
-                said_of(retired, kept)
             );
         }
     }

@@ -19,13 +19,17 @@ fn a_chat_goes_to_the_box_the_agent_is_on() {
         "{said}"
     );
     ok(&world.lnk_agent(&["move", "--on", "b1", "--no-start"]));
-    let output = world.lnk_agent(&["chat", "send", "--chat", "qa", "--message", "Hello"]);
+    let output = world.lnk_agent(&["chat", "send", "--chat", "test", "--message", "Hello"]);
     assert!(!output.status.success());
     let there = String::from_utf8_lossy(&output.stderr).to_string();
     // The message went on stdin, never on a command line there.
     let ran = std::fs::read_to_string(world.root.join("ran-there")).unwrap();
-    let chat = ran.lines().last().unwrap();
-    assert_eq!(chat, "box run b1 -- agent -a main chat send --chat qa");
+    // Among the box's commands, its live listing beside it.
+    assert!(
+        ran.lines()
+            .any(|line| line == "box run b1 -- agent -a main chat send --chat test"),
+        "{ran}"
+    );
     assert!(!ran.contains("Hello"), "{ran}");
     // Here, it would say where the agent runs: the box answered.
     assert!(
@@ -48,16 +52,18 @@ fn a_model_set_hands_the_key_to_the_box_the_agent_is_on() {
     let set = world
         .lnk_agent_command(&["model", "set", "anthropic/claude-haiku-5-5", "--agent", &id])
         .env("ANTHROPIC_API_KEY", "sk-ant-right")
+        .env("HTTPS_PROXY", crate::common::UNREACHED)
+        .env("NO_PROXY", "")
         .stdin(Stdio::null())
         .output()
         .unwrap();
     ok(&set);
-    let ran = std::fs::read_to_string(world.root.join("ran-there")).unwrap();
+    let ran = asked_there(&world);
     assert_eq!(
-        ran.lines().last().unwrap(),
+        ran.last().unwrap(),
         "box run b1 -- agent -a main model set anthropic/claude-haiku-5-5 --key-on-stdin"
     );
-    assert!(!ran.contains("sk-ant-right"), "{ran}");
+    assert!(!ran.concat().contains("sk-ant-right"), "{ran:?}");
     let model = link_agent_identity::own::OwnSecret::Model.to_use().unwrap();
     assert_eq!(
         crate::common::kept_key(&world.there, "main", &model).as_deref(),
@@ -247,6 +253,26 @@ fn ctrl_c_as_a_made_box_is_readied_deletes_it() {
     assert!(world.here.join("Link/Safe/Agents/main/agent.toml").exists());
 }
 
+/// Ctrl-C as `lnk box create` makes the move's box reaches both: the move
+/// outlives the create, deletes the box it left, and the agent stays here
+/// (a Ctrl-C while the box was made once left the box without `lnk`).
+#[test]
+fn ctrl_c_as_the_box_is_made_deletes_what_the_create_left() {
+    let world = World::new("cloud-making-stopped");
+    an_agent_here(&world);
+    link_files::write_private(&world.root.join("stop-at-create"), b"").unwrap();
+    let stopped = world.lnk_agent(&["move", "--cloud", "azure", "--no-start"]);
+    let said = crate::moving::text(&stopped);
+    assert!(!stopped.status.success(), "{said}");
+    assert!(said.contains("Ctrl-C: stopping the move."), "{said}");
+    assert_eq!(
+        std::fs::read_to_string(world.root.join("deleted")).unwrap_or_default(),
+        "box delete azure-1 --yes\n",
+        "{said}"
+    );
+    assert!(world.here.join("Link/Safe/Agents/main/agent.toml").exists());
+}
+
 /// A second Ctrl-C quits at once, saying what's left undone: the box made
 /// for the move, and how to delete it.
 #[test]
@@ -416,6 +442,8 @@ fn a_new_box_routes_its_agents_through_the_proxy_unless_routed_already() {
             "side",
             "--harness",
             "fake",
+            "--model.service",
+            "anthropic",
             "--foreground",
             "--no-sandbox",
             "--run.files",
@@ -432,6 +460,8 @@ fn a_new_box_routes_its_agents_through_the_proxy_unless_routed_already() {
         .env("PATH", format!("{}:/usr/bin:/bin", world.bin.display()))
         .env("LNK_EXE", world.bin.join("lnk"))
         .env("ANTHROPIC_API_KEY", "sk-ant-test")
+        .env("HTTPS_PROXY", crate::common::UNREACHED)
+        .env("NO_PROXY", "")
         .stdin(Stdio::null())
         .output()
         .unwrap();
@@ -473,4 +503,30 @@ fn a_box_an_agent_left_takes_the_default_route() {
     )
     .unwrap();
     assert!(defaults.contains("upstream = \"direct\""), "{defaults}");
+}
+
+/// A name with settings here is the agent here: a box with an agent of
+/// that name and every cloud account go unasked, so naming an agent here
+/// never waits on another place, nor is refused for one.
+#[test]
+fn a_name_here_resolves_here_asking_no_other_place() {
+    let world = World::new("name-here");
+    an_agent_here(&world);
+    crate::common::write_agent(
+        &world.there,
+        "main",
+        "id = \"agent:o1t2h3e4r5x6\"\nservice = \"service:o2t3h4e5r6s7\"\nharness = \"fake\"\n",
+    );
+    let shown = ok(&world.lnk_agent(&["-a", "main", "show", "--json"]));
+    let shown: serde_json::Value = serde_json::from_str(&shown).unwrap();
+    assert_eq!(shown["workload"], format!("agent:{ID}"), "{shown}");
+    assert_eq!(
+        std::fs::read_to_string(world.root.join("ran-there")).unwrap_or_default(),
+        "",
+        "no box asked"
+    );
+    assert!(
+        !world.root.join("host/log").exists(),
+        "no cloud account asked"
+    );
 }

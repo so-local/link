@@ -126,6 +126,10 @@ pub(crate) fn allowed(url: &str, private: &[Private]) -> Result<url::Url> {
         Some(url::Host::Ipv6(ip)) => Some(IpAddr::V6(ip)),
         _ => None,
     };
+    // This network may translate IPv6 to IPv4 under a prefix of its own.
+    if ip.is_some_and(link_sandbox_contract::nat64::may_be) {
+        link_sandbox_contract::nat64::learn(link_sandbox_contract::nat64::ask);
+    }
     let here = here_by_name(&parsed) || ip.is_some_and(link_sandbox_contract::net::forbidden);
     if here && !private.iter().any(|p| p.names(&parsed, ip)) {
         let host = parsed.host_str().unwrap_or("");

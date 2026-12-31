@@ -11,7 +11,7 @@ use serde::Serialize;
 use crate::clouds::{Cloud, is_archive, needs_restore};
 use crate::engine::{Download, Engine, Found, Proof, Sending, Upload, Written};
 use crate::files::{self, Local, matches};
-use crate::manifest::{Copy, Entry, Manifest, Proven};
+use crate::manifest::{Copy, Entry, Manifest, Proven, Version};
 
 mod cleaning;
 mod listing;
@@ -19,17 +19,25 @@ mod pulling;
 mod pushing;
 mod removing;
 pub use cleaning::{CleanPlan, apply_clean, plan_clean};
-pub use listing::{Here, Mark, Row, only_in, refresh, tree};
-pub use pulling::{PullPlan, apply_pull, plan_pull};
+pub use listing::{Here, Mark, Row, only_in, only_in_now, refresh, tree};
+use listing::{is_here, seen_now};
+pub use pulling::{PullPlan, apply_pull, check_beside, look_beside, plan_pull, would_come};
 pub use pushing::{Checked, Push, locals, push};
 use pushing::{record, stamp};
 pub use removing::{RemovePlan, apply_remove, plan_remove};
 
 #[cfg(test)]
 mod tests {
+    use super::pushing::{locals, record};
     use super::*;
     use crate::clouds::Kind;
     use crate::engine::fake::Fake;
+    use crate::gathered::Gathered;
+
+    mod arriving;
+    mod linked;
+    mod runs;
+    mod versions;
 
     struct Setup {
         root: link_test_kit::TempDir,
@@ -46,6 +54,7 @@ mod tests {
             bucket: "b".into(),
             region: None,
             path: None,
+            drive: None,
             backend: None,
             encrypted: false,
         }
@@ -78,6 +87,7 @@ mod tests {
                 &self.clouds,
                 &paths(p),
                 &Push::default(),
+                &|_| Ok(()),
             )
             .unwrap()
         }
@@ -216,15 +226,22 @@ mod tests {
     fn push_skips_files_unchanged_since_checked() {
         let mut s = setup("skip");
         s.push(&["photos"]);
-        // A copy gone behind Link's back isn't noticed by a push that
-        // skips it, only by one with `all` (and by clean).
-        s.engine.remove("aws", "photos/2019/a.jpg");
         let reports = s.push(&["photos"]);
         assert!(
             reports
                 .iter()
                 .all(|r| r.unchanged == 2 && r.same.is_empty() && r.all_same())
         );
+        // A copy gone behind Link's back is sent again, there alone, and
+        // one written again is checked, and named.
+        s.engine.remove("aws", "photos/2019/a.jpg");
+        let reports = s.push(&["photos"]);
+        assert_eq!(reports[0].same, ["photos/2019/a.jpg"]);
+        assert_eq!((reports[0].unchanged, reports[1].unchanged), (1, 2));
+        s.engine.put("aws", "photos/2019/a.jpg", b"xxx");
+        let reports = s.push(&["photos"]);
+        assert_eq!(reports[0].differs, ["photos/2019/a.jpg"]);
+        s.engine.put("aws", "photos/2019/a.jpg", b"aaa");
         let reports = push(
             &s.engine,
             &s.root,
@@ -235,6 +252,7 @@ mod tests {
                 all: true,
                 ..Push::default()
             },
+            &|_| Ok(()),
         )
         .unwrap();
         assert!(
@@ -254,6 +272,139 @@ mod tests {
         );
     }
 
+    /// `file` of `s` written again as long as it was, a moment later.
+    fn rewritten(s: &Setup, file: &str, text: &str) {
+        let at = s.root.join(file);
+        assert_eq!(std::fs::metadata(&at).unwrap().len(), text.len() as u64);
+        std::fs::write(&at, text).unwrap();
+        let later = std::time::UNIX_EPOCH + std::time::Duration::from_secs(7);
+        std::fs::File::options()
+            .write(true)
+            .open(&at)
+            .and_then(|file| file.set_modified(later))
+            .unwrap();
+    }
+
+    /// A file changed since it was checked, as long as before, whose push
+    /// failed, or that was left out of one, was never checked as it is:
+    /// the next push sends it, and nothing calls it checked until then.
+    #[test]
+    fn a_changed_file_whose_push_failed_is_sent_by_the_next() {
+        for case in ["failed", "left out"] {
+            let mut s = setup("push-failed");
+            s.push(&["notes.txt"]);
+            rewritten(&s, "notes.txt", "N");
+            let names = paths(&["notes.txt"]);
+            match case {
+                "failed" => {
+                    s.engine.failing.borrow_mut().push("notes.txt".into());
+                    let reports = s.push(&["notes.txt"]);
+                    assert!(reports.iter().all(|r| !r.all_same()), "{reports:?}");
+                    s.engine.failing.borrow_mut().clear();
+                }
+                _ => {
+                    // Looked at, then out of reach as it was gathered.
+                    let next = link_format::cmd!("lnk storage push <folder>");
+                    let seen = locals(&s.root, &names, next).unwrap();
+                    std::fs::rename(s.root.join("notes.txt"), s.root.join("aside")).unwrap();
+                    let runs = link_test_kit::TempDir::new("ops-left-out-runs");
+                    let gathered = Gathered::new(runs.join("files"), &s.root).unwrap();
+                    let sending = [Sending {
+                        cloud: &s.clouds[0],
+                        files: names.clone(),
+                        upload: Upload::default(),
+                    }];
+                    let sent = runs::sent(&s.engine, gathered, &sending, &seen);
+                    let report = record(&mut s.manifest, "aws", &seen, &sent[0], None);
+                    assert_eq!(report.errors.len(), 1, "{report:?}");
+                    std::fs::rename(s.root.join("aside"), s.root.join("notes.txt")).unwrap();
+                }
+            }
+            let rows = tree(&s.root, &s.manifest, &s.clouds, "notes.txt").unwrap();
+            let marks: Vec<Mark> = rows[0].clouds.iter().map(|(_, mark)| *mark).collect();
+            assert_eq!(marks, [Mark::Unchecked; 2], "{case}");
+            assert_eq!(
+                only_in(None, &s.manifest, "aws", &["drive"]),
+                ["notes.txt"],
+                "{case}"
+            );
+            let options = Push {
+                replace: true,
+                ..Push::default()
+            };
+            let reports = push(
+                &s.engine,
+                &s.root,
+                &mut s.manifest,
+                &s.clouds,
+                &names,
+                &options,
+                &|_| Ok(()),
+            )
+            .unwrap();
+            for report in reports {
+                assert_eq!(report.unchanged, 0, "{case}: {report:?}");
+                let held = &s.engine.clouds.borrow()[&report.cloud]["notes.txt"].0;
+                assert_eq!(held, b"N", "{case}");
+            }
+        }
+    }
+
+    /// A file its owner writes again between a push's look at it and its
+    /// sending isn't recorded as checked as it was: what the cloud holds is
+    /// neither that nor, for certain, what's here now.
+    #[test]
+    fn a_file_written_as_it_is_sent_is_not_checked() {
+        let names = paths(&["notes.txt"]);
+        // Sent from its own folder.
+        let mut s = setup("written-as-sent");
+        *s.engine.written_while_sent.borrow_mut() = Some("notes.txt".into());
+        let reports = s.push(&["notes.txt"]);
+        assert_eq!(reports[0].errors.len(), 1, "{reports:?}");
+        assert!(reports[0].errors[0].1.contains("changed"), "{reports:?}");
+        let next = s.push(&["notes.txt"]);
+        assert!(next.iter().all(|r| r.all_same() && r.unchanged == 0));
+        // And from a copy, made after it was written.
+        let mut s = setup("written-before-gathered");
+        s.push(&["notes.txt"]);
+        let next = link_format::cmd!("lnk storage push <folder>");
+        let seen = locals(&s.root, &names, next).unwrap();
+        rewritten(&s, "notes.txt", "N");
+        let runs = link_test_kit::TempDir::new("ops-written-runs");
+        let gathered = Gathered::new(runs.join("files"), &s.root).unwrap();
+        let sending = [Sending {
+            cloud: &s.clouds[0],
+            files: names,
+            upload: Upload {
+                replace: true,
+                ..Upload::default()
+            },
+        }];
+        let sent = runs::sent(&s.engine, gathered, &sending, &seen);
+        let results = &sent[0];
+        let report = record(&mut s.manifest, "aws", &seen, results, None);
+        assert_eq!(report.errors.len(), 1, "{report:?}");
+        let copy = &s.manifest.files["notes.txt"].clouds["aws"];
+        assert_eq!(copy.checked, None);
+    }
+
+    /// A copy whose listing failed after its check has nothing to tell a
+    /// later change by: it's kept as not checked, and the next push checks
+    /// it, so a change in the cloud is then seen.
+    #[test]
+    fn a_copy_that_could_not_be_listed_is_checked_again_by_the_next_push() {
+        let mut s = setup("unstamped");
+        *s.engine.stamps_fail.borrow_mut() = true;
+        s.push(&["notes.txt"]);
+        let rows = tree(&s.root, &s.manifest, &s.clouds, "notes.txt").unwrap();
+        assert_eq!(rows[0].clouds[0].1, Mark::Unchecked);
+        *s.engine.stamps_fail.borrow_mut() = false;
+        s.engine.put("aws", "notes.txt", b"x");
+        let reports = s.push(&["notes.txt"]);
+        assert_eq!(reports[0].differs, ["notes.txt"]);
+        assert_eq!(reports[1].same, ["notes.txt"]);
+    }
+
     #[test]
     fn a_change_pushed_to_one_cloud_unchecks_the_others() {
         let mut s = setup("uncheck");
@@ -270,6 +421,7 @@ mod tests {
                 replace: true,
                 ..Push::default()
             },
+            &|_| Ok(()),
         )
         .unwrap();
         let entry = &s.manifest.files["notes.txt"];
@@ -303,6 +455,7 @@ mod tests {
                 replace: true,
                 ..Push::default()
             },
+            &|_| Ok(()),
         )
         .unwrap();
         assert!(reports.iter().all(Checked::all_same));
@@ -395,6 +548,7 @@ mod tests {
             &s.manifest,
             &s.clouds,
             &paths(&["photos/**/*.jpg"]),
+            false,
         )
         .unwrap();
         assert_eq!(plan.download.len(), 1);
@@ -413,7 +567,7 @@ mod tests {
             b"aaa"
         );
         // Everything is here again: nothing to pull.
-        let plan = plan_pull(&s.root, &s.manifest, &s.clouds, &paths(&["photos"])).unwrap();
+        let plan = plan_pull(&s.root, &s.manifest, &s.clouds, &paths(&["photos"]), false).unwrap();
         assert!(plan.download.is_empty());
         assert_eq!(plan.here.len(), 2);
 
@@ -428,7 +582,7 @@ mod tests {
             .get_mut("aws")
             .unwrap()
             .class = Some("DEEP_ARCHIVE".into());
-        let plan = plan_pull(&s.root, &s.manifest, &s.clouds, &paths(&["photos"])).unwrap();
+        let plan = plan_pull(&s.root, &s.manifest, &s.clouds, &paths(&["photos"]), false).unwrap();
         assert_eq!(plan.restore[0].1, ["photos/2019/a.jpg"]);
         assert_eq!(plan.download[0].1, ["photos/2019/b.jpg"]);
         s.engine
@@ -450,7 +604,7 @@ mod tests {
         assert!(s.root.join("photos/2019/b.jpg").exists());
         // Once the restore is done, the same pull gets it.
         s.engine.archived.borrow_mut().clear();
-        let plan = plan_pull(&s.root, &s.manifest, &s.clouds, &paths(&["photos"])).unwrap();
+        let plan = plan_pull(&s.root, &s.manifest, &s.clouds, &paths(&["photos"]), false).unwrap();
         let reports = apply_pull(
             &s.engine,
             &s.root,
@@ -472,7 +626,14 @@ mod tests {
         let mut s = setup("overwrite");
         s.push(&["notes.txt"]);
         std::fs::write(s.root.join("notes.txt"), "mine").unwrap();
-        let plan = plan_pull(&s.root, &s.manifest, &s.clouds, &paths(&["notes.txt"])).unwrap();
+        let plan = plan_pull(
+            &s.root,
+            &s.manifest,
+            &s.clouds,
+            &paths(&["notes.txt"]),
+            false,
+        )
+        .unwrap();
         let reports = apply_pull(
             &s.engine,
             &s.root,
@@ -494,7 +655,7 @@ mod tests {
     }
 
     fn pull(s: &mut Setup, p: &[&str], replace: bool) -> Vec<Checked> {
-        let plan = plan_pull(&s.root, &s.manifest, &s.clouds, &paths(p)).unwrap();
+        let plan = plan_pull(&s.root, &s.manifest, &s.clouds, &paths(p), false).unwrap();
         let options = Download {
             replace,
             ..Download::default()
@@ -524,7 +685,7 @@ mod tests {
         refused_push(&mut s, "photos/2019/a.jpg");
         s.push(&["photos"]);
         std::fs::remove_file(s.root.join("photos/2019/a.jpg")).unwrap();
-        let plan = plan_pull(&s.root, &s.manifest, &s.clouds, &paths(&["photos"])).unwrap();
+        let plan = plan_pull(&s.root, &s.manifest, &s.clouds, &paths(&["photos"]), false).unwrap();
         assert_eq!(plan.here, ["photos/2019/b.jpg"]);
         let reports = apply_pull(
             &s.engine,
@@ -560,6 +721,8 @@ mod tests {
     #[test]
     fn pull_never_lands_a_copy_changed_since_it_was_checked() {
         let mut s = setup("changed-copy");
+        // Only the changed cloud, as `--cloud` picks it.
+        s.clouds.truncate(1);
         s.push(&["notes.txt", "photos"]);
         s.engine.put("aws", "notes.txt", b"X");
         s.engine.put("aws", "photos/2019/a.jpg", b"XXX");
@@ -567,8 +730,6 @@ mod tests {
         assert!(!s.clean(&["notes.txt"]).safe());
         std::fs::remove_file(s.root.join("notes.txt")).unwrap();
         std::fs::remove_file(s.root.join("photos/2019/a.jpg")).unwrap();
-        // Only the changed cloud, as `--cloud` picks it.
-        s.clouds.truncate(1);
         let reports = pull(&mut s, &["notes.txt", "photos/2019/a.jpg"], false);
         assert!(reports.iter().all(|r| !r.all_same()), "{reports:?}");
         let differs: Vec<&String> = reports.iter().flat_map(|r| &r.differs).collect();
@@ -611,7 +772,7 @@ mod tests {
         let plan = plan_remove(
             &s.engine,
             &s.root,
-            &s.manifest,
+            &mut s.manifest,
             &s.clouds,
             &from,
             &paths(&["photos"]),
@@ -623,19 +784,155 @@ mod tests {
         let plan = plan_remove(
             &s.engine,
             &s.root,
-            &s.manifest,
+            &mut s.manifest,
             &s.clouds,
             &s.clouds,
             &paths(&["photos"]),
         )
         .unwrap();
         assert_eq!(plan.last_copies.len(), 2);
-        assert_eq!(only_in(Some(&s.root), &s.manifest, "drive").len(), 2);
+        assert_eq!(only_in(Some(&s.root), &s.manifest, "drive", &[]).len(), 2);
         // Where the folder is unknown, a file here counts as well.
-        std::fs::create_dir_all(s.root.join("photos/2019")).unwrap();
-        std::fs::write(s.root.join("photos/2019/a.jpg"), b"back").unwrap();
-        assert_eq!(only_in(Some(&s.root), &s.manifest, "drive").len(), 1);
-        assert_eq!(only_in(None, &s.manifest, "drive").len(), 2);
+        let back = paths(&["photos/2019/a.jpg"]);
+        let plan = plan_pull(&s.root, &s.manifest, &s.clouds, &back, false).unwrap();
+        let options = Download::default();
+        apply_pull(&s.engine, &s.root, &mut s.manifest, &plan, &options).unwrap();
+        assert_eq!(only_in(Some(&s.root), &s.manifest, "drive", &[]).len(), 1);
+        assert_eq!(only_in(None, &s.manifest, "drive", &[]).len(), 2);
+    }
+
+    /// Removing a copy leaves the file only where what's left is what it
+    /// held: another cloud's older copy, one written again there, and a
+    /// file here that changed since are none, though they're as long.
+    #[test]
+    fn a_copy_is_removed_only_where_the_same_is_left() {
+        let lost = |s: &mut Setup| {
+            let from = [s.clouds[0].clone()];
+            let names = paths(&["notes.txt"]);
+            let (engine, root) = (&s.engine, &s.root);
+            plan_remove(engine, root, &mut s.manifest, &s.clouds, &from, &names)
+                .unwrap()
+                .last_copies
+        };
+        let mut s = setup("remove-older");
+        s.push(&["notes.txt"]);
+        assert!(lost(&mut s).is_empty());
+        // Changed, and sent only to the first: the other's is the older.
+        rewritten(&s, "notes.txt", "N");
+        let to = [s.clouds[0].clone()];
+        let names = paths(&["notes.txt"]);
+        let options = Push {
+            replace: true,
+            ..Push::default()
+        };
+        push(
+            &s.engine,
+            &s.root,
+            &mut s.manifest,
+            &to,
+            &names,
+            &options,
+            &|_| Ok(()),
+        )
+        .unwrap();
+        assert!(lost(&mut s).is_empty(), "it's here");
+        std::fs::remove_file(s.root.join("notes.txt")).unwrap();
+        assert_eq!(lost(&mut s), ["notes.txt"]);
+        // Changed once more, and sent to neither: each is of a version of
+        // its own, both written before the file here was.
+        let mut s = setup("remove-both-older");
+        s.push(&["notes.txt"]);
+        rewritten(&s, "notes.txt", "N");
+        push(
+            &s.engine,
+            &s.root,
+            &mut s.manifest,
+            &to,
+            &names,
+            &options,
+            &|_| Ok(()),
+        )
+        .unwrap();
+        rewritten(&s, "notes.txt", "M");
+        let later = std::time::UNIX_EPOCH + std::time::Duration::from_secs(9);
+        let at = std::fs::File::options()
+            .write(true)
+            .open(s.root.join("notes.txt"));
+        at.unwrap().set_modified(later).unwrap();
+        s.engine.failing.borrow_mut().push("notes.txt".into());
+        s.push(&["notes.txt"]);
+        std::fs::remove_file(s.root.join("notes.txt")).unwrap();
+        assert_eq!(lost(&mut s), ["notes.txt"]);
+        // Written again there by another machine, as long as this one's.
+        let mut s = setup("remove-written-again");
+        s.push(&["notes.txt"]);
+        std::fs::remove_file(s.root.join("notes.txt")).unwrap();
+        assert!(lost(&mut s).is_empty());
+        s.engine.put("drive", "notes.txt", b"X");
+        assert_eq!(lost(&mut s), ["notes.txt"]);
+        // And the one to remove, which nothing else holds as it is now.
+        let mut s = setup("remove-newer");
+        s.push(&["notes.txt"]);
+        s.engine.put("aws", "notes.txt", b"X");
+        assert_eq!(lost(&mut s), ["notes.txt"]);
+    }
+
+    /// A copy written again since it was checked is one of its own: neither
+    /// the file here nor another cloud's copy, which hold what it held, is
+    /// a copy of it, though they're as long.
+    #[test]
+    fn a_copy_written_again_is_the_only_one() {
+        let only = |s: &mut Setup| {
+            refresh(&s.engine, &mut s.manifest, &s.clouds[0]).unwrap();
+            refresh(&s.engine, &mut s.manifest, &s.clouds[1]).unwrap();
+            only_in(Some(&s.root), &s.manifest, "aws", &[])
+        };
+        let mut s = setup("only-written-again");
+        s.push(&["notes.txt"]);
+        assert!(only(&mut s).is_empty());
+        s.engine.put("aws", "notes.txt", b"X");
+        assert_eq!(only(&mut s), ["notes.txt"]);
+        std::fs::remove_file(s.root.join("notes.txt")).unwrap();
+        assert_eq!(only(&mut s), ["notes.txt"]);
+    }
+
+    /// A file here that changed since its copies were checked, or that was
+    /// only ever as long as another, holds something else than they do.
+    #[test]
+    fn a_file_changed_here_is_no_copy_of_what_a_cloud_holds() {
+        let mut s = setup("only-changed-here");
+        s.push(&["notes.txt"]);
+        s.engine.remove("drive", "notes.txt");
+        refresh(&s.engine, &mut s.manifest, &s.clouds[1]).unwrap();
+        let only = |s: &Setup| only_in(Some(&s.root), &s.manifest, "aws", &[]);
+        assert!(only(&s).is_empty());
+        let later = std::time::UNIX_EPOCH + std::time::Duration::from_secs(7);
+        std::fs::write(s.root.join("notes.txt"), b"Y").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(s.root.join("notes.txt"))
+            .and_then(|file| file.set_modified(later))
+            .unwrap();
+        assert_eq!(only(&s), ["notes.txt"]);
+        // Sent to the other cloud as it is now, it's still not what this
+        // one holds.
+        let to = [s.clouds[1].clone()];
+        let names = paths(&["notes.txt"]);
+        push(
+            &s.engine,
+            &s.root,
+            &mut s.manifest,
+            &to,
+            &names,
+            &Push::default(),
+            &|_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(only(&s), ["notes.txt"]);
+        // One only seen in a listing, of another size.
+        s.engine.put("aws", "photos/2019/a.jpg", b"longer than it");
+        refresh(&s.engine, &mut s.manifest, &s.clouds[0]).unwrap();
+        assert!(only(&s).contains(&"photos/2019/a.jpg".to_string()));
     }
 
     #[test]

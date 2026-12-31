@@ -37,6 +37,13 @@ at its first boot to set up the SSH certificates it trusts. An older
 also gives a `spec.public_key`, which the box takes. The contract refuses
 the machine OS type's Debian and macOS labels before cloud allocation.
 
+### Its name
+
+A person calls a cloud by its kind. An adapter whose kind ends in
+`-cloud`, such as `lnk-lab-cloud`, goes by the word before it: `lnk cloud
+connect lab` runs it and names the account `lab`, unless there's an
+adapter `lnk-lab` too. The account's `kind` stays the adapter's, `lab-cloud`.
+
 ## Sign in
 
 The commands that connect an account, sign in to its buckets and forget
@@ -48,12 +55,13 @@ it.
 [--credential-file] [--machine] [--setting KEY=VALUE]...`: signs in to an
 account (the cloud's own login, reused, else asking on the terminal,
 questions on stderr, or with `--machine` the machine's own account, asking
-nothing), checks it, and prints its `Account` as JSON. Read by `lnk
-cloud connect`.
+nothing), checks it, and prints its `Account` as JSON. That holds the
+account's keys, so it's refused unless [`lnk cloud connect`](../../../../../docs/services/cloud/README.md#connect-a-cloud-account) runs it, which
+sets `LNK_ACCOUNT_CONNECTING`.
 
 ### Its settings
 
-Each `--setting` of [`lnk cloud connect`](../../../../../docs/services/cloud/guide.md#connect-a-cloud-account) comes as it was given, its key
+Each `--setting` of [`lnk cloud connect`](../../../../../docs/services/cloud/README.md#connect-a-cloud-account) comes as it was given, its key
 lowercase letters, digits and underscores: the adapter's own settings,
 kept in the account's `settings`, never a secret.
 
@@ -84,13 +92,13 @@ itself during a long run.
 
 Optionally `"writes": false` and a `"message"`: the sign-in reads only
 (an account past what it may keep), saying why and how to make room.
-[`lnk storage push`](../../../../../../../storage/storage/docs/services/storage/guide.md#back-up) then refuses up front with that message, and `delete`
+[`lnk storage push`](../../../../../../../storage/storage/docs/services/storage/README.md#back-up-a-folder) then refuses up front with that message, and `delete`
 asks `delete-objects`.
 
 ### `lnk-<kind> disconnect`
 
 `{}` once what the adapter kept for the account (Google Cloud: its
-credential file) is gone. Read by [`lnk cloud disconnect`](../../../../../docs/services/cloud/guide.md#disconnect-an-account).
+credential file) is gone. Read by [`lnk cloud disconnect`](../../../../../docs/services/cloud/README.md#disconnect-a-cloud-account).
 
 ## Size a box
 
@@ -99,8 +107,11 @@ sizes it can be.
 
 ### `lnk-<kind> defaults`
 
-`{"place", "size"}`: where and how big a box is by default. Read by
-[`lnk box create`](../../../../../../../compute/box/docs/services/boxes/guide.md#create-a-box).
+`{"place", "size", "cloud_account"?, "cloud_deadline"?}`: where and how
+big a box is by default, the cloud's own account it would be in, and
+whether the cloud itself ends a box at its deadline. Without that, `lnk
+box` keeps the deadline by a timer on the box. `start` says it too. Read by
+[`lnk box create`](../../../../../../../compute/box/docs/services/boxes/README.md#create-a-box).
 
 ### `lnk-<kind> sizes`
 
@@ -174,7 +185,8 @@ The adapter maps each field to its cloud's: its image from a fixed
 table by publisher, NVIDIA's driver with `gpus`; `balanced` gp3 or
 pd-balanced (C4A's hyperdisk-balanced), `fast` io2 or pd-ssd, at least the image's disk, saying so
 on stderr when that's larger; spot a persistent request or a spot VM,
-each stopping the machine when taken back. `arm64` is Ubuntu's arm64
+each stopping the machine when taken back, or with `deadline` a one-time
+request or a spot VM, each deleted then. `arm64` is Ubuntu's arm64
 image.
 
 ### What it refuses
@@ -212,11 +224,27 @@ cancelled first). Read by [`lnk box stop`](../../../../../../../compute/box/docs
 
 ### `lnk-<kind> state`
 
-`{"state", "stopped_by_cloud"?}`: `running`, `stopped`, `gone`, ...,
-and for a stopped box whether its cloud stopped it taking a spot
+`{"state", "stopped_by_cloud"?, "cloud_account"?}`: one of the states
+below, and for a stopped box whether its cloud stopped it taking a spot
 machine back rather than a person, when the adapter can tell (AWS by
 the instance's state reason; Google Cloud can't). Read by `lnk box list
---refresh` and `lnk box run`; `gone` is `link_cloud_contract::GONE`.
+--refresh` and `lnk box run`.
+
+### The states
+
+`starting`, `running`, `stopping`, `stopped`, `removing` or `gone`
+(`link_cloud_contract::MachineState`). The adapter says its cloud's words
+as one of these and fails on one it doesn't know, since Google Cloud's
+`TERMINATED` is a stopped machine and AWS's `terminated` one that's gone.
+`gone` is only for a machine the cloud no longer has.
+
+### The account that answered
+
+`cloud_account` is the cloud's own account that answered: an AWS
+account's number, or a Google Cloud project's ID. `lnk box` keeps it with
+each box it makes or finds. An account connected again under the same
+name can be another of the cloud's accounts, which never had the box, so
+`gone` counts only from the account the box is in.
 
 ### `lnk-<kind> describe`
 
@@ -297,8 +325,10 @@ them.
 
 Reads `owner` and `places` (none: everywhere); `{"boxes": [{"id",
 "name", "machine_id", "owner"?, "place", "state", "ip"?, "size",
-"stopped_by_cloud"?}]}`, every box tagged `lnk-owner=<owner>`. Read by
-[`lnk box list`](../../../../../../../compute/box/docs/services/boxes/guide.md#list-your-boxes), and `lnk box create` for a name no box of yours has.
+"stopped_by_cloud"?}], "cloud_account"?, "partial"?}`, every box tagged
+`lnk-owner=<owner>`, and `partial` when the cloud couldn't answer for every
+place, so a box left out may still be there. Read by
+[`lnk box list`](../../../../../../../compute/box/docs/services/boxes/README.md#list-your-boxes), and `lnk box create` for a name no box of yours has.
 
 ### Every owner's boxes
 
@@ -334,7 +364,7 @@ sign-in.
 ### `lnk-<kind> bucket-credential`
 
 Reads `bucket`; `{"credential": {...}}`, rclone's settings (`type` included)
-for a new credential reaching only that bucket's objects: an IAM user named
+for a new credential reaching only that bucket's objects: an AWS user named
 as the bucket, with an inline policy and a permissions boundary (AWS),
 a service account
 `lnk-<...>` with `roles/storage.objectAdmin` on the bucket (Google
@@ -355,7 +385,7 @@ adapter's own. A name outside the bucket refuses the whole call.
 ### Who needs it
 
 It's for an account whose `storage` reads only; an adapter that never
-says `writes: false` needs none. Read by [`lnk storage remove`](../../../../../../../storage/storage/docs/services/storage/guide.md#remove-from-your-clouds), which
+says `writes: false` needs none. Read by [`lnk storage remove`](../../../../../../../storage/storage/docs/services/storage/README.md#remove-from-your-clouds), which
 falls back to rclone's delete when the adapter doesn't answer it.
 
 ### `lnk-<kind> upload-once`
@@ -369,7 +399,9 @@ credential (`link_cloud_contract::upload::Upload`).
 ### `lnk-<kind> object-read`
 
 Reads `bucket` and `object`; `{"contents"}`, the object's text, or none
-when the bucket holds no such object.
+when the bucket holds no such object. An object over 8 MB
+(`link_cloud_contract::upload::READ_LIMIT`) is refused by name, and no more
+than that is read.
 
 ## Images
 

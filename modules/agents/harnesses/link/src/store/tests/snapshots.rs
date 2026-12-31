@@ -7,7 +7,7 @@ use link_test_kit::TempDir;
 fn fixture(name: &str) -> (TempDir, Files, Agent, Thread) {
     let root = TempDir::new(name);
     let agent = Agent::new("main").unwrap();
-    let thread = Thread::new("link:snapshot").unwrap();
+    let thread = Thread::new("chat:snapshotsnap").unwrap();
     let mut agents = Agents::default();
     agents.add(
         agent.clone(),
@@ -30,7 +30,7 @@ fn a_log_snapshot_reports_a_partial_tail_and_refuses_a_malformed_whole_line() {
         store.snapshot(&agent, &thread).unwrap().read,
         ReadState::Complete
     );
-    let path = root.join("data/chats/link-snapshot/events.jsonl");
+    let path = root.join("data/chats/chat-snapshotsnap/events.jsonl");
     let mut log = std::fs::OpenOptions::new()
         .append(true)
         .open(&path)
@@ -54,12 +54,13 @@ fn a_compact_snapshot_reports_both_incomplete_frame_and_tail() {
     let (root, store, agent, thread) = fixture("snapshot-compact");
     let event = said(1, "retained");
     store.append(&agent, &thread, &event, &[]).unwrap();
-    store.move_conversations(&agent, &Way::Compact).unwrap();
+    let done = store.move_conversations(&agent, &Way::Compact).unwrap();
+    assert!(done.failed.is_empty(), "{:?}", done.failed);
     assert_eq!(
         store.snapshot(&agent, &thread).unwrap().read,
         ReadState::Complete
     );
-    let folder = root.join("data/chats/link-snapshot");
+    let folder = root.join("data/chats/chat-snapshotsnap");
     std::fs::OpenOptions::new()
         .append(true)
         .open(folder.join("events.zst"))
@@ -91,7 +92,7 @@ fn a_retained_suffix_is_not_a_complete_conversation_snapshot() {
     store.append(&agent, &thread, &said(1, "one"), &[]).unwrap();
     let suffix = said(5, "suffix");
     std::fs::write(
-        root.join("data/chats/link-snapshot/events.jsonl"),
+        root.join("data/chats/chat-snapshotsnap/events.jsonl"),
         link_files::saved::line(&suffix).unwrap(),
     )
     .unwrap();
@@ -122,7 +123,6 @@ fn a_copy_failure_does_not_report_a_committed_event_as_uncommitted() {
             Evidence::new(Record::Proposed(Proposal {
                 phase: Phase::Turn,
                 attempt: "attempt".into(),
-                work: None,
                 started_unix_ms: 0,
                 calls: vec![ProposedCall {
                     provider_id: "provider".into(),
@@ -134,7 +134,7 @@ fn a_copy_failure_does_not_report_a_committed_event_as_uncommitted() {
         ..Event::default()
     };
     store.append(&agent, &thread, &proposed, &[]).unwrap();
-    let copy = root.join("own/chats/link-snapshot/conversation.md");
+    let copy = root.join("own/chats/chat-snapshotsnap/conversation.md");
     std::fs::remove_file(&copy).unwrap();
     std::fs::create_dir(&copy).unwrap();
     let marker = Event {
@@ -200,7 +200,7 @@ fn internal_summary_records_stay_out_of_incremental_and_rebuilt_copies() {
             .append(&agent, &thread, event, &events[..index])
             .unwrap();
     }
-    let path = root.join("own/chats/link-snapshot/conversation.md");
+    let path = root.join("own/chats/chat-snapshotsnap/conversation.md");
     let incremental = std::fs::read_to_string(&path).unwrap();
     assert!(incremental.contains("owner's next message"));
     assert!(incremental.contains("next visible answer"));

@@ -4,6 +4,7 @@
 
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
+use std::path::Path;
 use std::process::ExitStatus;
 
 use anyhow::{Context, ensure};
@@ -11,7 +12,11 @@ use anyhow::{Context, ensure};
 /// Runs `argv` (wrapped, `env` its whole environment) with the pipe's
 /// write end open across exec into the sandbox, where `sandbox confine`
 /// takes it: its exit status, and every program it started, a line each.
-pub fn learn(argv: &[String], env: &[(String, String)]) -> anyhow::Result<(ExitStatus, String)> {
+pub fn learn(
+    argv: &[String],
+    env: &[(String, String)],
+    folder: Option<&Path>,
+) -> anyhow::Result<(ExitStatus, String)> {
     let mut fds = [0; 2];
     // SAFETY: pipe2 fills two descriptors, which we own from here.
     ensure!(
@@ -28,6 +33,9 @@ pub fn learn(argv: &[String], env: &[(String, String)]) -> anyhow::Result<(ExitS
         .env_clear()
         .envs(env.iter().cloned())
         .env(super::execs::LEARN_FD, to_fd.to_string());
+    if let Some(folder) = folder {
+        child.current_dir(folder);
+    }
     // SAFETY: fcntl is async-signal-safe: the write end, open across exec
     // into the sandbox, where `sandbox confine` takes it.
     unsafe {
@@ -44,7 +52,10 @@ pub fn learn(argv: &[String], env: &[(String, String)]) -> anyhow::Result<(ExitS
     // when everything in the sandbox has, with the command.
     let reading = std::thread::spawn(move || {
         let mut text = String::new();
-        let _ = std::io::Read::read_to_string(&mut std::fs::File::from(from), &mut text);
+        link_format::Reported::reported(
+            std::io::Read::read_to_string(&mut std::fs::File::from(from), &mut text),
+            "read what the confined program learned",
+        );
         text
     });
     let status = started.and_then(|mut child| Ok(child.wait()?))?;

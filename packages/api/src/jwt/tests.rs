@@ -1,5 +1,5 @@
 use super::*;
-use crate::types::Principal;
+use crate::types::{Principal, Scope};
 
 /// Keys whose ids are made take only a key's own id; a key added by
 /// its public half gets its own.
@@ -440,99 +440,6 @@ fn only_an_ed25519_token_of_a_key_held_is_read() {
     ] {
         assert_eq!(check(made_up), Some(Refused::Invalid), "{made_up}");
     }
-}
-
-#[test]
-fn an_assertion_is_the_installations_for_one_request() {
-    let key = SigningSecret::generate().unwrap();
-    let id: InstallationId = "0aa1b2c3-0000-4000-8000-000000000001".parse().unwrap();
-    let account: Owner = "acct-0123456789abcdef0123456789abcdef".parse().unwrap();
-    let installation = Installation {
-        id: &id,
-        account: &account,
-        key: &key,
-    };
-    let one = assertion(
-        &installation,
-        "https://accounts.example.com/",
-        "local.link",
-        Scope::Tunnel,
-        1_000,
-    );
-    let two = assertion(
-        &installation,
-        "https://accounts.example.com",
-        "local.link",
-        Scope::Tunnel,
-        1_000,
-    );
-    let parts: Vec<&str> = one.expose().split('.').collect();
-    let header: crate::types::InstallationAssertionHeader = read(parts[0]).unwrap();
-    assert_eq!(
-        serde_json::to_value(header).unwrap(),
-        json!({"alg": "EdDSA", "typ": "installation+jwt"})
-    );
-    let claims: crate::types::InstallationAssertionClaims = read(parts[1]).unwrap();
-    assert_eq!(claims.aud.as_str(), "https://accounts.example.com");
-    assert_eq!((claims.iat, claims.exp), (1_000, 1_060));
-    assert_eq!(claims.iss.to_string(), id.to_string());
-    let signature = B64.decode(parts[2]).unwrap();
-    let input = format!("{}.{}", parts[0], parts[1]);
-    assert!(link_secretive::signing::verify(
-        &key.public(),
-        input.as_bytes(),
-        &signature
-    ));
-    // Each its own: never the same twice.
-    let other: crate::types::InstallationAssertionClaims =
-        read(two.expose().split('.').nth(1).unwrap()).unwrap();
-    assert_ne!(claims.jti.as_str(), other.jti.as_str());
-    assert_eq!(format!("{one:?}"), "<redacted>");
-}
-
-#[test]
-fn an_agents_assertion_names_it_and_its_grants() {
-    let key = SigningSecret::generate().unwrap();
-    let id: InstallationId = "0aa1b2c3-0000-4000-8000-000000000001".parse().unwrap();
-    let account: Owner = "acct-0123456789abcdef0123456789abcdef".parse().unwrap();
-    let installation = Installation {
-        id: &id,
-        account: &account,
-        key: &key,
-    };
-    let agent: AgentId = "a1b2c3d4e5f6".parse().unwrap();
-    let grants: Grants = "team.member@team:r7".parse().unwrap();
-    let made = agent_assertion(
-        &installation,
-        "https://accounts.example.com",
-        "dispatch.example.com",
-        &agent,
-        &grants,
-        1_000,
-    );
-    let claims: crate::types::InstallationAssertionClaims =
-        read(made.expose().split('.').nth(1).unwrap()).unwrap();
-    assert_eq!(claims.scope, Scope::Agent);
-    assert_eq!(
-        claims.agent.as_ref().map(|a| a.as_str()),
-        Some("a1b2c3d4e5f6")
-    );
-    assert_eq!(
-        claims.grants.as_ref().map(|g| g.as_str()),
-        Some("team.member@team:r7")
-    );
-    // An installation's own names none.
-    let own = assertion(
-        &installation,
-        "https://accounts.example.com",
-        "x.example.com",
-        Scope::Identify,
-        1_000,
-    );
-    let claims: crate::types::InstallationAssertionClaims =
-        read(own.expose().split('.').nth(1).unwrap()).unwrap();
-    assert!(claims.agent.is_none() && claims.grants.is_none());
-    assert!("A1b2c3d4e5f6".parse::<AgentId>().is_err());
 }
 
 #[test]

@@ -1,5 +1,4 @@
-//! link-token's prefixes, read once from `prefixes.toml`: each secret
-//! IAM makes opens with its type's.
+//! Secret prefixes, read once from `prefixes.toml`, naming each type.
 
 use std::sync::LazyLock;
 

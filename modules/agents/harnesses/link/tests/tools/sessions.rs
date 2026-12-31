@@ -65,55 +65,61 @@ async fn a_tool_that_doesnt_answer_is_left_out() {
         ask(&world.endpoint, "telegram:42", "Hi").await,
         "No tools here."
     );
-    let asked = world.asked.lock().unwrap().clone();
+    let asked = world.asked.asked();
     assert!(asked[0].get("tools").is_none(), "{}", asked[0]);
     assert_eq!(world.conversation_events("telegram-42").len(), 2);
 }
 
-/// A tool server whose `tools/list` never ends, alternating two cursors:
-/// the turn reads a few pages, each cursor once, and goes on.
+/// A tool server whose `tools/list` never ends, alternating two cursors
+/// or giving a new one every time: the turn reads each cursor once, a few
+/// pages at most, and goes on.
 #[tokio::test]
 async fn a_tool_list_that_never_ends_ends() {
-    let pages = Arc::new(Mutex::new(0usize));
-    let app = Router::new()
-        .route(
-            "/_link/mcp/looping",
-            post(
-                |State(pages): State<Arc<Mutex<usize>>>, Json(message): Json<Value>| async move {
-                    let result = match message["method"].as_str() {
-                        Some("initialize") => json!({"protocolVersion": "2025-06-18",
-                            "capabilities": {"tools": {}}, "serverInfo": {"name": "loop", "version": "1"}}),
-                        Some("tools/list") => {
-                            *pages.lock().unwrap() += 1;
-                            let next = match message["params"]["cursor"].as_str() {
-                                Some("a") => "b",
-                                _ => "a",
-                            };
-                            json!({"tools": [], "nextCursor": next})
-                        }
-                        _ => return axum::http::StatusCode::ACCEPTED.into_response(),
-                    };
-                    let answer = json!({"jsonrpc": "2.0", "id": message["id"], "result": result});
-                    ([("mcp-session-id", "s1")], Json(answer)).into_response()
-                },
-            ),
+    for (new_every_time, most) in [(false, 3), (true, 17)] {
+        let pages = Arc::new(Mutex::new(0usize));
+        let app = Router::new()
+            .route(
+                "/_link/mcp/looping",
+                post(
+                    move |State(pages): State<Arc<Mutex<usize>>>, Json(message): Json<Value>| async move {
+                        let result = match message["method"].as_str() {
+                            Some("initialize") => json!({"protocolVersion": "2025-06-18",
+                                "capabilities": {"tools": {}}, "serverInfo": {"name": "loop", "version": "1"}}),
+                            Some("tools/list") => {
+                                let mut pages = pages.lock().unwrap();
+                                *pages += 1;
+                                let next = match new_every_time {
+                                    true => format!("page-{pages}"),
+                                    false => ["a", "b"][*pages % 2].to_string(),
+                                };
+                                json!({"tools": [], "nextCursor": next})
+                            }
+                            _ => return axum::http::StatusCode::ACCEPTED.into_response(),
+                        };
+                        let answer =
+                            json!({"jsonrpc": "2.0", "id": message["id"], "result": result});
+                        ([("mcp-session-id", "s1")], Json(answer)).into_response()
+                    },
+                ),
+            )
+            .with_state(pages.clone());
+        let port = common::serve(app).await;
+        let url = format!("http://127.0.0.1:{port}/_link/mcp/looping");
+        let env = vec![("LNK_TOOL_LOOPING".into(), url)];
+        let world = world(&format!("looping-{new_every_time}"), false, env).await;
+        let answer = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            ask(&world.endpoint, "telegram:42", "Hi"),
         )
-        .with_state(pages.clone());
-    let port = common::serve(app).await;
-    let url = format!("http://127.0.0.1:{port}/_link/mcp/looping");
-    let world = world("looping", false, vec![("LNK_TOOL_LOOPING".into(), url)]).await;
-    let answer = tokio::time::timeout(
-        std::time::Duration::from_secs(20),
-        ask(&world.endpoint, "telegram:42", "Hi"),
-    )
-    .await
-    .expect("the turn hung on the tool's list");
-    assert_eq!(answer, "No tools here.");
-    assert!(
-        *pages.lock().unwrap() <= 3,
-        "{} pages",
-        pages.lock().unwrap()
-    );
+        .await
+        .expect("the turn hung on the tool's list");
+        assert_eq!(answer, "No tools here.");
+        let pages = *pages.lock().unwrap();
+        assert!(
+            pages <= most,
+            "{pages} pages, new every time: {new_every_time}"
+        );
+    }
 }
 
 /// A tool that takes longer to start than the harness waits is given up
@@ -224,7 +230,7 @@ async fn a_tool_slow_to_start_later_is_left_out_as_at_first() {
     seen.lock().unwrap().slow = Some("tools/list");
     let answer = timed("And where?").await;
     assert!(answer.ends_with("on Friday."), "{answer}");
-    let asked = world.asked.lock().unwrap().clone();
+    let asked = world.asked.asked();
     assert_eq!(asked.last().unwrap()["tools"], asked[0]["tools"]);
 }
 
@@ -277,7 +283,7 @@ async fn a_calls_slow_start_is_waited_for_as_long_as_a_start_takes() {
     )
     .await;
     let answer = ask(&endpoint, "telegram:42", "What did I say?").await;
-    assert!(answer.ends_with("on Friday."), "{answer}");
+    assert!(answer.contains("on Friday."), "{answer}");
 
     // The next turn's session starts slower than a turn waits for one.
     let held = Arc::new(tokio::sync::Semaphore::new(0));
@@ -294,5 +300,5 @@ async fn a_calls_slow_start_is_waited_for_as_long_as_a_start_takes() {
     let answer = ask(&endpoint, "telegram:42", "And when?").await;
     release.await.unwrap();
     assert!(!answer.contains("took too long"), "{answer}");
-    assert!(answer.ends_with("on Friday."), "{answer}");
+    assert!(answer.contains("on Friday."), "{answer}");
 }

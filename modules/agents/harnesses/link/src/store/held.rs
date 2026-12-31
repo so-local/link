@@ -126,6 +126,28 @@ impl Held {
         written
     }
 
+    /// [`Self::write`], and on the disk before it returns, with its name.
+    pub(super) fn write_lasting(&self, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+        let aside = aside(name);
+        let mut file = self.dir.create_new(OsStr::new(&aside), 0o600)?;
+        let written = file
+            .write_all(bytes)
+            .and_then(|()| file.sync_all())
+            .and_then(|()| self.dir.rename(OsStr::new(&aside), OsStr::new(name)));
+        if written.is_err() {
+            link_format::aside_unless_missing(
+                &self.at(&aside),
+                self.dir.remove_file(OsStr::new(&aside)),
+            );
+        }
+        written.and_then(|()| self.sync())
+    }
+
+    /// Puts the names here on the disk.
+    pub(super) fn sync(&self) -> std::io::Result<()> {
+        self.dir.readable()?.sync_all()
+    }
+
     /// Writes `name` with `bytes` only if nothing is there: a taken number
     /// is refused, never overwritten. Readable only by the user; whole or
     /// not at all (written aside, then linked in place).

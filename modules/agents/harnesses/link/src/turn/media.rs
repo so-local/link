@@ -44,12 +44,18 @@ impl Harness {
         (parts, (!left.is_empty()).then(|| left.join("\n")))
     }
 
-    /// Saves `media`, an image or document a tool answered with, as a
-    /// file in the agent's own `exports/` too, since chat carries only text
+    /// Saves `media`, an image or document a tool answered with, its
+    /// `bytes` as they were sent, as a file in the agent's own `exports/` too, since chat carries only text
     /// and the conversation's parts are Link's alone: the line its answer
     /// gains, naming the file's full path for the agent to give its owner,
     /// or why it wasn't saved.
-    pub fn save_for_owner(&self, agent: &Agent, thread: &Thread, media: &event::Media) -> String {
+    pub fn save_for_owner(
+        &self,
+        agent: &Agent,
+        thread: &Thread,
+        media: &event::Media,
+        bytes: &[u8],
+    ) -> String {
         let saved = link_files::random_token()
             .map_err(|err| anyhow::anyhow!("{err}"))
             .and_then(|token| {
@@ -59,7 +65,7 @@ impl Harness {
                     &token[..12.min(token.len())],
                     media.extension()
                 );
-                let path = off_runtime(|| self.store.export(agent, &name, &media.bytes))?;
+                let path = off_runtime(|| self.store.export(agent, &name, bytes))?;
                 Ok(self.agents.paths(agent)?.own.join(path))
             });
         match saved {

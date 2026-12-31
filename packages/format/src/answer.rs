@@ -185,6 +185,8 @@ fn plain(value: &Json) -> String {
         Json::Bool(true) => "yes".into(),
         Json::Bool(false) => "no".into(),
         Json::Null => String::new(),
+        // In full, however small: never as `7e-6`.
+        Json::Number(n) if n.is_f64() => n.as_f64().unwrap_or_default().to_string(),
         other => other.to_string(),
     }
 }
@@ -198,13 +200,12 @@ fn lines(text: &str) -> Verbatim {
 
 /// A member's name as a label: `base_url` is `Base url`.
 fn label(name: &str) -> Phrase {
-    Phrase(vec![Span::Value(Value::Foreign(Foreign::new(&words(
-        name,
-    ))))])
+    Phrase(vec![Span::Value(Value::Text(words(name)))])
 }
 
+/// A member's name as words, cleaned: the other program chose it.
 fn words(name: &str) -> String {
-    let spaced = name.replace(['_', '-'], " ");
+    let spaced = crate::clean(name).replace(['_', '-'], " ");
     let mut chars = spaced.chars();
     chars
         .next()
@@ -250,6 +251,12 @@ mod tests {
     }
 
     #[test]
+    fn a_small_number_is_written_in_full() {
+        let said = shown(serde_json::json!({"rate": 7.5e-6, "half": 0.5}));
+        assert_eq!(said, "Half  0.5\nRate  0.0000075\n");
+    }
+
+    #[test]
     fn a_long_list_shows_its_count() {
         let said = shown(serde_json::json!({"vectors": [vec![0.5; 40]]}));
         assert!(said.contains("40 items"), "{said}");
@@ -278,5 +285,24 @@ mod tests {
     fn text_from_elsewhere_is_cleaned() {
         let said = shown(serde_json::json!({"said": "a\u{1b}[31mred"}));
         assert!(!said.contains('\u{1b}'), "{said}");
+    }
+
+    /// A member's name is another program's words wherever it shows: as a
+    /// column's head, a field's label and a section's heading.
+    #[test]
+    fn a_members_name_is_cleaned_wherever_it_shows() {
+        let name = "si\x1b]0;x\x07ze\u{9b}2J\u{202e}";
+        for answer in [
+            serde_json::json!([{name: 1}, {name: 2}]),
+            serde_json::json!({name: 1}),
+            serde_json::json!({name: {"a": 1}}),
+        ] {
+            let said = shown(answer);
+            assert!(said.to_lowercase().contains("si]0;xze2j"), "{said:?}");
+            assert!(
+                !said.contains(['\x1b', '\x07', '\u{9b}', '\u{202e}']),
+                "{said:?}"
+            );
+        }
     }
 }

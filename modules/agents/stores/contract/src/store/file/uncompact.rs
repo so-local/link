@@ -18,6 +18,6 @@ pub fn last(_: &Dir) -> anyhow::Result<u64> {
     bail!("a conversation kept compact: this driver was built without compact")
 }
 
-pub fn append(_: &Dir, _: u64, _: &[u8]) -> anyhow::Result<Reply> {
+pub fn append(_: &Dir, _: u64, _: &[u8], _: bool) -> anyhow::Result<Reply> {
     bail!("a conversation kept compact: this driver was built without compact")
 }

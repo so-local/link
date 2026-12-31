@@ -1,0 +1,8 @@
+# The names Link's own tools are handed to a harness by (`outside.rs`),
+# beside its namespaces and those with a variable of their own.
+
+# Each agent's own, which its proxy serves as `<name>-<key>`.
+own = ["browser", "desktop", "mcp", "notepad"]
+# Link's for every agent granted it, which its proxy serves by the name
+# itself.
+shared = ["web"]

@@ -73,60 +73,120 @@ pub fn booted() -> Option<u64> {
 }
 
 /// What an agent's model requests counted ([`tokens`]), from the usage
-/// each provider's answer gave: numbers only.
+/// each provider's answer gave: numbers only, each kind of token in its
+/// own count, a kind its provider didn't report counting none.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Tokens {
-    /// Requests for a model's answer, answered (a 2xx).
+    /// Requests a model ran: sent, and not refused, or failed after their
+    /// provider reported usage.
     pub requests: u64,
-    /// Of them, those whose answer gave no usage (a stream that didn't
-    /// ask for it): their tokens aren't in the counts.
+    /// Of them, those whose usage never came whole (a stream that didn't
+    /// ask for it, an answer its program left): their tokens are missing
+    /// from the counts, or short.
     pub unmetered: u64,
-    /// Prompt tokens, cached or not.
-    pub input: u64,
-    pub output: u64,
+    /// Of the prompt, neither read from the provider's cache nor written
+    /// to it.
+    pub uncached: u64,
     /// Of the prompt, read from the provider's cache.
-    pub cached: u64,
-    /// Of the prompt, written to the provider's cache (Anthropic's,
-    /// charged above the prompt's price).
-    #[serde(default)]
-    pub written: u64,
+    pub cache_read: u64,
+    /// Of the prompt, written to the provider's cache to keep five
+    /// minutes.
+    pub cache_write_5m: u64,
+    /// Of the prompt, written to the provider's cache to keep an hour.
+    pub cache_write_1h: u64,
+    /// Of the prompt, written to the provider's cache at a lifetime it
+    /// didn't say.
+    pub cache_write_unsaid: u64,
+    /// Of the answer, those that aren't its thinking; its thinking too
+    /// where its provider doesn't count that apart.
+    pub output: u64,
+    /// Of the answer, its thinking, where its provider counts it apart.
+    pub thinking: u64,
 }
 
 impl Tokens {
+    /// Each count, in the order its fields are declared.
+    pub fn counts(&self) -> [u64; 9] {
+        [
+            self.requests,
+            self.unmetered,
+            self.uncached,
+            self.cache_read,
+            self.cache_write_5m,
+            self.cache_write_1h,
+            self.cache_write_unsaid,
+            self.output,
+            self.thinking,
+        ]
+    }
+
+    /// The counts `counts` holds, in [`Self::counts`]' order.
+    pub fn of(counts: [u64; 9]) -> Self {
+        let [
+            requests,
+            unmetered,
+            uncached,
+            cache_read,
+            cache_write_5m,
+            cache_write_1h,
+            cache_write_unsaid,
+            output,
+            thinking,
+        ] = counts;
+        Self {
+            requests,
+            unmetered,
+            uncached,
+            cache_read,
+            cache_write_5m,
+            cache_write_1h,
+            cache_write_unsaid,
+            output,
+            thinking,
+        }
+    }
+
+    /// The prompt's tokens, every kind of them.
+    pub fn prompt(&self) -> u64 {
+        [
+            self.uncached,
+            self.cache_read,
+            self.cache_write_5m,
+            self.cache_write_1h,
+            self.cache_write_unsaid,
+        ]
+        .iter()
+        .fold(0u64, |sum, n| sum.saturating_add(*n))
+    }
+
+    /// The prompt's tokens written to the cache, at any lifetime.
+    pub fn written(&self) -> u64 {
+        self.cache_write_5m
+            .saturating_add(self.cache_write_1h)
+            .saturating_add(self.cache_write_unsaid)
+    }
+
     /// What `self` counted past `before`, an earlier count of the same
     /// proxy; all of it where a count went down (it isn't the same).
     pub fn since(&self, before: &Tokens) -> Tokens {
-        let fields = [
-            (self.requests, before.requests),
-            (self.unmetered, before.unmetered),
-            (self.input, before.input),
-            (self.output, before.output),
-            (self.cached, before.cached),
-            (self.written, before.written),
-        ];
-        if fields.iter().any(|(now, then)| now < then) {
+        let (now, then) = (self.counts(), before.counts());
+        if now.iter().zip(then).any(|(now, then)| *now < then) {
             return *self;
         }
-        Tokens {
-            requests: self.requests - before.requests,
-            unmetered: self.unmetered - before.unmetered,
-            input: self.input - before.input,
-            output: self.output - before.output,
-            cached: self.cached - before.cached,
-            written: self.written - before.written,
+        let mut grew = now;
+        for (n, then) in grew.iter_mut().zip(then) {
+            *n -= then;
         }
+        Tokens::of(grew)
     }
 
     /// `self` and `other`, added, at most the largest count there is.
     pub fn plus(&self, other: &Tokens) -> Tokens {
-        Tokens {
-            requests: self.requests.saturating_add(other.requests),
-            unmetered: self.unmetered.saturating_add(other.unmetered),
-            input: self.input.saturating_add(other.input),
-            output: self.output.saturating_add(other.output),
-            cached: self.cached.saturating_add(other.cached),
-            written: self.written.saturating_add(other.written),
+        let mut sum = self.counts();
+        for (n, more) in sum.iter_mut().zip(other.counts()) {
+            *n = n.saturating_add(more);
         }
+        Tokens::of(sum)
     }
 }
 

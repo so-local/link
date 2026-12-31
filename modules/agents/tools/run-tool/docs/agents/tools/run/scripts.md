@@ -34,7 +34,7 @@ as `npm`, `pnpm`, and Bun. Run needs the shell too, so `shell` stays in
 the list.
 
 ```toml
-# ~/Link/Safe/Agents/main/sandbox.toml
+# ~/Link/Safe/Agents/link-up/sandbox.toml
 schema = 1
 [files]
 write = ["work"]
@@ -70,7 +70,7 @@ run in that folder, or with `uv`. Your agent then runs its scripts with
 `.venv/bin/python`, which sees the libraries.
 
 ```text
-# ~/Link/Agents/main/home/work/requirements.txt
+# ~/Link/Agents/link-up/home/work/requirements.txt
 sympy
 pandas
 numpy
@@ -84,7 +84,7 @@ that lists them. Write the list in `work/`, then install it there
 yourself with `npm install`, `pnpm install`, or `bun install`.
 
 ```jsonc
-// ~/Link/Agents/main/home/work/package.json
+// ~/Link/Agents/link-up/home/work/package.json
 {
   "private": true,
   "dependencies": {
@@ -103,7 +103,7 @@ libraries brings code from the internet into its files, so it can't
 reach a registry until you grant its hosts.
 
 ```toml
-# ~/Link/Safe/Agents/main/sandbox.toml
+# ~/Link/Safe/Agents/link-up/sandbox.toml
 schema = 1
 [files]
 write = ["work"]

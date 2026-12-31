@@ -6,7 +6,7 @@
 use link_format::WithinExt;
 use serde::{Deserialize, Serialize};
 
-use super::super::journal::{End, Journal, Step};
+use super::super::journal::{End, Journal, Step, Unfinished};
 use super::super::sending::Source;
 
 /// A whole team's move to or from one of your boxes, as far as it got.
@@ -105,7 +105,10 @@ impl TeamJournal {
     }
 
     pub(super) fn remove(&self) {
-        let _ = std::fs::remove_file(Self::path(&self.team_id));
+        link_format::aside_unless_missing(
+            AsRef::<std::path::Path>::as_ref(&Self::path(&self.team_id)),
+            std::fs::remove_file(Self::path(&self.team_id)),
+        );
     }
 
     /// Where the team's own stream goes from and to, as a machine names
@@ -127,13 +130,39 @@ pub(super) fn machine_of(end: &End) -> Option<String> {
     }
 }
 
+/// Each member's own move, of every whole team's move to or from a box not
+/// over yet.
+pub(crate) fn members_moving() -> anyhow::Result<Vec<Journal>> {
+    Ok(TeamJournal::every()?
+        .into_iter()
+        .flat_map(|journal| journal.members)
+        .collect())
+}
+
 /// Whether agent `id` is a member of a whole team's move to or from a box
 /// that has it paused or switching.
 pub(crate) fn switching(id: &str) -> anyhow::Result<bool> {
     Ok(TeamJournal::every()?.iter().any(|journal| {
-        matches!(journal.step, Step::Paused | Step::Switched)
+        matches!(journal.step, Step::Paused | Step::Switched | Step::Starting)
             && journal.members.iter().any(|m| m.id == id)
     }))
+}
+
+/// The whole team's move that keeps member `id` from running here, if one
+/// does.
+pub(crate) fn unfinished(id: &str) -> anyhow::Result<Option<Unfinished>> {
+    Ok(TeamJournal::every()?
+        .iter()
+        .flat_map(|journal| &journal.members)
+        .filter(|member| member.id == id)
+        .find_map(Journal::unfinished))
+}
+
+/// Whether agent `id` is a member of a whole team's move not over yet.
+pub(crate) fn under_way(id: &str) -> anyhow::Result<bool> {
+    Ok(TeamJournal::every()?
+        .iter()
+        .any(|journal| journal.members.iter().any(|m| m.id == id)))
 }
 
 /// Whether a whole team's move holds agent `id` as its member's move
@@ -152,6 +181,6 @@ pub(crate) fn holds(id: &str, move_id: &str) -> anyhow::Result<bool> {
 /// another move or recovery of the team holds it.
 pub(crate) fn try_team_lock(
     team_id: &str,
-) -> anyhow::Result<Option<super::super::away::MovingLock>> {
-    super::super::away::try_lock_in(&TeamJournal::dir(), team_id)
+) -> anyhow::Result<Option<super::super::lock::MovingLock>> {
+    super::super::lock::try_lock_in(&TeamJournal::dir(), team_id)
 }

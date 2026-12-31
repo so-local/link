@@ -304,7 +304,16 @@ fn pages_under(tree: &Tree) -> Vec<Finding> {
                 |address| tree.limits.at("pages", address),
             )
         };
-        for (page, count) in crowded(&site, &most) {
+        // A page of a kind every section repeats counts toward no limit.
+        let counts = |target: &str| {
+            let at = target.find(['#', '?', ' ']).unwrap_or(target.len());
+            target.contains("://")
+                || crate::kinds::counted(
+                    tree,
+                    &normal(&directory.join(crate::md::link_path(&target[..at]))),
+                )
+        };
+        for (page, count) in crowded(&site, &most, &counts) {
             found.push(fail(format!(
                 "{}'s ## Pages: {page}: {count} pages under it",
                 tree.shown(&file)
@@ -315,27 +324,33 @@ fn pages_under(tree: &Tree) -> Vec<Finding> {
 }
 
 /// Each item of `navigation.md`'s `## Pages` list with more items under
-/// it than `most` gives for its target, and how many: `(top)` for the
-/// root pages themselves, whose target is empty.
-pub fn crowded(site: &str, most: &dyn Fn(&str) -> usize) -> Vec<(String, usize)> {
+/// it that `counts` than `most` gives for its target, and how many:
+/// `(top)` for the root pages themselves, whose target is empty.
+pub fn crowded(
+    site: &str,
+    most: &dyn Fn(&str) -> usize,
+    counts: &dyn Fn(&str) -> bool,
+) -> Vec<(String, usize)> {
     fn visit(
         nodes: &[crate::outlines::Node],
         parent: (&str, &str),
         most: &dyn Fn(&str) -> usize,
+        counts: &dyn Fn(&str) -> bool,
         found: &mut Vec<(String, usize)>,
     ) {
         for node in nodes {
             let shown = format!("[{}]({})", node.label, node.target);
-            visit(&node.children, (&shown, &node.target), most, found);
+            visit(&node.children, (&shown, &node.target), most, counts, found);
         }
         let (shown, target) = parent;
-        if nodes.len() > most(target) {
-            found.push((shown.to_owned(), nodes.len()));
+        let counted = nodes.iter().filter(|node| counts(&node.target)).count();
+        if counted > most(target) {
+            found.push((shown.to_owned(), counted));
         }
     }
     let mut found = Vec::new();
     if let Ok(nodes) = crate::outlines::nodes(site) {
-        visit(&nodes, ("(top)", ""), most, &mut found);
+        visit(&nodes, ("(top)", ""), most, counts, &mut found);
     }
     found
 }

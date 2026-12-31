@@ -1,0 +1,371 @@
+# What a request may hold below its top while a provider's own tools are off:
+# each thing by its type, and the fields each type has. A type or a field
+# that isn't here is dropped, and the log names it once.
+#
+# A field is one of:
+#   "name"                 a value, or a list of values, never an object
+#   { name = "data" }      whatever it holds, which the provider only reads
+#   { name = "address" }   a file: itself, never where it is
+#   { name = "a-shape" }   what that shape says, or a list of them
+#
+# A shape says:
+#   tag       the field that names its type, which stays: "type" if not said
+#   untyped   the type of one that names none
+#   bare      what a bare value in its place is: a "value" or an "address"
+#   fields    the fields every type has, all of them where it has no types
+#   types     each type's fields. `*` stands for a date
+#
+# A type may also say what it `needs`, without which it's dropped whole, what
+# a field `is`, and the providers that `only` leave it to the program.
+#
+# Read from the SDKs `fields.toml` names, and from what each harness sends.
+
+# --- OpenAI's chat, which OpenRouter and most other servers speak ---
+
+[chat-message]
+tag = "role"
+fields = ["name", { content = "chat-part" }, { cache_control = "data" }]
+[chat-message.types]
+system = { fields = [{ configuration_update = "chat-update" }, { tools = "chat-tool" }] }
+developer = { fields = [{ configuration_update = "chat-update" }, { tools = "chat-tool" }] }
+user = { needs = ["content"] }
+assistant = [
+    "model", "reasoning", "reasoning_content", "reasoning_text", "refusal",
+    { audio = "data" }, { function_call = "data" }, { images = "chat-picture" },
+    { reasoning_details = "data" }, { tool_calls = "data" },
+]
+tool = ["tool_call_id"]
+function = []
+
+[chat-update]
+fields = [{ reasoning = "data" }]
+
+[chat-part]
+bare = "value"
+fields = [{ cache_control = "data" }, { prompt_cache_breakpoint = "data" }]
+[chat-part.types]
+text = ["text"]
+refusal = ["refusal"]
+image_url = [{ image_url = "place" }]
+video_url = [{ video_url = "place" }]
+input_video = [{ video_url = "place" }]
+input_audio = [{ input_audio = "sound" }]
+file = [{ file = "file" }]
+
+[chat-picture]
+fields = ["index", "type", { image_url = "place" }]
+
+[place]
+bare = "address"
+fields = ["detail", "end_offset", "fps", "processing", "start_offset", { url = "address" }]
+
+[sound]
+fields = ["format", { data = "address" }]
+
+[file]
+fields = ["file_id", "filename", { file_data = "address" }]
+
+[chat-tool]
+fields = ["defer_loading", { cache_control = "data" }]
+[chat-tool.types]
+function = { fields = [{ function = "data" }], needs = ["function"] }
+custom = { fields = [{ custom = "data" }], needs = ["custom"] }
+
+[chat-function]
+fields = ["description", "name", { parameters = "data" }]
+
+[chat-choice]
+bare = "value"
+[chat-choice.types]
+function = [{ function = "data" }]
+custom = [{ custom = "data" }]
+allowed_tools = { fields = [{ allowed_tools = "chat-allowed" }], needs = ["allowed_tools"] }
+
+[chat-allowed]
+fields = ["mode", { tools = "chat-choice" }]
+
+# --- Codex's own ---
+
+# What ties its requests together. Held to with a provider's own tools on
+# too. Left out: `x-codex-installation-id` and `x-codex-turn-metadata`, which
+# say which installation asks, and the repository's addresses, its last
+# commit and whether it has changes.
+[client-metadata]
+fields = [
+    "root_turn_id", "session_id", "thread_id", "turn_id",
+    "x-codex-parent-thread-id", "x-codex-window-id", "x-openai-subagent",
+]
+
+# --- OpenRouter's own ---
+
+# Left out: `options`, passed on unread to whoever runs the model.
+[routing]
+fields = [
+    "allow_fallbacks", "data_collection", "enforce_distillable_text", "ignore",
+    "only", "order", "quantizations", "require_parameters", "zdr",
+    { max_price = "data" }, { preferred_max_latency = "data" },
+    { preferred_min_throughput = "data" }, { sort = "data" },
+]
+
+# The one that only picks a model. The rest search, fetch or run others.
+[plugin]
+tag = "id"
+[plugin.types]
+pareto-router = ["enabled", "max_price", "min_coding_score", "price_source"]
+
+[image-config]
+fields = [
+    "aspect_ratio", "background_rgb_color", "image_size", "rgb_colors",
+    "strength", "style", { font_inputs = "font" },
+    { super_resolution_references = "address" }, { text_layout = "data" },
+]
+
+[font]
+fields = ["text", { font_url = "address" }]
+
+[embedded]
+bare = "value"
+fields = [{ content = "chat-part" }]
+
+# --- OpenAI's Responses, which OpenRouter speaks too ---
+
+# Left out: items of a remote server's tools and of programs run there, and
+# the files code run there left.
+[item]
+bare = "value"
+untyped = "message"
+fields = ["id", "status"]
+[item.types]
+message = { fields = ["name", "phase", "role", { content = "content" }], needs = ["content"] }
+agent_message = { fields = [
+    "author", "recipient", { agent = "data" }, { content = "content" },
+], needs = ["content"] }
+reasoning = [
+    "encrypted_content", "format", "signature", { content = "data" },
+    { summary = "data" },
+]
+function_call = [
+    "arguments", "async", "call_id", "name", "namespace", { caller = "data" },
+]
+function_call_output = [
+    "call_id", "name", { caller = "data" }, { output = "content" },
+]
+custom_tool_call = [
+    "async", "call_id", "input", "name", "namespace", { caller = "data" },
+]
+custom_tool_call_output = [
+    "call_id", "name", { caller = "data" }, { output = "content" },
+]
+computer_call = [
+    "call_id", { action = "data" }, { actions = "data" },
+    { pending_safety_checks = "data" },
+]
+computer_call_output = [
+    "call_id", { acknowledged_safety_checks = "data" }, { output = "content" },
+]
+local_shell_call = ["call_id", { action = "data" }]
+local_shell_call_output = ["call_id", "output"]
+shell_call = ["call_id", { action = "data" }, { caller = "data" }, { environment = "environment" }]
+shell_call_output = [
+    "call_id", "max_output_length", { caller = "data" }, { output = "data" },
+]
+apply_patch_call = ["call_id", { caller = "data" }, { operation = "data" }]
+apply_patch_call_output = ["call_id", "output", { caller = "data" }]
+tool_search_call = ["call_id", "execution", { arguments = "data" }]
+tool_search_output = ["call_id", "execution", { tools = "tool" }]
+additional_tools = ["role", { tools = "tool" }]
+configuration_update = [
+    { reasoning = "data" }, { text = "data" }, { tools = "tool-changes" },
+]
+compaction = ["encrypted_content"]
+context_compaction = ["encrypted_content"]
+compaction_trigger = []
+item_reference = []
+reasoning_deadline = ["deadline", "reason"]
+current_time_reminder = ["current_time"]
+clock_call = ["call_id"]
+clock_call_output = ["call_id", "output"]
+web_search_call = [{ action = "data" }]
+file_search_call = ["queries", { results = "data" }]
+code_interpreter_call = ["code", "container_id"]
+image_generation_call = ["prompt", "result", "revised_prompt"]
+mcp_call = [
+    "approval_request_id", "arguments", "name", "output", "server_label",
+    { error = "data" },
+]
+
+[content]
+bare = "value"
+fields = [{ prompt_cache_breakpoint = "data" }]
+[content.types]
+input_text = ["text"]
+output_text = ["text", { annotations = "data" }, { logprobs = "data" }]
+text = ["text"]
+summary_text = ["text"]
+reasoning_text = ["text"]
+encrypted_content = ["encrypted_content"]
+refusal = ["refusal"]
+input_image = ["detail", "file_id", { image_url = "place" }]
+computer_screenshot = ["detail", "file_id", { image_url = "place" }]
+input_file = [
+    "detail", "file_id", "filename", { file_data = "address" },
+    { file_url = "address" },
+]
+input_audio = [
+    "file_id", "format", { audio_url = "address" }, { input_audio = "sound" },
+]
+input_video = [{ video_url = "place" }]
+
+[tool-changes]
+fields = [{ add = "tool-change" }, { remove = "tool-change" }, { replace = "tool-change" }]
+
+[tool-change]
+fields = [{ definition = "tool" }, { reference = "choice" }]
+
+# Left out: every search, fetch, file store, image and code tool a provider
+# runs, and a remote server's.
+[tool]
+[tool.types]
+function = [
+    "allowed_callers", "async", "defer_loading", "description", "name",
+    "strict", { output_schema = "data" }, { parameters = "data" },
+]
+custom = [
+    "allowed_callers", "async", "defer_loading", "description", "name",
+    { format = "data" },
+]
+namespace = { fields = ["description", "name", { tools = "tool" }], needs = ["tools"] }
+# A search the program does over the tools it holds.
+tool_search = { fields = ["description", "execution", { parameters = "data" }], is = { execution = "client" } }
+apply_patch = ["allowed_callers"]
+computer = []
+computer_use_preview = ["display_height", "display_width", "environment"]
+# Tells the time, and nothing else.
+clock = []
+# OpenRouter runs both on its own servers.
+local_shell = { only = ["openai"] }
+shell = { fields = ["allowed_callers", { environment = "environment" }], needs = ["environment"], only = ["openai"] }
+
+[environment]
+[environment.types]
+local = [{ skills = "data" }]
+
+[choice]
+bare = "value"
+[choice.types]
+function = ["name"]
+custom = ["name"]
+namespace = ["name"]
+allowed_tools = { fields = ["mode", { tools = "choice" }], needs = ["tools"] }
+apply_patch = []
+clock = []
+computer = []
+computer_use = []
+computer_use_preview = []
+local_shell = { only = ["openai"] }
+shell = { only = ["openai"] }
+tool_search = []
+
+# --- Anthropic's Messages, which OpenRouter speaks too ---
+
+[turn]
+tag = "role"
+fields = [{ content = "block" }]
+[turn.types]
+user = { needs = ["content"] }
+assistant = { needs = ["content"] }
+system = { fields = ["clear_at", { output_config = "data" }], needs = ["content"] }
+
+# Left out: a file for a container, and a remote server's list of tools.
+[block]
+bare = "value"
+fields = [{ cache_control = "data" }]
+[block.types]
+text = ["text", { citations = "data" }]
+image = [{ source = "source" }, { transformations = "data" }]
+document = ["context", "title", { citations = "data" }, { source = "source" }]
+search_result = ["source", "title", { citations = "data" }, { content = "block" }]
+thinking = ["signature", "thinking"]
+redacted_thinking = ["data"]
+tool_use = ["id", "name", "toolset_name", { caller = "data" }, { input = "data" }]
+tool_result = [
+    "is_error", "status", "tool_use_id", "toolset_name", { content = "block" },
+]
+tool_reference = ["tool_name"]
+browser_state = [{ state_changes = "data" }, { tabs = "data" }]
+compaction = [
+    "content", "encrypted_content", "signature", { tool_changes = "block" },
+]
+tool_addition = { fields = [{ tool = "named-tool" }], needs = ["tool"] }
+tool_removal = { fields = [{ tool = "named-tool" }], needs = ["tool"] }
+fallback = [{ from = "data" }, { to = "data" }, { trigger = "data" }]
+# What a provider's own tools said while they were on.
+server_tool_use = ["id", "name", { caller = "data" }, { input = "data" }]
+web_search_tool_result = ["tool_use_id", { caller = "data" }, { content = "data" }]
+web_fetch_tool_result = ["tool_use_id", { caller = "data" }, { content = "fetched" }]
+code_execution_tool_result = ["tool_use_id", { content = "data" }]
+bash_code_execution_tool_result = ["tool_use_id", { content = "data" }]
+text_editor_code_execution_tool_result = ["tool_use_id", { content = "data" }]
+tool_search_tool_result = ["tool_use_id", { content = "data" }]
+advisor_tool_result = ["tool_use_id", { content = "data" }]
+mcp_tool_use = ["id", "name", "server_name", { input = "data" }]
+mcp_tool_result = ["is_error", "tool_use_id", { content = "block" }]
+
+[fetched]
+[fetched.types]
+web_fetch_result = ["retrieved_at", "url", { content = "block" }]
+web_fetch_tool_result_error = ["error_code"]
+
+[source]
+[source.types]
+base64 = ["media_type", { data = "address" }]
+text = ["data", "media_type"]
+url = [{ url = "address" }]
+file = ["file_id"]
+content = [{ content = "block" }]
+
+[named-tool]
+[named-tool.types]
+tool_reference = ["name"]
+tool_definition = { fields = [{ definition = "program-tool" }], needs = ["definition"] }
+
+[program-tool]
+untyped = "custom"
+fields = [{ cache_control = "data" }]
+[program-tool.types]
+custom = [
+    "allowed_callers", "defer_loading", "description", "eager_input_streaming",
+    "name", "strict", { input_examples = "data" }, { input_schema = "data" },
+]
+"bash_*" = { fields = [
+    "allowed_callers", "defer_loading", "name", "strict",
+    { input_examples = "data" },
+], only = ["anthropic"] }
+"text_editor_*" = { fields = [
+    "allowed_callers", "defer_loading", "max_characters", "name", "strict",
+    { input_examples = "data" },
+], only = ["anthropic"] }
+"computer_*" = { fields = [
+    "allowed_callers", "defer_loading", "display_height_px", "display_number",
+    "display_width_px", "enable_zoom", "name", "strict",
+    { input_examples = "data" },
+], only = ["anthropic"] }
+"memory_*" = { fields = [
+    "allowed_callers", "defer_loading", "name", "strict",
+    { input_examples = "data" },
+], only = ["anthropic"] }
+"browser_toolset_*" = { fields = [{ configs = "data" }], only = ["anthropic"] }
+"computer_toolset_*" = { fields = [{ configs = "data" }], only = ["anthropic"] }
+"wait_*" = { fields = ["max_wait_seconds", "name"], only = ["anthropic"] }
+
+[program-choice]
+fields = ["disable_parallel_tool_use"]
+[program-choice.types]
+auto = []
+any = []
+none = []
+tool = ["name"]
+
+[fallback-model]
+bare = "value"
+fields = ["max_tokens", "model", "speed", { output_config = "data" }, { thinking = "data" }]

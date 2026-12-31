@@ -31,7 +31,7 @@ the same way.
 Link Harness keeps an agent's conversations with a driver when its specification
 says the driver's name (`[storage] conversations = "sqlite"`). A
 conversation a driver keeps has an empty `store.<name>` in its folder,
-which says so to Link Harness, memory and [`lnk agent chat show`](../../../../../../agent/docs/agents/chat/README.md#talk-to-it-here).
+which says so to Link Harness, memory and [`lnk agent chat show`](../../../../../../agent/docs/agents/chat/README.md#manage-history).
 
 ## The store bridge
 
@@ -44,10 +44,12 @@ which runs the driver there.
 
 A driver whose contract says `serve` is kept running, at most 4 of it
 at once, each answering call after call on what it holds (a connection
-to its store). At most 2 are kept idle, each stopped once
+to its store). At most 2 are kept idle. Each one's requests end once
 it's been idle for 60 seconds, whether or not another call comes, and
-the rest with the bridge. Any other driver is run once a call. A call
-is stopped past 30 seconds.
+the rest's with the bridge. Any other driver is run once a call. A call
+is stopped past 30 seconds, counted from when its request is first
+written, and so is the question of what the driver's contract says. A
+contract that can't be read is asked for again at the next call.
 
 ### Kept by a Harness Without a Bridge
 
@@ -67,6 +69,21 @@ a driver's `{"reply": "error"}` answered as the error envelope. A call
 naming another agent's conversations, or proved as any agent but the
 one whose bridge it is, is refused
 (`link_store_contract::store::serve_bridge`).
+
+#### Places Kept Before
+
+A conversation stays where it was begun, so a call may name a place its
+agent's conversations were kept at before, and that place's driver
+answers. The bridge takes only the places this machine recorded, for
+conversations alone, and refuses any other a call names.
+
+#### A Command's Own Bridge
+
+A harness's command that reads conversations, such as `lnk agent chat
+list`, has no network and may run while the agent is stopped. Link runs a
+storage bridge for that command alone, with a socket and a key of its own,
+and says where the chats are kept now. `LNK_STORAGE` tells the command to read
+both from its stdin.
 
 ### Its limits
 
@@ -105,6 +122,13 @@ with the agent. Whoever runs it may set more in its environment, such
 as where its own settings are, as its docs name them
 (`link_store_contract::store::Driver::with_env`).
 
+#### Held During a Call
+
+A driver holds a shared lock on `LNK_STORE_DIR` while it answers a call,
+since it goes on with one when what ran it is killed. A move waits for
+that lock before the agent starts where it goes. The contract's `run`
+takes it for every driver built on it.
+
 ### `LNK_STORE_AGENT`
 
 `LNK_STORE_AGENT` names the agent identity selected by the storage bridge for the driver’s request. It is a protocol input supplied by Link, rather than a user setting.
@@ -127,8 +151,8 @@ within that window and refuses an older or a newer one by name, naming
 ### `jobs` and `files`
 
 `jobs` is true when it keeps agents' jobs, the `job_*` ops, and `files`
-when it keeps agents' files by path, the `file_*` ops. The bridge never
-sends a `job_*` op to a driver that doesn't say `jobs`, nor a `file_*`
+when it keeps agents' files by path, the `file_*` and `files_*` ops. The bridge never
+sends a `job_*` op to a driver that doesn't say `jobs`, nor a `file_*` or `files_*`
 op to one that doesn't say `files`: the call is refused, saying so.
 
 ## `lnk-<name> call`
@@ -163,7 +187,9 @@ last number: `threads` (`[{"thread", "last"}]`).
 
 (`thread`): forgets a conversation, its events and its lease: `done`.
 The tools a list narrowed it to stay (`tools_read` answers them still),
-so a conversation removed is never made again with more.
+so a conversation removed is never made again with more. One that can't
+be done within a call is an error that says what's left, the first
+events, and removing it again goes on.
 
 ### `take`
 
@@ -241,7 +267,7 @@ removed from `waiting`, which a runner watches between its looks:
 ## Files
 
 A driver whose contract says `files` keeps the agent's files by path. A
-driver that doesn't keep a collection's files refuses any `file_*` op
+driver that doesn't keep a collection's files refuses any `file_*` or `files_*` op
 of it, `{"reply": "error"}`.
 
 ### A file's path
@@ -253,7 +279,7 @@ part empty, `.` or `..`, at most 1,024 bytes
 
 ### What the bridge checks
 
-The store bridge checks every `file_*` op's path, and the size and
+The store bridge checks every `file_*` and `files_*` op's paths, and the size and
 base64 of what it writes, before the driver runs, refusing any other.
 
 ### `file_read`
@@ -277,7 +303,7 @@ none): `wrote` (`version`, its new version), else `stale` (`version`,
 its version now, `0` for none). Of two writers of one version, one
 writes; the other is told `stale` and reads again.
 
-### Versions never come back
+#### Versions never come back
 
 A file is never given a version it had before, even made again after
 its removal, so a writer still holding one from before is told `stale`.
@@ -343,6 +369,33 @@ after the other, never one within the other. `wrote` (`version`). One
 that would grow it past its collection’s file-size limit is refused,
 the file left as it was.
 
+### Many Files at Once
+
+A folder is read, and a batch written, in one call each.
+
+#### `files_read`
+
+(`folder`, `after`): every file under `folder` whose path sorts after
+`after`, read at once and in order. A page holds as many files as 32 MiB
+of their bytes hold, and at least one
+(`link_store_contract::store::BATCH_MAX`). The answer is `read`
+(`files`: each `{"path", "data", "version"}`, and `more` when more
+follow). A caller asks again from the last path answered. A caller a
+region away from its store pays one round trip for a folder, never two
+a file.
+
+#### `files_write`
+
+(`files`: each `{"path", "data", "version"}`): writes each file as
+`file_write` writes one, all in one call. Each file is written or found
+stale apart from the rest. The answer is `versions` (`versions`: each
+`{"wrote", "version"}`, in order). A batch holds files of one collection
+alone, each path once, at most 4,096 files and 32 MiB
+(`link_store_contract::store::check_puts`). A refusal of any file, such
+as a size or room limit, refuses the batch. A driver kept beside its
+caller answers both by its own one-file calls
+(`link_store_contract::store::answer_by_one`).
+
 ## A conversation's tools
 
 The tools a conversation was narrowed to: a subagent's, its [`Link-Tools`](../../../../../../../../docs/more/modules/contracts.md).
@@ -389,6 +442,13 @@ order, until stdin ends, then exits 0; an error is that request's
 A call still runs as one: the bridge sends the next only once it has
 this one's answer, and stops the driver when an answer takes past 30
 seconds.
+
+### Work after the last answer
+
+A driver may go on with work of its own once its requests end, as the
+bucket's does with the [blocks it began](../../../../../bucket-store/docs/agents/more/stores/bucket.md#blocks-once-the-reader-has-ended).
+It ends by itself within 5 minutes, whether or not the program that ran it
+is still there.
 
 ### Driver Entry Point
 

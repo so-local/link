@@ -12,14 +12,15 @@
 //! taken again, under the same locks.
 
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use toml_edit::DocumentMut;
 
-use super::{Change, Saved, at, replace, take, text};
+use super::{Change, Saved, at, locked, replace, take, text};
 use crate::layout::map::Roots;
-use crate::schema::{Specification, Transfer};
+use crate::schema::{Encoding, Specification, Transfer};
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -78,11 +79,34 @@ pub(super) fn path(roots: &Roots) -> anyhow::Result<PathBuf> {
     at(place, roots, &[])
 }
 
+/// [`path`], or where the layout starts it when only a newer release
+/// reads the map.
+pub(super) fn kept(roots: &Roots) -> anyhow::Result<PathBuf> {
+    match path(roots) {
+        Err(err) if crate::schema::is_newer(&err) => {
+            let place = Journal::format()
+                .files
+                .first()
+                .context("the upgrade journal lists its file")?;
+            let folder = crate::layout::Hidden::Upgrades.at_default(&roots.hidden);
+            Ok(place.segments().fold(folder, |path, part| path.join(part)))
+        }
+        path => path,
+    }
+}
+
 /// Whether an earlier upgrade left a transfer under way in `roots`, which
 /// a rerun finishes even when it plans nothing else.
 pub(super) fn under_way(roots: &Roots) -> anyhow::Result<bool> {
-    let journal: Journal = crate::saved::read(&path(roots)?)?;
-    Ok(!journal.transfers.is_empty())
+    Ok(!read(&path(roots)?)?.transfers.is_empty())
+}
+
+/// The journal at `path`, as long as the files it holds the text of.
+fn read(path: &Path) -> anyhow::Result<Journal> {
+    let Some(text) = text(path, Encoding::Toml)? else {
+        return Ok(Journal::default());
+    };
+    crate::saved::parse(&text).with_context(|| format!("reading {}", path.display()))
 }
 
 /// Write `journal` to `path` through `lock`, its lock, or remove it when
@@ -107,8 +131,9 @@ pub(super) fn run(
     names: &[String],
     roots: &Roots,
     agreed: &[Change],
+    until: Instant,
 ) -> anyhow::Result<Vec<String>> {
-    run_until(owned, transfer, names, roots, agreed, Stop::Never).with_context(|| {
+    run_until(owned, transfer, names, roots, agreed, (until, Stop::Never)).with_context(|| {
         format!(
             "moving records from {} to {}",
             transfer.from, owned.format.kind
@@ -134,14 +159,15 @@ struct Files {
     into: PathBuf,
 }
 
-/// [`run`], stopping at `stop`.
+/// [`run`], waiting `until` then for the files' locks and stopping at
+/// `stop`.
 pub(super) fn run_until(
     owned: &Saved,
     transfer: &Transfer,
     names: &[String],
     roots: &Roots,
     agreed: &[Change],
-    stop: Stop,
+    (until, stop): (Instant, Stop),
 ) -> anyhow::Result<Vec<String>> {
     let format = owned.format;
     let place = format
@@ -154,10 +180,10 @@ pub(super) fn run_until(
     };
     let (source, into) = (&files.source, &files.into);
     let journal_path = path(roots)?;
-    let journal_lock = crate::settings::lock(&journal_path)?;
-    let _source = crate::settings::lock(source)?;
-    let _into = crate::settings::lock(into)?;
-    let mut journal: Journal = crate::saved::read(&journal_path)?;
+    let journal_lock = locked(&journal_path, until)?;
+    let _source = locked(source, until)?;
+    let _into = locked(into, until)?;
+    let mut journal = read(&journal_path)?;
     let found = journal
         .transfers
         .iter()
@@ -188,7 +214,8 @@ pub(super) fn run_until(
         return Ok(entry.paths);
     }
     if entry.stage == Stage::Writing {
-        if text(into)?.as_deref().map(hash).as_deref() != Some(entry.after.as_str()) {
+        if text(into, Encoding::Toml)?.as_deref().map(hash).as_deref() != Some(entry.after.as_str())
+        {
             let written = entry
                 .text
                 .as_deref()
@@ -204,7 +231,7 @@ pub(super) fn run_until(
     if stop == Stop::Destination {
         return Ok(entry.paths);
     }
-    let original = text(source)?.unwrap_or_default();
+    let original = text(source, Encoding::Toml)?.unwrap_or_default();
     let mut doc: DocumentMut = original.parse()?;
     let held: Vec<&String> = entry
         .paths
@@ -214,7 +241,7 @@ pub(super) fn run_until(
     if !held.is_empty() {
         if hash(&original) != entry.taken {
             // Changed since: each record left must be what was moved.
-            let moved: DocumentMut = text(into)?.unwrap_or_default().parse()?;
+            let moved: DocumentMut = text(into, Encoding::Toml)?.unwrap_or_default().parse()?;
             for path in &held {
                 let same = transfer.migration.is_none()
                     && transfer
@@ -254,11 +281,11 @@ fn resumable(entry: Entry, files: &Files) -> anyhow::Result<Option<Entry>> {
     if entry.stage == Stage::Written {
         return Ok(Some(entry));
     }
-    let into = text(&files.into)?.as_deref().map(hash);
+    let into = text(&files.into, Encoding::Toml)?.as_deref().map(hash);
     if into.as_deref() == Some(entry.after.as_str()) {
         return Ok(Some(entry));
     }
-    let source = text(&files.source)?.as_deref().map(hash);
+    let source = text(&files.source, Encoding::Toml)?.as_deref().map(hash);
     Ok((into == entry.before && source.as_deref() == Some(entry.taken.as_str())).then_some(entry))
 }
 
@@ -271,10 +298,10 @@ fn fresh(
     files: &Files,
     agreed: &[Change],
 ) -> anyhow::Result<Option<Entry>> {
-    let Some(original) = text(&files.source)? else {
+    let Some(original) = text(&files.source, Encoding::Toml)? else {
         return Ok(None);
     };
-    let held = text(&files.into)?;
+    let held = text(&files.into, Encoding::Toml)?;
     let Some(taken) = take(owned, transfer, &original, held.as_deref())? else {
         return Ok(None);
     };

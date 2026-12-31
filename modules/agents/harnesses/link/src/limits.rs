@@ -171,6 +171,46 @@ fn provider_answer(spec: &Spec, provider: &str) -> bool {
 struct Smallest {
     least: u32,
     step: u32,
+    summary: Retried,
+    answers: Answers,
+    refusals: Refusals,
+}
+
+/// How long a refusal is remembered (`limits.toml`).
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Refusals {
+    lasts: u64,
+}
+
+/// How long what a model refused as too large is remembered.
+pub fn refusals_last() -> std::time::Duration {
+    std::time::Duration::from_secs(SMALLEST.refusals.lasts)
+}
+
+/// What stays of a tool's answer that's cut (`limits.toml`).
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Answers {
+    keeps: usize,
+}
+
+/// How many bytes of a tool's answer stay when it's cut.
+pub fn kept_of_an_answer() -> usize {
+    SMALLEST.answers.keeps
+}
+
+/// When a summary that keeps failing is asked for again (`limits.toml`).
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Retried {
+    pub failures: u32,
+    pub grown: u32,
+}
+
+/// [`Retried`], as `limits.toml` says.
+pub fn retried() -> Retried {
+    SMALLEST.summary
 }
 
 static SMALLEST: std::sync::LazyLock<Smallest> = std::sync::LazyLock::new(|| {
@@ -187,7 +227,7 @@ impl Own {
     /// `max` you set for `spec`; none when no window up to the model's
     /// own does.
     pub fn smallest(self, spec: &Spec, provider: &str, fixed: usize) -> Option<u32> {
-        let Smallest { least, step } = *SMALLEST;
+        let Smallest { least, step, .. } = *SMALLEST;
         let mut spec = spec.clone();
         (1..=self.window.div_ceil(step))
             .map(|n| n.saturating_mul(step))
@@ -496,7 +536,7 @@ mod tests {
             name: Some(name.into()),
             ..Model::default()
         };
-        let sonnet = known(None, &model("claude-sonnet-5-5")).unwrap();
+        let sonnet = known(None, &model("claude-sonnet-5-6")).unwrap();
         assert_eq!(Own::of(&sonnet).unwrap().window, 1_000_000);
         assert!(known(None, &model("someone-elses-model")).is_none());
         // What came with the settings, for the model they're of.
@@ -511,7 +551,7 @@ mod tests {
         let found = known(Some(&handed), &model("someone-elses-model")).unwrap();
         assert_eq!(found.facts.window, Some(50_000));
         assert!(
-            known(Some(&handed), &model("claude-sonnet-5-5"))
+            known(Some(&handed), &model("claude-sonnet-5-6"))
                 .unwrap()
                 .yours
                 .is_empty()

@@ -32,10 +32,14 @@ async fn it_searches_memory_and_carries_on_from_it() {
                 .unwrap()
                 .remove("link.local/spec")
                 .unwrap();
-            // And which attempt and call it is, the attempt's id made fresh.
+            // And which call of which turn it is, the turn's name made
+            // fresh, and what it goes on under.
             let meta = calls[0]["_meta"].as_object_mut().unwrap();
-            assert!(meta.remove("link.local/attempt").unwrap().is_string());
-            assert_eq!(meta.remove("link.local/call").unwrap(), "call_2");
+            let call = meta.remove("link.local/call").unwrap();
+            let (turn, at) = call.as_str().unwrap().rsplit_once(':').unwrap();
+            assert!(!turn.is_empty() && at.ends_with(".0"), "{call}");
+            assert_eq!(meta.remove("link.local/number").unwrap(), 0);
+            assert_eq!(meta.remove("link.local/owners").unwrap(), true);
             assert_eq!(spec["tokens"], 6000);
             assert_eq!(spec["answer"], "32 KB");
             assert!(spec.get("fetch").is_none(), "{spec}");
@@ -62,16 +66,16 @@ async fn it_searches_memory_and_carries_on_from_it() {
         let call = &events[1];
         assert_eq!(call["role"], "assistant");
         assert_eq!(call["text"], "Let me look.");
-        assert_eq!(call["calls"][0]["id"], "call_2");
+        assert_eq!(call["calls"][0]["id"], "call_2_0");
         assert_eq!(call["calls"][0]["name"], "memory__search");
         assert_eq!(
             call["calls"][0]["arguments"],
             json!({"query": "Albuquerque"})
         );
-        assert_eq!(call["tokens"]["input"], 30);
+        assert_eq!(call["tokens"]["uncached"], 30);
         let answered = &events[2];
         assert_eq!(answered["role"], "tool");
-        assert_eq!(answered["call"], "call_2");
+        assert_eq!(answered["call"], "call_2_0");
         assert_eq!(answered["tool"], "memory__search");
         assert!(answered["text"].as_str().unwrap().contains("Albuquerque"));
         assert!(answered.get("failed").is_none());
@@ -87,7 +91,7 @@ async fn it_searches_memory_and_carries_on_from_it() {
         // The model was offered the tool, once, by the server's name
         // before its own, and read the answer in the next round, after
         // the same start: the cache holds within a turn.
-        let asked = world.asked.lock().unwrap().clone();
+        let asked = world.asked.asked();
         assert_eq!(asked.len(), 2);
         assert_eq!(asked[0]["tools"].as_array().unwrap().len(), 1);
         assert_eq!(asked[0]["tools"][0]["function"]["name"], "memory__search");
@@ -98,9 +102,9 @@ async fn it_searches_memory_and_carries_on_from_it() {
         assert_eq!(asked[0]["tools"], asked[1]["tools"]);
         let second = asked[1]["messages"].as_array().unwrap();
         assert_eq!(asked[0]["messages"].as_array().unwrap()[..], second[..2]);
-        assert_eq!(second[2]["tool_calls"][0]["id"], "call_2");
+        assert_eq!(second[2]["tool_calls"][0]["id"], "call_2_0");
         assert_eq!(second[3]["role"], "tool");
-        assert_eq!(second[3]["tool_call_id"], "call_2");
+        assert_eq!(second[3]["tool_call_id"], "call_2_0");
 
         // The next turn calls in the same session, so the tool's process
         // isn't started again; the calls and answers are read back from
@@ -119,7 +123,7 @@ async fn it_searches_memory_and_carries_on_from_it() {
             .await;
         assert_eq!(world.server.harness.tool_sessions(), 0);
         assert_eq!(seen.lock().unwrap().ended, ["s1"]);
-        let asked = world.asked.lock().unwrap().clone();
+        let asked = world.asked.asked();
         let third = asked[2]["messages"].as_array().unwrap();
         assert_eq!(second[..], third[..second.len()]);
         assert_eq!(world.conversation_events("telegram-42").len(), 8);
@@ -138,7 +142,7 @@ async fn a_narrowed_conversation_has_only_its_tools() {
     let (url, seen) = fake_tool(false).await;
     let world = world("narrowed", false, memory(&url)).await;
     let offered = |world: &World| {
-        let asked = world.asked.lock().unwrap();
+        let asked = world.asked.asked();
         asked.last().unwrap()["tools"]
             .as_array()
             .map(|tools| tools.len())
@@ -147,14 +151,11 @@ async fn a_narrowed_conversation_has_only_its_tools() {
     // What the tool says of itself is in the prompt only while its tools
     // are offered.
     let told = |world: &World| {
-        let asked = world.asked.lock().unwrap();
+        let asked = world.asked.asked();
         asked.last().unwrap()["messages"][0]["content"]
             .as_str()
             .unwrap()
-            .contains(
-                "# Your tools\n\nWhat each of your tools says of itself:\n\n## memory\n\n\
-                 Search before you say you don't know.",
-            )
+            .contains("# From the memory tool\n\nSearch before you say you don't know.")
     };
     let search = vec!["memory__search".to_string(), "web__fetch".to_string()];
     let thread = "task-aaaaaaaaaaaa";
@@ -197,7 +198,7 @@ async fn a_narrowed_conversation_has_only_its_tools() {
     let answer = ask(&world.endpoint, "telegram:42", "Find it.").await;
     assert!(answer.contains("Found it."), "{answer}");
     // A list that isn't one: refused before the model.
-    let asked = world.asked.lock().unwrap().len();
+    let asked = world.asked.asked().len();
     let hi = vec![
         link_agent_state_protocol::acp::schema::v1::ContentBlock::Text(
             link_agent_state_protocol::acp::schema::v1::TextContent::new("Hi."),
@@ -206,7 +207,7 @@ async fn a_narrowed_conversation_has_only_its_tools() {
     let meta = json!({"link": {"tools": ["not a tool"]}});
     let refused = common::prompt_with(&world.endpoint, "test-key", thread, hi, meta).await;
     assert!(refused.unwrap_err().contains("tools"));
-    assert_eq!(world.asked.lock().unwrap().len(), asked);
+    assert_eq!(world.asked.asked().len(), asked);
 }
 
 #[tokio::test]
@@ -218,10 +219,13 @@ async fn a_turn_calls_at_most_so_many_rounds() {
     // words: a teammate's turn that ran out of rounds mid-work, told
     // nothing, answered nothing, and its asker never heard back.
     assert!(answer.ends_with("on Friday."), "{answer}");
-    let asked = world.asked.lock().unwrap().clone();
+    let asked = world.asked.asked();
     assert_eq!(asked.len(), rounds() + 1);
     let last = asked.last().unwrap();
-    assert_eq!(last["tool_choice"], "none");
+    // It offers the tools every round did, and leaves tool_choice as they
+    // did: a change there drops the messages the provider cached.
+    assert_eq!(last["tools"], asked[0]["tools"]);
+    assert!(!last["tools"].as_array().unwrap().is_empty());
     let note = last["messages"].as_array().unwrap().last().unwrap();
     assert_eq!(note["role"], "user");
     assert!(
@@ -231,30 +235,84 @@ async fn a_turn_calls_at_most_so_many_rounds() {
             .contains("Answer in words"),
         "{note}"
     );
-    assert!(
-        asked[..rounds()]
-            .iter()
-            .all(|a| a.get("tool_choice").is_none())
-    );
+    assert!(asked.iter().all(|a| a.get("tool_choice").is_none()));
     assert_eq!(seen.lock().unwrap().calls.len(), rounds());
     // The owner, then a call and its answer each round, then the answer.
     assert_eq!(
         world.conversation_events("telegram-42").len(),
         2 + 2 * rounds()
     );
+    // The next turn sends every message the last request did, its note
+    // included: history the model read never changes, which Anthropic
+    // refuses where thinking is kept, and the provider's cache holds.
+    ask(&world.endpoint, "telegram:42", "And then?").await;
+    let next = world.asked.asked().last().unwrap().clone();
+    let sent = |body: &Value| {
+        let mut messages = body["messages"].as_array().unwrap().clone();
+        messages.iter_mut().for_each(uncached);
+        messages
+    };
+    let (before, after) = (sent(last), sent(&next));
+    assert_eq!(after[..before.len()], before[..], "{after:#?}");
 }
 
-/// A model making hundreds of calls at once gets the first few made and
-/// kept, never the rest.
+/// `value` without its marks for the prompt cache, which move to each
+/// request's last message.
+fn uncached(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            map.remove("cache_control");
+            map.values_mut().for_each(uncached);
+        }
+        Value::Array(items) => items.iter_mut().for_each(uncached),
+        _ => {}
+    }
+}
+
+/// A turn someone else began makes fewer rounds than the owner's, and says
+/// which setting holds it. So does one a turn of theirs started: a
+/// subagent stands as it did.
 #[tokio::test]
-async fn an_answer_makes_at_most_so_many_calls() {
+async fn a_turn_someone_else_began_makes_fewer_rounds() {
+    let (url, seen) = fake_tool(false).await;
+    let (model, _) = calls_every_time("tool_calls").await;
+    let stand_in = common::model(common::Script::default());
+    let world = world_at("others-rounds", stand_in, model, None, memory(&url)).await;
+    let turns = link_agent_spec::link().turns.unwrap();
+    let others = turns.others_rounds.unwrap() as usize;
+    assert!(others < rounds());
+    let made = || std::mem::take(&mut seen.lock().unwrap().calls).len();
+    let hook = "webhook:deploys";
+    let said = ask_with(&world.endpoint, hook, hook, "Search forever", None).await;
+    assert_eq!(said, link_harness::turn::OTHERS_ROUNDS_SPENT);
+    assert_eq!(made(), others);
+    // Each a subagent of its own, whose message is taken once.
+    for (task, standing, most) in [
+        ("aaaaaaaaaaaa", "stranger", others),
+        ("bbbbbbbbbbbb", "member", others),
+        ("cccccccccccc", "owner", rounds()),
+    ] {
+        let text = link_agent_state_protocol::acp::schema::v1::TextContent::new("Search forever");
+        let text = link_agent_state_protocol::acp::schema::v1::ContentBlock::Text(text);
+        let meta = json!({"link": {"from": format!("task:{task}"), "standing": standing}});
+        let thread = format!("task-{task}");
+        let said =
+            common::prompt_with(&world.endpoint, "test-key", &thread, vec![text], meta).await;
+        assert_eq!(made(), most, "{standing}: {said:?}");
+    }
+}
+
+/// A model making hundreds of calls at once gets every one made and
+/// answered: none is dropped unsaid.
+#[tokio::test]
+async fn an_answer_makes_every_call_it_asks_for() {
     let (url, seen) = fake_tool(false).await;
     let world = world_calling("calls", false, 300, memory(&url)).await;
     let answer = ask(&world.endpoint, "telegram:42", "Search everything").await;
     assert!(answer.ends_with("on Friday."), "{answer}");
-    assert_eq!(seen.lock().unwrap().calls.len(), calls());
+    assert_eq!(seen.lock().unwrap().calls.len(), 300);
     // The owner, the answer with its calls, their answers, the answer.
-    assert_eq!(world.conversation_events("telegram-42").len(), 3 + calls());
+    assert_eq!(world.conversation_events("telegram-42").len(), 3 + 300);
 }
 
 /// Tools taken away: the conversation's calls and answers go to the
@@ -273,7 +331,7 @@ async fn calls_read_as_text_once_the_tools_are_gone() {
     // Another process takes the next turn, with no tools.
     let without = serve(&world.root, Vec::new()).await;
     assert_eq!(ask(&without, "telegram:42", "And?").await, "No tools here.");
-    let asked = world.asked.lock().unwrap().clone();
+    let asked = world.asked.asked();
     assert_eq!(asked.len(), 3);
     let last = &asked[2];
     assert!(last.get("tools").is_none());
@@ -429,4 +487,132 @@ async fn a_call_the_bridge_answers_busy_is_asked_again() {
         "the call went through once asked again"
     );
     assert_eq!(seen.sessions.len(), 1, "in the session it had");
+}
+
+/// A tool's error is held to the same most as its answer, and says how
+/// much is missing.
+#[tokio::test]
+async fn a_tools_long_error_is_cut() {
+    let (url, seen) = fake_tool(false).await;
+    seen.lock().unwrap().reply = Some((
+        "error",
+        json!({"code": -32000, "message": "x".repeat(1 << 20)}),
+    ));
+    let world = world("long-error", false, memory(&url)).await;
+    ask(&world.endpoint, "telegram:42", "Search").await;
+    let events = world.raw_events("telegram-42");
+    let answered = events.iter().find(|e| e["role"] == "tool").unwrap();
+    let text = answered["text"].as_str().unwrap();
+    assert!(text.len() < 33 << 10, "{} bytes", text.len());
+    assert!(text.contains("cut"), "{}", &text[text.len() - 200..]);
+    for event in &events {
+        let size = event.to_string().len();
+        assert!(size < 100 << 10, "{} keeps {size} bytes", event["role"]);
+    }
+}
+
+/// A model that calls `memory__search` whatever it's told, each answer
+/// ended for the reason `ended`: its address, and how often it was asked.
+async fn calls_every_time(ended: &'static str) -> (String, Arc<Mutex<usize>>) {
+    let asked = Arc::new(Mutex::new(0usize));
+    let app = Router::new()
+        .route(
+            "/{*any}",
+            post(move |State(asked): State<Arc<Mutex<usize>>>| async move {
+                let n = {
+                    let mut asked = asked.lock().unwrap();
+                    *asked += 1;
+                    *asked
+                };
+                let call = json!({"index": 0, "id": format!("call_{n}"), "type": "function",
+                    "function": {"name": "memory__search", "arguments": ""}});
+                let events = [
+                    json!({"choices": [{"index": 0, "delta": {"tool_calls": [call]}}]}),
+                    json!({"choices": [{"index": 0, "delta": {}, "finish_reason": ended}]}),
+                ];
+                let body: String = events.iter().map(|e| format!("data: {e}\n\n")).collect();
+                ([("content-type", "text/event-stream")], body).into_response()
+            }),
+        )
+        .with_state(asked.clone());
+    let url = format!("http://127.0.0.1:{}/v1", common::serve(app).await);
+    (url, asked)
+}
+
+/// An answer its limit cut just after a tool's name makes no call, whose
+/// arguments never came: the model is told so, and asked again once. Cut
+/// again, the turn ends there and says why, in what's kept too.
+#[tokio::test]
+async fn an_answer_cut_short_makes_no_call() {
+    let (url, seen) = fake_tool(false).await;
+    let (model, asked) = calls_every_time("length").await;
+    let stand_in = common::model(common::Script::default());
+    let world = world_at("cut-short", stand_in, model, None, memory(&url)).await;
+    let said = ask(&world.endpoint, "telegram:42", "Search").await;
+    assert_eq!(said, link_model_contract::chat::TURN_CUT);
+    assert_eq!(seen.lock().unwrap().calls.len(), 0);
+    assert_eq!(*asked.lock().unwrap(), 2);
+    let events = world.conversation_events("telegram-42");
+    let answered = events.iter().find(|e| e["role"] == "tool").unwrap();
+    assert_eq!(answered["text"], link_model_contract::chat::CUT_SHORT);
+    let last = events.last().unwrap();
+    assert_eq!(last["text"], link_model_contract::chat::TURN_CUT);
+    assert!(last["calls"].is_null(), "{last}");
+}
+
+/// A model that calls on its last round, though told it can call nothing,
+/// has its turn ended: the tool isn't asked, and the answer says why.
+#[tokio::test]
+async fn a_call_past_the_last_round_ends_the_turn() {
+    let (url, seen) = fake_tool(false).await;
+    let (model, _) = calls_every_time("tool_calls").await;
+    let world = world_at(
+        "last-round",
+        common::model(common::Script::default()),
+        model,
+        None,
+        memory(&url),
+    )
+    .await;
+    let said = ask(&world.endpoint, "telegram:42", "Search forever").await;
+    assert_eq!(said, link_harness::turn::ROUNDS_SPENT);
+    assert_eq!(seen.lock().unwrap().calls.len(), rounds());
+    let events = world.conversation_events("telegram-42");
+    let answers = events.iter().filter(|e| e["role"] == "tool").count();
+    assert_eq!(answers, rounds());
+    let last = events.last().unwrap();
+    assert_eq!(last["text"], link_harness::turn::ROUNDS_SPENT);
+    assert!(last["calls"].is_null(), "{last}");
+}
+
+/// A call that says nothing for a quarter of an hour, as a build or a question
+/// nobody has answered, fails nothing: its message's answer comes.
+#[tokio::test]
+#[expect(clippy::disallowed_methods, reason = "a paused clock is driven")]
+async fn a_quiet_calls_message_is_waited_for() {
+    let (url, seen) = fake_tool(false).await;
+    let world = world("quiet-call", false, memory(&url)).await;
+    let built = Arc::new(tokio::sync::Semaphore::new(0));
+    seen.lock().unwrap().working = Some(built.clone());
+    let endpoint = world.endpoint.clone();
+    let asking =
+        tokio::spawn(async move { ask(&endpoint, "telegram:42", "What did I say?").await });
+    let calling = || !seen.lock().unwrap().calls.is_empty();
+    let within = std::time::Duration::from_secs(10);
+    link_test_kit::wait::eventually_async("the call", within, calling).await;
+    // What a chat whose message joined this turn waits by.
+    let bridge = link_connection_contract::Bridge {
+        endpoint: world.endpoint.clone(),
+        key: "test-key".to_string().into(),
+        ..Default::default()
+    };
+    let said = link_connection_contract::recovered_beside(&bridge).await;
+    assert_eq!(said.unwrap().running, ["telegram:42"]);
+    tokio::time::pause();
+    tokio::time::sleep(std::time::Duration::from_secs(14 * 60)).await;
+    tokio::time::resume();
+    assert!(!asking.is_finished(), "{:?}", asking.await);
+    built.add_permits(1);
+    let answer = asking.await.unwrap();
+    assert!(answer.contains("Albuquerque"), "{answer}");
 }

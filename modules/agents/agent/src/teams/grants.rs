@@ -35,6 +35,30 @@ pub(super) fn no_grant() -> TeamFolders {
     }
 }
 
+/// What to say where `agent` is given a folder to write and has no tool
+/// that could: its harness writes only through one (`by_tool`).
+pub(super) fn no_writer(
+    agent: &str,
+    settings: &Settings,
+    grant: &TeamFolders,
+    by_tool: bool,
+) -> Option<Note> {
+    let tools = settings.tools_of(settings.harness());
+    let writes = by_tool
+        && !grant.written().is_empty()
+        && !["file", "run", "code"]
+            .iter()
+            .any(|writer| tools.iter().any(|tool| tool == writer));
+    writes.then(|| {
+        let agent = Name::new("agent", agent);
+        Note(sentence!(
+            "{} has no tool that writes there yet: {} adds it.",
+            &agent,
+            cmd!("lnk agent tool add file --agent {}", &agent)
+        ))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::grant_of;

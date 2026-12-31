@@ -12,6 +12,12 @@ The [caller types](chat.md) explain prompt validation, tool continuation, and
 provider responses. [Context caller types](context.md) explain prompt-part
 measurement and report boundaries.
 
+## Recommendations
+
+[Model Recommendations](recommendations.md) defines how the shared resolver
+offers the cheapest, best value, and top score models of a level's score floor,
+narrowed by an owner policy, and reports a missing level explicitly.
+
 ## Model Answers
 
 What [`lnk model`](../../../../../../docs/agents/models/README.md#models) answers (`model.names`, `model.shown`, `model.status`
@@ -77,7 +83,16 @@ described without a new one.
 
 ### Read strictly
 
-`parse` reads and validates a models file strictly. The `yours` file
+`parse` reads and validates a models file strictly. `one` reads a
+current models file for one model alone, by any of its names, typing
+every model's facts and checking the one it returns, without the format's
+reader, which takes about a megabyte to set up once: what a process that
+needs one model's facts at a time reads. It refuses a file of an older
+schema, which `parse` reads.
+
+#### What it checks
+
+The `yours` file
 reader checks its metadata against the 1 MiB `MAX_BYTES` limit before
 reading it. `check` refuses an empty name, one past 128 bytes or containing
 a control character, a window under 1024 tokens, an answer under 256, or
@@ -87,7 +102,7 @@ thresholds, and a threshold below the window when the window is known.
 ### How a name is matched
 
 `plain` is a name as Link's files match it: its own, after a router's
-prefix (`anthropic/claude-sonnet-5.5`), without a dated snapshot's
+prefix (`openrouter/anthropic/claude-sonnet-5.6`), without a dated snapshot's
 suffix (Anthropic's `-20251001`, OpenAI's `-2024-08-06`), lowercase,
 `.` read as `-`.
 
@@ -140,6 +155,21 @@ provider's own. An address speaking OpenAI's API whose path doesn't end
 with `/v1`, or Anthropic's that does, is refused, since inference there
 can't be told.
 
+#### Where to buy more
+
+`account_url` beside `base_url`, or in the module's declaration, is the
+page where the account there adds credit. It's a plain HTTPS address with
+no port, query or user. One that isn't is left out and logged, and the
+model still answers. Only the agent's owner is told it, and never a page
+its harness names. With a fallback, it's told only where both name one page.
+
+#### Its secret
+
+`At::secret` names the secret its owner gave for that address, which the
+bridge reads at each call in place of the agent's own key. `At::takes`
+says whether the store seals it for that host, in the header the API
+takes its key in. `At::keyless` marks an address that's sent none.
+
 #### Its route
 
 Its route is apart from the provider's: `/_link/model-at` (`HOSTED_AT`)
@@ -154,6 +184,12 @@ key removed stops at the next. A program is given a placeholder in its
 place (`placeholder`): its kind's prefix (`sk-ant-api03-`, `sk-or-v1-`,
 `sk-proj-`), which clients look at, and a tag, none of the secret.
 
+### The models it may be asked for
+
+`Models` goes with the key: the agent's own model, its owner's list when
+there is one, and the model that hears its voice notes. `Models::allows`
+says whether a name is on the list, or another name of one that is.
+
 ### Models that search on their own
 
 `searches_by_nature` says whether a model searches the web whatever a
@@ -167,5 +203,6 @@ for the program, past any list of hosts its sandbox has.
 
 - [Model Caller Types](chat.md): Share typed prompts, tool results, and completed responses between a harness and the model bridge
 - [Context Caller Types](context.md): Attribute a model request to stable prompt parts without saving its text
+- [Model Recommendations](recommendations.md): Model recommendations choose the models worth offering for a selected service
 
 <!-- docs-tree:end -->

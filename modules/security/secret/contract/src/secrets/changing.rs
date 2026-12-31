@@ -289,7 +289,7 @@ pub(super) fn gone_from_in(
     let mut secrets = store.load()?;
     let gone = |copies: &mut BTreeSet<Place>| {
         let before = copies.len();
-        copies.retain(|c| !c.is(from));
+        copies.retain(|c| !c.is_same(from));
         copies.len() != before
     };
     if secrets.copies_of(id, without, &gone)? {
@@ -333,11 +333,9 @@ pub(super) fn add_in(
     }
     let _locked = store.lock()?;
     let mut secrets = store.load()?;
-    ensure!(
-        sealed.is_some() || to.is_empty(),
-        "{name} is kept plain, and a workload is given a secret sealed only: create it with \
-         --internet-host"
-    );
+    if !(sealed.is_some() || to.is_empty()) {
+        return Err(kept_plain(name, "create it with --internet-host"));
+    }
     let named = Called::Name(name.to_string());
     let before = secrets.list().into_iter().find(|l| l.kept && l.is(&named));
     let id = secrets.mint()?;
@@ -378,6 +376,26 @@ pub(super) fn add_in(
     Ok(Added { id, before, left })
 }
 
+/// What a refusal of the plain secret `name` to a workload adds: what does
+/// take it as it is, a tool's server.
+pub fn for_a_tools_server(name: &str) -> String {
+    format!(
+        "A tool's server has no host: it runs outside the sandbox, as you. lnk sandbox tool add \
+         <tool> --env {name} -- <command> gives it {name} from your shell, or your stored secret \
+         after your yes, and lnk agent permission add --tools.names <tool> --agent <name> lets an \
+         agent call it"
+    )
+}
+
+/// The refusal of a plain secret to a workload: how to seal it, or give it
+/// to a tool's server.
+fn kept_plain(name: &str, seal: &str) -> anyhow::Error {
+    link_format::refused(anyhow::anyhow!(
+        "{name} is kept plain, and a workload is given a secret sealed only: {seal}. {}",
+        for_a_tools_server(name)
+    ))
+}
+
 /// Grants `add` to the secret `secret` names and takes `remove` from it,
 /// in `store`: whether any grant changed. A workload is given a secret
 /// sealed only, and an own secret is never granted by hand.
@@ -399,11 +417,9 @@ pub(super) fn grant_in(
              and granted to that service alone"
         );
     };
-    ensure!(
-        kept.sealed.is_some() || add.is_empty(),
-        "{name} is kept plain, and a workload is given a secret sealed only: create it again with \
-         --internet-host"
-    );
+    if !(kept.sealed.is_some() || add.is_empty()) {
+        return Err(kept_plain(&name, "create it again with --internet-host"));
+    }
     let before = kept.to.clone();
     let sealed = kept.sealed.is_some();
     kept.to
@@ -427,8 +443,8 @@ mod tests {
 
     /// Everything the service whose ID is `id` is granted, its own first.
     fn all_for(secrets: &Secrets, id: &str) -> anyhow::Result<Vec<ForService>> {
-        let mut all = secrets.for_service(id, Which::Own)?;
-        all.extend(secrets.for_service(id, Which::Variables)?);
+        let mut all = secrets.for_service(id, &Which::Own)?;
+        all.extend(secrets.for_service(id, &Which::Variables)?);
         Ok(all)
     }
 
@@ -604,7 +620,7 @@ mod tests {
         assert!(secrets.retired.contains(&first));
         assert!(
             secrets
-                .for_service(&main, Which::Variables)
+                .for_service(&main, &Which::Variables)
                 .unwrap()
                 .is_empty()
         );

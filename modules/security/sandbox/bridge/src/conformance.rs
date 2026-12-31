@@ -37,7 +37,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::{
-    Binding, Challenge, Failure, Identity, Limits, PEER_PROVING, PROOF_WAIT, PROVEN_MAX, Why,
+    Binding, Challenge, Failure, Identity, Limits, PEER_PROVING, PROOF_WAIT, PROVEN_MAX, PROVING,
+    Why,
 };
 
 /// A bridge to check: where it listens; agents bound on it, each of an
@@ -297,11 +298,11 @@ pub fn an_action_sent_a_byte_at_a_time_is_cut_off(subject: &Subject) {
     );
 }
 
-/// One peer flooding the bridge with connections that never prove, many
-/// times its share: a proof it makes at once is answered all the same,
+/// One peer flooding the bridge with connections that never prove, past
+/// every place there is: a proof it makes at once is answered all the same,
 /// and its oldest connections are closed, answered busy.
 pub fn a_peers_flood_keeps_out_none_of_its_proofs(subject: &Subject) {
-    let mut flood: Vec<Call> = (0..PEER_PROVING * 4)
+    let mut flood: Vec<Call> = (0..PROVING + PEER_PROVING)
         .map(|_| {
             let mut call = Call::open(&subject.socket);
             let _ = call.challenge();
@@ -641,7 +642,7 @@ impl Call {
     fn write(&mut self, bytes: &[u8]) {
         // A bridge that refused already may have closed it: what it said
         // is read next.
-        let _ = self.stream.write_all(bytes);
+        link_format::Reported::reported(self.stream.write_all(bytes), "write to a stream");
     }
 
     fn send(&mut self, value: &impl serde::Serialize) {
@@ -743,7 +744,10 @@ impl Call {
         });
         assert!(!failure.error.is_empty(), "{}: {what}: {answer}", self.name);
         let mut rest = Vec::new();
-        let _ = self.read.read_to_end(&mut rest);
+        link_format::Reported::reported(
+            self.read.read_to_end(&mut rest),
+            "read what the bridge still said",
+        );
         assert!(
             rest.is_empty(),
             "{}: {what}: more after the envelope: {:?}",

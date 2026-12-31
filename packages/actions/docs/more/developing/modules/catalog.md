@@ -37,6 +37,13 @@ core's shared `json` and `yes` (`shared.toml`). Its `spec` binds it to
 one specification kind, whose fields are its field flags. The [Actions
 File](catalog/actions.md) gives every key.
 
+### Access
+
+The same file declares what may be allowed: the kinds of thing its actions
+are on, the roles it comes with, and what holds what. [Access
+Declarations](catalog/access.md) gives each, and `Catalog` answers from
+them, so whatever decides access keeps no list of its own.
+
 ### Verbs
 
 A verb is one of Link's fixed verbs: `create` and `delete`, `add` and

@@ -3,14 +3,20 @@
 //! making a bucket for each folder or finding the one that exists, and
 //! proving the keys work before saving anything.
 
+mod deleting;
+mod places;
+pub use deleting::{Revoke, delete_buckets, revoke_key};
+pub(crate) use places::check_new;
+
 use std::path::{Path, PathBuf};
 
 use crate::said;
 use anyhow::{anyhow, bail, ensure};
 use aws_lc_rs::rand::SecureRandom;
-use link_format::{Foreign, WithinExt, sentence};
+use link_format::{Exit, Foreign, Report, WithinExt, cmd, phrase, prose, sentence};
 
 use crate::clouds::{Account, Bucket, Cloud, Clouds, Kind, check_name};
+use crate::constants::DRIVE_FOLDER;
 use crate::files::{Folder, PERSONAL};
 use crate::rclone::Rclone;
 
@@ -41,8 +47,8 @@ pub struct Options {
     pub path: Option<PathBuf>,
     /// rclone: the rclone type (`b2`, `drive`, `sftp`, ...).
     pub backend: Option<String>,
-    /// rclone: settings given up front (`host=example.com`); rclone asks
-    /// for the rest when there's a terminal.
+    /// rclone: settings given up front (`host=example.com`); the rest are
+    /// asked for when there's a terminal.
     pub settings: Vec<(String, String)>,
 }
 
@@ -68,6 +74,8 @@ pub enum Asked<'a> {
     /// A yes to making a new bucket for your files in the cloud named,
     /// which bills it: any answer is a yes, a no an error.
     MakeBucket(&'a str),
+    /// What rclone's setup asks: empty keeps its default.
+    Setting(&'a crate::rclone::Setting),
 }
 
 /// Asks the person what is `Asked`, and answers with what they typed.
@@ -125,6 +133,7 @@ pub fn connect(
         kind,
         region: None,
         path: None,
+        drive: None,
         backend: options.backend.clone(),
         buckets: Default::default(),
         account: options.account.clone(),
@@ -133,7 +142,17 @@ pub fn connect(
     let result = (|| {
         let login = sign_in(rclone, folders, &mut account, &options, prompt)?;
         let mut new_passwords = Vec::new();
-        if options.bucket.is_none() && bucket_based(rclone, &account)? {
+        let owned = options.owner_bucket.as_ref().map(|(_, bucket)| bucket);
+        let mut buckets: Vec<&str> = options.bucket.iter().chain(owned).map(|b| &**b).collect();
+        let personal = folder_for(PERSONAL);
+        let makes = options.bucket.is_none() && bucket_based(rclone, &account)?;
+        if options.bucket.is_none() && !makes {
+            buckets.push(&personal);
+        }
+        let config = crate::rclone::config_in(&crate::files::config_dir()?);
+        let apart = !bucket_based(rclone, &account)?;
+        check_new(&config, taken, &account, &buckets, apart)?;
+        if makes {
             prompt(Asked::MakeBucket(&name))?;
         }
         let personal = add_bucket(
@@ -175,8 +194,8 @@ pub fn connect(
 /// Settings given as `key=value` for rclone's setup: plain lowercase keys
 /// only (never `type`, which would change the storage, nor anything
 /// rclone could read as an option), and none that rclone treats as secret
-/// (`secret`): those are asked for at rclone's prompt, never taken on a
-/// command line other users can see.
+/// (`secret`): those are asked for, typed unseen, never taken on a command
+/// line other users can see.
 fn check_settings(settings: &[(String, String)], secret: &[String]) -> anyhow::Result<()> {
     for (key, _) in settings {
         let plain = !key.is_empty()
@@ -188,10 +207,11 @@ fn check_settings(settings: &[(String, String)], secret: &[String]) -> anyhow::R
             key != "type",
             "the storage type is the first argument, not a setting"
         );
-        ensure!(
-            !secret.contains(key),
-            "{key} is secret: leave it out, and rclone asks for it (hidden) instead"
-        );
+        if secret.contains(key) {
+            return Err(link_format::refused(anyhow!(
+                "{key} is secret: leave it out, and lnk storage asks for it (hidden) instead"
+            )));
+        }
     }
     Ok(())
 }
@@ -221,13 +241,19 @@ pub fn check_apart(cloud: &Cloud, folders: &[Folder]) -> anyhow::Result<()> {
 
 /// Removes `account`'s keys and encryption from the engine's config.
 pub fn forget(rclone: &Rclone, account: &Account) {
-    let _ = rclone.remove_section(&account.name);
+    link_format::Reported::reported(
+        rclone.remove_section(&account.name),
+        "remove a settings section",
+    );
     for folder in account.buckets.keys() {
-        let _ = rclone.remove_section(&format!(
-            "{}-{}-crypt",
-            account.name,
-            crate::files::safe(folder)
-        ));
+        link_format::Reported::reported(
+            rclone.remove_section(&format!(
+                "{}-{}-crypt",
+                account.name,
+                crate::files::safe(folder)
+            )),
+            "forget the folder's encrypted remote",
+        );
     }
 }
 
@@ -252,7 +278,7 @@ pub enum Password<'a> {
 pub fn owner_password(id: &str) -> anyhow::Result<Option<String>> {
     let config = crate::rclone::config_in(&crate::files::config_dir()?);
     for account in Clouds::load()?.clouds {
-        if let Some(cloud) = account.cloud(id).filter(|c| c.encrypted)
+        if let Some(cloud) = account.recorded(id).filter(|c| c.encrypted)
             && let Some(settings) = crate::rclone::section(&config, &cloud.crypt_section())?
             && let Some((_, password)) = settings.iter().find(|(k, _)| k == "password")
         {
@@ -286,38 +312,6 @@ pub fn label(account: &Account, bucket: &str, id: &crate::files::Owner, name: &s
     }
 }
 
-/// The key [`crate::owners::keys`] made for bucket `bucket`, and what
-/// its cloud made to hold it, gone, through `lnk cloud` account `cloud`.
-/// Done when there is none: a bucket never given a key revokes cleanly.
-pub fn revoke_key(cloud: &str, bucket: &str) -> anyhow::Result<()> {
-    call_cloud(cloud, "revoke-key", &serde_json::json!({"bucket": bucket})).map(|_| ())
-}
-
-/// Deletes each of `account`'s buckets with `delete`, first revoking with
-/// `revoke` (given its `lnk cloud` account and the bucket: [`revoke_key`])
-/// any key made for it, so nothing made for a bucket outlives it. A
-/// cloud with no `lnk cloud` account never made one. Stops at the first
-/// that fails, a bucket whose key is still there kept.
-pub fn delete_buckets(
-    account: &Account,
-    revoke: &mut dyn FnMut(&str, &str) -> anyhow::Result<()>,
-    delete: &mut dyn FnMut(&Cloud) -> anyhow::Result<()>,
-) -> anyhow::Result<()> {
-    for folder in account.buckets.keys() {
-        let Some(cloud) = account.cloud(folder) else {
-            continue;
-        };
-        if let Some(keys) = &account.account {
-            revoke(keys, &cloud.bucket).within(format!(
-                "couldn't revoke the key made for {}, so it wasn't deleted",
-                cloud.bucket
-            ))?;
-        }
-        delete(&cloud).within(format!("couldn't delete {}", cloud.bucket))?;
-    }
-    Ok(())
-}
-
 /// Adapter command `command` as `lnk cloud` account `cloud` (`lnk cloud
 /// env <cloud> --json`), with `request`'s `bucket`, `labels` and
 /// `objects`: the adapter's reply. The way the box module reaches an adapter too.
@@ -328,9 +322,18 @@ pub fn call_cloud(
 ) -> anyhow::Result<link_cloud_contract::Reply> {
     let account = cloud_env(cloud)?.ok_or_else(|| {
         link_format::refused(anyhow!(
-            "no cloud account named {cloud:?}: lnk cloud connect aws (or gcp)"
+            "no cloud account named {cloud:?}: lnk cloud connect aws --name {cloud} (or gcp)"
         ))
     })?;
+    call_account(account, command, request)
+}
+
+/// [`call_cloud`], as `account`.
+fn call_account(
+    account: link_cloud_contract::Account,
+    command: &str,
+    request: &serde_json::Value,
+) -> anyhow::Result<link_cloud_contract::Reply> {
     let kind = account.kind.clone();
     let request = link_cloud_contract::Request {
         account,
@@ -359,6 +362,26 @@ pub fn bucket_based(rclone: &Rclone, account: &Account) -> anyhow::Result<bool> 
     })
 }
 
+/// Where `folder`'s files go on storage with folders.
+fn folder_for(folder: &str) -> String {
+    format!("{DRIVE_FOLDER}/{}", crate::files::safe(folder))
+}
+
+/// Refuses to make `folder` its bucket in `account` where one of `taken`
+/// has it at the same place already, by the name Link would give it.
+pub fn check_folder(
+    rclone: &Rclone,
+    taken: &[Account],
+    account: &Account,
+    folder: &str,
+) -> anyhow::Result<()> {
+    if bucket_based(rclone, account)? {
+        return Ok(());
+    }
+    let config = crate::rclone::config_in(&crate::files::config_dir()?);
+    check_new(&config, taken, account, &[&folder_for(folder)], false)
+}
+
 /// Adds `folder`'s bucket to `account`: `existing`, or a new one, made,
 /// encrypted with `encrypt` (the password from `password`), and tested,
 /// under `id`, the ID it brought with an owner's move, else a new one
@@ -378,12 +401,13 @@ pub fn add_bucket(
     password: Password,
     prompt: Prompt,
 ) -> anyhow::Result<Option<String>> {
+    account.there()?;
     let bucket_based = bucket_based(rclone, account)?;
     let reconnecting = existing.is_some();
     let name = match existing {
         Some(bucket) => bucket,
         None if bucket_based => new_bucket_name()?,
-        None => format!("{FOLDER}/{}", crate::files::safe(folder)),
+        None => folder_for(folder),
     };
     if bucket_based {
         check_bucket_name(&name)?;
@@ -411,9 +435,10 @@ pub fn add_bucket(
             id: id.clone(),
             name: name.clone(),
             encrypted: encrypt,
+            cloud_account: None,
         },
     );
-    let cloud = account.cloud(folder).expect("just added");
+    let cloud = account.recorded(folder).expect("just added");
     let made = std::cell::Cell::new(false);
     let result = (|| {
         let password = if encrypt {
@@ -450,7 +475,31 @@ pub fn add_bucket(
                     cloud.name
                 )));
             }
+            // Before anything is written there.
+            if !encrypt && let Some(file) = rclone.encrypted_file(&cloud)? {
+                return Err(said::said(
+                    Report::error(sentence!("The files in {} are encrypted.", Foreign::new(&name)))
+                        .why(prose!(
+                            "Link encrypted {}, for example. Connected without --encrypt, it would take new files that anyone with access there can read.",
+                            Foreign::new(&file)
+                        ))
+                        .exit(Exit::Usage)
+                        .next(
+                            cmd!("lnk storage connect <kind> --bucket {} --encrypt", Foreign::new(&name)),
+                            phrase!("connect it with the password saved when it was made"),
+                        ),
+                ));
+            }
         } else {
+            if bucket_based {
+                // Before it's there: it's saved only once it's tested, and a
+                // command killed in between leaves it in the cloud.
+                said::note(sentence!(
+                    "Making the bucket {} in {}: if this stops before it's connected, delete it there, as it's empty.",
+                    Foreign::new(&name),
+                    Foreign::new(&cloud.name)
+                ));
+            }
             rclone
                 .make_bucket(&cloud)
                 .within(format!("couldn't make the bucket {name}"))?;
@@ -480,10 +529,16 @@ pub fn add_bucket(
     };
     if result.is_err() {
         account.buckets.remove(folder);
-        let _ = rclone.remove_section(&cloud.crypt_section());
+        link_format::Reported::reported(
+            rclone.remove_section(&cloud.crypt_section()),
+            "remove a settings section",
+        );
         // Minted for a bucket never added: given to nothing else.
         if minted {
-            let _ = crate::ids::retire([id.as_str()]);
+            link_format::Reported::reported(
+                crate::ids::retire([id.as_str()]),
+                "retire the bucket's ID",
+            );
         }
     }
     result
@@ -633,6 +688,7 @@ fn sign_in(
             let remote = path.to_str().within("the folder's path must be UTF-8")?;
             rclone.set_section(section, &[("type", "alias"), ("remote", remote)])?;
             cloud.path = Some(remote.to_string());
+            cloud.drive = Some(crate::drives::identify(&path)?);
             Ok(format!("the folder {remote}"))
         }
         Kind::Aws | Kind::Gcp => {
@@ -723,25 +779,26 @@ fn sign_in(
                 )));
             }
             let providers = rclone.providers()?;
-            let Some((_, secret)) = providers.iter().find(|(name, _)| name == backend) else {
+            let Some(provider) = providers.iter().find(|p| p.name == backend) else {
                 return Err(link_format::refused(anyhow!(
                     "rclone has no storage type {backend:?}; lnk storage rclone help backends lists them"
                 )));
             };
-            check_settings(&options.settings, secret)?;
-            let ask = std::io::IsTerminal::is_terminal(&std::io::stdin());
-            if ask {
-                said::note(sentence!(
-                    "rclone asks how to reach your {} storage: Enter keeps a default.",
-                    Foreign::new(backend)
-                ));
-            }
+            check_settings(&options.settings, &provider.secret)?;
             let settings: Vec<(&str, &str)> = options
                 .settings
                 .iter()
                 .map(|(k, v)| (k.as_str(), v.as_str()))
                 .collect();
-            rclone.create_interactive(section, backend, &settings, ask)?;
+            let mut ask = |setting: &_| Ok(prompt(Asked::Setting(setting))?.into());
+            let asks = std::io::IsTerminal::is_terminal(&std::io::stdin());
+            if asks {
+                said::note(sentence!(
+                    "Next, how to reach your {} storage: Enter keeps a default.",
+                    Foreign::new(backend)
+                ));
+            }
+            rclone.create_interactive(section, backend, &settings, asks.then_some(&mut ask))?;
             Ok(format!("rclone's {backend} setup"))
         }
     }
@@ -778,18 +835,13 @@ pub fn encrypt_obscured(rclone: &Rclone, cloud: &Cloud, obscured: &str) -> anyho
         &cloud.crypt_section(),
         &[
             ("type", "crypt"),
-            ("remote", &cloud.plain_remote()),
+            ("remote", &cloud.wrapped_remote()),
             ("password", obscured),
             ("filename_encryption", "standard"),
             ("directory_name_encryption", "true"),
         ],
     )
 }
-
-/// The folder Link keeps its folders' files in (`local-link/personal`,
-/// `local-link/<kind>-<id>`), on storage that has folders rather than buckets
-/// (a drive, Dropbox, SFTP).
-const FOLDER: &str = "local-link";
 
 /// `lnk-bucket-<12 random>`: bucket names are global on AWS and GCP, and
 /// anyone can test whether one exists, so the name says nothing about you.
@@ -877,102 +929,6 @@ mod tests {
         for bad in ["pass", "key", "type", "--config", "Host", "a-b", ""] {
             assert!(check_settings(&set(bad), &secret).is_err(), "{bad}");
         }
-    }
-
-    /// A cloud of `kind` with a bucket for your files and one for an
-    /// owner's, signing in as `lnk cloud` account `keys` when it has one.
-    fn two_buckets(kind: Kind, keys: Option<&str>) -> Account {
-        let bucket = |id: &str, name: &str| Bucket {
-            id: id.into(),
-            name: name.into(),
-            encrypted: false,
-        };
-        Account {
-            name: "qa".into(),
-            kind,
-            region: None,
-            path: None,
-            backend: None,
-            buckets: [
-                (PERSONAL.into(), bucket("a1b2c3d4e5f6", "lnk-bucket-mine")),
-                (
-                    "job:k3v9q2x7m1ab".into(),
-                    bucket("b1c2d3e4f5a6", "lnk-bucket-owned"),
-                ),
-            ]
-            .into(),
-            account: keys.map(str::to_string),
-            only_for: None,
-        }
-    }
-
-    /// What deleting `account`'s buckets did, in turn, with `revoke`
-    /// answering each revoke.
-    fn deleting(
-        account: &Account,
-        revoke: impl Fn(&str) -> anyhow::Result<()>,
-    ) -> (anyhow::Result<()>, Vec<String>) {
-        let calls = std::cell::RefCell::new(Vec::new());
-        let result = delete_buckets(
-            account,
-            &mut |cloud, bucket| {
-                calls.borrow_mut().push(format!("revoke {cloud} {bucket}"));
-                revoke(bucket)
-            },
-            &mut |cloud| {
-                calls.borrow_mut().push(format!("delete {}", cloud.bucket));
-                Ok(())
-            },
-        );
-        (result, calls.into_inner())
-    }
-
-    /// Each bucket's key, made through its `lnk cloud` account, is revoked
-    /// before the bucket is deleted, so no key or identity outlives it; one
-    /// never given a key (its adapter answers done) deletes all the same.
-    #[test]
-    fn a_buckets_key_is_revoked_before_it_is_deleted() {
-        for kind in [Kind::Gcp, Kind::Aws] {
-            let (result, calls) = deleting(&two_buckets(kind, Some("qa-cloud")), |_| Ok(()));
-            result.unwrap();
-            assert_eq!(
-                calls,
-                [
-                    "revoke qa-cloud lnk-bucket-owned",
-                    "delete lnk-bucket-owned",
-                    "revoke qa-cloud lnk-bucket-mine",
-                    "delete lnk-bucket-mine",
-                ]
-            );
-        }
-    }
-
-    /// A key that couldn't be revoked keeps its bucket, so it can be tried
-    /// again; a cloud with no `lnk cloud` account made no key, so nothing
-    /// is revoked.
-    #[test]
-    fn a_bucket_whose_key_stays_is_kept() {
-        let account = two_buckets(Kind::Gcp, Some("qa-cloud"));
-        let (result, calls) = deleting(&account, |bucket| match bucket {
-            "lnk-bucket-mine" => anyhow::bail!("PERMISSION_DENIED"),
-            _ => Ok(()),
-        });
-        let said = format!("{:#}", result.unwrap_err());
-        assert!(
-            said.contains("lnk-bucket-mine, so it wasn't deleted"),
-            "{said}"
-        );
-        assert_eq!(
-            calls,
-            [
-                "revoke qa-cloud lnk-bucket-owned",
-                "delete lnk-bucket-owned",
-                "revoke qa-cloud lnk-bucket-mine",
-            ]
-        );
-        let (result, calls) = deleting(&two_buckets(Kind::S3, None), |_| unreachable!());
-        result.unwrap();
-        assert_eq!(calls, ["delete lnk-bucket-owned", "delete lnk-bucket-mine"]);
     }
 
     #[test]

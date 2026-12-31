@@ -2,10 +2,9 @@
 
 > Installs That Check Before They Trust
 
-`link-core` is the package that installs, upgrades and removes modules
-for `lnk`, and checks each program before it runs. This page follows
+**The `link-core` package installs, upgrades and removes modules for `lnk`.** The package also checks each program before the program runs. This page follows
 how it finds a release and what it checks, while the
-[Modules Guide](../../../../../../docs/more/modules/guide.md) tells the
+[Manage Modules](../../../../../../docs/more/modules/guide.md) tells the
 same story for the person typing `lnk`.
 
 ## Where a Program Comes From

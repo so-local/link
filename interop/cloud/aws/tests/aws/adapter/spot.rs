@@ -182,3 +182,165 @@ fn a_spot_machine_aws_took_back_comes_back_on_its_own() {
     );
     assert!(log.contains("start-instances --instance-ids i-1"), "{log}");
 }
+
+/// A spot box with a deadline ends by powering off, which terminates it:
+/// its request is one-time, since a persistent one would make the box
+/// again, with nothing to end that one.
+#[test]
+fn a_spot_box_with_a_deadline_is_never_made_again() {
+    let dir = TempDir::new("adapter-spot-deadline");
+    std::fs::create_dir_all(dir.join("home")).unwrap();
+    let aws = fake(&dir, EC2);
+    let account =
+        serde_json::json!({"name": "aws", "kind": "aws", "place": "eu-west-1", "env": {}});
+    let spec = serde_json::json!({
+        "name": "a", "size": "t3.small", "user_data": "", "public_key": "ssh-ed25519 AAAA",
+        "spot": true, "deadline": "4h"
+    });
+    call(
+        &dir,
+        &aws,
+        "launch",
+        serde_json::json!({"account": account, "spec": spec}),
+    );
+    let log = std::fs::read_to_string(dir.join("aws.log")).unwrap();
+    let run = log
+        .lines()
+        .find(|c| c.starts_with("ec2 run-instances"))
+        .unwrap();
+    assert_eq!(
+        common::json_argument(run, "--instance-market-options"),
+        serde_json::json!({"MarketType": "spot", "SpotOptions": {"InstanceInterruptionBehavior": "terminate", "SpotInstanceType": "one-time"}})
+    );
+    assert!(
+        run.contains("--instance-initiated-shutdown-behavior terminate"),
+        "{run}"
+    );
+}
+
+/// Removes the forgotten box `i-gone`, whose own tags are `tags`, from an
+/// account that has `requests`: what the adapter said, and what it asked.
+fn removed(test: &str, requests: &str, tags: serde_json::Value) -> (String, String) {
+    let dir = TempDir::new(test);
+    std::fs::create_dir_all(dir.join("home")).unwrap();
+    let aws = fake(&dir, EC2);
+    std::fs::write(dir.join("requests"), requests).unwrap();
+    let account =
+        serde_json::json!({"name": "aws", "kind": "aws", "place": "eu-west-1", "env": {}});
+    let output = output_of(
+        &dir,
+        &aws,
+        "remove",
+        serde_json::json!({"account": account, "id": "i-gone", "tags": tags}),
+    );
+    let said = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(output.status.success(), "{said}");
+    let log = std::fs::read_to_string(dir.join("aws.log")).unwrap();
+    (said, log)
+}
+
+/// Where `log` has the call `call`.
+fn at(log: &str, call: &str) -> Option<usize> {
+    log.lines().position(|line| line == call)
+}
+
+/// A spot box AWS has forgotten, whose request has made another machine
+/// since: found by the box's own tag, the request is cancelled and each
+/// machine it has now named and then ended, in that order. One with that
+/// tag which isn't Link's is left alone.
+#[test]
+fn a_forgotten_spot_boxs_request_and_what_it_made_since_end() {
+    let (said, log) = removed(
+        "adapter-spot-forgotten",
+        "sir-9 active i-new p8r2c4n6w0zt aws-1\n\
+         sir-8 cancelled i-newer p8r2c4n6w0zt aws-1\n\
+         sir-7 active i-theirs p8r2c4n6w0zt -\n\
+         sir-6 active i-other m3k9d2v7x5qa aws-2\n",
+        serde_json::json!({"lnk-machine": "p8r2c4n6w0zt"}),
+    );
+    let cancelled = at(
+        &log,
+        "ec2 cancel-spot-instance-requests --spot-instance-request-ids sir-9",
+    )
+    .unwrap_or_else(|| panic!("{log}"));
+    for made in ["i-new", "i-newer"] {
+        let ended = at(
+            &log,
+            &format!("ec2 terminate-instances --instance-ids {made}"),
+        );
+        assert!(ended.is_some_and(|ended| ended > cancelled), "{log}");
+        assert!(said.contains(made), "{said}");
+    }
+    assert!(
+        !log.contains("i-theirs") && !log.contains("i-other"),
+        "{log}"
+    );
+}
+
+/// With no tag known, only the machine a request has now names it: one
+/// still this box's is cancelled.
+#[test]
+fn a_request_that_still_has_the_box_is_found_with_no_tag_known() {
+    let (said, log) = removed(
+        "adapter-spot-same",
+        "sir-9 active i-gone p8r2c4n6w0zt aws-1\nsir-6 active i-other m3k9d2v7x5qa aws-2\n",
+        serde_json::json!({}),
+    );
+    let cancel = "ec2 cancel-spot-instance-requests --spot-instance-request-ids sir-9";
+    assert!(at(&log, cancel).is_some(), "{log}");
+    assert!(!said.contains("sir-6"), "{said}");
+}
+
+/// With no tag known and a request that has another machine since, AWS
+/// can't say it was this box's: those that may be are named, with how to
+/// list them, and none is ended. With none open, there's nothing to say.
+#[test]
+fn a_request_that_cant_be_told_is_named_and_left() {
+    let (said, log) = removed(
+        "adapter-spot-untold",
+        "sir-9 active i-new p8r2c4n6w0zt aws-1\n\
+         sir-8 cancelled i-old q5t8w1z4b7nc aws-3\n\
+         sir-7 active i-theirs - -\n",
+        serde_json::json!({}),
+    );
+    assert!(said.contains("sir-9") && said.contains("i-new"), "{said}");
+    assert!(said.contains("describe-spot-instance-requests"), "{said}");
+    assert!(!said.contains("sir-8") && !said.contains("sir-7"), "{said}");
+    assert!(!log.contains("cancel-spot"), "{log}");
+    assert!(
+        !log.contains("terminate-instances --instance-ids i-new"),
+        "{log}"
+    );
+    let (said, _) = removed(
+        "adapter-spot-none",
+        "sir-8 cancelled i-old q5t8w1z4b7nc aws-3\n",
+        serde_json::json!({}),
+    );
+    assert_eq!(said, "");
+}
+
+/// A tag that isn't an ID of Link's is never asked by: AWS reads `*` in
+/// one as any, so every box's request would answer. A machine that isn't
+/// a spot one has no request to ask for.
+#[test]
+fn only_a_boxs_own_request_is_asked_for() {
+    let dir = TempDir::new("adapter-spot-own");
+    std::fs::create_dir_all(dir.join("home")).unwrap();
+    let aws = fake(&dir, EC2);
+    let account =
+        serde_json::json!({"name": "aws", "kind": "aws", "place": "eu-west-1", "env": {}});
+    call_fails(
+        &dir,
+        &aws,
+        "remove",
+        serde_json::json!({"account": account, "id": "i-gone", "tags": {"lnk-machine": "*"}}),
+    );
+    call(
+        &dir,
+        &aws,
+        "remove",
+        serde_json::json!({"account": account, "id": "i-1", "tags": {"lnk-machine": "p8r2c4n6w0zt"}}),
+    );
+    let log = std::fs::read_to_string(dir.join("aws.log")).unwrap();
+    assert!(!log.contains("spot-instance-requests"), "{log}");
+}

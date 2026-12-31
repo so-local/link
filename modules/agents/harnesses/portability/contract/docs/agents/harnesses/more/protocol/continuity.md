@@ -136,8 +136,10 @@ storage operation.
 Personal adapters also carry ASP notes by their original source and path.
 A complete export retains sourced tombstones for disappeared native files.
 On return, a correction or deletion updates the actual native memory file.
-An intervening native edit conflicts with the last exported revision and
-refuses continuation until reconciled. Foreign-memory blocks are rebuilt
+A note that hasn't changed since the last export changes nothing, so what
+the harness wrote or cleared after its return stays. Where a note was
+corrected elsewhere and edited natively, the file keeps both, the edit
+first, and the start says so. Foreign-memory blocks are rebuilt
 from current revisions, so an older copy cannot restore a deleted note.
 
 ### Link Notes
@@ -196,7 +198,7 @@ advertise an authority profile.
 
 ### Sessions
 
-The host associates a validated `link:<name>` conversation with a
+The host associates a validated chat, `chat:<id>`, with a
 permanent session ID. It reuses `store::Agent` and the current
 `bridge::Binding`/`Keyring`, and requires an immutable agent ID. Other
 thread formats and pre-ID agents are refused by this primitive; their
@@ -228,7 +230,7 @@ unknown-version metadata is refused.
 
 ### Questions and Approvals
 
-The [interaction engine](../../../../../../../../../../packages/interactions/docs/more/libraries/interactions/interactions.md) owns questions, accepted owner responses, reviewed effects and single-use claims. The session ledger has no separate approval records or decision writer. Host binding checks remain necessary at source execution, and an interaction response cannot revive an obsolete native callback.
+[Link Interactions](../../../../../../../../../../packages/interactions/docs/more/libraries/interactions/interactions.md) keeps questions, the owner's responses and the calls they allow. The session ledger has no separate approval records or decision writer. Host binding checks remain necessary at source execution, and an interaction response cannot revive an obsolete native callback.
 
 ### `retire` and `recover`
 

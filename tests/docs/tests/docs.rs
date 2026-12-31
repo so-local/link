@@ -150,6 +150,11 @@ fn every_rule_fails_where_it_is_broken() {
         ),
     );
     write(&root, "b/docs/page.md", "# Other\n");
+    write(
+        &root,
+        "b/docs/listed.md",
+        "# Listed\n\nA page whose list names another.\n\n## Docs\n\n<!-- docs-tree:start -->\n- [Other](page.md)\n<!-- docs-tree:end -->\n",
+    );
     write(&root, "b/docs/lower.md", "# A lower title\n\nText.\n");
     write(&root, "b/docs/probe.py", "print()\n");
     write(&root, "b/module.toml", "schema = 1\n");
@@ -209,6 +214,18 @@ fn every_rule_fails_where_it_is_broken() {
         &root,
         "modules/a/src/main.rs",
         "fn main() { println!(\"hi\"); }\n",
+    );
+    // An error thrown away, which no `thrown-away.toml` lists.
+    write(
+        &root,
+        "modules/a/src/clean.rs",
+        "fn clean() { let _ = std::fs::remove_file(\"x\"); }\n",
+    );
+    // An error's causes dropped, which no `chain-dropped.toml` lists.
+    write(
+        &root,
+        "modules/a/src/chained.rs",
+        "fn said(err: anyhow::Error) -> String { err.to_string() }\n",
     );
     write(&root, "packages/layer.toml", "depends_on = [\"core\"]\n");
 
@@ -336,9 +353,6 @@ fn every_rule_fails_where_it_is_broken() {
         "m/types.toml",
         "schema = 1\n[m]\ntype = \"object\"\nx-link-spec = { kind = \"m\" }\nproperties.name = { type = \"string\" }\n",
     );
-    // An IAM page saying a word The IAM Model retired.
-    write(&root, "iam-pages.toml", "folders = [\"iam\"]\n");
-    write(&root, "iam/README.md", "# IAM\n\nA customer signs in.\n");
     let tree = Tree::read(&root, true, &root.join("large-files.toml"));
     assert_eq!(
         tree.site_page("https://www.local.link/agents/agent#x")
@@ -575,7 +589,7 @@ fn the_helpers_read_markdown_as_the_docs_write_it() {
     assert_eq!(links(&["see [a](b.md#c) and [d](e)"]), ["b.md#c", "e"]);
     let three = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
     assert_eq!(
-        commands("lnk agent start --model.default x   # then lnk agent show"),
+        commands("lnk agent start --model.default local/x   # then lnk agent show"),
         [three("agent", "start", "")]
     );
     assert_eq!(
@@ -680,10 +694,21 @@ fn the_history_check_distinguishes_records_from_product_facts() {
 fn the_tabs_count_pages_under_each() {
     let site = "## Pages\n\n- [A](a)\n  - [B](b)\n  - [C](c)\n    - [D](d)\n- [E](e)\n\n## Next\n";
     assert_eq!(
-        link_docs_check::site::crowded(site, &|_| 1),
+        link_docs_check::site::crowded(site, &|_| 1, &|_| true),
         [("[A](a)".to_string(), 2), ("(top)".to_string(), 2)]
     );
-    assert!(link_docs_check::site::crowded(site, &|_| 2).is_empty());
+    assert!(link_docs_check::site::crowded(site, &|_| 2, &|_| true).is_empty());
+}
+
+#[test]
+fn a_page_that_counts_toward_no_limit_is_left_out_of_the_count() {
+    let site = "## Pages\n\n- [A](a)\n  - [B](b)\n  - [Decisions](decisions)\n\n## Next\n";
+    let counts = |target: &str| target != "decisions";
+    assert!(link_docs_check::site::crowded(site, &|_| 1, &counts).is_empty());
+    assert_eq!(
+        link_docs_check::site::crowded(site, &|_| 1, &|_| true),
+        [("[A](a)".to_string(), 2)]
+    );
 }
 
 #[test]
@@ -691,12 +716,12 @@ fn a_page_excepted_holds_its_own_number_of_pages() {
     let site = "## Pages\n\n- [A](a)\n  - [B](b)\n  - [C](c)\n  - [D](d)\n- [E](e)\n  - [F](f)\n  - [G](g)\n  - [H](h)\n\n## Next\n";
     let roomier = |target: &str| if target == "a" { 3 } else { 2 };
     assert_eq!(
-        link_docs_check::site::crowded(site, &roomier),
+        link_docs_check::site::crowded(site, &roomier, &|_| true),
         [("[E](e)".to_string(), 3)]
     );
     let tighter = |target: &str| if target == "a" { 2 } else { 3 };
     assert_eq!(
-        link_docs_check::site::crowded(site, &tighter),
+        link_docs_check::site::crowded(site, &tighter, &|_| true),
         [("[A](a)".to_string(), 3)]
     );
 }

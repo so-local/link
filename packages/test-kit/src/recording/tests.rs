@@ -48,7 +48,7 @@ fn selected_commands_keep_their_arguments_input_and_exit() {
     )
     .unwrap();
     std::fs::write(dir.join("input"), "original input\n").unwrap();
-    let child = crate::env::command(std::env::current_exe().unwrap(), &dir)
+    let child = crate::env::command(link_secretive::process::program().unwrap(), &dir)
         .args([
             "--exact",
             "recording::tests::selected_commands_keep_their_arguments_input_and_exit",
@@ -171,7 +171,7 @@ fn delegated_programs_keep_selection_arguments_streams_and_signals() {
         )
         .unwrap();
         std::fs::write(owned.join("input"), "original input\n").unwrap();
-        let mut child = crate::env::command(std::env::current_exe().unwrap(), &owned);
+        let mut child = crate::env::command(link_secretive::process::program().unwrap(), &owned);
         child
             .args([
                 "--exact",

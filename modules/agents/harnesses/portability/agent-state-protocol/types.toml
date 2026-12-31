@@ -8,14 +8,15 @@ additionalProperties = false
 
 [destination-owner.properties.kind]
 type = "string"
-description = "Where it goes: its owner, on a connection or the CLI inbox, or a thread."
+description = "Where it goes: its owner, on a connection or in a new chat, or a thread."
 const = "owner"
 
 [destination-owner.properties.connection]
 type = "string"
 description = """
 The connection of the owner's direct chat it comes from
-(`slack`); left out, the CLI inbox.
+(`slack`); left out, a new chat each
+time it fires.
 """
 
 [destination-thread]
@@ -26,7 +27,7 @@ additionalProperties = false
 
 [destination-thread.properties.kind]
 type = "string"
-description = "Where it goes: its owner, on a connection or the CLI inbox, or a thread."
+description = "Where it goes: its owner, on a connection or in a new chat, or a thread."
 const = "thread"
 
 [destination-thread.properties.thread]

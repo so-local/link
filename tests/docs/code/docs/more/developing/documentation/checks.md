@@ -51,7 +51,7 @@ word is no approved verb from `tests/repository/verbs.toml`, such as
 [`lnk box image`](../../../../../../../modules/compute/box/docs/services/boxes/image/README.md#create-an-image), gets a folder of its own: `command-folders` wants a
 folder named its word, or its plural, in its owner's docs, with a page
 there showing it. The agent's `chat`, `model` and `team` are the
-pattern. A verb's command, such as [`lnk box create`](../../../../../../../modules/compute/box/docs/services/boxes/guide.md#create-a-box), is a section on
+pattern. A verb's command, such as [`lnk box create`](../../../../../../../modules/compute/box/docs/services/boxes/README.md#create-a-box), is a section on
 its module's pages instead.
 
 ## `flags`
@@ -79,6 +79,14 @@ fragments may omit required arguments. The check clears parser environment
 inputs and treats shell placeholders as symbolic values.
 Developer workflow examples use the developer module's parser, and their
 TOML uses its owning repository configuration type.
+
+### Commands in the code
+
+A command the code tells a person to run, written whole in `cmd!`, is
+read by the same parsers: one missing an argument it needs, or with a
+flag it doesn't take, fails with its file and line. A command made from
+what the person typed (`Out::typed`) isn't read, so its own package's
+test holds it.
 
 ### Expected errors
 
@@ -187,7 +195,7 @@ rule held when it came in is under `[held]`, as
 `lnk-docs-survey` reports, in Markdown, what the structure and coverage
 rules measure: how many pages the links in paragraphs reach from the
 home page, and in how many hops, how deep each page sits, each
-package's docs and Rust lines against the `docs-ratio` curve, the
+package's docs and Rust lines against the `docs-ratio` minimum, the
 commands each owner's pages show, and what each rule still holds. Run
 it from a workspace, or name another with `--root`, and its
 `large-files.toml` with `--large` when it isn't in `tests/docs/`. Run

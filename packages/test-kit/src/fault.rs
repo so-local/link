@@ -146,5 +146,89 @@ impl FileFault {
     }
 }
 
+/// Two names in one folder's reach that keep changing places, each time in
+/// one step, from [`Swapping::start`] until it's dropped: a file or a folder
+/// and the link another program puts where it was. A test does its work again
+/// and again meanwhile, so the swap falls between any two of its steps.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub struct Swapping {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<io::Result<()>>>,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl Swapping {
+    /// Swaps what's at `one` and at `other`, both there.
+    pub fn start(one: &Path, other: &Path) -> Self {
+        let (one, other) = (path_of(one), path_of(other));
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stopping = stop.clone();
+        let thread = std::thread::spawn(move || {
+            // Twice a turn, so each ends at the name it began at.
+            while !stopping.load(std::sync::atomic::Ordering::Relaxed) {
+                exchange(&one, &other)?;
+                std::thread::yield_now();
+                exchange(&one, &other)?;
+                std::thread::yield_now();
+            }
+            Ok(())
+        });
+        Self {
+            stop,
+            thread: Some(thread),
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl Drop for Swapping {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let ended = self.thread.take().map(std::thread::JoinHandle::join);
+        // A swap that failed tested nothing.
+        if !std::thread::panicking() {
+            ended
+                .expect("joined once")
+                .expect("the swapping thread ends")
+                .expect("both names stay there");
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn path_of(path: &Path) -> std::ffi::CString {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::CString::new(path.as_os_str().as_bytes()).expect("a path holds no NUL")
+}
+
+#[cfg(target_os = "linux")]
+fn exchange(one: &std::ffi::CStr, other: &std::ffi::CStr) -> io::Result<()> {
+    let here = libc::AT_FDCWD;
+    // SAFETY: two C strings, which outlive the call.
+    let done = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            here,
+            one.as_ptr(),
+            here,
+            other.as_ptr(),
+            libc::RENAME_EXCHANGE,
+        )
+    };
+    match done {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn exchange(one: &std::ffi::CStr, other: &std::ffi::CStr) -> io::Result<()> {
+    // SAFETY: two C strings, which outlive the call.
+    match unsafe { libc::renamex_np(one.as_ptr(), other.as_ptr(), libc::RENAME_SWAP) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
 #[cfg(test)]
 mod tests;

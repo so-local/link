@@ -15,7 +15,7 @@ and is refused.
 
 The manifest's `format` is the version of the move protocol its sender
 speaks, which `moving/protocol.toml` declares (`moving::PROTOCOL`, now
-4). A stream is one-way, so its sender hears no version back: the
+5). A stream is one-way, so its sender hears no version back: the
 receiver reads one from `oldest` to `current` and refuses any other by
 name, an older one naming the sender's upgrade and a newer one its own, in `check_format`, by [protocol version](../../../../../../../../../packages/version/docs/more/libraries/types/version.md#reading-a-one-way-message).
 
@@ -30,11 +30,31 @@ or has none.
 Only files, folders and links, each a plain path under a folder its
 phase allows (`files/`, `memory/`, `harness/`, `connections/`). `files/`
 is the agent's folder as the agent sees it, and `memory/<engine>/` its
-memory engine's index.
+memory engine's index. `connections/<connection>/` holds a linked
+connection's folder, and `connections/.owed/` the answers that wait to
+be sent and the messages held for the agent, in a switch. A waiting
+answer that can't be read lands put aside, its name ending in
+`.unreadable`, and the switch goes on.
+
+### What it learned on other harnesses
+
+A switch carries what Link keeps of each harness the agent left at
+`connections/.harnesses/harnesses/<harness>.json`: no connection's name
+begins with a dot. The receiver checks each before it puts anything of
+the agent in place, and writes it over its own of that harness.
+
+### How a folder is read
+
+An agent may write in its folder while a copy is made. The sender opens
+the folder without following a link, then opens each file and folder
+inside from the one holding it. A folder swapped for a link meanwhile
+ends the stream with an error naming its path. A link that was there
+when its folder was listed is sent as a link, its target never read. A
+file removed meanwhile is left out.
 
 ## The manifest
 
-`{"format": 4, "phase", "move", "removed"?, "version", "agent": {"id",
+`{"format": 5, "phase", "move", "removed"?, "version", "agent": {"id",
 "name", "owner"?}, "harness", ...}`; the rest of it is [the sender's to
 say](../../../../../../docs/agents/more/interface/moving.md#lnk-agent-state-send).
 
@@ -73,6 +93,28 @@ what the stream holds, and appends the conversations' missing events
 after checking their shared prefix. Conversation tool narrowing travels
 with each thread, including one without events. Notes travel at
 `memory/notes.md`.
+
+### What a chat was sent
+
+An image or a document sent in a conversation travels in `parts/`, inside
+that conversation's folder, beside its `events.jsonl`. The event it was sent
+in names it, and says its size and type. A receiver refuses a file that
+no event of its conversation names, and one whose bytes aren't of the
+size and type its event says.
+
+### What a store can't keep
+
+A receiver whose store keeps messages alone keeps the conversation and
+leaves what was sent in it behind. It says which store and what stayed,
+and the move goes on.
+
+### One conversation at a time
+
+A receiver reads one conversation of the stream, checks it and lets it
+go before it reads the next, and reads what was sent in it a file at a
+time. A long history then takes no more memory than its longest
+conversation. Every conversation is checked before anything the agent
+holds there changes.
 
 ### Schedules
 

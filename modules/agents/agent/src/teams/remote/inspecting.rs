@@ -1,4 +1,5 @@
-//! Read or end hosted membership without creating local team state.
+//! Show or delete a hosted team without making team state here, each one
+//! typed call (`agent.team.show`, `agent.team.delete`).
 use super::*;
 use link_format::{Note, Question, prose};
 
@@ -9,79 +10,73 @@ pub(in crate::teams) fn show(
     json: bool,
 ) -> Result<Done, Report> {
     let (account, hosted) = find(named)?;
-    let (kept, _) = read(&account, &hosted.id)?;
-    let team = link_agent_spec::parse_team(&kept.file)?;
+    let mut args = serde_json::json!({"team": hosted.resource()});
     if let Some(member) = only {
-        team.members.get(member).within("no such member")?;
+        args["member"] = member.into();
     }
+    let mut shown = rest(&account, "agent.team.show", args, None)?;
+    // The account it's on, as this machine names it.
+    shown["account"] = account.name.clone().into();
+    if json {
+        link_actions::answer::reply::<link_agent_spec::declared::TeamsHostedShown>(out, &shown)?;
+        return Ok(Done::shown());
+    }
+    let shown: link_agent_spec::declared::TeamsHostedShown =
+        serde_json::from_value(shown).within("the team the account showed")?;
     let mut table = Table::new(
         ["Member", "Agent", "Purpose", "Membership", "Lead"],
         sentence!("No one is on it yet."),
     );
-    let mut members = Vec::new();
-    // In the team's order, its lead first, as every command lists them.
-    let order =
-        link_agent::team_members::in_order(&kept.file, team.lead.as_deref(), team.members.keys())?;
-    for (name, member) in order
-        .iter()
-        .filter_map(|name| team.members.get_key_value(name))
-        .filter(|(name, _)| only.is_none_or(|only| only == name.as_str()))
-    {
-        let joined = match &member.owner {
-            Some(owner) => kept
-                .joined
-                .contains(&link_agent_identity::access::teammate(owner, &member.id)?.to_string()),
-            None => true,
-        };
+    for member in &shown.members {
         table.row([
-            Name::new("member", name).into(),
-            Value::from(member.id.clone()),
+            Name::new("member", &member.name).into(),
+            Value::from(
+                member
+                    .workload
+                    .0
+                    .strip_prefix("agent:")
+                    .unwrap_or(&member.workload.0)
+                    .to_string(),
+            ),
             Value::from(member.purpose.clone().unwrap_or_default()),
-            Value::from(if joined { "joined" } else { "invited" }),
-            Value::from(if team.lead.as_ref() == Some(name) {
+            Value::from(if member.joined { "joined" } else { "invited" }),
+            Value::from(if shown.lead.as_ref() == Some(&member.name) {
                 "yes"
             } else {
                 ""
             }),
         ]);
-        members.push(serde_json::json!({
-            "name": name, "workload": link_agent::settings::ids::written(&member.id),
-            "owner": member.owner,
-            "purpose": member.purpose, "joined": joined,
-        }));
     }
-    if json {
-        link_actions::answer::line::<link_agent_spec::declared::TeamsHostedShown>(
-            out,
-            &serde_json::json!({
-                "name": team.name, "resource": link_agent_team::resource(&team.id),
-                "account": account.name,
-                "version": kept.version, "members": members,
-                "lead": team.lead,
-            }),
-        )?;
-    } else {
-        out.block(table);
-    }
+    out.block(table);
     Ok(Done::shown())
 }
 
 pub(in crate::teams) fn delete(out: &mut Out, named: &str, yes: bool) -> Result<Done, Report> {
     let (account, team) = find(named)?;
     let shown = Name::new("team", format!("{}@{}", team.name, account.name));
+    let why = || {
+        prose!(
+            "Its members stay as agents, and its shared folder there is deleted with \
+             the messages it held: pull the folder first with lnk storage pull to keep \
+             its files."
+        )
+    };
+    // --yes skips the question, never what it warns of.
+    if yes {
+        out.block(Report::warning(sentence!("Deleting team {}.", &shown)).why(why()));
+    }
     if !out.ask(
         Question::confirm(sentence!("Delete team {}?", &shown), false)
-            .why(prose!(
-                "Its members leave it; their agents and the shared folder stay."
-            ))
+            .why(why())
             .yes(yes),
     )? {
         out.block(Note(sentence!("Nothing deleted.")));
         return Ok(Done::shown());
     }
-    call(
+    act(
+        out,
         &account,
-        Action::Delete(link_agent_place::teams::TeamActionDelete { team: team.id }),
-    )?;
-    Ok(Done::success(sentence!("Team {} is deleted.", &shown)))
+        "agent.team.delete",
+        serde_json::json!({"team": team.resource()}),
+    )
 }

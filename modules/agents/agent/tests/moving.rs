@@ -8,20 +8,38 @@ use std::process::{Command, Output, Stdio};
 
 use link_test_kit::TempDir;
 
+mod answered;
+mod arriving;
 mod backups;
+mod box_keys;
 mod boxes;
+mod boxes_deleted;
+mod cut_twice;
 mod finding;
 mod harnesses;
+mod held;
 mod holding;
 mod hosted;
+mod hosted_files;
+mod hosted_pulled;
+mod hosted_teams;
+mod hosted_teams_unfinished;
+mod hosted_unfinished;
 mod made_on_a_box;
 mod members;
+mod moved_out;
+mod one_home;
 mod recovering;
+mod remembered;
+mod restores_cut;
+mod set_aside;
+mod stores;
 mod switching;
 mod teams_on_boxes;
 mod to_a_box;
 mod tool_secrets;
 mod trust;
+mod workspaces;
 
 /// The agent's ID in these tests.
 const ID: &str = "a1b2c3d4e5f6";
@@ -97,6 +115,10 @@ impl World {
         );
         std::fs::create_dir_all(there.join(".lnk")).unwrap();
         std::fs::create_dir_all(old.join(".lnk")).unwrap();
+        // Each machine's own Keychain, where it has one.
+        for machine in [&here, &there, &old] {
+            link_test_kit::keychain::isolated(machine);
+        }
         let runtimes = TempDir::short("mv");
         for machine in ["here", "there", "old"] {
             std::fs::create_dir_all(runtimes.join(machine)).unwrap();
@@ -121,11 +143,9 @@ printf '{"protocol": 1, "answer": '; cat "$HOME/account.json"; echo '}'
         }
         // A cloud account that hosts agents: the host fixture, in a folder.
         std::fs::create_dir_all(root.join("host")).unwrap();
-        std::os::unix::fs::symlink(
-            link_test_kit::programs().join("lnk-agent-place-fixture"),
-            bin.join("lnk-agent-place-fixture"),
-        )
-        .unwrap();
+        let place = link_test_kit::programs().join("lnk-agent-place-fixture");
+        link_test_kit::programs::require(&place, link_test_kit::programs::BUILD);
+        std::os::unix::fs::symlink(place, bin.join("lnk-agent-place-fixture")).unwrap();
         let harness = link_test_kit::programs().join("lnk-agent");
         let alone = root.join("alone");
         std::fs::create_dir_all(&alone).unwrap();
@@ -147,39 +167,64 @@ case "$1 $2 $3" in
     [ -e '{root}/planted' ] && new=', {{"name": "c1", "account": "azure", "state": "running", "created": 0, "found": "cloud"}}'
     [ -e '{root}/started' ] && new=', {{"name": "azure-1", "account": "azure", "state": "running", "created": 5}}'
     # The box `box create --cloud aws --image` makes, beside b1.
+    [ -e '{root}/sand' ] && new="$new"', {{"name": "sand", "account": "here", "kind": "here", "place": "here", "state": "running", "created": 9}}'
     [ -e '{root}/started-aws' ] && new="$new"', {{"name": "aws-2", "account": "aws", "state": "running", "created": 9}}'
+    # The guest a test puts here, in the state its provider says.
+    if [ -e '{root}/guest.json' ]; then
+      state=running; grep -q '"state":"stopped"' '{root}/guest.json' && state=stopped
+      new="$new"', {{"name": "g1", "account": "here", "kind": "here", "place": "here", "state": "'$state'", "created": 9}}'
+    fi
     # A lost box is gone from the list.
-    b1='{{"name": "b1", "account": "aws", "state": "running", "created": 3}}, '
+    b1='{{"name": "b1", "id": "m-b1", "account": "aws", "state": "running", "created": 3}}, '
     [ -e '{root}/lost-b1' ] && b1=''
     # Deleted in its cloud's console: listed as its cloud says, gone.
-    [ -e '{root}/gone-b1' ] && b1='{{"name": "b1", "account": "aws", "state": "gone", "created": 3}}, '
+    [ -e '{root}/gone-b1' ] && b1='{{"name": "b1", "id": "m-b1", "account": "aws", "state": "gone", "created": 3}}, '
     echo '['"$b1"'{{"name": "b2", "account": "gcp", "state": "stopped", "resource": "box:p8r2c4n6w0zt", "created": 2}}, {{"name": "old", "account": "gcp", "state": "running", "created": 1}}'"$new"']' ;;
   # No box here is a managed VM guest: each keeps its own networking.
   # A box made with lnk alone has no box module to ask.
-  "box machine "*|"box machine") cat >/dev/null; [ -e '{root}/no-box-module' ] && exit 4; echo '{{"version": 1, "result": {{"Ok": {{"kind": "not-managed"}}}}}}' ;;
+  # A guest a test puts here, stopped: each thing asked of it is kept.
+  "box machine "*|"box machine")
+    if [ -e '{root}/guest.json' ]; then
+      asked=$(cat); echo "$asked" >> '{root}/guest-asked'
+      case "$asked" in *'"op":"start"'*) sed 's/"state":"stopped"/"state":"ready"/' '{root}/guest.json' > '{root}/guest.new' && mv '{root}/guest.new' '{root}/guest.json' ;; esac
+      cat '{root}/guest.json'; exit
+    fi
+    cat >/dev/null; [ -e '{root}/no-box-module' ] && exit 4; echo '{{"version": 1, "result": {{"Ok": {{"kind": "not-managed"}}}}}}' ;;
   "cloud list --json") echo '[{{"name": "aws"}}, {{"name": "gcp"}}, {{"name": "azure"}}, {{"name": "host"}}]' ;;
   "cloud env host") echo '{{"name": "host", "kind": "agent-place-fixture", "place": "", "env": {{"LNK_AGENT_PLACE_FIXTURE": "{root}/host"}}}}' ;;
   "box create --cloud")
+    # Ctrl-C as the box is made: the terminal's reaches the move and this
+    # create, which ends on it, keeping the box it made so far.
+    if [ -e '{root}/stop-at-create' ]; then
+      rm '{root}/stop-at-create'; echo "$*" >> '{root}/started'; kill -INT $PPID; sleep 1; exit 130
+    fi
     case "$4" in
       azure) echo "$*" >> '{root}/started' ;;
       aws) echo "$*" >> '{root}/started-aws' ;;
     esac ;;
   # A box deleted: gone from the list.
-  "box delete azure-1") echo "$*" >> '{root}/deleted'; rm -f '{root}/started' ;;
+  # As `lnk box delete` does: never while a move holds the box.
+  "box delete azure-1") held='{here}/.lnk/safe/boxes/holds/azure-1.lock'
+    if [ -e "$held" ] && command -v flock >/dev/null; then flock -xn "$held" true || {{ echo "azure-1 is in use" >&2; exit 2; }}; fi
+    [ -e '{root}/keeps-azure-1' ] && {{ echo "It may hold an agent: lnk agent start --agent main" >&2; exit 2; }}; echo "$*" >> '{root}/deleted'; rm -f '{root}/started' ;;
   "box delete "*) echo "$*" >> '{root}/deleted' ;;
-  "box run b1"|"box run azure-1"|"box run c1"|"box run aws-2")
+  "box run b1"|"box run azure-1"|"box run c1"|"box run aws-2"|"box run g1"|"box run g1@"*)
     echo "$*" >> '{root}/ran-there'
     # A box's lnk runs over SSH, which carries none of this shell's
     # variables, a provider's key among them, nor the secrets lnk hands
     # its own programs on a pipe.
     unset ANTHROPIC_API_KEY OPENAI_API_KEY OPENROUTER_API_KEY LNK_SECRETS_FD
     # b1 lost, or there but not answering (dark).
+    [ -e '{root}/dark-'"$3" ] && exit 255
     [ "$3" = b1 ] && {{ [ -e '{root}/lost-b1' ] || [ -e '{root}/dark-b1' ]; }} && exit 255
     # Deleted in its cloud since it was last listed: the first try to reach
     # it finds so and keeps it as gone, as lnk box run does.
     [ "$3" = b1 ] && [ -e '{root}/vanished-b1' ] && : > '{root}/gone-b1'
     # Gone: lnk box run refuses, saying so.
     [ "$3" = b1 ] && [ -e '{root}/gone-b1' ] && {{ echo "Couldn't reach b1: its cloud no longer has it." >&2; exit 2; }}
+    # The boxes share one home, but azure-1 where a test gave it its own.
+    home='{there}'; [ "$3" = azure-1 ] && [ -d '{root}/azure-1' ] && home='{root}/azure-1'
+    [ ! -e "$home/.keychain/security" ] || export LNK_SECURITY="$home/.keychain/security"
     shift 4
     case "$1 $2" in
       # Ctrl-C, as the box is made ready.
@@ -197,42 +242,62 @@ case "$1 $2 $3" in
       *) [ "$1" = agent ] && shift
          case "$*" in *"show --json"*)
            [ -e '{root}/never-answers-b1' ] && exit 1
+           # What's asked of runs there, started by hand.
+           [ -e '{root}/runs-on-b1' ] && {{ HOME="$home" XDG_RUNTIME_DIR='{runtimes}/there' HOME_NAME=there LNK_TEST_MACHINE_KIND='{there}/kind.toml' '{harness}' "$@" | sed 's/"running": *false/"running":true/'; exit; }}
            # The move killed as it asks whether the agent answers there.
            [ -e '{root}/kill-at-answer' ] && {{ rm '{root}/kill-at-answer'; kill -KILL $PPID; exit 1; }} ;; esac
          # A box whose lnk agent left fails there.
-         case "$*" in *" left --"*) [ -e '{root}/never-leaves-b1' ] && exit 1 ;; esac
+         case "$*" in *" left --"*) [ -e '{root}/never-leaves-b1' ] && {{ cat '{root}/never-leaves-b1' >&2; exit 1; }} ;; esac
          # The move killed in its copy, or once the agent is paused.
          # Killed while it pauses the agent on the box, for a move home.
          case "$*" in *" pause --move "*) [ -e '{root}/kill-at-pause' ] && {{ kill -KILL $PPID; exit 1; }} ;; esac
          case "$*" in *"receive --no-start --phase copy"*) [ -e '{root}/kill-at-copy' ] && {{ kill -KILL $PPID; exit 1; }} ;; esac
          case "$*" in *"receive --no-start --phase switch"*)
+           # Only this computer's own steps are stopped at.
+           [ -e '{root}/stops-here' ] && unset LNK_TEST_MOVE_STOP
+           # The box and this computer both cut at a step of putting it in place.
+           [ -e '{root}/cut-arriving' ] && {{ HOME="$home" XDG_RUNTIME_DIR='{runtimes}/there' HOME_NAME=there LNK_TEST_MACHINE_KIND='{there}/kind.toml' LNK_TEST_MOVE_STOP=$(cat '{root}/cut-arriving') '{harness}' "$@"; ended=$?; [ $ended = 0 ] && exit 0; : > '{root}/was-cut'; kill -KILL $PPID; exit 1; }}
+           # The move killed once all of it was sent, the box only then going on.
+           [ -e '{root}/slow-to-land' ] && {{ {{ cat; kill -KILL $PPID; : > '{root}/all-sent'; while [ ! -e '{root}/go-on' ]; do sleep 0.1; done; }} | HOME="$home" XDG_RUNTIME_DIR='{runtimes}/there' HOME_NAME=there LNK_TEST_MACHINE_KIND='{there}/kind.toml' '{harness}' "$@" 2> '{root}/said-there'; : > '{root}/ended-there'; exit; }}
            # What changes between the copy and the switch.
            [ -e '{root}/before-switch' ] && sh '{root}/before-switch'
            [ -e '{root}/kill-at-switch' ] && {{ kill -KILL $PPID; exit 1; }}
            # The box lost as the switch starts.
            [ -e '{root}/lose-at-switch' ] && {{ : > '{root}/lost-b1'; exit 255; }}
+           # The box's lnk says something of its own at the end.
+           [ -e '{root}/says-after-switch' ] && {{ HOME="$home" XDG_RUNTIME_DIR='{runtimes}/there' HOME_NAME=there LNK_TEST_MACHINE_KIND='{there}/kind.toml' '{harness}' "$@"; ended=$?; cat '{root}/says-after-switch'; exit $ended; }}
            # The network dropped once the switch landed there.
-           [ -e '{root}/drop-after-switch' ] && {{ rm '{root}/drop-after-switch'; HOME='{there}' XDG_RUNTIME_DIR='{runtimes}/there' HOME_NAME=there LNK_TEST_MACHINE_KIND='{there}/kind.toml' '{harness}' "$@"; : > '{root}/dark-b1'; exit 255; }} ;; esac
+           [ -e '{root}/drop-after-switch' ] && {{ rm '{root}/drop-after-switch'; HOME="$home" XDG_RUNTIME_DIR='{runtimes}/there' HOME_NAME=there LNK_TEST_MACHINE_KIND='{there}/kind.toml' '{harness}' "$@"; : > '{root}/dark-b1'; exit 255; }} ;; esac
+         # A start there does, though no harness runs in it.
+         case "$*" in "-a "*" start"*) [ -e '{root}/starts-there' ] && exit 0 ;; esac
          # The box stops answering once the agent started there.
-         case "$*" in "-a main@here start"*) [ -e '{root}/dark-after-start' ] && {{ HOME='{there}' XDG_RUNTIME_DIR='{runtimes}/there' HOME_NAME=there LNK_TEST_MACHINE_KIND='{there}/kind.toml' '{harness}' "$@"; : > '{root}/dark-b1'; exit 0; }} ;; esac
+         case "$*" in "-a main@here start"*) [ -e '{root}/dark-after-start' ] && {{ HOME="$home" XDG_RUNTIME_DIR='{runtimes}/there' HOME_NAME=there LNK_TEST_MACHINE_KIND='{there}/kind.toml' '{harness}' "$@"; : > '{root}/dark-b1'; exit 0; }} ;; esac
          # A team's own switch the box refuses, or the move killed as it starts.
          # Ctrl-C, as the team's copy reaches the box.
          case "$*" in "team receive"*"--phase copy"*) [ -e '{root}/stop-at-team-copy' ] && {{ rm '{root}/stop-at-team-copy'; kill -INT $PPID; }} ;; esac
+         # The team's move killed once all of its folder was sent, the box
+         # only then going on.
+         case "$*" in "team receive"*"--phase switch"*) [ -e '{root}/slow-team' ] && {{ {{ cat; kill -KILL $PPID; : > '{root}/all-sent'; while [ ! -e '{root}/go-on' ]; do sleep 0.1; done; }} | HOME="$home" XDG_RUNTIME_DIR='{runtimes}/there' HOME_NAME=there LNK_TEST_MACHINE_KIND='{there}/kind.toml' '{harness}' "$@" 2> '{root}/said-there'; : > '{root}/ended-there'; exit; }} ;; esac
          case "$*" in "team receive"*"--phase switch"*)
+           [ -e '{root}/before-switch' ] && sh '{root}/before-switch'
            [ -e '{root}/refuse-team-switch' ] && {{ cat >/dev/null; echo "refused" >&2; exit 1; }}
            [ -e '{root}/kill-at-team-switch' ] && {{ rm '{root}/kill-at-team-switch'; kill -KILL $PPID; exit 1; }} ;; esac
          # A switch the box refuses, before anything of it is read.
          case "$*" in *"receive --no-start --phase switch"*) [ -e '{root}/refuse-switch' ] && {{ echo "refused" >&2; exit 1; }} ;; esac
          # Ctrl-C, as the move asks what its harness needs there.
          case "$*" in *needs*) [ -e '{root}/stop-at-needs' ] && kill -INT $PPID ;; esac
-         HOME='{there}' XDG_RUNTIME_DIR='{runtimes}/there' HOME_NAME=there LNK_TEST_MACHINE_KIND='{there}/kind.toml' exec '{harness}' "$@" ;;
+         HOME="$home" XDG_RUNTIME_DIR='{runtimes}/there' HOME_NAME=there LNK_TEST_MACHINE_KIND='{there}/kind.toml' exec '{harness}' "$@" ;;
     esac ;;
+  # A box on this computer, whose sandbox runs no program, lnk among them.
+  "box run sand") echo "lnk isn't one of the programs it may run." >&2; exit 3 ;;
   "box run old")
     shift 4
     [ "$1" = agent ] && shift
+    [ ! -e '{old}/.keychain/security' ] || export LNK_SECURITY='{old}/.keychain/security'
     HOME='{old}' XDG_RUNTIME_DIR='{runtimes}/old' exec '{harness}' "$@" ;;
   agent*)
     shift
+    [ ! -e '{here}/.keychain/security' ] || export LNK_SECURITY='{here}/.keychain/security'
     # Services don't run in tests: an agent whose systemd unit is written
     # here (its start ran) counts as running, as systemd would say.
     case "$*" in
@@ -241,11 +306,22 @@ case "$1 $2 $3" in
       # left, before the move hears it did.
       *" left --"*)
         [ -e '{root}/never-leaves-here' ] && exit 1
+        # A cut move's own left, still running, removes the copy first:
+        # this one finds it gone. What that left said is kept beside.
+        if [ -e '{root}/left-meanwhile' ]; then
+          rm '{root}/left-meanwhile'
+          HOME='{here}' XDG_RUNTIME_DIR='{runtimes}/here' HOME_NAME=here '{harness}' "$@" >'{root}/meanwhile.out' 2>&1
+        fi
         if [ -e '{root}/kill-after-left' ]; then
           HOME='{here}' XDG_RUNTIME_DIR='{runtimes}/here' HOME_NAME=here '{harness}' "$@"
           kill -KILL $PPID; exit 1
         fi
         HOME='{here}' XDG_RUNTIME_DIR='{runtimes}/here' HOME_NAME=here exec '{harness}' "$@" ;;
+      # All of this computer stops with a stop as the agent is put in place.
+      *"receive --no-start --phase switch"*)
+        HOME='{here}' XDG_RUNTIME_DIR='{runtimes}/here' HOME_NAME=here '{harness}' "$@"; ended=$?
+        [ $ended = 137 ] && [ -e '{root}/stops-whole' ] && kill -KILL $PPID
+        exit $ended ;;
       *"show --json"*)
         # Where it went, it never answers as running.
         [ -e '{root}/never-answers' ] && exit 1
@@ -254,17 +330,22 @@ case "$1 $2 $3" in
     esac ;;
   "storage push"*) echo "$*" >> '{root}/pushed' ;;
   "storage list --json") [ -e '{root}/no-clouds' ] && echo '[]' || exit 1 ;;
-  "storage export --owner") echo '{{"password": "OBSCURED", "buckets": {{"aws": {{"name": "local-link-k3v9q2x7m1ab", "resource": "bucket:b1u2c3k4e5t6"}}}}}}' ;;
+  "storage export --owner") [ -e '{root}/export-fails' ] && {{ echo "couldn't reach your clouds" >&2; exit 1; }}; [ -e '{root}/no-buckets' ] && echo null || echo '{{"password": "OBSCURED", "buckets": {{"aws": {{"name": "local-link-k3v9q2x7m1ab", "resource": "bucket:b1u2c3k4e5t6"}}}}}}' ;;
   "storage keys --owner") [ -e '{root}/no-keys' ] && {{ echo 'There is no credential for local-link-k3v9q2x7m1ab in aws.' >&2; echo '{{}}'; exit 0; }}; echo '{{"aws": {{"bucket": "local-link-k3v9q2x7m1ab", "credential": {{"type": "s3"}}}}}}' ;;
   "storage adopt --owner") cat > '{root}/adopted-'"$HOME_NAME" ;;
-  "storage leave --owner"|"storage revoke --owner") echo "$*" >> '{root}/buckets' ;;
+  "storage revoke --owner") echo "$*" >> '{root}/buckets'; [ ! -e '{root}/no-revoke' ] || {{ printf 'AccessDenied\n\nNext\n  lnk storage revoke --owner %s\n' "$4" >&2; exit 1; }} ;;
+  "storage leave --owner") echo "$*" >> '{root}/buckets' ;;
   "storage restore --owner")
     # Storage pulls only into a folder the agent module lists: the agent
     # is here by its ID before its files come.
     grep -q '{ID}' '{here}/.lnk/safe/agents/main/identity.toml' 2>/dev/null || {{ echo "$6 is in none of Link's folders" >&2; exit 1; }}
     IFS= read -r password; printf '%s\n' "$password" > '{root}/restored-with'
     echo "$*" > '{root}/restored'
+    # The restore killed once some of its files came.
+    [ -e '{root}/kill-at-restore' ] && {{ rm '{root}/kill-at-restore'; mkdir -p "$6" && echo part > "$6/part.txt"; kill -KILL $PPID; exit 1; }}
     # Its files, and its last backup unless only its files were pushed.
+    # A backup a test made, as its bucket holds it: its files folder's Backups.
+    [ -d '{root}/backups' ] && {{ mkdir -p "$6" && cp -R '{root}/backups' "$6/Backups" && echo '{{"owner": "agent:{ID}", "buckets": {{"aws": "local-link-k3v9q2x7m1ab"}}}}'; exit; }}
     mkdir -p "$6" && echo pulled > "$6/notes.txt" && {{ [ -e '{root}/files-only' ] || {{ mkdir -p "$6/Backups" && cp '{root}/backup.tar' "$6/Backups/heron.tar" && cp '{root}/backup.tar' "$6/Backups/box.tar" && {{ [ ! -f '{root}/own.tar' ] || cp '{root}/own.tar' "$6/Backups/Agent.tar"; }} && {{ [ ! -f '{root}/data.tar' ] || cp '{root}/data.tar' "$6/Backups/Data.tar"; }}; }}; }}
     echo '{{"owner": "agent:{ID}", "buckets": {{"aws": "local-link-k3v9q2x7m1ab"}}}}' ;;
   "storage find --owner") echo '[{{"cloud": "aws", "bucket": "local-link-k3v9q2x7m1ab", "place": "eu-west-1", "owner": "agent:{ID}", "name": "main"}}]' ;;
@@ -340,6 +421,7 @@ esac"#,
     fn lnk_agent_there(&self, args: &[&str]) -> Output {
         self.lnk_agent_command(args)
             .env("HOME", &self.there)
+            .envs(link_test_kit::keychain::isolated(&self.there))
             .env("XDG_RUNTIME_DIR", self.runtimes.join("there"))
             .env("HOME_NAME", "there")
             .env("LNK_TEST_MACHINE_KIND", self.there.join("kind.toml"))
@@ -476,12 +558,33 @@ fn an_agent_with_files(world: &World) {
     write(&world.agent(&world.here).join("memory/first"), "remembered");
 }
 
+/// What this computer asked a box to run, in order: the box's own `lnk`
+/// resolves the agent's name by listing every box it knows, through the
+/// same stand-in, and those listings aren't what a case asks for.
+fn asked_there(world: &World) -> Vec<String> {
+    std::fs::read_to_string(world.root.join("ran-there"))
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| *l != "box run b1 -- agent list --json --here")
+        .map(str::to_string)
+        .collect()
+}
+
 /// What the host fixture was asked, in order.
 fn host_log(world: &World) -> Vec<String> {
     std::fs::read_to_string(world.root.join("host/log"))
         .unwrap_or_default()
         .lines()
         .map(|l| l.trim().to_string())
-        .filter(|l| l != "agent-runs" && l != "agent-list")
+        .filter(|l| l != "agent-runs" && l != "agent-call agent.agent.list")
+        .collect()
+}
+
+/// Each typed call the host fixture was sent (`agent-call`), in order.
+fn host_calls(world: &World) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(world.root.join("host/calls.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
         .collect()
 }

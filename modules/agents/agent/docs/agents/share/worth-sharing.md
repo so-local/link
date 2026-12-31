@@ -1,6 +1,6 @@
-# Make an Agent Worth Sharing
+# Prepare an Agent
 
-Get the most out of an agent by shaping its instructions, skills, tools, and Home, whether you started it from scratch, imported it, or mean to give it away. An agent is plain files on this machine, which you edit yourself or ask the agent to edit.
+**Get the most out of an agent by shaping its instructions, skills, tools, and Home.** Shape the agent whether you started from scratch, imported the agent, or mean to give the agent away. An agent is plain files on this machine, which you edit yourself or ask the agent to edit.
 
 ## Give the Agent One Job
 
@@ -17,7 +17,7 @@ An agent's standing instructions are
 `~/Link/Agents/<name>/agent/instructions/instruction.md`, what it always
 does, with `persona.md` beside them for who it is. Its harness reads them
 into every prompt, as
-[Link Harness](../../../../harnesses/link/docs/agents/harnesses/link/guide.md#tell-it-who-to-be)
+[Link Harness](../../../../harnesses/link/docs/agents/harnesses/link/customize.md#say-who-your-agent-is)
 shows. Write rules the agent can follow, such as which file to update
 and how short a reply is, rather than hopes about its character.
 

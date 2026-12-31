@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 use link_agent::service;
 use link_agent::settings::{self, Settings};
 use link_format::{Done, Name, Note, Out, Report, cmd, sentence};
+use link_model_contract::chat::Tokens;
+use serde::Deserialize;
 use serde_json::Value;
 
 /// The longest a message's text is shown, in characters.
@@ -153,13 +155,7 @@ impl Chat {
                     lines.push(format!("cut short{thought}"));
                     self.asked = None;
                 } else if !text("text").trim().is_empty() {
-                    let tokens = event
-                        .get("tokens")
-                        .map(|t| {
-                            let n = |k: &str| t.get(k).and_then(Value::as_u64).unwrap_or(0);
-                            format!(", {} in, {} out", n("input"), n("output"))
-                        })
-                        .unwrap_or_default();
+                    let tokens = event.get("tokens").map(spent).unwrap_or_default();
                     let since = self
                         .asked
                         .take()
@@ -247,7 +243,7 @@ fn secs(d: Duration) -> String {
 fn clock() -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as libc::time_t)
+        .map(|d| d.as_secs() as _)
         .unwrap_or(0);
     // SAFETY: `tm` is written by localtime_r, which reads only `now`.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
@@ -343,6 +339,21 @@ fn read_from(path: &Path, at: &mut u64, partial: &mut Vec<u8>) -> Vec<String> {
     lines
 }
 
+/// What an answer took, the whole prompt in and the whole answer out, its
+/// thinking too: only what its provider counted.
+fn spent(tokens: &Value) -> String {
+    let tokens = match Tokens::deserialize(tokens) {
+        Ok(tokens) => tokens,
+        Err(err) => {
+            let why = link_format::clean(&err.to_string());
+            return format!(", its token counts unreadable ({why})");
+        }
+    };
+    let side = |count: Option<u64>, way| count.map(|n| format!(", {n} {way}"));
+    let sides = [side(tokens.prompt(), "in"), side(tokens.answer(), "out")];
+    sides.into_iter().flatten().collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -421,13 +432,21 @@ mod tests {
         assert_eq!(
             plain(chat.describe(
                 &json!({"role": "assistant", "text": "Red.", "latency_ms": 840,
-                        "tokens": {"input": 193, "output": 83, "cached": 0}}),
+                        "tokens": {"uncached": 3, "cache_read": 150, "cache_write": {"5m": 40},
+                                   "output": 23, "thinking": 60}}),
                 model,
                 start + Duration::from_secs(113)
             )),
             ["answered: \"Red.\" (thought 840 ms), 1 min 53 s after the message, 193 in, 83 out"]
         );
         assert_eq!(chat.still(model, start + Duration::from_secs(400)), None);
+    }
+
+    #[test]
+    fn an_answers_tokens_are_only_what_was_counted() {
+        assert_eq!(spent(&json!({"output": 5})), ", 5 out");
+        assert_eq!(spent(&json!({})), "");
+        assert!(spent(&json!({"input": 5})).starts_with(", its token counts unreadable"));
     }
 
     #[test]

@@ -37,7 +37,10 @@ echo "$*" >> "{log}"
 name=$(printf '%s' "$asked" | sed 's/.*"name":"\([a-z0-9-]*\)".*/\1/')
 case "$*" in
   "--link-answer archive.check")
-    case "$asked" in *'"name":"broken"'*) echo "its agent.toml is refused" >&2; exit 1 ;; esac
+    case "$asked" in *'"name":"broken"'*)
+      mkdir -p "$LNK_INNER"
+      echo '{{"program":"lnk-agent","said":["reading the agent.toml of broken"],"trace":[]}}' > "$LNK_INNER/1.json"
+      echo "its agent.toml is refused" >&2; exit 1 ;; esac
     echo '{{"protocol": 2, "answer": {{}}}}' ;;
   "--link-answer archive.running")
     case "$asked" in
@@ -45,7 +48,7 @@ case "$*" in
       *) echo '{{"protocol": 1, "answer": {{}}}}' ;;
     esac ;;
   "--link-answer archive.carry")
-    echo '{{"protocol": 2, "answer": {{}}}}' ;;
+    echo '{{"protocol": 3, "answer": {{}}}}' ;;
   "--link-answer archive.missing")
     echo '{{"protocol": 2, "answer": {{"needs": [{{"what": "Telegram", "setup": {{"by": "command", "command": "lnk agent connect telegram"}}}}]}}}}' ;;
   "--link-answer archive.adopt")
@@ -99,6 +102,12 @@ fn an_agent_goes_from_one_machine_to_another_as_a_new_copy() {
     let file = here.join("Link/Archive/coder.tar.gz");
     assert!(file.is_file(), "{exported}");
     assert!(exported.contains("agent.coder"), "{exported}");
+    // Whoever exports for someone else learns here how to keep a file
+    // out, without changing it.
+    assert!(
+        exported.contains("--select agent.coder --without <path>"),
+        "{exported}"
+    );
     let asked = std::fs::read_to_string(here.join("asked.log")).unwrap();
     assert_eq!(
         asked,
@@ -149,6 +158,11 @@ fn export_refuses_what_its_owner_refuses() {
     refused(
         &archive(&here, &["export", "--select", "agent.broken"]),
         "its agent.toml is refused",
+    );
+    // What its report said is in this one's, not only its last lines.
+    refused(
+        &archive(&here, &["export", "--select", "agent.broken"]),
+        "reading the agent.toml of broken",
     );
     refused(
         &archive(&here, &["export", "--select", "agent.missing"]),
@@ -319,5 +333,42 @@ fn an_archive_kept_as_a_folder_exports_from_it_and_imports() {
             &["export", "--from", &from, "--select", "agent.fitness-coach"],
         ),
         "--select",
+    );
+}
+
+#[test]
+fn export_leaves_out_what_its_told_and_says_what_went() {
+    let here = TempDir::new("archive-without");
+    owner(&here);
+    agent(&here, "coder");
+    let own = here.join("Link/Agents/coder/home");
+    std::fs::write(own.join("plot.md"), "secret").unwrap();
+    let said = ok(&archive(
+        &here,
+        &["export", "--select", "agent.coder", "--without", "plot.md"],
+    ));
+    assert!(said.contains("Agents/coder/home/notes.txt"), "{said}");
+    assert!(
+        said.contains("LEFT OUT") && said.contains("home/plot.md"),
+        "{said}"
+    );
+    assert!(!said.contains("Agents/coder/home/plot.md"), "{said}");
+    assert_eq!(
+        std::fs::read_to_string(own.join("plot.md")).unwrap(),
+        "secret"
+    );
+    refused(
+        &archive(
+            &here,
+            &[
+                "export",
+                "--all",
+                "--without",
+                "nope.md",
+                "--to",
+                "x.tar.gz",
+            ],
+        ),
+        "--without",
     );
 }

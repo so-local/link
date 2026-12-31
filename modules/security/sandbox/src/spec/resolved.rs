@@ -15,22 +15,42 @@ impl Resolved {
         self.0.commands = programs;
     }
 
+    /// Named `name` from here, as its files are.
+    pub fn rename(&mut self, name: String) {
+        self.0.name = name;
+    }
+
     pub fn terminal(&mut self, terminal: bool) {
         self.0.terminal = terminal;
     }
 
     pub fn hide_more(&mut self, paths: Vec<std::path::PathBuf>) {
-        self.0
-            .hide
-            .extend(paths.iter().map(|p| link_sandbox_confine::resolve(p)));
+        self.0.hide.extend(paths);
     }
 
     /// A session's folder, written: refused through a link a non-root
-    /// user owns, as every grant is.
-    pub fn session_folder(&mut self, folder: &std::path::Path) -> anyhow::Result<()> {
+    /// user owns, as every grant is. `runs`: what's made there runs, as one
+    /// of its toolchains compiles.
+    pub fn session_folder(&mut self, folder: &std::path::Path, runs: bool) -> anyhow::Result<()> {
         let folder = link_sandbox_confine::resolve_grant(folder)?;
+        if runs
+            && link_sandbox_contract::toolchains::runs_whole(&folder)
+            && let Programs::Only(programs) = &mut self.0.commands
+        {
+            programs.push(folder.clone());
+            self.0.builds.push(folder.clone());
+        }
         self.0.write.insert(0, folder.clone());
         self.0.write_dot_files.insert(0, folder);
+        Ok(())
+    }
+
+    /// A folder of the run's own for temporary files, all in it written:
+    /// nothing outside opens what's there.
+    pub fn scratch(&mut self, folder: &std::path::Path) -> anyhow::Result<()> {
+        let folder = link_sandbox_confine::resolve_grant(folder)?;
+        self.0.write.push(folder.clone());
+        self.0.write_dot_files.push(folder);
         Ok(())
     }
 
@@ -91,7 +111,7 @@ mod tests {
                 .join("\n")
                 .contains(&outside.display().to_string())
         );
-        let rules = link_sandbox_confine::Rules::from_resolved(&frozen);
+        let rules = link_sandbox_confine::Rules::from_resolved(&frozen).unwrap();
         assert_eq!(rules.common.write, [grant]);
     }
 

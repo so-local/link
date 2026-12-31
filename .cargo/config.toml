@@ -6,6 +6,11 @@
 # instead (packages/test-kit/src/program.toml).
 [env]
 RUST_TEST_THREADS = "16"
+# The cryptography library's random seeds come from the operating system,
+# not from timing the processor, which cost each program 30 ms to start
+# (docs/more/architecture/security.md). Forced, so no builder's own value
+# wins unseen.
+AWS_LC_SYS_NO_JITTER_ENTROPY = { value = "1", force = true }
 
 # A workspace's checks as one command, as checks.toml beside this says:
 # `cargo full-check` once per initiative, `cargo session-check -p <name>`

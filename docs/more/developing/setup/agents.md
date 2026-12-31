@@ -10,7 +10,7 @@ A Linux checkout, outside `/tmp`, needs the Rust pinned by
 `rust-toolchain.toml`, with rustfmt and clippy, a C compiler, Git,
 curl, shellcheck, bubblewrap and OpenSSH's server; musl-tools and the
 Rust musl target for the sandbox's release checks. JavaScript folders
-need Node 20.9 or newer and their own lock file. If the image has a
+need a Node version their `package.json` engines accept and their own lock file. If the image has a
 read-only home directory, set `CARGO_HOME`, `RUSTUP_HOME` and npm's
 cache to writable directories in the environment configuration. The
 host supplies network access, its proxy and CA trust, and GitHub

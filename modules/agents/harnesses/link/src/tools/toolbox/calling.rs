@@ -1,6 +1,8 @@
 //! Dispatching a tool through an opened toolbox.
 
 use super::*;
+use crate::tools::outside;
+use link_harness_contract::harness::tool_limits::{self, answer_max, call_timeout};
 
 impl Toolbox<'_> {
     /// Calls `call`: its answer. A tool the turn doesn't have, a refusal
@@ -58,13 +60,17 @@ impl Toolbox<'_> {
         };
         let arguments = match normalized_arguments(&call.arguments) {
             Ok(arguments) => arguments,
-            Err(_) => return Ok(Answered::failed("Its arguments must be a JSON object.")),
+            Err(_) => {
+                return Ok(Answered::failed(&format!(
+                    "Its arguments must be a JSON object, nested at most {} levels.",
+                    crate::tools::deepest()
+                )));
+            }
         };
         let (server, started) = &self.servers[*index];
         // The server's own opinions, its table in the agent's spec
         // (`[tool.<name>]`), for a tool that takes them (web's `fetch`).
         let mut meta = meta.clone();
-        meta["link.local/call"] = json!(call.id);
         if let (Value::Object(meta), Ok(own @ Value::Object(_))) = (
             &mut meta,
             serde_json::to_value(self.opinions.tool(&server.name)),
@@ -75,7 +81,12 @@ impl Toolbox<'_> {
         let mut started = started.lock().await;
         let mut fresh = false;
         if matches!(*started, Started::Not) {
-            let starting = Session::start_new(&self.client, server, self.limit);
+            let starting = Session::start_new(
+                &self.client,
+                server,
+                self.limit,
+                self.listed.grant(&self.agent, server),
+            );
             *started = match tokio::time::timeout(self.limit, starting).await {
                 Ok(Ok(session)) => {
                     fresh = true;
@@ -85,7 +96,7 @@ impl Toolbox<'_> {
                             &self.agent,
                             server,
                             session.clone(),
-                            life(&self.opinions, &[]),
+                            life(&self.opinions, server),
                         );
                     }
                     Started::Open(session)
@@ -96,10 +107,12 @@ impl Toolbox<'_> {
         }
         let session = match &*started {
             Started::Open(session) => session.clone(),
+            // Why may hold what the server said as it started.
             Started::Failed(why) => {
                 return Ok(Answered::failed(&format!(
-                    "The tool {} is unavailable: {why}",
-                    server.name
+                    "The tool {} is unavailable: {}",
+                    server.name,
+                    outside::marked(server, &call.name, why)?
                 )));
             }
             Started::Not => {
@@ -125,11 +138,16 @@ impl Toolbox<'_> {
                     return;
                 }
                 let ending = session.post(&cancelled);
-                let _ = tokio::time::timeout(std::time::Duration::from_secs(5), ending).await;
+                link_format::Reported::reported(
+                    tokio::time::timeout(std::time::Duration::from_secs(5), ending).await,
+                    "end the tool call's session",
+                );
             }
         };
+        // A turn dropped as it waits (its lease lost) tells the tool too.
+        let mut left = Left(Some(|| cancel("its turn ended")));
         // As long as its spec lets it (`[tools] timeout`).
-        let most = self.call_timeout(server);
+        let most = call_timeout(&self.opinions, &server.name);
         let calling = async {
             if *cancelled.borrow() {
                 return Err(
@@ -161,7 +179,8 @@ impl Toolbox<'_> {
         };
         let receiving = async {
             let called = calling.await;
-            let mut answer = self.received_answer(server, &session, *index, called).await;
+            left.0 = None;
+            let mut answer = self.received_answer(call, &session, *index, called).await;
             answer.read_authority = self.read_authority(call);
             observer.received(&mut answer)?;
             Ok(answer)
@@ -183,45 +202,76 @@ impl Toolbox<'_> {
         called
     }
 
+    /// What came of `call`, sent in `session` to its server, the
+    /// toolbox's at `index`: what the server said is marked as outside
+    /// words ([`outside`]), and what the harness says of it isn't.
     async fn received_answer(
         &self,
-        server: &Server,
+        call: &Call,
         session: &Arc<Session>,
         index: usize,
         called: anyhow::Result<Value>,
     ) -> Answered {
+        let server = &self.servers[index].0;
+        let most = answer_max(&self.opinions, &server.name);
+        let said = |answered| outside::answered(server, &call.name, answered);
         match called {
-            Ok(result) => {
-                match super::super::answers::checked(&result, self.answer_max(&server.name)) {
-                    Ok(answered) => answered,
-                    Err(err) => Answered::unknown(&format!("{err:#}")),
-                }
-            }
+            Ok(result) => match super::super::answers::checked(result, most) {
+                Ok(answered) => said(answered),
+                Err(err) => Answered::unknown(&format!("{err:#}")),
+            },
             Err(err) => {
                 if err.is::<NotDispatched>() {
                     return Answered::failed(&format!("{err:#}"));
                 }
                 if let Some(error) = err.downcast_ref::<Refused>() {
-                    return Answered {
+                    // Held to what an answer is: it's the tool's text too.
+                    let message = tool_limits::cut(error.message.clone(), most);
+                    let told = tool_limits::cut(format!("{err:#}"), most);
+                    return said(Answered {
                         observation: Observation::RemoteError {
                             code: error.code,
-                            message: error.message.clone(),
+                            message,
                             data: error.data.clone(),
                         },
-                        ..Answered::failed(&format!("{err:#}"))
-                    };
+                        ..Answered::failed(&told)
+                    });
                 }
                 // Not an answer: its server may be gone, so the
                 // next call starts another session.
-                if !err.is::<Refused>() && !err.is::<Interrupted>() && !err.is::<TooLong>() {
+                if !err.is::<Interrupted>() && !err.is::<TooLong>() {
                     self.kept.forget(&self.agent, server, session);
                     let mut started = self.servers[index].1.lock().await;
                     if matches!(&*started, Started::Open(open) if Arc::ptr_eq(open, session)) {
                         *started = Started::Not;
                     }
+                    // It may hold what the server answered instead.
+                    return said(Answered::unknown(&format!("{err:#}")));
                 }
                 Answered::unknown(&format!("{err:#}"))
             }
+        }
+    }
+}
+
+/// What tells a tool that its call was left, unless the call ended first
+/// and it was taken: sent on its own when a turn is dropped.
+struct Left<F, S>(Option<F>)
+where
+    F: FnOnce() -> S,
+    S: Future<Output = ()> + Send + 'static;
+
+impl<F, S> Drop for Left<F, S>
+where
+    F: FnOnce() -> S,
+    S: Future<Output = ()> + Send + 'static,
+{
+    fn drop(&mut self) {
+        // Outside a runtime the process is ending, and its connections too.
+        if let Some(tell) = self.0.take()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            runtime.spawn(tell());
         }
     }
 }
@@ -231,7 +281,10 @@ struct NotDispatched(anyhow::Error);
 
 impl std::fmt::Display for NotDispatched {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Request not dispatched: {:#}", self.0)
+        match self.0.downcast_ref::<crate::tools::Halted>() {
+            Some(halted) => halted.fmt(f),
+            None => write!(f, "Request not dispatched: {:#}", self.0),
+        }
     }
 }
 

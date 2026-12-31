@@ -96,13 +96,17 @@ pub struct Settings {
     /// Their endpoint is private configuration, never execution evidence.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub read_sources: Vec<link_harness_wire::evidence::ReadRegistration>,
+    /// What each tool's list was decided by, for a harness that keeps
+    /// what a tool listed: it holds while its mark is the same.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_marks: Vec<ToolMark>,
     /// The risks its `needs` named ([`Needs::risks`]) that the user
     /// allowed, by name. An adapter leaves out what a risk not here would
     /// open, or refuses to run when it can't.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed: Vec<String>,
-    /// It runs with no sandbox at all: the user's choice, or what its
-    /// `needs` said. Its ports are then on the machine's loopback, where
+    /// It runs with no Link sandbox, as the person chose with
+    /// `lnk agent start --no-sandbox`. Its ports are then on the machine's loopback, where
     /// every user and program of the machine reaches them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unsandboxed: bool,
@@ -115,6 +119,13 @@ pub struct Settings {
     /// false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub proxied: bool,
+    /// The agent is moving out of Link, and what `configure` leaves in the
+    /// home is written out as the harness's own. An adapter first sets aside
+    /// its own settings files that can't be read
+    /// ([`super::home_files::set_aside_unread`]), at which a start stops: the
+    /// harness couldn't run by them there either.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub leaving: bool,
     /// The agent's opinions, its spec as it runs it
     /// ([`crate::agent_spec::Resolved`]): how many rounds a turn may
     /// take, how much of the window to use, its default instructions.
@@ -159,6 +170,11 @@ pub struct Settings {
 /// The names in [`Settings`] that aren't connections: no connection may take
 /// one.
 pub const NOT_CONNECTIONS: &[&str] = &[
+    "actions",
+    "data",
+    "leaving",
+    "read_sources",
+    "tool_marks",
     "files",
     "model",
     "endpoint_key",
@@ -184,26 +200,26 @@ pub const NOT_CONNECTIONS: &[&str] = &[
 /// ([`Settings::environment`]).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Environment {
-    /// The connections it's reached on, by their modules' names (`telegram`),
-    /// whichever carries them.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub connections: Vec<String>,
     /// What its sandbox file lets it do in its folder.
     #[serde(default)]
     pub folders: Folders,
-    /// The programs its `run` tool may start here: those of its sandbox
-    /// file's `[commands]` this machine has, by name, or `*` for any.
-    /// Empty: it has no `run`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub commands: Vec<String>,
     /// The teams it's on: who else is on each, and the team's shared
     /// folder, which `folders.teams` says what of it may reach.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub teams: Vec<TeamPlace>,
-    /// The sealed secrets its owner granted it (`lnk secret add`), as
-    /// its programs call each: never a value or a placeholder.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub sealed: Vec<SealedSecret>,
+}
+
+/// A digest of what decides what a tool lists, only ever compared.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolMark {
+    /// The tool's address, as in [`Settings::tools`].
+    pub endpoint: String,
+    pub digest: String,
+    /// Whether nothing else decides it, as for Link's own tools: a list
+    /// kept under this mark is what the tool would list now. Otherwise the
+    /// tool is asked, and the kept list stands in where it doesn't answer.
+    pub whole: bool,
 }
 
 /// A sealed secret granted to an agent, as its programs reach it: the
@@ -292,9 +308,27 @@ pub struct Model {
     /// (then `api_key` is a placeholder).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
+    /// Where the account at a hosted model's own address buys more, which
+    /// its agent's owner is told when it runs out.
+    #[serde(
+        default,
+        deserialize_with = "link_model_contract::route::account::kept",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub account_url: Option<link_model_contract::route::account::AccountUrl>,
+    /// The name of the owner's secret that a hosted model's own address
+    /// takes, sealed for its host and granted to the agent. None: that
+    /// address is sent no key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<String>,
     /// The granted typed model namespace, when supplied by the agent proxy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actions_url: Option<String>,
+    /// Whether the endpoint at `base_url` reads each request's own ID
+    /// (`x-link-request`): the harness sends the header only where this
+    /// says so, and no provider is sent it otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub names_requests: bool,
 }
 
 impl Model {

@@ -45,9 +45,19 @@ fn about() -> connection::About {
             hosts: vec!["slack.com".into(), "*.slack.com".into()],
             disconnect_hint: "Your Slack app stays yours: delete it at https://api.slack.com/apps."
                 .into(),
+            identity: Some(
+                connection::Identity::parse(include_str!("identity.toml"))
+                    .expect("a checked identity.toml"),
+            ),
+            app: Some(
+                connection::App::parse(include_str!("app.toml")).expect("a checked app.toml"),
+            ),
             ..Default::default()
         },
         rule: None,
+        send_file: Some(|bridge, chat, path| {
+            Box::pin(link_slack::bridge::send_file(bridge, chat, path))
+        }),
         send: Some(|bridge, chat, text| Box::pin(link_slack::bridge::send(bridge, chat, text))),
         pushed: Some(connection::pushed::Pushed {
             hook: Some(|hooking| Box::pin(slack::pushed::hook(hooking))),

@@ -64,6 +64,15 @@ workspace = true
 [lints]
 workspace = true
 
+[dependencies.link-digest]
+workspace = true
+
+[dependencies.jiff]
+workspace = true
+
+[dependencies.link-scheduler-tool-contract]
+workspace = true
+
 [dependencies.link-files]
 workspace = true
 

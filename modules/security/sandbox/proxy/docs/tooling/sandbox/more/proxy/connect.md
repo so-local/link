@@ -1,4 +1,4 @@
-# Where a Sandbox May Connect
+# Allowed Connections
 
 What [the filtering proxy](README.md) refuses, and how it reaches the hosts, endpoints
 and ports a sandbox may.
@@ -18,28 +18,38 @@ the retired site-local (`fec0::/10`), reserved (`240.0.0.0/4`),
 benchmarking (`198.18.0.0/15`) and `192.0.0.0/24` addresses, and Azure's
 host for its machines (`168.63.129.16`). Documentation ranges
 (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`, `2001:db8::/32`
-and `3fff::/20`) are never a real host, and Teredo (`2001::/32`) tunnels
-to an IPv4 address written inside it, so both are refused too.
+and `3fff::/20`) are never a real host, so they're refused too.
+
+### Tunnels and special ranges
+
+Teredo (`2001::/32`) and ISATAP (`0:5efe` before an IPv4 address, under
+any prefix) tunnel to an IPv4 address written inside them, and
+`192.88.99.0/24` held 6to4's relays, so all three are refused. So are the
+ranges for discarding (`100::/64`), IPv6 benchmarking (`2001:2::/48`) and
+segment routing (`5f00::/16`).
 
 ### IPv4 inside IPv6
 
-IPv4 ones written inside IPv6 (mapped, compatible, NAT64
-`64:ff9b::/96`, 6to4 `2002::/16`) are refused as the IPv4 address they
+IPv4 ones written inside IPv6 (mapped, translated `::ffff:0:0:0/96`,
+compatible, NAT64 `64:ff9b::/96`, 6to4 `2002::/16`) are refused as the IPv4 address they
 reach. `check` asks it for this machine, a metadata service and a
 private address in each form, the compatible `::a.b.c.d` too.
 
 ### A name resolving there
 
 A name resolving there is refused the same way, so it can't point the
-exit at this computer either. It keeps a name's addresses for 30
+exit at this computer either. This computer's own addresses are refused
+whatever their range, and so is one the system can't be asked about, as
+when it has no file descriptor left. It keeps a name's addresses for 30
 seconds, and checks them on every connection.
 
 ### Time and size
 
 A request's head must arrive within 30 seconds, and is at most 16 KiB.
-A call that carries nothing either way for 10 minutes is ended: a tunnel
-(`CONNECT`), a plain `http://` request, a hosted or local model's, or a
-Telegram call.
+A tunnel (`CONNECT`) or a plain `http://` request that carries nothing
+either way for 12 hours is ended, or for what
+[`tunnel_quiet`](../../../../../../docs/tooling/sandbox/files.md#tunnel_quiet) says. A hosted or local
+model's call, or a Telegram call, is ended after 10 quiet minutes.
 
 ### Connections at once
 
@@ -77,11 +87,30 @@ address, which TLS names none of, or the tunnel is closed. An
 encrypted ClientHello, or another `Host` inside the TLS, can still front
 another of a CDN's sites, which only the CDN can stop.
 
+## A network's own NAT64 prefix
+
+A network may translate IPv6 to IPv4 under a prefix of its own. The proxy
+learns it, of any length RFC 6052 allows, from the IPv6 addresses this
+computer's resolver gives `ipv4only.arpa` (RFC 7050), before it judges an
+IPv6 address: it waits two seconds at most, and asks again after 30. An
+address under the prefix is judged both as it's written and as the IPv4
+address it reaches, and refused if either is. So a resolver that lies can
+only have more refused, never opened.
+
+### When the resolver doesn't say
+
+Each answer takes the last one's place, so a network you leave is
+forgotten. A resolver that fails leaves the last answer's prefixes refusing.
+With none learned, an IPv6 address is judged as it's written, so
+ordinary IPv6 keeps working.
+
 ## A request means one thing to every server
 
 The proxy refuses a request head with a bare `\r` or `\n`, since every
 line must end in `\r\n`, or any other control character but tab. What
-follows a head is never read as its head. A local model's request with a
+follows a head is never read as its head. Around a header's value only
+spaces and tabs are left out, so a `Content-Length` beside any other space
+isn't a number, and is refused. A local model's request with a
 folded header, or two lengths, is refused too.
 
 ### Why

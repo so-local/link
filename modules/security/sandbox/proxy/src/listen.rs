@@ -98,6 +98,10 @@ fn take_listener(said: &str, port: u16) -> anyhow::Result<std::net::TcpListener>
 /// can't use up the proxy's file descriptors.
 pub(crate) const MAX_CONNECTIONS: usize = 512;
 
+/// How long a connection has carried nothing before it may be ended to
+/// make room for another.
+const QUIET_ENOUGH: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// How long a listener waits after a failed accept (out of file
 /// descriptors, a connection reset before it's taken) before the next.
 const ACCEPT_RETRY: std::time::Duration = std::time::Duration::from_millis(100);
@@ -113,7 +117,7 @@ impl Listener for TcpListener {
     type Stream = TcpStream;
     async fn next(&self) -> std::io::Result<TcpStream> {
         let (stream, _) = self.accept().await?;
-        let _ = stream.set_nodelay(true);
+        link_format::Reported::reported(stream.set_nodelay(true), "set a connection's delay");
         Ok(stream)
     }
 }
@@ -152,23 +156,45 @@ pub async fn accept<L: Listener>(listener: &L) -> L::Stream {
 }
 
 /// Serves each of `listener`'s connections with `serve`, in a task of its
-/// own, [`MAX_CONNECTIONS`] at once, for good.
+/// own, [`MAX_CONNECTIONS`] at once, for good. When every one is taken,
+/// the quietest ends first.
 pub async fn each<L, F, Fut>(listener: L, serve: F)
 where
     L: Listener,
     F: Fn(L::Stream) -> Fut,
     Fut: std::future::Future<Output = ()> + Send + 'static,
 {
-    let slots = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
+    each_of(listener, serve, MAX_CONNECTIONS, QUIET_ENOUGH).await;
+}
+
+/// [`each`] with `most` at once, ending one quiet for `enough`.
+async fn each_of<L, F, Fut>(listener: L, serve: F, most: usize, enough: std::time::Duration)
+where
+    L: Listener,
+    F: Fn(L::Stream) -> Fut,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
+    let slots = Arc::new(tokio::sync::Semaphore::new(most));
+    let open = Arc::new(crate::quietest::Open::default());
+    let look = enough.min(std::time::Duration::from_secs(5));
     loop {
-        let Ok(slot) = slots.clone().acquire_owned().await else {
-            return;
+        let slot = loop {
+            match tokio::time::timeout(look, slots.clone().acquire_owned()).await {
+                Ok(Ok(slot)) => break slot,
+                Ok(Err(_)) => return,
+                Err(_) => open.end_quietest(enough),
+            }
         };
+        // The last one taken: make room now, since what relays to this
+        // listener holds as many and would send no more to say it's full.
+        if slots.available_permits() == 0 {
+            open.end_quietest(enough);
+        }
         let serving = serve(accept(&listener).await);
-        tokio::spawn(async move {
+        tokio::spawn(crate::quietest::OPEN.scope(open.clone(), async move {
             serving.await;
             drop(slot);
-        });
+        }));
     }
 }
 
@@ -275,11 +301,13 @@ pub fn shared(dir: &Path) -> bool {
 /// which keeps a sandbox to the programs it lists, refuses a move from
 /// one folder to another. Until its mode is set it's as the sandbox's
 /// umask makes it, which no one else can connect to; the folder is the
-/// sandbox's own, where nothing but it and its proxy reaches.
+/// sandbox's own, where nothing but it and its proxy reaches. Whatever is
+/// left at `path` is removed first, a folder too.
 pub fn listen_inside(path: &Path, mode: u32) -> anyhow::Result<UnixListener> {
     use std::os::unix::fs::PermissionsExt;
     link_sandbox_bridge::socket::check_path(path)?;
-    let _ = std::fs::remove_file(path);
+    clear_folder(path)?;
+    link_format::aside_unless_missing(path, std::fs::remove_file(path));
     let listener =
         UnixListener::bind(path).with_context(|| format!("listening on {}", path.display()))?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
@@ -287,12 +315,33 @@ pub fn listen_inside(path: &Path, mode: u32) -> anyhow::Result<UnixListener> {
     Ok(listener)
 }
 
+/// Removes a folder left at `path`, a socket's in a folder its sandbox
+/// writes: nothing is bound at one, renamed over one, or removes one as
+/// it would a file. Reached through its folder's handle, so no link in it
+/// is followed.
+fn clear_folder(path: &Path) -> anyhow::Result<()> {
+    use link_files::nofollow::{Dir, Kind};
+    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+        return Ok(());
+    };
+    Dir::open(folder)
+        .and_then(|folder| match folder.kind(name) {
+            Ok(Kind::Folder) => folder.remove_all(name),
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err),
+            _ => Ok(()),
+        })
+        .with_context(|| format!("clearing {}", path.display()))
+}
+
 /// Listens at `path`, a socket in a sandbox's folder, made as `given`
-/// says before it's there: a socket left at `path` is replaced.
+/// says before it's there: whatever is left at `path` is replaced, a
+/// folder too.
 pub fn listen_unix(
     path: &Path,
     given: link_sandbox_bridge::socket::Given,
 ) -> anyhow::Result<UnixListener> {
+    link_sandbox_bridge::socket::check_path(path)?;
+    clear_folder(path)?;
     link_sandbox_bridge::socket::listen_async(path, given)
 }
 
@@ -300,7 +349,23 @@ pub fn listen_unix(
 mod tests {
     use std::os::fd::{AsRawFd, IntoRawFd};
 
-    use super::take_listener;
+    use super::{listen_inside, take_listener};
+
+    /// Its sandbox writes the folder, so what's left at the socket's name
+    /// may be a folder: it goes, and what a link in it names stays.
+    #[tokio::test]
+    async fn a_folder_left_at_its_name_never_stops_it_listening() {
+        let folder = link_test_kit::TempDir::short("inside");
+        let (path, kept) = (folder.join("in.sock"), folder.join("kept"));
+        std::fs::create_dir_all(path.join("deep")).unwrap();
+        std::fs::create_dir(&kept).unwrap();
+        std::fs::write(kept.join("file"), "mine").unwrap();
+        std::os::unix::fs::symlink(&kept, path.join("deep/link")).unwrap();
+        for _ in ["a folder", "the last one's socket"] {
+            drop(listen_inside(&path, 0o600).unwrap());
+        }
+        assert!(kept.join("file").is_file());
+    }
 
     /// `listener`'s descriptor as a starter hands it: open across exec.
     fn handed(listener: std::net::TcpListener) -> String {
@@ -373,5 +438,27 @@ mod tests {
         for said in ["", "x", "-1", "0", "2"] {
             assert!(take_listener(said, 1).is_err(), "{said}");
         }
+    }
+
+    /// With every slot taken, a new connection ends the quietest one
+    /// rather than wait for it.
+    #[tokio::test]
+    async fn a_full_listener_ends_its_quietest() {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        let serve = |stream: tokio::net::TcpStream| async move {
+            let activity = crate::quietest::tunnel();
+            activity.idle(std::time::Duration::from_secs(3600)).await;
+            drop(stream);
+        };
+        let enough = std::time::Duration::from_millis(100);
+        tokio::spawn(super::each_of(listener, serve, 2, enough));
+        let mut first = tokio::net::TcpStream::connect(at).await.unwrap();
+        let _second = tokio::net::TcpStream::connect(at).await.unwrap();
+        let _third = tokio::net::TcpStream::connect(at).await.unwrap();
+        let mut byte = [0u8];
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(10), first.read(&mut byte));
+        assert_eq!(ended.await.expect("none was ended").unwrap(), 0);
     }
 }

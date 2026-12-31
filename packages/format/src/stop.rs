@@ -11,7 +11,7 @@
 //! so at once: the first Ctrl-C writes what happens now, stops the progress
 //! lines and spinners, and answers any question no; the command then undoes
 //! its work and ends. A second Ctrl-C writes what's left undone and ends the
-//! process with 130.
+//! process with 130. A hang-up is a first Ctrl-C and never a second.
 
 use std::os::fd::IntoRawFd;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
@@ -37,15 +37,25 @@ static STOPPING: AtomicBool = AtomicBool::new(false);
 /// Work that undoes itself when stopped, until dropped: the first Ctrl-C
 /// writes `now` at once and the work sees [`stopping`]; a second writes
 /// `again` and ends the process with 130.
-pub(crate) fn cleanup(now: String, again: String) {
+/// Returns what Ctrl-C said before, for work held inside other work that
+/// undoes itself, so [`cleaned`] gives Ctrl-C back to that outer work.
+pub(crate) fn cleanup(now: String, again: String) -> Option<(String, String)> {
     INSTALLED.call_once(install);
-    *CLEANUP.lock().unwrap_or_else(|e| e.into_inner()) = Some((now, again));
+    CLEANUP
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .replace((now, again))
 }
 
-/// The work is done, or undone: Ctrl-C is a step's again.
-pub(crate) fn cleaned() {
-    *CLEANUP.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    STOPPING.store(false, Ordering::SeqCst);
+/// The work is done, or undone: Ctrl-C is the outer work's again, as
+/// `outer` says, or a step's when there's none. A Ctrl-C that came stays
+/// seen by the outer work, which undoes itself in turn.
+pub(crate) fn cleaned(outer: Option<(String, String)>) {
+    let none = outer.is_none();
+    *CLEANUP.lock().unwrap_or_else(|e| e.into_inner()) = outer;
+    if none {
+        STOPPING.store(false, Ordering::SeqCst);
+    }
 }
 
 /// Whether a Ctrl-C came during [`cleanup`]: the work stops and undoes
@@ -127,8 +137,14 @@ fn watch(read: libc::c_int) {
         let Some((now, again)) = cleanup else {
             break signal;
         };
+        // A closed terminal's hang-up comes twice, from its shell and as
+        // its session ends, and no one is there to have meant a second.
+        if signal == libc::SIGHUP && STOPPING.load(Ordering::SeqCst) {
+            continue;
+        }
         if STOPPING.swap(true, Ordering::SeqCst) {
             write_all(&again);
+            crate::panics::say_held();
             std::process::exit(i32::from(exit_of(signal).code()));
         }
         write_all(&now);
@@ -142,13 +158,19 @@ fn watch(read: libc::c_int) {
     match text {
         Some(text) => {
             write_all(&text);
+            crate::panics::say_held();
             std::process::exit(i32::from(exit_of(signal).code()));
         }
         None => {
             let at = SIGNALS.iter().position(|&s| s == signal);
+            let old = at.and_then(|at| OLD.lock().unwrap_or_else(|e| e.into_inner())[at]);
+            // Nothing says it once the system's own answer ends the process.
+            if old.is_none_or(|old| old.sa_sigaction == libc::SIG_DFL) {
+                crate::panics::say_held();
+            }
             // SAFETY: back to what it was, then the signal again.
             unsafe {
-                match at.and_then(|at| OLD.lock().unwrap_or_else(|e| e.into_inner())[at]) {
+                match old {
                     Some(old) => libc::sigaction(signal, &old, std::ptr::null_mut()),
                     None => libc::signal(signal, libc::SIG_DFL) as libc::c_int,
                 };

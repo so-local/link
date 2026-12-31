@@ -2,9 +2,12 @@
 //! speaker named, a call and its answer paired.
 
 use super::digests::Digests;
+use super::fitting::{Left, Room};
 use super::*;
 use link_files::reading::ContentDigest;
+use link_harness_contract::harness::quoted;
 use link_harness_wire::evidence::request::{Contribution, Coverage, Slot, Source};
+use link_model_contract::chat::ThoughtBy;
 #[cfg(test)]
 mod attribution_tests;
 mod pairing;
@@ -15,6 +18,8 @@ use pairing::pair_answers;
 pub struct Projection {
     pub messages: Vec<Message>,
     pub sources: Vec<Contribution>,
+    /// The parts it had no room for.
+    pub left: Vec<Left>,
 }
 
 /// `events` as the prompt's messages, alternating as providers want
@@ -28,7 +33,7 @@ pub struct Projection {
 /// away, they're written into the text, which every provider takes.
 ///
 /// Each image and document is read with `parts`, the latest within
-/// [`PARTS_SENT_MAX`]: one that can't be, or isn't what it says, or is
+/// [`Room`]: one that can't be, or isn't what it says, or is
 /// past it, is a line saying so. An owner's message names each of its
 /// parts at its head (`[image: photo.jpg]`).
 ///
@@ -52,6 +57,7 @@ pub fn projected(
         events,
         tools,
         parts,
+        Room::default(),
         &link_spec::follow::replayed,
         &mut ContentDigest::of,
     )
@@ -65,10 +71,22 @@ pub fn projected_kept(
     parts: &dyn Fn(&Part) -> anyhow::Result<Vec<u8>>,
     digests: &mut Digests,
 ) -> Projection {
+    projected_within(events, tools, parts, Room::default(), digests)
+}
+
+/// [`projected_kept`], its parts within `room`.
+pub fn projected_within(
+    events: &[Event],
+    tools: bool,
+    parts: &dyn Fn(&Part) -> anyhow::Result<Vec<u8>>,
+    room: Room,
+    digests: &mut Digests,
+) -> Projection {
     projected_by(
         events,
         tools,
         parts,
+        room,
         &link_spec::follow::replayed,
         &mut |bytes| digests.of(bytes),
     )
@@ -80,10 +98,12 @@ fn projected_by(
     events: &[Event],
     tools: bool,
     parts: &dyn Fn(&Part) -> anyhow::Result<Vec<u8>>,
+    room: Room,
     named: &dyn Fn(&str) -> String,
     digest: &mut dyn FnMut(&[u8]) -> ContentDigest,
 ) -> Projection {
-    let sent = sent(events);
+    let sent = sent(events, &room);
+    let mut unsent = Vec::new();
     let mut sources = Vec::new();
     let mut messages: Vec<Message> = Vec::new();
     for event in events {
@@ -96,7 +116,20 @@ fn projected_by(
             .parts
             .iter()
             .filter(|part| part.kind != Kind::Voice)
-            .map(|part| read(part, sent.contains(part.file.as_str()), parts))
+            .map(|part| match sent.contains(part.file.as_str()) {
+                true => read(part, parts),
+                false => {
+                    let name = part.named();
+                    let why = room.why(part);
+                    let line = left_out(&name, &why);
+                    unsent.push(Left {
+                        seq: event.seq,
+                        name,
+                        why,
+                    });
+                    Err(line)
+                }
+            })
             .collect();
         let left: Vec<&str> = attached
             .iter()
@@ -160,7 +193,11 @@ fn projected_by(
             // When it was written, so it can say when it compacted.
             event::SUMMARY => add_text(
                 last,
-                &format!("{SUMMARY_HEAD}\n(Written {}.)\n\n{}", event.at, event.text),
+                &format!(
+                    "{SUMMARY_HEAD}\n(Written {}.)\n\n{}",
+                    event.at,
+                    crate::compact::with_files(event)
+                ),
             ),
             event::USER => {
                 // Each part named, or why it was left out, first.
@@ -186,7 +223,16 @@ fn projected_by(
             }
             _ => {
                 add_text(last, &event.text);
-                if tools {
+                if tools && !event.thinking.is_empty() && room.thinks(event.seq) {
+                    let by = event.provider.clone().map(|provider| ThoughtBy {
+                        provider,
+                        model: event.asked_model.clone().or_else(|| event.model.clone()),
+                    });
+                    // One message is one model's: another's before it goes.
+                    if last.thought_by != by {
+                        last.thinking.clear();
+                    }
+                    last.thought_by = by;
                     last.thinking.extend(event.thinking.iter().cloned());
                 }
                 for call in &event.calls {
@@ -242,20 +288,25 @@ fn projected_by(
     if tools {
         pair_answers(&mut messages, &mut sources);
     }
-    Projection { messages, sources }
+    Projection {
+        messages,
+        sources,
+        left: unsent,
+    }
 }
 
 /// The files of the parts of `events` a prompt sends: the latest, as
-/// many as [`PARTS_SENT_MAX`] holds.
-fn sent(events: &[Event]) -> std::collections::HashSet<&str> {
-    let mut room = PARTS_SENT_MAX;
+/// many as `room` holds, none its model refused.
+fn sent<'a>(events: &'a [Event], within: &Room) -> std::collections::HashSet<&'a str> {
+    let mut room = within.bytes;
     let mut sent = std::collections::HashSet::new();
     let parts = events
         .iter()
         .rev()
         .filter(|event| event.role != event::EVIDENCE)
         .flat_map(|e| e.parts.iter().rev());
-    for part in parts.filter(|part| part.kind != Kind::Voice) {
+    let parts = parts.filter(|part| part.kind != Kind::Voice);
+    for part in parts.filter(|part| !within.refuses(part)) {
         if part.bytes <= room {
             room -= part.bytes;
             sent.insert(part.file.as_str());
@@ -264,20 +315,15 @@ fn sent(events: &[Event]) -> std::collections::HashSet<&str> {
     sent
 }
 
-/// `part` read with `parts`, when it's `sent`, and checked again as it
-/// was when it came; else a line naming it and saying why it's left out.
-fn read(
-    part: &Part,
-    sent: bool,
-    parts: &dyn Fn(&Part) -> anyhow::Result<Vec<u8>>,
-) -> Result<Media, String> {
-    let left = |why: &str| format!("{} was left out: {why}", part.named());
-    if !sent {
-        return Err(left(&format!(
-            "a prompt holds at most {} MiB of images and documents, the latest first",
-            PARTS_SENT_MAX >> 20
-        )));
-    }
+/// The line for part `name`, left out of the prompt, and `why`.
+fn left_out(name: &str, why: &str) -> String {
+    format!("{name} was left out: {why}")
+}
+
+/// `part` read with `parts`, and checked again as it was when it came; else
+/// a line naming it and saying why it's left out.
+fn read(part: &Part, parts: &dyn Fn(&Part) -> anyhow::Result<Vec<u8>>) -> Result<Media, String> {
+    let left = |why: &str| left_out(&part.named(), why);
     let bytes = parts(part).map_err(|err| left(&format!("its file can't be read ({err:#})")))?;
     Media::new(&part.media, part.name.as_deref(), bytes).map_err(|why| left(&why))
 }
@@ -320,21 +366,6 @@ pub fn speaker(from: &str, name: Option<&str>) -> String {
 /// ones too, so no paragraph of it passes for the owner's.
 fn from_others(from: &str, name: Option<&str>, text: &str) -> String {
     format!("({}:)\n{}", speaker(from, name), quoted(text))
-}
-
-/// `text` with each line quoted (`> `), blank ones too: a line ends at
-/// any of Unicode's line breaks.
-pub(super) fn quoted(text: &str) -> String {
-    text.replace("\r\n", "\n")
-        .split([
-            '\n', '\r', '\u{000B}', '\u{000C}', '\u{0085}', '\u{2028}', '\u{2029}',
-        ])
-        .map(|line| match line {
-            "" => ">".to_string(),
-            line => format!("> {line}"),
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 fn add_text(message: &mut Message, text: &str) {

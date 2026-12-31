@@ -15,6 +15,13 @@ only its opaque blobs and encrypted store. Existing stores migrate when
 opened, under a lock. A TPM failure refuses the operation, while a machine
 without a TPM retains its reported private-file fallback.
 
+### Why does the keeper hold an unsealed recipient in memory?
+
+A TPM is slow to unseal and serves one caller at a time, so
+the keeper holds an unsealed recipient in memory while its file is sealed
+to it. The TPM protects a copied disk, and memory isn't on one; whoever
+can read the keeper's memory is root, who can ask the TPM too.
+
 ### Why bind an encrypted route to a UID and a fresh grant identity?
 
 A proxy must carry ciphertext without holding the credential. The keeper
@@ -23,14 +30,49 @@ A fresh identity on each grant also makes retained ciphertext unusable
 after revocation, even if the same proof is registered again. Root may
 bind for a helper's user; a working user may bind only for itself.
 
+### Why isn't a route of the caller's own tokens sealed?
+
+A route of the caller's own access tokens alone isn't sealed to the
+keeper: it holds no value, only which host each token is for, and the
+keeper makes no token. The caller's own secret bridge makes each token,
+so the route stays the caller's, as its proxy's user.
+
+### Why is an agent's own token kept between calls?
+
+Making one asks a module on this machine, and the issuer over the
+network, so making one for each call would slow every call. The bridge
+keeps it in memory until a minute before it ends. A grant you take back at
+the issuer therefore stops the agent's calls once the token it has ends,
+or once the bridge does. A call still open then goes on only if another
+token is made. A token that lasts minutes bounds that wait, so
+the issuer chooses it.
+
 ### Why does a route name a secret, never its value?
 
 So a secret's value is in its store and nowhere else on the disk. The
 bridge that owns the store reads the value at each call, after checking
 the grant names the route's caller, so a removed secret or grant stops
-the next call. Already dispatched requests can finish. A run handed
-secrets by its caller, with [`lnk sandbox run --with-fd`](../../../../sandbox/docs/tooling/sandbox/guide.md#sandbox-guide), is granted nothing
+the next call, and ends one still open within a few seconds. A request
+already dispatched can still take effect. A run handed
+secrets by its caller, with [`lnk sandbox run --with-fd`](../../../../sandbox/docs/tooling/sandbox/README.md#sandbox), is granted nothing
 by the store, so its values go to its proxy on a pipe, never in a file.
+
+### Why does a route know which value it was made for?
+
+A route sends one secret to one host. A sealed secret's host is kept with
+its value, so the bridge checks one against the other at each call. A
+model's key and a connection's token have no host in the store: the
+route alone names it. If the route added whatever the store holds now, a
+key for a new gateway would go to the old one until the agent started
+again. So the route holds a tag only that value can check, and another
+is refused until the agent starts again.
+
+#### Why not bind it to the host?
+
+Binding to the host instead
+would mean keeping a host beside every key, for a key that's
+[changed by starting the agent again](../../../../../agents/agent/docs/agents/models/agent/README.md#give-the-key)
+anyway.
 
 ## Why is a secret given only where it's granted?
 

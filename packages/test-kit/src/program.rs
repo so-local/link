@@ -106,6 +106,14 @@ pub fn start(kind: Kind) {
         std::process::exit(0);
     }
     crate::home::own();
+    // A person's 0002 would leave fixtures their group can write, which
+    // Link's trust check refuses: made as Link's own programs make theirs.
+    #[cfg(unix)]
+    // SAFETY: umask only swaps this process's mask, before any thread.
+    unsafe {
+        let was = libc::umask(0o022);
+        libc::umask(was | 0o022);
+    }
     keep_inherited();
     #[cfg(unix)]
     if kind == Kind::System
@@ -210,7 +218,7 @@ mod tests {
             assert_eq!(status.signal(), Some(libc::SIGINT));
             return;
         }
-        let mut command = crate::env::command(std::env::current_exe().unwrap(), &home);
+        let mut command = crate::env::command(link_secretive::process::program().unwrap(), &home);
         command
             .args(["--exact", NAME, "--nocapture"])
             .env("LNK_TEST_IGNORED", "1");
@@ -261,7 +269,7 @@ mod tests {
         // SAFETY: clears close-on-exec on a descriptor this test owns, so
         // the program started below inherits it, as Cargo's pipe is.
         unsafe { libc::fcntl(fd, libc::F_SETFD, 0) };
-        let output = crate::env::command(std::env::current_exe().unwrap(), &home)
+        let output = crate::env::command(link_secretive::process::program().unwrap(), &home)
             .args(["--exact", NAME, "--nocapture"])
             .env("LNK_TEST_INHERITED", fd.to_string())
             .output()

@@ -48,12 +48,6 @@ The sandbox refuses Docker's socket, which runs whatever it's sent
 outside the sandbox. A service that needs Docker runs as root, which
 gives its job a box of its own.
 
-### Why do some names stay as they were?
-
-The agent specification's `[instructions] environment` describes its files and
-connections, which an environment sets up. Each name describes its
-subject, and its page defines that meaning.
-
 ### Why does root say a machine is a box?
 
 A box runs an environment's root stages, and your computer never does,
@@ -90,11 +84,11 @@ box image create` that computer runs to keep it.
 
 One grammar for every command: the environment file is always `--env`,
 and the place a command acts on, a cloud account, a box or `here`, is
-always `--on`, as [`lnk agent create --on`](../../../../../agents/agent/docs/agents/start/create.md#create-on-a-hosting-account) takes it, never a word whose
+always `--on`, as [`lnk agent create --on`](../../../../../agents/agent/docs/agents/start/create.md#name-your-agent) takes it, never a word whose
 meaning hangs on what it names. A command's word is its object: the
 service `lnk env reset redis --on web-1` resets, which the box knows
 the environment of, since it was made with it. Making a box with an
-environment is [`lnk box create --env`](../../../../box/docs/services/boxes/guide.md#create-a-box)'s, as every machine is made by
+environment is [`lnk box create --env`](../../../../box/docs/services/boxes/README.md#create-a-box)'s, as every machine is made by
 `lnk box create`; [`lnk box start`](../../../../box/docs/services/boxes/lifecycle/README.md#start-a-box) starts a stopped one. Current commands use this grammar.
 
 ### Why parallel groups?

@@ -1,7 +1,6 @@
 # Reach a Box
 
-`lnk box ssh` opens a shell on a box, or runs one command there, over
-OpenSSH with Local Link's own key and a certificate that lasts an hour.
+**Reaching a box means opening a shell on the box, or running one command there, over OpenSSH.** `lnk box ssh` uses Local Link's own SSH key and a certificate that lasts an hour.
 `lnk box run`, `lnk box copy` and `lnk box forward` reach the box the
 same way, so this page explains the connection once for all four.
 
@@ -35,7 +34,7 @@ lnk box ssh aws-1 -- 'journalctl -u ssh | tail -n 20'
 
 Your computer needs OpenSSH's `ssh` and `ssh-keygen`, found on your
 `PATH` in absolute folders, and the box's cloud account connected with
-[`lnk cloud connect`](../../../../../cloud/cloud/docs/services/cloud/guide.md#connect-a-cloud-account).
+[`lnk cloud connect`](../../../../../cloud/cloud/docs/services/cloud/README.md#connect-a-cloud-account).
 The account is used the first time this computer reaches a box, to read
 its host keys and let this computer's key in. The box must be running,
 with an address, and its port 22 must be reachable from your network,
@@ -64,7 +63,9 @@ connect.
 
 Each computer has an SSH certificate authority of its own, and a box
 trusts the authorities of the computers that reach it: a copied key
-reaches nothing once its certificates expire, at most an hour later.
+reaches nothing once its certificates expire, at most an hour later. A
+copied authority signs new ones, so a lost computer's has to [come off
+each box](security.md#gaps).
 
 #### Who Holds What
 
@@ -119,6 +120,8 @@ the cloud says, and checked on every one after.
   connection, and kept in `boxes.toml`. SSH then refuses any other key:
   once Link's `known_hosts` holds a box's keys, every connection checks
   them with `StrictHostKeyChecking=yes`.
+- When a create is cut off before the keys are read, the next command
+  that reaches the box reads and pins them first.
 - They're kept under the box's own name, `lnk-<cloud>-<its id>` (ssh's
   `HostKeyAlias`), never its address, so a box at a new address,
   restarted here, from the cloud's console or by another computer, is
@@ -190,6 +193,8 @@ any program running as you can use while it's open.
   open, any program running as you can run commands on the box through
   it without the key, as it could with the key and the authority's
   secret, which it can read too.
+- It belongs to no agent: the stop of an agent whose command opened it
+  leaves it, and what reaches the box for it, to close as above.
 - When that folder's path is too long for a socket (over 42 characters),
   each call connects on its own.
 
@@ -231,7 +236,7 @@ computer, such as your keys, X11 or a forwarded port, is turned off.
 A box here has no SSH server, since it is a folder of this computer.
 `lnk box ssh` starts your `$SHELL`, or `/bin/sh` when that isn't an
 absolute path, in the box's home, under the box's sandbox or directly
-with `--no-sandbox`, as [Boxes Here](guide.md#boxes-here) describes. A
+with `--isolation.no_sandbox`, as [Boxes Here](README.md#make-a-box-on-this-computer) describes. A
 command runs as `sh -c` with the same quoting as on a cloud box.
 
 ## How SSH Fails
@@ -297,13 +302,15 @@ says.
 
 ## Copy Files to a Box
 
-`lnk box copy` copies files from this computer into a folder on a box,
+`lnk box copy` copies files and folders from this computer into a folder
+on a box,
 each keeping its name and permissions, and makes the folder when it's
 missing. The folder is read from the box's home folder, and its name
 reaches the box's shell quoted, so nothing in it runs. It writes over
 the box's SSH, never through the relay, up to 64 files in one session.
-A folder is not copied whole, so archive it with `tar` and copy the
-archive.
+A folder goes whole, under its own name, and `.` sends what it holds.
+Links, hard links, and special files inside a folder stay behind, and
+the command names them.
 
 ```sh
 lnk box copy aws-1 deps.toml install.sh setup
@@ -351,9 +358,13 @@ lnk box forward aws-1 --port 40780 --proxy-port 1080
 refuses this computer and its networks, so the box can't reach them
 through it. `ssh`'s own SOCKS proxy, which refuses nothing, is never
 used. The socket is the safer choice: only the box's user reaches it,
-and no SSH setting opens it to the network. A box with
-[users of its own](user/README.md) refuses `--port`, since every one of
-them reaches a port on its loopback: only the socket is forwarded
-there. A box here refuses
-forwarding, since it is this computer already. How the socket's folder
+and no SSH setting opens it to the network. How the socket's folder
 is prepared is in the [box contract](../../../contract/docs/services/boxes/more/contract.md#a-socket-forwarded-over-ssh).
+
+### Boxes That Refuse a Port
+
+A box with [users of its own](user/README.md) refuses `--port`, since every one of
+them reaches a port on its loopback: only the socket is forwarded
+there. A user added while a port is forwarded ends the forward within a few
+seconds. A box here refuses
+forwarding, since it is this computer already.

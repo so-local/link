@@ -1,6 +1,6 @@
 # Machine Sizes
 
-Preview the machines that match a box specification before you create a box. You
+**Preview the machines that match a box specification before you create a box.** You
 need a connected cloud account. Listing matching machines creates no machine
 and reserves no capacity.
 
@@ -17,7 +17,7 @@ lnk box size list gcp --machine.cpus 4 --machine.memory.min "8 GB" --machine.mem
 
 ## Preview a Saved Box Specification
 
-Pass `--spec` to preview a saved box file. You can [describe a box in a file](../guide.md#describe-a-box-in-a-file),
+Pass `--spec` to preview a saved box file. You can [describe a box in a file](../README.md#describe-a-box-in-a-file),
 and the [Box Specification](../../../config/specs/box.md) lists the machine fields
 you may set. A preview does not promise that the provider will still have
 capacity when you create the box.

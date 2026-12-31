@@ -56,11 +56,14 @@ pub(crate) fn plist_for(
 	<true/>
 	<key>ThrottleInterval</key>
 	<integer>{restart_seconds}</integer>
+	<key>ExitTimeOut</key>
+	<integer>{ends}</integer>
 	<key>ProcessType</key>
 	<string>Background</string>
 </dict>
 </plist>
 "#,
+        ends = super::ENDS.as_secs(),
         workdir = string(&job.workdir.display().to_string()),
         log = string(&log),
     )
@@ -109,10 +112,12 @@ pub(crate) fn unit_for(job: &Job, user: Option<&str>, restart_seconds: u64) -> S
          StandardError=append:{log}\n\
          Restart=always\n\
          RestartSec={restart_seconds}\n\
+         TimeoutStopSec={ends}\n\
          \n\
          [Install]\n\
          WantedBy={target}\n",
         exec = exec.join(" "),
+        ends = super::ENDS.as_secs(),
         workdir = specifiers(&job.workdir.display().to_string()),
     )
 }
@@ -178,4 +183,17 @@ fn env_quote(text: &str) -> String {
 /// systemd refuses there, with only its specifiers (`%`) escaped.
 fn specifiers(text: &str) -> String {
     text.replace('%', "%%")
+}
+
+#[cfg(test)]
+#[test]
+fn a_service_is_not_told_who_called_the_run_that_wrote_it() {
+    assert!(super::handed_on("LNK_SERVICES"));
+    for key in [
+        "LNK_SANDBOX_CALLER_ID",
+        "LNK_SANDBOX_CALLER",
+        "LNK_SANDBOX_TOOL",
+    ] {
+        assert!(!super::handed_on(key), "{key}");
+    }
 }

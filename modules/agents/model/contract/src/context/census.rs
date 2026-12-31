@@ -1,6 +1,9 @@
 //! A provider's request split into its parts, by the API it speaks:
 //! names and numbers kept, never its words.
 
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+
 use serde_json::Value;
 
 use super::{IMAGE_TOKENS, NAME_MAX, PARTS_MAX, PDF_TOKENS_MAX, Part, text_tokens};
@@ -73,14 +76,46 @@ pub fn opening(api: Api, body: &Value) -> Option<u64> {
         },
         Api::Completions | Api::OllamaGenerate => body.get("prompt")?,
     };
-    Some(fingerprint(first.to_string().as_bytes()))
+    // Read as it's written, with no copy of a message that may hold
+    // pictures. Neither a value nor the fingerprint fails to take it.
+    let mut print = Fingerprint::default();
+    serde_json::to_writer(&mut print, first).ok()?;
+    Some(print.0)
 }
 
 /// FNV-1a, 64 bits: the same on every machine and release.
 pub fn fingerprint(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &b| {
-        (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-    })
+    let mut print = Fingerprint::default();
+    print.take(bytes);
+    print.0
+}
+
+/// A [`fingerprint`] of what's written to it.
+struct Fingerprint(u64);
+
+impl Default for Fingerprint {
+    fn default() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+}
+
+impl Fingerprint {
+    fn take(&mut self, bytes: &[u8]) {
+        self.0 = bytes.iter().fold(self.0, |hash, &b| {
+            (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+        });
+    }
+}
+
+impl std::io::Write for Fingerprint {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.take(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 const INSTRUCTIONS: &str = "instructions";
@@ -105,6 +140,46 @@ fn named(kind: &str, name: Option<&str>) -> String {
                 .all(|b| b.is_ascii_alphanumeric() || b"_-.:".contains(&b))
     });
     format!("{kind}/{}", plain.unwrap_or("other"))
+}
+
+/// The calls met so far, each one's tool by its ID: a request can hold as
+/// many calls as its size allows, and a result finds its own at once.
+#[derive(Default)]
+struct Called<'a>(HashMap<CallId<'a>, &'a str>);
+
+impl<'a> Called<'a> {
+    /// A call `id` of the tool `name`, in place of an earlier one with it.
+    fn add(&mut self, id: &'a str, name: Option<&'a str>) {
+        self.0.insert(CallId(id), name.unwrap_or_default());
+    }
+
+    fn name(&self, id: &str) -> Option<&'a str> {
+        self.0.get(&CallId(id)).copied()
+    }
+}
+
+/// A call's ID, whose comparisons a test counts.
+#[derive(Eq)]
+struct CallId<'a>(&'a str);
+
+impl Hash for CallId<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.hash(state);
+    }
+}
+
+impl PartialEq for CallId<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        #[cfg(test)]
+        COMPARED.with(|compared| compared.set(compared.get() + 1));
+        self.0 == other.0
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread compared two calls' IDs.
+    pub(super) static COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The parts met so far, each path once.
@@ -199,7 +274,7 @@ fn anthropic(body: &Value, parts: &mut Parts) {
             .for_each(|b| parts.text(INSTRUCTIONS, &b["text"])),
         system => parts.text(INSTRUCTIONS, system),
     }
-    let mut called = Vec::new();
+    let mut called = Called::default();
     for message in body["messages"].as_array().into_iter().flatten() {
         let role = said(message["role"].as_str().unwrap_or_default());
         match &message["content"] {
@@ -214,11 +289,11 @@ fn anthropic(body: &Value, parts: &mut Parts) {
 }
 
 /// A block of a message by `role`, or of a result `within` its path.
-fn anthropic_block(
-    block: &Value,
+fn anthropic_block<'a>(
+    block: &'a Value,
     role: &str,
     within: Option<&str>,
-    called: &mut Vec<(String, String)>,
+    called: &mut Called<'a>,
     parts: &mut Parts,
 ) {
     match block["type"].as_str().unwrap_or_default() {
@@ -228,7 +303,7 @@ fn anthropic_block(
         "tool_use" | "server_tool_use" => {
             let name = block["name"].as_str();
             if let Some(id) = block["id"].as_str() {
-                called.push((id.to_owned(), name.unwrap_or_default().to_owned()));
+                called.add(id, name);
             }
             parts.text(&named("conversation/calls", name), &block["input"]);
         }
@@ -254,9 +329,8 @@ fn anthropic_block(
 }
 
 /// A result's path, by the call it answers.
-fn result_path(called: &[(String, String)], id: Option<&str>) -> String {
-    let name = id.and_then(|id| called.iter().rev().find(|(c, _)| c == id));
-    named("conversation/results", name.map(|(_, n)| n.as_str()))
+fn result_path(called: &Called, id: Option<&str>) -> String {
+    named("conversation/results", id.and_then(|id| called.name(id)))
 }
 
 /// Each of `tools`, under its name.
@@ -272,7 +346,7 @@ fn tools(body: &Value, parts: &mut Parts, name: impl Fn(&Value) -> Option<&str>)
 /// tool's answer named by its call.
 fn chat(body: &Value, parts: &mut Parts) {
     tools(body, parts, |tool| tool["function"]["name"].as_str());
-    let mut called = Vec::new();
+    let mut called = Called::default();
     for message in body["messages"].as_array().into_iter().flatten() {
         let role = message["role"].as_str().unwrap_or_default();
         if role == "tool" {
@@ -291,7 +365,7 @@ fn chat(body: &Value, parts: &mut Parts) {
         for call in message["tool_calls"].as_array().into_iter().flatten() {
             let name = call["function"]["name"].as_str();
             if let Some(id) = call["id"].as_str() {
-                called.push((id.to_owned(), name.unwrap_or_default().to_owned()));
+                called.add(id, name);
             }
             parts.text(
                 &named("conversation/calls", name),
@@ -342,7 +416,7 @@ fn responses(body: &Value, parts: &mut Parts) {
         Value::Array(items) => items,
         input => return parts.text(USER, input),
     };
-    let mut called = Vec::new();
+    let mut called = Called::default();
     for item in items {
         match item["type"].as_str().unwrap_or("message") {
             "message" => {
@@ -352,7 +426,7 @@ fn responses(body: &Value, parts: &mut Parts) {
             "function_call" | "custom_tool_call" => {
                 let name = item["name"].as_str();
                 if let Some(id) = item["call_id"].as_str() {
-                    called.push((id.to_owned(), name.unwrap_or_default().to_owned()));
+                    called.add(id, name);
                 }
                 let input = item.get("arguments").unwrap_or(&item["input"]);
                 parts.text(&named("conversation/calls", name), input);

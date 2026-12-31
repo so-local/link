@@ -2,8 +2,7 @@
 
 > Installations Keep a Stable Identity
 
-An installation is Local Link under one OS user, and the machine it runs
-on is hardware. Local Link writes the installation's stable ID and name
+**An installation is Local Link under one OS user.** A machine is the hardware the installation runs on. Local Link writes the installation's stable ID and name
 in `~/.lnk/safe/link/installation.toml` the first time it needs them, readable
 only by you (600).
 

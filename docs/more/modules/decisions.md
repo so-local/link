@@ -106,8 +106,8 @@ reads it, so nobody but Link's signer can make every `lnk` say
 ## Why Is `lnk --help` the Groups Alone?
 
 Every command and every module made it 122 lines, which no one reads
-past the first screen. It lists the groups, each in its own help's
-words, and the core's commands; [`lnk help <group>`](guide.md#get-help) lists a group's
+past the first screen. It lists the groups and the core's commands,
+each with one plain line that fits a terminal; [`lnk help <group>`](guide.md#get-help) lists a group's
 commands, which are its module's own help, and [`lnk mod list`](guide.md#get-help) the
 modules and which are installed. A word that is no group gets the one
 it most likely meant: a plural or a module's name (`agents`), a
@@ -136,7 +136,7 @@ it will install with what that needs (`Install cloud, accounts and
 box?`), after the command's arguments are read. `lnk <group>` whose own
 module is missing asks before: only that module can read its arguments.
 A command that names the
-module itself, such as [`lnk agent connect slack`](../../../modules/agents/agent/docs/agents/connections/connect/README.md#choose-an-app), [`lnk agent harness set hermes`](../../../modules/agents/agent/docs/agents/harnesses/use/README.md#switch-in-one-command) or [`lnk agent tool add web`](../../../modules/agents/agent/docs/agents/README.md#tools), asks nothing: naming it was the yes.
+module itself, such as [`lnk agent connect slack`](../../../modules/agents/connections/docs/agents/connections/README.md#connect-an-app), [`lnk agent harness set hermes`](../../../modules/agents/agent/docs/agents/harnesses/use/README.md#switch-in-one-command) or [`lnk agent tool add web`](../../../modules/agents/agent/docs/agents/README.md#tools), asks nothing: naming it was the yes.
 
 ### Why Doesn't the Storage Module Need the Cloud Module?
 

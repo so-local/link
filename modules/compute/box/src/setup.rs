@@ -9,6 +9,30 @@ use link_machine::installation::Installation;
 use link_machine::machine::Kind;
 use link_version::Version;
 
+/// A box with less memory than this gets a swap file.
+const SWAP_UNDER_MB: u64 = 4096;
+
+/// That file's size, 2 GB.
+const SWAP_BYTES: u64 = 2 << 30;
+
+/// Turns Link's swap file off, overwrites it and deletes it, before a
+/// box's disk is saved as an image: it could hold what was in memory. Its
+/// line in fstab goes too: a box from the image may make no swap.
+pub const WITHOUT_SWAP: &str = "if [ -e /lnk-swapfile ]; then { ! grep -q '^/lnk-swapfile ' /proc/swaps || \
+     sudo -n swapoff /lnk-swapfile; } && sudo -n shred -n 0 -z -u /lnk-swapfile && sudo -n sed -i '\\|^/lnk-swapfile|d' /etc/fstab; fi\n";
+
+/// The swap file made and turned on again, on a box whose first boot
+/// makes one: cloud-init does so only once, and an image save takes it off.
+pub fn swap_back() -> String {
+    format!(
+        "if sudo -n grep -q 'filename: /lnk-swapfile' /var/lib/cloud/instance/user-data.txt; then \
+         sudo -n sh -c '[ -e /lnk-swapfile ] || {{ fallocate -l {SWAP_BYTES} /lnk-swapfile && \
+         chmod 600 /lnk-swapfile && mkswap /lnk-swapfile; }}; \
+         grep -q ^/lnk-swapfile /etc/fstab || echo /lnk-swapfile none swap sw 0 0 >>/etc/fstab; \
+         grep -q \"^/lnk-swapfile \" /proc/swaps || swapon /lnk-swapfile'; fi\n"
+    )
+}
+
 /// The box's first boot (cloud-init): lingering for `ubuntu`, so its
 /// services outlive SSH sessions, its SSH host keys on the console, and
 /// `/etc/lnk/kind.toml` saying it's a box of `kind`'s OS and
@@ -19,17 +43,32 @@ use link_version::Version;
 /// principal, and Link's plain keys (an image's already there) go from
 /// `authorized_keys`. What runs on the box later installs what it needs
 /// (`lnk agent move` adds the harness and its sandbox). Nothing secret: a
-/// cloud's metadata can be read by programs on the machine.
-pub fn cloud_init(kind: Kind, trust: Option<&Trust>) -> anyhow::Result<String> {
+/// cloud's metadata can be read by programs on the machine. A box with
+/// little `memory_mb`, or none said, makes a swap file, so an install
+/// outlasts a spike.
+pub fn cloud_init(
+    kind: Kind,
+    trust: Option<&Trust>,
+    memory_mb: Option<u64>,
+) -> anyhow::Result<String> {
     ensure!(kind.is_box(), "a box's first boot says it's a box");
     let machine = toml::to_string(&kind)?;
     let content: String = machine.lines().map(|l| format!("      {l}\n")).collect();
+    let swap = if memory_mb.is_none_or(|mb| mb < SWAP_UNDER_MB) {
+        format!(
+            "# Room for a spike in memory, made once the root disk is grown.\n\
+             swap:\n  filename: /lnk-swapfile\n  size: {SWAP_BYTES}\n  maxsize: {SWAP_BYTES}\n"
+        )
+    } else {
+        String::new()
+    };
     let init = format!(
         "#cloud-config\n\
          # Written by lnk box create.\n\
          # Its SSH host keys on the console, for lnk box create to pin.\n\
          ssh:\n\
          \x20 emit_keys_to_console: true\n\
+         {swap}\
          # What this machine is, root's: lnk reads it.\n\
          write_files:\n\
          \x20 - path: {path}\n\
@@ -297,7 +336,7 @@ struct StagedDir(std::path::PathBuf);
 
 impl Drop for StagedDir {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        link_format::aside_unless_missing(&self.0, std::fs::remove_dir_all(&self.0));
     }
 }
 
@@ -350,7 +389,7 @@ const INSTALL_END: &str = "LNK_CHECKED_INSTALL_SH";
 /// and the setup fails. An `lnk` already there (a box from an image) is
 /// kept only when it says it's that version; another is replaced the same
 /// way, and then brings the image's modules to its own version (`lnk
-/// upgrade`), so a kept image never runs an earlier build's modules.
+/// upgrade --yes`, since a setup has no terminal to be asked on), so a kept image never runs an earlier build's modules.
 /// Then adds its modules ([`modules`], `login` saying whether it signs
 /// in), which that `lnk` checks with its own keys.
 pub fn install_script(
@@ -390,7 +429,7 @@ pub fn install_script(
          fi\n\
          fi\n\
          if [ -n \"$had\" ] && [ \"$had\" != {said} ]; then\n\
-         {env}\"$HOME/.lnk/exec/bin/lnk\" upgrade {wanted}\n\
+         {env}\"$HOME/.lnk/exec/bin/lnk\" upgrade {wanted} --yes\n\
          fi\n\
          {profile}\
          {env}\"$HOME/.lnk/exec/bin/lnk\" module add {modules}\n\
@@ -463,9 +502,6 @@ pub fn command_line(words: &[String]) -> String {
     }
 }
 
-/// Removes [`with_deadline`]'s files from the box's disk, leaving the
-/// timer already loaded to end it: an image saved from it never ends the
-/// boxes made from it as they start.
 /// Prints `timed` when the box has the timer of its deadline
 /// ([`with_deadline`]).
 pub fn has_deadline() -> String {
@@ -475,6 +511,14 @@ pub fn has_deadline() -> String {
     )
 }
 
+/// Prints `timed` when that timer is there and starts with the box: a
+/// file alone ends nothing.
+pub const DEADLINE_SET: &str = "[ -f /etc/systemd/system/lnk-deadline.service ] \
+    && systemctl is-enabled --quiet lnk-deadline.timer && echo timed || true\n";
+
+/// Removes [`with_deadline`]'s files from the box's disk, leaving the
+/// timer already loaded to end it: an image saved from it never ends the
+/// boxes made from it as they start.
 pub const WITHOUT_DEADLINE: &str = "sudo -n rm -f /etc/systemd/system/lnk-deadline.service \
     /etc/systemd/system/lnk-deadline.timer /etc/systemd/system/timers.target.wants/lnk-deadline.timer\n";
 
@@ -483,7 +527,7 @@ pub const WITHOUT_DEADLINE: &str = "sudo -n rm -f /etc/systemd/system/lnk-deadli
 pub fn with_deadline(init: &str, deadline: link_cloud_contract::Deadline, started: u64) -> String {
     use link_cloud_contract::first_boot;
     let (files, commands) = first_boot::deadline(started + deadline.get().as_secs());
-    first_boot::with(init, &files, &commands)
+    first_boot::with_first(init, &files, &commands)
 }
 
 #[cfg(test)]
@@ -491,6 +535,30 @@ mod tests {
     use super::*;
 
     mod first_boot;
+    mod from_an_image;
+
+    /// A box under 4 GB, or of memory no one said, makes its swap file at
+    /// first boot.
+    #[test]
+    fn a_small_box_has_swap() {
+        let kind = Kind::Box {
+            os: link_cloud_contract::Os::Ubuntu2204,
+            arch: link_cloud_contract::Arch::X8664,
+        };
+        for memory in [Some(2048), Some(4095), None] {
+            let init = cloud_init(kind, None, memory).unwrap();
+            // cloud-init's own key, made after it grows the root disk.
+            assert!(
+                init.contains("swap:\n  filename: /lnk-swapfile\n  size: 2147483648\n"),
+                "{init}"
+            );
+            assert!(!init.contains("bootcmd"), "{init}");
+        }
+        for memory in [4096, 16384] {
+            let init = cloud_init(kind, None, Some(memory)).unwrap();
+            assert!(!init.contains("swap"), "{init}");
+        }
+    }
 
     #[test]
     fn the_first_boot_keeps_services_up_and_installs_nothing_else() {
@@ -498,7 +566,7 @@ mod tests {
             os: link_cloud_contract::Os::Ubuntu2204,
             arch: link_cloud_contract::Arch::Arm64,
         };
-        let init = cloud_init(kind, None).unwrap();
+        let init = cloud_init(kind, None, Some(4096)).unwrap();
         assert!(init.starts_with("#cloud-config\n"));
         assert!(!init.contains("bubblewrap") && !init.contains("apparmor"));
         assert!(init.contains("[loginctl, enable-linger, ubuntu]"));
@@ -519,14 +587,14 @@ mod tests {
         assert!(init.contains("      Acquire::https::Timeout \""));
         assert!(init.find("80-lnk").unwrap() < init.find("runcmd:").unwrap());
         assert!(init.contains("\nruncmd:\n  - [chmod, '0755', /etc/lnk]\n"));
-        assert!(cloud_init(Kind::Computer {}, None).is_err());
+        assert!(cloud_init(Kind::Computer {}, None, None).is_err());
         // Trusting this computer's certificates for its own principal, its
         // sshd told, Link's plain keys gone; every item two spaces in.
         let trust = Trust {
             authority: "ssh-ed25519 AAAAca lnk-ca abc dana".into(),
             principal: "lnk-box-k3v9q2x7m1ab".into(),
         };
-        let init = cloud_init(kind, Some(&trust)).unwrap();
+        let init = cloud_init(kind, Some(&trust), Some(4096)).unwrap();
         assert!(init.contains(
             "  - path: /etc/ssh/lnk/user-cas.pub\n    owner: root:root\n    permissions: \
              '0644'\n    content: |\n      ssh-ed25519 AAAAca lnk-ca abc dana\n"
@@ -878,73 +946,6 @@ mod tests {
         assert!(!ok && !kept, "{err}");
         assert!(err.contains("says lnk 0.0.1, not lnk 0.0.4"), "{err}");
     }
-
-    /// A box from an image runs this version's lnk and modules: an image's
-    /// lnk of another version is replaced, and the new one brings the
-    /// image's modules to its version; one of this version is kept as it is.
-    #[test]
-    #[cfg(unix)]
-    #[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
-    fn a_box_from_an_image_of_another_lnk_upgrades_it() {
-        let machine = Installation {
-            id: "k3v9q2x7m1ab".into(),
-            name: "aws-1".into(),
-        };
-        let own = Releases {
-            source: "https://builds.example/staging".parse().unwrap(),
-            version: None,
-            followed: false,
-            signers: String::new(),
-        };
-        // An lnk saying it's `version`, each run's arguments in `ran`.
-        let lnk = |version: &str| {
-            format!(
-                "mkdir -p \"$HOME/.lnk/exec/bin\"\n\
-                 printf '#!/bin/sh\\ncase \"$1\" in --version) echo \"%s\" ;; *) echo \"%s $*\" >> \"$HOME/ran\" ;; esac\\n' \
-                 'lnk {version}' '{version}' > \"$HOME/.lnk/exec/bin/lnk\"\n\
-                 chmod +x \"$HOME/.lnk/exec/bin/lnk\"\n"
-            )
-        };
-        let checked = Checked {
-            version: "0.0.4".parse().unwrap(),
-            script: lnk("0.0.4"),
-        };
-        let script = install_script(&machine, &own, &checked).unwrap();
-        let run = |image: &str| {
-            let home = link_test_kit::TempDir::new("box-setup-image");
-            let made = std::process::Command::new("sh")
-                .args(["-c", &lnk(image)])
-                .env("HOME", &*home)
-                .status()
-                .unwrap();
-            assert!(made.success());
-            let out = std::process::Command::new("sh")
-                .args(["-c", &script])
-                .env("HOME", &*home)
-                .env("PATH", "/usr/bin:/bin")
-                .output()
-                .unwrap();
-            assert!(
-                out.status.success(),
-                "{}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-            std::fs::read_to_string(home.join("ran")).unwrap()
-        };
-        let ran = run("0.0.3");
-        assert!(
-            ran.lines()
-                .next()
-                .unwrap()
-                .starts_with("0.0.4 upgrade 0.0.4"),
-            "{ran}"
-        );
-        assert!(ran.contains("0.0.4 module add"), "{ran}");
-        assert!(!ran.contains("0.0.3"), "{ran}");
-        let ran = run("0.0.4");
-        assert!(!ran.contains("upgrade"), "{ran}");
-        assert!(ran.contains("0.0.4 module add"), "{ran}");
-    }
 }
 #[cfg(test)]
 mod deadline_tests {
@@ -954,7 +955,7 @@ mod deadline_tests {
             os: link_cloud_contract::Os::Ubuntu2404,
             arch: link_cloud_contract::Arch::X8664,
         };
-        let first_boot = super::cloud_init(kind, None).unwrap();
+        let first_boot = super::cloud_init(kind, None, Some(4096)).unwrap();
         let init = super::with_deadline(&first_boot, "4h".parse().unwrap(), 100);
         // Every list item two spaces in, as the first boot's are: one out
         // of step and cloud-init reads none of the file.
@@ -962,13 +963,14 @@ mod deadline_tests {
             .lines()
             .filter(|l| l.trim_start().starts_with("- "))
             .collect();
-        assert_eq!(items.len(), 8, "{init}");
+        assert_eq!(items.len(), 9, "{init}");
         assert!(items.iter().all(|l| l.starts_with("  - ")), "{init}");
         assert!(init.contains("  - path: /etc/systemd/system/lnk-deadline.timer\n"));
         assert!(init.contains("      OnCalendar=@14500\n"));
         assert!(init.contains("Persistent=true"));
         assert!(init.contains("owner: root:root"));
-        assert!(init.contains("[systemctl, enable, --now, lnk-deadline.timer]"));
+        // Before every other command, so a first boot that hangs ends too.
+        assert!(init.contains("\nruncmd:\n  - [systemctl, daemon-reload]\n  - [systemctl, enable, --now, lnk-deadline.timer]\n"));
         assert!(
             init.find("/etc/systemd/system/lnk-deadline.timer").unwrap()
                 < init.find("runcmd:").unwrap()

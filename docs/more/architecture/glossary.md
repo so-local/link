@@ -1,7 +1,6 @@
 # Developer Glossary
 
-Names for the programs you run, the parts you install, and the Rust code
-developers build. Link and Rust prefixes distinguish terms they share.
+**The glossary names the programs you run, the parts you install, and the code developers build.** Link and Rust prefixes distinguish terms they share.
 
 ## Link Programs
 

@@ -31,7 +31,10 @@ pub async fn serve_udp(socket: tokio::net::UdpSocket, rules: Filter, servers: Ve
         let (socket, servers) = (socket.clone(), servers.clone());
         tokio::spawn(async move {
             if let Some(answer) = respond(&msg, rules, &servers, true).await {
-                let _ = socket.send_to(&answer, from).await;
+                link_format::Reported::reported(
+                    socket.send_to(&answer, from).await,
+                    "answer the DNS request",
+                );
             }
             drop(slot);
         });

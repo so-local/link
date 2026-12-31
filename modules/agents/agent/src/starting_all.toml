@@ -1,0 +1,6 @@
+# How `lnk agent start --all` starts every agent here (`starting_all.rs`).
+
+# How many started agents it waits on at once before it starts another. A
+# harness is busiest from its start until it answers, so a few at once keep
+# the machine usable.
+at_once = 4

@@ -17,8 +17,54 @@ pub const TEAM_MEMBER_GRANT: &str = "team.member@team:";
 #[cfg(feature = "files-bridge")]
 pub const TEAM_FILES_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// How long before its end a member's kept token for a team's folder
-/// service is made again: a call made with one never meets its end on the
-/// way.
-#[cfg(feature = "files-bridge")]
-pub const TEAM_TOKEN_MARGIN_SECS: u64 = 60;
+/// The fewest requests a block of a conversation's events spares the read
+/// that takes it in their place: one round of them side by side.
+#[cfg(feature = "files-client")]
+pub(crate) const BLOCK_SPARES: usize = 32;
+
+/// How many numbers a group of a conversation's events has: a block holds
+/// events of one group.
+#[cfg(feature = "files-client")]
+pub(crate) const BLOCK_GROUP: u64 = 256;
+
+/// The most bytes of events a block holds, each with its newline. One it
+/// can't hold with others is in no block.
+#[cfg(feature = "files-client")]
+pub(crate) const BLOCK_BYTES: u64 = 1 << 20;
+
+/// How many blocks that can't be used are looked at before those that are
+/// bad are removed.
+#[cfg(feature = "files-client")]
+pub(crate) const BLOCKS_AT_ONCE: usize = 8;
+
+/// How many of a conversation's events one removal takes away at once.
+#[cfg(feature = "files-client")]
+pub(crate) const REMOVED_AT_ONCE: usize = 320;
+
+/// How long a removal goes on before it says what's left, well within
+/// what a call may take ([`crate::store::CALL_TIMEOUT`]).
+#[cfg(feature = "files-client")]
+pub(crate) const REMOVED_WITHIN: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// How long a removal lets go of the store between two parts, so whoever
+/// waits to write has a turn: one that waits isn't told when it's let go.
+#[cfg(feature = "files-client")]
+pub(crate) const REMOVED_PAUSE: std::time::Duration = std::time::Duration::from_millis(20);
+
+/// How many of a conversation's events a read asks for at once.
+#[cfg(feature = "files-client")]
+pub(crate) const READ_AT_ONCE: usize = 1024;
+
+/// How long a read of a conversation goes on while its blocks are being
+/// made, before it says to read it again. It ends before a call is stopped
+/// ([`crate::store::CALL_TIMEOUT`]), since what makes them would be too.
+#[cfg(feature = "files-client")]
+pub(crate) const READ_WITHIN: std::time::Duration = std::time::Duration::from_secs(25);
+
+/// How long a driver goes on with what it does after its answers once its
+/// requests end. Whoever ran it stops one that hasn't ended a call's time
+/// later.
+pub const ENDS_WITHIN: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// How often a wait for a driver at work looks again.
+pub(crate) const SETTLED_EVERY: std::time::Duration = std::time::Duration::from_millis(50);

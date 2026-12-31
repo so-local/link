@@ -2,9 +2,10 @@
 //! replaced wrote. `was` keeps those shapes as they were, here alone, so
 //! each case writes one value through both and compares the JSON. The
 //! generator orders a record's keys by name, which JSON readers ignore,
-//! so values are compared, never bytes. Two cases differ, each on
-//! purpose: a team chat with no member left out where `null` was
-//! written, and an empty `have` left out where `{}` was.
+//! so values are compared, never bytes. One case differs on purpose: an
+//! empty `have` left out where `{}` was written. The team actions are
+//! the ones `agent-team` still carries, a team's move and what a member's
+//! own move reads of a team.
 
 use super::*;
 use serde_json::{Value, json};
@@ -21,11 +22,7 @@ mod was {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub create: Option<Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub connect: Option<Value>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         pub team: Option<Action>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub owner: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub agent: Option<HostedAgent>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -38,10 +35,6 @@ mod was {
         pub have: Option<BTreeMap<String, String>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub seal_to: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub thread: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub text: Option<String>,
     }
     use serde_json::Value;
 
@@ -61,8 +54,6 @@ mod was {
         pub size: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub runs_agents: Option<bool>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub agents: Option<Vec<HostedAgent>>,
         #[serde(rename = "move", default, skip_serializing_if = "Option::is_none")]
         pub move_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -100,6 +91,7 @@ mod was {
 
     #[derive(Serialize, Deserialize)]
     pub struct Held {
+        pub id: String,
         pub connection: String,
         pub chat: String,
         pub from: String,
@@ -111,23 +103,13 @@ mod was {
     #[derive(Serialize, Deserialize)]
     #[serde(tag = "action", rename_all = "kebab-case", deny_unknown_fields)]
     pub enum Action {
-        Chat {
-            team: String,
-            member: Option<String>,
-        },
         List,
         Folder {
             team: String,
         },
-        Backup {
-            team: String,
-        },
-        Restore {
-            team: String,
-        },
         BeginIn {
             file: String,
-            agents: Vec<HostedAgent>,
+            agents: Vec<Value>,
             size: u64,
         },
         BeginOut {
@@ -135,37 +117,6 @@ mod was {
         },
         Get {
             team: String,
-        },
-        Put {
-            team: String,
-            file: String,
-            version: u64,
-        },
-        Apply {
-            file: String,
-            version: u64,
-        },
-        Start {
-            team: String,
-        },
-        Stop {
-            team: String,
-        },
-        Delete {
-            team: String,
-        },
-        Invites {
-            agent: String,
-        },
-        Join {
-            owner: String,
-            team: String,
-            agent: String,
-        },
-        Leave {
-            owner: String,
-            team: String,
-            agent: String,
         },
     }
 
@@ -177,13 +128,7 @@ mod was {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub movement: Option<Movement>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub version: Option<u64>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub at: Option<u64>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         pub teams: Option<Vec<Value>>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub invites: Option<Vec<Value>>,
     }
 
     #[derive(Serialize, Deserialize)]
@@ -253,33 +198,28 @@ fn every_request_field_writes_as_it_did() {
     same::<was::Request, Request>(json!({
         "account": account(),
         "create": {"name": "main"},
-        "connect": {"connection": "slack", "token": "xoxb-1", "user": "U1"},
         "team": {"action": "get", "team": "research"},
-        "owner": "acct-1",
         "agent": agent(),
         "size": 4096,
         "move": "m1",
         "phase": "switch",
         "have": {"files/a": "00"},
         "seal_to": seal_to(),
-        "thread": "link:main",
-        "text": "hello",
     }));
     same::<was::Request, Request>(json!({"account": account()}));
 }
 
 #[test]
 fn every_reply_field_writes_as_it_did() {
-    let held = json!({"connection": "slack", "chat": "C1", "from": "U1", "text": "hi", "generation": "m1"});
+    let held = json!({"id": "m1-1", "connection": "slack", "chat": "C1", "from": "U1", "text": "hi", "generation": "m1"});
     same::<was::Reply, Reply>(json!({
         "message": "done",
         "agent": agent(),
         "managed_models": true,
         "seal_to": seal_to(),
-        "team": {"version": 3, "at": 9},
+        "team": {"teams": []},
         "size": 4096,
         "runs_agents": true,
-        "agents": [agent(), {"id": "a1", "name": "work"}],
         "move": "m1",
         "have": {"files/a": "00"},
         "refused": {"why": "busy", "retry_at": 60},
@@ -290,30 +230,17 @@ fn every_reply_field_writes_as_it_did() {
         "at": 9,
     }));
     same::<was::Reply, Reply>(json!({}));
-    same::<was::Reply, Reply>(
-        json!({"agents": [], "runs_agents": false, "refused": {"why": "no"}}),
-    );
+    same::<was::Reply, Reply>(json!({"runs_agents": false, "refused": {"why": "no"}}));
 }
 
 #[test]
 fn every_team_action_writes_as_it_did() {
     for action in [
-        json!({"action": "chat", "team": "research", "member": "scout"}),
         json!({"action": "list"}),
         json!({"action": "folder", "team": "research"}),
-        json!({"action": "backup", "team": "research"}),
-        json!({"action": "restore", "team": "research"}),
-        json!({"action": "begin-in", "file": "name = \"research\"", "agents": [agent()], "size": 1}),
+        json!({"action": "begin-in", "file": "name = \"research\"", "agents": [{"id": "a1", "name": "scout", "settings": {"agent.toml": "schema = 1\n"}}], "size": 1}),
         json!({"action": "begin-out", "team": "research"}),
         json!({"action": "get", "team": "research"}),
-        json!({"action": "put", "team": "research", "file": "", "version": 2}),
-        json!({"action": "apply", "file": "", "version": 0}),
-        json!({"action": "start", "team": "research"}),
-        json!({"action": "stop", "team": "research"}),
-        json!({"action": "delete", "team": "research"}),
-        json!({"action": "invites", "agent": "a1"}),
-        json!({"action": "join", "owner": "acct-1", "team": "t1", "agent": "a1"}),
-        json!({"action": "leave", "owner": "acct-1", "team": "t1", "agent": "a1"}),
     ] {
         same::<was::Action, teams::Action>(action);
     }
@@ -327,28 +254,15 @@ fn every_team_reply_writes_as_it_did() {
             {"managed_models": true, "seal_to": seal_to(), "id": "a1", "name": "scout", "movement": "m1"},
             {"id": "a2", "name": "writer", "movement": "m2"},
         ]},
-        "version": 2,
-        "at": 9,
         "teams": [{"id": "t1", "name": "research", "members": ["a1"], "owner": "acct-1",
-            "relay": "https://relay.example", "files": "https://files.example/t1"}],
-        "invites": [{"owner": "acct-1", "team": "t1", "name": "research", "agent": "a1",
-            "purpose": "Finds sources", "write": ["drafts"], "read": [], "joined": false}],
+            "files": "https://files.example/t1"}],
     }));
 }
 
-/// The two differences, each where the generator leaves out what's
-/// empty: both sides read either form.
+/// The one difference, where the generator leaves out what's empty: both
+/// sides read either form.
 #[test]
-fn an_unset_member_and_an_empty_have_are_left_out() {
-    let chat = json!({"action": "chat", "team": "research", "member": null});
-    let old: was::Action = serde_json::from_value(chat.clone()).unwrap();
-    assert_eq!(serde_json::to_value(old).unwrap(), chat);
-    let new: teams::Action = serde_json::from_value(chat).unwrap();
-    assert_eq!(
-        serde_json::to_value(new).unwrap(),
-        json!({"action": "chat", "team": "research"})
-    );
-
+fn an_empty_have_is_left_out() {
     let have = json!({"have": {}});
     let old: was::Reply = serde_json::from_value(have.clone()).unwrap();
     assert_eq!(serde_json::to_value(old).unwrap(), have);
@@ -385,4 +299,32 @@ fn a_phase_is_a_declared_word_and_an_unknown_one_is_refused_by_name() {
         why.contains("\"teleport\"") && why.contains("copy, switch, files"),
         "{why}"
     );
+}
+
+#[test]
+fn an_ended_move_says_how_and_nothing_else() {
+    for (written, ended) in [
+        (json!({"ended": "undone"}), Ended::Undone(EndedUndone {})),
+        (
+            json!({"ended": "switched", "machine": "box-1"}),
+            Ended::Switched(EndedSwitched {
+                machine: "box-1".into(),
+            }),
+        ),
+    ] {
+        assert_eq!(serde_json::to_value(&ended).unwrap(), written);
+        assert_eq!(serde_json::from_value::<Ended>(written).unwrap(), ended);
+    }
+    for refused in [
+        json!({}),
+        json!({"ended": "over"}),
+        json!({"ended": "switched"}),
+        json!({"ended": "undone", "machine": "box-1"}),
+        json!({"ended": "switched", "machine": "box-1", "at": 9}),
+    ] {
+        assert!(
+            serde_json::from_value::<Ended>(refused.clone()).is_err(),
+            "{refused}"
+        );
+    }
 }

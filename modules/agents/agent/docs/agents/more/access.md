@@ -51,7 +51,7 @@ A service holds what is given to it, and nothing else.
 
 Your secrets are given to an agent's service: those you add with `lnk
 secret add <name> --to agent:<agent>`, and the agent's own model provider credentials and
-connection tokens that `lnk agent start` and `lnk agent connect` keep for
+connection tokens that `lnk agent start` and [`lnk agent connect`](../../../../connections/docs/agents/connections/README.md#connect-an-app) keep for
 it. Each grant names the service, the action, `secret.secret.pass` for
 a sealed secret or `secret.secret.read` for a plain one, and the [secret](../../../../../security/secret/docs/config/secrets/README.md#who-a-grant-names).
 

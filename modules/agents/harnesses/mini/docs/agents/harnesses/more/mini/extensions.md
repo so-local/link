@@ -36,7 +36,7 @@ Before each model request, a caller can prepare the context sent by its model op
 
 ### Skills and Instructions
 
-An instruction composer can add a skill catalogue when preparing the model request. It must also provide a way to read the selected skill. Mini reads one instruction file, while [Link Harness lists skills](../../../../../../link/docs/agents/harnesses/link/guide.md#give-it-skills) and lets the model read their contents as needed. This adds instruction behavior around the loop rather than changing the order of model requests and tool results.
+An instruction composer can add a skill catalogue when preparing the model request. It must also provide a way to read the selected skill. Mini reads one instruction file, while [Link Harness lists skills](../../../../../../link/docs/agents/harnesses/link/customize.md#how-skills-reach-the-model) and lets the model read their contents as needed. This adds instruction behavior around the loop rather than changing the order of model requests and tool results.
 
 ### Scheduled Messages
 

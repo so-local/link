@@ -3,7 +3,7 @@
 //! in Box's state beside the cloud boxes ([`crate::state::Here`]). Its
 //! commands run on this machine from that home, inside the box's sandbox
 //! (`lnk sandbox run`), or directly where it was made with
-//! `--no-sandbox` and the machine's policy still allows that. Its
+//! `--isolation.no_sandbox` and the machine's policy still allows that. Its
 //! environment is set up and started as `lnk env setup here` does.
 
 use std::ffi::OsString;
@@ -138,11 +138,37 @@ fn command(machine: &Machine, argv: &[OsString]) -> anyhow::Result<Command> {
             check_unsandboxed()?;
             let mut command = link_secretive::process::command(program);
             command.args(rest);
+            #[cfg(unix)]
+            link_secretive::process::persons_umask(&mut command);
             command
         }
     };
     command.current_dir(home).env(HERE_BOX, &machine.name);
     Ok(command)
+}
+
+/// What to do next with `machine`, a box here: open a shell in it, or, in
+/// a sandbox that lists no program it may run, as Link's own does, give it
+/// files.
+pub fn use_it(machine: &Machine) -> (link_format::Command, &'static str) {
+    let shown = Name::new("box", &machine.name);
+    let runs_none = match machine.here.as_ref().map(|here| &here.confinement) {
+        Some(Confinement::Sandbox { spec }) => {
+            link_spec::parse_spec::<link_sandbox_contract::Spec>(spec).is_ok_and(|spec| {
+                spec.commands
+                    .and_then(|commands| commands.allow)
+                    .is_none_or(|allow| allow.is_empty())
+            })
+        }
+        _ => false,
+    };
+    match runs_none {
+        true => (
+            cmd!("lnk box copy {} <files> <dest>", &shown),
+            "put files in it: its sandbox runs no program",
+        ),
+        false => (cmd!("lnk box ssh {}", &shown), "open a shell in it"),
+    }
 }
 
 /// The report for a box here that's stopped.
@@ -190,10 +216,10 @@ pub fn shell(machine: &Machine, remote: &[String]) -> anyhow::Result<ExitStatus>
         .within("running a shell in the box")
 }
 
-/// `lnk box copy <box> <files> <dest>`: each file into folder `dest` in
-/// the box's home (`~` the home itself), made if it's missing: never
-/// through a link, and never outside the home.
-pub fn copy(machine: &Machine, files: &[PathBuf], dest: &str) -> anyhow::Result<()> {
+/// `lnk box copy <box> <files> <dest>`: what `listing` holds into folder
+/// `dest` in the box's home (`~` the home itself), made if it's missing:
+/// never through a link, and never outside the home.
+pub fn copy(machine: &Machine, listing: &crate::ssh::Listing, dest: &str) -> anyhow::Result<()> {
     use link_files::nofollow::Dir;
     let (_, home) = home(machine)?;
     let below = dest
@@ -214,28 +240,35 @@ pub fn copy(machine: &Machine, files: &[PathBuf], dest: &str) -> anyhow::Result<
             .create_folder(part.as_os_str(), 0o700)
             .within(format!("making {dest} in the box"))?;
     }
-    // Every file opened and checked before any is written.
-    let opened = files
-        .iter()
-        .map(|file| {
-            let input = crate::ssh::open_unlinked(file, &link_files::home_dir())?;
-            let name = file
-                .file_name()
-                .within(format!("{} has no name to copy it as", file.display()))?;
-            Ok((file, name, input))
-        })
-        .collect::<anyhow::Result<Vec<_>>>()?;
-    for (file, name, mut input) in opened {
+    // One file open at a time, however many there are.
+    for item in &listing.items {
+        let mut parts: Vec<&str> = item.to.split('/').collect();
+        let name = match item.from {
+            Some(_) => parts.pop(),
+            None => None,
+        };
+        let mut inside = None;
+        for part in parts {
+            let at = inside.as_ref().unwrap_or(&folder);
+            inside = Some(
+                at.create_folder(std::ffi::OsStr::new(part), 0o700)
+                    .within(format!("making {} in the box", item.to))?,
+            );
+        }
+        let (Some(file), Some(name)) = (&item.from, name) else {
+            continue;
+        };
+        let at = inside.as_ref().unwrap_or(&folder);
+        let mut input = crate::ssh::open_unlinked(file, &link_files::home_dir())?;
         let mode = std::os::unix::fs::PermissionsExt::mode(&input.metadata()?.permissions());
         // A unique name beside it, moved into place once whole.
         let aside = OsString::from(link_files::layout::temporary_name());
-        let mut output = folder
+        let mut output = at
             .create_new(&aside, mode & 0o777)
             .within(format!("writing {} in the box", file.display()))?;
         std::io::copy(&mut input, &mut output).within(format!("copying {}", file.display()))?;
         output.sync_all()?;
-        folder
-            .rename(&aside, name)
+        at.rename(&aside, std::ffi::OsStr::new(name))
             .within(format!("copying {}", file.display()))?;
     }
     Ok(())
@@ -263,13 +296,41 @@ fn environment(
     Ok(Some((staged, read, direct)))
 }
 
+/// Who box `machine`'s environment runs for here: the box alone.
+fn owner(machine: &Machine) -> link_env_contract::here::Owner {
+    link_env_contract::here::Owner::Box(machine.name.clone())
+}
+
+/// What a box here would open, said before it's made: what its sandbox
+/// opens, from `spec`, and each of its environment's stages and services.
+pub fn opening(
+    spec: &str,
+    home: &Path,
+    environment: Option<&link_env_contract::file::Read>,
+) -> anyhow::Result<link_format::Table> {
+    use link_env_contract::opening::{Opening, describe};
+    const THE_BOX: &str = "the box";
+    let asked = link_sandbox_contract::opens::Asked {
+        dir: home.to_path_buf(),
+        specs: [(THE_BOX.to_string(), spec.to_string())].into(),
+    };
+    let described = describe(None, &asked)?
+        .remove(THE_BOX)
+        .within("nothing said what the box opens")?;
+    let runs = match environment {
+        Some(read) => Opening::of(read, None)?,
+        None => Opening::default(),
+    };
+    Ok(runs.after(THE_BOX, described.lines).table())
+}
+
 /// Box `machine`'s environment set up and started, when it has one: its
 /// stages an image would save, then its stages at every start and its
 /// services.
 pub fn set_up(machine: &Machine) -> anyhow::Result<()> {
     if let Some((_staged, read, direct)) = environment(machine)? {
-        link_env_contract::remote::set_up_here(&read, direct).map_err(said)?;
-        link_env_contract::remote::start_here(&read, direct).map_err(said)?;
+        link_env_contract::remote::set_up_here(&read, &owner(machine), direct).map_err(said)?;
+        link_env_contract::remote::start_here(&read, &owner(machine), direct).map_err(said)?;
     }
     Ok(())
 }
@@ -278,7 +339,7 @@ pub fn set_up(machine: &Machine) -> anyhow::Result<()> {
 /// services, started again.
 pub fn start(machine: &Machine) -> anyhow::Result<()> {
     if let Some((_staged, read, direct)) = environment(machine)? {
-        link_env_contract::remote::start_here(&read, direct).map_err(said)?;
+        link_env_contract::remote::start_here(&read, &owner(machine), direct).map_err(said)?;
     }
     set_state(&machine.name, "running")
 }
@@ -286,7 +347,7 @@ pub fn start(machine: &Machine) -> anyhow::Result<()> {
 /// `lnk box stop`: its environment's services stopped.
 pub fn stop(machine: &Machine) -> anyhow::Result<()> {
     if let Some((_staged, read, _)) = environment(machine)? {
-        link_env_contract::remote::stop_here(&read).map_err(said)?;
+        link_env_contract::remote::stop_here(&read, &owner(machine)).map_err(said)?;
     }
     set_state(&machine.name, "stopped")
 }
@@ -305,7 +366,9 @@ fn set_state(name: &str, state: &str) -> anyhow::Result<()> {
 /// `lnk box delete`'s end for a box here: its services stopped and its
 /// record removed. Its home stays unless `home` says to remove it.
 pub fn remove(machine: &Machine, home: bool) -> anyhow::Result<()> {
-    stop(machine)?;
+    if let Some((_staged, read, _)) = environment(machine)? {
+        link_env_contract::remote::remove_here(&read, &owner(machine)).map_err(said)?;
+    }
     Boxes::update(|boxes| {
         if boxes
             .get(&machine.name)
@@ -315,7 +378,12 @@ pub fn remove(machine: &Machine, home: bool) -> anyhow::Result<()> {
         }
     })?;
     if let Ok(dir) = link_files::layout::Hidden::Boxes.try_path() {
-        let _ = std::fs::remove_file(dir.join("here").join(format!("{}.toml", machine.name)));
+        link_format::aside_unless_missing(
+            AsRef::<std::path::Path>::as_ref(
+                &dir.join("here").join(format!("{}.toml", machine.name)),
+            ),
+            std::fs::remove_file(dir.join("here").join(format!("{}.toml", machine.name))),
+        );
     }
     if home {
         remove_home(machine)?;

@@ -49,13 +49,15 @@ pub fn connector() -> tokio_rustls::TlsConnector {
     tokio_rustls::TlsConnector::from(config.clone())
 }
 
-/// A TLS connection to `host` through `upstream`: dialed as Link's own
+/// A TLS connection to `host`, a name and its port where that isn't HTTPS's
+/// own ([`crate::net::https_host`]), through `upstream`: dialed as Link's own
 /// call to its one host ([`super::dial::dial_out`]).
 pub async fn connect(
     host: &str,
     upstream: &'static crate::net::Upstream,
 ) -> anyhow::Result<super::pool::Kept> {
-    let tcp = super::dial::dial_out(host, 443, upstream).await?;
+    let (host, port) = crate::net::name_and_port(host)?;
+    let tcp = super::dial::dial_out(host, port, upstream).await?;
     let name = rustls::pki_types::ServerName::try_from(host.to_string())?;
     Ok(connector().connect(name, tcp).await?)
 }

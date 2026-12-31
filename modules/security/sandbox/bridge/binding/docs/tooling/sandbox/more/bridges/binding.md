@@ -9,8 +9,16 @@ Binding writes an agent's key; unbinding revokes it.
 The agent's key is the one made at each start, its `endpoint_key`.
 [`lnk agent start`](../../../../../../../../../agents/agent/docs/agents/README.md#start-your-agent) binds it in the machine's keyring,
 `~/.lnk/safe/agents/credentials/<agent id>.json` (700 folder, 600 files,
-`link_sandbox_binding::Keyring`), and [`lnk agent stop`](../../../../../../../../../agents/agent/docs/agents/harnesses/use/README.md#one-running-in-a-terminal) and `delete` unbind it: a
+`link_sandbox_binding::Keyring`), and [`lnk agent stop`](../../../../../../../../../agents/agent/docs/agents/harnesses/use/how-it-works.md#one-running-in-a-terminal) and `delete` unbind it: a
 key no longer there proves nothing.
+
+### Coordination Inode
+
+`Keyring::coordination_path` names its stable, empty lock file. Removing
+a binding leaves that inode in place so callers and waiters keep sharing
+the same lock. The agent module declares this exact path as nonsecret
+coordination for image inspection. The image scan still checks its type,
+size, readability, link count, and ancestors before excluding it.
 
 ### `Keyring::hold`
 

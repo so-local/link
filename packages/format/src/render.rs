@@ -188,7 +188,11 @@ fn path(p: &std::path::Path, ctx: &Ctx) -> String {
     };
     let shown = crate::clean(&shown);
     match ctx.links && p.is_absolute() {
-        true => format!("\x1b]8;;file://{}\x1b\\{shown}\x1b]8;;\x1b\\", p.display()),
+        // Encoded, so no name ends the link or sends anything of its own.
+        true => format!(
+            "\x1b]8;;file://{}\x1b\\{shown}\x1b]8;;\x1b\\",
+            crate::issue::encoded(p.as_os_str().as_encoded_bytes(), b"/")
+        ),
         false => shown,
     }
 }
@@ -317,7 +321,7 @@ fn list(list: &List, ctx: &Ctx) -> String {
     out
 }
 
-fn verbatim(v: &Verbatim, ctx: &Ctx) -> String {
+pub(crate) fn verbatim(v: &Verbatim, ctx: &Ctx) -> String {
     let mut out = match &v.lead {
         Some(lead) => format!("{}{}:\n\n", look::MARGIN, spans(&lead.0, ctx)),
         None => String::new(),
@@ -700,7 +704,10 @@ mod tests {
         );
         let list = Value::List(vec!["telegram".into(), "slack".into(), "discord".into()]);
         assert_eq!(value(&list, &ctx), "telegram, slack, and discord");
-        assert_eq!(value(&Name::typed("box", "qa 1").into(), &ctx), "\"qa 1\"");
+        assert_eq!(
+            value(&Name::typed("box", "test 1").into(), &ctx),
+            "\"test 1\""
+        );
     }
 
     #[test]
@@ -723,9 +730,24 @@ mod tests {
         let t = Table::new(["Name", "State"], sentence!("No boxes yet."));
         assert_eq!(plain(t), "No boxes yet.\n");
         let mut t = Table::new(["Name", "Size"], sentence!("No boxes yet.")).right(1);
-        t.row(["qa-1", "4 GB"]);
+        t.row(["test-1", "4 GB"]);
         t.row(["build", "16 GB"]);
-        assert_eq!(plain(t), "NAME    SIZE\nqa-1    4 GB\nbuild  16 GB\n");
+        assert_eq!(plain(t), "NAME     SIZE\ntest-1   4 GB\nbuild   16 GB\n");
+        // A column no row fills goes, and one a row fills stays whole.
+        let mut blanks = Table::new(["Name", "Spend", "Size"], sentence!("No boxes yet."));
+        blanks.row([Value::from("web"), Value::blank(), Value::blank()]);
+        blanks.row([Value::from("db"), Value::blank(), Value::from("2 GB")]);
+        assert_eq!(
+            block(&blanks.without_blanks().into(), &Ctx::plain()),
+            "NAME  SIZE\nweb   -\ndb    2 GB\n"
+        );
+        let mut t = Table::named(
+            ["owner".to_string(), "messages".to_string()],
+            sentence!("No rows."),
+        )
+        .right(1);
+        t.row([String::from("acct-1"), String::from("12")]);
+        assert_eq!(plain(t), "OWNER   MESSAGES\nacct-1        12\n");
     }
 
     /// A table too wide for the terminal shows each row as fields, and a
@@ -735,10 +757,10 @@ mod tests {
         let mut ctx = Ctx::plain();
         ctx.width = 20;
         let mut t = Table::new(["Name", "Place"], sentence!("No boxes yet."));
-        t.row(["qa-1", "aws us-east-1 a long way"]);
+        t.row(["test-1", "aws us-east-1 a long way"]);
         assert_eq!(
             block(&t.into(), &ctx),
-            "Name   qa-1\nPlace  aws us-east-1 a long\n       way\n"
+            "Name   test-1\nPlace  aws us-east-1 a long\n       way\n"
         );
     }
 
@@ -867,5 +889,19 @@ mod tests {
                 .child(Node::new(["2020/"])),
         );
         assert_eq!(plain(t), "bucket/\n├── 2019/\n└── 2020/\n");
+    }
+
+    /// A path in a terminal's link is an address: what a file's name could
+    /// end the link with, or split it at, is percent-encoded.
+    #[test]
+    fn a_links_address_holds_nothing_a_terminal_acts_on() {
+        let mut ctx = Ctx::plain();
+        ctx.links = true;
+        let path = Path::new("/srv/a b\x1b\\\x1b]0;x\x07%41\u{202e}é.txt");
+        assert_eq!(
+            value(&path.into(), &ctx),
+            "\x1b]8;;file:///srv/a%20b%1B%5C%1B%5D0%3Bx%07%2541%E2%80%AE%C3%A9.txt\x1b\\\
+             /srv/a b\\]0;x%41é.txt\x1b]8;;\x1b\\"
+        );
     }
 }

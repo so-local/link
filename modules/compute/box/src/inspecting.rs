@@ -1,7 +1,7 @@
 //! `lnk box show`: one box as this computer last saw it, asking no cloud.
 
 use super::*;
-use link_format::{Fields, Time};
+use link_format::{Address, Fields, Path, Time, Value};
 
 pub(super) fn show(out: &mut Out, name: &str) -> anyhow::Result<Done> {
     let machine = match link_box::machine::bindings()?
@@ -14,16 +14,22 @@ pub(super) fn show(out: &mut Out, name: &str) -> anyhow::Result<Done> {
     let shown = Name::new("box", &machine.name);
     let mut fields = Fields::new()
         .key("State", listing::BoxState::of(&machine))
-        .row("Account", &machine.account)
+        .row("Account", Name::new("account", &machine.account))
         .row("Place", &machine.place)
         .row("Size", &machine.size)
-        .row("Address", machine.ip.clone().unwrap_or_default())
+        .row(
+            "Address",
+            match &machine.ip {
+                Some(ip) => Value::from(Address::new(ip)),
+                None => Value::from(""),
+            },
+        )
         .row(
             "Made",
             Time(std::time::UNIX_EPOCH + std::time::Duration::from_secs(machine.created)),
         );
     if let Some(here) = &machine.here {
-        fields = fields.row("Home", here.home.display().to_string()).row(
+        fields = fields.row("Home", Path::new(&here.home)).row(
             "Runs",
             match here.confinement {
                 link_box::state::Confinement::Sandbox { .. } => "in its sandbox",
@@ -38,8 +44,9 @@ pub(super) fn show(out: &mut Out, name: &str) -> anyhow::Result<Done> {
         );
     }
     out.block(fields);
+    let (next, why) = link_box::native::use_it(&machine);
     Ok(Done::shown()
-        .next(cmd!("lnk box ssh {}", &shown), "open a shell on it")
+        .next(next, why)
         .next(
             cmd!("lnk box spec show {}", &shown),
             "see the spec it was made from",

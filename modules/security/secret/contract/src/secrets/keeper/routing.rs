@@ -19,10 +19,13 @@ pub fn protect_routes_for(
     binding: &crate::bridge::Binding,
     recipient_uid: Option<u32>,
 ) -> anyhow::Result<()> {
-    let Some(socket) = socket() else {
+    let Some(socket) = socket()? else {
         return Ok(());
     };
-    for route in routes.iter_mut().filter(|r| r.name == "secret") {
+    for route in routes
+        .iter_mut()
+        .filter(|r| r.name == "secret" && keeper_holds(&r.given))
+    {
         let given = call(
             &socket,
             &Request::ProtectRoute {
@@ -46,6 +49,33 @@ pub fn protect_routes_for(
     Ok(())
 }
 
+/// Whether the keeper holds a secret route given `given`: one with a
+/// value or a secret granted by name. A route of the caller's own tokens
+/// alone ([`super::super::route::Kept::Token`]) holds no value to keep
+/// from its proxy, and the keeper makes no token: the caller's own
+/// secret bridge makes each, so the route stays the caller's. One that isn't a route's given is the keeper's to refuse.
+fn keeper_holds(given: &Secret) -> bool {
+    use super::super::route::Kept;
+    match link_sandbox_route::given::<super::super::route::Given>(given) {
+        Ok(given) => {
+            !given.secrets.is_empty()
+                || given
+                    .granted
+                    .iter()
+                    .any(|named| !matches!(named.kept, Kept::Token { .. }))
+        }
+        // Said in words of its own, never the error's, which may quote
+        // the secret the given holds; the keeper refuses it with its own.
+        Err(_quotes_the_secret) => {
+            link_format::aside_failed(
+                "read a secret route's given here, so the keeper reads it",
+                &"it isn't a route's given",
+            );
+            true
+        }
+    }
+}
+
 /// Requests keeper route revocation when a keyring unbinds a workload.
 /// [`unbind_route`] retries and logs failure; its void result cannot
 /// certify that a disconnected keeper completed revocation.
@@ -58,24 +88,27 @@ impl crate::bridge::Revoker for RouteRevoker {
 }
 
 pub fn unbind_route(workload: &str, key: Option<&Secret>) {
-    if let Some(socket) = socket() {
-        let request = Request::UnbindRoute {
-            workload: workload.into(),
-            key: key.map(Secret::duplicate),
+    let request = Request::UnbindRoute {
+        workload: workload.into(),
+        key: key.map(Secret::duplicate),
+    };
+    let unbound = || {
+        let Some(socket) = socket()? else {
+            return Ok(());
         };
-        for attempt in 0..3 {
-            let result = call(&socket, &request).and_then(|reply| match reply {
-                Reply::Done => Ok(()),
-                Reply::Refused { error } => bail!("{error}"),
-                reply => Err(reply.other("done")),
-            });
-            match result {
-                Ok(()) => return,
-                Err(error) if attempt == 2 => {
-                    link_format::daemon::warn!("revoking the secret route failed: {error:#}")
-                }
-                Err(_) => {}
+        match call(&socket, &request)? {
+            Reply::Done => Ok(()),
+            Reply::Refused { error } => bail!("{error}"),
+            reply => Err(reply.other("done")),
+        }
+    };
+    for attempt in 0..3 {
+        match unbound() {
+            Ok(()) => return,
+            Err(error) if attempt == 2 => {
+                link_format::daemon::warn!("revoking the secret route failed: {error:#}")
             }
+            Err(_) => {}
         }
     }
 }
@@ -211,6 +244,44 @@ impl crate::bridge::Keys for Routes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A route of the caller's own tokens alone stays the caller's: the
+    /// keeper makes no token. One with a value, or a secret granted by
+    /// name, is the keeper's to hold.
+    #[test]
+    fn a_route_of_tokens_alone_stays_the_callers() {
+        use super::super::super::route::{Given, Kept, Named};
+        let named = |kept: Kept| Named {
+            name: "models".into(),
+            kept,
+            placeholder: Secret::new("LINK_PLACEHOLDER_0123456789abcdef".to_string()),
+            made_for: None,
+            rule: serde_json::from_value(
+                serde_json::json!({"host": "models.example", "paths": []}),
+            )
+            .unwrap(),
+        };
+        let given = |granted: Vec<Named>| {
+            Secret::new(
+                serde_json::to_string(&Given {
+                    secrets: Vec::new(),
+                    granted,
+                })
+                .unwrap(),
+            )
+        };
+        let token = || {
+            named(Kept::Token {
+                grants: "chat".into(),
+            })
+        };
+        assert!(!keeper_holds(&given(vec![token()])));
+        assert!(keeper_holds(&given(vec![
+            token(),
+            named(Kept::Variable("KEY".into()))
+        ])));
+        assert!(keeper_holds(&Secret::new("not a given".to_string())));
+    }
 
     #[test]
     fn route_grants_follow_peer_proof_rotation_and_revocation() {

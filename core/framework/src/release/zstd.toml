@@ -5,6 +5,10 @@
 # slowest levels, at the same speed to unpack.
 level = 19
 
+# The level a test's release of real programs is packed at: zstd's
+# fastest, since at a release's level a large program takes minutes.
+test_level = 1
+
 # The longest distance back zstd looks for a match, as a power of two.
 # 27 (128 MiB) finds what repeats across a whole program, and is the
 # largest window a zstd decoder reads without being told to.

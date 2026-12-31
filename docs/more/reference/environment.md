@@ -1,7 +1,7 @@
 # Environment Variables
 
-Find the environment variables declared by Link's commands and libraries,
-including internal and test overrides. Each link opens the declaration that owns
+**Find the environment variables declared by Link's commands and libraries,
+including internal and test overrides.** Each link opens the declaration that owns
 its meaning, default and supported values. List the variables declared by the command you are configuring.
 
 ```sh

@@ -8,8 +8,7 @@ Link File (`lnk-file-tool`) lets an agent `read`, `write`, `edit`, `glob`, and `
 
 ### Pages
 
-- [Files](docs/agents/tools/file/README.md): Your agent reads, writes, edits, and finds the files in the agent's files folder, as the agent's sandbox file allows
-  - [Files Guide](docs/agents/tools/file/guide.md): Put File to work on the notes, logs, drafts, and code your agent keeps for you
+- [Files](docs/agents/tools/file/README.md): Files lets your agent read, write, edit, and find files in the folders you allow
 
 ### References
 

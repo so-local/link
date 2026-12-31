@@ -8,6 +8,14 @@ description = "The model's address in an OpenClaw provider's entry, reached thro
 type = "string"
 description = "The OpenClaw gateway's token, kept in its .env and read back from it"
 
+[defines.LNK_OPENCLAW_BOOT_IDENTITY]
+type = "string"
+description = "On a Mac, the boot's identity OpenClaw's processes are told when they ask macOS for its boot session ID, derived from kern.boottime and read by the adapter's Node preload"
+
+[defines.LNK_OPENCLAW_PACKAGE]
+type = "string"
+description = "An OpenClaw release's npm package, which a test of the boot identity's preload reads when the pin moves"
+
 [defines.NODE_OPTIONS]
 type = "string"
 description = "Node.js's options, which OpenClaw's gateway is started with, with Link's own added"
@@ -15,6 +23,27 @@ description = "Node.js's options, which OpenClaw's gateway is started with, with
 [defines.OPENCLAW_HOME]
 type = "string"
 description = "Where OpenClaw keeps its configuration and state, which OpenClaw's processes never inherit: Link names their folders itself."
+
+[defines.OPENCLAW_STATE_DIR]
+type = "string"
+description = "Where OpenClaw keeps its state, taken out of OpenClaw's commands on an install a move out wrote, so they reach that one"
+
+[defines.OPENCLAW_CONFIG_PATH]
+type = "string"
+description = "Which settings file OpenClaw reads, taken out of OpenClaw's commands on an install a move out wrote, so they reach that one"
+
+[defines.OPENCLAW_PROFILE]
+type = "string"
+description = "Which of OpenClaw's profiles its commands use, taken out of OpenClaw's commands on an install a move out wrote, so they reach that one"
+
+[defines.OPENCLAW_GATEWAY_RESTART_RESUME_SCOPE]
+type = "string"
+description = "Which start of OpenClaw's gateway may resume a turn that was cut off: each start gets its own, so none does"
+
+[[uses]]
+name = "OPENCLAW_GATEWAY_RESTART_RESUME_SCOPE"
+access = ["set"]
+context = "runtime"
 
 [[uses]]
 name = "LNK_AGENT"
@@ -37,18 +66,28 @@ access = ["forward"]
 context = "runtime"
 
 [[uses]]
+name = "LNK_OPENCLAW_BOOT_IDENTITY"
+access = ["set", "forward"]
+context = "runtime"
+
+[[uses]]
 name = "NODE_OPTIONS"
-access = ["read", "forward"]
+access = ["read", "set", "forward"]
 context = "runtime"
 
 [[uses]]
 name = "PATH"
-access = ["read", "forward"]
+access = ["read", "set", "forward"]
 context = "runtime"
 
 [[uses]]
 name = "NODE_OPTIONS"
 access = ["forward"]
+context = "test"
+
+[[uses]]
+name = "LNK_OPENCLAW_PACKAGE"
+access = ["read"]
 context = "test"
 
 [[uses]]
@@ -87,6 +126,13 @@ access = ["forward"]
 context = "test"
 
 [readers]
+"start_gateway" = "The variables OpenClaw's gateway is given, from the harness's launch."
 "serve" = "The variables OpenClaw's gateway and ACP processes are given, from the harness's launch."
 "configuring::openclaw" = "OpenClaw's file-safety variable (`FS_SAFE`), set on each OpenClaw process it runs."
+"workarounds::boot_identity::prepare_on" = "NODE_OPTIONS, to which it adds the boot identity's preload on a Mac, and the boot identity's variable (`LNK_OPENCLAW_BOOT_IDENTITY`), set on each OpenClaw process it runs there."
 "configuring::configure" = "OpenClaw's file-safety variable (`FS_SAFE`), set on each OpenClaw process it configures."
+
+[[uses]]
+name = "TMPDIR"
+access = ["set"]
+context = "runtime"

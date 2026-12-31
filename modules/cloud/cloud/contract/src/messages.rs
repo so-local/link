@@ -21,6 +21,7 @@ impl Default for Request {
             id: None,
             image: None,
             labels: BTreeMap::new(),
+            leftovers: None,
             object: None,
             objects: None,
             owner: None,
@@ -43,6 +44,7 @@ impl Duplicate for Request {
             id: self.id.clone(),
             image: self.image.clone(),
             labels: self.labels.clone(),
+            leftovers: self.leftovers,
             object: self.object.clone(),
             objects: self.objects.clone(),
             owner: self.owner.clone(),
@@ -64,8 +66,10 @@ pub use crate::declared::{Found, FoundBucket, FoundImage};
 
 impl Default for Found {
     fn default() -> Self {
-        serde_json::from_value(serde_json::json!({"id": "", "name": "", "place": "", "state": ""}))
-            .expect("the declared defaults")
+        serde_json::from_value(
+            serde_json::json!({"id": "", "name": "", "place": "", "state": "starting"}),
+        )
+        .expect("the declared defaults")
     }
 }
 
@@ -86,6 +90,8 @@ impl Duplicate for Reply {
             attachments: self.attachments,
             boxes: self.boxes.clone(),
             buckets: self.buckets.clone(),
+            cloud_account: self.cloud_account.clone(),
+            cloud_deadline: self.cloud_deadline,
             contents: self.contents.clone(),
             denied: self.denied.clone(),
             env: self.env.duplicate(),
@@ -95,12 +101,14 @@ impl Duplicate for Reply {
             ip: self.ip.clone(),
             credential: self.credential.duplicate(),
             message: self.message.clone(),
+            partial: self.partial,
             place: self.place.clone(),
             rates: self.rates.clone(),
             size: self.size.clone(),
             sizes: self.sizes.clone(),
-            state: self.state.clone(),
+            state: self.state,
             stopped_by_cloud: self.stopped_by_cloud,
+            stops: self.stops,
             temporary: self.temporary,
             upload: self.upload.duplicate(),
             writes: self.writes,

@@ -37,6 +37,12 @@ pub fn names_a_tool(key: &str) -> bool {
         || key.starts_with("LNK_TOOL_")
 }
 
+/// The one log line naming the tools `names`; none where there's none.
+pub fn line<'a>(names: impl Iterator<Item = &'a str>) -> Option<String> {
+    let names: Vec<&str> = names.collect();
+    (!names.is_empty()).then(|| format!("Tools {}", names.join(", ")))
+}
+
 pub fn from_env(vars: impl IntoIterator<Item = (String, String)>) -> Vec<Server> {
     let mut memory = None;
     let (mut run, mut file, mut code) = (None, None, None);
@@ -162,5 +168,15 @@ mod tests {
         let kept: Vec<bool> = servers.iter().map(|s| s.kept).collect();
         assert_eq!(kept, [true, true, true, true, false, false, false, true]);
         assert!(from_env(Vec::new()).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod line_tests {
+    #[test]
+    fn the_tools_are_logged_on_one_line() {
+        let line = super::line(["file", "cron"].into_iter());
+        assert_eq!(line.as_deref(), Some("Tools file, cron"));
+        assert_eq!(super::line([].into_iter()), None);
     }
 }

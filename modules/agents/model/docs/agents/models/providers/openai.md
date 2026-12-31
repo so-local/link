@@ -19,7 +19,7 @@ lnk agent start --model.default openai/gpt-6-luna
 Local Link keeps the OpenAI key with your secrets and reads
 `OPENAI_API_KEY` again at each start to renew it, and no flag takes the
 key. A GPT model takes only an OpenAI key. With only
-`OPENROUTER_API_KEY` set, `openai/gpt-6.1-sol` asks for an OpenAI key
+`OPENROUTER_API_KEY` set, `openai/gpt-6.2-sol` asks for an OpenAI key
 rather than going to OpenRouter.
 [Switch Models](../../../../../agent/docs/agents/models/agent/README.md#give-the-key)
 says how the key is found and kept.
@@ -42,22 +42,22 @@ restarts with the model once you say yes, and a stopped one keeps the
 model for its next start.
 
 ```sh
-lnk agent model set openai/gpt-6.1-sol
+lnk agent model set openai/gpt-6.2-sol
 ```
 
 ### Name a GPT Model
 
 A GPT model's ID is `openai/<model>`, with OpenAI's own name for the
-model, which has no slash. A bare name starting `gpt-` or `chatgpt-`, or
-an `o3`-like name, goes to OpenAI unless a model of exactly that name
-runs on this computer. `openai/openai/gpt-6-luna` is refused with
+model, which has no slash. A name with no maker, such as `gpt-6-luna`,
+is refused with `openai/gpt-6-luna` suggested, as [Model IDs](../ids.md)
+says. `openai/openai/gpt-6-luna` is refused with
 `openrouter/openai/gpt-6-luna` suggested, the same model through
 [OpenRouter](openrouter.md).
 
 ### See What a GPT Model Costs
 
 Local Link includes the window, longest answer, thinking, and price of
-GPT-6 Astra, GPT-6.1 Sol, GPT-6.1 Terra, and GPT-6 Luna, refreshed at
+GPT-6 Astra, GPT-6.2 Sol, GPT-6.1 Terra, and GPT-6 Luna, refreshed at
 every release. `lnk model show` prints them for one model, and
 [Model Providers](README.md#what-link-knows-of-a-model) explains the
 figures.
@@ -87,8 +87,8 @@ placeholder keeps its `sk-proj-` or `sk-svcacct-` prefix.
 
 Every harness Local Link starts fresh takes OpenAI models, as
 [Compare Harnesses](../../../../../../../interop/agents/harnesses/docs/agents/harnesses/adapters/compare.md)
-shows. OpenClaw on a Mac runs OpenAI models only without the sandbox,
-which its [guide](../../../../../../../interop/agents/harnesses/openclaw/docs/agents/harnesses/openclaw/guide.md#openai-on-a-mac)
+shows. OpenClaw on a Mac runs OpenAI models in the sandbox too, as
+its [guide](../../../../../../../interop/agents/harnesses/openclaw/docs/agents/harnesses/openclaw/README.md#openai-on-a-mac)
 explains.
 
 ### OpenAI's Prompt Cache
@@ -114,4 +114,4 @@ OpenAI's search and deep research models search the web whatever a
 request asks, past any list of hosts the agent's sandbox has. With such a
 list, the proxy refuses those models, and [`lnk agent start`](../../../../../agent/docs/agents/README.md#start-your-agent) says to pick
 another model. What else the proxy removes is in
-[Models and Secrets on the Wire](../../../../../../security/sandbox/contract/route/docs/tooling/sandbox/more/contract/models-and-secrets.md#searching-by-nature).
+[Models and Secrets](../../../../../../security/sandbox/contract/route/docs/tooling/sandbox/more/contract/models-and-secrets.md#searching-by-nature).

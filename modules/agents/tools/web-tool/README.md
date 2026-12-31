@@ -8,8 +8,7 @@ Link Web (`lnk-web-tool`) lets an agent fetch a page as Markdown and search the 
 
 ### Pages
 
-- [Web](docs/agents/tools/web/README.md): Your agent reads the web and searches it
-  - [Web Guide](docs/agents/tools/web/guide.md): Put Web to work answering questions from the live web, reading the pages you point to, and keeping an agent to the sites you trust
+- [Web](docs/agents/tools/web/README.md): Web lets your agent read any page on the web, and search with your own API key
 
 ### References
 

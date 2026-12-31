@@ -1,31 +1,28 @@
-//! Owner delivery and notices over the interaction engine's durable records.
+//! Where an agent's owner is asked and told, and how often.
 use super::WayIn;
+use super::outbox::Sends;
 use link_format::WithinExt;
-use link_interactions::{approval::EffectState, *};
+use link_interactions::questions::Questions;
+use link_interactions::*;
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
-const LOOK: Duration = Duration::from_millis(500);
-
-/// The outbox reader agent `agent`'s owner delivery registers in the
-/// interaction store, which keeps every event after its cursor.
-pub fn owner_reader(agent: &str) -> String {
-    format!("owner-delivery:{agent}")
-}
-
-/// Removes agent `agent`'s outbox reader from `store`, when the agent is
-/// deleted or leaves this machine: the events only it would read leave
-/// in that write. A stopped
-/// agent's stays, holding what it reads when it returns. Answers whether
-/// it was registered.
-pub fn forget_owner_reader(store: &Store, agent: &str) -> anyhow::Result<bool> {
-    store.unsubscribe(&owner_reader(agent))
-}
+use std::time::{Duration, Instant};
+pub(super) const LOOK: Duration = Duration::from_millis(500);
+/// The longest wait before a message that couldn't be sent is tried again.
+pub(super) const LONGEST_WAIT: Duration = Duration::from_secs(5 * 60);
+/// The same for a question an operation waits on.
+pub(super) const PERMISSION_WAIT: Duration = Duration::from_secs(15);
+/// The longest question, in bytes, that every chat takes in one message. A
+/// longer one's failed send may have sent the first of its parts, so it
+/// waits as other questions do.
+const ONE_MESSAGE: usize = 750;
+/// A wait is at most this share of the time left to answer.
+const SHARE_OF_LEFT: u32 = 8;
 
 impl WayIn {
-    fn owner_threads(&self) -> BTreeMap<String, Vec<String>> {
+    pub(super) fn owner_threads(&self) -> BTreeMap<String, Vec<String>> {
         let mut threads = BTreeMap::new();
         for (connection, (program, request)) in &self.connections {
             match owner_chats(program, request) {
@@ -45,42 +42,60 @@ impl WayIn {
         threads
     }
 
+    /// Tells the owner `text` once: in the first direct chat of theirs that
+    /// takes it, and where none does, at their next `lnk agent chat`.
+    pub(crate) fn tell_owner(&self, text: &str) -> anyhow::Result<()> {
+        for thread in self.owner_threads().into_values().flatten() {
+            match self.send_owner(&thread, text) {
+                Ok(()) => return Ok(()),
+                Err(err) => link_format::daemon::warn!("telling the owner on {thread}: {err:#}"),
+            }
+        }
+        self.held.keep(crate::chat::CONNECTION, text)
+    }
+
     pub(super) fn ask_owner(&self, agent: &str, stop: &AtomicBool) {
         std::thread::scope(|scope| {
             scope.spawn(|| self.native_questions(agent, stop));
-            self.owner_messages(agent, stop);
+            scope.spawn(|| self.owner_questions(agent, stop));
+            self.keep_stops(agent, stop);
         });
     }
 
     #[expect(
         clippy::disallowed_methods,
-        reason = "observes durable owner deliveries without a separate service"
+        reason = "looks for questions without a separate service"
     )]
     fn native_questions(&self, agent: &str, stop: &AtomicBool) {
         if !native::Desktop::available() {
             return;
         }
-        let Some(store) = &self.interactions else {
+        let Some(presences) = &self.presences else {
             return;
+        };
+        let approvals = presences.approvals();
+        native::clear_left(approvals);
+        let questions = match Questions::of(approvals, &self.interaction_agent) {
+            Ok(questions) => questions,
+            Err(err) => {
+                link_format::daemon::warn!("opening {agent}'s questions: {err:#}");
+                return;
+            }
         };
         let mut attempted = std::collections::BTreeSet::new();
         while !stop.load(Ordering::Relaxed) {
-            if let Ok(pending) = store.pending(now()) {
-                for snapshot in pending.into_iter().filter(|s| {
-                    s.question.requester.source.as_str() == "agent"
-                        && link_connection_contract::questions::asked_of(
-                            store,
-                            &s.question.requester,
-                            agent,
-                        )
-                }) {
-                    if attempted.insert(snapshot.question.id.clone())
-                        && let Err(err) = native::present_until(
-                            store,
-                            &snapshot.question.id,
-                            &native::Desktop,
-                            &|| stop.load(Ordering::Relaxed),
-                        )
+            if let Some(waiting) = said("what waits for its owner", questions.list()) {
+                // One that ended is never listed again.
+                attempted.retain(|code| waiting.iter().any(|open| open.code == *code));
+                for open in waiting
+                    .into_iter()
+                    .filter(|open| open.asked.question().requester.source.as_str() == "agent")
+                {
+                    if attempted.insert(open.code.clone())
+                        && let Err(err) =
+                            native::present_until(&open, approvals, &native::Desktop, &|| {
+                                stop.load(Ordering::Relaxed)
+                            })
                     {
                         link_format::daemon::warn!(
                             "native question uses CLI/chat fallback: {err:#}"
@@ -91,166 +106,55 @@ impl WayIn {
             std::thread::sleep(LOOK);
         }
     }
+}
 
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "observes durable interaction outbox without a separate service"
-    )]
-    fn owner_messages(&self, agent: &str, stop: &AtomicBool) {
-        let Some(store) = &self.interactions else {
-            return;
-        };
-        let owners = self.owner_threads();
-        let _presence = (!owners.is_empty())
-            .then(|| store.presence(&format!("agent:{agent}"), None).ok())
-            .flatten();
-        let subscriber = owner_reader(agent);
-        // Registered before it reads, so the outbox keeps what it hasn't.
-        let mut cursor = store.subscribe(&subscriber).unwrap_or_default();
-        while !stop.load(Ordering::Relaxed) {
-            match store.pending(now()) {
-                Ok(waiting) => {
-                    for snapshot in waiting.into_iter().filter(|s| {
-                        link_connection_contract::questions::asked_of(
-                            store,
-                            &s.question.requester,
-                            agent,
-                        )
-                    }) {
-                        let turns = store
-                            .active_routes(&format!("turn:{agent}"))
-                            .unwrap_or_default();
-                        let origin = snapshot
-                            .question
-                            .requester
-                            .work
-                            .as_ref()
-                            .and_then(|work| store.owner_route(work).ok().flatten());
-                        let routes = origin.map(|route| vec![route]).unwrap_or(turns);
-                        for thread in where_to_ask(&owners, &routes) {
-                            let surface = thread.split(':').next().unwrap_or_default();
-                            let delivered = (|| -> anyhow::Result<()> {
-                                let e = store.plan_delivery(
-                                    &snapshot.question.id,
-                                    &thread,
-                                    surface,
-                                    &render::text_capabilities(),
-                                    None,
-                                    now(),
-                                )?;
-                                if !e.delivery.delivered {
-                                    let messages =
-                                        self.deliver_receipt(&thread, &render::delivery(&e))?;
-                                    store.delivered_ids(&e.delivery.id, &messages)?;
-                                }
-                                Ok(())
-                            })();
-                            if let Err(err) = delivered {
-                                link_format::daemon::warn!("delivering owner question: {err:#}");
-                            }
-                        }
-                    }
-                }
-                Err(err) => link_format::daemon::warn!("reading owner questions: {err:#}"),
-            }
-            if let Ok(events) = store.events(cursor) {
-                for event in events {
-                    let notice = (|| -> anyhow::Result<()> {
-                        if let Some(receipt) = &event.receipt
-                            && receipt.target.owner == sources::owner()
-                            && store
-                                .works(agent)?
-                                .iter()
-                                .any(|b| b.state.work.agent == receipt.target.agent)
-                        {
-                            let origin = store
-                                .owner_route(&receipt.target)?
-                                .into_iter()
-                                .collect::<Vec<_>>();
-                            for route in where_to_ask(&owners, &origin) {
-                                self.deliver(
-                                    &route,
-                                    &format!(
-                                        "{}: {:?} — {}",
-                                        receipt.correlation,
-                                        receipt.stage,
-                                        link_format::clean(&receipt.evidence)
-                                    ),
-                                )?;
-                            }
-                        }
-                        if let Some(id) = &event.request {
-                            let snapshot = store.snapshot(id, now())?;
-                            if link_connection_contract::questions::asked_of(
-                                store,
-                                &snapshot.question.requester,
-                                agent,
-                            ) && event.kind != "created"
-                            {
-                                let text = notice(&snapshot);
-                                for delivery in
-                                    store.deliveries(id)?.into_iter().filter(|d| d.delivered)
-                                {
-                                    if owners.values().flatten().any(|t| t == &delivery.route)
-                                        || delivery.route.starts_with("link:")
-                                    {
-                                        self.deliver(&delivery.route, &text)?;
-                                    }
-                                }
-                            }
-                        }
-                        store.acknowledge(&subscriber, event.id)?;
-                        Ok(())
-                    })();
-                    if let Err(err) = notice {
-                        link_format::daemon::warn!("delivering question outcome: {err:#}");
-                        break;
-                    }
-                    cursor = event.id;
-                }
-            }
-            std::thread::sleep(LOOK);
-        }
-    }
+/// Sends `text` to a thread, on from how far it got there before, answering
+/// the IDs of the messages sent now.
+pub(super) type Send<'a> = dyn Fn(&str, &str, &Sends<'_>) -> anyhow::Result<Vec<String>> + 'a;
+
+/// What was answered of `what`, an error said in the log: the owner
+/// is asked with what's known.
+fn said<T>(what: &str, answer: anyhow::Result<T>) -> Option<T> {
+    answer
+        .inspect_err(|err| link_format::daemon::warn!("reading {what}: {err:#}"))
+        .ok() // Said just above.
 }
-fn notice(snapshot: &Snapshot) -> String {
-    match &snapshot.effect {
-        EffectState::Authorized => "Allowed; awaiting source checks and application.".into(),
-        EffectState::Applying { .. } => "Allowed; applying the reviewed operation.".into(),
-        EffectState::Applied { detail, .. } => format!("Applied: {detail}"),
-        EffectState::Failed { reason, .. } => format!("Operation failed: {reason}"),
-        EffectState::Unknown { reason, .. } => format!("Operation outcome unknown: {reason}"),
-        EffectState::Denied => "Permission refused or expired; no operation authorized.".into(),
-        EffectState::Revoked { reason } => format!("Permission closed: {reason}"),
-        EffectState::RequiresClarification => {
-            "Qualification retained; clarification is required before execution.".into()
-        }
-        _ => snapshot
-            .resolution
-            .as_ref()
-            .map(|r| {
-                r.closed_reason
-                    .as_ref()
-                    .map(|s| format!("Question closed: {s}"))
-                    .unwrap_or_else(|| {
-                        format!(
-                            "Answer sent to {}{}.",
-                            snapshot.question.requester.label,
-                            snapshot
-                                .answered_on
-                                .as_ref()
-                                .map(|s| format!(" (answered on {s})"))
-                                .unwrap_or_default()
-                        )
-                    })
-            })
-            .unwrap_or_else(|| "Awaiting response.".into()),
+
+/// How long a send that failed waits, and when it's due again.
+pub(super) type Try = (Duration, Instant);
+
+/// The longest wait before `question`, which has `left` to be answered, is
+/// tried again on `thread`: never so long that a chat that's back while it
+/// can still be answered doesn't show it.
+pub(super) fn longest_wait(question: &QuestionSet, thread: &str, left: Duration) -> Duration {
+    let surface = link_connection_contract::connection_of(thread).unwrap_or_default();
+    // One message, either whole or the notice that it's too long.
+    let short = || {
+        render::question(question).len() <= ONE_MESSAGE
+            || !shows_whole(question, &capabilities::chat(surface))
+    };
+    if !matches!(question.effect, approval::Effect::ReplyOnly) && short() {
+        return PERMISSION_WAIT;
     }
+    (left / SHARE_OF_LEFT).clamp(PERMISSION_WAIT, LONGEST_WAIT)
 }
-fn where_to_ask(owners: &BTreeMap<String, Vec<String>>, turns: &[String]) -> Vec<String> {
+
+pub(super) fn due(failed: Option<&Try>, at: Instant) -> bool {
+    failed.is_none_or(|(_, next)| at >= *next)
+}
+
+pub(super) fn later(failed: Option<&Try>, at: Instant, longest: Duration) -> Try {
+    let wait = failed.map_or(LOOK, |(wait, _)| (*wait * 2).min(longest));
+    (wait, at + wait)
+}
+
+pub(super) fn where_to_ask(
+    owners: &BTreeMap<String, Vec<String>>,
+    turns: &[String],
+) -> Vec<String> {
     let mut threads = Vec::new();
     for turn in turns {
-        let connection = turn.split(':').next().unwrap_or_default();
+        let connection = link_connection_contract::connection_of(turn).unwrap_or_default();
         let routes = if connection == crate::chat::CONNECTION {
             vec![turn.clone()]
         } else {
@@ -305,7 +209,10 @@ mod tests {
             where_to_ask(&owners, &["telegram:-1007".into()]),
             ["telegram:42"]
         );
-        assert_eq!(where_to_ask(&owners, &["link:main".into()]), ["link:main"]);
+        assert_eq!(
+            where_to_ask(&owners, &["chat:mainmainmain".into()]),
+            ["chat:mainmainmain"]
+        );
         assert_eq!(
             where_to_ask(&owners, &["missing:thread".into()]),
             ["slack:D1", "telegram:42"]

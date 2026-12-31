@@ -1,0 +1,17 @@
+# `lnk storage push` and `pull` for an agent a cloud account hosts
+# (src/hosted_files.rs): the actions each is made of, called on the
+# account through its adapter's `agent-call`, and the agent's folders
+# they reach there, by collection.
+# The agent's folders' IDs, on `agent:<id>`.
+show = "agent.agent.show"
+# A folder's files, each with its size and revision, and from an account
+# that gives it the SHA-256 of its bytes (`sha256`), on `folder:<id>`.
+list = "storage.file.list"
+# One text file of a folder, and its revision.
+read = "storage.file.read"
+# One text file of a folder written, if it's still at the revision named.
+write = "storage.file.write"
+# The folders the account keeps of the agent: each where an agent's folder
+# here keeps that collection (`home/`, `agent/instructions/`,
+# `agent/skills/`), its ID the field of `show`'s answer named after it.
+collections = ["home", "instructions", "skills"]

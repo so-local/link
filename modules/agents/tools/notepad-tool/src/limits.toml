@@ -1,0 +1,13 @@
+# Link Notepad's limits (`limits()`), read once.
+
+# The most the notes hold, in bytes, when `serve` isn't told (`--most`):
+# Link names the agent's own, `[tool.notepad] notes`.
+most = 4096
+
+# The largest notes file read, in bytes: notes edited by hand past it
+# are refused, never read in part.
+file_max = 1048576
+
+# The most times a note is written again after another writer changed
+# the notes first.
+tries = 16

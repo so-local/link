@@ -42,8 +42,10 @@ while it's written mostly edits its last message.
 
 A connection implements `rich::Dialect`: how it renders a piece's
 blocks, the text whose length its chat limits, and its `Channel`, that
-limit and how it's counted. Each connection reads its `Channel` from a
-`formatting.toml` beside its code.
+limit and how it's counted. A `Channel` may also limit a message's
+`bytes`, and what a question's message holds (`shown`) where the chat's
+apps hide the end of a longer one. Each connection reads its `Channel`
+from a `formatting.toml` beside its code.
 
 ### Characters and Tags
 

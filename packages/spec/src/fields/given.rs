@@ -48,6 +48,35 @@ impl FieldFlags {
         table.get(*last)
     }
 
+    /// Moves what a flag set at `from` to `to`, where the command itself
+    /// says which table `from` meant. A value `to` already has stands.
+    pub fn move_to(&mut self, from: &[&str], to: &[&str]) {
+        let Some(value) = self.get(from).cloned() else {
+            return;
+        };
+        let owned = |path: &[&str]| path.iter().map(|k| k.to_string()).collect::<Vec<_>>();
+        let (from, to) = (owned(from), owned(to));
+        remove(&mut self.table, &from);
+        self.set.retain(|path| *path != from);
+        let mut table = &mut self.table;
+        for key in &to[..to.len() - 1] {
+            let next = table
+                .entry(key.clone())
+                .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+            let toml::Value::Table(inner) = next else {
+                return;
+            };
+            table = inner;
+        }
+        let last = to[to.len() - 1].clone();
+        if !table.contains_key(&last) {
+            table.insert(last, value);
+            if !self.set.iter().any(|path| to.starts_with(path)) {
+                self.set.push(to);
+            }
+        }
+    }
+
     /// The flags as a command line gives them again, one `--<path>=<TOML
     /// value>` each, for a program that runs the same command elsewhere.
     pub fn args(&self) -> Vec<OsString> {
@@ -57,6 +86,24 @@ impl FieldFlags {
                 let keys: Vec<&str> = path.iter().map(String::as_str).collect();
                 let value = self.get(&keys)?;
                 Some(OsString::from(format!("--{}={value}", flag_of(path))))
+            })
+            .collect()
+    }
+
+    /// What a refusal of these adds: a list's flag given one value with a
+    /// comma, which may be the value's own, is repeated for several.
+    fn repeating(&self) -> String {
+        let comma = |value: &toml::Value| value.as_str().is_some_and(|text| text.contains(','));
+        self.lists
+            .iter()
+            .filter(|path| {
+                let keys: Vec<&str> = path.iter().map(String::as_str).collect();
+                let items = self.get(&keys).and_then(toml::Value::as_array);
+                items.is_some_and(|items| items.iter().any(comma))
+            })
+            .map(|path| {
+                let flag = flag_of(path);
+                format!(" (--{flag} takes one value: repeat it for another)")
             })
             .collect()
     }
@@ -107,6 +154,21 @@ impl FieldFlags {
             }
         }
         Ok(())
+    }
+}
+
+/// Takes the value at `path` out of `table`.
+fn remove(table: &mut toml::Table, path: &[String]) {
+    match path {
+        [last] => {
+            table.remove(last);
+        }
+        [key, rest @ ..] => {
+            if let Some(toml::Value::Table(inner)) = table.get_mut(key) {
+                remove(inner, rest);
+            }
+        }
+        [] => {}
     }
 }
 
@@ -215,15 +277,20 @@ pub fn split_claimed(
     trailing: Option<Trailing>,
     runtime: &[String],
 ) -> anyhow::Result<(FieldFlags, Vec<OsString>)> {
-    let cwd = std::env::current_dir().context("reading the current folder")?;
-    split_from(
+    split_in(
         args,
         binding,
         trailing,
         runtime,
-        &cwd,
+        &here,
         &link_files::home_dir(),
     )
+}
+
+/// The current folder: read only for what is relative to it, since a
+/// command may run in a folder that's gone, as one that deleted it does.
+fn here() -> anyhow::Result<PathBuf> {
+    std::env::current_dir().context("reading the current folder")
 }
 
 /// The runtime flags of `runtime` sharing the name of a top-level field
@@ -262,12 +329,28 @@ impl From<usize> for Trailing {
     }
 }
 
+/// [`split_in`], in the folder `cwd`.
+#[cfg(test)]
 pub(crate) fn split_from(
     args: impl IntoIterator<Item = OsString>,
     binding: Option<&Binding>,
     trailing: Option<Trailing>,
     runtime: &[String],
     cwd: &Path,
+    home: &Path,
+) -> anyhow::Result<(FieldFlags, Vec<OsString>)> {
+    let here = || Ok(cwd.to_path_buf());
+    split_in(args, binding, trailing, runtime, &here, home)
+}
+
+/// [`split_claimed`], where `here` gives the current folder, asked only
+/// for a path relative to it.
+pub(crate) fn split_in(
+    args: impl IntoIterator<Item = OsString>,
+    binding: Option<&Binding>,
+    trailing: Option<Trailing>,
+    runtime: &[String],
+    here: &dyn Fn() -> anyhow::Result<PathBuf>,
     home: &Path,
 ) -> anyhow::Result<(FieldFlags, Vec<OsString>)> {
     if let Some(binding) = binding
@@ -353,12 +436,14 @@ pub(crate) fn split_from(
             path.push(key.to_string());
             at = short;
         }
-        let (value, element) = value_at(&at, &text)?;
-        let value = match (element, at.element()) {
-            (true, Some(each)) => absolute(&each, value, cwd, home)?,
-            _ => absolute(&at, value, cwd, home)?,
-        };
-        flags.put(&path, value, element)?;
+        let (values, element) = values_at(&at, name, &text)?;
+        for value in values {
+            let value = match (element, at.element()) {
+                (true, Some(each)) => absolute(&each, value, here, home)?,
+                _ => absolute(&at, value, here, home)?,
+            };
+            flags.put(&path, value, element)?;
+        }
     }
     Ok((flags, rest))
 }
@@ -432,10 +517,11 @@ fn path_of(name: &str) -> anyhow::Result<Vec<String>> {
     }
 }
 
-/// The value `text` gives at `at`, and whether it's one list element:
-/// the TOML value the file would hold, or the text itself where a
-/// string is wanted. A list takes a whole list or one element.
-fn value_at(at: &At<'_>, text: &str) -> anyhow::Result<(toml::Value, bool)> {
+/// The value `text` gives at `at`, flag `name`, or a list's elements, and
+/// whether they're elements: the TOML value the file would hold, or the
+/// text itself where a string is wanted. A list takes a whole list, one
+/// element, or several between commas where no element holds one.
+fn values_at(at: &At<'_>, name: &str, text: &str) -> anyhow::Result<(Vec<toml::Value>, bool)> {
     let parsed = toml_value(text);
     if let Some(element) = at.element() {
         // Its element types distinguish a whole nested list from one
@@ -443,11 +529,30 @@ fn value_at(at: &At<'_>, text: &str) -> anyhow::Result<(toml::Value, bool)> {
         if let Some(list @ toml::Value::Array(_)) = &parsed
             && at.accepts(list)
         {
-            return Ok((list.clone(), false));
+            return Ok((vec![list.clone()], false));
         }
-        return Ok((one(&element, text, parsed)?, true));
+        let whole = element.takes_text(text) || parsed.as_ref().is_some_and(|v| element.accepts(v));
+        let values = match !whole && parsed.is_none() && text.contains(',') {
+            true => text
+                .split(',')
+                .map(str::trim)
+                .map(|each| one(&element, each, toml_value(each)))
+                .collect::<anyhow::Result<Vec<_>>>()?,
+            false => vec![one(&element, text, parsed)?],
+        };
+        if let Some(words) = element.words()
+            && let Some(wrong) = values.iter().find(|value| !element.accepts(value))
+        {
+            let (last, before) = words.split_last().context("a closed list has a word")?;
+            let words = match before {
+                [] => last.to_string(),
+                before => format!("{} or {last}", before.join(", ")),
+            };
+            bail!("--{name} takes {words}, a comma between several, not {wrong}");
+        }
+        return Ok((values, true));
     }
-    Ok((one(at, text, parsed)?, false))
+    Ok((vec![one(at, text, parsed)?], false))
 }
 
 fn one(at: &At<'_>, text: &str, parsed: Option<toml::Value>) -> anyhow::Result<toml::Value> {
@@ -474,10 +579,17 @@ fn toml_value(text: &str) -> Option<toml::Value> {
 fn absolute(
     at: &At<'_>,
     value: toml::Value,
-    dir: &Path,
+    here: &dyn Fn() -> anyhow::Result<PathBuf>,
     home: &Path,
 ) -> anyhow::Result<toml::Value> {
-    transform_paths(at, value, &|at, text| resolved_path(at, text, dir, home))
+    transform_paths(
+        at,
+        value,
+        &|at, text| match at.path() && crate::from_folder(Path::new(&text)) {
+            true => resolved_path(at, text, &here()?, home),
+            false => resolved_path(at, text, home, home),
+        },
+    )
 }
 
 fn resolved_path(at: &At<'_>, text: String, dir: &Path, home: &Path) -> anyhow::Result<String> {
@@ -601,13 +713,12 @@ pub fn read_with<T: Kind>(file: Option<&Path>, flags: &FieldFlags) -> anyhow::Re
 }
 
 fn made_with<T: Kind>(file: Option<&Path>, flags: &FieldFlags) -> anyhow::Result<Made<T>> {
-    let cwd = std::env::current_dir().context("reading the current folder")?;
     let (base, dir, file) = match file {
         Some(path) => {
             let (table, read) = file_table::<T>(path, flags.is_empty())?;
             (table, read.dir, Some(read.path))
         }
-        None => (toml::Table::new(), cwd, None),
+        None => (toml::Table::new(), here()?, None),
     };
     let spec = overlay_at::<T>(base, flags, file.as_deref(), Some(&dir))?;
     Ok(Made { spec, dir, file })
@@ -694,7 +805,7 @@ fn from_stdin() -> anyhow::Result<crate::Read<toml::Table>> {
     let spec = crate::parse(&text).within("in the spec on standard input")?;
     Ok(crate::Read {
         spec,
-        dir: std::env::current_dir().context("reading the current folder")?,
+        dir: here()?,
         path: PathBuf::from(STDIN),
         text,
     })
@@ -767,7 +878,7 @@ pub(super) fn overlay_at<T: Kind>(
     let text = toml::to_string(&base)?;
     let read = crate::follow::read::<T>(&text)
         .and_then(|read| <T as Kind>::check(&read.spec).map(|()| read));
-    let given = flags.given.join(", ");
+    let given = flags.given.join(", ") + &flags.repeating();
     match (read, file) {
         (Ok(read), _) => Ok(read.spec),
         // The file's own error names its line, where the file alone fails.

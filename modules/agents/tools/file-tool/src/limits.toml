@@ -8,6 +8,11 @@ media_max = 2097152
 # what it found and says it stopped.
 find_time_max_ms = 10000
 
+# The longest a `write` or `edit` waits for its folder's lock, in
+# milliseconds: two changes at once take turns well within it, and a
+# program that keeps the lock is said, never waited on.
+lock_wait_ms = 3000
+
 # The largest `.gitignore` `glob` and `grep` keep to, in bytes.
 ignore_file_max = 65536
 
@@ -16,8 +21,8 @@ ignore_file_max = 65536
 # sandbox.
 escaped_max = 6
 
-# The largest file it reads or writes, in bytes: a text file an agent
-# works on, not a dump.
+# The largest file held whole, in bytes: what it writes and edits. A
+# larger one on this machine is read by its lines, never held whole.
 file_max = 4194304
 
 # The most of a file one `read` gives, in bytes, whole lines: well
@@ -30,10 +35,19 @@ read_max = 24576
 found_max = 100
 line_max = 200
 
-# The most files and folders a `glob` or `grep` looks at, and the largest file it
-# reads, in bytes.
-files_max = 10000
-searched_max = 1048576
+# The most files and folders a `glob` or `grep` looks at (its time bounds the
+# work first), and the largest file it reads through the files bridge,
+# which sends each whole, in bytes. On this machine a file is read by its
+# lines, whatever its size, a line past `line_held_max` in pieces.
+files_max = 1000000
+searched_max = 4194304
+line_held_max = 1048576
+
+# The most files an agent's `grep`s through the files bridge read at once
+# between them, one fewer than the calls the bridge serves an agent at once (4), so its
+# other calls get through; and the most bytes of them one holds.
+reads_max = 3
+held_max = 4194304
 
 # The most a `glob` or `grep` pattern compiles to, in bytes: a hostile one is
 # refused, never let take the tool's memory.

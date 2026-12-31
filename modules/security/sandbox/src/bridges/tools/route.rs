@@ -2,22 +2,40 @@
 //! and each call, asked about as its tool's rules say, passed on.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{bail, ensure};
 use link_sandbox_client::grants::Authority;
 use link_sandbox_route::Hangup;
-use link_sandbox_route::Outcome;
 use link_sandbox_route::Verdict;
 use link_sandbox_route::Verdicts;
-use link_sandbox_route::http::RequestHead;
+use link_sandbox_route::io::left;
 use serde_json::{Value, json};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncWrite};
 
-pub(super) use super::metadata::{application, work_of};
-use super::session::{Session, Started};
-use super::{MAX_MESSAGE, START_TIMEOUT, Tool, load};
+use super::handing::Unsent;
+use super::left::Left;
+use super::metadata::Admission;
+use super::reply::{answer, refuse, refuse_call};
+use super::room::{self, Part, Room};
+use super::session::{Answered, InputGone, Session, Started};
+use super::standing;
+use super::word::{Word, installed_folder, opens_a_sandbox};
+use super::{MAX_MESSAGE, START_TIMEOUT, Tool};
+use crate::bridges::reach::Reach;
+
+mod body;
+mod ending;
+mod head;
+mod kept;
+mod starts;
+mod telling;
+use body::read_body;
+use head::parse;
+use kept::to_end;
+use telling::told;
 
 /// The notifications a client sends a server, the only messages without
 /// an id passed on.
@@ -28,50 +46,90 @@ const NOTIFICATIONS: &[&str] = &[
     "notifications/roots/list_changed",
 ];
 
+/// Why a call its caller cancelled first isn't made.
+const CANCELLED: &str = "its caller cancelled it";
 /// How long a request's body may take to arrive.
 const BODY_TIMEOUT: Duration = Duration::from_secs(60);
-/// How long a server may wait for another's start to finish before it
-/// is refused: a harness connecting to all its tools at once gets them
-/// all, `tool_starts` at a time.
-const START_WAIT: Duration = Duration::from_secs(60);
 
 /// A sandbox's tools, on the bridge: the ones it may call, where their
 /// definitions are, your desktop session where it asks you, and its
 /// sessions.
 pub struct Tools {
+    /// Its name on its wire, which its pauses are by.
     pub sandbox: String,
+    /// The name its questions are asked by ([`link_sandbox_route::asks_as`]).
+    pub asks_as: String,
+    /// Whose its calls are, by the ID they're proved as on the bridge.
+    pub caller: Option<String>,
+    /// Its caller's start ([`link_interactions::turns::name_of_start`]).
+    pub start: Option<String>,
     pub dir: PathBuf,
     pub runtime: PathBuf,
+    /// Where Link's modules are installed, whose word on their own tools
+    /// is Link's.
+    pub programs: PathBuf,
     pub named: Vec<String>,
+    /// The ID each had as the sandbox started, by its name.
+    pub ids: std::collections::BTreeMap<String, String>,
     pub desktop: Vec<(String, String)>,
     /// Whom its questions are asked for, and how long each waits.
     pub asking: Option<link_sandbox_client::routes::Asking>,
+    /// The keyring its calls are proved against.
+    pub keys: link_sandbox_binding::Keyring,
+    /// The calls its owner refused, each for the turn it was made in.
+    pub(super) refused: Mutex<std::collections::HashSet<(u64, String)>>,
     /// Who makes its calls: the model, unless the owner's own command
     /// line started it ([`super::By`]).
     pub by: super::By,
     /// The owner's network its tools' servers leave through, as the
     /// sandbox's start decided it.
     pub network: link_sandbox_contract::owner_network::OwnerNetwork,
+    /// The memory its calls may hold: its caller's part of the bridge's.
+    pub room: Part,
     sessions: Mutex<Vec<(String, Arc<Session>)>>,
-    /// Its servers starting at once: the settings' `tool_starts`, its own,
-    /// so one sandbox starting many never keeps another's waiting.
-    starting: tokio::sync::Semaphore,
+    /// The providers its namespaces share, while one is served.
+    providers: Mutex<std::sync::Weak<super::namespace::Providers>>,
+    /// The calls whose callers left, its bridge's.
+    pub(in crate::bridges) left: Arc<Left>,
+    /// Its servers that start, each in its turn.
+    starts: starts::Starts,
 }
 
 impl Tools {
     pub fn new(sandbox: &str, dir: PathBuf, named: Vec<String>) -> Self {
         Self {
             sandbox: sandbox.into(),
+            asks_as: sandbox.into(),
+            caller: None,
+            start: None,
             dir,
             runtime: link_files::layout::Root::Runtime.path(),
+            programs: installed_folder(),
             named,
+            ids: Default::default(),
             desktop: Vec::new(),
             asking: None,
+            keys: link_sandbox_binding::Keyring::here(),
+            refused: Mutex::default(),
             network: link_sandbox_contract::owner_network::OwnerNetwork::here(),
             by: super::By::Model,
+            room: Arc::<Room>::default().part(sandbox),
             sessions: Default::default(),
-            starting: tokio::sync::Semaphore::new(crate::settings::get().tool_starts),
+            providers: Default::default(),
+            left: Default::default(),
+            starts: starts::Starts::new(crate::settings::get().tool_starts),
         }
+    }
+
+    /// The providers its namespaces share: those of one served now, else
+    /// none open yet.
+    pub(super) fn providers(&self) -> Arc<super::namespace::Providers> {
+        let mut held = self.providers.lock().unwrap_or_else(|e| e.into_inner());
+        held.upgrade().unwrap_or_else(|| {
+            let providers = Arc::default();
+            *held = Arc::downgrade(&providers);
+            providers
+        })
     }
 
     fn session(&self, id: &str, tool: &str) -> Option<Arc<Session>> {
@@ -79,22 +137,10 @@ impl Tools {
         let sessions = self.sessions.lock().ok()?;
         let session = sessions
             .iter()
-            .find(|(i, s)| i == id && s.tool == tool)
+            .find(|(i, s)| i == id && s.tool == tool && !s.ended())
             .map(|(_, s)| s.clone())?;
-        *session.used.lock().unwrap_or_else(|e| e.into_inner()) = std::time::Instant::now();
+        session.touch();
         Some(session)
-    }
-
-    /// Ends the sessions with no call for the settings' `tool_idle`: a
-    /// sandbox's are its own long after its proxy is gone otherwise, on
-    /// a bridge that outlives it. Whether any are left.
-    pub fn sweep(&self) -> bool {
-        let idle = crate::settings::get().tool_idle;
-        let Ok(mut sessions) = self.sessions.lock() else {
-            return true;
-        };
-        sessions.retain(|(_, s)| s.used.lock().is_ok_and(|used| used.elapsed() < idle));
-        !sessions.is_empty()
     }
 
     fn keep(&self, session: Arc<Session>) -> anyhow::Result<String> {
@@ -105,12 +151,7 @@ impl Tools {
             .map_err(|_| anyhow::anyhow!("sessions' lock"))?;
         let kept: Vec<(&str, std::time::Instant)> = sessions
             .iter()
-            .map(|(_, s)| {
-                (
-                    s.tool.as_str(),
-                    *s.used.lock().unwrap_or_else(|e| e.into_inner()),
-                )
-            })
+            .map(|(_, s)| (s.tool.as_str(), s.last_used()))
             .collect();
         if let Some(index) = to_end(&kept, &session.tool, crate::settings::get().tool_sessions) {
             sessions.remove(index);
@@ -118,86 +159,19 @@ impl Tools {
         sessions.push((id.clone(), session));
         Ok(id)
     }
-
-    fn end(&self, id: &str) -> bool {
-        let Ok(mut sessions) = self.sessions.lock() else {
-            return false;
-        };
-        let before = sessions.len();
-        sessions.retain(|(i, _)| i != id);
-        sessions.len() < before
-    }
-
-    /// Forgets `session` (its server ended), so its id is answered as gone.
-    fn end_tool_session(&self, session: &Arc<Session>) {
-        if let Ok(mut sessions) = self.sessions.lock() {
-            sessions.retain(|(_, s)| !Arc::ptr_eq(s, session));
-        }
-    }
-
-    /// Ends every session of tool `name` (removed, or no longer named).
-    fn end_tool(&self, name: &str) {
-        if let Ok(mut sessions) = self.sessions.lock() {
-            sessions.retain(|(_, s)| s.tool != name);
-        }
-    }
-}
-
-/// Which of a sandbox's `kept` sessions (each its tool and when it was last
-/// called) a new session of `tool` ends: none while `tool` has fewer than
-/// `most`, else its own least recently called. The cap is each tool's, so
-/// a sandbox starting more tools than `most` at once never ends another
-/// tool's session, its own start among them.
-fn to_end(kept: &[(&str, std::time::Instant)], tool: &str, most: usize) -> Option<usize> {
-    let mine = || kept.iter().enumerate().filter(|(_, (t, _))| *t == tool);
-    if mine().count() < most {
-        return None;
-    }
-    mine()
-        .min_by_key(|(_, (_, used))| *used)
-        .map(|(index, _)| index)
-}
-
-/// A request's head, as the verb needs it.
-struct Head {
-    method: String,
-    tool: String,
-    length: usize,
-    session: Option<String>,
-}
-
-fn parse(head: &[u8]) -> Result<Head, String> {
-    let request = RequestHead::parse(head)?;
-    let tool = request
-        .path()
-        .strip_prefix(link_sandbox_client::routes::TOOLS)
-        .map(|t| t.trim_end_matches('/'))
-        .filter(|t| link_sandbox_client::routes::check_tool_name(t).is_ok())
-        .ok_or_else(|| format!("{} isn't a tool's address", request.target))?;
-    if request.header("upgrade").is_some() {
-        return Err("no switching protocols".into());
-    }
-    let head = Head {
-        method: request.method.to_ascii_uppercase(),
-        tool: tool.into(),
-        length: request.length()? as usize,
-        session: request.header("mcp-session-id").map(str::to_string),
-    };
-    if head.length > MAX_MESSAGE {
-        return Err(format!("a body over {} MB", MAX_MESSAGE / 1024 / 1024));
-    }
-    Ok(head)
 }
 
 /// One connection on the verb (the head already read, and `rest` of what
 /// came after it): one request, answered, then closed. `call` is logged
-/// with the tool, and a tool call's name.
+/// with the tool, and a tool call's name. The caller has `authority` as it
+/// comes; `reach` says it again before a call that waited is made.
 pub async fn serve<S>(
     mut client: S,
     head: &[u8],
     rest: Vec<u8>,
     tools: &Tools,
     authority: &Authority,
+    reach: &Reach,
 ) -> anyhow::Result<()>
 where
     S: AsyncRead + AsyncWrite + Verdicts + Hangup + Unpin,
@@ -220,7 +194,7 @@ where
         )
         .await;
     }
-    let tool = match load(&tools.dir, &head.tool) {
+    let tool = match super::given(&tools.dir, &head.tool, tools.ids.get(&head.tool)) {
         Ok(tool) => tool,
         Err(err) => {
             tools.end_tool(&head.tool);
@@ -238,6 +212,12 @@ where
         // outside.
         _ => return answer(&mut client, call, "405 Method Not Allowed", None, None).await,
     }
+    // Its room taken whole before any of it is read, and once more before
+    // it's parsed: as it comes, parsed, and as it's sent on.
+    let mut held = match tools.room.take(head.length) {
+        Ok(held) => held,
+        Err(full) => return refuse(&mut client, call, full.status(), &full.to_string()).await,
+    };
     let body =
         match tokio::time::timeout(BODY_TIMEOUT, read_body(&mut client, rest, head.length)).await {
             Ok(Ok(body)) => body,
@@ -251,27 +231,20 @@ where
                 .await;
             }
         };
-    let message: Value = match serde_json::from_slice(&body) {
-        Ok(Value::Object(m)) => Value::Object(m),
-        Ok(_) => {
-            return refuse(
-                &mut client,
-                call,
-                "400 Bad Request",
-                "one JSON-RPC message per request, not a batch",
-            )
-            .await;
-        }
-        Err(_) => {
-            return refuse(
-                &mut client,
-                call,
-                "400 Bad Request",
-                "a body that isn't JSON",
-            )
-            .await;
+    if let Err(full) = held.more(room::parsed(&body) + body.len()) {
+        return refuse(&mut client, call, full.status(), &full.to_string()).await;
+    }
+    let mut message = match serde_json::from_slice::<Value>(&body) {
+        Ok(message @ Value::Object(_)) => message,
+        other => {
+            let why = match other {
+                Ok(_) => "one JSON-RPC message per request, not a batch",
+                Err(_) => "a body that isn't JSON",
+            };
+            return refuse(&mut client, call, "400 Bad Request", why).await;
         }
     };
+    drop(body);
     let method = message
         .get("method")
         .and_then(Value::as_str)
@@ -291,7 +264,7 @@ where
         // the place of a session in use.
         let started = tokio::select! {
             started = start(tools, &tool, &message) => started,
-            () = gone(&mut client) => bail!("the client left before tool {} started", tool.name),
+            () = left(&mut client) => bail!("the client left before tool {} started", tool.name),
         };
         let (session, result) = match started {
             Ok(started) => started,
@@ -318,6 +291,7 @@ where
         // MCP's word for a session that's gone: the client starts another.
         return answer(&mut client, call, "404 Not Found", None, None).await;
     };
+    let _using = session.in_flight();
     if session.started != Started::of(&tool) {
         // Changed since it started: gone too, and the next one runs as
         // the tool is now.
@@ -337,7 +311,9 @@ where
             )
             .await;
         }
-        session.send(&message).await?;
+        if let Err(err) = told(&session, message, &mut client).await {
+            return gone_session(tools, &session, &mut client, call, err).await;
+        }
         return answer(&mut client, call, "202 Accepted", None, None).await;
     }
     // What hands the sandbox something of the server's, each asked as a
@@ -365,6 +341,15 @@ where
             .await;
         }
     };
+    // Until its server has it, its caller's cancel ends it here.
+    let arrived = session.calls.arrived(&mut message);
+    let whose = match standing::hold(tools, &tool, &mut message) {
+        Ok(whose) => whose,
+        Err(err) => {
+            let why = err.context("whose call it is couldn't be told");
+            return refuse_call(&mut client, call, &arrived.theirs, why).await;
+        }
+    };
     let mut approval = None;
     if let Some(name) = &asked {
         call.to = format!(
@@ -372,59 +357,106 @@ where
             tool.name,
             name.chars().take(128).collect::<String>()
         );
-        match gate(tools, &tool, &session, name, &message).await {
+        if !authority.call(&tool.name, name) {
+            let why = anyhow::anyhow!(
+                "{name} isn't a call of tool {} this sandbox is granted now",
+                tool.name
+            );
+            return refuse_call(&mut client, call, &arrived.theirs, why).await;
+        }
+        // A client that leaves or cancels its call while it asks takes the
+        // question with it: checked first, so a yes that comes as it does
+        // runs nothing.
+        let (gone, cancelled) = (AtomicBool::new(false), AtomicBool::new(false));
+        let unwanted = async {
+            let how = tokio::select! {
+                () = left(&mut client) => &gone,
+                () = arrived.is_cancelled() => &cancelled,
+            };
+            how.store(true, Ordering::Relaxed);
+        };
+        let gated = gate(tools, &tool, &session, name, &mut message, unwanted, &whose).await;
+        ensure!(
+            !gone.load(Ordering::Relaxed),
+            "the client left while tool {} asked its owner",
+            tool.name
+        );
+        match gated {
             Ok(reviewed) => approval = reviewed,
             Err(why) => {
-                call.outcome = Outcome::Refused;
-                let refused = json!({"jsonrpc": "2.0", "id": message["id"], "error": {
-                    "code": -32001,
-                    "message": format!("Link's sandbox: {why}")
-                }});
-                answer(&mut client, call, "200 OK", Some(&refused), None).await?;
-                bail!("refused: {why}");
+                let why = match cancelled.into_inner() {
+                    true => anyhow::anyhow!("{}'s {name} wasn't called: {CANCELLED}", tool.name),
+                    false => why,
+                };
+                return refuse_call(&mut client, call, &arrived.theirs, why).await;
             }
         }
     }
-    let source_store = crate::bridges::asks::store(&tools.dir)?;
-    let fence = if approval.is_some() || message["params"]["_meta"]["link.local/work"].is_string() {
-        Some(tokio::task::spawn_blocking(move || source_store.dispatch_fence()).await??)
-    } else {
-        None
+    let what = format!("tool {}", tool.name);
+    let still = || {
+        reach.still(&what, |now| {
+            now.tool(&tool.name, &tools.named)
+                && asked
+                    .as_deref()
+                    .is_none_or(|name| now.call(&tool.name, name))
+        })
     };
-    let policy_dir = tools.dir.clone();
-    let policy = tokio::task::spawn_blocking(move || super::policy_fence(&policy_dir)).await??;
-    let current = load(&tools.dir, &tool.name)?;
-    ensure!(
-        session.started == Started::of(&current)
-            && (approval.is_some()
-                || asked.as_deref().is_none_or(|name| !current.asks_given_by(
-                    name,
-                    &message["params"]["arguments"],
-                    tools.by
-                ))),
-        "tool or approval policy changed before dispatch; review the current operation again"
-    );
-    let application = application(tools, &tool.name, &message, approval)?;
-    let observed = application.is_some();
-    let mut fences: Vec<_> = fence.into_iter().collect();
-    fences.push(policy);
-    // Until it's answered, or its client leaves: a call that never
-    // answers holds the connection only as long as the client waits.
-    let result = tokio::select! {
-        result = session.observed_request(&message, fences, application) => result,
-        () = gone(&mut client) => {
-            let _ = session.send(&json!({"jsonrpc":"2.0","method":"notifications/cancelled",
-                "params":{"requestId":message["id"],"reason":"client disconnected"}})).await;
-            if !observed {session.forget(&message["id"]);}
-            bail!("the client left before tool {} answered", tool.name);
+    let admission = Admission {
+        tools,
+        tool: &tool,
+        started: &session.started,
+        asked: asked.as_deref(),
+        others: whose.asks,
+        message: &message,
+        reviewed: approval,
+        granted: Box::new(move || Box::pin(still())),
+        since: reach.since(),
+    };
+    // A client that leaves or cancels before its call is made takes it
+    // along: checked first, so nothing is made for one that's gone.
+    let handed = tokio::select! {
+        biased;
+        () = left(&mut client) => {
+            bail!("the client left before its call to tool {} was made", tool.name)
         }
+        () = arrived.is_cancelled() => {
+            Err(Unsent::Refused(anyhow::anyhow!("{} wasn't called: {CANCELLED}", tool.name)))
+        }
+        handed = session.hand(&message, Some(admission)) => handed,
+    };
+    // A first page of its tools replaces what the server said before; a next
+    // page (its cursor) adds to it.
+    let fresh = message["params"]["cursor"].is_null();
+    let result = match handed {
+        Ok(handed) => {
+            // Its server has it whole: nothing of it is held while that works.
+            drop((message, held));
+            // Until it's answered, or its client leaves: a call that never
+            // answers holds the connection only as long as the client waits.
+            // One answered as its client leaves was answered.
+            tokio::select! {
+                biased;
+                result = session.answered(handed) => result,
+                () = left(&mut client) => {
+                    session.cancel(&arrived.own, "client disconnected").await;
+                    bail!("the client left before tool {} answered", tool.name);
+                }
+            }
+        }
+        Err(Unsent::Refused(err)) => {
+            return refuse_call(&mut client, call, &arrived.theirs, err).await;
+        }
+        Err(Unsent::Failed(err)) => Err(err),
     };
     let result = match result {
-        Ok(result) => result,
+        Ok(result) => result.of(arrived.theirs.clone()),
         Err(err) => {
+            if err.is::<InputGone>() {
+                return gone_session(tools, &session, &mut client, call, err).await;
+            }
             // The server ended: the client hears why, and starts again.
             tools.end_tool_session(&session);
-            let failed = json!({"jsonrpc": "2.0", "id": message["id"], "error": {
+            let failed = json!({"jsonrpc": "2.0", "id": arrived.theirs, "error": {
                 "code": -32603,
                 "message": format!("Link's sandbox: {err:#}")
             }});
@@ -433,11 +465,29 @@ where
         }
     };
     if method == "tools/list" {
-        // A first page replaces what the server said before; a next page
-        // (its cursor) adds to it.
-        session.keep_hints(&result, message["params"]["cursor"].is_null());
+        session.keep_hints(&result, fresh);
     }
     answer(&mut client, call, "200 OK", Some(&result), None).await
+}
+
+/// A call whose session's server took nothing (its input is gone, though
+/// its end isn't seen yet): the session is forgotten and the call
+/// answered 404, MCP's word for a session that's gone, so the client
+/// starts another and sends its call there once. A failure that isn't
+/// that is `err`, returned.
+async fn gone_session<S: AsyncWrite + Verdicts + Unpin>(
+    tools: &Tools,
+    session: &Arc<Session>,
+    client: &mut S,
+    call: &Verdict,
+    err: anyhow::Error,
+) -> anyhow::Result<()> {
+    if !err.is::<InputGone>() {
+        return Err(err);
+    }
+    link_format::daemon::warn!("{err:#}: a new session is started for its next call");
+    tools.end_tool_session(session);
+    answer(client, call, "404 Not Found", None, None).await
 }
 
 /// A session of `tool`, one of `tools`, started for their sandbox, and
@@ -446,23 +496,63 @@ pub(super) async fn start(
     tools: &Tools,
     tool: &Tool,
     message: &Value,
-) -> Result<(Arc<Session>, Value), (&'static str, String)> {
-    // At most two of a sandbox's servers start at once, each within its
-    // time: a sandbox can't have hundreds start, outside, with your
-    // logins. The rest of its own wait their turn; another sandbox's don't.
-    let Ok(Ok(_starting)) = tokio::time::timeout(START_WAIT, tools.starting.acquire()).await else {
-        return Err((
+) -> Result<(Arc<Session>, Answered), (&'static str, String)> {
+    // A few of a sandbox's servers start at once, each within its time: a
+    // sandbox can't have hundreds start, outside, with your logins. The
+    // rest of its own wait their turn; another sandbox's don't.
+    let started = tools.starts.run(started(tools, tool, message)).await;
+    started.unwrap_or_else(|| {
+        Err((
             "429 Too Many Requests",
             "tools are starting already: try again in a moment".into(),
-        ));
-    };
-    let session = match tool.shared {
-        true => Session::connect(&tools.runtime, &tools.dir, tool, &tools.network).await,
-        false => Session::start(tool, Some(&tools.sandbox), &tools.network),
+        ))
+    })
+}
+
+/// [`start`], once it's its turn.
+async fn started(
+    tools: &Tools,
+    tool: &Tool,
+    message: &Value,
+) -> Result<(Arc<Session>, Answered), (&'static str, String)> {
+    // Held before its server starts, so a stop never misses one starting.
+    let serving = serving(tools).map_err(|err| ("502 Bad Gateway", format!("{err:#}")))?;
+    let session = match (tool.shared, super::namespace::of(tool)) {
+        (true, _) => {
+            // A run's tools are the next run's too, for `shared_idle`.
+            let run = link_sandbox_client::grants::RUN_PREFIX;
+            let caller = tools.caller.as_deref().filter(|id| !id.starts_with(run));
+            Session::connect(&tools.runtime, &tools.dir, tool, &tools.network, caller).await
+        }
+        (false, Some(file)) => Session::inside(tool, file, tools),
+        (false, None) => crate::bridges::asks::installation(&tools.dir).and_then(|installation| {
+            // The sandbox whose session it is, whose its calls are, and
+            // the installation folder whose modules say what they reach.
+            let sandbox = [(super::CALLER, tools.sandbox.as_ref())];
+            // A sandbox its definition opens is the owner's own word, not
+            // one that caller typed: told the folder alone.
+            let opens = opens_a_sandbox(&tool.argv);
+            let caller = tools.caller.iter().flat_map(|id| {
+                let id = (!opens).then_some((super::CALLER_ID, id.as_ref()));
+                let folder = (link_files::INSTALLATION_DIR_VAR, installation.as_os_str());
+                id.into_iter().chain([folder])
+            });
+            let told: Vec<_> = sandbox.into_iter().chain(caller).collect();
+            Session::start(tool, &told, &tools.network)
+        }),
     };
     let session = session.map_err(|err| ("502 Bad Gateway", format!("{err:#}")))?;
+    if let Some(serving) = serving {
+        session.serves(serving);
+    }
+    session.takes(Word::of(&tool.argv, &tools.programs));
+    session.serves_client(message);
+    session.answers_in(&tools.room);
     match tokio::time::timeout(START_TIMEOUT, session.request(message)).await {
-        Ok(Ok(result)) => Ok((session, result)),
+        Ok(Ok(result)) => {
+            session.keep_describes(&result);
+            Ok((session, result))
+        }
         _ => Err((
             "502 Bad Gateway",
             format!("tool {} didn't start", tool.name),
@@ -470,83 +560,22 @@ pub(super) async fn start(
     }
 }
 
-/// Returns once `client` has left, or failed: it gave up on its request.
-/// It sends nothing more after the one request it makes, so whatever it
-/// does send is dropped. Its end of what it sends is leaving only where
-/// that can't be told from shutting its writing (a half-close, after
-/// which it still reads the answer); where it can, the socket is then
-/// checked, unread, until it's hung up or failed.
-async fn gone<S: AsyncRead + Hangup + Unpin>(client: &mut S) {
-    let mut buf = [0u8; 512];
-    loop {
-        match client.read(&mut buf).await {
-            Ok(0) => break,
-            Ok(_) => {}
-            Err(_) => return,
-        }
-    }
-    let Some(socket) = client.hangup_socket() else {
-        return;
+/// The lock of the agent these tools serve, shared by each of its servers
+/// ([`link_files::layout::Runtime::ToolServers`]); none for a run, which
+/// no stop waits for.
+fn serving(tools: &Tools) -> anyhow::Result<Option<std::fs::File>> {
+    let run = link_sandbox_client::grants::RUN_PREFIX;
+    let Some(caller) = tools.caller.as_deref().filter(|id| !id.starts_with(run)) else {
+        return Ok(None);
     };
-    link_sandbox_route::io::until_hung_up(socket).await
+    let locks = link_files::layout::Runtime::ToolServers.at(&tools.runtime);
+    link_files::create_private_dir(&locks)?;
+    link_files::share_lock_of(&locks.join(caller)).map(Some)
 }
 
-/// Whether call `name` of `tool` goes through: allowed by its rules, or
-/// by you when it asks.
 pub(super) use super::gating::gate;
 pub use super::gating::question;
 
-/// `length` bytes of body: `rest` and what follows it.
-async fn read_body<S: AsyncRead + Unpin>(
-    client: &mut S,
-    mut body: Vec<u8>,
-    length: usize,
-) -> anyhow::Result<Vec<u8>> {
-    ensure!(
-        body.len() <= length,
-        "more than one request on the connection"
-    );
-    let mut chunk = vec![0u8; 64 * 1024];
-    while body.len() < length {
-        let want = (length - body.len()).min(chunk.len());
-        let n = client.read(&mut chunk[..want]).await?;
-        ensure!(n > 0, "the connection closed mid-body");
-        body.extend_from_slice(&chunk[..n]);
-    }
-    Ok(body)
-}
-
-/// Answers the call: its verdict `call`, then its answer.
-async fn answer<S: AsyncWrite + Verdicts + Unpin>(
-    client: &mut S,
-    call: &Verdict,
-    status: &str,
-    body: Option<&Value>,
-    session: Option<&str>,
-) -> anyhow::Result<()> {
-    client.say(call).await?;
-    let body = body
-        .map(serde_json::to_vec)
-        .transpose()?
-        .unwrap_or_default();
-    let mut head = format!(
-        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n",
-        body.len()
-    );
-    if !body.is_empty() {
-        head.push_str("Content-Type: application/json\r\n");
-    }
-    if let Some(id) = session {
-        head.push_str(&format!("Mcp-Session-Id: {id}\r\n"));
-    }
-    head.push_str("\r\n");
-    client.write_all(head.as_bytes()).await?;
-    client.write_all(&body).await?;
-    client.shutdown().await?;
-    Ok(())
-}
-
-/// Refuses the call, `why`: its verdict `call`, refused, then `status`.
 /// One connection refused because what its sandbox may reach couldn't
 /// be learned (`why`, the keeper's own words, which name the step that
 /// helps): the tool named and that reason alone, never a step guessed for
@@ -566,27 +595,5 @@ where
     refuse(&mut client, &mut call, "403 Forbidden", &said).await
 }
 
-async fn refuse<S: AsyncWrite + Verdicts + Unpin>(
-    client: &mut S,
-    call: &mut Verdict,
-    status: &str,
-    why: &str,
-) -> anyhow::Result<()> {
-    call.outcome = Outcome::Refused;
-    client.say(call).await?;
-    let body = format!("Link's sandbox: {why}\n");
-    let _ = client
-        .write_all(
-            format!(
-                "HTTP/1.1 {status}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\
-                 Connection: close\r\n\r\n{body}",
-                body.len()
-            )
-            .as_bytes(),
-        )
-        .await;
-    bail!("refused: {why}")
-}
-
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

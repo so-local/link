@@ -231,19 +231,25 @@ pub struct Large {
     /// or sources of documentation links; raw file checks still hold.
     #[serde(default)]
     pub data: std::collections::BTreeSet<String>,
-    /// The folders whose Markdown is IAM's pages, by their path from the
-    /// workspace: `iam-pages.toml` beside this list, none without one.
-    /// The retired IAM words are refused there ([`crate::words`]).
-    #[serde(skip)]
-    pub iam: std::collections::BTreeSet<String>,
     /// The folders whose pages may name Rust source, by their path from
     /// the workspace: `rust-pages.toml` beside this list, none without one
     /// ([`crate::rust_names`]).
     #[serde(skip)]
     pub rust: std::collections::BTreeSet<String>,
+    /// The files that threw errors away when `thrown-away` came in, by
+    /// their path from the workspace, with how many sites each had then:
+    /// `thrown-away.toml` beside this list, none without one
+    /// ([`crate::thrown_away`]).
+    #[serde(skip)]
+    pub thrown_away: BTreeMap<String, usize>,
+    /// The files that dropped an error's causes when `chain-dropped` came
+    /// in, with how many sites each had then: `chain-dropped.toml` beside
+    /// this list, none without one ([`crate::chain_dropped`]).
+    #[serde(skip)]
+    pub chain_dropped: BTreeMap<String, usize>,
 }
 
-/// A workspace's `iam-pages.toml` or `rust-pages.toml`, beside its
+/// A workspace's `rust-pages.toml`, beside its
 /// `large-files.toml`: the folders a rule reads, by their path from the
 /// workspace.
 #[derive(Deserialize)]
@@ -267,8 +273,9 @@ impl Large {
             .unwrap_or_else(|e| panic!("reading {}: {e}", path.display()));
         let mut large: Large =
             toml::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        large.iam = folders(&path.with_file_name("iam-pages.toml"));
         large.rust = folders(&path.with_file_name("rust-pages.toml"));
+        large.thrown_away = thrown_away(&path.with_file_name("thrown-away.toml"));
+        large.chain_dropped = thrown_away(&path.with_file_name("chain-dropped.toml"));
         large
     }
 }
@@ -284,6 +291,27 @@ fn folders(path: &Path) -> std::collections::BTreeSet<String> {
                 .folders
         },
     )
+}
+
+/// A workspace's `thrown-away.toml` or `chain-dropped.toml`: each file's sites by its path from
+/// the workspace.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ThrownAway {
+    files: BTreeMap<String, usize>,
+}
+
+/// The files a workspace's `thrown-away.toml` lists: none when it has
+/// no such list.
+fn thrown_away(path: &Path) -> BTreeMap<String, usize> {
+    if !path.exists() {
+        return BTreeMap::new();
+    }
+    let text =
+        std::fs::read_to_string(path).unwrap_or_else(|e| panic!("reading {}: {e}", path.display()));
+    toml::from_str::<ThrownAway>(&text)
+        .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+        .files
 }
 
 #[cfg(test)]

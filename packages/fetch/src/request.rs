@@ -2,6 +2,10 @@
 //! and its answer read whole, capped and closed, or as a stream ([`Streamed`]).
 
 use super::*;
+use std::borrow::Cow;
+use std::collections::hash_map::RandomState;
+use std::hash::BuildHasher;
+use std::io::Read;
 
 /// A call being made: its credential, headers and body said, then sent
 /// and its answer read ([`Request::answer`], [`Request::bytes`],
@@ -49,10 +53,71 @@ pub(super) enum Header<'a> {
     Secret(&'a Secret),
 }
 
+/// A call's own secrets, which a refusal may repeat.
+struct Own<'a> {
+    /// Its credential's and its headers'.
+    held: Vec<&'a Secret>,
+    /// Its URL, when that holds one.
+    url: Option<&'a Secret>,
+}
+
+impl<'a> Own<'a> {
+    fn of(call: &Request<'a>) -> Self {
+        let headers = call.headers.iter().filter_map(|(_, value)| match value {
+            Header::Secret(secret) => Some(*secret),
+            Header::Plain(_) => None,
+        });
+        Self {
+            held: call
+                .credential
+                .iter()
+                .map(|(_, secret)| *secret)
+                .chain(headers)
+                .collect(),
+            url: match &call.url {
+                Target::Secret(url) => Some(*url),
+                Target::Plain(_) => None,
+            },
+        }
+    }
+
+    /// `body` with each starred out: a secret whole and each side of a
+    /// `user:password`, and of a URL, each part long enough to be a key.
+    fn starred(&self, mut body: Vec<u8>) -> Vec<u8> {
+        for secret in &self.held {
+            let secret = secret.expose();
+            star(&mut body, secret);
+            if let Some((_, password)) = secret.split_once(':') {
+                star(&mut body, password);
+            }
+        }
+        if let Some(url) = self.url {
+            for part in url.expose().split(['/', '?', '&', '=', '#', '@']) {
+                if part.len() >= MIN_URL_SECRET {
+                    star(&mut body, part);
+                }
+            }
+        }
+        body
+    }
+}
+
+/// Stars `secret` out of `body`, wherever it is.
+fn star(body: &mut [u8], secret: &str) {
+    let secret = secret.as_bytes();
+    let mut at = 0;
+    while !secret.is_empty()
+        && let Some(found) = body[at..].windows(secret.len()).position(|w| w == secret)
+    {
+        at += found + secret.len();
+        body[at - secret.len()..at].fill(b'*');
+    }
+}
+
 /// What a call sends: its type, and the bytes, whole or as they come.
 pub(super) enum Body {
     Whole(&'static str, Vec<u8>),
-    Streamed(&'static str, Pieces),
+    Streamed(Cow<'static, str>, Pieces),
 }
 
 /// A body's pieces, as they come.
@@ -129,10 +194,91 @@ impl<'a> Request<'a> {
         self
     }
 
+    /// Sent with each of `pieces` as it comes, of `content_type`: a body
+    /// never held whole.
+    pub fn pieces_body(
+        self,
+        content_type: &'static str,
+        pieces: impl futures_util::Stream<Item = std::io::Result<Vec<u8>>> + Send + 'static,
+    ) -> Self {
+        self.streamed_body(content_type, Box::pin(pieces))
+    }
+
     /// Sent with what `body` gives as it comes, of `content_type`.
-    pub(super) fn streamed_body(mut self, content_type: &'static str, body: Pieces) -> Self {
-        self.body = Some(Ok(Body::Streamed(content_type, body)));
+    pub(super) fn streamed_body(
+        mut self,
+        content_type: impl Into<Cow<'static, str>>,
+        body: Pieces,
+    ) -> Self {
+        self.body = Some(Ok(Body::Streamed(content_type.into(), body)));
         self
+    }
+
+    /// Sent with what `reader` gives as it comes, of `content_type`: read
+    /// on a thread of its own, a piece at a time.
+    pub fn reader_body(
+        self,
+        content_type: impl Into<Cow<'static, str>>,
+        reader: impl Read + Send + 'static,
+    ) -> Self {
+        let (pieces, taken) = tokio::sync::mpsc::channel::<std::io::Result<Vec<u8>>>(4);
+        std::thread::spawn(move || {
+            let mut reader = reader;
+            loop {
+                let mut piece = vec![0; 64 << 10];
+                let read = match reader.read(&mut piece) {
+                    Ok(0) => return,
+                    Ok(n) => {
+                        piece.truncate(n);
+                        Ok(piece)
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => Err(e),
+                };
+                let failed = read.is_err();
+                if pieces.blocking_send(read).is_err() || failed {
+                    return;
+                }
+            }
+        });
+        let stream = futures_util::stream::unfold(taken, |mut taken| async move {
+            taken.recv().await.map(|piece| (piece, taken))
+        });
+        self.streamed_body(content_type, Box::pin(stream))
+    }
+
+    /// Sent as a form of `fields` and the file `file`, of `length` bytes,
+    /// in field `field` under the name `name` (`multipart/form-data`), the
+    /// file read as it goes. Its boundary is unguessable, so a file's bytes
+    /// never add a field.
+    pub fn file_form(
+        self,
+        fields: &[(&str, &str)],
+        field: &str,
+        name: &str,
+        file: impl Read + Send + 'static,
+        length: u64,
+    ) -> Self {
+        let random = || RandomState::new().hash_one(0_u8);
+        let boundary = format!("lnk-{:016x}{:016x}", random(), random());
+        let mut head = String::new();
+        for (name, value) in fields {
+            head.push_str(&format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+            ));
+        }
+        let name = name.replace(['"', '\\', '\r', '\n'], "_");
+        head.push_str(&format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"; \
+             filename=\"{name}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+        ));
+        let tail = format!("\r\n--{boundary}--\r\n");
+        let length = head.len() as u64 + length + tail.len() as u64;
+        let body = std::io::Cursor::new(head)
+            .chain(file)
+            .chain(std::io::Cursor::new(tail));
+        self.header("content-length", &length.to_string())
+            .reader_body(format!("multipart/form-data; boundary={boundary}"), body)
     }
 
     /// This call stopped past `timeout`, not its client's: one within a
@@ -223,6 +369,7 @@ impl<'a> Request<'a> {
     }
 
     async fn call(self, accept: Option<&'static str>) -> Result<reqwest::Response, Error> {
+        let own = Own::of(&self);
         let route = self.route;
         let unsendable = |why: String| Error::Unsendable {
             route: route.clone(),
@@ -324,7 +471,7 @@ impl<'a> Request<'a> {
                     None => pieces,
                 };
                 request
-                    .header(CONTENT_TYPE, kind)
+                    .header(CONTENT_TYPE, kind.as_ref())
                     .body(reqwest::Body::wrap_stream(pieces))
             }
             None => request,
@@ -348,7 +495,7 @@ impl<'a> Request<'a> {
             300..=399 => Err(Error::Redirected { route, status }),
             _ => {
                 let after = retry_after(&response);
-                let body = read_some(response, MAX_REFUSAL, stall).await;
+                let body = own.starred(read_some(response, MAX_REFUSAL, stall).await);
                 let refusal = Refusal {
                     route,
                     status,

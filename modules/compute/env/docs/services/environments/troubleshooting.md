@@ -32,7 +32,10 @@ uses the record saved when this computer created the box.
 
 Give the build a longer `--timeout`, or find the slow stage in its
 output. A failed or timed-out build removes its temporary box, just as
-a successful build does after saving its image.
+a successful build does after saving its image, and so does one you
+stopped with Ctrl-C. One that was killed leaves its box to the next build
+of that environment, or to its deadline, and [`lnk box delete`](../../../../box/docs/services/boxes/lifecycle/delete.md#what-deletion-does) deletes it
+now.
 
 ## A service is not ready after 60 seconds
 

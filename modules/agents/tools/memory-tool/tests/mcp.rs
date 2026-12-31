@@ -8,6 +8,10 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+/// Whether memory is told of a change here, rather than finding it by a
+/// walk.
+const WATCHED: bool = cfg!(target_os = "linux");
+
 #[test]
 #[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
 fn it_answers_mcp_over_stdio() {
@@ -25,19 +29,23 @@ fn it_answers_mcp_over_stdio() {
     )
     .unwrap();
 
-    let mut server = Command::new(env!("CARGO_BIN_EXE_lnk-memory-tool"))
-        .arg("serve")
-        .arg(&root)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut input = server.stdin.take().unwrap();
-    let mut output = BufReader::new(server.stdout.take().unwrap());
-    let mut ask = |input: &mut std::process::ChildStdin, message: Value| -> Value {
+    let serving = || {
+        let mut server = Command::new(env!("CARGO_BIN_EXE_lnk-memory-tool"))
+            .arg("serve")
+            .arg(&root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = server.stdin.take().unwrap();
+        let output = BufReader::new(server.stdout.take().unwrap());
+        (server, input, std::cell::RefCell::new(output))
+    };
+    let (mut server, mut input, output) = serving();
+    let ask = |input: &mut std::process::ChildStdin, message: Value| -> Value {
         writeln!(input, "{message}").unwrap();
         let mut line = String::new();
-        output.read_line(&mut line).unwrap();
+        output.borrow_mut().read_line(&mut line).unwrap();
         serde_json::from_str(&line).unwrap()
     };
     let call = |id: u64, name: &str, arguments: Value| {
@@ -45,12 +53,10 @@ fn it_answers_mcp_over_stdio() {
                "params": {"name": name, "arguments": arguments}})
     };
 
-    let init = ask(
-        &mut input,
-        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+    let initialize = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
         "params": {"protocolVersion": "2025-03-26", "capabilities": {},
-                   "clientInfo": {"name": "t", "version": "1"}}}),
-    );
+                   "clientInfo": {"name": "t", "version": "1"}}});
+    let init = ask(&mut input, initialize.clone());
     assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
     assert_eq!(init["result"]["serverInfo"]["name"], "link-memory");
 
@@ -127,11 +133,27 @@ fn it_answers_mcp_over_stdio() {
     assert_eq!(crate::document(&read)["text"], "Leeks and potatoes.");
     assert!(read["result"]["structuredContent"].get("text").is_none());
 
-    // Written since it started: the next call a second after the last
-    // sees it.
+    // Written since it started: where a watch reaches the folder, the next
+    // call a second after the last sees it. A Mac has no watch and walks
+    // it once a minute at most, so there one started after it was written
+    // lists it.
     std::fs::write(root.join("memory/later.md"), "Bread on Sunday.\n").unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(1100));
-    let listed = ask(&mut input, call(5, "list", json!({"kind": "file"})));
+    let listed = if WATCHED {
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        ask(&mut input, call(5, "list", json!({"kind": "file"})))
+    } else {
+        drop(input);
+        assert!(server.wait().unwrap().success());
+        let (another, its_input, its_output) = serving();
+        (server, input) = (another, its_input);
+        output.swap(&its_output);
+        ask(&mut input, initialize);
+        link_test_kit::wait::eventually("both listed", Duration::from_secs(10), || {
+            let listed = ask(&mut input, call(5, "list", json!({"kind": "file"})));
+            let listing = &listed["result"]["structuredContent"];
+            (listing["total"] == 2 && listing["indexing"].is_null()).then_some(listed)
+        })
+    };
     assert_eq!(
         listed["result"]["structuredContent"]["total"], 2,
         "{listed}"
@@ -382,4 +404,25 @@ fn the_agents_spec_says_how_it_is_served() {
         assert!(!output.status.success(), "{spec}");
         assert!(output.stdout.is_empty(), "{spec}");
     }
+}
+
+/// What it says to a model keeps to `tool-texts.toml`.
+#[test]
+fn it_says_only_how_its_calls_are_used() {
+    let dir = link_test_kit::TempDir::new("memory-said");
+    let mut command = link_test_kit::env::command(env!("CARGO_BIN_EXE_lnk-memory-tool"), &dir);
+    command
+        .arg("serve")
+        .arg(&*dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
+    let mut server = link_test_kit::process::ChildGroup::spawn(&mut command).unwrap();
+    let mut input = server.take_stdin().unwrap();
+    let mut output = BufReader::new(server.take_stdout().unwrap());
+    link_test_kit::tool_texts::check("memory-tool", |message| {
+        writeln!(input, "{message}").unwrap();
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).ok()
+    });
 }

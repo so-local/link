@@ -2,7 +2,7 @@
 
 > Declare Interfaces and Stable Identities
 
-Build an interface from typed declarations before adding callers.
+**Build an interface from typed declarations before adding callers.**
 [Component Metadata](../../../../component/docs/more/libraries/types/component-metadata.md)
 describes commands and capabilities, while
 [Specifications](../../../../spec/docs/more/libraries/types/specifications.md)

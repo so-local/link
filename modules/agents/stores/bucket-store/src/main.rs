@@ -22,8 +22,13 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
     else {
         return Ok(Done::shown());
     };
-    link_store_contract::store::run(out, operation, store::contract(), store::answer)
+    let done = link_store_contract::store::run(out, operation, store::contract(), store::answer)?;
+    // Whoever ran it has every answer it asked for by now.
+    if operation == link_store_contract::store::Operation::Serve {
+        store::folded();
+    }
+    Ok(done)
 }
 
 #[cfg(test)]
-link_test_kit::program!(unit);
+link_test_kit::program!(system);

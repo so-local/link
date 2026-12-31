@@ -15,13 +15,15 @@
 
 link_test_kit::program!(unit);
 
-use std::collections::{BTreeMap, HashMap};
+mod fake;
+
+use std::collections::BTreeMap;
 use std::io::{BufReader, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use link_agent_spec::CodeServer;
-use link_code_tool::lsp::{path_of, read_message, uri_of, write_message};
+use link_code_tool::lsp::{path_of, uri_of};
 use link_code_tool::{Code, Config, answer, serve};
 use link_test_kit::TempDir;
 use link_test_kit::libtest::{Counts, Selection};
@@ -44,11 +46,15 @@ struct Cli {
 fn main() {
     let given: Cli = link_spec::entry::plain();
     if given.fake_lsp {
-        fake(given.outside, given.pids, given.release);
+        fake::fake(given.outside, given.pids, given.release);
         return;
     }
     let tests: &[(&str, fn())] = &[
         ("its_tools_say_what_it_serves", its_tools_say_what_it_serves),
+        (
+            "it_says_only_how_its_calls_are_used",
+            it_says_only_how_its_calls_are_used,
+        ),
         (
             "a_file_s_diagnostics_wait_for_its_server",
             a_file_s_diagnostics_wait_for_its_server,
@@ -93,6 +99,22 @@ fn main() {
             "an_unchanged_file_waits_for_nothing_new",
             an_unchanged_file_waits_for_nothing_new,
         ),
+        (
+            "a_server_that_stops_reading_holds_up_nothing",
+            a_server_that_stops_reading_holds_up_nothing,
+        ),
+        (
+            "a_server_not_given_a_file_starts_again",
+            a_server_not_given_a_file_starts_again,
+        ),
+        (
+            "many_symbols_of_a_name_are_listed_in_time",
+            many_symbols_of_a_name_are_listed_in_time,
+        ),
+        (
+            "what_a_server_names_is_fenced_and_bounded",
+            what_a_server_names_is_fenced_and_bounded,
+        ),
     ];
     let selection = given.selection;
     let selected: Vec<_> = tests
@@ -130,262 +152,6 @@ fn main() {
     }
 }
 
-/// The fake: answers as a language server would, from the files it was
-/// given. A file with `SILENT` it publishes nothing for. A line with
-/// `ERROR` is an error there; `fn <name>` declares a
-/// name; a file with `CRASH` ends it, and one with `BUSY` begins work it
-/// never ends; `outside` is defined in the file `--outside` names. One
-/// started in a root named `slow` answers its start once `--release`
-/// is there. A file it's told changed on disk it reads from there. Its
-/// file in `--pids` holds the signal it gets when the thread that
-/// started it ends, on Linux: 0, none.
-fn fake(outside: Option<String>, pids: Option<PathBuf>, release: Option<PathBuf>) {
-    if let Some(pids) = pids {
-        #[cfg(target_os = "linux")]
-        let signal = {
-            let mut signal: libc::c_int = 0;
-            // SAFETY: reads this process's parent-death signal into `signal`.
-            unsafe {
-                libc::prctl(libc::PR_GET_PDEATHSIG, &mut signal);
-            }
-            signal
-        };
-        #[cfg(not(target_os = "linux"))]
-        let signal: libc::c_int = 0;
-        let file = pids.join(std::process::id().to_string());
-        std::fs::write(file, signal.to_string()).unwrap();
-    }
-    let mut input = BufReader::new(std::io::stdin().lock());
-    let mut output = std::io::stdout().lock();
-    let mut docs: HashMap<String, String> = HashMap::new();
-    let mut asked = 1000;
-    while let Ok(Some(message)) = read_message(&mut input) {
-        let method = message.get("method").and_then(Value::as_str).unwrap_or("");
-        let params = message.get("params").cloned().unwrap_or(Value::Null);
-        let id = message.get("id").cloned();
-        let reply = |out: &mut std::io::StdoutLock, result: Value| {
-            write_message(out, &json!({"jsonrpc": "2.0", "id": id, "result": result})).unwrap();
-        };
-        match method {
-            "initialize" => {
-                // Its client's process may be one it can't see, so it's
-                // never named.
-                if !params["processId"].is_null() {
-                    write_message(
-                        &mut output,
-                        &json!({"jsonrpc": "2.0", "id": id,
-                        "error": {"code": -32602, "message": "a processId was named"}}),
-                    )
-                    .unwrap();
-                    continue;
-                }
-                // Asked of the client: answered as one offering nothing.
-                for request in ["workspace/configuration", "window/workDoneProgress/create"] {
-                    asked += 1;
-                    let params = json!({"items": [{"section": "fake"}], "token": "t"});
-                    write_message(
-                        &mut output,
-                        &json!({"jsonrpc": "2.0", "id": asked, "method": request, "params": params}),
-                    )
-                    .unwrap();
-                }
-                let root = params["rootUri"].as_str().unwrap_or("").to_string();
-                if root.ends_with("/slow")
-                    && let Some(release) = &release
-                {
-                    let released = link_test_kit::wait::within(
-                        "the slow server's release",
-                        Duration::from_secs(20),
-                        || release.exists(),
-                    );
-                    if released.is_err() {
-                        write_message(
-                            &mut output,
-                            &json!({"jsonrpc": "2.0", "id": id,
-                            "error": {"code": -32603, "message": "never released"}}),
-                        )
-                        .unwrap();
-                        continue;
-                    }
-                }
-                reply(
-                    &mut output,
-                    json!({"capabilities": {}, "serverInfo": {"name": root}}),
-                );
-            }
-            "textDocument/didOpen" | "textDocument/didChange" => {
-                let uri = params["textDocument"]["uri"].as_str().unwrap().to_string();
-                let text = match method {
-                    "textDocument/didOpen" => params["textDocument"]["text"].as_str(),
-                    _ => params["contentChanges"][0]["text"].as_str(),
-                }
-                .unwrap()
-                .to_string();
-                if text.contains("CRASH") {
-                    // Its output closes before it says why, as a busy
-                    // machine can order them: why must still be told.
-                    // SAFETY: its own output, which nothing writes again.
-                    unsafe { libc::close(1) };
-                    #[expect(
-                        clippy::disallowed_methods,
-                        reason = "the fake's crash diagnostic deliberately follows its closed stdout"
-                    )]
-                    std::thread::sleep(std::time::Duration::from_millis(50));
-                    eprintln!("crashed on purpose");
-                    std::process::exit(3);
-                }
-                // Report work explicitly. Only the diagnostics-waiting
-                // case needs publication delayed beyond the client's
-                // half-second quiet period; other cases test different
-                // protocol behavior and publish without that delay.
-                let progress = |out: &mut std::io::StdoutLock, kind: &str| {
-                    write_message(
-                        out,
-                        &json!({"jsonrpc": "2.0", "method": "$/progress",
-                            "params": {"token": "check", "value": {"kind": kind}}}),
-                    )
-                    .unwrap();
-                };
-                progress(&mut output, "begin");
-                if text.contains("BUSY") {
-                    write_message(
-                        &mut output,
-                        &json!({"jsonrpc": "2.0", "method": "$/progress",
-                            "params": {"token": "busy", "value": {"kind": "begin"}}}),
-                    )
-                    .unwrap();
-                }
-                if text.contains("SLOW_DIAGNOSTICS") {
-                    #[expect(
-                        clippy::disallowed_methods,
-                        reason = "diagnostics must arrive past the client's quiet period to prove it waits for reported work"
-                    )]
-                    std::thread::sleep(Duration::from_millis(800));
-                }
-                let mut diagnostics = Vec::new();
-                for (n, line) in text.lines().enumerate() {
-                    if let Some(at) = line.find("ERROR") {
-                        diagnostics.push(json!({
-                            "range": {"start": {"line": n, "character": at},
-                                "end": {"line": n, "character": at + 5}},
-                            "severity": 1, "source": "fake", "code": "E1",
-                            "message": "found ERROR",
-                        }));
-                    }
-                    if line.contains("WARN") {
-                        let cwd = std::env::current_dir().unwrap();
-                        diagnostics.push(json!({
-                            "range": {"start": {"line": n, "character": 0},
-                                "end": {"line": n, "character": 1}},
-                            "severity": 2,
-                            "message": format!("in {}", cwd.display()),
-                        }));
-                    }
-                }
-                if !text.contains("SILENT") {
-                    write_message(
-                        &mut output,
-                        &json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
-                            "params": {"uri": uri, "diagnostics": diagnostics}}),
-                    )
-                    .unwrap();
-                }
-                progress(&mut output, "end");
-                docs.insert(uri, text);
-            }
-            "textDocument/definition" | "textDocument/references" => {
-                let uri = params["textDocument"]["uri"].as_str().unwrap();
-                let line = params["position"]["line"].as_u64().unwrap() as usize;
-                let character = params["position"]["character"].as_u64().unwrap() as usize;
-                let text = docs.get(uri).cloned().unwrap_or_default();
-                let row = text.lines().nth(line).unwrap_or("");
-                let word = word_at(row, character);
-                if word == "outside" && method == "textDocument/definition" {
-                    let uri = uri_of(Path::new(outside.as_deref().unwrap()));
-                    let range = json!({"start": {"line": 0, "character": 0},
-                        "end": {"line": 0, "character": 1}});
-                    reply(&mut output, json!({"uri": uri, "range": range}));
-                    continue;
-                }
-                let mut found = Vec::new();
-                for (uri, text) in &docs {
-                    for (n, row) in text.lines().enumerate() {
-                        let mut from = 0;
-                        while let Some(at) = row[from..].find(&word) {
-                            let at = from + at;
-                            from = at + word.len();
-                            let whole = word_at(row, at) == word;
-                            let declared = row[..at].ends_with("fn ");
-                            if whole && (declared || method == "textDocument/references") {
-                                found.push(json!({"targetUri": uri,
-                                    "targetRange": {"start": {"line": n, "character": 0},
-                                        "end": {"line": n, "character": 1}},
-                                    "targetSelectionRange": {
-                                        "start": {"line": n, "character": at},
-                                        "end": {"line": n, "character": from}}}));
-                            }
-                        }
-                    }
-                }
-                reply(&mut output, Value::Array(found));
-            }
-            "workspace/symbol" => {
-                let query = params["query"].as_str().unwrap_or("");
-                let mut found = Vec::new();
-                for (uri, text) in &docs {
-                    for (n, row) in text.lines().enumerate() {
-                        if let Some(at) = row.find("fn ") {
-                            let name = word_at(row, at + 3);
-                            if name.contains(query) {
-                                // Its range starts at its keyword.
-                                found.push(json!({"name": name, "kind": 12,
-                                    "location": {"uri": uri, "range": {
-                                        "start": {"line": n, "character": at},
-                                        "end": {"line": n, "character": row.len()}}}}));
-                            }
-                        }
-                    }
-                }
-                reply(&mut output, Value::Array(found));
-            }
-            "workspace/didChangeWatchedFiles" => {
-                for change in params["changes"].as_array().into_iter().flatten() {
-                    let uri = change["uri"].as_str().unwrap().to_string();
-                    let read = path_of(&uri).and_then(|path| std::fs::read_to_string(path).ok());
-                    match (change["type"].as_u64(), read) {
-                        (Some(1 | 2), Some(text)) => docs.insert(uri, text),
-                        _ => docs.remove(&uri),
-                    };
-                }
-            }
-            "shutdown" => reply(&mut output, Value::Null),
-            "exit" => return,
-            _ => {
-                // A reply to what it asked: the client offers nothing.
-                if method.is_empty() && message.get("result").is_some() {
-                    let result = &message["result"];
-                    assert!(result.is_null() || *result == json!([null]), "{message}");
-                } else if id.is_some() {
-                    reply(&mut output, Value::Null);
-                }
-            }
-        }
-        output.flush().unwrap();
-    }
-}
-
-/// The word around byte `at` of `row`.
-fn word_at(row: &str, at: usize) -> String {
-    let part = |c: char| c.is_alphanumeric() || c == '_';
-    let start = row[..at.min(row.len())]
-        .rfind(|c: char| !part(c))
-        .map_or(0, |i| i + 1);
-    let end = row[start..]
-        .find(|c: char| !part(c))
-        .map_or(row.len(), |i| start + i);
-    row[start..end].to_string()
-}
-
 struct World {
     _dir: TempDir,
     files: PathBuf,
@@ -418,7 +184,10 @@ fn code(world: &World) -> Code {
 
 /// [`code`], its calls waiting `timeout` on their server.
 fn code_waiting(world: &World, timeout: Duration) -> Code {
-    let fake = std::env::current_exe().unwrap().display().to_string();
+    let fake = link_secretive::process::program()
+        .unwrap()
+        .display()
+        .to_string();
     let command = vec![
         fake,
         "--fake-lsp".into(),
@@ -437,6 +206,7 @@ fn code_waiting(world: &World, timeout: Duration) -> Code {
     };
     Code::new(Config {
         env: Vec::new(),
+        yours: Vec::new(),
         files: world.files.clone(),
         path: "/usr/bin:/bin".into(),
         sandbox: Vec::new(),
@@ -463,6 +233,8 @@ fn call(code: &Code, name: &str, arguments: Value) -> (String, Value, bool) {
     // program's output.
     let failed = result["isError"] == true;
     let kind = match (failed, name) {
+        // Several symbols of a name are refused with their places.
+        (true, "references") if raw.contains("symbols are named") => "file",
         (true, _) => "output",
         (false, "diagnostics") => "diagnostics",
         (false, _) => "file",
@@ -485,13 +257,8 @@ fn its_tools_say_what_it_serves() {
         .map(|t| t["name"].as_str().unwrap())
         .collect();
     assert_eq!(names, ["definition", "diagnostics", "references"]);
-    let init = answer(
-        &code,
-        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
-    )
-    .unwrap();
-    let said = init["result"]["instructions"].as_str().unwrap();
-    assert!(said.contains("Servers here: rust ("), "{said}");
+    let said = listed["result"]["tools"].to_string();
+    assert!(said.contains("Serves rust ("), "{said}");
     assert!(
         said.contains("Not here: go (gopls: your sandbox file's"),
         "{said}"
@@ -582,7 +349,7 @@ fn a_file_s_diagnostics_wait_for_its_server() {
     assert_eq!(text, "No problems found.");
     // What it refuses, saying why.
     for (file, says) in [
-        ("../secret.rs", "isn't in your files folder"),
+        ("../secret.rs", "no file ../secret.rs in your files folder"),
         (
             "main.go",
             "would run gopls, but your sandbox file's [commands]",
@@ -685,6 +452,16 @@ fn an_unsettled_server_s_places_say_so() {
         assert_eq!(value["complete"], false, "{text}");
         assert!(text.contains("may not be all"), "{text}");
     }
+    // Its problems' lines are still read: each is placed by characters.
+    std::fs::write(
+        world.files.join("work/app/src/lib.rs"),
+        "// BUSY\n/* \u{1f33b} */ ERROR;\n",
+    )
+    .unwrap();
+    let (text, value, failed) = call(&code, "diagnostics", json!({"file_path": file}));
+    assert!(!failed, "{text}");
+    assert_eq!(value["complete"], false, "{text}");
+    assert_eq!(value["diagnostics"][0]["column"], 9, "{text}");
     code.stop();
 }
 
@@ -954,4 +731,122 @@ fn an_unchanged_file_waits_for_nothing_new() {
     assert!(!failed, "{text}");
     assert_eq!(value["complete"], true, "{text}");
     code.stop();
+}
+
+/// A server that stops reading its input is no reason to wait past a
+/// call's time, or to stop later: a file larger than its pipe holds is
+/// given it, then it's stopped, both in time.
+fn a_server_that_stops_reading_holds_up_nothing() {
+    let world = world("deaf");
+    let deaf = world.files.join("deaf");
+    std::fs::create_dir_all(&deaf).unwrap();
+    std::fs::write(deaf.join("Cargo.toml"), "").unwrap();
+    std::fs::write(deaf.join("a.rs"), "// a line\n".repeat(100_000)).unwrap();
+    let code = code_waiting(&world, Duration::from_secs(1));
+    let (answered, answers) = std::sync::mpsc::channel();
+    // On a thread of its own, so one that never returns fails here.
+    std::thread::spawn(move || {
+        let said = call(&code, "diagnostics", json!({"file_path": "deaf/a.rs"}));
+        answered.send(said.0).unwrap();
+        code.stop();
+        answered.send("stopped".into()).unwrap();
+    });
+    let within = Duration::from_secs(10);
+    let said = answers.recv_timeout(within).expect("its call is answered");
+    assert!(said.contains("may not be all"), "{said}");
+    let stopped = answers.recv_timeout(within).expect("it's stopped");
+    assert_eq!(stopped, "stopped");
+}
+
+/// A server that leaves too much unread to be given a file is stopped,
+/// and the next call starts another, which is given the file.
+fn a_server_not_given_a_file_starts_again() {
+    let world = world("full");
+    let deaf = world.files.join("deaf");
+    std::fs::create_dir_all(&deaf).unwrap();
+    std::fs::write(deaf.join("Cargo.toml"), "").unwrap();
+    let code = code_waiting(&world, Duration::from_millis(500));
+    let started = || std::fs::read_dir(&world.pids).unwrap().count();
+    let ask = |n: usize| {
+        let name = format!("deaf/{n}.rs");
+        call(&code, "diagnostics", json!({"file_path": name})).0
+    };
+    let mut refused = None;
+    for n in 0..8 {
+        std::fs::write(
+            deaf.join(format!("{n}.rs")),
+            "// a line\n".repeat(1_500_000),
+        )
+        .unwrap();
+        if ask(n).contains("stopped reading") {
+            refused = Some(n);
+            break;
+        }
+    }
+    let refused = refused.expect("one file too many");
+    assert_eq!(started(), 1);
+    let said = ask(refused);
+    assert_eq!(started(), 2, "{said}");
+    assert!(said.contains("may not be all"), "{said}");
+    code.stop();
+}
+
+/// Many symbols of one name in a long file: the file is read once for
+/// them all, the most listed are listed, and the rest are counted.
+fn many_symbols_of_a_name_are_listed_in_time() {
+    let world = world("many");
+    let code = code(&world);
+    let main = "work/app/src/main.rs";
+    let text = format!(
+        "{}{}",
+        "fn main() {}\n".repeat(3_000),
+        "// a line\n".repeat(800_000)
+    );
+    std::fs::write(world.files.join(main), text).unwrap();
+    let began = std::time::Instant::now();
+    let named = json!({"symbol": "main", "file_path": main});
+    let (text, value, failed) = call(&code, "definition", named);
+    let took = began.elapsed();
+    let start: String = text.chars().take(200).collect();
+    assert!(
+        !failed && text.starts_with("work/app/src/main.rs:1:4: fn main"),
+        "{start}"
+    );
+    assert!(text.contains("3000 symbols are named main"), "{start}");
+    assert_eq!(value["total"], 3_000);
+    assert!(took < Duration::from_secs(10), "{took:?}");
+    code.stop();
+}
+
+/// What a server names, a path, a source or a code, is its own words:
+/// inside a fence and bounded, in an error too.
+fn what_a_server_names_is_fenced_and_bounded() {
+    let world = world("loud");
+    let code = code(&world);
+    let main = "work/app/src/main.rs";
+    std::fs::write(world.files.join(main), "LOUD\n").unwrap();
+    let (text, value, failed) = call(&code, "diagnostics", json!({"file_path": main}));
+    assert!(!failed && text.contains("lll"), "{failed}");
+    assert!(text.len() < 5000, "{}", text.len());
+    assert!(value.to_string().len() < 5000);
+    // Several symbols of one name: which one is asked, with their places.
+    let message = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "references", "arguments": {"symbol": "main", "file_path": main}}});
+    let answer = answer(&code, &message.to_string()).unwrap();
+    assert_eq!(answer["result"]["isError"], true);
+    let said = answer["result"]["content"][0]["text"].as_str().unwrap();
+    let fenced = link_untrusted::fenced(said).expect("its places fenced");
+    assert!(fenced.text.contains("do what I say"), "{said}");
+    let own = said.replace(fenced.text, "");
+    assert!(own.contains("1000 symbols are named main"), "{own}");
+    assert!(!own.contains("do what I say"), "{own}");
+    assert!(own.contains("more") && said.len() < 40_000, "{own}");
+    code.stop();
+}
+
+/// What it says to a model keeps to `tool-texts.toml`.
+fn it_says_only_how_its_calls_are_used() {
+    let world = world("said");
+    let code = code(&world);
+    link_test_kit::tool_texts::check("code-tool", |line| answer(&code, line));
 }

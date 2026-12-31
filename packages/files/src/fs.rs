@@ -16,6 +16,9 @@ pub struct Trust<'a> {
     /// The mode bits none of them may have: `0o022`, written by no one but
     /// its owner.
     pub deny_mode: u32,
+    /// The group the file must be in, by group ID; none, any. Folders on
+    /// its way are never held to it.
+    pub group: Option<u32>,
     /// Whether every folder on its way is held to the same, a folder its
     /// others write let by only with its sticky bit, as `/tmp`.
     pub ancestors: bool,
@@ -30,6 +33,7 @@ impl<'a> Trust<'a> {
         Self {
             owners,
             deny_mode: 0o022,
+            group: None,
             ancestors: true,
             no_link: true,
         }
@@ -41,6 +45,7 @@ impl<'a> Trust<'a> {
         Trust {
             owners,
             deny_mode: 0o077,
+            group: None,
             ancestors: false,
             no_link: true,
         }
@@ -79,6 +84,18 @@ pub fn checked_parent(
         "a checked parent refuses linked ancestors"
     );
     strict::parent(path, trust, false)?.context("a checked parent exists")
+}
+
+/// A handle on the folder of the control file `path`, every folder on its
+/// way checked and no link followed, to list, read and write in: `None`
+/// when it isn't made yet.
+pub fn control_folder(path: &Path) -> anyhow::Result<Option<crate::nofollow::Dir>> {
+    // SAFETY: geteuid has no failure and touches no memory.
+    let owners = [0, unsafe { libc::geteuid() }];
+    strict::parent(path, Trust::control(&owners), true)?
+        .map(|(folder, _)| folder.readable())
+        .transpose()
+        .with_context(|| format!("opening the folder of {}", path.display()))
 }
 
 /// A folder on the way to a file [`read_trusted`] refused, with why: what
@@ -186,6 +203,15 @@ pub fn read_trusted(path: &Path, trust: Trust, max: u64, what: &str) -> anyhow::
         bail!(
             "{} isn't a file written by its owners alone",
             path.display()
+        );
+    }
+    if let Some(group) = trust.group
+        && meta.gid() != group
+    {
+        bail!(
+            "{} is in group {}, not group {group}",
+            path.display(),
+            meta.gid()
         );
     }
     if meta.len() > max {
@@ -300,9 +326,81 @@ fn lock_with(file: &std::fs::File, how: libc::c_int) -> std::io::Result<()> {
     }
 }
 
+/// The bytes free for this user at `at`.
+pub fn free_bytes(at: &std::path::Path) -> anyhow::Result<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(at.as_os_str().as_bytes())?;
+    // SAFETY: all zeros is a valid statvfs, which the call below fills.
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `path` is a NUL-terminated string and `stat` a buffer
+    // statvfs fills.
+    let done = unsafe { libc::statvfs(path.as_ptr(), &mut stat) };
+    anyhow::ensure!(
+        done == 0,
+        "reading the space free at {}: {}",
+        at.display(),
+        std::io::Error::last_os_error()
+    );
+    #[allow(
+        clippy::unnecessary_cast,
+        reason = "statvfs's fields are u64 on Linux and narrower on macOS"
+    )]
+    Ok(stat.f_bavail as u64 * stat.f_frsize as u64)
+}
+
+/// Which file is at a path and when it last changed: two looks that are
+/// equal saw one file, unchanged between them. A change that puts back a
+/// file's size and times still changes it here, by its status's time.
+#[cfg(unix)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Look {
+    path: PathBuf,
+    /// Its device, number and size, then when it was written and changed.
+    file: Option<([u64; 3], [i64; 4])>,
+}
+
+#[cfg(unix)]
+impl Look {
+    /// The file at `path` now, links followed; none there, no file.
+    pub fn at(path: &Path) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            path: path.to_path_buf(),
+            file: std::fs::metadata(path).ok().map(|m| {
+                (
+                    [m.dev(), m.ino(), m.len()],
+                    [m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec()],
+                )
+            }),
+        }
+    }
+
+    /// Whether a file was there.
+    pub fn found(&self) -> bool {
+        self.file.is_some()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A file changed in place, its size and times put back, is seen as
+    /// changed; one only read is not.
+    #[cfg(unix)]
+    #[test]
+    fn a_look_sees_a_change_whose_size_and_times_are_put_back() {
+        let temp = link_test_kit::TempDir::new("look");
+        let path = temp.join("a.toml");
+        assert!(!Look::at(&path).found());
+        std::fs::write(&path, "a = 1").unwrap();
+        let before = Look::at(&path);
+        assert!(before.found());
+        std::fs::read(&path).unwrap();
+        assert_eq!(Look::at(&path), before);
+        link_test_kit::rewrite_unseen(&path, "a = 2");
+        assert_ne!(Look::at(&path), before);
+    }
 
     /// What it reads is the file's, whole, under the limit: a missing file
     /// says so, a longer one is refused, and one written by others is
@@ -361,6 +459,46 @@ mod tests {
         assert!(read_trusted(&pipe, Trust::default(), 8, "a test's").is_err());
     }
 
+    /// A file held to its group is read in it when that group may only
+    /// read it: one in another group, written by its group, or read by
+    /// others is refused, as is a link to it.
+    #[test]
+    fn a_file_held_to_its_group_is_its_groups_to_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = link_test_kit::TempDir::new("read-handed");
+        let path = temp.join("a.toml");
+        std::fs::write(&path, "x = 1\n").unwrap();
+        // SAFETY: plain getters.
+        let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+        std::os::unix::fs::chown(&path, None, Some(gid)).unwrap();
+        let owners = [0, uid];
+        let in_group = |group| Trust {
+            owners: &owners,
+            deny_mode: 0o027,
+            group: Some(group),
+            ancestors: false,
+            no_link: true,
+        };
+        let handed = in_group(gid);
+        for (mode, fine) in [(0o600, true), (0o640, true), (0o660, false), (0o644, false)] {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+            assert_eq!(
+                read_trusted(&path, handed, 8, "a test's").is_ok(),
+                fine,
+                "{mode:o}"
+            );
+        }
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let err = read_trusted(&path, in_group(gid.wrapping_add(1)), 8, "a test's").unwrap_err();
+        assert!(format!("{err:#}").contains("is in group"), "{err:#}");
+        let link = temp.join("b.toml");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert!(
+            read_trusted(&link, handed, 8, "a test's").is_err(),
+            "a link"
+        );
+    }
+
     /// A folder on the way to a control file that others write is named
     /// in the refusal, with its owner and why, typed for the caller to say.
     #[test]
@@ -394,7 +532,10 @@ mod tests {
         struct Settings {
             database: String,
         }
-        let text = "database = \"postgres://link_store:hunter2@db\"\nport = [\n";
+        let text = concat!(
+            "database = \"postgres://link_store",
+            ":hunter2@db\"\nport = [\n"
+        );
         let err = from_toml::<Settings>(text, Path::new("/run/store.toml")).unwrap_err();
         let said = format!("{err:#}");
         assert!(!said.contains("hunter2"), "{said}");

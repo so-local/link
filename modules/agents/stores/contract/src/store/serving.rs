@@ -19,14 +19,32 @@ pub const SWEEP_EVERY: Duration = Duration::from_secs(5);
 /// A driver as it's run: its program, folder and environment besides.
 type Run = (PathBuf, PathBuf, Vec<(String, String)>);
 
+/// Which build of a program its file holds: its device, inode, size and
+/// when it was changed, another once it's replaced.
+type Build = (u64, u64, u64, i64, i64);
+
+/// The build at `program`.
+fn build_of(program: &Path) -> anyhow::Result<Build> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(program)
+        .with_context(|| format!("reading the driver {}", program.display()))?;
+    Ok((
+        meta.dev(),
+        meta.ino(),
+        meta.size(),
+        meta.mtime(),
+        meta.mtime_nsec(),
+    ))
+}
+
 /// Each idle driver, by how it's run, and since when.
 type Idle = std::collections::HashMap<Run, Vec<(Server, std::time::Instant)>>;
 
 /// The drivers the store bridge keeps running, those whose contract says
 /// `serve`: each idle one by its program and folder, since when, and
-/// each program's contract, asked once.
+/// each program's contract, asked once of each build of it.
 pub(super) struct Running {
-    contracts: std::sync::Mutex<std::collections::HashMap<PathBuf, Option<Contract>>>,
+    contracts: std::sync::Mutex<std::collections::HashMap<PathBuf, (Build, Contract)>>,
     idle: std::sync::Mutex<Idle>,
     /// The longest a call may take before its driver is stopped.
     timeout: Duration,
@@ -53,34 +71,51 @@ impl Default for Running {
 impl Running {
     /// `request`, answered by `driver`: one kept running when it serves,
     /// else one run for it. A request of jobs to a driver that keeps none
-    /// is refused, the driver never run for it.
+    /// is refused, the driver never run for it, and one to a driver whose
+    /// contract can't be read is refused with why.
     pub(super) fn call(&self, driver: &Driver, request: &Request) -> anyhow::Result<Reply> {
         let contract = self.contract(driver);
-        if request.of_jobs() && !contract.as_ref().is_some_and(|c| c.jobs) {
+        let contract = match contract {
+            Err(err) if request.of_jobs() || request.of_files() => return Err(err),
+            other => other,
+        };
+        let says = |keeps: fn(&Contract) -> bool| contract.as_ref().is_ok_and(keeps);
+        if request.of_jobs() && !says(|c| c.jobs) {
             bail!(
                 "lnk-{} keeps no jobs: its contract doesn't say jobs",
                 driver.name
             );
         }
-        if request.of_files() && !contract.as_ref().is_some_and(|c| c.files) {
+        if request.of_files() && !says(|c| c.files) {
             bail!(
                 "lnk-{} keeps no files: its contract doesn't say files",
                 driver.name
             );
         }
-        self.answer(driver, contract.as_ref(), request)
+        self.answer(driver, contract, request)
     }
 
     /// `request`, answered by `driver`, whose contract is `contract`: one
     /// kept running when it serves, started again if it stopped while
-    /// idle, else one run for it ([`Driver::call_once`]).
+    /// idle, else one run for it ([`Driver::call_once`]), which every
+    /// driver answers, one whose contract can't be read too.
     pub(super) fn answer(
         &self,
         driver: &Driver,
-        contract: Option<&Contract>,
+        contract: anyhow::Result<Contract>,
         request: &Request,
     ) -> anyhow::Result<Reply> {
-        if !contract.is_some_and(|c| c.serve) {
+        let serves = contract.map(|c| c.serve).unwrap_or_else(|err| {
+            link_format::aside_failed(
+                &format!(
+                    "ask lnk-{} what it keeps, so it runs once a call",
+                    driver.name
+                ),
+                &format!("{err:#}"),
+            );
+            false
+        });
+        if !serves {
             return driver.call_once(request);
         }
         self.stop_idle();
@@ -152,7 +187,8 @@ impl Running {
         });
     }
 
-    /// Every driver idle longer than it keeps one, stopped.
+    /// Every driver idle longer than it keeps one, let go: it ends once it
+    /// has finished what it does after its answers.
     pub(super) fn stop_idle(&self) {
         let mut stopped = Vec::new();
         {
@@ -166,37 +202,94 @@ impl Running {
             }
             idle.retain(|_, kept| !kept.is_empty());
         }
-        // Stopped outside the lock: each is a kill and a wait.
+        // Let go outside the lock.
         drop(stopped);
     }
 
-    /// `driver`'s contract, none when it doesn't say one of this version:
-    /// asked once a program.
-    pub(super) fn contract(&self, driver: &Driver) -> Option<Contract> {
-        if let Some(contract) = self
+    /// `driver`'s contract, asked once of each build of its program: an
+    /// error when it can't be read, or isn't of this version, and it's
+    /// asked again the next time.
+    pub(super) fn contract(&self, driver: &Driver) -> anyhow::Result<Contract> {
+        let build = build_of(&driver.program)?;
+        if let Some((of, contract)) = self
             .contracts
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&driver.program)
+            && *of == build
         {
-            return contract.clone();
+            return Ok(contract.clone());
         }
-        let contract = driver.contract().ok();
+        let contract = driver.contract_within(self.timeout)?;
         self.contracts
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(driver.program.clone(), contract.clone());
-        contract
+            .insert(driver.program.clone(), (build, contract.clone()));
+        Ok(contract)
     }
 }
 
-/// A driver kept running: `lnk-<name> serve`, a call a line. Stopped when
-/// it's dropped.
+/// A child stopped once it has run too long, unless [`Watched::end`]
+/// comes first.
+pub(super) struct Watched {
+    done: std::sync::mpsc::Sender<()>,
+    watchdog: std::thread::JoinHandle<bool>,
+}
+
+impl Watched {
+    /// Stops `child` (its process ID, or its group's negated), which its
+    /// caller hasn't waited for, `timeout` from now.
+    pub(super) fn start(child: libc::pid_t, timeout: Duration) -> Self {
+        let (done, waiting) = std::sync::mpsc::channel::<()>();
+        let watchdog = std::thread::spawn(move || {
+            let late = matches!(
+                waiting.recv_timeout(timeout),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            );
+            if late {
+                // SAFETY: a signal to the caller's own child, or its group,
+                // the child not yet waited for.
+                unsafe { libc::kill(child, libc::SIGKILL) };
+            }
+            late
+        });
+        Self { done, watchdog }
+    }
+
+    /// It answered, or ended: whether it had to be stopped.
+    pub(super) fn end(self) -> bool {
+        // What it waits on, gone: it stops waiting.
+        drop(self.done);
+        self.watchdog.join().unwrap_or_else(|_| {
+            link_format::aside_failed("watch a driver's answer", &"its watchdog panicked");
+            false
+        })
+    }
+}
+
+/// Why a driver was stopped after `timeout`.
+pub(super) fn took_too_long(timeout: Duration) -> String {
+    let seconds = timeout.as_secs();
+    let plural = if seconds == 1 { "" } else { "s" };
+    format!("it didn't answer within {seconds} second{plural}, so it was stopped")
+}
+
+/// A driver kept running: `lnk-<name> serve`, a call a line. Dropped, one
+/// that answered every call is left to end by itself, and any other is
+/// stopped.
 struct Server {
     name: String,
-    child: std::process::Child,
-    stdin: std::process::ChildStdin,
+    /// Its process ID, and its group's.
+    id: libc::pid_t,
+    /// Each here until it's dropped.
+    child: Option<std::process::Child>,
+    stdin: Option<std::process::ChildStdin>,
+    /// Whether it has answered every call made to it.
+    answered: bool,
     stdout: std::io::BufReader<std::process::ChildStdout>,
+    /// The last of what it said on stderr, read as it comes so it never
+    /// blocks on a full pipe.
+    errors: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
 }
 
 /// Why a call to a driver kept running failed: before it was sent, or
@@ -219,68 +312,98 @@ impl Server {
         .envs(driver.env.iter().map(|(k, v)| (k, v)))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .with_context(|| format!("running lnk-{} serve", driver.name))?;
+        let errors = match child.stderr.take() {
+            Some(stderr) => link_format::keep_stderr(stderr),
+            None => std::sync::Arc::default(),
+        };
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-            let _ = child.kill();
-            let _ = child.wait();
+            link_format::Reported::reported(child.kill(), "stop a child program");
+            link_format::Reported::reported(child.wait(), "wait for a child program");
             bail!("running lnk-{} serve: no pipes", driver.name);
         };
         Ok(Self {
             name: driver.name.clone(),
-            child,
-            stdin,
+            id: child.id() as libc::pid_t,
+            child: Some(child),
+            stdin: Some(stdin),
+            answered: true,
             stdout: std::io::BufReader::new(stdout),
+            errors,
         })
     }
 
     /// `request` as a line, its reply read as one, stopped past
-    /// `timeout`.
+    /// `timeout` from its first byte written.
     fn call(&mut self, request: &Request, timeout: Duration) -> Result<Reply, Sent> {
         use std::io::{BufRead, Read, Write};
         let mut line = serde_json::to_vec(request).map_err(|err| Sent::Not(err.into()))?;
         line.push(b'\n');
-        if let Err(err) = self
-            .stdin
-            .write_all(&line)
-            .and_then(|()| self.stdin.flush())
+        self.answered = false;
+        let watched = Watched::start(-self.id, timeout);
+        let written = match &mut self.stdin {
+            Some(stdin) => stdin.write_all(&line).and_then(|()| stdin.flush()),
+            None => Err(std::io::ErrorKind::BrokenPipe.into()),
+        };
+        let mut answer = String::new();
+        let read = match &written {
+            Ok(()) => (&mut self.stdout).take(ANSWER_MAX).read_line(&mut answer),
+            Err(_) => Ok(0),
+        };
+        let stopped = watched.end();
+        if let Err(err) = written
+            && !stopped
         {
             return Err(Sent::Not(
                 anyhow::Error::new(err).context(format!("calling lnk-{} serve", self.name)),
             ));
         }
-        let pid = self.child.id();
-        let (done, waiting) = std::sync::mpsc::channel::<()>();
-        let watchdog = std::thread::spawn(move || {
-            if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = waiting.recv_timeout(timeout) {
-                // SAFETY: a signal to the child's own group, the child not
-                // yet waited for.
-                unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL) };
-            }
-        });
-        let mut answer = String::new();
-        let read = (&mut self.stdout).take(ANSWER_MAX).read_line(&mut answer);
-        let _ = done.send(());
-        let _ = watchdog.join();
-        let unanswered =
-            |why: String| Sent::Unanswered(anyhow::anyhow!("lnk-{} serve: {why}", self.name));
+        let unanswered = |why: String| {
+            let said = self.errors.lock().unwrap_or_else(|e| e.into_inner());
+            Sent::Unanswered(anyhow::anyhow!(
+                "lnk-{} serve: {why}: {}",
+                self.name,
+                String::from_utf8_lossy(&said).trim()
+            ))
+        };
         match read {
+            Ok(0) if stopped => Err(unanswered(took_too_long(timeout))),
             Err(err) => Err(unanswered(err.to_string())),
             Ok(0) => Err(unanswered("it stopped without answering".into())),
-            Ok(_) => serde_json::from_str(&answer)
-                .map_err(|_| unanswered("its answer isn't a reply".into())),
+            Ok(_) => {
+                let reply = serde_json::from_str(&answer)
+                    .map_err(|_| unanswered("its answer isn't a reply".into()))?;
+                self.answered = true;
+                Ok(reply)
+            }
         }
     }
 }
 
 impl Drop for Server {
     fn drop(&mut self) {
-        // SAFETY: a signal to the child's own group, the child not yet
-        // waited for.
-        unsafe { libc::kill(-(self.child.id() as libc::pid_t), libc::SIGKILL) };
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        // Its requests ended.
+        drop(self.stdin.take());
+        let Some(mut child) = self.child.take() else {
+            return;
+        };
+        if !self.answered {
+            // SAFETY: a signal to the child's own group, the child not yet
+            // waited for.
+            unsafe { libc::kill(-self.id, libc::SIGKILL) };
+            link_format::Reported::reported(child.kill(), "stop a child program");
+            link_format::Reported::reported(child.wait(), "wait for a child program");
+            return;
+        }
+        // What it does after its answers it finishes, this process ended or
+        // not, and it's stopped should it never end.
+        let watched = Watched::start(-self.id, ENDS_WITHIN + CALL_TIMEOUT);
+        std::thread::spawn(move || {
+            link_format::Reported::reported(child.wait(), "wait for a child program");
+            watched.end();
+        });
     }
 }
 
@@ -332,9 +455,15 @@ pub fn run(
         )?);
         Ok(())
     };
+    let dir = std::env::var_os(DIR_ENV).map(PathBuf::from);
     let mut answered = |request: Result<Request, anyhow::Error>| {
-        request
-            .and_then(&mut answer)
+        // Its folder held for the call, which outlives what asked for it.
+        let working = match &dir {
+            Some(dir) => super::working::working(dir),
+            None => Ok(None),
+        };
+        working
+            .and_then(|_working| request.and_then(&mut answer))
             .unwrap_or_else(|err| Reply::Error {
                 error: format!("{err:#}"),
             })
@@ -382,6 +511,46 @@ pub fn run(
 mod tests {
     use super::super::tests::lines;
     use super::*;
+
+    /// A call out of time stops what the driver started too: an engine
+    /// that went on would write after the bucket's lock is let go.
+    #[test]
+    fn a_call_out_of_time_stops_what_it_started() {
+        let dir = link_test_kit::TempDir::new("store-call-late");
+        let program = dir.join("lnk-late");
+        // What it starts holds its answer open until it's done.
+        let script = "#!/bin/sh\n(sleep 2; touch \"$(dirname \"$0\")/went-on\") &\nwait\n";
+        link_test_kit::write_program(&program, script).unwrap();
+        let driver = Driver::at("late", program, &dir);
+        let agent = Agent {
+            id: "aaaaaaaaaaaa".into(),
+            owner: "me@box".into(),
+        };
+        let late = driver.call_within(&Request::Threads { agent }, Duration::from_millis(100));
+        assert!(late.unwrap_err().to_string().contains("so it was stopped"));
+        assert!(!dir.join("went-on").exists());
+    }
+
+    /// A driver let go once it has answered finishes what it does after its
+    /// answers.
+    #[test]
+    fn a_driver_let_go_finishes_after_its_answers() {
+        let dir = link_test_kit::TempDir::new("store-serve-finishes");
+        let program = dir.join("lnk-finishing");
+        // Its requests ended, it waits to be let on, then says it finished.
+        let script = "#!/bin/sh\nat=$(dirname \"$0\")\nread -r call\n\
+             echo '{\"reply\":\"done\"}'\nread -r call\nn=0\n\
+             until [ -e \"$at/go\" ] || [ $n -gt 400 ]; do n=$((n+1)); sleep 0.05; done\n\
+             : > \"$at/finished\"\n";
+        link_test_kit::write_program(&program, script).unwrap();
+        let driver = Driver::at("finishing", program, &dir);
+        let within = Duration::from_secs(20);
+        let mut server = Server::start(&driver).unwrap();
+        assert!(server.call(&last_of("t"), within).is_ok());
+        drop(server);
+        std::fs::write(dir.join("go"), "").unwrap();
+        link_test_kit::wait::appears("its end", &dir.join("finished"), within);
+    }
 
     /// A driver whose contract says `serve` is kept running by the store
     /// bridge: started once for many calls, its errors still errors, and
@@ -528,6 +697,96 @@ mod tests {
         assert_eq!(lines(&dir.join("started")).len(), 3);
     }
 
+    /// A driver that stops reading is stopped past the timeout too, while
+    /// a request larger than the pipe is still being written, and one
+    /// that never says its contract is as well.
+    #[test]
+    fn a_driver_stuck_before_it_answers_is_stopped() {
+        let dir = link_test_kit::TempDir::new("store-stuck");
+        let program = |name: &str, contract: &str| {
+            let program = dir.join(name);
+            link_test_kit::write_program(
+                &program,
+                format!(
+                    "#!/bin/sh\n\
+                     echo \"$1\" >> '{}/{name}.ran'\n\
+                     case \"$1\" in\n\
+                     contract) {contract} ;;\n\
+                     *) sleep 40 ;;\n\
+                     esac\n",
+                    dir.display()
+                ),
+            )
+            .unwrap();
+            Driver::at("kept", program, &dir)
+        };
+        let running = Running {
+            timeout: Duration::from_secs(1),
+            ..Running::default()
+        };
+        let append = Request::Append {
+            agent: Agent::default(),
+            thread: "t".into(),
+            event: serde_json::json!({"seq": 1, "text": "x".repeat(1 << 20)}),
+        };
+        let unread = program("unread", "echo '{\"version\":1,\"serve\":true}'");
+        let unsaid = program("unsaid", "sleep 40");
+        let count = Request::JobCount {
+            agent: Agent::default(),
+            place: Place::Waiting,
+        };
+        for (driver, request) in [(&unread, &append), (&unsaid, &count)] {
+            let started = std::time::Instant::now();
+            let err = running.call(driver, request).unwrap_err();
+            assert!(started.elapsed() < Duration::from_secs(20), "{err:#}");
+            assert!(format!("{err:#}").contains("1 second"), "{err:#}");
+        }
+        // Asked once: a second would wait as long again.
+        assert_eq!(lines(&dir.join("unread.ran")), ["contract", "serve"]);
+    }
+
+    /// A contract that couldn't be read is asked for again, and why is
+    /// said: never taken for a driver that keeps nothing. A driver
+    /// replaced is asked for its own.
+    #[test]
+    fn a_contract_that_failed_is_asked_for_again() {
+        let dir = link_test_kit::TempDir::new("store-contract-again");
+        let program = dir.join("lnk-kept");
+        let says = |contract: &str| {
+            link_test_kit::write_program(
+                &program,
+                format!(
+                    "#!/bin/sh\n\
+                     case \"$1\" in\n\
+                     contract) {contract} ;;\n\
+                     *) echo '{{\"reply\":\"count\",\"count\":0}}' ;;\n\
+                     esac\n"
+                ),
+            )
+            .unwrap();
+        };
+        says(&format!(
+            "if mkdir '{}/asked'; then echo 'no memory left' >&2; exit 1; fi; \
+             echo '{{\"version\":1,\"jobs\":true}}'",
+            dir.display()
+        ));
+        let driver = Driver::at("kept", program.clone(), &dir);
+        let running = Running::default();
+        let count = Request::JobCount {
+            agent: Agent::default(),
+            place: Place::Waiting,
+        };
+        let err = running.call(&driver, &count).unwrap_err();
+        assert!(format!("{err:#}").contains("no memory left"), "{err:#}");
+        assert_eq!(
+            running.call(&driver, &count).unwrap(),
+            Reply::Count { count: 0 }
+        );
+        says("echo '{\"version\":1}'");
+        let err = running.call(&driver, &count).unwrap_err();
+        assert!(format!("{err:#}").contains("keeps no jobs"), "{err:#}");
+    }
+
     /// An idle driver is stopped once it's idle long enough, no call to
     /// come: by its pool's sweep.
     #[test]
@@ -600,7 +859,8 @@ mod tests {
         for pid in &started {
             let pid: i32 = pid.parse().unwrap();
             // SAFETY: a signal 0 only asks whether it's there.
-            assert_ne!(unsafe { libc::kill(pid, 0) }, 0, "{pid} still runs");
+            let gone = || unsafe { libc::kill(pid, 0) } != 0;
+            link_test_kit::wait::eventually("it to end", Duration::from_secs(10), gone);
         }
         // The next call starts one afresh.
         assert_eq!(

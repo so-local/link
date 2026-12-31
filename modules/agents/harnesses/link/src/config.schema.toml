@@ -10,5 +10,5 @@ encoding = "json"
 
 [[files]]
 location = "lnk.shared-harnesses"
-path = "*/config.json"
+path = "*/home/config.json"
 encoding = "json"

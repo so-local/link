@@ -40,6 +40,8 @@ class Maintenance:
     def import_sessions(self, sessions):
         rows = load()
         for session in sessions:
+            if any(not message.get("role") for message in session["messages"]):
+                return Result(False, [{"error": "role must be a non-empty string"}])
             if session["id"] not in rows:
                 rows[session["id"]] = session
         with open(ROWS, "w") as file:

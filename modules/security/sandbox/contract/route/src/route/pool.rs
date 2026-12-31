@@ -3,23 +3,26 @@
 //! bot's API), so a model's turn or a bot's call doesn't pay for DNS, TCP
 //! and TLS each time, and how an answer is read on one.
 //!
-//! Each is dialed as any other ([`super::dial::dial_out`]), and kept by
-//! where it goes: its host, and the upstream it left through, so no two
-//! sandboxes' ways out are mixed. One goes back to the pool only once its
-//! answer was read to its end, with nothing after it; the program's own
-//! connection still closes after each answer, as its head says.
+//! Each is dialed as any other ([`super::dial::dial_out`]), and belongs to
+//! the one caller it was opened for and the upstream it left through
+//! ([`WayOut`]), so no two callers' secrets or answers ever share one. One
+//! goes back to the pool only when its service is sure to have read its
+//! request whole ([`carries_another`]) and its answer was read to its end,
+//! with nothing after it; the program's own connection still closes after
+//! each answer, as its head says.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use super::http::{AnswerHead, RequestHead, read_answer_head};
 use anyhow::{bail, ensure};
+use link_sandbox_bridge::Identity;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// How long a connection waits in the pool, below what providers keep an
 /// idle one open.
 const IDLE_FOR: Duration = Duration::from_secs(30);
-/// The most connections kept for one host through one upstream.
+/// The most connections kept for one caller to one host.
 const MAX_IDLE: usize = 4;
 
 /// The longest line of a chunked body (a chunk's size, a trailer).
@@ -30,9 +33,55 @@ const CHUNK: usize = 64 * 1024;
 /// A connection kept: TLS to a route's host.
 pub type Kept = tokio_rustls::client::TlsStream<super::dial::Dialed>;
 
-/// Open connections, by where they go ([`Pool::key`]), newest last.
+/// Whose a call's connection is, and how it leaves: one is kept for this
+/// alone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WayOut {
+    /// The caller's user on this machine, for a bridge that serves more
+    /// than one (the keeper's), whose agents may be named alike.
+    user: Option<u32>,
+    caller: Identity,
+    /// The upstream it leaves through, as a call says it.
+    upstream: String,
+}
+
+impl WayOut {
+    /// `caller`'s, through `upstream`, of a bridge that serves one user.
+    pub fn new(caller: &Identity, upstream: &str) -> Self {
+        Self {
+            user: None,
+            caller: caller.clone(),
+            upstream: upstream.to_owned(),
+        }
+    }
+
+    /// It for the caller of user `uid`.
+    pub fn of_user(self, uid: u32) -> Self {
+        Self {
+            user: Some(uid),
+            ..self
+        }
+    }
+}
+
+/// A connection kept: whose, to which host, since when.
+struct Idle<O> {
+    way: WayOut,
+    host: String,
+    since: Instant,
+    conn: O,
+}
+
+impl<O> Idle<O> {
+    fn is(&self, way: &WayOut, host: &str) -> bool {
+        self.host == host && self.way == *way
+    }
+}
+
+/// Open connections, each its caller's to one host ([`WayOut`]), newest
+/// last.
 pub struct Pool<O> {
-    idle: Mutex<Vec<(String, Instant, O)>>,
+    idle: Mutex<Vec<Idle<O>>>,
 }
 
 impl<O: AsyncRead + Unpin> Default for Pool<O> {
@@ -48,39 +97,45 @@ impl<O: AsyncRead + Unpin> Pool<O> {
         }
     }
 
-    /// Where a connection to `host` through `upstream` goes, as the pool
-    /// keeps it.
-    pub fn key(host: &str, upstream: &str) -> String {
-        format!("{host} {upstream}")
-    }
-
-    /// An open connection kept as `key`, the newest, if one is still up.
-    pub fn take(&self, key: &str) -> Option<O> {
+    /// An open connection to `host` kept for `way`, the newest, if one is
+    /// still up.
+    pub fn take(&self, way: &WayOut, host: &str) -> Option<O> {
         let mut idle = self.idle.lock().ok()?;
-        let now = Instant::now();
-        idle.retain(|(_, since, _)| now.duration_since(*since) < IDLE_FOR);
-        while let Some(i) = idle.iter().rposition(|(k, _, _)| k == key) {
-            let (_, _, mut conn) = idle.remove(i);
-            if still_open(&mut conn) {
-                return Some(conn);
+        fresh(&mut idle);
+        while let Some(i) = idle.iter().rposition(|kept| kept.is(way, host)) {
+            let mut kept = idle.remove(i);
+            if still_open(&mut kept.conn) {
+                return Some(kept.conn);
             }
         }
         None
     }
 
-    /// Keeps `conn`, as `key`, for the next call; the oldest of the
-    /// key's goes when there are [`MAX_IDLE`].
-    pub fn put(&self, key: String, conn: O) {
+    /// Keeps `conn`, to `host`, for `way`'s next call; the oldest of its
+    /// own goes when there are [`MAX_IDLE`].
+    pub fn put(&self, way: WayOut, host: &str, conn: O) {
         let Ok(mut idle) = self.idle.lock() else {
             return;
         };
-        if idle.iter().filter(|(k, _, _)| *k == key).count() >= MAX_IDLE
-            && let Some(i) = idle.iter().position(|(k, _, _)| *k == key)
+        fresh(&mut idle);
+        if idle.iter().filter(|kept| kept.is(&way, host)).count() >= MAX_IDLE
+            && let Some(i) = idle.iter().position(|kept| kept.is(&way, host))
         {
             idle.remove(i);
         }
-        idle.push((key, Instant::now(), conn));
+        idle.push(Idle {
+            way,
+            host: host.to_owned(),
+            since: Instant::now(),
+            conn,
+        });
     }
+}
+
+/// Closes those kept as long as one is.
+fn fresh<O>(idle: &mut Vec<Idle<O>>) {
+    let now = Instant::now();
+    idle.retain(|kept| now.duration_since(kept.since) < IDLE_FOR);
 }
 
 /// Whether an idle connection is still open: nothing to read, and not
@@ -117,6 +172,21 @@ pub fn request_length(head: &[u8]) -> Option<u64> {
         }
     }
     Some(length.unwrap_or(0))
+}
+
+/// Whether a connection may carry another request after the one `head`
+/// starts: its body's length said once ([`request_length`]), and none on
+/// a method a service may give no body to. A service that answers a `GET`
+/// without reading its body takes what's left for the next request, one
+/// the program wrote.
+pub fn carries_another(head: &[u8]) -> bool {
+    let takes_a_body = RequestHead::parse(head)
+        .is_ok_and(|request| matches!(request.method, "POST" | "PUT" | "PATCH"));
+    match request_length(head) {
+        Some(0) => true,
+        Some(_) => takes_a_body,
+        None => false,
+    }
 }
 
 /// Copies exactly `length` bytes of a request's body to `origin`: `rest`
@@ -171,7 +241,9 @@ struct Head {
     for_client: Vec<u8>,
 }
 
-fn parse_head(head: &[u8]) -> anyhow::Result<Head> {
+/// `head`, an answer's to a request that's a `HEAD` when `headless`: its
+/// answer has no body, whatever length its head names.
+fn parse_head(head: &[u8], headless: bool) -> anyhow::Result<Head> {
     let answer = AnswerHead::parse(head).map_err(anyhow::Error::msg)?;
     let (status, version, code) = (answer.status, answer.version, answer.code);
     if code == 101 {
@@ -212,7 +284,7 @@ fn parse_head(head: &[u8]) -> anyhow::Result<Head> {
         for_client.push_str(header.line);
         for_client.push_str("\r\n");
     }
-    let body = if informational || code == 204 || code == 304 {
+    let body = if informational || headless || code == 204 || code == 304 {
         Body::None
     } else if chunked {
         Body::Chunked
@@ -238,15 +310,22 @@ fn parse_head(head: &[u8]) -> anyhow::Result<Head> {
     })
 }
 
-/// Reads `origin`'s answer and passes it to `client` as it comes, its head
-/// saying the connection closes after it. Whether `origin` can carry
+/// Reads `origin`'s answer to the request `asked` starts and passes it to
+/// `client` as it comes, its head saying the connection closes after it. Whether `origin` can carry
 /// another request: the answer read to its end, and nothing after it.
-/// When no answer comes, `client` gets a 502 saying so.
-pub async fn answer<O, C>(origin: &mut O, client: &mut C, host: &str) -> anyhow::Result<bool>
+/// When no answer comes, `client` gets a 502 saying so, and that `origin`
+/// may have done what a request other than a read asked. The caller gets why.
+pub async fn answer<O, C>(
+    origin: &mut O,
+    client: &mut C,
+    host: &str,
+    asked: &[u8],
+) -> anyhow::Result<bool>
 where
     O: AsyncRead + Unpin,
     C: AsyncWrite + Unpin,
 {
+    let headless = asked.starts_with(b"HEAD ");
     let mut buf = Vec::new();
     let mut first = true;
     loop {
@@ -254,7 +333,13 @@ where
             Ok(read) => read,
             Err(err) => {
                 if first {
-                    let body = format!("Link's sandbox: {host} didn't answer: {err:#}\n");
+                    let next = match asked.starts_with(b"GET ") || asked.starts_with(b"HEAD ") {
+                        true => "try again",
+                        false => {
+                            "whether it did what was asked is unknown: check before you ask again"
+                        }
+                    };
+                    let body = format!("Link's sandbox: {host} didn't answer: {next}\n");
                     let _ = client
                         .write_all(
                             format!(
@@ -270,7 +355,7 @@ where
             }
         };
         first = false;
-        let head = parse_head(&head)?;
+        let head = parse_head(&head, headless)?;
         client.write_all(&head.for_client).await?;
         if head.informational {
             buf = rest;
@@ -420,6 +505,8 @@ impl Chunks {
 mod tests {
     use super::*;
 
+    const GET: &[u8] = b"GET / HTTP/1.1\r\n\r\n";
+
     #[test]
     fn a_chunked_body_ends_where_it_says_however_it_arrives() {
         let body =
@@ -442,7 +529,7 @@ mod tests {
 
     #[test]
     fn an_answer_head_says_how_its_body_ends() {
-        let head = |h: &str| parse_head(h.as_bytes()).unwrap();
+        let head = |h: &str| parse_head(h.as_bytes(), false).unwrap();
         let got = head("HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: keep-alive\r\n\r\n");
         assert_eq!((got.body, got.keep_alive), (Body::Length(5), true));
         assert_eq!(
@@ -464,8 +551,14 @@ mod tests {
         assert!(!got.keep_alive);
         let got = head("HTTP/1.1 204 No Content\r\n\r\n");
         assert_eq!((got.body, got.keep_alive), (Body::None, true));
+        // To a `HEAD`, what its body would have been is only said.
+        for said in ["Content-Length: 5", "Transfer-Encoding: chunked"] {
+            let answer = format!("HTTP/1.1 200 OK\r\n{said}\r\n\r\n");
+            let got = parse_head(answer.as_bytes(), true).unwrap();
+            assert_eq!((got.body, got.keep_alive), (Body::None, true), "{said}");
+        }
         assert!(head("HTTP/1.1 100 Continue\r\n\r\n").informational);
-        assert!(parse_head(b"HTTP/1.1 101 Switching\r\n\r\n").is_err());
+        assert!(parse_head(b"HTTP/1.1 101 Switching\r\n\r\n", false).is_err());
     }
 
     #[test]
@@ -490,8 +583,64 @@ mod tests {
         }
     }
 
+    /// A connection is its caller's alone: another agent, another service
+    /// or owner of its agent, another user's agent named alike, another
+    /// way out and another host each open their own.
+    #[test]
+    fn a_kept_connection_is_its_callers_alone() {
+        let who = |agent: &str, service: &str, owner: &str| Identity {
+            agent: agent.into(),
+            service: service.into(),
+            owner: owner.into(),
+            teams: Vec::new(),
+        };
+        let mine = WayOut::new(&who("one", "s", "me"), "direct");
+        let pool = Pool::new();
+        let (conn, _held) = tokio::io::duplex(8);
+        pool.put(mine.clone(), "h", conn);
+        for (other, host) in [
+            (WayOut::new(&who("two", "s", "me"), "direct"), "h"),
+            (WayOut::new(&who("one", "t", "me"), "direct"), "h"),
+            (WayOut::new(&who("one", "s", "you"), "direct"), "h"),
+            (
+                WayOut::new(&who("one", "s", "me"), "http://10.0.0.1:3128"),
+                "h",
+            ),
+            (mine.clone().of_user(501), "h"),
+            (mine.clone(), "g"),
+        ] {
+            assert!(pool.take(&other, host).is_none(), "{other:?} {host}");
+        }
+        assert!(pool.take(&mine, "h").is_some());
+        let (conn, _held) = tokio::io::duplex(8);
+        pool.put(mine.clone().of_user(501), "h", conn);
+        assert!(pool.take(&mine.clone().of_user(502), "h").is_none());
+        assert!(pool.take(&mine.of_user(501), "h").is_some());
+    }
+
+    #[test]
+    fn a_connection_carries_another_once_its_request_was_surely_read() {
+        for (request, carries) in [
+            ("GET / HTTP/1.1\r\n\r\n", true),
+            ("DELETE / HTTP/1.1\r\nContent-Length: 0\r\n\r\n", true),
+            ("POST / HTTP/1.1\r\nContent-Length: 2\r\n\r\n", true),
+            ("PUT / HTTP/1.1\r\nContent-Length: 2\r\n\r\n", true),
+            ("PATCH / HTTP/1.1\r\nContent-Length: 2\r\n\r\n", true),
+            ("GET / HTTP/1.1\r\nContent-Length: 2\r\n\r\n", false),
+            ("HEAD / HTTP/1.1\r\nContent-Length: 2\r\n\r\n", false),
+            ("DELETE / HTTP/1.1\r\nContent-Length: 2\r\n\r\n", false),
+            (
+                "POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n",
+                false,
+            ),
+        ] {
+            assert_eq!(carries_another(request.as_bytes()), carries, "{request:?}");
+        }
+    }
+
     #[tokio::test]
     async fn an_answer_read_to_its_end_leaves_its_connection_for_the_next() {
+        let way = WayOut::new(&Identity::default(), "direct");
         let pool = Pool::new();
         let (mut origin, mut server) = tokio::io::duplex(64 * 1024);
         server
@@ -499,17 +648,17 @@ mod tests {
             .await
             .unwrap();
         let mut client = Vec::new();
-        assert!(answer(&mut origin, &mut client, "h").await.unwrap());
+        assert!(answer(&mut origin, &mut client, "h", GET).await.unwrap());
         let client = String::from_utf8(client).unwrap();
         assert!(client.contains("Connection: close\r\n"), "{client}");
         assert!(client.ends_with("2\r\nhi\r\n0\r\n\r\n"), "{client}");
-        pool.put("h".into(), origin);
-        let origin = pool.take("h").expect("still open");
-        assert!(pool.take("h").is_none());
+        pool.put(way.clone(), "h", origin);
+        let origin = pool.take(&way, "h").expect("still open");
+        assert!(pool.take(&way, "h").is_none());
         // Closed by the other end while it waited: never handed out.
-        pool.put("h".into(), origin);
+        pool.put(way.clone(), "h", origin);
         drop(server);
-        assert!(pool.take("h").is_none());
+        assert!(pool.take(&way, "h").is_none());
         // More than it said: not kept.
         let (mut origin, mut server) = tokio::io::duplex(64 * 1024);
         server
@@ -517,12 +666,44 @@ mod tests {
             .await
             .unwrap();
         let mut client = Vec::new();
-        assert!(!answer(&mut origin, &mut client, "h").await.unwrap());
+        assert!(!answer(&mut origin, &mut client, "h", GET).await.unwrap());
         // Nothing at all: a 502 for the program.
         let (mut origin, server) = tokio::io::duplex(64);
         drop(server);
         let mut client = Vec::new();
-        assert!(answer(&mut origin, &mut client, "h").await.is_err());
+        assert!(answer(&mut origin, &mut client, "h", GET).await.is_err());
         assert!(client.starts_with(b"HTTP/1.1 502"));
+        // It took a request to do something, so it may have done it.
+        let (mut origin, server) = tokio::io::duplex(64);
+        drop(server);
+        let mut client = Vec::new();
+        let post = b"POST / HTTP/1.1\r\n\r\n";
+        assert!(answer(&mut origin, &mut client, "h", post).await.is_err());
+        let said = String::from_utf8(client).unwrap();
+        assert!(said.contains("is unknown: check before"), "{said}");
+    }
+
+    /// A program is told that nothing answered in fixed words: how is for
+    /// the caller's log.
+    #[tokio::test]
+    async fn no_answer_is_told_in_fixed_words() {
+        struct Broken;
+        impl AsyncRead for Broken {
+            fn poll_read(
+                self: std::pin::Pin<&mut Self>,
+                _: &mut std::task::Context<'_>,
+                _: &mut tokio::io::ReadBuf<'_>,
+            ) -> std::task::Poll<std::io::Result<()>> {
+                std::task::Poll::Ready(Err(std::io::Error::other("tls: /outside/roots.pem")))
+            }
+        }
+        let mut told = Vec::new();
+        let err = answer(&mut Broken, &mut told, "h", GET).await.unwrap_err();
+        let told = String::from_utf8(told).unwrap();
+        assert!(
+            told.ends_with("Link's sandbox: h didn't answer: try again\n"),
+            "{told}"
+        );
+        assert!(format!("{err:#}").contains("/outside/roots.pem"), "{err:#}");
     }
 }

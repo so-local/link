@@ -74,12 +74,15 @@ pub fn notify_on(desktop: &[(String, String)], title: &str, text: &str) {
             .args([title.as_str(), text.as_str()]);
         command
     };
-    command
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
+    command.stdout(std::process::Stdio::null());
     // Waited for on a thread of its own: never the proxy's.
-    std::thread::spawn(move || {
-        let _ = command.status();
+    std::thread::spawn(move || match command.output() {
+        Ok(output) if output.status.success() => {}
+        Ok(output) => link_format::aside_failed(
+            "show the desktop notification",
+            &String::from_utf8_lossy(&output.stderr).trim().to_string(),
+        ),
+        Err(err) => link_format::aside_failed("show the desktop notification", &err),
     });
 }
 

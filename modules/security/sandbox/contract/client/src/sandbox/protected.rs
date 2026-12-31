@@ -57,6 +57,7 @@ fn trusted(path: &Path) -> anyhow::Result<link_files::fs::Trusted> {
         link_files::fs::Trust {
             owners: &[0, owner],
             deny_mode: 0o022,
+            group: None,
             ancestors: true,
             no_link: true,
         },

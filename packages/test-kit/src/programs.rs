@@ -29,6 +29,22 @@ pub fn write_program_with_mode(
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
 }
 
+/// `text` written over the file at `path` in place, as an editor or a
+/// restored backup may: its times are put back, and with a text as long as
+/// the old one its size is the same, so only its status's time says it
+/// changed.
+pub fn rewrite_unseen(path: &Path, text: &str) {
+    use std::io::Write;
+    let old = std::fs::metadata(path).unwrap().modified().unwrap();
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(path)
+        .unwrap();
+    file.write_all(text.as_bytes()).unwrap();
+    file.set_modified(old).unwrap();
+}
+
 /// The shell line a stand-in `lnk` answers the release's history with
 /// (`lnk --link-history`): an empty one, in the protocol version its asker
 /// states (`LNK_HISTORY_PROTOCOL`), as a release that retired nothing does.
@@ -49,6 +65,19 @@ pub fn write_core(path: &Path, script: impl AsRef<str>) -> std::io::Result<()> {
         ));
     };
     write_program(path, format!("#!/bin/sh\n{NO_HISTORY}{body}"))
+}
+
+/// Puts an upgrade in the place of `program`: it notes in `ran` the
+/// process it runs as, then goes on as `built`, the real one. Which program
+/// a guarded process runs is closed to an ordinary user, so this is how a
+/// test sees that the same process went on as the new one.
+#[cfg(unix)]
+pub fn put_upgrade(program: &Path, built: &Path, ran: &Path) -> std::io::Result<()> {
+    let new = program.with_extension("new");
+    let (built, ran) = (built.display(), ran.display());
+    let script = format!("#!/bin/sh\necho $$ >> '{ran}'\nexec '{built}' \"$@\"\n");
+    write_program(&new, script)?;
+    std::fs::rename(&new, program)
 }
 
 /// A built program at `to` as well, for a test that needs it beside its
@@ -96,7 +125,7 @@ pub fn require<'a>(program: &'a Path, by: &str) -> &'a Path {
 /// The build directory holding this test, `target/<profile>`, where
 /// `cargo test` put every program of the packages it selected.
 pub fn programs() -> PathBuf {
-    std::env::current_exe()
+    link_secretive::process::program()
         .ok()
         .and_then(|exe| Some(exe.parent()?.parent()?.to_path_buf()))
         .expect("a test program in target/<profile>/deps")

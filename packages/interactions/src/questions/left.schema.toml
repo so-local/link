@@ -1,0 +1,10 @@
+# A call given up before it asked anything.
+schema = 1
+kind = "call given up"
+current = 1
+command = "lnk agent"
+
+[[files]]
+location = "lnk.approvals"
+path = "*/left/*.json"
+encoding = "json"

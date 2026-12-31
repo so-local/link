@@ -11,21 +11,26 @@ mod linux {
     use link_test_kit::process::{ChildGroup, left_under};
     use link_test_kit::{TempDir, env, wait, write_program};
 
+    /// In the bucket, where alone what sends to it can write.
+    const PID: &str = "disk/local-link/personal/engine.pid";
+
     /// Link Drive with one file, a drive cloud for it, and a stand-in
-    /// rclone whose `copy` writes its process number to `engine.pid` and
-    /// waits: `lnk-storage push` of that file, started in a group of its
+    /// rclone whose `copy` writes its process number to [`PID`] and waits: `lnk-storage push` of that file, started in a group of its
     /// own, once its engine is sending.
     fn sending(home: &TempDir) -> ChildGroup {
         let safe = home.join(".lnk/safe/storage");
         std::fs::create_dir_all(&safe).unwrap();
         std::fs::create_dir_all(home.join("Link/Drive")).unwrap();
+        std::fs::create_dir_all(home.join("disk/local-link/personal")).unwrap();
         std::fs::write(home.join("Link/Drive/a.txt"), "a\n").unwrap();
         std::fs::write(
             safe.join("clouds.toml"),
             format!(
-                "schema = 1\n[[cloud]]\nname = \"disk\"\nkind = \"drive\"\npath = \"{0}/disk\"\n\
+                "schema = 1\n[[cloud]]\nname = \"disk\"\nkind = \"drive\"\npath = \"{}/disk\"\n\
+                 drive = \"{}\"\n\
                  [cloud.buckets.personal]\nid = \"a1b2c3d4e5f6\"\nname = \"local-link/personal\"\n",
-                home.display()
+                home.display(),
+                link_storage::drives::identify(&home.join("disk")).unwrap()
             ),
         )
         .unwrap();
@@ -37,7 +42,7 @@ mod linux {
                  *\"backend features\"*) echo '{{\"Hashes\": [\"md5\"], \"Features\": {{}}}}' ;;\n  \
                  *\" copy \"*) echo $$ > \"{pid}.tmp\"; mv \"{pid}.tmp\" \"{pid}\"; exec sleep 600 ;;\n\
                  esac\n",
-                pid = home.join("engine.pid").display()
+                pid = home.join(PID).display()
             ),
         )
         .unwrap();
@@ -54,14 +59,14 @@ mod linux {
         let push = ChildGroup::spawn(&mut command).unwrap();
         wait::appears(
             "the engine sending",
-            &home.join("engine.pid"),
+            &home.join(PID),
             Duration::from_secs(30),
         );
         push
     }
 
     fn engine(home: &TempDir) -> String {
-        std::fs::read_to_string(home.join("engine.pid"))
+        std::fs::read_to_string(home.join(PID))
             .unwrap()
             .trim()
             .to_string()

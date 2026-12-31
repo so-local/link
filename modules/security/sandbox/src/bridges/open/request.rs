@@ -57,9 +57,14 @@ pub fn request(url: &str) -> anyhow::Result<()> {
     let (head, body) = reply.split_once("\r\n\r\n").unwrap_or((&reply, ""));
     let status = head.lines().next().unwrap_or_default();
     let body = link_format::clean(body.trim());
+    // Nothing here opens it: its address, for you to open.
+    let by_hand = match body.contains(super::NO_DESKTOP) {
+        true => format!("\nOpen it yourself: {}", link_format::clean(url)),
+        false => String::new(),
+    };
     ensure!(
         status.split(' ').nth(1) == Some("200"),
-        "{}",
+        "{}{by_hand}",
         match body.is_empty() {
             true => format!(
                 "the sandbox's proxy didn't open it: {}",

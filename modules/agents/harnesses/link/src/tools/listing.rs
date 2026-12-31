@@ -2,6 +2,7 @@
 //! beside the agent's settings ([`Lists`]).
 
 use super::*;
+use link_harness_contract::harness::ToolMark;
 
 /// Each server's tools as it last listed them, by agent and server, kept
 /// between turns: a turn offers them without starting the server, and
@@ -12,7 +13,8 @@ use super::*;
 /// What each agent's servers listed is kept beside its settings too
 /// ([`Lists`]), so a new process whose server fails to list its tools
 /// offers them as the last process did, not without them, until a turn
-/// lists them again: a saved list never stands for a listing, so a tool
+/// lists them again. A saved list stands for a listing only where its host
+/// says that nothing it was made from changed ([`ToolMark`]), so a tool
 /// added since is offered once its server answers. A server that never
 /// listed its tools and failed to, with none kept, is remembered, and
 /// left out until [`RETRY_AFTER`] has passed.
@@ -23,13 +25,37 @@ use super::*;
 #[derive(Clone, Default)]
 pub struct Listed {
     listed: Arc<std::sync::Mutex<HashMap<(Agent, Server), Listing>>>,
-    /// Each agent's lists as kept, read once a process, and whether this
-    /// process listed any differently since.
-    kept: Arc<std::sync::Mutex<HashMap<Agent, (Lists, bool)>>>,
+    /// Each agent's lists as kept, read once a process.
+    kept: Arc<std::sync::Mutex<HashMap<Agent, Read>>>,
     /// Each server this process asked for its tools, whatever it answered.
     asked: Arc<std::sync::Mutex<std::collections::HashSet<(Agent, Server)>>>,
     /// Each server's start under way, for every turn that waits for it.
     starting: Arc<std::sync::Mutex<HashMap<(Agent, Server), Opening>>>,
+}
+
+/// An agent's lists as this process read them.
+struct Read {
+    lists: Lists,
+    /// Whether this process listed any differently since.
+    changed: bool,
+    marks: Vec<ToolMark>,
+}
+
+impl Read {
+    /// What `server`'s list is kept under: its host's mark of it, or,
+    /// with none, its address's SHA-256, since an address holds the
+    /// proxy's secret.
+    fn mark(&self, server: &Server) -> String {
+        let mark = self.marks.iter().find(|mark| mark.endpoint == server.url);
+        mark.map_or_else(
+            || link_digest::sha256(server.url.as_bytes()),
+            |mark| mark.digest.clone(),
+        )
+    }
+
+    fn offered(&self, server: &Server) -> Option<Offered> {
+        self.lists.offered(server, &self.mark(server))
+    }
 }
 
 /// A server's start under way: how it ended, once it has.
@@ -69,10 +95,11 @@ impl Listed {
 
     pub(super) fn put(&self, agent: &Agent, server: &Server, offered: Offered) {
         let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((lists, changed)) = kept.get_mut(agent)
-            && lists.offered(server).as_ref() != Some(&offered)
+        if let Some(read) = kept.get_mut(agent)
+            && !offered.incomplete
+            && read.offered(server).as_ref() != Some(&offered)
         {
-            *changed = true;
+            read.changed = true;
         }
         let mut listed = self.listed.lock().unwrap_or_else(|e| e.into_inner());
         listed.insert((agent.clone(), server.clone()), Listing::Offered(offered));
@@ -146,7 +173,7 @@ impl Listed {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(agent)
-            .and_then(|(lists, _)| lists.offered(server));
+            .and_then(|read| read.offered(server));
         let mut listed = self.listed.lock().unwrap_or_else(|e| e.into_inner());
         let key = (agent.clone(), server.clone());
         match kept {
@@ -166,7 +193,7 @@ impl Listed {
     /// What sums up a call of `agent`'s tool `name` (the model's name for
     /// it) in its title: the arguments its server named, in order, and
     /// its schema, which says which of them are sensitive. None while its
-    /// server is offered only as a process kept it, or names none.
+    /// server fails and is offered as a process kept it, or names none.
     pub fn summary(&self, agent: &Agent, name: &str) -> Option<(Vec<String>, Value)> {
         let listed = self.listed.lock().unwrap_or_else(|e| e.into_inner());
         listed
@@ -189,48 +216,75 @@ impl Listed {
 
     /// `agent`'s lists as kept (none: none were), whose servers are now
     /// `servers`: one of another server, or of one since moved, is never
-    /// offered, and is dropped when they're kept again. Taken once: two
-    /// turns that read them at once keep the first's.
-    pub fn read_kept(&self, agent: &Agent, lists: Option<Lists>, servers: &[Server]) {
-        let lists = lists.unwrap_or_default();
-        let stale = lists
-            .servers
-            .iter()
-            .any(|kept| !servers.iter().any(|server| kept.is_of(server)));
+    /// offered, and is dropped when they're kept again. One kept under a
+    /// mark that's whole, and still its server's, stands for a listing, so
+    /// the server isn't started for it. Taken once: two turns that read
+    /// them at once keep the first's.
+    pub fn read_kept(
+        &self,
+        agent: &Agent,
+        lists: Option<Lists>,
+        servers: &[Server],
+        marks: &[ToolMark],
+    ) {
         let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
-        kept.entry(agent.clone()).or_insert((lists, stale));
+        let std::collections::hash_map::Entry::Vacant(entry) = kept.entry(agent.clone()) else {
+            return;
+        };
+        let read = entry.insert(Read {
+            lists: lists.unwrap_or_default(),
+            changed: false,
+            marks: marks.to_vec(),
+        });
+        read.changed = read.lists.servers.iter().any(|kept| {
+            let of = |server: &Server| kept.is_of(server, &read.mark(server));
+            !servers.iter().any(of)
+        });
+        let mut listed = self.listed.lock().unwrap_or_else(|e| e.into_inner());
+        for server in servers {
+            let whole = |mark: &ToolMark| mark.whole && mark.endpoint == server.url;
+            if read.marks.iter().any(whole)
+                && let Some(offered) = read.offered(server)
+            {
+                listed
+                    .entry((agent.clone(), server.clone()))
+                    .or_insert(Listing::Offered(offered));
+            }
+        }
     }
 
     /// `agent`'s lists to keep, of `servers`, when this process listed any
     /// differently from what's kept: then they're taken as kept.
     pub fn to_keep(&self, agent: &Agent, servers: &[Server]) -> Option<Lists> {
         let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
-        let (lists, changed) = kept.get_mut(agent).filter(|(_, changed)| *changed)?;
+        let read = kept.get_mut(agent).filter(|read| read.changed)?;
         let listed = self.listed.lock().unwrap_or_else(|e| e.into_inner());
         let now = Lists {
             servers: servers
                 .iter()
-                .filter_map(
-                    |server| match listed.get(&(agent.clone(), server.clone())) {
-                        Some(Listing::Offered(offered)) => Some(List::of(server, offered)),
-                        _ => lists
-                            .servers
-                            .iter()
-                            .find(|kept| kept.is_of(server))
-                            .cloned(),
-                    },
-                )
+                .filter_map(|server| {
+                    let mark = read.mark(server);
+                    match listed.get(&(agent.clone(), server.clone())) {
+                        Some(Listing::Offered(offered)) if !offered.incomplete => {
+                            Some(List::of(server, mark, offered))
+                        }
+                        _ => {
+                            let mut kept = read.lists.servers.iter();
+                            kept.find(|kept| kept.is_of(server, &mark)).cloned()
+                        }
+                    }
+                })
                 .collect(),
         };
-        *lists = now.clone();
-        *changed = false;
+        read.lists = now.clone();
+        read.changed = false;
         Some(now)
     }
 }
 
 /// Each server's tools as a process last listed them, kept beside the
-/// agent's settings: what a new process offers of a server that fails to
-/// list its tools. Derived: when it's missing, or a server's isn't
+/// agent's settings: what a new process offers of a server that would
+/// list the same, or fails to list its tools. Derived: when it's missing, or a server's isn't
 /// there, the server's tools are only what it lists.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Lists {
@@ -242,29 +296,37 @@ pub struct Lists {
 pub struct List {
     /// The server's name.
     pub name: String,
-    /// Its address's SHA-256: an address holds the proxy's secret. A
-    /// server moved, or another of the name, isn't this one.
-    pub address: String,
+    /// What it was listed under ([`Read::mark`]): under another, it isn't
+    /// this server's any more.
+    pub mark: String,
     pub tools: Vec<KeptTool>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub instructions: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<String>,
 }
 
-/// A tool, as [`Lists`] keeps it: as offered, and its server's name.
+/// A tool, as [`Lists`] keeps it: as offered, its server's name for it,
+/// the arguments its calls are summed up by, and whether it only reads.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct KeptTool {
     pub name: String,
     pub description: String,
     pub schema: Value,
     pub own: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub summary: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reads: bool,
 }
 
 impl List {
-    fn of(server: &Server, offered: &Offered) -> Self {
+    fn of(server: &Server, mark: String, offered: &Offered) -> Self {
         Self {
             name: server.name.clone(),
-            address: link_digest::sha256(server.url.as_bytes()),
+            mark,
             instructions: offered.instructions.clone(),
+            left: offered.left.clone(),
             tools: offered
                 .tools
                 .iter()
@@ -273,22 +335,29 @@ impl List {
                     description: tool.description.clone(),
                     schema: tool.schema.clone(),
                     own: own.clone(),
+                    summary: offered
+                        .summaries
+                        .get(&tool.name)
+                        .cloned()
+                        .unwrap_or_default(),
+                    reads: offered.reads.contains(&tool.name),
                 })
                 .collect(),
         }
     }
 
-    fn is_of(&self, server: &Server) -> bool {
-        self.name == server.name && self.address == link_digest::sha256(server.url.as_bytes())
+    fn is_of(&self, server: &Server, mark: &str) -> bool {
+        self.name == server.name && self.mark == mark
     }
 }
 
 impl Lists {
-    /// What `server` offered as kept: none when it isn't kept, or isn't
-    /// what a listing of `server` could have made.
-    fn offered(&self, server: &Server) -> Option<Offered> {
-        let list = self.servers.iter().find(|list| list.is_of(server))?;
-        if list.tools.len() > TOOLS_MAX || list.instructions.len() > INSTRUCTIONS_MAX + 32 {
+    /// What `server` offered as kept under `mark`: none when it isn't
+    /// kept, or isn't what a listing of `server` could have made.
+    fn offered(&self, server: &Server, mark: &str) -> Option<Offered> {
+        let list = self.servers.iter().find(|list| list.is_of(server, mark))?;
+        let kept = || list.tools.iter();
+        if list.tools.len() > LISTED_MAX || list.instructions.len() > INSTRUCTIONS_MAX + 32 {
             return None;
         }
         list.tools
@@ -317,8 +386,17 @@ impl Lists {
                 Offered {
                     tools,
                     instructions: list.instructions.clone(),
-                    summaries: HashMap::new(),
-                    reads: Default::default(),
+                    summaries: kept()
+                        .filter(|tool| (1..=SUMMARY_MAX).contains(&tool.summary.len()))
+                        .map(|tool| (tool.name.clone(), tool.summary.clone()))
+                        .collect(),
+                    reads: kept()
+                        .filter(|tool| tool.reads)
+                        .map(|tool| tool.name.clone())
+                        .collect(),
+                    known: Default::default(),
+                    incomplete: false,
+                    left: list.left.clone(),
                 }
             })
     }
@@ -350,28 +428,33 @@ mod tests {
         let offered = Offered {
             tools: vec![tool("gh__list_issues", "list_issues")],
             instructions: "List issues before you open one.".into(),
-            ..Offered::default()
+            summaries: [("gh__list_issues".into(), vec!["state".into()])].into(),
+            reads: ["gh__list_issues".into()].into(),
+            known: Default::default(),
+            incomplete: false,
+            left: vec!["gh__huge".into()],
         };
         let lists = Lists {
-            servers: vec![List::of(&gh, &offered)],
+            servers: vec![List::of(&gh, "m".into(), &offered)],
         };
-        assert_eq!(lists.offered(&gh), Some(offered));
-        let moved = Server {
-            url: "http://127.0.0.1:2/_link/url/secret/mcp/gh".into(),
-            ..gh.clone()
-        };
-        assert_eq!(lists.offered(&moved), None);
+        let kept = lists.offered(&gh, "m").unwrap();
+        assert_eq!(kept, offered);
+        // Its calls are run and titled as after a listing.
+        assert_eq!(kept.summaries, offered.summaries);
+        assert_eq!(kept.reads, offered.reads);
+        assert_eq!(lists.offered(&gh, "another"), None);
         // A name that isn't `<server>__<its own>`.
         let lists = Lists {
             servers: vec![List::of(
                 &gh,
+                "m".into(),
                 &Offered {
                     tools: vec![tool("gh__list_issues", "delete_repo")],
                     ..Offered::default()
                 },
             )],
         };
-        assert_eq!(lists.offered(&gh), None);
+        assert_eq!(lists.offered(&gh, "m"), None);
     }
 
     /// Two agents of one process each keep their own lists: one's kept
@@ -397,10 +480,15 @@ mod tests {
         let (one, two) = (Agent::new("one").unwrap(), Agent::new("two").unwrap());
         let listed = Listed::default();
         let lists = Lists {
-            servers: vec![List::of(&gh, &offered)],
+            servers: vec![List::of(&gh, "m".into(), &offered)],
         };
-        listed.read_kept(&one, Some(lists), std::slice::from_ref(&gh));
-        listed.read_kept(&two, None, std::slice::from_ref(&gh));
+        let marks = [ToolMark {
+            endpoint: gh.url.clone(),
+            digest: "m".into(),
+            whole: false,
+        }];
+        listed.read_kept(&one, Some(lists), std::slice::from_ref(&gh), &marks);
+        listed.read_kept(&two, None, std::slice::from_ref(&gh), &marks);
         assert!(listed.read(&one) && listed.read(&two));
         assert_eq!(listed.failed(&two, &gh, true), None);
         assert!(!listed.failed_lately(&two, &gh));

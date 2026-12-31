@@ -7,12 +7,14 @@
 //! machine's.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, bail, ensure};
 use link_files::layout::map::Entry;
 
-use crate::{Location, Manifest, Owners, Roots, Selection, Thing, ThingFolders, Writer};
+use crate::{Location, Manifest, Owners, Replaced, Roots, Selection, Thing, ThingFolders, Writer};
+
+mod copies;
 
 /// What an export wrote.
 #[derive(Debug)]
@@ -20,6 +22,14 @@ pub struct Exported {
     pub path: PathBuf,
     /// Each thing and the bytes of its files.
     pub things: Vec<(Selection, u64)>,
+    /// What their owners say of what they carried.
+    pub notes: Vec<String>,
+    /// Whether one has something the archive doesn't hold, as `notes` says.
+    pub missing: bool,
+    /// Each file the archive holds, by its path in it.
+    pub files: Vec<String>,
+    /// What was left out as asked, by its path in its thing's folder.
+    pub left_out: Vec<(Selection, String)>,
 }
 
 /// Where an export of `things` goes when no file is named:
@@ -138,6 +148,31 @@ pub fn export(
     description: &str,
     deleted: Option<&str>,
 ) -> anyhow::Result<Exported> {
+    write(roots, things, owners, out, description, deleted, &[])
+}
+
+/// [`export`], each file and folder of `without` left out: a path in a
+/// thing's folder or in its files folder. One no thing holds is refused.
+pub fn export_without(
+    roots: &Roots,
+    things: &[Selection],
+    owners: &dyn Owners,
+    out: &Path,
+    description: &str,
+    without: &[PathBuf],
+) -> anyhow::Result<Exported> {
+    write(roots, things, owners, out, description, None, without)
+}
+
+fn write(
+    roots: &Roots,
+    things: &[Selection],
+    owners: &dyn Owners,
+    out: &Path,
+    description: &str,
+    deleted: Option<&str>,
+    without: &[PathBuf],
+) -> anyhow::Result<Exported> {
     ensure!(!things.is_empty(), "nothing to export");
     // Where each owner writes the files it carries in place of its own,
     // removed however the export ends.
@@ -159,6 +194,8 @@ pub fn export(
         }
     }
     let mut next = 0;
+    let mut notes = Vec::new();
+    let mut missing = false;
     while let Some(selection) = queue.get(next).cloned() {
         next += 1;
         let selection = &selection;
@@ -179,6 +216,8 @@ pub fn export(
             );
         }
         let carried = staging.ask(owner, &thing, selection)?;
+        notes.extend(carried.notes);
+        missing |= carried.missing;
         for location in &homes {
             manifest
                 .map
@@ -208,7 +247,17 @@ pub fn export(
         );
         found.push((selection.clone(), thing, homes, carried.replaced));
     }
+    let (left_out, asked) = leave_out(roots, &mut found, without)?;
+    // The folders whose entries this makes: the archive's, and each one
+    // made for it, with the one above the first of them.
+    let mut changed = Vec::new();
     if let Some(parent) = out.parent() {
+        for folder in parent.ancestors() {
+            changed.push(folder);
+            if folder.as_os_str().is_empty() || folder.is_dir() {
+                break;
+            }
+        }
         crate::reading::make_dirs(parent)?;
     }
     // Written beside it under a name of Link's own, then linked to its
@@ -222,7 +271,7 @@ pub fn export(
     }
     let beside = out.with_file_name(link_files::layout::temporary_name());
     let file = create_new(&beside)?;
-    let written = (|| -> anyhow::Result<Vec<(Selection, u64)>> {
+    let written = (|| -> anyhow::Result<Written> {
         let mut writer = Writer::new(std::io::BufWriter::new(file));
         writer.file(
             &crate::limits().manifest,
@@ -244,34 +293,217 @@ pub fn export(
             }
             sizes.push((selection.clone(), bytes));
         }
+        writer.ensure_left_out(&asked)?;
         use std::io::Write;
-        writer.finish()?.flush()?;
-        Ok(sizes)
+        let files = writer.files()[1..].to_vec();
+        let mut whole = writer.finish()?;
+        whole.flush()?;
+        // On the disk before it has its name: a deletion removes what it
+        // holds once this returns, and the machine may stop right after.
+        whole
+            .get_ref()
+            .sync_all()
+            .with_context(|| format!("saving {} to the disk", out.display()))?;
+        Ok((sizes, files))
     })();
-    let linked = written.and_then(|things| match std::fs::hard_link(&beside, out) {
-        Ok(()) => Ok(things),
+    let linked = written.and_then(|written| match std::fs::hard_link(&beside, out) {
+        Ok(()) => Ok(written),
         Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => bail!(
             "{} is there already, and an archive never overwrites a file: name another with --to",
             out.display()
         ),
         Err(err) => Err(err).with_context(|| format!("writing {}", out.display())),
     });
-    let _ = std::fs::remove_file(&beside);
-    linked.map(|things| Exported {
+    link_format::aside_unless_missing(&beside, std::fs::remove_file(&beside));
+    let (things, files) = linked?;
+    if let Err(err) = changed.into_iter().try_for_each(sync_folder) {
+        // Not one to count on: gone, so the same command can be run again.
+        link_format::aside_unless_missing(out, std::fs::remove_file(out));
+        return Err(err);
+    }
+    Ok(Exported {
         path: out.into(),
         things,
+        notes,
+        missing,
+        files,
+        left_out,
     })
+}
+
+/// Each thing with its files' bytes, and each file written.
+type Written = (Vec<(Selection, u64)>, Vec<String>);
+
+/// A thing as an export found it: its folders, where each goes, and what
+/// goes in place of its files.
+type Found = (Selection, ThingFolders, Vec<Location>, Vec<Replaced>);
+
+/// The folder of a thing's folder that holds its files.
+const FILES: &str = "home";
+
+/// Leaves each path of `without` out of the things `found`, wherever one
+/// holds it; returns each left out. A path none holds is refused: what a
+/// person thinks is left out never goes.
+fn leave_out(roots: &Roots, found: &mut [Found], without: &[PathBuf]) -> anyhow::Result<LeftOut> {
+    let mut left = Vec::new();
+    let mut asked = Vec::new();
+    for path in without {
+        let shown = path.display();
+        ensure!(
+            path.components().next().is_some()
+                && !path.components().any(|part| part == Component::ParentDir),
+            "--without {shown:?} names no file or folder of a thing's: give its path there, \
+             without '..'"
+        );
+        let held = left.len();
+        let copied = copies::of(path);
+        for (selection, thing, homes, replaced) in found.iter_mut() {
+            for ((_, folder), location) in thing.folders.iter().zip(homes) {
+                // Only its files and data: an archive without its
+                // settings imports nowhere.
+                if location.file || *folder != roots.folder(location, selection.name()) {
+                    continue;
+                }
+                let control = [roots.link.join("Safe"), roots.hidden.join("safe")];
+                if control.iter().any(|safe| folder.starts_with(safe)) {
+                    continue;
+                }
+                let targets: Vec<PathBuf> = match copied.is_empty() {
+                    false => copied
+                        .iter()
+                        .flat_map(|copied| copied.in_folder(folder, replaced))
+                        // The agent's own folder goes whole, beside them.
+                        .chain((copied.len() > 1).then(|| folder.join("agent")))
+                        .collect(),
+                    true => vec![folder.join(path), folder.join(FILES).join(path)],
+                };
+                for at in targets {
+                    let Ok(within) = at.strip_prefix(folder) else {
+                        continue;
+                    };
+                    let within: PathBuf = within.components().collect();
+                    ensure!(
+                        !within.as_os_str().is_empty(),
+                        "--without {shown} is the whole of {selection}: leave it out of \
+                         --select instead"
+                    );
+                    let on_disk = spelled(folder, &within, identity);
+                    // What its owner carries there from a store is nowhere
+                    // on the disk, and stays out all the same.
+                    let carried = replaced
+                        .iter()
+                        .any(|r| r.file.starts_with(folder.join(&within)));
+                    let Some(within) = on_disk
+                        .clone()
+                        .or_else(|| (!copied.is_empty() && carried).then(|| within.clone()))
+                    else {
+                        continue;
+                    };
+                    let at = folder.join(&within);
+                    replaced.retain(|r| !r.file.starts_with(&at));
+                    if on_disk.is_some() {
+                        asked.push(at.clone());
+                        replaced.insert(
+                            0,
+                            Replaced {
+                                file: at,
+                                with: None,
+                            },
+                        );
+                    }
+                    left.push((selection.clone(), within.display().to_string()));
+                }
+            }
+        }
+        // Chats or memory not there yet are no mistake: none goes.
+        // A chat named must be one that's there: its jobs going too says
+        // nothing of that.
+        let found_it = match copied.as_slice() {
+            [copies::Copied::Chats(Some(one))] => left[held..].iter().any(|(_, at)| {
+                Path::new(at)
+                    .file_name()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(one.as_os_str()))
+            }),
+            [] => left.len() > held,
+            named => left.len() > held || named.iter().all(copies::Copied::whole),
+        };
+        ensure!(
+            found_it,
+            "--without {shown} names nothing here: give a path as it is in the thing's folder \
+             or its files folder"
+        );
+    }
+    if !without.is_empty() {
+        for (_, thing, _, replaced) in found.iter_mut() {
+            for (_, folder) in &thing.folders {
+                for at in copies::indexes(folder, replaced) {
+                    replaced.retain(|r| !r.file.starts_with(&at));
+                    if identity(&at).is_some() {
+                        asked.push(at.clone());
+                        replaced.insert(
+                            0,
+                            Replaced {
+                                file: at,
+                                with: None,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
+    Ok((left, asked))
+}
+
+/// Each path left out: as listed, and where it is here.
+type LeftOut = (Vec<(Selection, String)>, Vec<PathBuf>);
+
+/// `path` in `folder` as the disk spells it, a name at a time, or none
+/// where nothing is. A disk may find a name whatever its case or an
+/// accent's form: the one it finds is the entry with the same `identity`.
+pub(crate) fn spelled(
+    folder: &Path,
+    path: &Path,
+    identity: impl Fn(&Path) -> Option<(u64, u64)>,
+) -> Option<PathBuf> {
+    let mut at = folder.to_path_buf();
+    for part in path.components() {
+        let names: Vec<_> = std::fs::read_dir(&at)
+            .ok()?
+            .flatten()
+            .map(|entry| entry.file_name())
+            .collect();
+        let name = match names.iter().find(|name| *name == part.as_os_str()) {
+            Some(name) => name,
+            None => {
+                let found = identity(&at.join(part))?;
+                names
+                    .iter()
+                    .find(|name| identity(&at.join(name)) == Some(found))?
+            }
+        };
+        at.push(name);
+    }
+    at.strip_prefix(folder).ok().map(Path::to_path_buf)
+}
+
+/// What the disk has at `path`: its device and inode, no link followed.
+pub(crate) fn identity(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    path.symlink_metadata()
+        .ok()
+        .map(|meta| (meta.dev(), meta.ino()))
 }
 
 /// An export's staging folder in `~/.lnk`, a folder in it for each thing
 /// whose owner carries files in place of its own: removed when
 /// dropped.
-struct Carrying {
+pub(crate) struct Carrying {
     root: PathBuf,
 }
 
 impl Carrying {
-    fn new(roots: &Roots) -> anyhow::Result<Self> {
+    pub(crate) fn new(roots: &Roots) -> anyhow::Result<Self> {
         let root = roots.staging().join(link_files::layout::temporary_name());
         crate::reading::make_dirs(&root)?;
         Ok(Self { root })
@@ -280,7 +512,7 @@ impl Carrying {
     /// What `owner` carries in place of `thing`'s own folders: each
     /// inside one of its folders, each replacement inside the folder it
     /// was given, else refused.
-    fn ask(
+    pub(crate) fn ask(
         &self,
         owner: &dyn crate::Owner,
         thing: &ThingFolders,
@@ -316,8 +548,19 @@ impl Carrying {
 
 impl Drop for Carrying {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
+        link_format::aside_unless_missing(&self.root, std::fs::remove_dir_all(&self.root));
     }
+}
+
+/// The names in `folder` as they are now, on the disk.
+fn sync_folder(folder: &Path) -> anyhow::Result<()> {
+    let folder = match folder.as_os_str().is_empty() {
+        true => Path::new("."),
+        false => folder,
+    };
+    std::fs::File::open(folder)
+        .and_then(|folder| folder.sync_all())
+        .with_context(|| format!("saving {} to the disk", folder.display()))
 }
 
 /// A new file at `path`, refusing one already there.

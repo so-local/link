@@ -36,6 +36,36 @@ run = ["sh", "-c", "git ls-files '*.sh' | xargs shellcheck"]
 programs = ["shellcheck"]
 ```
 
+### Stages Prove a Release
+
+A workspace that proves a release declares `[[green]]` steps, which
+`lnk-check green` runs on the commit checked out, refusing uncommitted
+changes. Each names its `stage`, and a stage starts only once every step
+before it passed, so what fails soonest is met first. A skipped step
+counts as not green. A step takes `env`, the variables it runs with,
+`unset`, those it runs without, and `minutes`, past which it fails, since a release's slower runner stops a
+job at a limit. A green run ends by naming what `unproven` lists, which
+only the release itself can prove.
+
+### Root Runs a Check as an Ordinary User
+
+Root writes anywhere and passes every owner check, so a test can pass as
+root and fail for everyone else, GitHub's runners included. On Linux, a
+check started as root runs again as the machine's first ordinary
+account, over the same checkout and toolchain. Their owner is shown as
+that account in a mount namespace of the check's own, so nothing on disk
+changes owner. `/tmp` is a fresh folder in `target/check/`, removed at
+the end. Where the machine can't do this, the check goes on as root and
+says why. A plain `cargo test` still runs as whoever types it.
+
+### What a Check Run Leaves
+
+The last step, `git-status`, compares `git status` before the run and
+after it. A file the run wrote that no `.gitignore` names, or a tracked
+file it changed, fails the step, listed under it. What was already
+changed before the run started never fails it, unless the run changes
+it again. Outside a git checkout the step is skipped.
+
 ### What a Check Run Saves
 
 Each step's output is in `target/check/<step>.log`, and a failed step

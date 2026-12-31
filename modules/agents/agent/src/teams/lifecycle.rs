@@ -4,10 +4,10 @@ use link_format::{Fields, Steps};
 
 pub(super) async fn run(out: &mut Out, named: String, start: bool) -> Result<Done, Report> {
     if remote::is_remote(&named) {
-        return remote::lifecycle(&named, start);
+        return remote::lifecycle(out, &named, start);
     }
     let team = team_now(&named)?;
-    let ids = by_id();
+    let ids = by_id()?;
     let mut members = Vec::new();
     for (_, member) in in_order(&team)? {
         let name = ids.get(&member.id).within(
@@ -45,11 +45,11 @@ async fn start_team(
     for agent in &members {
         agent.spec()?;
     }
-    if members.iter().any(|agent| agent.sandbox) {
-        crate::confine::sandbox_can_run()?;
+    if let Some(agent) = members.iter().find(|agent| agent.sandbox) {
+        crate::confine::sandbox_can_run(crate::confine::start_without(&agent.name))?;
     }
     crate::creating::ask_for_members(out, &members).await?;
-    let mut left_out = crate::tools::provide_team(out, &members)?;
+    let mut left_out = crate::tools::provide_team(out, &mut members)?;
     let names: Vec<String> = members.iter().map(|agent| agent.name.clone()).collect();
     let mut steps = Steps::new(members.len());
     crate::confine::gather_left_out();

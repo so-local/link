@@ -1,0 +1,16 @@
+# The most bytes each of Link's tool servers says to a model: the
+# descriptions of the calls it lists and of their arguments, filled in for
+# plain grants. Raise a number only for a fact a call can't be used
+# without.
+[tools]
+agent-context = 1100
+browser-tool = 2900
+code-tool = 1400
+desktop-tool = 1400
+file-tool = 2800
+mcp = 600
+memory-tool = 3900
+notepad-tool = 700
+run-tool = 1400
+scheduler-tool = 3500
+web-tool = 500

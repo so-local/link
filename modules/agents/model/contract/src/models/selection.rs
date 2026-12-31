@@ -1,5 +1,9 @@
-//! Model IDs are provider IDs, not display names. Facts can suggest an ID
-//! but cannot establish whether an account has access to it.
+//! Model IDs: `[router/]maker/model`, lowercase and exact. The maker
+//! trained the model (`anthropic/claude-haiku-5-5`); a router, when one
+//! is named, serves another maker's model (`openrouter/deepseek/...`,
+//! `link/...`, `local/...`). This is the one place an ID is read, and
+//! where it's sent follows from it alone. Facts can suggest an ID but
+//! cannot establish whether an account has access to it.
 
 use super::providers::Declared;
 
@@ -34,20 +38,21 @@ pub fn offered(input: &str, models: &[String]) -> Result<(), String> {
     ))
 }
 
-/// Who serves a model, as the first part of its name says.
+/// Who a request for a model goes to, as its ID says: the maker's own
+/// API, or the router its ID names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Provider {
     /// A model runtime on this machine (`local/qwen3:8b`).
     Local,
-    /// Anthropic's API (`anthropic/claude-sonnet-5-5`).
+    /// Anthropic's API (`anthropic/claude-sonnet-5-6`).
     Anthropic,
-    /// OpenAI's API (`openai/gpt-6.1-sol`).
+    /// OpenAI's API (`openai/gpt-6.2-sol`).
     OpenAi,
-    /// OpenRouter, for every other vendor (`openrouter/deepseek/deepseek-v4`).
+    /// OpenRouter, a router for many makers (`openrouter/deepseek/deepseek-v4`).
     OpenRouter,
-    /// A provider an installed module adds (`<name>/<id>`), at the address
-    /// its declaration says ([`super::providers`]): by its name, and its
-    /// title for what Link says.
+    /// A router an installed module adds (`<name>/<maker>/<model>`), at
+    /// the address its declaration says ([`super::providers`]): by its
+    /// name, and its title for what Link says.
     Declared {
         name: &'static str,
         title: &'static str,
@@ -101,12 +106,18 @@ impl Provider {
         }
     }
 
-    /// A provider a module adds, by its name and declaration.
+    /// A router a module adds, by its name and declaration.
     fn declared((name, declared): (&'static str, &'static Declared)) -> Provider {
         Provider::Declared {
             name,
             title: declared.title.as_str(),
         }
+    }
+
+    /// Whether it's a maker Link reaches directly, whose ID part after it
+    /// is the model alone.
+    fn is_maker(self) -> bool {
+        matches!(self, Provider::Anthropic | Provider::OpenAi)
     }
 }
 
@@ -114,85 +125,121 @@ impl Provider {
 /// declaration, when an installed module adds it.
 type Lookup = fn(&str) -> Option<(&'static str, &'static Declared)>;
 
-/// A model and where it's sent. Its full name starts with who serves it:
-/// `local/`, `anthropic/`, `openai/`, `openrouter/` or a provider an
-/// installed module adds. A bare name goes to
-/// a model of that name running here first, else to whoever owns it,
-/// never OpenRouter by default: `claude-...` to Anthropic and `gpt-...`
-/// (or an `o3`-like name) to OpenAI. A provider's name in other letters
-/// (`Anthropic/`) is refused, never taken as another vendor's. A bare
-/// name with no owner Link knows goes to OpenRouter, as does another
-/// vendor's (`deepseek/deepseek-v4`). A name only a module provides goes
-/// to the provider its module declares, and is refused when no installed
-/// module declares it, never sent to OpenRouter.
+/// A model and where it's sent, as its ID says: to its maker's own API
+/// (`anthropic/`, `openai/`), or to the router the ID names first
+/// (`openrouter/`, `local/`, or one an installed module adds). Nothing
+/// is inferred: an ID naming no maker, a maker Link can't reach
+/// directly, or a part in other letters is refused, naming the spelling
+/// that says where it goes. A role's name (`coding`) is read as the ID
+/// Link's roles file gives it ([`super::roles`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Route {
     pub provider: Provider,
-    /// The id its provider knows it by: `qwen3:8b`, `gpt-6.1-sol`, or
+    /// The id its provider knows it by: `qwen3:8b`, `gpt-6.2-sol`, or
     /// OpenRouter's `deepseek/deepseek-v4`.
     pub id: String,
-    /// A bare name: a model of that name running here takes it
-    /// ([`Route::here`]), else `provider`, its owner or OpenRouter.
-    pub here_first: bool,
 }
 
 impl Route {
-    /// `input`, a full name or a bare one Link can place.
+    /// `input`: a model ID, or a role's name.
     pub fn parse(input: &str) -> Result<Route, String> {
         Route::parse_with(input, super::providers::named)
+    }
+
+    /// A model entered after `provider` was selected: its native ID, a
+    /// role, or a full ID on that service. OpenRouter's native IDs may
+    /// start with a maker's name without changing the selected service.
+    pub fn on_provider(input: &str, provider: &str) -> Result<Route, String> {
+        let selected = Provider::of_saved(provider)
+            .ok_or_else(|| format!("no installed model service named {provider}"))?;
+        let input = input.trim();
+        let route = if let Some(id) = super::roles::role(input) {
+            Route::parse(id)?
+        } else if selected == Provider::OpenRouter {
+            if input
+                .split_once('/')
+                .is_some_and(|(first, _)| first == "local" || super::providers::is_provided(first))
+            {
+                return Err("choose a model served through OpenRouter".into());
+            }
+            let full = if input.starts_with("openrouter/") {
+                input.to_string()
+            } else {
+                format!("openrouter/{input}")
+            };
+            Route::parse(&full)?
+        } else if input
+            .split_once('/')
+            .is_some_and(|(first, _)| spoken().any(|known| known == first))
+        {
+            Route::parse(input)?
+        } else {
+            Route::parse(&format!("{}/{input}", selected.id()))?
+        };
+        if route.provider != selected {
+            return Err(format!(
+                "{input} changes model service; choose a model served by {}",
+                selected.id()
+            ));
+        }
+        Ok(route)
     }
 
     /// [`Route::parse`], with a name only a module provides looked up by
     /// `named`.
     fn parse_with(input: &str, named: Lookup) -> Result<Route, String> {
         let input = input.trim();
-        let route = match input.split_once('/') {
-            Some(("local", id)) => Route::new(Provider::Local, id),
-            Some(("anthropic", id)) => Route::new(Provider::Anthropic, id),
-            Some(("openai", id)) => Route::new(Provider::OpenAi, id),
-            Some((first, id)) if super::providers::is_provided(first) => match named(first) {
-                Some(declared) => Route::new(Provider::declared(declared), id),
+        let Some((first, rest)) = input.split_once('/') else {
+            return match super::roles::role(input) {
+                Some(id) => Route::parse_with(id, named),
+                None => Err(bare(input)),
+            };
+        };
+        lowercase(first, rest)?;
+        let route = match first {
+            "local" => Route::new(Provider::Local, rest),
+            "anthropic" => Route::new(Provider::Anthropic, rest),
+            "openai" => Route::new(Provider::OpenAi, rest),
+            // A router's own models keep its name (`openrouter/auto`).
+            "openrouter" if !rest.contains('/') => Route::new(Provider::OpenRouter, input),
+            "openrouter" => Route::new(Provider::OpenRouter, rest),
+            first if super::providers::is_provided(first) => match named(first) {
+                Some(declared) => Route::new(Provider::declared(declared), rest),
                 None => return Err(format!("no installed module provides {first} models")),
             },
-            // OpenRouter's own models keep its name (`openrouter/auto`).
-            Some(("openrouter", id)) if !id.contains('/') => {
-                Route::new(Provider::OpenRouter, input)
-            }
-            Some(("openrouter", id)) => Route::new(Provider::OpenRouter, id),
-            Some((first, id)) => {
-                unsaid(first, id)?;
-                Route::new(Provider::OpenRouter, input)
-            }
-            None => Route {
-                here_first: true,
-                ..Route::new(owner(input).unwrap_or(Provider::OpenRouter), input)
-            },
+            maker => return Err(unreached(maker, rest)),
         };
         if route.id.is_empty() {
-            return Err(format!("{input} names no model after its provider"));
+            return Err(format!("{input} names no model after {first}"));
         }
-        if matches!(
-            route.provider,
-            Provider::Anthropic | Provider::OpenAi | Provider::Declared { .. }
-        ) && route.id.contains('/')
-        {
-            return Err(format!(
-                "{} names its models without a slash: say openrouter/{} for OpenRouter's",
-                route.provider.title(),
-                route.id
-            ));
-        }
-        // A hosted provider's id is checked for known misspellings; a
-        // model here, or a bare name with no owner, only for its shape.
-        let hosted = match route.provider {
-            Provider::Local => false,
-            Provider::OpenRouter => !route.here_first,
-            Provider::Anthropic | Provider::OpenAi | Provider::Declared { .. } => true,
-        };
-        if hosted {
-            name(&route.id)?;
-        } else if !super::show::plain_name(&route.id) {
-            return Err("give a plain model ID".into());
+        match route.provider {
+            Provider::Local => {
+                if !super::show::plain_name(&route.id) {
+                    return Err("give a plain model ID".into());
+                }
+            }
+            provider if provider.is_maker() => {
+                if route.id.contains('/') {
+                    return Err(format!(
+                        "{} names its models without a slash: say openrouter/{} for OpenRouter's",
+                        provider.title(),
+                        route.id
+                    ));
+                }
+                name(&route.id)?;
+            }
+            // A router names a maker's model, or one of its own.
+            _ => {
+                if let Some((maker, model)) = route.id.split_once('/')
+                    && maker.bytes().any(|b| b.is_ascii_uppercase())
+                {
+                    let lower = maker.to_ascii_lowercase();
+                    return Err(format!(
+                        "{input} names {lower} in other letters: say {first}/{lower}/{model}"
+                    ));
+                }
+                name(&route.id)?;
+            }
         }
         Ok(route)
     }
@@ -206,41 +253,13 @@ impl Route {
         Route {
             provider,
             id: id.to_string(),
-            here_first: false,
         }
     }
 
-    /// It sent to the model of its name running here: a bare name's,
-    /// when one runs.
-    pub fn here(self) -> Route {
-        Route {
-            provider: Provider::Local,
-            here_first: false,
-            ..self
-        }
-    }
-
-    /// Whether a bare name has an owner Link knows: then only a model of
-    /// exactly that name here takes it, never one it merely starts.
-    pub fn owned(&self) -> bool {
-        self.here_first && self.provider != Provider::OpenRouter
-    }
-
-    /// Whether it may be served by `provider` (a saved model's: `ollama`
-    /// and `local` are both here): its own, or here for a bare name.
+    /// Whether it's served by `provider`, a saved model's (`ollama` and
+    /// `local` are both here).
     pub fn may_be(&self, provider: &str) -> bool {
-        let saved = Provider::of_saved(provider);
-        saved == Some(self.provider) || (self.here_first && saved == Some(Provider::Local))
-    }
-
-    /// Whether the name said its provider in so many words: false for a
-    /// bare name and for another vendor's, which goes through OpenRouter.
-    pub fn said(input: &str) -> bool {
-        match input.trim().split_once('/') {
-            Some(("local" | "anthropic" | "openai" | "openrouter", _)) => true,
-            Some((first, _)) => super::providers::is_provided(first),
-            None => false,
-        }
+        Provider::of_saved(provider) == Some(self.provider)
     }
 }
 
@@ -254,27 +273,7 @@ impl std::fmt::Display for Route {
     }
 }
 
-/// Refuses a first part that names a provider in other letters
-/// (`Anthropic/`), which would otherwise be taken as another vendor's,
-/// through OpenRouter: a provider is named in lowercase alone.
-fn unsaid(first: &str, id: &str) -> Result<(), String> {
-    let lower = first.to_ascii_lowercase();
-    if super::providers::is_provided(&lower) {
-        return Err(format!(
-            "{first}/{id} names {lower} in other letters: say {lower}/{id}"
-        ));
-    }
-    match PROVIDERS.iter().find(|p| p.id() == lower) {
-        Some(provider) => Err(format!(
-            "{first}/{id} names {} in other letters: say {}/{id}",
-            provider.title(),
-            provider.id()
-        )),
-        None => Ok(()),
-    }
-}
-
-/// Every provider Link includes, as a full name's first part says it.
+/// Every maker and router Link includes, as an ID's first part says it.
 const PROVIDERS: [Provider; 4] = [
     Provider::Local,
     Provider::Anthropic,
@@ -282,9 +281,78 @@ const PROVIDERS: [Provider; 4] = [
     Provider::OpenRouter,
 ];
 
-/// The first party a model's own name says it's of, as a bare name's
-/// owner: `claude-...` Anthropic's, `gpt-...`, `chatgpt-...` and
-/// `o3`-like names OpenAI's.
+/// The most letters a part may differ from a maker's or router's name
+/// and still be taken for a misspelling of it.
+const MISSPELLED: usize = 2;
+
+/// Refuses a first part in other letters than lowercase, naming the
+/// spelling: a maker or router is named in lowercase alone.
+fn lowercase(first: &str, rest: &str) -> Result<(), String> {
+    if first.bytes().any(|b| b.is_ascii_uppercase()) {
+        let lower = first.to_ascii_lowercase();
+        return Err(format!(
+            "{first}/{rest} names {lower} in other letters: say {lower}/{rest}"
+        ));
+    }
+    Ok(())
+}
+
+/// The names an ID's first part may say: Link's own, and those only a
+/// module provides.
+fn spoken() -> impl Iterator<Item = &'static str> {
+    PROVIDERS
+        .iter()
+        .map(|p| p.id())
+        .chain(super::providers::provided().iter().map(String::as_str))
+}
+
+/// Why `maker/rest` is refused: a misspelling of a name Link knows, or a
+/// maker Link can't reach directly, naming the routers that serve it.
+fn unreached(maker: &str, rest: &str) -> String {
+    if let Some(meant) = spoken().find(|known| distance(known, maker) <= MISSPELLED) {
+        return format!(
+            "{maker}/{rest} is not a maker or router Link knows: did you mean {meant}/{rest}?"
+        );
+    }
+    let routers: Vec<String> = std::iter::once("openrouter")
+        .chain(super::providers::provided().iter().map(String::as_str))
+        .map(|router| format!("{router}/{maker}/{rest}"))
+        .collect();
+    format!(
+        "Link doesn't reach {maker} directly: say {}",
+        routers.join(" or ")
+    )
+}
+
+/// Why a name with no maker is refused: its maker's spelling where its
+/// name says it, else the two places it could be.
+fn bare(name: &str) -> String {
+    match owner(name) {
+        Some(maker) => format!("{name} names no maker: say {}/{name}", maker.id()),
+        None => format!(
+            "{name} is not a role and names no maker: say local/{name} for a model here, or <maker>/{name}"
+        ),
+    }
+}
+
+/// How many letters to change, add or remove to make `a` into `b`.
+fn distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.chars().enumerate() {
+        let mut last = row[0];
+        row[0] = i + 1;
+        for (j, y) in b.iter().enumerate() {
+            let here = row[j + 1];
+            row[j + 1] = (last + usize::from(x != *y)).min(row[j] + 1).min(here + 1);
+            last = here;
+        }
+    }
+    row[b.len()]
+}
+
+/// The maker a model's own name says it's of: `claude-...` Anthropic's,
+/// `gpt-...`, `chatgpt-...` and `o3`-like names OpenAI's.
 pub fn owner(name: &str) -> Option<Provider> {
     let name = name.to_ascii_lowercase();
     let o_series = name.strip_prefix('o').is_some_and(|rest| {
@@ -307,308 +375,4 @@ pub fn routed(input: &str) -> Result<String, String> {
 }
 
 #[cfg(test)]
-mod tests {
-    #[test]
-    fn provider_ids_are_exact_and_not_limited_to_shipped_facts() {
-        assert!(
-            super::name("claude-haiku-5.5")
-                .unwrap_err()
-                .contains("claude-haiku-5-5")
-        );
-        assert!(super::name("anthropic/claude-haiku-5.5").is_ok());
-        assert!(super::offered("future-model", &["future-model".into()]).is_ok());
-        assert!(super::offered("future-model-typo", &["future-model".into()]).is_err());
-        assert!(super::name("../secret").is_err());
-    }
-
-    use super::{Provider, Route};
-
-    fn route(input: &str) -> (Provider, String, String) {
-        let r = Route::parse_with(input, example).unwrap();
-        (r.provider, r.id.clone(), r.to_string())
-    }
-
-    /// A provider a module adds, as a fixture declares it under the name
-    /// only a module provides.
-    fn example(name: &str) -> Option<(&'static str, &'static super::Declared)> {
-        static EXAMPLE: std::sync::LazyLock<super::Declared> =
-            std::sync::LazyLock::new(|| super::Declared {
-                title: "Example Models".into(),
-                base_url: "https://models.gw.example/v1".into(),
-                speaks: "openai".into(),
-                key_prefix: "ex_key_".into(),
-            });
-        (name == "link").then(|| ("link", &*EXAMPLE))
-    }
-
-    const EXAMPLE: Provider = Provider::Declared {
-        name: "link",
-        title: "Example Models",
-    };
-
-    /// A provider a module adds is said by its name, never by a bare one;
-    /// with no installed module adding it, a model named by it is refused
-    /// by name, never sent to OpenRouter.
-    #[test]
-    fn a_provided_name_goes_to_its_module_or_is_refused() {
-        assert_eq!(
-            route("link/auto"),
-            (EXAMPLE, "auto".into(), "link/auto".into())
-        );
-        assert!(Route::said("link/auto"));
-        assert_eq!(EXAMPLE.title(), "Example Models");
-        assert!(Route::parse_with("link/some/thing", example).is_err());
-        assert_ne!(
-            Route::parse_with("auto", example).unwrap().provider,
-            EXAMPLE
-        );
-        assert_eq!(
-            Route::parse_with("link/auto", |_| None).unwrap_err(),
-            "no installed module provides link models"
-        );
-    }
-
-    #[test]
-    fn a_full_name_says_who_serves_it() {
-        assert_eq!(
-            route("local/qwen3:8b"),
-            (Provider::Local, "qwen3:8b".into(), "local/qwen3:8b".into())
-        );
-        assert_eq!(
-            route("local/hf.co/org/model:q4"),
-            (
-                Provider::Local,
-                "hf.co/org/model:q4".into(),
-                "local/hf.co/org/model:q4".into()
-            )
-        );
-        assert_eq!(
-            route("anthropic/claude-sonnet-5-5"),
-            (
-                Provider::Anthropic,
-                "claude-sonnet-5-5".into(),
-                "anthropic/claude-sonnet-5-5".into()
-            )
-        );
-        assert_eq!(
-            route("openai/gpt-6.1-sol"),
-            (
-                Provider::OpenAi,
-                "gpt-6.1-sol".into(),
-                "openai/gpt-6.1-sol".into()
-            )
-        );
-        assert_eq!(
-            route("openrouter/anthropic/claude-haiku-5.5"),
-            (
-                Provider::OpenRouter,
-                "anthropic/claude-haiku-5.5".into(),
-                "openrouter/anthropic/claude-haiku-5.5".into()
-            )
-        );
-        assert_eq!(
-            route("openrouter/auto"),
-            (
-                Provider::OpenRouter,
-                "openrouter/auto".into(),
-                "openrouter/auto".into()
-            )
-        );
-    }
-
-    #[test]
-    fn a_bare_name_goes_here_then_to_its_owner_then_openrouter() {
-        assert_eq!(route("claude-sonnet-5-5").2, "anthropic/claude-sonnet-5-5");
-        assert_eq!(route("gpt-6.1-sol").2, "openai/gpt-6.1-sol");
-        assert_eq!(route("o4-mini").2, "openai/o4-mini");
-        // Every bare name looks here first.
-        let gpt = Route::parse("gpt-oss:20b").unwrap();
-        assert!(gpt.here_first && gpt.owned());
-        assert!(gpt.may_be("ollama") && gpt.may_be("openai") && !gpt.may_be("openrouter"));
-        assert_eq!(gpt.clone().here().to_string(), "local/gpt-oss:20b");
-        // No owner Link knows: here, else OpenRouter.
-        let qwen = Route::parse("qwen3:8b").unwrap();
-        assert!(qwen.here_first && !qwen.owned());
-        assert_eq!(qwen.to_string(), "openrouter/qwen3:8b");
-        assert!(qwen.may_be("ollama") && qwen.may_be("openrouter") && !qwen.may_be("openai"));
-        // Said in so many words, it goes where it says.
-        assert!(!Route::parse("openai/gpt-6.1-sol").unwrap().may_be("ollama"));
-        assert!(
-            !Route::parse("openrouter/qwen3:8b")
-                .unwrap()
-                .may_be("ollama")
-        );
-        assert!(!Route::parse("local/qwen3:8b").unwrap().may_be("openrouter"));
-        // A misspelling of an owner's model is still refused.
-        assert!(Route::parse("claude-haiku-5.5").is_err());
-        assert!(!Route::said("claude-sonnet-5-5"));
-        assert!(Route::said("anthropic/claude-sonnet-5-5"));
-    }
-
-    #[test]
-    fn another_vendor_goes_through_openrouter() {
-        assert_eq!(
-            route("deepseek/deepseek-v4"),
-            (
-                Provider::OpenRouter,
-                "deepseek/deepseek-v4".into(),
-                "openrouter/deepseek/deepseek-v4".into()
-            )
-        );
-        assert!(!Route::said("deepseek/deepseek-v4"));
-    }
-
-    #[test]
-    fn a_direct_provider_never_takes_a_routers_name() {
-        assert!(
-            Route::parse("anthropic/claude-haiku-5.5")
-                .unwrap_err()
-                .contains("claude-haiku-5-5")
-        );
-        assert!(
-            Route::parse("openai/openai/gpt-6-luna")
-                .unwrap_err()
-                .contains("openrouter/openai/gpt-6-luna")
-        );
-        assert!(Route::parse("local/").is_err());
-        assert!(Route::parse("local/../secret").is_err());
-        assert!(Route::parse("").is_err());
-        assert!(Route::parse("../secret").is_err());
-    }
-
-    /// Every way a name can say its provider: a first party's prefix, its
-    /// model through OpenRouter, a provider a module adds, this machine,
-    /// and a bare name to its owner.
-    #[test]
-    fn each_prefix_goes_to_the_provider_it_names() {
-        for (input, provider, id, full) in [
-            (
-                "anthropic/claude-sonnet-5-5",
-                Provider::Anthropic,
-                "claude-sonnet-5-5",
-                "anthropic/claude-sonnet-5-5",
-            ),
-            (
-                "openai/gpt-6-luna",
-                Provider::OpenAi,
-                "gpt-6-luna",
-                "openai/gpt-6-luna",
-            ),
-            (
-                "claude-haiku-5-5",
-                Provider::Anthropic,
-                "claude-haiku-5-5",
-                "anthropic/claude-haiku-5-5",
-            ),
-            (
-                "gpt-6-luna",
-                Provider::OpenAi,
-                "gpt-6-luna",
-                "openai/gpt-6-luna",
-            ),
-            ("o4-mini", Provider::OpenAi, "o4-mini", "openai/o4-mini"),
-            (
-                "openrouter/anthropic/claude-haiku-5.5",
-                Provider::OpenRouter,
-                "anthropic/claude-haiku-5.5",
-                "openrouter/anthropic/claude-haiku-5.5",
-            ),
-            (
-                "openrouter/openai/gpt-6-luna",
-                Provider::OpenRouter,
-                "openai/gpt-6-luna",
-                "openrouter/openai/gpt-6-luna",
-            ),
-            (
-                "openrouter/auto",
-                Provider::OpenRouter,
-                "openrouter/auto",
-                "openrouter/auto",
-            ),
-            ("link/auto", EXAMPLE, "auto", "link/auto"),
-            (
-                "local/qwen3:8b",
-                Provider::Local,
-                "qwen3:8b",
-                "local/qwen3:8b",
-            ),
-        ] {
-            assert_eq!(route(input), (provider, id.into(), full.into()), "{input}");
-        }
-    }
-
-    /// A provider's name in other letters is refused naming what to say:
-    /// never taken as another vendor's, through OpenRouter.
-    #[test]
-    fn a_provider_misspelled_is_refused_never_sent_to_openrouter() {
-        for (input, says) in [
-            (
-                "Anthropic/claude-haiku-5-5",
-                "say anthropic/claude-haiku-5-5",
-            ),
-            (
-                "ANTHROPIC/claude-haiku-5-5",
-                "say anthropic/claude-haiku-5-5",
-            ),
-            ("OpenAI/gpt-6-luna", "say openai/gpt-6-luna"),
-            ("OpenRouter/auto", "say openrouter/auto"),
-            ("Local/qwen3:8b", "say local/qwen3:8b"),
-            ("Link/auto", "say link/auto"),
-        ] {
-            let refused = Route::parse(input).unwrap_err();
-            assert!(refused.contains(says), "{input}: {refused}");
-        }
-    }
-
-    /// Whatever its letters, a name whose first part says Anthropic or
-    /// OpenAI never reaches OpenRouter; nor does a bare name of theirs.
-    #[test]
-    fn no_first_party_name_reaches_openrouter_unasked() {
-        fn casings(word: &str) -> Vec<String> {
-            let letters: Vec<char> = word.chars().collect();
-            (0..1u32 << letters.len())
-                .map(|mask| {
-                    letters
-                        .iter()
-                        .enumerate()
-                        .map(|(i, c)| match mask >> i & 1 {
-                            1 => c.to_ascii_uppercase(),
-                            _ => *c,
-                        })
-                        .collect()
-                })
-                .collect()
-        }
-        let mut firsts = Vec::new();
-        for word in ["anthropic", "openai"] {
-            firsts.extend(casings(word));
-        }
-        for first in &firsts {
-            for model in ["claude-sonnet-5-5", "gpt-6-luna", "x"] {
-                let input = format!("{first}/{model}");
-                if let Ok(route) = Route::parse(&input) {
-                    assert_ne!(route.provider, Provider::OpenRouter, "{input}");
-                }
-            }
-        }
-        for bare in casings("claude-x").into_iter().chain(casings("gpt-x")) {
-            let route = Route::parse(&bare).unwrap();
-            assert_ne!(route.provider, Provider::OpenRouter, "{bare}");
-        }
-    }
-
-    #[test]
-    fn a_saved_model_reads_back_as_its_route() {
-        assert_eq!(
-            Route::of_saved("ollama", "qwen3:8b").unwrap().to_string(),
-            "local/qwen3:8b"
-        );
-        assert_eq!(
-            Route::of_saved("openrouter", "anthropic/claude-haiku-5.5")
-                .unwrap()
-                .to_string(),
-            "openrouter/anthropic/claude-haiku-5.5"
-        );
-        assert_eq!(Route::of_saved("elsewhere", "x"), None);
-    }
-}
+mod tests;

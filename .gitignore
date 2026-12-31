@@ -1,8 +1,18 @@
 /target/
 **/node_modules/
 .DS_Store
+._*
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+**/.claude/settings.local.json
+CLAUDE.local.md
+# Turborepo's cache, which the website's turbo writes at the repository's
+# root when it runs from a git worktree.
+/.turbo/
 __pycache__/
-debug
 target
 **/*.rs.bk
 *.pdb

@@ -1,0 +1,28 @@
+name = "memory-scale-links"
+cutoff = 5
+minimum_first = 0
+minimum_evidence = 0
+
+[[documents]]
+path = "memory/scale-links/source.md"
+modified = "2026-06-01"
+text = "# Scale link source\n\nSee the [reference notes](reference.md) for the measurement appendix.\n"
+
+[[documents]]
+path = "memory/scale-links/reference.md"
+modified = "2026-06-01"
+text = "# Scale reference notes\n\nMeasurement appendix for the memory scale run.\n"
+
+[[questions]]
+id = "scale-reference"
+query = "scale reference notes"
+category = "linked-source"
+split = "regression"
+[[questions.judgments]]
+path = "memory/scale-links/reference.md"
+grade = 3
+evidence = "Measurement appendix"
+[[questions.judgments]]
+path = "memory/scale-links/source.md"
+grade = 1
+evidence = "reference notes"

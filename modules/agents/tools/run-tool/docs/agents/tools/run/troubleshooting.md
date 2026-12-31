@@ -16,7 +16,10 @@ no `run` call: every command runs in the shell.
 ## A program in a command is refused
 
 The program isn't in its sandbox file's `[commands]`, so the sandbox
-refuses to run it though the shell may run. Add it there, then
+refuses to run it though the shell may run. The agent's answer names the
+command that grants a toolchain when the command printed that a program
+was refused or not found. Any program can print that, so
+check what your agent wanted to run before you grant it. Add it there, then
 [`lnk agent start --sandbox`](../../../../../../agent/docs/agents/README.md#start-your-agent) your file.
 
 ## A command can't reach a host
@@ -44,7 +47,18 @@ background_timeout` says.
 Four run at once by default. Wait for one to end, stop one, or raise
 `[tool.run] background`.
 
+## "Its output wasn't all kept"
+
+The command ran on to its end, but its output file could no longer be
+written, such as when the file was removed or the disk was full. The
+message says why. Free some space if the disk is full, then run the
+command again if you need what it printed.
+
 ## A background command was "lost"
 
-Your agent or your computer stopped or restarted while it ran: ask your
-agent to start it again.
+Usually your agent or your computer stopped or restarted while it ran:
+ask your agent to start it again. "How it ended couldn't be saved" means
+it was asked to stop and has, but its record couldn't be written, such as
+on a full disk. Free some space before you start it again. "Its folder was
+gone too long" means the agent's folder was missing for five minutes, such
+as on a network drive that didn't come back.

@@ -20,9 +20,8 @@ you ask.
 ## What Vibe Coder Comes With
 
 Vibe Coder runs on Link Harness, stays awake for the next task, and thinks
-at medium effort, with 40 rounds and 80 tool calls a turn and up to 10
-minutes a call. Its model is `claude-sonnet-5-5` on Anthropic, the
-current Sonnet, since a change spans many files. Its persona is a
+at medium effort, with up to 10
+minutes a call. It recommends a medium intelligence model, since a change spans many files. Its persona is a
 careful senior engineer.
 
 - **Tools:** run for builds, tests, and Git, file for edits, scheduler, code for language servers, and Link MCP for Link's manual.
@@ -39,6 +38,8 @@ To bring it in from its archive file instead, download it and import it.
 Import checks the whole
 archive, asks whether to keep the name `vibe-coder`, and places the agent in
 `~/Link/Agents/vibe-coder/`, with its settings in `~/Link/Safe/Agents/vibe-coder/`.
+An import leaves Link MCP off, since a file can come from anyone, and
+`lnk agent tool add mcp --agent vibe-coder` adds it.
 Nothing is installed, connected, or started until you say so.
 
 ```sh
@@ -55,7 +56,7 @@ lnk archive export --from agents/readymade/vibe-coder
 ## Start Vibe Coder and Chat
 
 Start Vibe Coder from your repository's folder: `--run.files .` makes that
-folder its files folder. The first start asks for your Anthropic API key. Then
+folder its files folder. The first start asks for your model service, then its model and any missing API key. Then
 ask for one change, such as
 `Fix the failing date parsing test and commit the fix`.
 

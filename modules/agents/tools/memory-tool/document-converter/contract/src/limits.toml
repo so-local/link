@@ -3,7 +3,8 @@
 
 # The largest document read, in bytes: a long report, scanned pages
 # aside.
-document-max-bytes = 33554432
+document-max-bytes = 134217728
 
-# The most text kept of one, in bytes: the rest isn't indexed.
-text-max-bytes = 2097152
+# The most text kept of one, in bytes, as much as a text file indexed:
+# the rest isn't indexed, and the text says so.
+text-max-bytes = 16777216

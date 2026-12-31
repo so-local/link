@@ -27,7 +27,7 @@ import {
   type Language,
   type Card,
 } from "./docs";
-import { action, alone, body, headline, section } from "./card";
+import { alone, body, headline, pill, section, shape } from "./card";
 import Markdown from "./markdown";
 import Nav from "./nav";
 
@@ -47,7 +47,7 @@ async function load(params: PageProps<"/[lang]/[[...path]]">["params"]) {
 export async function generateMetadata({ params }: PageProps<"/[lang]/[[...path]]">): Promise<Metadata> {
   const { lang, path, found } = await load(params);
   const s = site(lang);
-  // The home page is shared by the site's name and its headline; another
+  // The home page is shared by the site's name; another
   // page by its own title. A page's own image is its card, else the site's.
   const shared = path.length ? found.title : shareTitle(lang);
   const image = found.image ? { url: found.image, alt: found.title } : { url: shareImage(lang), width: 1200, height: 630, alt: shared };
@@ -57,8 +57,11 @@ export async function generateMetadata({ params }: PageProps<"/[lang]/[[...path]
     openGraph: { title: shared, description: found.description, url: found.url, siteName: s.name, type: "website", locale: locale(lang), images: [image] },
     twitter: { card: "summary_large_image", title: shared, description: found.description, images: [image.url] },
   };
-  // The home page's tab says what it's shared as.
-  if (!path.length) return { title: { absolute: shared }, ...each };
+  // Keep the headline in the home page's browser tab.
+  if (!path.length) {
+    const title = found.hook ? `${s.name} — ${found.hook}` : s.name;
+    return { title: { absolute: title }, ...each };
+  }
   // A section is called by its name and its hook, which says where it is
   // and sells it: "Exit: Home address, anywhere".
   const title = found.hook && found.hook !== found.title ? `${found.title}: ${found.hook}` : fullTitle(lang, found.url, found.title);
@@ -117,7 +120,7 @@ export default async function Page({ params, rendering = {} }: PageProps<"/[lang
   // The pages before and after it in its tab, each a card on one line,
   // as wide as its words: the previous on the left, the next on the right.
   const { previous, next } = neighbors(lang, found.url);
-  const step = `${action} gap-2`;
+  const step = `${shape} ${pill}`;
   const steps = (previous || next) && (
     <nav key="steps" aria-label={word(s, "Previous and Next")} className="flex flex-wrap justify-between gap-4">
       {previous && (

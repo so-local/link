@@ -92,7 +92,21 @@ fn parse(format: Format, bytes: &[u8]) -> Result<String> {
     }?;
     let text = text.trim();
     ensure!(!text.is_empty(), "it holds no text (a scan has none)");
-    Ok(text[..text.floor_char_boundary(limits().text_max_bytes)].to_string())
+    Ok(kept(text, limits().text_max_bytes))
+}
+
+/// `text` within `most` bytes. One cut says so first, where whoever reads
+/// it sees it.
+fn kept(text: &str, most: usize) -> String {
+    if text.len() <= most {
+        return text.to_string();
+    }
+    let note = format!(
+        "[Cut: only the first {} MiB of this document's text is kept.]\n",
+        most >> 20
+    );
+    let room = most.saturating_sub(note.len());
+    format!("{note}{}", &text[..text.floor_char_boundary(room)])
 }
 
 /// A PDF's text, its pages in order.
@@ -215,6 +229,14 @@ fn unescape(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cut_document_says_so() {
+        assert_eq!(kept("short", 100), "short");
+        let cut = kept(&"é".repeat(100), 90);
+        assert!(cut.starts_with("[Cut: only the first"), "{cut}");
+        assert!(cut.len() <= 90 && cut.ends_with('é'), "{cut}");
+    }
 
     #[test]
     fn a_word_documents_paragraphs_are_its_lines() {

@@ -143,9 +143,9 @@ pub enum Plan {
 /// asked none a sandbox chose: an allowed name has no records here, and
 /// only the endpoints' own names are answered.
 pub fn plan(name: &str, qtype: u16, rules: &Filter) -> Plan {
-    match (asked(name, qtype, rules), rules.upstream) {
-        (Plan::Public | Plan::Ask, link_sandbox_contract::net::Upstream::Http(_)) => Plan::Empty,
-        (plan, _) => plan,
+    match asked(name, qtype, rules) {
+        Plan::Public | Plan::Ask if rules.upstream.resolves_names() => Plan::Empty,
+        plan => plan,
     }
 }
 

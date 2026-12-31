@@ -15,7 +15,7 @@ sweep = { description = "Look over every background command, telling and removin
 # its programs (`shell`); the background calls only beside it, with
 # background commands (`background`).
 [tools]
-fills = ["which", "timeout", "longest", "folder", "most", "output"]
+fills = ["which", "timeout", "longest", "folder", "most", "output", "files", "sealed"]
 conditions = ["shell", "background"]
 
 [actions."run-tool.run-tool.gate"]
@@ -88,12 +88,14 @@ hops = { type = "integer", minimum = 0, maximum = 4294967295, description = "The
 keyring = { type = "string", x-link-path = true, description = "The keyring the agent's key is in [default: Link's]" }
 output-bytes = { type = "integer", minimum = 2, description = "The bytes kept of each of a command's output and errors", required = true }
 program = { type = "array", items = { type = "string" }, description = "A program a command may start, a name or a path (repeatable): a command is offered only when the shell is one", required = true }
+sealed = { type = "array", items = { type = "string" }, description = "A sealed secret its commands reach, as JSON of its name, host and header, never a value, said in its command's description (repeatable)" }
 programs-path = { type = "string", description = "The PATH a program's name is found on", required = true }
 sandbox = { type = "array", items = { type = "string" }, description = "The sandbox each command runs under: a program and its flags", required = true, x-link-cli = { rest = true, last = true } }
 state = { type = "string", x-link-path = true, description = "The folder background commands' records are kept in" }
 timeout = { type = "string", format = "duration", description = "How long a command runs before it's stopped", required = true }
 var = { type = "array", items = { type = "string", pattern = "^[^=]+=" }, description = "A variable each command gets, NAME=VALUE (repeatable)" }
 way-in = { type = "string", x-link-path = true, description = "The agent's bridge's way in, telling it how a background command ended" }
+no-path = { type = "boolean", description = "Leave out the files folder's full path, which the file tool's calls say where the agent has it" }
 with-env = { type = "boolean", description = "Read the run server's typed context from LNK_RUN_CONTEXT, a protected variable" }
 
 [actions."run-tool.run-tool.stop"]
@@ -138,7 +140,7 @@ state = { type = "string", x-link-path = true, description = "The folder backgro
 
 # The calls a model makes, as `serve` offers them (`tools/list`).
 [actions."run-tool.run-tool.command"]
-description = "Runs a shell command (sh -c) in your files folder, in a sandbox of its own, and gives what it printed and its exit status. Each call starts afresh in your files folder: cd within the command to work elsewhere. The programs it may start, the shell among them: {which}. It reads your files folder and writes only the folders you may write; what else it reaches is your sandbox file's. A command running past its timeout ({timeout}s unless 'timeout' says less) is stopped with SIGKILL, with what it started that stayed in its process group. What a call starts ends with it, so a server outlives it only in the background. A server's ports are its own sandbox's, which no other call or tool reaches, and a port your [localhost] ports names is this machine's, which a server can't listen on. Of each of its output and its errors, at most {output} bytes are kept, their start and their end."
+description = "Runs a shell command (sh -c) in your files folder, in a sandbox of its own, and gives what it printed and its exit status.{files}{sealed}\nEach call starts afresh in your files folder: cd within the command to work elsewhere. The programs it may start, the shell among them: {which}. It reads your files folder and writes only the folders you may write; what else it reaches is your sandbox file's. A command running past its timeout ({timeout}s unless 'timeout' says less) is stopped with SIGKILL, with what it started that stayed in its process group. What a call starts ends with it, so a server outlives it only in the background. A server's ports are its own sandbox's, which no other call or tool reaches, and a port your [localhost] ports names is this machine's, which a server can't listen on. Of each of its output and its errors, at most {output} bytes are kept, their start and their end."
 surfaces = ["tool"]
 output = "core.mcp"
 
@@ -149,7 +151,7 @@ when = "shell"
 [actions."run-tool.run-tool.command".args]
 command = { type = "string", description = "The command, as the shell reads it: pipes, redirections, && and quoting work.", required = true, x-link-summary = 1 }
 timeout = { type = "integer", minimum = 1, description = "How long it may run before it's stopped, in milliseconds; left out, or past the most, the most ({timeout}s, or in the background as run_in_background says)." }
-run-in-background = { type = "boolean", description = "Run it in the background: it answers at once with its id, or with how it ended when it ended within moments (refused, or failed before it did anything), for a build, a test suite, a download, or a server with what reaches it in the same command: its tests, or a browser on it that shows on your desktop. It runs on after your turn, at most {longest}, and when it ends you're told, in this conversation, how it ended and its output's end. Its output is '{folder}/<id>.out' in your files folder: read it with task__read, stop it, and everything it started, with task__stop. At most {most} run at once." }
+run-in-background = { type = "boolean", description = "Run it in the background: it answers at once with its id, or with how it ended when it ended within moments (refused, or failed before it did anything). It runs on after your turn, at most {longest}, and when it ends you're told, in this conversation, how it ended and its output's end. Its output is '{folder}/<id>.out' in your files folder: read it with task__read, stop it, and everything it started, with task__stop. At most {most} run at once." }
 description = { type = "string", description = "What it does, in a few words ('Lists the work folder').", x-link-summary = 2 }
 
 [actions."run-tool.background.list"]

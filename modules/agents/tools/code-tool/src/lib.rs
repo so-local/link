@@ -8,13 +8,18 @@
 //! server runs under the sandbox it's given (`lnk sandbox run` and its
 //! flags, from the agent's sandbox file, no network): a server runs the
 //! project's code, its build scripts and macros. It reads only files in
-//! the files folder, and shows a line of a file only from there, each
-//! opened once by its handle, never through a link.
+//! the files folder and in the owner's folders the agent is granted, and
+//! shows a line of a file only from there, each opened once by its
+//! handle, never through a link.
 
+mod beneath;
 pub mod cli;
 pub mod limits;
 pub mod lsp;
+mod places;
 mod symbols;
+
+use beneath::{folder_beneath, holding, read_beneath};
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, Write};
@@ -25,13 +30,19 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, bail, ensure};
 use limits::limits;
 use link_agent_spec::CodeServer;
-use lsp::{Lsp, capped};
+use link_files::nofollow::{Dir, Kind};
+use lsp::Lsp;
+use places::{Spot, Texts, UNSETTLED, answer_places, listing, shown};
 use serde_json::{Value, json};
 
 /// What it runs with.
 pub struct Config {
-    /// The agent's files folder: the only files it asks about.
+    /// The agent's files folder: the files it asks about, with those in
+    /// `yours`.
     pub files: PathBuf,
+    /// The owner's folders the agent is granted, read or written, each
+    /// whole: their files it asks about too, and never writes.
+    pub yours: Vec<PathBuf>,
     /// The PATH a server's program is found on.
     pub path: String,
     /// The sandbox each server runs under: a program and its arguments,
@@ -59,6 +70,8 @@ pub struct Code {
     config: Config,
     /// The files folder as the servers name it, links resolved.
     files: PathBuf,
+    /// The owner's folders granted that are there, links resolved.
+    yours: Vec<PathBuf>,
     /// The home folder, links resolved, a path outside the files folder
     /// shown from it (`~/...`); none, shown whole.
     home: Option<PathBuf>,
@@ -77,9 +90,16 @@ impl Code {
             .files
             .canonicalize()
             .with_context(|| format!("no files folder {}", config.files.display()))?;
+        // One granted but not there has no file to ask about.
+        let yours = config
+            .yours
+            .iter()
+            .filter_map(|folder| folder.canonicalize().ok())
+            .collect();
         Ok(Code {
             config,
             files,
+            yours,
             home: link_files::try_home_dir().ok(),
             running: Mutex::new(HashMap::new()),
         })
@@ -117,8 +137,11 @@ pub fn serve(code: &Code, input: impl BufRead, output: impl Write + Send) -> any
             scope.spawn(move || {
                 if let Some(reply) = answer(code, &line) {
                     let mut output = output.lock().unwrap_or_else(|e| e.into_inner());
-                    let _ = writeln!(output, "{reply}");
-                    let _ = output.flush();
+                    link_format::Reported::reported(
+                        writeln!(output, "{reply}"),
+                        "write the answer to the code tool's caller",
+                    );
+                    link_format::Reported::reported(output.flush(), "flush a stream");
                 }
             });
         }
@@ -150,7 +173,6 @@ pub fn answer(code: &Code, line: &str) -> Option<Value> {
                     "protocolVersion": version,
                     "capabilities": {"tools": {}},
                     "serverInfo": {"name": "link-code", "version": env!("CARGO_PKG_VERSION")},
-                    "instructions": instructions(code),
                 }),
             )
         }
@@ -211,37 +233,37 @@ fn served(code: &Code) -> (Vec<String>, Vec<String>) {
     (ready, not)
 }
 
-/// What it tells the model it's for.
-fn instructions(code: &Code) -> String {
-    let (ready, not) = served(code);
-    let mut text = "Ask the project's language servers rather than searching text: what's wrong \
-        in a file ('diagnostics'), where a name is defined ('definition') and where it's used \
-        ('references'). A server starts the first time its language is asked about, which can \
-        take a while in a large project; ask again once you change a file."
-        .to_string();
-    match ready.is_empty() {
-        true => text.push_str(" No language server runs here."),
-        false => text.push_str(&format!(" Servers here: {}.", ready.join(", "))),
-    }
-    if !not.is_empty() {
-        text.push_str(&format!(" Not here: {}.", not.join(", ")));
-    }
-    text
-}
-
 /// The calls `actions.toml` declares, as its contract renders them.
 const TEMPLATE: &str = link_code_tool_contract::TOOLS;
 
-/// Its tools, from `actions.toml`, each saying the languages it serves.
+/// Its tools, from `actions.toml`, each saying the languages it serves, and
+/// the first of them those it doesn't and the owner's folders it reaches.
 fn offered(code: &Code) -> anyhow::Result<Value> {
     use link_actions::tools::{Fill, Fills};
-    let (ready, _) = served(code);
+    let (ready, not) = served(code);
+    let not = match not.is_empty() {
+        true => String::new(),
+        false => format!(" Not here: {}.", not.join(", ")),
+    };
+    let yours: Vec<String> = code.yours.iter().map(|f| shown(code, f)).collect();
+    let yours = match yours.first() {
+        Some(first) => format!(
+            " A file in your owner's folders is given by its path, as '{first}/src/lib.rs': {}.",
+            yours.join(", ")
+        ),
+        None => String::new(),
+    };
     let languages = match ready.is_empty() {
         true => "no language yet".to_string(),
         false => ready.join(", "),
     };
     let fills = Fills {
-        values: [("languages", Fill::Text(languages))].into(),
+        values: [
+            ("languages", Fill::Text(languages)),
+            ("not", Fill::Text(not)),
+            ("yours", Fill::Text(yours)),
+        ]
+        .into(),
         ..Fills::default()
     };
     link_actions::tools::offer(TEMPLATE, &fills)
@@ -258,17 +280,24 @@ struct Asked {
     server: CodeServer,
 }
 
-/// The file `name`, a path from the files folder: refused outside it, or
-/// when no server serves its language here, saying which would.
+/// The file `name`, a path from the files folder, or in a folder of the
+/// owner's it's granted by its path (`~/...` or whole): refused outside
+/// them as one that isn't there is, in the same words, or when no server
+/// serves its language here, saying which would.
 fn asked(code: &Code, name: &str) -> anyhow::Result<Asked> {
-    let joined = code.files.join(name);
+    let joined = match (name.strip_prefix("~/"), &code.home) {
+        (Some(rest), Some(home)) => home.join(rest),
+        _ => code.files.join(name),
+    };
     let path = joined
         .canonicalize()
-        .with_context(|| format!("no file {name} in your files folder"))?;
-    ensure!(
-        path.starts_with(&code.files),
-        "{name} isn't in your files folder"
-    );
+        .ok()
+        .filter(|path| holding(code, path).is_some())
+        .with_context(|| {
+            format!(
+                "no file {name} in your files folder or a folder of your owner's you're granted"
+            )
+        })?;
     let extension = path
         .extension()
         .and_then(|e| e.to_str())
@@ -298,64 +327,29 @@ fn asked(code: &Code, name: &str) -> anyhow::Result<Asked> {
     })
 }
 
-/// The text of `path`, a file in the files folder, opened folder by folder
-/// from the files folder's handle, never through a link; refused outside
-/// it, not a regular file, past `file-max` bytes or not text.
-fn read_beneath(code: &Code, path: &Path) -> anyhow::Result<String> {
-    use std::path::Component;
-    let relative = path
-        .strip_prefix(&code.files)
-        .ok()
-        .context("it isn't in your files folder")?;
-    let mut parts: Vec<&std::ffi::OsStr> = Vec::new();
-    for part in relative.components() {
-        match part {
-            Component::Normal(name) => parts.push(name),
-            _ => bail!("it isn't in your files folder"),
-        }
-    }
-    let name = parts.pop().context("it isn't a file")?;
-    let mut dir = link_files::nofollow::Dir::open(&code.files)?;
-    for folder in parts {
-        // A link where a folder was is refused as ENOTDIR on Linux.
-        dir = dir.folder(folder).map_err(|err| match err.raw_os_error() {
-            Some(libc::ENOTDIR) => anyhow::anyhow!("a link or a file on its way, never followed"),
-            _ => refused(err),
-        })?;
-    }
-    let bytes = dir.read(name, limits().file_max).map_err(refused)?;
-    String::from_utf8(bytes).ok().context("it isn't text")
-}
-
-/// `err`, a link refused or a file that isn't one, said so.
-fn refused(err: std::io::Error) -> anyhow::Error {
-    match link_files::nofollow::is_link(&err) {
-        true => anyhow::anyhow!("a link on its way, never followed"),
-        false if err.kind() == std::io::ErrorKind::InvalidData => {
-            anyhow::anyhow!("it isn't a file, or it's past {} bytes", limits().file_max)
-        }
-        false => err.into(),
-    }
-}
-
-/// The project root of `file`: the nearest folder above it, in the files
-/// folder, holding one of `server`'s root files; none, the files folder.
+/// The project root of `file`: the nearest folder above it, in the folder
+/// holding it (the files folder or one granted), holding one of
+/// `server`'s root files; none, that folder.
 fn root_of(code: &Code, file: &Path, server: &CodeServer) -> PathBuf {
+    let within = holding(code, file).unwrap_or(&code.files);
     let mut folder = file.parent();
     while let Some(dir) = folder {
-        if !dir.starts_with(&code.files) {
+        if !dir.starts_with(within) {
             break;
         }
-        if server.roots().iter().any(|root| dir.join(root).exists()) {
+        // There itself: what a link names may be outside.
+        let there = |root: &String| dir.join(root).symlink_metadata().is_ok();
+        if server.roots().iter().any(there) {
             return dir.to_path_buf();
         }
         folder = dir.parent();
     }
-    code.files.clone()
+    within.to_path_buf()
 }
 
 /// The server of `asked`'s language for its root, started if it isn't,
-/// waited on to initialize until `start_by`, and given `asked` and every
+/// waited on to initialize until `start_by`, and, until the call's
+/// `deadline`, given `asked` and every
 /// file it was given before as each is now, and told of the files changed
 /// under its root. Only a call to the same server waits on its start. How
 /// many times `asked`'s diagnostics were published before, none when it
@@ -364,7 +358,7 @@ fn root_of(code: &Code, file: &Path, server: &CodeServer) -> PathBuf {
 fn server(
     code: &Code,
     asked: &Asked,
-    start_by: Instant,
+    (start_by, deadline): (Instant, Instant),
 ) -> anyhow::Result<Option<(Arc<Lsp>, Option<u64>)>> {
     let root = root_of(code, &asked.path, &asked.server);
     let key = (asked.language.clone(), root.clone());
@@ -411,52 +405,82 @@ fn server(
         }
     }
     refresh(code, &lsp, Some(&asked.path))?;
-    lsp.look(|| watched(code, &root, &asked.server))?;
+    lsp.look(|| watched(code, &root, &asked.server, deadline))?;
     let before = lsp.sync(&asked.path, &asked.language, asked.text.clone())?;
     Ok(Some((lsp, before)))
 }
 
 /// The files under `root` that `server` serves or that mark its roots, by
-/// path, as last changed: in the files folder, through no link, not in an
-/// unwatched folder, and no more than `watched-max`, the first by name.
-fn watched(code: &Code, root: &Path, server: &CodeServer) -> HashMap<PathBuf, lsp::Seen> {
+/// path, as last changed: in the files folder, each folder opened from the
+/// one holding it, through no link, not in an unwatched folder, and no more
+/// than `watched-max`, the first by name, nor past the deepest a walk goes.
+/// A folder that can't be read is passed over: it's a server's hint, and
+/// none of its files is read here. None past `deadline`, as one not seen
+/// yet would pass for gone.
+fn watched(
+    code: &Code,
+    root: &Path,
+    server: &CodeServer,
+    deadline: Instant,
+) -> Option<HashMap<PathBuf, lsp::Seen>> {
     let mut seen = HashMap::new();
-    if !root.starts_with(&code.files) {
-        return seen;
+    if let Ok(dir) = folder_beneath(code, root) {
+        watch(&dir, root, server, (1, deadline), &mut seen)?;
     }
+    Some(seen)
+}
+
+/// Adds to `seen` the files [`watched`] gives of `dir`, at `folder`, the
+/// `depth`th folder down: each on the way is held open, so none is looked
+/// in past the deepest a walk goes. None once `deadline` is past.
+fn watch(
+    dir: &Dir,
+    folder: &Path,
+    server: &CodeServer,
+    (depth, deadline): (usize, Instant),
+    seen: &mut HashMap<PathBuf, lsp::Seen>,
+) -> Option<()> {
     let wanted = |path: &Path| {
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("");
         server.files().iter().any(|f| f == extension) || server.roots().iter().any(|r| r == name)
     };
-    let mut folders = vec![root.to_path_buf()];
-    while let Some(folder) = folders.pop() {
-        let Ok(entries) = std::fs::read_dir(&folder) else {
+    let mut folders = Vec::new();
+    for name in dir.names().unwrap_or_default() {
+        if Instant::now() >= deadline {
+            return None;
+        }
+        // Its own, never what a link names.
+        let Ok(stat) = dir.stat(&name) else {
             continue;
         };
-        let mut entries: Vec<_> = entries.flatten().collect();
-        entries.sort_by_key(|e| std::cmp::Reverse(e.file_name()));
-        for entry in entries {
-            // Its own, never what a link names.
-            let Ok(meta) = entry.path().symlink_metadata() else {
-                continue;
-            };
-            let path = entry.path();
-            if meta.is_dir() {
-                let name = entry.file_name();
-                if !limits().unwatched.iter().any(|u| *name == **u) {
-                    folders.push(path);
-                }
-            } else if meta.is_file() && wanted(&path) {
+        let path = folder.join(&name);
+        match stat.kind {
+            Kind::Folder if !limits().unwatched.iter().any(|u| *name == **u) => folders.push(name),
+            Kind::File if wanted(&path) => {
                 if seen.len() >= limits().watched_max {
-                    return seen;
+                    return Some(());
                 }
-                let changed = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
-                seen.insert(path, (changed, meta.len()));
+                seen.insert(path, (stat.modified_ns, stat.size));
             }
+            _ => {}
         }
     }
-    seen
+    if depth >= link_files::nofollow::DEEPEST {
+        return Some(());
+    }
+    for name in folders {
+        if let Ok(within) = dir.folder(&name) {
+            watch(
+                &within,
+                &folder.join(&name),
+                server,
+                (depth + 1, deadline),
+                seen,
+            )?;
+        }
+    }
+    Some(())
 }
 
 /// Gives `lsp` each file it was given before, but `except`, as it is on
@@ -482,7 +506,7 @@ fn refresh(code: &Code, lsp: &Lsp, except: Option<&Path>) -> anyhow::Result<()> 
 
 /// The servers started so far and still running, each given the files
 /// it was before as they are now.
-fn started(code: &Code) -> anyhow::Result<Vec<Arc<Lsp>>> {
+fn started(code: &Code, deadline: Instant) -> anyhow::Result<Vec<Arc<Lsp>>> {
     let slots: Vec<_> = code
         .running
         .lock()
@@ -506,97 +530,11 @@ fn started(code: &Code) -> anyhow::Result<Vec<Arc<Lsp>>> {
         // passes over it.
         refresh(code, &lsp, None)?;
         if let Some(server) = code.config.servers.get(&language) {
-            lsp.look(|| watched(code, &root, server))?;
+            lsp.look(|| watched(code, &root, server, deadline))?;
         }
         lsps.push(lsp);
     }
     Ok(lsps)
-}
-
-/// A place in a file, as the model is shown it.
-struct Place {
-    /// Its path from the files folder, or whole outside it.
-    path: String,
-    line: u64,
-    column: u64,
-    /// Its line, for a file in the files folder.
-    text: Option<String>,
-}
-
-impl Place {
-    fn value(&self) -> Value {
-        let mut value = json!({"path": self.path, "line": self.line, "column": self.column});
-        if let Some(text) = &self.text {
-            value["text"] = json!(text);
-        }
-        value
-    }
-
-    fn line(&self) -> String {
-        match &self.text {
-            Some(text) => format!("{}:{}:{}: {text}", self.path, self.line, self.column),
-            None => format!("{}:{}:{}", self.path, self.line, self.column),
-        }
-    }
-}
-
-/// The text of `path`, when it's a file in the files folder: no other
-/// file is read, whatever a server names, and none through a link.
-fn text_of(code: &Code, path: &Path) -> Option<String> {
-    read_beneath(code, path).ok()
-}
-
-/// How `path` is shown: from the files folder, else from the home folder
-/// (`~/...`), else whole.
-fn shown(code: &Code, path: &Path) -> String {
-    if let Ok(relative) = path.strip_prefix(&code.files) {
-        return relative.display().to_string();
-    }
-    match code
-        .home
-        .as_deref()
-        .and_then(|home| path.strip_prefix(home).ok())
-    {
-        Some(relative) => format!("~/{}", relative.display()),
-        None => path.display().to_string(),
-    }
-}
-
-/// The place `uri` names at LSP position `position` (0-based, its
-/// character in UTF-16).
-fn place_of(code: &Code, uri: &str, position: &Value) -> Option<Place> {
-    let path = lsp::path_of(uri)?;
-    let line = position.get("line")?.as_u64()?;
-    let character = position.get("character")?.as_u64()?;
-    let text = text_of(code, &path);
-    let row = text
-        .as_deref()
-        .and_then(|t| t.lines().nth(line as usize))
-        .map(str::to_string);
-    let column = match &row {
-        Some(row) => chars_of(row, character),
-        None => character,
-    };
-    Some(Place {
-        path: shown(code, &path),
-        line: line + 1,
-        column: column + 1,
-        text: row.map(|r| capped(r.trim(), limits().line_max)),
-    })
-}
-
-/// How many characters of `row` its first `units` UTF-16 units are.
-fn chars_of(row: &str, units: u64) -> u64 {
-    let mut seen = 0u64;
-    let mut chars = 0u64;
-    for c in row.chars() {
-        if seen >= units {
-            break;
-        }
-        seen += c.len_utf16() as u64;
-        chars += 1;
-    }
-    chars
 }
 
 /// The LSP position of 1-based `line` and `column` (in characters) of
@@ -629,13 +567,16 @@ fn diagnostics(
     deadline: Instant,
 ) -> anyhow::Result<(String, Value)> {
     let file = arguments.get("file_path").and_then(Value::as_str);
+    // Time is left to read the lines of what it found.
+    let settle_by = limits().settle_by(deadline);
     let (lsps, only, settled) = match file {
         Some(name) => {
             let asked = asked(code, name)?;
             let uri = lsp::uri_of(&asked.path);
-            match server(code, &asked, deadline)? {
+            match server(code, &asked, (settle_by, deadline))? {
                 Some((lsp, before)) => {
-                    let settled = lsp.settle(before.map(|before| (uri.as_str(), before)), deadline);
+                    let before = before.map(|before| (uri.as_str(), before));
+                    let settled = lsp.settle(before, settle_by);
                     (vec![lsp], Some(uri), settled)
                 }
                 // Still starting: nothing found yet, and said so.
@@ -643,14 +584,14 @@ fn diagnostics(
             }
         }
         None => {
-            let lsps = started(code)?;
+            let lsps = started(code, deadline)?;
             ensure!(
                 !lsps.is_empty(),
                 "no language server runs yet: name a file to start its language's"
             );
             let mut settled = true;
             for lsp in &lsps {
-                settled &= lsp.settle(None, deadline);
+                settled &= lsp.settle(None, settle_by);
             }
             (lsps, None, settled)
         }
@@ -658,6 +599,7 @@ fn diagnostics(
     if let Some(why) = lsps.iter().find_map(|lsp| lsp.ended()) {
         bail!("the language server stopped: {why}");
     }
+    let settled = settled && !(only.is_none() && lsps.iter().any(|lsp| lsp.unkept()));
     let mut found = Vec::new();
     for lsp in &lsps {
         for (uri, list) in lsp.diagnostics() {
@@ -669,42 +611,33 @@ fn diagnostics(
                     .pointer("/range/start")
                     .cloned()
                     .unwrap_or(Value::Null);
-                let Some(place) = place_of(code, &uri, &start) else {
+                let Some(spot) = Spot::of(code, &uri, &start) else {
                     continue;
                 };
-                found.push((place, diagnostic));
+                found.push((spot, diagnostic));
             }
         }
     }
-    found.sort_by(|a, b| (&a.0.path, a.0.line, a.0.column).cmp(&(&b.0.path, b.0.line, b.0.column)));
+    found.sort_by(|a, b| a.0.cmp(&b.0));
     let total = found.len();
     let mut lines = Vec::new();
     let mut values = Vec::new();
     // Listed until the most listed or the most bytes: the rest counted.
     let mut bytes = 0;
-    for (place, diagnostic) in found.into_iter().take(limits().listed_max) {
+    let mut texts = Texts::new(code, deadline);
+    for (spot, diagnostic) in found.into_iter().take(limits().listed_max) {
+        let place = spot.place(&mut texts);
         let severity = match diagnostic.get("severity").and_then(Value::as_u64) {
             Some(1) | None => "error",
             Some(2) => "warning",
             Some(3) => "information",
             _ => "hint",
         };
-        let message = capped(
-            diagnostic
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim(),
-            limits().message_max,
-        )
-        .replace('\n', "\n  ");
-        let source = diagnostic.get("source").and_then(Value::as_str);
-        let code_of = match diagnostic.get("code") {
-            Some(Value::String(c)) => Some(c.clone()),
-            Some(Value::Number(n)) => Some(n.to_string()),
-            _ => None,
-        };
-        let from = match (source, &code_of) {
+        // Each string of it was capped as it was taken in.
+        let said = |name: &str| diagnostic.get(name).and_then(Value::as_str);
+        let message = said("message").unwrap_or("").replace('\n', "\n  ");
+        let (source, code_of) = (said("source"), said("code"));
+        let from = match (source, code_of) {
             (Some(s), Some(c)) => format!(" ({s} {c})"),
             (Some(s), None) => format!(" ({s})"),
             (None, Some(c)) => format!(" ({c})"),
@@ -715,7 +648,7 @@ fn diagnostics(
             place.path, place.line, place.column
         );
         bytes += line.len() + 1;
-        if bytes > limits().answer_max && !lines.is_empty() {
+        if bytes > limits().answer_max {
             break;
         }
         lines.push(line);
@@ -742,6 +675,7 @@ fn diagnostics(
     if total > lines.len() {
         text.push_str(&format!("\n…and {} more", total - lines.len()));
     }
+    text.push_str(texts.unread());
     if !settled {
         text.push_str(UNSETTLED);
     }
@@ -775,8 +709,8 @@ fn places(
             // Its start is the server's work too: half the time, the
             // rest left to its answer.
             let settle_by = limits().settle_by(deadline);
-            let Some((lsp, _)) = server(code, &asked, settle_by)? else {
-                return answer_places(call, Vec::new(), false, None);
+            let Some((lsp, _)) = server(code, &asked, (settle_by, deadline))? else {
+                return Ok(answer_places(call, Default::default(), false, None));
             };
             let settled = lsp.settle(None, settle_by);
             (lsp, lsp::uri_of(&asked.path), position, settled)
@@ -786,39 +720,49 @@ fn places(
                 Some(name) => {
                     let asked = asked(code, name)?;
                     let start_by = limits().settle_by(deadline);
-                    let Some((lsp, _)) = server(code, &asked, start_by)? else {
-                        return answer_places(call, Vec::new(), false, None);
+                    let Some((lsp, _)) = server(code, &asked, (start_by, deadline))? else {
+                        return Ok(answer_places(call, Default::default(), false, None));
                     };
                     vec![lsp]
                 }
-                None => started(code)?,
+                None => started(code, deadline)?,
             };
             ensure!(
                 !lsps.is_empty(),
                 "no language server runs yet: give a file of the project with the symbol"
             );
-            let (mut found, settled) = symbols::named(code, &lsps, symbol, deadline)?;
+            let mut texts = Texts::new(code, deadline);
+            let symbols::Named {
+                mut found,
+                more,
+                complete: settled,
+            } = symbols::named(&mut texts, &lsps, symbol, deadline)?;
+            let count = found.len() + more;
             if call == "definition" {
                 // Every symbol of the name is a definition: all listed.
-                let places = found
+                let spots = found
                     .iter()
-                    .filter_map(|(_, uri, position)| place_of(code, uri, position))
+                    .filter_map(|(_, uri, position)| Spot::of(code, uri, position))
                     .collect();
-                return answer_places(call, places, settled, symbol_note(symbol, found.len()));
+                let listed = listing(&mut texts, spots, more)?;
+                return Ok(answer_places(
+                    call,
+                    listed,
+                    settled,
+                    symbol_note(symbol, count),
+                ));
             }
             // Its references are one symbol's: several of the name are
             // said, never one chosen for the caller.
-            if found.len() > 1 {
-                let places: Vec<String> = found
+            if count > 1 {
+                let spots = found
                     .iter()
-                    .filter_map(|(_, uri, position)| place_of(code, uri, position))
-                    .map(|p| format!("{}:{}:{}", p.path, p.line, p.column))
+                    .filter_map(|(_, uri, position)| Spot::of(code, uri, position))
                     .collect();
+                let (listed, _) = listing(&mut texts, spots, more)?;
                 bail!(
-                    "{} symbols are named {symbol}, at {}: give the file, line and character of \
-                     the one you mean",
-                    found.len(),
-                    places.join(", ")
+                    "{count} symbols are named {symbol}: give the file, line and character of the \
+                     one you mean:\n{listed}"
                 );
             }
             let (lsp, uri, position) = found.pop().context("a symbol found")?;
@@ -840,7 +784,7 @@ fn places(
         Value::Null => Vec::new(),
         one => vec![one],
     };
-    let mut places = Vec::new();
+    let mut spots = Vec::new();
     for location in &locations {
         // A Location, or a LocationLink: its target's name.
         let (uri, start) = match location.get("targetUri") {
@@ -856,76 +800,19 @@ fn places(
             },
         };
         if let (Some(uri), Some(start)) = (uri.as_str(), start)
-            && let Some(place) = place_of(code, uri, start)
+            && let Some(spot) = Spot::of(code, uri, start)
         {
-            places.push(place);
+            spots.push(spot);
         }
     }
     let settled = settled && lsp.ended().is_none();
-    answer_places(call, places, settled, None)
+    let listed = listing(&mut Texts::new(code, deadline), spots, 0)?;
+    Ok(answer_places(call, listed, settled, None))
 }
 
 /// What's said of `count` symbols named `symbol`, when that's several.
 fn symbol_note(symbol: &str, count: usize) -> Option<String> {
     (count > 1).then(|| format!("{count} symbols are named {symbol}: each is listed."))
-}
-
-/// What an answer says when its server hadn't settled: it may not be all.
-const UNSETTLED: &str = "\n(the language server was still working when the call's time ran out: \
-    this may not be all)";
-
-/// The answer listing `places` found by `call`, saying whether that's all
-/// the server has (`complete`) and `note`.
-fn answer_places(
-    call: &str,
-    mut places: Vec<Place>,
-    complete: bool,
-    note: Option<String>,
-) -> anyhow::Result<(String, Value)> {
-    places.sort_by(|a, b| (&a.path, a.line, a.column).cmp(&(&b.path, b.line, b.column)));
-    places.dedup_by(|a, b| (&a.path, a.line, a.column) == (&b.path, b.line, b.column));
-    let total = places.len();
-    // Listed until the most listed or the most bytes: the rest counted.
-    let mut listed: Vec<&Place> = Vec::new();
-    let mut bytes = 0;
-    for place in places.iter().take(limits().listed_max) {
-        bytes += place.line().len() + 1;
-        if bytes > limits().answer_max && !listed.is_empty() {
-            break;
-        }
-        listed.push(place);
-    }
-    let mut text = match total {
-        0 => match call {
-            "definition" => "No definition found.".to_string(),
-            _ => "No references found.".to_string(),
-        },
-        // Each place shows its line of a file: third-party text.
-        _ => fenced(
-            link_untrusted::Kind::File,
-            FILES,
-            &listed
-                .iter()
-                .map(|p| p.line())
-                .collect::<Vec<_>>()
-                .join("\n"),
-        )?,
-    };
-    if total > listed.len() {
-        text.push_str(&format!("\n…and {} more", total - listed.len()));
-    }
-    if let Some(note) = note {
-        text.push('\n');
-        text.push_str(&note);
-    }
-    if !complete {
-        text.push_str(UNSETTLED);
-    }
-    let values: Vec<Value> = listed.iter().map(|p| p.value()).collect();
-    Ok((
-        text,
-        json!({"places": values, "total": total, "complete": complete}),
-    ))
 }
 
 /// What the fence names as the source of lines from several files.

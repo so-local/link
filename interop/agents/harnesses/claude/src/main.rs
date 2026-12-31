@@ -14,17 +14,21 @@
 //! handed to it in its environment, never on a command line.
 
 mod features;
+mod sandbox;
+mod telemetry;
 
 use link_claude::cli::Command;
 use std::{io::Read, path::PathBuf};
 
 use anyhow::bail;
 use link_format::{
-    Done, Exit, Foreign, Note, Out, Path, Prose, Report, Sentence, WithinExt, cmd, phrase, prose,
-    sentence,
+    Done, Exit, Foreign, Note, Out, Path, Prose, Report, Sentence, WithinExt, cmd, phrase, sentence,
 };
+use link_harness_contract::harness::guarding::SandboxedBy;
+use link_harness_contract::harness::home_files::Kept;
+use link_harness_contract::harness::set_aside;
 use link_harness_contract::harness::traces::{self, Kind, Trace};
-use link_harness_contract::harness::{self, Launch, Settings, identity};
+use link_harness_contract::harness::{self, Launch, Settings, identity, tool_limits};
 use serde_json::{Value, json};
 
 // Installer pins are generated from this owner's authoritative records.
@@ -102,18 +106,19 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
         Command::ClaudeWritten(_) => {
             answer(out, serde_json::to_string(&traces::Written::default()))?
         }
+        Command::ClaudeLogins(_) => answer(out, serde_json::to_string(&logins()))?,
         Command::ClaudeTraces(_) => answer(out, serde_json::to_string(&*TRACES))?,
         Command::StateExport(_) => answer(out, serde_json::to_string(&export(&root())?))?,
         Command::StateShow(_) => answer(out, serde_json::to_string(&state()))?,
         Command::ClaudeInternetHosts(_) => answer(out, serde_json::to_string(&HOSTS))?,
         // Only any program: it runs the Node it installed in its home. It
-        // runs in Link's sandbox in its mode that never asks, its model
-        // through Link's proxy.
+        // runs in Link's sandbox, its own off, its model through Link's
+        // proxy ([`sandbox`]).
         Command::ClaudeNeeds(_) => {
             let needs = harness::Needs {
                 needs: vec![harness::Need::runs(
                     &programs_root(),
-                    "it runs the Node it installed in its home, and the commands its tools run",
+                    "Claude Code runs its own programs, and the commands your agent asks for",
                 )],
                 // Its install unpacks Node and runs its npm in the folder
                 // it installs into.
@@ -127,6 +132,10 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
     Ok(Done::shown())
 }
 
+/// The model Claude Code asks for by itself, for its helpers that only look
+/// and its titles. Its own choice is one Link no longer lists.
+const SMALL_MODEL: &str = "claude-haiku-5-5";
+
 /// What it answers about itself. It reaches the model at the proxy's
 /// address (`Model.base_url`), so the proxy can hold the key. The hub
 /// proves its endpoint's key, reads which agent a message is for and
@@ -134,15 +143,39 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
 /// switch names its conversations as left behind.
 fn contract() -> harness::Contract {
     harness::Contract {
+        providers: ["anthropic", "ollama", "local"].map(String::from).to_vec(),
+        // Its helpers that only look, and its titles.
+        small_models: vec![format!("anthropic/{SMALL_MODEL}")],
         proof: true,
         agent: true,
         from: true,
+        // Its images; the hub fits the rest to what it reads.
+        parts: true,
         // Who the agent is, in its CLAUDE.md's Link block.
         identity: true,
+        set_aside: SET_ASIDE.clone(),
         instructions: true,
         features: Some(features::honors()),
+        logins: true,
         ..harness::Contract::new(true)
     }
+}
+
+/// What stays in its home as its agent leaves Link's sandbox
+/// (`set_aside.toml`): the rest goes aside.
+static SET_ASIDE: std::sync::LazyLock<set_aside::Declared> = std::sync::LazyLock::new(|| {
+    set_aside::Declared::read(include_str!("set_aside.toml")).expect("the adapter's set_aside.toml")
+});
+
+/// The providers a login of Claude Code's own reaches past Link: none.
+/// Link sets `ANTHROPIC_BASE_URL` wherever its proxy holds the key
+/// ([`own_settings`]; where it doesn't, `lnk agent start` judges the
+/// provider itself), and Claude Code sends every model request of its first-party provider there,
+/// however it's signed in: 2.1.355, given a subscription's token and
+/// `ANTHROPIC_BASE_URL`, sent its request to that address. So a
+/// subscription's request reaches Link's proxy, which judges it.
+fn logins() -> harness::logins::Logins {
+    harness::logins::Logins::default()
 }
 
 /// Where it writes when it isn't boxed: its folder, Claude Code's own
@@ -157,6 +190,7 @@ static TRACES: std::sync::LazyLock<Vec<Trace>> = std::sync::LazyLock::new(|| {
                 .display()
         )
         .into(),
+        ran: None,
     }]
 });
 
@@ -274,13 +308,9 @@ fn kept_paths(homes: &[(String, PathBuf)], home: &std::path::Path) -> Vec<PathBu
 /// with. Its env file also holds a copy of the agent's model key, which
 /// the harness module lists.
 fn held(homes: &[(String, PathBuf)]) -> Vec<link_core::uninstall::Held> {
-    homes
-        .iter()
-        .map(|(agent, home)| (agent, link_env_in(&root_in(home))))
-        // Only whether it's there: its value stays where it's kept.
-        .filter(|(_, env)| {
-            harness::read_env_file(env, "ENDPOINT_KEY").is_some_and(|k| !k.is_empty())
-        })
+    let file = |home: &std::path::Path| link_env_in(&root_in(home));
+    harness::home_files::holding(homes, file, "ENDPOINT_KEY")
+        .into_iter()
         .map(|(agent, env)| link_core::uninstall::Held {
             what: link_core::uninstall::CredentialKind::AgentKey.into(),
             of: format!("{agent}'s endpoint, in Claude Code (ENDPOINT_KEY)"),
@@ -368,7 +398,7 @@ fn install_adapter() -> anyhow::Result<()> {
             .env("npm_config_cache", &cache)
             .env("npm_config_update_notifier", "false"),
     );
-    let _ = std::fs::remove_dir_all(&cache);
+    link_format::aside_unless_missing(&cache, std::fs::remove_dir_all(&cache));
     result.within("installing Claude Code's ACP adapter with npm")?;
     if installed_version().as_deref() != Some(VERSION) {
         bail!(
@@ -401,7 +431,7 @@ fn install_node() -> anyhow::Result<()> {
         ))?;
         std::fs::write(&download, bytes)?;
         let aside = node_aside();
-        let _ = std::fs::remove_dir_all(&aside);
+        link_format::aside_unless_missing(&aside, std::fs::remove_dir_all(&aside));
         std::fs::create_dir_all(&aside)?;
         harness::run(
             link_secretive::process::command("tar")
@@ -414,13 +444,13 @@ fn install_node() -> anyhow::Result<()> {
         std::fs::rename(&aside, node_dir())?;
         anyhow::Ok(())
     })();
-    let _ = std::fs::remove_file(&download);
+    link_format::aside_unless_missing(&download, std::fs::remove_file(&download));
     result
 }
 
 /// Copies this program into the home, unless it's there as it is.
 fn copy_self() -> anyhow::Result<()> {
-    let me = std::env::current_exe().within("finding this program")?;
+    let me = link_secretive::process::program().within("finding this program")?;
     let to = installed();
     if std::fs::read(&to).ok() == Some(std::fs::read(&me)?) {
         return Ok(());
@@ -466,15 +496,21 @@ fn write_settings(
     own: Value,
     key: &link_secretive::Secret,
 ) -> anyhow::Result<()> {
+    let home = link_files::home_dir();
+    let kept = |path: PathBuf| Kept::in_home(&home, path);
     let dir = claude_dir(&root());
-    std::fs::create_dir_all(&dir)?;
-    merge_json(&dir.join("settings.json"), own)?;
+    merge_json(&kept(dir.join("settings.json")), own)?;
     // Link's tools once written here go: each session is given them.
-    merge_json(&dir.join(".claude.json"), json!({ "mcpServers": {} }))?;
-    link_harness_hub::Tools::of(settings).keep(&tools_file())?;
+    merge_json(&kept(dir.join(".claude.json")), json!({ "mcpServers": {} }))?;
+    link_harness_hub::Tools::of(settings).keep(&home, &tools_file())?;
     write_instructions(&dir, settings)?;
+    identity::link_skills(
+        &link_files::home_dir(),
+        &dir.join("skills"),
+        settings.identity.as_ref().map_or(&[], |who| &who.skills),
+    )?;
     harness::merge_env_file(
-        &link_env(),
+        &kept(link_env()),
         &[
             (
                 "ENDPOINT_KEY",
@@ -489,11 +525,18 @@ fn write_settings(
     Ok(())
 }
 
+/// Claude Code's own scheduled jobs, off: Link's scheduler fires the
+/// agent's schedules, each in its own chat. A `settings.json` counts over
+/// the process's environment, and what a session is given over both.
+const OWN_JOBS_OFF: &str = "CLAUDE_CODE_DISABLE_CRON";
+
 /// Link's keys of Claude Code's `settings.json`, and the model's key: the
 /// model, reached at its address (Link's proxy's, or a runtime's on this
-/// machine, when there is one); its
-/// mode that never asks, Link's sandbox guarding the machine, as nobody
-/// is there to answer; no updates and nothing else sent to Anthropic.
+/// machine, when there is one); the sandbox that guards it, Link's with
+/// its own off, or its own with `--no-sandbox`, and its permission mode
+/// for that sandbox, as nobody is there to answer ([`sandbox`]); no
+/// updates and no telemetry ([`telemetry`]); and a wait for a tool that
+/// outlasts the tool's own limit ([`tool_limits::PATIENCE`]).
 fn own_settings(settings: &Settings) -> Result<(Value, link_secretive::Secret), Report> {
     let model = &settings.model;
     // A runtime on this machine answers Anthropic's API too, as Ollama
@@ -517,48 +560,94 @@ fn own_settings(settings: &Settings) -> Result<(Value, link_secretive::Secret), 
             )
             .exit(Exit::Usage)
     })?;
-    let mut env = json!({
-        "DISABLE_AUTOUPDATER": "1",
-        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
-    });
+    // Its updates and its telemetry, each off (`telemetry.toml`).
+    let mut env = json!(telemetry::TELEMETRY.env);
+    // Its tool search defers most tools' definitions to blocks only
+    // Anthropic's API reads, which it does at any address. Said for every
+    // model, as a switch keeps what else the file's `env` holds.
+    env["ENABLE_TOOL_SEARCH"] = json!(if model.is_local() { "false" } else { "true" });
     if let Some(base) = &model.base_url {
         env["ANTHROPIC_BASE_URL"] = json!(base);
     }
+    // A runtime on this machine has the agent's own model, and no other.
+    let small = if model.is_local() {
+        name.as_str()
+    } else {
+        SMALL_MODEL
+    };
+    env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] = json!(small);
+    env["MCP_TOOL_TIMEOUT"] = json!(tool_limits::PATIENCE.as_millis().to_string());
+    // Its limit on a call that says nothing, which a tool's never does
+    // while its owner is asked: off.
+    env["CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT"] = json!("0");
+    env[OWN_JOBS_OFF] = json!("1");
+    let guard = sandbox::of(settings.unsandboxed);
     let own = json!({
         "model": name,
-        "permissions": {"defaultMode": "bypassPermissions"},
+        "permissions": {"defaultMode": guard.default_mode},
+        "sandbox": guard.in_settings(),
         "env": env,
     });
-    Ok((own, model.api_key.duplicate()))
+    // Claude Code asks for a login where its key is empty. A runtime on
+    // this machine takes any.
+    let key = match model.is_local() && model.api_key.is_empty() {
+        true => link_secretive::Secret::from("none".to_string()),
+        false => model.api_key.duplicate(),
+    };
+    Ok((own, key))
 }
 
-/// Sets each of `ours`'s keys in the JSON object at `path`, one level
-/// deep, keeping the rest; readable only by this user, as the addresses
-/// in it hold the proxy's secret.
-fn merge_json(path: &std::path::Path, ours: Value) -> anyhow::Result<()> {
-    let mut file = match std::fs::read(path) {
-        Ok(bytes) => {
-            serde_json::from_slice(&bytes).within(format!("reading {}", path.display()))?
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => json!({}),
-        Err(err) => return Err(err.into()),
+/// Sets each of `ours`'s keys in the JSON object in `file`, keeping the
+/// rest at every depth; a null takes its key out. Readable only by this
+/// user, as the addresses in it hold the proxy's secret.
+fn merge_json(file: &Kept, ours: Value) -> anyhow::Result<()> {
+    let mut settings = file
+        .settings(|text| serde_json::from_str(text))?
+        .unwrap_or_else(|| json!({}));
+    if !settings.is_object() {
+        bail!("{} isn't a JSON object", file.path().display());
+    }
+    merge(&mut settings, ours);
+    let text = serde_json::to_string_pretty(&settings)?;
+    file.write(format!("{text}\n").as_bytes())?;
+    Ok(())
+}
+
+/// [`merge_json`]'s, on one value: Link's tools, `mcpServers`, whole.
+fn merge(theirs: &mut Value, ours: Value) {
+    let Value::Object(mine) = ours else {
+        *theirs = ours;
+        return;
     };
-    let Value::Object(file_keys) = &mut file else {
-        bail!("{} isn't a JSON object", path.display());
-    };
-    for (key, value) in ours.as_object().into_iter().flatten() {
-        match (file_keys.get_mut(key), value) {
-            (Some(Value::Object(theirs)), Value::Object(mine)) if key != "mcpServers" => {
-                theirs.extend(mine.clone());
+    if !theirs.is_object() {
+        *theirs = json!({});
+    }
+    for (key, value) in mine {
+        match value {
+            Value::Null => {
+                if let Some(theirs) = theirs.as_object_mut() {
+                    theirs.remove(&key);
+                }
             }
-            _ => {
-                file_keys.insert(key.clone(), value.clone());
-            }
+            whole if key == "mcpServers" => theirs[key] = whole,
+            value => merge(&mut theirs[key], value),
         }
     }
-    let text = serde_json::to_string_pretty(&file)?;
-    link_files::write_private(path, format!("{text}\n").as_bytes())?;
-    Ok(())
+}
+
+/// Takes out of Claude Code's `settings.json` what `guard` never leaves
+/// there, which the agent may have written since it was configured.
+fn settle(guard: &sandbox::Guard) -> anyhow::Result<()> {
+    let file = Kept::in_home(
+        &link_files::home_dir(),
+        claude_dir(&root()).join("settings.json"),
+    );
+    match file.settings(|text| serde_json::from_str(text))? {
+        Some(settings) if guard.finds(&settings) => {
+            merge_json(&file, json!({"sandbox": guard.in_settings()}))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// What it holds of its own in ASP's portable forms: its `CLAUDE.md`
@@ -607,9 +696,6 @@ fn launch() -> Result<Launch, Report> {
                 "CLAUDE_CONFIG_DIR".to_string(),
                 claude_dir(&root()).display().to_string(),
             ),
-            // Its mode that never asks, which it otherwise refuses as
-            // root: Link's sandbox is what guards the machine.
-            ("IS_SANDBOX".into(), "1".into()),
             (
                 "PATH".into(),
                 format!(
@@ -630,29 +716,39 @@ fn launch() -> Result<Launch, Report> {
     })
 }
 
+/// `claude-agent-acp` on its Node, told whether it's in a sandbox.
+fn acp_command(is_sandbox: bool) -> std::process::Command {
+    let mut acp = link_secretive::process::command(node_dir().join("bin/node"));
+    acp.arg(entry()).env(OWN_JOBS_OFF, "1");
+    if is_sandbox {
+        // Its mode that never asks, which claude-agent-acp otherwise
+        // refuses as root: Link's sandbox guards it.
+        acp.env("IS_SANDBOX", "1");
+    }
+    acp
+}
+
 /// The endpoint: ACP on its port until stopped, `claude-agent-acp`
-/// behind it, the model's key in its environment.
+/// behind it, the model's key in its environment, and by what Link says
+/// guards it ([`SandboxedBy::said`]), `IS_SANDBOX` and the sandbox each
+/// session is given.
 fn serve() -> Result<(), Report> {
-    let files = std::env::var("LNK_FILES").map_err(|_| {
-        Report::error(sentence!("The variable LNK_FILES isn't set."))
-            .why(prose!(
-                "{} runs it with the agent's files.",
-                cmd!("lnk agent start")
-            ))
-            .next(cmd!("lnk agent start"), phrase!("start the agent"))
-            .exit(Exit::Usage)
-    })?;
-    let key = harness::read_env_file(&link_env(), "ENDPOINT_KEY").filter(|k| !k.is_empty());
-    let model_key = harness::read_env_file(&link_env(), "MODEL_KEY").unwrap_or_default();
-    let start = link_harness_hub::spawning({
+    let files = harness::guarding::served_files()?;
+    let key = harness::read_env_file(&link_env(), "ENDPOINT_KEY")?.filter(|k| !k.is_empty());
+    let model_key = harness::read_env_file(&link_env(), "MODEL_KEY")?.unwrap_or_default();
+    let guard = sandbox::of(SandboxedBy::said()?.unsandboxed());
+    let is_sandbox = guard.is_sandbox;
+    let spawn = link_harness_hub::spawning({
         let files = files.clone();
         move || {
-            let mut acp = link_secretive::process::command(node_dir().join("bin/node"));
-            acp.arg(entry())
-                .env("ANTHROPIC_API_KEY", &model_key)
-                .current_dir(&files);
+            let mut acp = acp_command(is_sandbox);
+            acp.env("ANTHROPIC_API_KEY", &model_key).current_dir(&files);
             acp
         }
+    });
+    let start: link_harness_hub::Start = Box::new(move || {
+        settle(guard).map_err(|err| std::io::Error::other(format!("{err:#}")))?;
+        spawn()
     });
     link_harness_hub::Hub::single_session(link_harness_hub::Config {
         start,
@@ -661,11 +757,28 @@ fn serve() -> Result<(), Report> {
         agent: std::env::var("LNK_AGENT").ok().filter(|a| !a.is_empty()),
         sessions: sessions_file(),
         state: None,
-        tools: link_harness_hub::Tools::kept(&tools_file())?,
+        // A subagent in the background goes on after its turn.
+        tools: link_harness_hub::Tools::kept(&tools_file())?.leaving_work(),
     })
+    .with_session_meta(guard.session_meta())
+    // claude-agent-acp says that a session is gone when Claude Code only
+    // ended before it started.
+    .with_has(|session| has_session(&claude_dir(&root()), session))
     .serve(port())
     .within("serving its endpoint")?;
     Ok(())
+}
+
+/// Whether Claude Code keeps `session`, a file of its own in a project's
+/// folder under `claude`. What can't be read may hold it.
+fn has_session(claude: &std::path::Path, session: &str) -> bool {
+    let file = format!("{session}.jsonl");
+    let is_there = |path: &std::path::Path| path.try_exists().unwrap_or(true);
+    match std::fs::read_dir(claude.join("projects")) {
+        Ok(mut projects) => projects
+            .any(|project| project.map_or(true, |project| is_there(&project.path().join(&file)))),
+        Err(err) => err.kind() != std::io::ErrorKind::NotFound,
+    }
 }
 
 #[cfg(test)]

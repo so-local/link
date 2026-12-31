@@ -16,6 +16,12 @@ pub const NAME_MAX: usize = 64;
 /// The longest description, in characters (the standard's).
 pub const DESCRIPTION_MAX: usize = 1024;
 
+/// Whether a skill's file of `text` is a program to run: its first line says
+/// what runs it.
+pub fn runs(text: &str) -> bool {
+    text.starts_with("#!")
+}
+
 /// A skill's name and what it's for, from its front matter.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Skill {

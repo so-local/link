@@ -2,14 +2,14 @@
 
 > Confine Every Program to What You Grant
 
-The sandbox [confines each program as tightly as the operating system
-allows](../../../../../docs/tooling/sandbox/security.md) while the program can still run. The package `link-sandbox-confine`
+**The sandbox [confines each program as tightly as the operating system
+allows](../../../../../docs/tooling/sandbox/security.md) while the program can still run.** The package `link-sandbox-confine`
 does this behind one `Backend`, and only `lnk-sandbox` links it.
 
 ## What every sandbox keeps closed
 
 A sandbox reaches the system's programs and what its specification opens,
-nothing else: deny by default. [`lnk sandbox check`](../../../../../docs/tooling/sandbox/guide.md#sandbox-guide) [tries each of these](../../../../../docs/tooling/sandbox/security.md#checking-a-sandbox).
+nothing else: deny by default. [`lnk sandbox check`](../../../../../docs/tooling/sandbox/README.md#sandbox) [tries each of these](../../../../../docs/tooling/sandbox/security.md#checking-a-sandbox).
 
 ### Cleared Environment
 
@@ -28,7 +28,8 @@ Neither an explicit grant nor an internal sandbox write opens Link Safe.
 
 Programs under `~/.lnk/exec` stay hidden unless explicitly read.
 A run may read its named program tree, but never write it. Data under
-`~/.lnk/data` may be granted separately. The runtime folder's sockets
+`~/.lnk/data` stays hidden, from a run that reads the home too, unless a
+grant names a folder in it. The runtime folder's sockets
 stay hidden except for those handed to the run.
 
 #### Grants in or over it
@@ -69,13 +70,18 @@ that installer, and leading into the same prefix's `Cellar` or `opt`. The
 prefixes are data, in `homebrew.toml` beside the code. What this trust
 costs: [Homebrew's Own Links](../../../../../docs/tooling/sandbox/security.md#homebrews-own-links).
 
-#### Root's links
+#### Root's Links
 
 Only root owns the system's own links (`/tmp` to `/private/tmp`), which
-no other user can plant or swap, so those are followed. This is the one
-place a raw grant is resolved for a backend, so no wall follows a
-planted link, whichever caller reached it: a specification's run, or an agent's
-harness wrapped behind it.
+no other user can plant or swap, so those are followed. Each link such a
+link leads through is judged too. One place resolves every raw grant for
+a backend, so no wall follows a planted link, whichever caller reached
+the wall: a specification's run, or an agent's harness wrapped behind it.
+
+#### Running as Root
+
+Root's sandboxes follow fewer links and write no system folder:
+[Sandboxes Run by Root](root.md) says which.
 
 #### Grant Snapshots
 
@@ -90,74 +96,15 @@ Every mount source is opened again at launch, one component at a time
 without following links, and held until bubblewrap mounts it. A source
 replaced or renamed before launch is refused, a missing optional one is
 omitted, and a read-only file in `/etc` or no name reaches is copied in.
-These descriptors close before the target starts.
+These descriptors close before the target starts. The first program inside
+compares each mount with what was opened, and where one was replaced
+meanwhile, runs nothing and says to start again.
 
 ### What runs outside from a project
 
-At the top of each folder a sandbox writes, a project's dot files that
-run outside it are read only, unless its specification names the folder
-(`--files.write_dot_files`, `[files] write_dot_files`). An agent's own folder
-and a session's are theirs to write; an agent's files folder is yours,
-and keeps them read only. `check` tries each.
-
-#### Dot Files That Stay Read Only
-
-`.git`, all of it (its settings run on any git command, its hooks on a
-commit or a checkout, and a file in it can point git at settings
-elsewhere), `.envrc` (direnv runs it on `cd`), `.vscode` and `.idea`
-(an editor's tasks, settings and run configurations), the hooks folder
-and included settings files git's settings name in the folder, and what
-a hook manager reads there (husky's `.husky`, `.pre-commit-config.yaml`,
-lefthook's `lefthook.yml` and its other names, `.lefthook`).
-
-#### `.husky`, and folders below the top
-
-`.husky` is kept whole, since the stubs in `.husky/_` run the scripts
-beside them. A hooks folder or included file below the top is read only,
-and each folder above it, such as `scripts` for `scripts/hooks`, can't
-be renamed or removed, though what else is in it is written. Where one
-of those folders isn't there, the first part is kept whole instead.
-
-#### Missing Dot Files
-
-A hook manager's settings are held only where they're there, and on
-Linux [a missing `.envrc` isn't either](../../../../../docs/tooling/sandbox/security/gaps.md#known-gaps).
-On macOS, Seatbelt refuses writing each other path, there or not, in any
-case of its letters. On Linux, one is made empty for the run, [but in
-Link's data folders](#in-links-data-folders).
-
-#### Read-Only Mounts on Linux
-
-Each is mounted read only; one that isn't there is made empty for the
-run (a folder, or a file for included settings) and removed when it
-ends, and a link in its place refuses the sandbox. A mount can't be
-renamed, removed or linked to, and a folder above one below the top is
-bound over itself, so `.git`, `.husky` or `scripts` can't be moved aside
-and made again. In Link's data folders, one gone by launch is left out.
-
-#### Placeholder Files
-
-Placeholders are made and removed by name in their folder, opened without
-following a link, so another sandbox swapping a folder for a link
-meanwhile can't point them elsewhere.
-
-#### In Link's data folders
-
-An agent's sandbox lasts as long as the agent, so a placeholder in its
-Home, team folder or chats would stay in sight. No person's project is
-in `~/Link/Agents` or `~/Link/Teams`, so on Linux nothing is made there.
-[The file tool](../../../../../../../agents/tools/file-tool/docs/agents/tools/file/README.md#dot-files-a-persons-tools-run) never writes the names,
-and when each run ends, `lnk-sandbox` removes what a program made in
-their place, by name in its folder and never through a link. A run
-killed outright is swept by the next to end. One there before the run
-is read only, never removed. The names and folders are one list, the
-contract's `dot_files.toml`.
-
-#### Until a run ends
-
-A program can keep one there while its run lasts: a `run` call, a
-background command, or a tool in the agent's sandbox until the agent
-stops. Git or an editor used there meanwhile [runs what it wrote](../../../../../docs/tooling/sandbox/security/gaps.md#links-data-folders-on-linux).
+A project's [dot files that run outside the sandbox](dot-files.md), such as
+`.git` and an editor's settings, are read only at the top of each folder a
+sandbox writes, unless its specification names the folder.
 
 ### What sits beside `lnk-sandbox`
 
@@ -242,14 +189,38 @@ then allows:
   `etc/`.
 - The few devices programs use (`/dev/null`, `/dev/urandom`,
   `/dev/tty`, ...), not your other terminals.
-- Reading and writing the folders its specification names.
+- Reading and writing the folders its specification names, and for
+  [`lnk sandbox run`](../../../../../docs/tooling/sandbox/README.md#sandbox) a [temporary folder](#temporary-files-on-macos) of
+  its own.
+- Never renaming, removing, or replacing a path it was given to write.
 - `stat()` on any folder: it can tell a folder exists, not what files
   are in it. Never `stat()` on files outside its folders, so it can't
-  tell whether other files exist.
+  tell whether other files exist, but for the files it inherits as its
+  stdin, stdout and stderr: it holds those open already, and Node stops
+  at its start when it can't read what each one is.
 - Unix sockets only in its folders.
 - [Listening on localhost only](../../../../../docs/tooling/sandbox/security.md#what-can-cross-the-sandbox), on the ports its specification names, and
   connecting only to those and its proxy's; with `[network] mode =
   "host"`, any address.
+
+### Temporary Files on macOS
+
+Each `lnk sandbox run` on a Mac gets a new folder for temporary files,
+which Link removes as the run ends. The folder is `lnk-` and a random word
+inside the one macOS gives you, `/var/folders/.../T`. Every program you
+run shares that outer folder, so it stays closed to the sandbox. `TMPDIR`
+names the new folder, and `DIRHELPER_USER_DIR_SUFFIX` gives its name to
+programs that ask macOS instead, where macOS heeds that variable. Root's
+sandboxes write nothing beside the system's folders, so they get none.
+
+### Grants Stay in Place
+
+A program can't rename, remove, or replace a folder or file it writes, nor
+a folder on the way to one inside another, so no link of its own waits
+there for the next start. Contents, modes, and times stay the program's to
+change. A granted file is written in place, never replaced by a rename, as
+on Linux, where a mount can't be. A grant that isn't there yet is the
+program's to make and remove, though never as a link.
 
 ### Nothing else
 
@@ -287,10 +258,18 @@ signals to that group, and kills remaining group members when the
 direct program ends, before releasing its listener; a terminal run gets
 the terminal and returns it.
 
+#### A Program That Ignores a Stop
+
+A program has 35 seconds to end once its proxy is asked to stop
+(SIGTERM). The proxy then kills its process group, and on Linux also ends
+what the program left in a session of its own, but for
+[what Link started to outlive the run](../../../../../../../../packages/service/docs/more/libraries/runtime/services.md#what-outlives-a-run). A SIGHUP or a Ctrl-C has
+no such limit. A background service's proxy also ends what's left when its
+program ends by itself. One killed outright takes the process group with it.
+
 #### Processes That Leave the Group
 
-A process that leaves that group, or outlives a proxy killed without
-cleanup, keeps Seatbelt's rules, and a later run's proxy at the same
+A process that leaves that group keeps Seatbelt's rules, and a later run's proxy at the same
 port takes no `CONNECT` or `http://` request from it: each wrap's
 secret, in `HTTPS_PROXY` alone, is required of every one.
 
@@ -340,6 +319,48 @@ A sandbox reaches none of this machine's loopback ports but those its specificat
 `[localhost]` names. A hidden folder is mounted over in order: the
 folders holding it, then the hiding, then the specification's own folders inside
 it. So Link's settings stay closed under a `--files.read` of `~/.config` too.
+
+#### A hidden path that isn't there
+
+On Linux a hidden path that isn't there as a run starts is covered as soon as
+it's made, by you or by the program, which then finds an empty file or folder
+there. A link a program makes there is its own: what it leads to shows by its
+own name.
+
+#### A hidden path through a link
+
+A link on the way to a hidden path is followed, and what it leads to is
+hidden. On Linux [a saved command](dot-files.md#saved-commands) follows it
+again at each start.
+
+#### A link a program may have made
+
+One in a folder a sandbox may write can be a program's, to have a run hide
+its own project or a part of it. So nothing starts where such a link leads to
+a folder the sandbox is given, into it or above it. The refusal names the link
+to remove, or the path to hide in its place. One that leads nowhere stops
+nothing.
+
+#### Covered again when it's replaced
+
+On Linux a path that's replaced while a sandbox runs, as an editor replaces a
+file it saves, [is covered again](replaced.md).
+
+#### A hidden folder that can't be looked at
+
+Where a folder above a hidden one is
+closed to you, nobody can tell whether it is, so nothing starts, and the
+refusal names the folder to open. One a program closed in a folder it writes
+[is opened again](dot-files.md#closed-folders) first.
+
+#### How many it can hide
+
+On Linux each path that's given, kept or hidden is a mount, and bubblewrap
+reads 9,000 words of them. About 900 hidden folders fit, or 500 in a box's
+worker, and each start takes longer: about a second for 900. Past that nothing
+starts, and the refusal says how many there are. Hide the folder that holds
+them in place of each. The command's own words count too, and a command
+that's too long is refused as that.
 
 ### First Program
 
@@ -485,6 +506,9 @@ explains why.
 ### Pages
 
 - [/etc in the Sandbox](etc.md): A Linux sandbox shows only part of the machine's `/etc`, its folder of system settings
+- [Sandboxes Run by Root](root.md): A sandboxed program that root starts is root too
+- [Dot Files That Run Outside](dot-files.md): A project holds files that your own tools run outside the sandbox, such as git's hooks
+- [Replaced Paths](replaced.md): A Linux sandbox hides a path, or keeps it read only, with a mount over it
 
 ### More
 

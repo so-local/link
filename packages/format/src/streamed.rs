@@ -66,6 +66,12 @@ impl Answer {
         Self::new(None)
     }
 
+    /// Whether the answer shows on a terminal, rendered, rather than
+    /// written as it comes.
+    pub fn on_terminal(&self) -> bool {
+        self.terminal.is_some()
+    }
+
     fn new(terminal: Option<Ctx>) -> Self {
         Self {
             terminal,
@@ -183,10 +189,7 @@ impl Answer {
             return String::new();
         }
         let space = self.space(Last::Text);
-        let rest: String = self.text[self.shown..]
-            .chars()
-            .filter(|c| matches!(c, '\n' | '\t') || (!c.is_control() && !crate::invisible(*c)))
-            .collect();
+        let rest = crate::clean_lines(&self.text[self.shown..]);
         self.shown = self.text.len();
         self.last = Last::Text;
         format!("{space}{rest}")

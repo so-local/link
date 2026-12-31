@@ -2,6 +2,13 @@
 //! where a route sent it. Every reader of a head reads it here, so no two
 //! readers can take one head two ways.
 
+/// `text` without the spaces HTTP allows around a part of a line, a space
+/// and a tab: any other that Unicode has belongs to it, as the next server
+/// reads it.
+fn trimmed(text: &str) -> &str {
+    text.trim_matches([' ', '\t'])
+}
+
 /// One header line of a head: its name lowercased, its value trimmed,
 /// and the line as it came.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,7 +64,7 @@ impl<'a> RequestHead<'a> {
                 return Err(format!("{name:?} isn't a header's name"));
             }
             let name = name.to_ascii_lowercase();
-            let value = value.trim();
+            let value = trimmed(value);
             // A length of digits alone, read one way by every reader.
             if name == "content-length"
                 && (value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()))
@@ -133,7 +140,8 @@ pub struct AnswerHead<'a> {
 
 impl<'a> AnswerHead<'a> {
     /// `head` (through its blank line, or its status line alone), or why
-    /// not: not text, not HTTP/1, no status code.
+    /// not: not text, not HTTP/1, no status code. Why never repeats the
+    /// line, which a service may have made of the request, a secret in it.
     pub fn parse(head: &'a [u8]) -> Result<Self, String> {
         let text = std::str::from_utf8(head).map_err(|_| "an answer head that isn't text")?;
         let mut lines = text.split("\r\n");
@@ -143,7 +151,7 @@ impl<'a> AnswerHead<'a> {
         let code = parts
             .next()
             .and_then(|c| c.parse().ok())
-            .ok_or_else(|| format!("not an HTTP answer: {}", link_format::clean(status)))?;
+            .ok_or("an answer whose status line isn't HTTP's")?;
         if !version.starts_with("HTTP/1.") {
             return Err("not an HTTP/1 answer".into());
         }
@@ -152,8 +160,8 @@ impl<'a> AnswerHead<'a> {
             .map(|line| {
                 let (name, value) = line.split_once(':').unwrap_or((line, ""));
                 Header {
-                    name: name.trim().to_ascii_lowercase(),
-                    value: value.trim(),
+                    name: trimmed(name).to_ascii_lowercase(),
+                    value: trimmed(value),
                     line,
                 }
             })
@@ -177,5 +185,39 @@ impl<'a> AnswerHead<'a> {
     /// A 1xx, which another head follows.
     pub fn informational(&self) -> bool {
         (100..200).contains(&self.code)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Around a value, only a space and a tab are HTTP's: any other space
+    /// Unicode has is part of it, as the next server reads it, so a length
+    /// beside one is no length.
+    #[test]
+    fn a_value_loses_only_the_spaces_http_allows() {
+        for space in ["\u{a0}", "\u{2003}", "\u{3000}"] {
+            for length in [format!("{space}5"), format!("5{space}")] {
+                let head = format!("POST / HTTP/1.1\r\nContent-Length: {length}\r\n\r\n");
+                assert!(RequestHead::parse(head.as_bytes()).is_err(), "{head:?}");
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n");
+                let answer = AnswerHead::parse(head.as_bytes()).unwrap();
+                assert_eq!(answer.header("content-length"), Some(length.as_str()));
+            }
+        }
+        let head = b"POST / HTTP/1.1\r\nContent-Length: \t 5 \t\r\n\r\n";
+        assert_eq!(RequestHead::parse(head).unwrap().length(), Ok(5));
+    }
+
+    /// A status line that isn't HTTP's is never repeated: a service may
+    /// have echoed the request in it, with what a bridge added.
+    #[test]
+    fn a_status_line_that_isnt_https_is_never_repeated() {
+        for status in ["echoed: a-secret", "HTTP/1.1 a-secret", "a-secret 200 OK"] {
+            let head = format!("{status}\r\n\r\n");
+            let why = AnswerHead::parse(head.as_bytes()).unwrap_err();
+            assert!(!why.contains("a-secret"), "{why}");
+        }
     }
 }

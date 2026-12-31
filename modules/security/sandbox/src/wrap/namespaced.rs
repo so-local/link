@@ -147,7 +147,7 @@ fn held(way: &Proxied, exe: &Path, secrets: Secrets) -> anyhow::Result<Wrapped> 
 /// `dir`: beside it (the sandbox writes `dir`), and as private as it, so
 /// no other user plants or rewrites what's in it.
 pub fn etc_dir(dir: &Path) -> PathBuf {
-    dir.with_extension("etc")
+    dir.with_extension(link_files::run_folders::ETC)
 }
 
 /// Where a sandbox whose sockets are in `dir` has its own `/etc/hosts`.

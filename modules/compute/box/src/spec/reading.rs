@@ -26,7 +26,10 @@ fn file_text(path: &std::path::Path) -> String {
     use std::io::Read;
     let mut text = String::new();
     if let Ok(file) = std::fs::File::open(path) {
-        let _ = file.take(link_spec::MAX_BYTES).read_to_string(&mut text);
+        link_format::Reported::reported(
+            file.take(link_spec::MAX_BYTES).read_to_string(&mut text),
+            "read the box's specification file",
+        );
     }
     text
 }
@@ -75,14 +78,14 @@ fn with_line(refused: anyhow::Error, text: &str) -> anyhow::Error {
     use link_files::schema::Specification;
     if let Some(unknown) = unknown_machine_key(text) {
         return match refused.chain().count() > 1 {
-            true => unknown.context(refused.to_string()),
+            true => unknown.context(format!("{refused:#}")),
             false => unknown,
         };
     }
     match BoxSpec::format().read::<BoxSpec>(text) {
         Ok(read) => match read.spec.check(text, false) {
             // The file it was read from, where the refusal named one.
-            Err(lined) if refused.chain().count() > 1 => lined.context(refused.to_string()),
+            Err(lined) if refused.chain().count() > 1 => lined.context(format!("{refused:#}")),
             Err(lined) => lined,
             Ok(()) => refused,
         },
@@ -178,24 +181,47 @@ impl BoxSpec {
     pub fn made(
         file: Option<&std::path::Path>,
         flags: &link_spec::FieldFlags,
-        zone: Option<(&str, &str)>,
+        cloud: Option<(&str, Option<&str>)>,
     ) -> anyhow::Result<link_spec::Made<BoxSpec>> {
         // What doesn't make a box spec is the person's to fix.
-        Self::making(file, flags, zone).map_err(link_format::refused)
+        Self::making(file, flags, cloud).map_err(link_format::refused)
     }
 
     fn making(
         file: Option<&std::path::Path>,
         flags: &link_spec::FieldFlags,
-        zone: Option<(&str, &str)>,
+        cloud: Option<(&str, Option<&str>)>,
     ) -> anyhow::Result<link_spec::Made<BoxSpec>> {
-        let mut made = link_spec::read_with::<BoxSpec>(file, flags)
+        // `--machine.size` and `.region` say one cloud's: the one the
+        // command names, when it names one.
+        let mut theirs = flags.clone();
+        for key in ["region", "size"] {
+            match (cloud, flags.get(&["machine", key])) {
+                (Some((kind, _)), Some(_)) => {
+                    theirs.move_to(&["machine", key], &["machine", kind, key]);
+                }
+                (None, Some(value)) => {
+                    return Err(link_format::refused(anyhow::anyhow!(
+                        "--machine.{key} names one cloud's: give it as that cloud's, \
+                     --machine.<cloud> '{{ {key} = {value} }}', <cloud> as lnk cloud list \
+                     says its kind, such as gcp"
+                    )));
+                }
+                (_, None) => {}
+            }
+        }
+        let mut made = link_spec::read_with::<BoxSpec>(file, &theirs)
             .map_err(|e| with_line(e, &file.map(file_text).unwrap_or_default()))?;
-        if let Some((kind, zone)) = zone {
+        if let Some((kind, Some(zone))) = cloud {
+            // Named as the person typed it: the cloud's own flag, or
+            // `--machine.region`.
+            let flag = match flags.get(&["machine", kind, "region"]) {
+                Some(_) => format!("--machine.{}.region", link_format::clean(kind)),
+                None => "--machine.region".into(),
+            };
             ensure!(
-                flags.get(&["machine", kind, "region"]).is_none(),
-                "--zone and --machine.{kind}.region both name the region: give one",
-                kind = link_format::clean(kind)
+                theirs.get(&["machine", kind, "region"]).is_none(),
+                "--zone and {flag} both name the region: give one"
             );
             let kind = CloudKind::try_from(kind.to_string()).map_err(anyhow::Error::msg)?;
             let region = CloudName::try_from(zone.to_string())
@@ -323,7 +349,7 @@ mod tests {
     fn made(
         text: Option<&str>,
         words: &[&str],
-        zone: Option<(&str, &str)>,
+        cloud: Option<(&str, Option<&str>)>,
     ) -> anyhow::Result<BoxSpec> {
         let dir = link_test_kit::temp::TempDir::new("box-spec");
         let file = text.map(|text| {
@@ -331,7 +357,7 @@ mod tests {
             std::fs::write(&path, format!("schema = 1\n{text}")).unwrap();
             path
         });
-        BoxSpec::made(file.as_deref(), &flags(words), zone).map(|m| m.spec)
+        BoxSpec::made(file.as_deref(), &flags(words), cloud).map(|m| m.spec)
     }
 
     #[test]
@@ -393,11 +419,11 @@ mod tests {
         let laid = made(
             Some(text),
             &["--machine.aws.cpus", "4"],
-            Some(("gcp", "x-1")),
+            Some(("gcp", Some("x-1"))),
         );
         let err = format!("{:#}", laid.unwrap_err());
         assert!(err.contains("gives size and cpus"), "{err}");
-        let laid = made(Some(text), &[], Some(("gcp", "x-1"))).unwrap();
+        let laid = made(Some(text), &[], Some(("gcp", Some("x-1")))).unwrap();
         assert_eq!(laid.want("gcp").region.unwrap().as_str(), "x-1");
         assert_eq!(laid.want("aws").size.unwrap().as_str(), "g6.xlarge");
         // A cloud's place or size in [machine] is refused, flag or file.
@@ -406,6 +432,41 @@ mod tests {
             made(None, &["--machine.size", "x"], None).unwrap_err()
         );
         assert!(err.contains("names one cloud's"), "{err}");
+    }
+
+    /// Where the command names the cloud, `--machine.size` and
+    /// `--machine.region` are that cloud's own.
+    #[test]
+    fn a_size_flag_on_a_named_cloud_is_that_clouds_size() {
+        let words = ["--machine.size", "e2-medium", "--machine.region", "x-1"];
+        let spec = made(None, &words, Some(("gcp", None))).unwrap();
+        assert_eq!(spec.want("gcp").size.unwrap().as_str(), "e2-medium");
+        assert_eq!(spec.want("gcp").region.unwrap().as_str(), "x-1");
+        assert!(spec.want("aws").size.is_none());
+        // The cloud's own table, given too, keeps its own.
+        let both = [
+            "--machine.size",
+            "e2-medium",
+            "--machine.gcp",
+            "{ size = \"e2-small\" }",
+        ];
+        let spec = made(None, &both, Some(("gcp", None))).unwrap();
+        assert_eq!(spec.want("gcp").size.unwrap().as_str(), "e2-small");
+        // `--zone` beside either flag is refused by the one typed.
+        for flag in ["--machine.region", "--machine.gcp.region"] {
+            let err = made(None, &[flag, "x-2"], Some(("gcp", Some("x-1"))));
+            let err = format!("{:#}", err.unwrap_err());
+            assert!(err.contains(&format!("and {flag} both")), "{err}");
+        }
+        // No cloud named: the refusal gives the flag that works.
+        let err = format!(
+            "{:#}",
+            made(None, &["--machine.size", "e2-medium"], None).unwrap_err()
+        );
+        let flag = "--machine.<cloud> '{ size = \"e2-medium\" }'";
+        assert!(err.contains(flag), "{err}");
+        let works = ["--machine.gcp", "{ size = \"e2-medium\" }"];
+        made(None, &works, None).unwrap();
     }
 
     /// `--zone` is the cloud's region, so it and that region's field flag
@@ -417,7 +478,7 @@ mod tests {
             made(
                 None,
                 &["--machine.aws.region", "us-east-1"],
-                Some(("aws", "us-west-2"))
+                Some(("aws", Some("us-west-2")))
             )
             .unwrap_err()
         );
@@ -426,7 +487,7 @@ mod tests {
         let spec = made(
             None,
             &["--machine.gcp.region", "x-1"],
-            Some(("aws", "us-west-2")),
+            Some(("aws", Some("us-west-2"))),
         )
         .unwrap();
         assert_eq!(spec.want("aws").region.unwrap().as_str(), "us-west-2");
@@ -520,7 +581,12 @@ mod tests {
         assert!(third.spot && !third.matching);
         assert_eq!(spec.want("aws").cpus, Range::exactly(2));
         // A cloud's size and the slots' zone go in its table.
-        let laid = made(None, &["--machine.other.size=x2"], Some(("other", "r-1"))).unwrap();
+        let laid = made(
+            None,
+            &["--machine.other.size=x2"],
+            Some(("other", Some("r-1"))),
+        )
+        .unwrap();
         let printed = link_spec::print(&laid).unwrap();
         assert_eq!(
             printed,

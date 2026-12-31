@@ -12,16 +12,24 @@
 //! sender, when it isn't the owner, is written into its text, so a
 //! harness that reads no `_meta` still knows who it's answering. Link's
 //! tools and memory go with each session, as its `mcpServers`
-//! ([`Tools`]). Agent state is carried over ASP, by the harness or its
-//! adapter's [`Store`].
+//! ([`Tools`]), at addresses of its conversation's own ([`calls`]). Agent state is carried over ASP, by the harness or its
+//! adapter's [`Store`]. What its owner stops, pauses or deletes is told to
+//! it, and ends the turns it should.
 
 mod activity;
+mod announced;
+mod calls;
+mod chats;
 mod continuity;
 mod crossing;
+mod fitting;
 mod harness;
+mod holding;
+mod refused;
 mod serving;
 mod sessions;
 mod state;
+mod stops;
 #[cfg(test)]
 mod tests;
 mod tools;
@@ -32,20 +40,23 @@ use std::sync::Arc;
 
 use axum::{
     Json, Router,
-    extract::State,
+    extract::{DefaultBodyLimit, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
 };
+use link_connection_contract::acp::Meta;
 use link_harness_contract::harness as contract;
 use serde_json::json;
 
+pub use chats::{Asked, Chats};
 pub use harness::{Child, Pipes};
 pub use state::Store;
 pub use tools::Tools;
 
 /// The hub's formats, which each harness serving through it owns.
-pub const SAVED: [fn() -> link_files::upgrade::Saved; 2] = [sessions::saved, tools::saved];
+pub const SAVED: [fn() -> link_files::upgrade::Saved; 3] =
+    [sessions::saved, tools::saved, chats::saved];
 
 /// Offline personal capture uses the same archive and source routing as a
 /// running hub. Native files remain adapter-owned and unchanged.
@@ -59,20 +70,12 @@ pub fn export_personal(
         let archive =
             continuity::Archive::at(home, contract::continuation::Context::archival(adapter)?)?;
         let bindings = sessions::Sessions::at(sessions);
-        let mut seen = std::collections::BTreeSet::new();
-        for mut session in incoming {
-            let native = session.session_id.0.to_string();
-            anyhow::ensure!(
-                seen.insert(native.clone()),
-                "native export repeats a session identity"
-            );
-            session.session_id = bindings
-                .thread_of(&native)?
-                .unwrap_or_else(|| contract::continuation::native_thread(adapter, &native))
-                .into();
-            archive.backfill(session)?;
+        for session in contract::transcript::once(incoming, &mut state.omissions) {
+            state.omissions.extend(archive.take_in(session, &bindings)?);
         }
-        state.sessions = Some(archive.sessions()?);
+        let (sessions, missing) = archive.export()?;
+        state.sessions = Some(sessions);
+        state.omissions.extend(missing);
     }
     Ok(state)
 }
@@ -173,16 +176,48 @@ pub struct Config {
     pub tools: Tools,
 }
 
+/// Whether a harness has a session, by its ID.
+type Has = Box<dyn Fn(&str) -> bool + Send + Sync>;
+
 pub struct Hub {
     harness: harness::Harness,
-    sessions: sessions::Sessions,
+    sessions: Arc<sessions::Sessions>,
     key: Option<link_secretive::Secret>,
     agent: Option<String>,
     cwd: String,
     activity: activity::Activity,
     state: Option<Arc<dyn Store>>,
     tools: Tools,
+    calls: calls::Calls,
+    stops: stops::Stops,
+    /// How long turns a stop ends are waited for.
+    ending: std::time::Duration,
     continuity: Option<Arc<continuity::Archive>>,
+    /// What each session's request carries for the harness alone.
+    session_meta: Option<Meta>,
+    turns: refused::Turns,
+    /// Whether the gateway its harness's client passes messages to runs,
+    /// for a harness that has one.
+    gateway: Option<Box<dyn Fn() -> bool + Send + Sync>>,
+    /// Whether that gateway has ever opened.
+    opened: Option<Box<dyn Fn() -> bool + Send + Sync>>,
+    /// What its harness says for certain that it has no session `{id}`,
+    /// where it isn't ACP's own error.
+    gone: Option<&'static str>,
+    /// Whether its harness takes commands over ACP, and the most bytes an
+    /// image it takes holds, where its ACP doesn't say.
+    commands: bool,
+    /// The harness's own commands that control it ([`Self::with_controls`]).
+    controls: &'static [&'static str],
+    /// Whether it answers what follows a reset
+    /// ([`Self::with_words_after_a_reset`]).
+    words_after_a_reset: bool,
+    image_most: Option<usize>,
+    /// Whether its harness still has a session by an ID, for a harness that
+    /// may say it doesn't when it does.
+    has: Option<Has>,
+    /// Whether the last look found its client without it.
+    orphaned: std::sync::atomic::AtomicBool,
 }
 
 impl Hub {
@@ -197,17 +232,35 @@ impl Hub {
     }
 
     fn configured(config: Config, single_session: bool) -> Arc<Self> {
-        Arc::new(Hub {
+        // One set of tools for all: a call is told only by which is answered.
+        let single_session = single_session || config.tools.shared;
+        let hub = Arc::new(Hub {
             harness: harness::Harness::new(config.start, &config.tools.actions),
-            sessions: sessions::Sessions::at(config.sessions),
+            sessions: Arc::new(sessions::Sessions::at(config.sessions)),
             key: config.key,
             agent: config.agent,
             cwd: config.cwd,
             activity: activity::Activity::new(single_session),
             state: config.state,
             tools: config.tools,
+            calls: calls::Calls::new(),
+            stops: stops::Stops::default(),
+            ending: link_connection_contract::constants::ENDING_WAIT,
             continuity: None,
-        })
+            session_meta: None,
+            turns: refused::Turns::here(),
+            gateway: None,
+            opened: None,
+            gone: None,
+            has: None,
+            commands: true,
+            controls: &[],
+            words_after_a_reset: false,
+            image_most: None,
+            orphaned: Default::default(),
+        });
+        hub.shares_tools();
+        hub
     }
 
     /// Personal adapters opt into full portable capture and bounded context
@@ -220,6 +273,189 @@ impl Hub {
         Ok(Arc::new(hub))
     }
 
+    /// `meta` carried, as its `_meta`, by each request that makes, takes up
+    /// or loads a session: how a harness is told what holds for a session
+    /// from outside its home.
+    pub fn with_session_meta(self: Arc<Self>, meta: Meta) -> Arc<Self> {
+        let mut hub = Arc::into_inner(self).expect("set before sharing the hub");
+        hub.session_meta = Some(meta);
+        Arc::new(hub)
+    }
+
+    /// The harness says `words` when it has no session `{id}`, rather than
+    /// ACP's "resource not found". A failure that may pass never says them.
+    pub fn with_gone(self: Arc<Self>, words: &'static str) -> Arc<Self> {
+        let mut hub = Arc::into_inner(self).expect("the hub is configured before it's shared");
+        hub.gone = Some(words);
+        Arc::new(hub)
+    }
+
+    /// The harness says why a turn ended as its model's answer, in words that
+    /// open with `opening`: such words are never shown as an answer, and
+    /// the turn fails with them.
+    pub fn with_own_words(self: Arc<Self>, opening: &'static str) -> Arc<Self> {
+        let mut hub = Arc::into_inner(self).expect("the hub is configured before it's shared");
+        hub.harness = hub.harness.with_own_words(opening);
+        Arc::new(hub)
+    }
+
+    /// Which of the harness's own commands control it, by their names without
+    /// `/`: any other it offers that no action of Link's has asks its model
+    /// something, and is kept as a message.
+    pub fn with_controls(self: Arc<Self>, controls: &'static [&'static str]) -> Arc<Self> {
+        let mut hub = Arc::into_inner(self).expect("the hub is configured before it's shared");
+        hub.controls = controls;
+        Arc::new(hub)
+    }
+
+    /// The harness answers what's typed after a command that begins its
+    /// conversation anew (`/new fix the invoice`) as the new one's first
+    /// message, so it's kept as one.
+    pub fn with_words_after_a_reset(self: Arc<Self>) -> Arc<Self> {
+        let mut hub = Arc::into_inner(self).expect("the hub is configured before it's shared");
+        hub.words_after_a_reset = true;
+        Arc::new(hub)
+    }
+
+    /// The harness's ACP has no commands, and never says so: one is answered
+    /// here at once, rather than read by the model as words.
+    pub fn without_commands(self: Arc<Self>) -> Arc<Self> {
+        let mut hub = Arc::into_inner(self).expect("the hub is configured before it's shared");
+        hub.commands = false;
+        Arc::new(hub)
+    }
+
+    /// The harness fails a message whose image holds over `most` bytes, none
+    /// at 0, whatever its ACP says: such an image is left out, and that said.
+    pub fn with_image_most(self: Arc<Self>, most: usize) -> Arc<Self> {
+        let mut hub = Arc::into_inner(self).expect("the hub is configured before it's shared");
+        hub.image_most = Some(most);
+        Arc::new(hub)
+    }
+
+    /// The harness may say that a session is gone when it only failed to
+    /// start: it's believed unless `has` finds the session, by its ID.
+    pub fn with_has(
+        self: Arc<Self>,
+        has: impl Fn(&str) -> bool + Send + Sync + 'static,
+    ) -> Arc<Self> {
+        let mut hub = Arc::into_inner(self).expect("the hub is configured before it's shared");
+        hub.has = Some(Box::new(has));
+        Arc::new(hub)
+    }
+
+    /// The harness's ACP is only a client of a gateway that runs without it,
+    /// `running` or not. A gateway that stops is started again with its
+    /// client. A client unused for as long as the agent's `[run] rest_after`
+    /// is ended until the next message, and the gateway runs on.
+    ///
+    /// Whether it has ever `opened`, asked at each of the endpoint's own
+    /// answers and told at once, says when what the harness starts for
+    /// itself ends and work may begin: true from when it takes a message, or
+    /// goes on with one of its own, whichever is first.
+    pub fn with_gateway(
+        self: Arc<Self>,
+        running: impl Fn() -> bool + Send + Sync + 'static,
+        opened: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Arc<Self> {
+        let mut hub =
+            Arc::into_inner(self).expect("the gateway is configured before sharing the hub");
+        hub.gateway = Some(Box::new(running));
+        hub.opened = Some(Box::new(opened));
+        Arc::new(hub)
+    }
+
+    /// End the gateway's client if nothing has used it for `idle`: never in
+    /// a message, an export or an import, which can't begin meanwhile.
+    fn rest(&self, idle: std::time::Duration) {
+        if self.gateway.is_some()
+            && let Some(_unused) = self.activity.unused(idle)
+        {
+            self.harness.rest(idle);
+        }
+    }
+
+    /// How long the client may go unused before it's ended: never, unless
+    /// the agent's specification says.
+    fn idle(&self) -> Option<std::time::Duration> {
+        self.continuity.as_ref()?.rest_after()
+    }
+
+    /// Look now and then after a gateway and its client.
+    async fn tends(self: Arc<Self>, look: std::time::Duration) {
+        let mut look = tokio::time::interval(look);
+        // The first is at once, before the harness has had its start.
+        look.tick().await;
+        loop {
+            look.tick().await;
+            self.clone().tend(self.idle()).await;
+        }
+    }
+
+    /// End a client unused for `idle`, if it ever is, and start again a
+    /// gateway that stopped by itself: its own schedules run with no
+    /// message, and nothing else would notice.
+    async fn tend(self: Arc<Self>, idle: Option<std::time::Duration>) {
+        use std::sync::atomic::Ordering;
+        let hub = self.clone();
+        // Ending the client waits for its processes.
+        let looked = tokio::task::spawn_blocking(move || {
+            // A message under way when it stopped may still answer: until the
+            // next look, and no longer, since nothing else would end it.
+            let again = hub.orphaned.load(Ordering::SeqCst);
+            hub.orphaned.store(!hub.end_orphan(again), Ordering::SeqCst);
+            if let Some(idle) = idle {
+                hub.rest(idle);
+            }
+        })
+        .await;
+        link_format::Reported::reported(looked, "look after the gateway's client");
+        // The hub keeps why a start failed, says it once, and waits longer
+        // each time.
+        self.healthy().await;
+    }
+
+    /// End the client of a gateway that's gone, so that the next start starts
+    /// both: while a message is under way in it, only if `anyway`. Whether
+    /// what's left can take a message.
+    fn end_orphan(&self, anyway: bool) -> bool {
+        let gone = self.harness.running().is_some()
+            && self.gateway.as_ref().is_some_and(|running| !running());
+        if !gone {
+            return true;
+        }
+        let unused = self.activity.unused(std::time::Duration::ZERO);
+        if unused.is_none() && !anyway {
+            return false;
+        }
+        self.harness.end_orphan();
+        true
+    }
+
+    /// Look at the gateway before a message goes to its client, which would
+    /// take the message and lose it. The caller has no operation under way.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a message under way when the gateway stopped is given a moment to end"
+    )]
+    async fn before_a_message(self: &Arc<Self>) {
+        if self.gateway.is_none() {
+            return;
+        }
+        for anyway in [false, true] {
+            let hub = self.clone();
+            // It connects, and ending the client waits for its processes.
+            let looked = tokio::task::spawn_blocking(move || hub.end_orphan(anyway)).await;
+            match looked {
+                Ok(false) => tokio::time::sleep(harness::REST.again()).await,
+                looked => {
+                    link_format::Reported::reported(looked, "look at the gateway");
+                    return;
+                }
+            }
+        }
+    }
+
     /// Less time for the harness to start and answer (tests).
     #[cfg(test)]
     fn with_calls(self: Arc<Self>, calls: std::time::Duration) -> Arc<Self> {
@@ -228,23 +464,47 @@ impl Hub {
         Arc::new(hub)
     }
 
-    /// Whether the harness runs and answers, waiting a little for one
-    /// starting.
-    pub async fn healthy(&self) -> bool {
-        self.sessions.check().is_ok()
-            && self
-                .continuity
-                .as_ref()
-                .is_none_or(|archive| archive.check().is_ok())
-            && self.harness.up_within(harness::HEALTH_WAIT).await.is_ok()
+    /// Less time for turns a stop ends (tests).
+    #[cfg(test)]
+    fn with_ending(self: Arc<Self>, ending: std::time::Duration) -> Arc<Self> {
+        let mut hub = Arc::into_inner(self).expect("not shared yet");
+        hub.ending = ending;
+        Arc::new(hub)
     }
 
-    /// Its endpoint: `/health`, the key's proof and `/acp`.
+    /// Its agent's models at `url`, asked why a turn failed (tests).
+    #[cfg(test)]
+    fn with_models(self: Arc<Self>, url: String) -> Arc<Self> {
+        let mut hub = Arc::into_inner(self).expect("not shared yet");
+        hub.turns = refused::Turns::at(Some(url));
+        Arc::new(hub)
+    }
+
+    /// Whether the harness runs and answers, waiting a little for one
+    /// starting. While its client rests, its gateway answers for it, and a
+    /// client without its gateway answers nothing.
+    pub async fn healthy(&self) -> bool {
+        let running = || self.gateway.as_ref().is_none_or(|running| running());
+        self.sessions.check().is_ok()
+            && (self.harness.resting() && running()
+                || self.harness.up_within(harness::HEALTH_WAIT).await.is_ok() && running())
+    }
+
+    /// Its endpoint: `/health`, the key's proof, its turns and `/acp`.
     pub fn router(self: Arc<Self>) -> Router {
         Router::new()
             .route("/health", get(health))
             .route(contract::PROOF_PATH, get(prove))
+            .route(contract::TURNS_PATH, get(turns))
             .route(link_connection_contract::acp::ACP_PATH, get(acp))
+            .route(
+                calls::PATH,
+                post(calls::pass)
+                    .delete(calls::pass)
+                    .layer(DefaultBodyLimit::max(calls::MESSAGE_MAX))
+                    .layer(axum::middleware::map_response(calls::ended)),
+            )
+            .fallback(nothing)
             .with_state(self)
     }
 
@@ -253,35 +513,61 @@ impl Hub {
     /// (`TCP_NODELAY`), as the contract asks. Stopped, it stops the
     /// harness with it, which a signal's default end would leave running.
     pub fn serve(self: Arc<Self>, port: u16) -> anyhow::Result<()> {
-        use std::future::IntoFuture;
         use tokio::signal::unix::{SignalKind, signal};
         let runtime = tokio::runtime::Runtime::new()?;
         runtime.block_on(async {
             let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
                 .await
                 .map_err(|err| anyhow::anyhow!("listening on 127.0.0.1:{port}: {err}"))?;
+            self.calls.at(port);
             aside(Note(sentence!(
                 "The harness answers on {}.",
                 Address::new(format!("127.0.0.1:{port}"))
             )));
-            let listener = axum::serve::ListenerExt::tap_io(listener, |tcp| {
-                let _ = tcp.set_nodelay(true);
-            });
             let (mut interrupt, mut term, mut hangup) = (
                 signal(SignalKind::interrupt())?,
                 signal(SignalKind::terminate())?,
                 signal(SignalKind::hangup())?,
             );
-            // Returning drops every task, and with them the harness.
-            tokio::select! {
-                served = axum::serve(listener, self.router()).into_future() => served?,
-                _ = interrupt.recv() => aside(Note(sentence!("Stopping the harness."))),
-                _ = term.recv() => aside(Note(sentence!("Stopping the harness."))),
-                _ = hangup.recv() => aside(Note(sentence!("Stopping the harness."))),
-            }
-            anyhow::Ok(())
+            let stop = async move {
+                tokio::select! {
+                    _ = interrupt.recv() => {}
+                    _ = term.recv() => {}
+                    _ = hangup.recv() => {}
+                }
+            };
+            self.serve_on(listener, harness::REST.look(), stop).await
         })?;
         runtime.shutdown_timeout(std::time::Duration::from_secs(2));
+        Ok(())
+    }
+
+    /// Serves its endpoint on `listener` until `stop`, looking after a
+    /// gateway every `look`.
+    async fn serve_on(
+        self: Arc<Self>,
+        listener: tokio::net::TcpListener,
+        look: std::time::Duration,
+        stop: impl Future<Output = ()>,
+    ) -> anyhow::Result<()> {
+        use std::future::IntoFuture;
+        let listener = axum::serve::ListenerExt::tap_io(listener, |tcp| {
+            let _ = tcp.set_nodelay(true);
+        });
+        // A task of its own: a look may wait for a whole start.
+        let mut looks = tokio::task::JoinSet::new();
+        if self.gateway.is_some() {
+            looks.spawn(self.clone().tends(look));
+        }
+        // Returning drops every task, and with them the harness.
+        tokio::select! {
+            served = axum::serve(listener, self.clone().router()).into_future() => served?,
+            Some(ended) = looks.join_next() => ended?,
+            () = stop => aside(Note(sentence!("Stopping the harness."))),
+        }
+        if let Some(archive) = &self.continuity {
+            archive.settle_all();
+        }
         Ok(())
     }
 
@@ -333,6 +619,26 @@ async fn prove(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> Response {
     ([(contract::PROOF_HEADER, proof)], "").into_response()
 }
 
+/// What a path it has nothing at is answered, as a bridge asks whether it
+/// listens: that the gateway behind it hasn't opened, while that's so.
+async fn nothing(State(hub): State<Arc<Hub>>) -> Response {
+    let mut answer = StatusCode::NOT_FOUND.into_response();
+    if hub.opened.as_ref().is_some_and(|opened| !opened()) {
+        answer.headers_mut().insert(
+            contract::STARTING_HEADER,
+            header::HeaderValue::from_static("1"),
+        );
+    }
+    answer
+}
+
+/// How many turns are open, for the bridge, which stops an idle agent: one
+/// goes on when its caller leaves.
+async fn turns(State(hub): State<Arc<Hub>>) -> Response {
+    let open = hub.activity.open().to_string();
+    ([(contract::TURNS_HEADER, open)], "").into_response()
+}
+
 async fn health(State(hub): State<Arc<Hub>>) -> Response {
     match hub.healthy().await {
         true => "ok".into_response(),
@@ -361,12 +667,10 @@ async fn acp(
         return refuse(StatusCode::UNAUTHORIZED, "wrong or missing key");
     }
     upgrade
-        .max_message_size(BODY_MAX)
+        .max_message_size(link_connection_contract::constants::ACP_MESSAGE_MOST)
+        .max_frame_size(link_connection_contract::constants::ACP_MESSAGE_MOST)
         .on_upgrade(move |socket| serving::serve(hub, socket))
 }
-
-/// The most a message holds: its images and documents, in base64.
-const BODY_MAX: usize = 48 << 20;
 
 fn refuse(status: StatusCode, why: &str) -> Response {
     (status, Json(json!({"error": {"message": why}}))).into_response()

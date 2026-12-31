@@ -18,6 +18,8 @@ pub(crate) struct Request<'a> {
     pub tools: &'a [Tool],
     pub pieces: &'a mpsc::Sender<String>,
     pub thread: &'a str,
+    /// Told when the turn is stopped: its answer ends where it is.
+    pub stop: tokio::sync::watch::Receiver<bool>,
 }
 
 impl Request<'_> {
@@ -40,19 +42,20 @@ impl Request<'_> {
             system: self.instructions,
             messages,
             tools: self.tools,
-            no_calls: false,
             answer,
             window,
             price: None,
             above: &[],
+            offers: &[],
             thinking: Default::default(),
             fast: false,
             chat: Some(self.thread),
             spans: &[],
             parent: None,
-            cache: None,
+            data: None,
+            cache: link_model_contract::chat::Cache::Unasked,
         };
-        let (_cancel, cancelled) = tokio::sync::watch::channel(false);
+        let cancelled = self.stop.clone();
         match &self.model.actions_url {
             Some(url) => {
                 client::canonical::answer(
@@ -77,6 +80,7 @@ impl Request<'_> {
                         name: self.model.named(),
                         base_url: self.model.base_url.clone(),
                         api_key: self.model.api_key.duplicate(),
+                        names_requests: self.model.names_requests,
                     },
                     &prompt,
                     self.pieces,

@@ -28,7 +28,7 @@ says how the key is found and kept.
 ### Default OpenRouter Model
 
 With an OpenRouter key and no `--model.default`, every harness gets
-`anthropic/claude-haiku-5.5` on OpenRouter, at $0.10 a million tokens in
+`openrouter/anthropic/claude-haiku-5.5`, at $0.10 a million tokens in
 and $0.50 out. The agent specification's `[model.openrouter] default`,
 or its flag `--model.openrouter.default`, names another model as
 OpenRouter names it. The [shared default](README.md#its-default-model)
@@ -48,11 +48,11 @@ lnk agent model set openrouter/auto
 
 A model through OpenRouter is `openrouter/<maker>/<model>`, with
 OpenRouter's own name for it, which spells a version with dots, as in
-`openrouter/anthropic/claude-haiku-5.5`. A name whose first part is a
-maker Local Link reaches no other way, such as `deepseek/deepseek-v4`,
-goes through OpenRouter and prints as `openrouter/deepseek/deepseek-v4`.
-A bare name with no owner Local Link knows, and no model of that name
-on this computer, goes to OpenRouter too.
+`openrouter/anthropic/claude-haiku-5.5`. A model goes to OpenRouter only
+when its ID starts `openrouter/`: a maker Local Link reaches no other
+way, such as `deepseek/deepseek-v4`, is refused with
+`openrouter/deepseek/deepseek-v4` suggested, as [Model IDs](../ids.md)
+says.
 
 ### OpenRouter's Own Models
 
@@ -73,7 +73,7 @@ at every release. A model is found by OpenRouter's name for it too, so
 figures and how to correct one.
 
 ```sh
-lnk model show anthropic/claude-haiku-5.5
+lnk model show openrouter/anthropic/claude-haiku-5.5
 ```
 
 ## How Local Link Reaches OpenRouter
@@ -95,10 +95,17 @@ shows.
 
 ### What the Proxy Removes
 
-OpenRouter's web modules and a model's `:online` suffix reach the
-internet for the agent, so the proxy removes them unless the sandbox
-allows server tools. It refuses a web address in a request's
-`file_data`, and OpenRouter's presets, `@preset/...`, which can bring
-tools of their own. With a list of hosts, it refuses Perplexity's
-models, which search the web by nature. The whole list is in
-[Models and Secrets on the Wire](../../../../../../security/sandbox/contract/route/docs/tooling/sandbox/more/contract/models-and-secrets.md#server-side-tools).
+OpenRouter's plugins, its `openrouter:` tools, its shells, and a model's
+`:online` suffix reach the internet for the agent, so the proxy removes
+them unless the sandbox allows server tools. It also turns off the web
+search an account can have on by default. The one plugin that stays is
+`pareto-router`, which only chooses a model.
+
+### What the Proxy Refuses
+
+The proxy refuses `openrouter/fusion`, which searches the web, and any
+file given by its address. It refuses OpenRouter's presets too, in a
+model's name or in the `preset` field, since a preset can bring tools of
+its own. With a list of hosts, it refuses Perplexity's models, which
+search the web by nature. The whole list is in
+[Models and Secrets](../../../../../../security/sandbox/contract/route/docs/tooling/sandbox/more/contract/models-and-secrets.md#server-side-tools).

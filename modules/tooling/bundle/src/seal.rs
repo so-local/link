@@ -57,6 +57,18 @@ impl Signer {
     /// `--signing-secret` and `--ml-dsa-secret` are needed only for a
     /// file.
     pub fn read(named: &str, public: &Path) -> anyhow::Result<Self> {
+        Self::read_given(named, public, None, None)
+    }
+
+    /// [`Signer::read`], with the secret a variable gave (`given`): a
+    /// signer of your own that isn't kept here is that secret's, its one
+    /// line made from its public half, and nothing is kept in the Safe.
+    pub fn read_given(
+        named: &str,
+        public: &Path,
+        given: Option<&link_secretive::openssh::Key>,
+        given_ml_dsa: Option<&Path>,
+    ) -> anyhow::Result<Self> {
         let (paths, dir, made) = match named {
             LINK | STAGING => (
                 vec![
@@ -68,13 +80,30 @@ impl Signer {
             ),
             name if a_name(name) => {
                 let dir = signer_dir(name)?;
-                let made = !dir.join("signers").exists();
-                if made {
+                let kept = dir.join("signers").exists();
+                if let (false, Some(key)) = (kept, given) {
+                    // A signer given whole is kept nowhere: both its lines
+                    // come from the halves given, its ML-DSA-65 one from
+                    // `--ml-dsa-secret` when that's given too.
+                    let mut line = format!(
+                        "{NAMESPACE} namespaces=\"{NAMESPACE}\" {} {name}\n",
+                        key.public()?
+                    );
+                    if let Some(path) = given_ml_dsa {
+                        line.push_str(&ml_dsa_line(path, name)?);
+                    }
+                    return Self::of_lines(named, line, None, false, &dir.join("signers"));
+                }
+                if !kept {
                     make(name, &dir)?;
                 } else if !dir.join(ML_DSA).exists() {
                     make_ml_dsa(name, &dir)?;
                 }
-                (vec![dir.join("signers"), dir.join(ML_DSA)], Some(dir), made)
+                (
+                    vec![dir.join("signers"), dir.join(ML_DSA)],
+                    Some(dir),
+                    !kept,
+                )
             }
             other => (vec![PathBuf::from(other)], None, false),
         };
@@ -86,7 +115,19 @@ impl Signer {
             );
             text.push('\n');
         }
-        let path = &paths[0];
+        Self::of_lines(named, text, dir, made, &paths[0])
+    }
+
+    /// A signer named `named`, of the signers `text` read from `path`
+    /// (its allowed-signers lines and ML-DSA-65 lines), its secrets kept
+    /// in `dir`, checked.
+    fn of_lines(
+        named: &str,
+        text: String,
+        dir: Option<PathBuf>,
+        made: bool,
+        path: &Path,
+    ) -> anyhow::Result<Self> {
         let kept: Vec<&str> = text
             .lines()
             .map(str::trim)
@@ -337,6 +378,18 @@ fn make_ml_dsa(name: &str, dir: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The ML-DSA-65 line, `ml-dsa-65 <key> <name>`, that trusts the key an
+/// [`ML_DSA_SECRET`] file holds.
+fn ml_dsa_line(path: &Path, name: &str) -> anyhow::Result<String> {
+    use aws_lc_rs::signature::KeyPair;
+    let pair = ml_dsa_pair(path)?;
+    let public = base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD,
+        pair.public_key().as_ref(),
+    );
+    Ok(format!("{} {public} {name}\n", release::ML_DSA))
+}
+
 /// The ML-DSA-65 key an [`ML_DSA_SECRET`] file holds.
 fn ml_dsa_pair(path: &Path) -> anyhow::Result<aws_lc_rs::signature::PqdsaKeyPair> {
     private_file(path, "ML-DSA secret")?;
@@ -415,6 +468,7 @@ pub fn check_signer(build: Build, signer: &Signer, public: &Path) -> anyhow::Res
 /// What a sealed bundle says beside its programs.
 pub struct Seal<'a> {
     pub version: &'a str,
+    pub releases: Option<&'a str>,
     pub commit: &'a str,
     pub public: &'a Path,
     pub signer: &'a Signer,
@@ -428,6 +482,15 @@ pub struct Seal<'a> {
 /// every file and signs the sums with `seal.secret`, checked against
 /// `seal.signer`.
 pub fn seal(dist: &Path, seal: &Seal) -> anyhow::Result<()> {
+    if let Some(source) = seal.releases {
+        source
+            .parse::<release::Source>()
+            .map_err(anyhow::Error::msg)?;
+        ensure!(
+            !source.contains(['\'', '\n', '\r']),
+            "a release source contains a quote or a line break"
+        );
+    }
     let install = std::fs::read_to_string(seal.public.join("core/cli/install.sh"))
         .context("reading core/cli/install.sh")?;
     let mut replaced = 0;
@@ -439,6 +502,12 @@ pub fn seal(dist: &Path, seal: &Seal) -> anyhow::Result<()> {
                 format!("RELEASE_SIGNERS='{}'", seal.signer.lines.trim_end())
             } else if line == "MIN_VERSION=''" {
                 format!("MIN_VERSION='{}'", seal.version)
+            } else if let Some(source) = seal.releases
+                && line.starts_with("RELEASES=")
+            {
+                format!("RELEASES='{source}'")
+            } else if line.trim() == "version=${LNK_VERSION:-latest}" && seal.releases.is_some() {
+                format!("    version=${{LNK_VERSION:-{}}}", seal.version)
             } else {
                 line.to_string()
             }
@@ -481,11 +550,19 @@ pub fn seal(dist: &Path, seal: &Seal) -> anyhow::Result<()> {
         sums.push_str(&format!("{sum}  {name}\n"));
     }
     std::fs::write(dist.join("SHA256SUMS"), &sums)?;
-    sign(dist, seal)
+    sign(dist, seal.signer, seal.secret, seal.ml_dsa_secret)
 }
 
-fn sign(dist: &Path, seal: &Seal) -> anyhow::Result<()> {
-    private(seal.secret)?;
+/// Signs `dist`'s `SHA256SUMS` with both halves of a signer, its Ed25519
+/// `secret` and its ML-DSA-65 `ml_dsa_secret`, each signature checked
+/// against `signer`'s own lines.
+pub fn sign(
+    dist: &Path,
+    signer: &Signer,
+    secret: &Path,
+    ml_dsa_secret: &Path,
+) -> anyhow::Result<()> {
+    private(secret)?;
     crate::run(
         "ssh-keygen",
         &[
@@ -495,7 +572,7 @@ fn sign(dist: &Path, seal: &Seal) -> anyhow::Result<()> {
             "-n",
             NAMESPACE,
             "-f",
-            &seal.secret.to_string_lossy(),
+            &secret.to_string_lossy(),
             "SHA256SUMS",
         ],
         dist,
@@ -503,34 +580,34 @@ fn sign(dist: &Path, seal: &Seal) -> anyhow::Result<()> {
     .context("signing SHA256SUMS")?;
     let sums = std::fs::read(dist.join("SHA256SUMS"))?;
     let signature = std::fs::read_to_string(dist.join("SHA256SUMS.sig"))?;
-    let keys = link_core::release::signer_keys(&seal.signer.lines)?;
+    let keys = link_core::release::signer_keys(&signer.lines)?;
     link_core::release::verify(&sums, &signature, &keys).with_context(|| {
         format!(
             "{} didn't sign it as the signer {} expects",
-            seal.secret.display(),
-            seal.signer.name
+            secret.display(),
+            signer.name
         )
     })?;
-    let pair = ml_dsa_pair(seal.ml_dsa_secret)?;
+    let pair = ml_dsa_pair(ml_dsa_secret)?;
     let mut sig = vec![0; aws_lc_rs::signature::ML_DSA_65_SIGNING.signature_len()];
     let len = pair
         .sign(&release::ml_dsa_message(&sums), &mut sig)
         .map_err(|_| anyhow::anyhow!("signing SHA256SUMS with ML-DSA-65"))?;
     let text = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &sig[..len]);
     std::fs::write(dist.join(release::ML_DSA_SIG), format!("{text}\n"))?;
-    let post_quantum = release::ml_dsa_keys(&seal.signer.ml_dsa)?;
+    let post_quantum = release::ml_dsa_keys(&signer.ml_dsa)?;
     if post_quantum.is_empty() {
         return Err(link_format::refused(anyhow::anyhow!(
             "the signer {} has no ML-DSA line: lnk bundle signer create {} makes its ML-DSA half",
-            seal.signer.name,
-            seal.signer.name
+            signer.name,
+            signer.name
         )));
     }
     release::verify_ml_dsa(&sums, &text, &post_quantum).with_context(|| {
         format!(
             "{} didn't sign it as the signer {}'s ML-DSA line expects",
-            seal.ml_dsa_secret.display(),
-            seal.signer.name
+            ml_dsa_secret.display(),
+            signer.name
         )
     })
 }
@@ -764,15 +841,15 @@ mod tests {
     fn a_staging_build_is_signed_by_the_staging_signer_its_source_names() {
         let (ours, other) = (line("test-staging-key"), line("test-release-key"));
         let public = source(&format!("# the staging signer\n{ours}"));
-        check_signer(Build::Staging, &named("qa", &ours), &public).unwrap();
-        let refused = check_signer(Build::Staging, &named("qa", &other), &public).unwrap_err();
+        check_signer(Build::Staging, &named("test", &ours), &public).unwrap();
+        let refused = check_signer(Build::Staging, &named("test", &other), &public).unwrap_err();
         assert!(refused.to_string().contains("staging-signers"), "{refused}");
         let both = format!("{ours}{other}");
-        assert!(check_signer(Build::Staging, &named("qa", &both), &public).is_err());
+        assert!(check_signer(Build::Staging, &named("test", &both), &public).is_err());
         // A dev build is never signed by the source's staging signer.
-        assert!(check_signer(Build::Dev, &named("qa", &ours), &public).is_err());
+        assert!(check_signer(Build::Dev, &named("test", &ours), &public).is_err());
         // A source naming no staging signer yet takes only Link's by name.
         let unnamed = source("# none yet\n");
-        assert!(check_signer(Build::Staging, &named("qa", &ours), &unnamed).is_err());
+        assert!(check_signer(Build::Staging, &named("test", &ours), &unnamed).is_err());
     }
 }

@@ -40,3 +40,6 @@ link-test-kit.workspace = true
 
 [dependencies.anyhow]
 workspace = true
+
+[dependencies.link-files]
+workspace = true

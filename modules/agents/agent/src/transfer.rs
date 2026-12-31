@@ -47,25 +47,32 @@ pub use link_agent_contract::moving::Have;
 use link_agent_contract::moving::MANIFEST;
 pub use link_agent_contract::moving::PROTOCOL;
 pub use link_agent_contract::moving::Phase;
+use link_connection_contract::access::Standing;
 mod archiving;
+mod aside;
+mod chats;
 mod indexes;
+mod jobs;
+pub use jobs::made_schedules;
+pub(crate) mod known;
 pub(crate) mod landing;
 mod receiving;
 mod restoring;
 mod settling;
-mod stores;
+pub(crate) mod stores;
 pub use archiving::archive_state;
 use archiving::{add_folder, add_state, holding, in_box, in_home, left_out, seen_files};
 pub use indexes::INDEX;
 use indexes::{add_index, index_of, put_index};
-pub use landing::{RECORD, Record, SEED_DAYS, have, moving_dir, record_of, staging_of};
+pub use known::{Known, settle_team};
+pub use landing::{RECORD, Record, SEED_DAYS, have, moving_dir, over, record_of, staging_of};
 use landing::{held, staging_in};
 use link_agent_contract::moving::collections;
 pub use receiving::{drop_staging, receive};
 use receiving::{gone, remove_at, remove_paths, unpack_in};
 use restoring::{move_in, put_state};
-pub use restoring::{move_state, replace_state};
-pub use settling::{Role, TeamGrant, arrived, settle_model, settle_sandbox};
+pub use restoring::{move_state, replace_state, replace_states};
+pub use settling::{Role, TeamGrant, address_again, arrived, settle_model, settle_sandbox};
 
 /// The agent a stream carries: the workload it is, `agent:<id>`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -109,6 +116,9 @@ pub struct Manifest {
     pub version: String,
     pub agent: Agent,
     pub harness: String,
+    /// Its admitted portrait, independent of its name and storage location.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<link_agent_identity::picture::Picture>,
     /// What moves of the settings. Not the files folder (each machine has
     /// its own), the sandbox (on, wherever it goes) or where it runs.
     #[serde(default)]
@@ -139,6 +149,13 @@ pub struct Manifest {
     /// knows.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub schedules: Vec<crate::schedules::Kept>,
+    /// What its owner stopped, paused, archived or deleted, in a switch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stops: Option<link_interactions::stops::Carried>,
+    /// What its runner keeps of each schedule it took up, in a switch: one
+    /// that fired once or was cancelled has no job, and stays over.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub activations: Vec<link_scheduler_tool_contract::definitions::Activation>,
     /// What of its home was sent, and what of it the install is, as the
     /// sender's adapter says. `receive` goes by its own adapter's.
     #[serde(default)]
@@ -222,6 +239,11 @@ pub fn send(
             teams: Vec::new(),
         },
         harness: name.into(),
+        picture: if switch {
+            crate::picture::read(&settings.folder().agent)?
+        } else {
+            None
+        },
         model: switch.then(|| settings.model.duplicate()).flatten(),
         fallback: switch.then(|| settings.fallback.duplicate()).flatten(),
         connected: match switch {
@@ -245,6 +267,18 @@ pub fn send(
             true => crate::schedules::record(settings)?,
             false => Vec::new(),
         },
+        stops: match switch {
+            true => {
+                let stops = stops_of(&id)?;
+                stops.make()?;
+                Some(stops.carried()?)
+            }
+            false => None,
+        },
+        activations: match switch {
+            true => crate::schedules::activations(settings)?,
+            false => Vec::new(),
+        },
         // A copy's, when it carries the harness's state.
         state: state.clone(),
         connections: match switch {
@@ -264,24 +298,35 @@ pub fn send(
                 )
             })
             .collect(),
+        owed: crate::bridge::owing::dir(&settings.name),
+        held: match switch {
+            true => crate::bridge::held_carried(&settings.name)?,
+            false => Vec::new(),
+        },
         folder: settings.folder(),
-        index: index_of(settings)?,
+        index: index_of(settings, sending.phase)?,
         spool: spool(),
     };
     // Between machines, what holds its secrets is sealed to the receiver.
-    let stores = stores::Stores::of(settings)?;
+    let stores = stores::Stores::leaving(settings)?;
     // Memory's copy goes with `parts`.
     write(out, manifest, &parts, sending.have, seal_to, Some(&stores))
 }
 
-/// Whether a turn still holds a live lease, at the conversation's resolved place.
+/// The stops of the agent `id` on this machine.
+fn stops_of(id: &str) -> anyhow::Result<link_interactions::stops::Stops> {
+    let approvals = link_files::layout::Hidden::Approvals.try_path()?;
+    link_interactions::stops::Stops::of(&approvals, id)
+}
+
+/// Whether a turn still holds a live lease, at any place a conversation is kept.
 pub fn turn_running(settings: &Settings) -> anyhow::Result<bool> {
     stores::Stores::of(settings)?.turn_running()
 }
 
 /// The size of the collections carried through their stores, before a move.
 pub fn collection_bytes(settings: &Settings) -> anyhow::Result<u64> {
-    let stores = stores::Stores::of(settings)?;
+    let stores = stores::Stores::leaving(settings)?;
     let mut size = 0;
     collections::read(&stores.kept(), true, |_, bytes| {
         size += bytes.len() as u64;
@@ -296,13 +341,20 @@ struct Parts {
     harness: PathBuf,
     /// Each linked connection's folder.
     connections: BTreeMap<String, PathBuf>,
+    /// Its answers that wait to be sent, and where each goes
+    /// ([`crate::bridge::owing`]).
+    owed: PathBuf,
+    /// The messages a cloud held for it that it wasn't given yet, a line
+    /// each.
+    held: Vec<u8>,
     /// Its Home and its own folder, carried as the agent sees them
     /// (`files/`, [`link_agent_contract::folder::Folder::seen`]).
     folder: link_agent_contract::folder::Folder,
     /// Memory's index: each of its entries' path in the stream, and a
     /// copy of it.
     index: Option<indexes::Carried>,
-    /// Where a large file is copied aside to be hashed.
+    /// Where a large file is copied aside to be hashed, and what the
+    /// agent's stores hold until it's sent.
     spool: PathBuf,
 }
 
@@ -339,7 +391,6 @@ fn write_tar(
     have: &Have,
     stores: Option<&stores::Stores>,
 ) -> anyhow::Result<()> {
-    let mut entries = BTreeMap::new();
     let switch = manifest.phase == Phase::Switch;
     let file;
     let kept;
@@ -358,15 +409,12 @@ fn write_tar(
             collections::Kept::new(kept, |_| &file)
         }
     };
-    collections::read(&kept, switch, |path, bytes| {
-        entries.insert(path.to_string(), bytes.to_vec());
-        Ok(())
-    })?;
+    let entries = aside::Aside::read(&kept, switch, have, &parts.spool)?;
     // What the other end holds that's gone here: a file of the files
     // folder, or the index.
     if switch {
         let mut here = seen_files(&parts.folder)?;
-        here.extend(entries.keys().cloned());
+        here.extend(entries.paths().cloned());
         here.extend(
             parts
                 .index
@@ -397,6 +445,15 @@ fn write_tar(
         &ctx,
     )?;
     if switch {
+        let own = &parts.folder.agent;
+        archiving::add_paths(
+            &mut tar,
+            own,
+            &[crate::carried::folder(own)],
+            &Path::new("connections").join(crate::carried::CARRIED),
+            &[],
+            &ctx,
+        )?;
         for (connection, state) in &manifest.connections {
             let Some(dir) = parts.connections.get(connection) else {
                 continue;
@@ -407,6 +464,31 @@ fn write_tar(
                 state,
                 &Path::new("connections").join(connection),
                 &ctx,
+            )?;
+        }
+        archiving::add_paths(
+            &mut tar,
+            &parts.owed,
+            std::slice::from_ref(&parts.owed),
+            &Path::new("connections").join(crate::bridge::owing::CARRIED),
+            &[crate::bridge::owing::stays(&parts.owed)],
+            &ctx,
+        )?;
+        if !parts.held.is_empty() {
+            let mut header = tar::Header::new_gnu();
+            header.set_mode(0o600);
+            let len = parts.held.len() as u64;
+            header.set_size(len);
+            stream::append_file(
+                &mut tar,
+                &mut header,
+                &Path::new("connections")
+                    .join(crate::bridge::owing::CARRIED)
+                    .join(crate::bridge::owing::HELD_CARRIED),
+                parts.held.as_slice(),
+                len,
+                ctx.have,
+                &ctx.spool,
             )?;
         }
     }
@@ -434,15 +516,7 @@ fn write_tar(
             .collect();
         add_folder(&mut tar, folder, home, Path::new("files"), &own, &ctx)?;
     }
-    for (path, bytes) in entries {
-        if ctx.have.get(&path) != Some(&link_digest::sha256(&bytes)) {
-            let mut header = tar::Header::new_gnu();
-            header.set_size(bytes.len() as u64);
-            header.set_mode(0o600);
-            tar.append_pax_extensions([(stream::SHA256, link_digest::sha256(&bytes).as_bytes())])?;
-            tar.append_data(&mut header, path, &bytes[..])?;
-        }
-    }
+    entries.append(&mut tar)?;
     for (entry, copy) in parts.index.iter().flat_map(|carried| &carried.entries) {
         add_index(&mut tar, entry, copy, &ctx)?;
     }
@@ -477,6 +551,9 @@ fn still_state(dir: &Path, state: &State, have: &Have) -> anyhow::Result<Vec<Str
 pub struct Incoming {
     pub manifest: Manifest,
     staging: PathBuf,
+    /// The most a held message that came stands: a member's once
+    /// [`Incoming::settle_home`] held what came to what this machine knew.
+    most: Standing,
 }
 
 /// What `receive` made of a stream.

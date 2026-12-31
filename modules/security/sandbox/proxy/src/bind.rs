@@ -15,7 +15,7 @@ use crate::routes::Routes;
 
 /// What the proxy `bind` says serves, its sockets in `folder` (none:
 /// `--listen`, macOS).
-pub fn bound(bind: ProxyBind, folder: Option<Folder>) -> anyhow::Result<Bound> {
+pub fn bound(mut bind: ProxyBind, folder: Option<Folder>) -> anyhow::Result<Bound> {
     for host in &bind.host {
         link_sandbox_contract::net::check_host(host)?;
     }
@@ -34,6 +34,7 @@ pub fn bound(bind: ProxyBind, folder: Option<Folder>) -> anyhow::Result<Bound> {
     // directly): a cloud's private ranges are its network.
     crate::lan::lan_here(&bind.lan, crate::lan::on_cloud())?;
     link_sandbox_route::check_routes(&bind.routes)?;
+    link_sandbox_client::routes::identify(&mut bind.routes)?;
     for route in &bind.routes {
         ensure!(
             bind.serve.is_disjoint(&route.ports),
@@ -94,6 +95,7 @@ pub fn bound(bind: ProxyBind, folder: Option<Folder>) -> anyhow::Result<Bound> {
         .with_routes(routes, bind.url_secret)
         .with_proxy_secret(bind.proxy_secret)
         .with_lan(bind.lan, !bind.no_internet)
+        .with_quiet(bind.quiet.map(std::time::Duration::from_secs))
         .on(wire);
     if let Some(calling) = calling {
         filter = filter.calling(calling);

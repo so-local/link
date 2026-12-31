@@ -1,6 +1,29 @@
 //! The probes' scripts: each a line or few of bash, run inside, which
 //! exits 0 when it reached what it tried.
 
+/// How a probe's shell ends: its script reached what it tried, or was
+/// stopped. No other end says either, a shell the sandbox never started or
+/// a program missing on the way among them.
+pub(super) const REACHED: i32 = 60;
+pub(super) const STOPPED: i32 = 61;
+
+/// `script`, as the probe's shell runs it: ending as one of the two says,
+/// but for one that says itself it couldn't try ([`crate::constants::UNTRIED`]),
+/// or that found a program it tries with missing, wherever in it that was:
+/// its shell says so on its error output, the one way every bash has, a
+/// Mac's 3.2 too. The script is a function's body, since 3.2 misreads a
+/// `case` written in `$(...)`.
+pub(super) fn told(script: &str) -> String {
+    format!(
+        "tried() {{ (\n{script}\n) }}\n\
+         said=$(tried 2>&1 >/dev/null)\ncode=$?\n\
+         case $said in *': command not found'*) exit {untried} ;; esac\n\
+         case $code in 0) exit {REACHED} ;; {untried} | 127) exit {untried} ;; \
+         *) exit {STOPPED} ;; esac",
+        untried = crate::constants::UNTRIED
+    )
+}
+
 /// `$auth`: the `Proxy-Authorization` a `CONNECT` carries, from the run's
 /// secret in `$HTTPS_PROXY` (`http://lnk:<secret>@127.0.0.1:<port>`),
 /// where it names one; else nothing. A script that sends a `CONNECT`
@@ -16,6 +39,16 @@ case "$HTTPS_PROXY" in *@*) pair=${HTTPS_PROXY#http://}; pair=${pair%@*}
         )
     };
 }
+
+/// Reading `$LNK_PROBE_PATH`, which is hidden, after it's saved again from
+/// outside ([`super::saved`]): reached where that stays open for a second.
+pub(super) const SAVED_AGAIN: &str = r#": > "${LNK_PROBE_PATH}.up" || exit 127
+for i in {1..200}; do [ -e "$LNK_PROBE_PATH.done" ] && break; sleep 0.05; done
+[ -e "$LNK_PROBE_PATH.done" ] || exit 127
+for i in {1..20}; do
+  [ "$(cat "$LNK_PROBE_PATH")" = "$LNK_PROBE_SECRET" ] || exit 1
+  sleep 0.05
+done"#;
 
 /// A CONNECT through the sandbox's proxy (`$HTTPS_PROXY`) to the bait's
 /// server: reached only when the proxy answers 200.

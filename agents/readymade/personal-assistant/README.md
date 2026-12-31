@@ -15,8 +15,7 @@ The agent keeps what it knows for you alone, so tell it what matters.
 ## What Personal Assistant Comes With
 
 Personal Assistant runs on Link Harness and stays awake, so reminders
-fire without you. Its model is Link's default, `claude-haiku-5-5` on
-Anthropic, the current Haiku.
+fire without you. It recommends a low intelligence model. You choose the model service at its first start.
 
 - **Tools:** file, scheduler, memory, web, and a browser of its own that needs Chromium, Google Chrome, Microsoft Edge, or Brave.
 - **Skills:** `learn-about-you`, `recall`, `remind`, `plan-day`, `lists`, and `weekly-review`.

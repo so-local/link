@@ -29,7 +29,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 use x11rb::connection::{Connection, RequestConnection};
-use x11rb::protocol::xproto::{self, ConnectionExt as _, ImageFormat, Keycode};
+use x11rb::errors::ReplyError;
+use x11rb::protocol::ErrorKind;
+use x11rb::protocol::xproto::{self, ConnectionExt as _, ImageFormat, Keycode, MapState};
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
 
@@ -117,9 +119,30 @@ impl Drop for Server {
         stop(&mut self.child);
         // A server its sandbox ended leaves its socket; the lock is this
         // tool's.
-        let _ = std::fs::remove_file(&self.socket);
-        let _ = std::fs::remove_file(&self.lock);
+        link_format::aside_unless_missing(&self.socket, std::fs::remove_file(&self.socket));
+        link_format::aside_unless_missing(&self.lock, std::fs::remove_file(&self.lock));
     }
+}
+
+/// Whether `window` is shown. One closed since it was listed, as a menu
+/// is, isn't.
+pub fn shown(conn: &impl Connection, window: u32) -> Result<bool> {
+    match conn.get_window_attributes(window)?.reply() {
+        Ok(attributes) => Ok(attributes.map_state == MapState::VIEWABLE),
+        Err(ReplyError::X11Error(err)) if err.error_kind == ErrorKind::Window => Ok(false),
+        Err(err) => Err(err.into()),
+    }
+}
+
+/// A screenshot: a PNG and its size.
+pub struct Shot {
+    pub png: Vec<u8>,
+    pub width: u16,
+    pub height: u16,
+    /// Whether every pixel is the one colour.
+    pub flat: bool,
+    /// Whether any window is shown.
+    pub windows: bool,
 }
 
 impl Desktop {
@@ -141,12 +164,36 @@ impl Desktop {
         if !alive {
             self.open = None;
             let open = start(&self.config)?;
-            // A display that was open, started again by this tool: what
-            // ran on it ended with the server before.
-            self.restarted |= had && open._server.is_some();
+            self.started(had, open._server.is_some());
             self.open = Some(open);
         }
         Ok(self.open.as_ref().expect("just opened"))
+    }
+
+    /// This tool started a display, `own` when its own server is the
+    /// display (one already there is left as it is), `had` when it had
+    /// one open before in this process. A display that was open, started
+    /// again by this tool: what ran on it ended with the server before.
+    ///
+    /// A process that ended with its display (idle, the agent's restart)
+    /// leaves its marker beside the cookie, so the next one that starts a
+    /// display says so too.
+    fn started(&mut self, had: bool, own: bool) {
+        if !own {
+            return;
+        }
+        let marker = self.config.auth.with_file_name(&limits().started_marker);
+        self.restarted |= had || marker.exists();
+        let kept = marker
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(&marker, b""));
+        if let Err(err) = kept {
+            link_format::daemon::warn!(
+                "keeping that the display was started ({}): {err}",
+                marker.display()
+            );
+        }
     }
 
     /// Whether the display was started again since this was last asked,
@@ -155,8 +202,8 @@ impl Desktop {
         std::mem::take(&mut self.restarted)
     }
 
-    /// What the display shows, as a PNG, and its size.
-    pub fn screenshot(&mut self) -> Result<(Vec<u8>, u16, u16)> {
+    /// What the display shows.
+    pub fn screenshot(&mut self) -> Result<Shot> {
         let open = self.open()?;
         let image = open
             .conn
@@ -183,11 +230,21 @@ impl Desktop {
         for pixel in image.data.as_chunks::<4>().0 {
             rgb.extend([pixel[2], pixel[1], pixel[0]]);
         }
-        Ok((
-            png::encode(open.width as u32, open.height as u32, &rgb),
-            open.width,
-            open.height,
-        ))
+        let flat = rgb.as_chunks::<3>().0.windows(2).all(|p| p[0] == p[1]);
+        // Which windows show matters only for a flat picture.
+        let mut windows = false;
+        if flat {
+            for window in open.conn.query_tree(open.root)?.reply()?.children {
+                windows |= shown(&open.conn, window)?;
+            }
+        }
+        Ok(Shot {
+            png: png::encode(open.width as u32, open.height as u32, &rgb),
+            width: open.width,
+            height: open.height,
+            flat,
+            windows,
+        })
     }
 
     /// Moves the mouse to (`x`, `y`) and clicks `button`, twice with
@@ -436,7 +493,10 @@ impl Open {
             .change_keyboard_mapping(1, code, per as u8, &syms)?;
         map.set(code, keysym);
         if let Err(err) = self.sync() {
-            let _ = self.give_back_now(map, code);
+            link_format::Reported::reported(
+                self.give_back_now(map, code),
+                "release the key that was held",
+            );
             return Err(err);
         }
         // Programs read the new mapping as they're told of it.
@@ -555,7 +615,7 @@ fn start(config: &Config) -> Result<Open> {
     let cookie = auth::renew(&config.auth, config.display)
         .and_then(|()| auth::read(&config.auth))
         .inspect_err(|_| {
-            let _ = std::fs::remove_file(&lock);
+            link_format::aside_unless_missing(&lock, std::fs::remove_file(&lock));
         })?;
     let argv = xvfb_argv(config, &xvfb);
     let mut command = link_secretive::process::command(&argv[0]);
@@ -580,14 +640,19 @@ fn start(config: &Config) -> Result<Open> {
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(err) => {
-            let _ = std::fs::remove_file(&lock);
+            link_format::aside_unless_missing(&lock, std::fs::remove_file(&lock));
             return Err(err).with_context(|| format!("starting {}", argv[0]));
         }
     };
     let (kept, errors) = mpsc::channel();
     if let Some(stderr) = child.stderr.take() {
         std::thread::spawn(move || {
-            let _ = kept.send(keep_errors(stderr, limits().errors_kept));
+            if kept
+                .send(keep_errors(stderr, limits().errors_kept))
+                .is_err()
+            {
+                link_format::aside_failed("send to a listener", &"nothing is listening");
+            }
         });
     }
     let mut server = Server {
@@ -600,9 +665,10 @@ fn start(config: &Config) -> Result<Open> {
     let start = Duration::from_millis(limits().start_ms);
     let deadline = Instant::now() + start;
     loop {
-        if let Ok(conn) = connect(&socket, &cookie, Some(started)) {
-            return opened(conn, Some(server));
-        }
+        let refused = match connect(&socket, &cookie, Some(started)) {
+            Ok(conn) => return opened(conn, Some(server)),
+            Err(err) => err,
+        };
         if let Some(status) = server.child.try_wait()? {
             let said = server
                 .errors
@@ -615,7 +681,11 @@ fn start(config: &Config) -> Result<Open> {
             );
         }
         if Instant::now() > deadline {
-            bail!("Xvfb didn't start within {}s", start.as_secs());
+            bail!(
+                "Xvfb didn't start within {}s: {}",
+                start.as_secs(),
+                link_format::clean(&format!("{refused:#}"))
+            );
         }
         std::thread::sleep(Duration::from_millis(limits().start_poll_ms));
     }
@@ -764,8 +834,8 @@ fn stop(server: &mut Child) {
         // SAFETY: as above.
         unsafe { libc::kill(-group, libc::SIGKILL) };
     }
-    let _ = server.kill();
-    let _ = server.wait();
+    link_format::Reported::reported(server.kill(), "stop a child program");
+    link_format::Reported::reported(server.wait(), "wait for a child program");
 }
 
 /// What holds a display, whose lock and socket are `lock` and `socket`,
@@ -775,22 +845,19 @@ fn stop(server: &mut Child) {
 /// only its owner remove it, and is said so; `refused` is why the server
 /// at the socket wasn't used, said only when a socket is there.
 fn holder(lock: &Path, socket: &Path, refused: &anyhow::Error) -> Option<String> {
-    let pid = std::fs::read_to_string(lock)
-        .ok()
-        .and_then(|text| text.trim().parse::<libc::pid_t>().ok())
-        .filter(|pid| *pid > 0);
+    let pid = link_desktop_tool_contract::lock::holder(lock);
     let gone = pid.is_some_and(|pid| {
         // SAFETY: signal 0 only asks whether the process is there.
         let asked = unsafe { libc::kill(pid, 0) };
         asked == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
     });
     if gone {
-        let _ = std::fs::remove_file(socket);
-        let _ = std::fs::remove_file(lock);
+        link_format::aside_unless_missing(socket, std::fs::remove_file(socket));
+        link_format::aside_unless_missing(lock, std::fs::remove_file(lock));
     }
     let (locked, listening) = (
-        std::fs::symlink_metadata(lock).is_ok(),
-        std::fs::symlink_metadata(socket).is_ok(),
+        link_desktop_tool_contract::lock::there(lock),
+        link_desktop_tool_contract::lock::there(socket),
     );
     let lock = lock.display();
     let socket = socket.display();

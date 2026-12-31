@@ -20,6 +20,10 @@ use anyhow::{Context, bail};
 /// the calendar is the crontab through it, on any machine.
 pub const CRONTAB_ENV: &str = "LNK_CRONTAB";
 
+/// The lock every change of the user's crontab takes, in their runtime
+/// folder.
+const CRONTAB_LOCK: &str = "crontab.lock";
+
 /// Where the runner is started from once a minute.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Calendar {
@@ -61,9 +65,7 @@ impl Calendar {
         anyhow::ensure!(!argv.is_empty(), "nothing to start");
         match self {
             Self::Crontab { program } => {
-                let mut lines = without(&read_crontab(program)?, label);
-                lines.push(crontab_line(label, argv, log));
-                write_crontab(program, &lines)
+                rewrite_crontab(program, label, Some(&crontab_line(label, argv, log)))
             }
             Self::Launchd { dir, launchctl } => {
                 link_files::create_private_dir(dir)
@@ -72,7 +74,10 @@ impl Calendar {
                 std::fs::write(&path, plist(label, argv, log))
                     .with_context(|| format!("writing {}", path.display()))?;
                 if let Some(launchctl) = launchctl {
-                    let _ = launchctl_run(launchctl, &["bootout", &target(label)]);
+                    link_format::Reported::reported(
+                        launchctl_run(launchctl, &["bootout", &target(label)]),
+                        "unload the job's earlier launchd entry",
+                    );
                     launchctl_run(
                         launchctl,
                         &[
@@ -92,17 +97,13 @@ impl Calendar {
     pub fn remove(&self, label: &str) -> anyhow::Result<()> {
         check_label(label)?;
         match self {
-            Self::Crontab { program } => {
-                let crontab = read_crontab(program)?;
-                let kept = without(&crontab, label);
-                match kept.len() == crontab.lines().count() {
-                    true => Ok(()),
-                    false => write_crontab(program, &kept),
-                }
-            }
+            Self::Crontab { program } => rewrite_crontab(program, label, None),
             Self::Launchd { dir, launchctl } => {
                 if let Some(launchctl) = launchctl {
-                    let _ = launchctl_run(launchctl, &["bootout", &target(label)]);
+                    link_format::Reported::reported(
+                        launchctl_run(launchctl, &["bootout", &target(label)]),
+                        "unload the job's launchd entry",
+                    );
                 }
                 match std::fs::remove_file(plist_path(dir, label)) {
                     Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err.into()),
@@ -158,6 +159,31 @@ fn crontab_line(label: &str, argv: &[String], log: &Path) -> String {
         quote(&log.to_string_lossy()),
         marker(label)
     )
+}
+
+/// Makes `line` the only one of `label`'s in the user's crontab, or takes
+/// `label`'s away; written only when that changes it. A crontab is written
+/// whole, so every agent of this user's on this machine takes one lock to
+/// read, change and write it, or one's write would drop another's line.
+/// It's read back after, since another program takes no lock.
+fn rewrite_crontab(program: &Path, label: &str, line: Option<&str>) -> anyhow::Result<()> {
+    let locks = link_files::layout::Runtime::Locks.try_path()?;
+    let _lock = link_files::lock_file(&locks.join(CRONTAB_LOCK))?;
+    let crontab = read_crontab(program)?;
+    let mut lines = without(&crontab, label);
+    lines.extend(line.map(String::from));
+    if lines.iter().map(String::as_str).eq(crontab.lines()) {
+        return Ok(());
+    }
+    write_crontab(program, &lines)?;
+    let (kept, theirs) = (read_crontab(program)?, marker(label));
+    let mut found = kept.lines().filter(|l| l.trim_end().ends_with(&theirs));
+    anyhow::ensure!(
+        found.next() == line && found.next().is_none(),
+        "the crontab changed as it was written, so {label}'s line in it isn't as asked: \
+         another program writes it too; try again"
+    );
+    Ok(())
 }
 
 /// The user's crontab: empty when they have none.

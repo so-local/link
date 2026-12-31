@@ -120,23 +120,17 @@ fn pinned_interval_phase_explicit_cron_zone_and_topic_routes_are_preserved() {
 }
 
 #[test]
-fn ambiguous_local_zone_and_unsupported_delivery_are_explicit_omissions() {
+fn a_delivery_naming_no_exact_chat_is_an_explicit_omission() {
     let root = TempDir::new("hermes-ambiguous");
-    let mut cron = job();
-    cron["schedule"] = json!({"kind":"cron", "expr":"0 9 * * *"});
-    put(&root, &native(vec![cron]));
+    let mut bare = job();
+    bare["deliver"] = "telegram".into();
+    // No home chat for it, and made in no chat there.
+    bare["origin"] = Value::Null;
+    put(&root, &native(vec![bare]));
     assert!(
         export_root(&root).unwrap().not_carried[0]
             .reason
-            .contains("timezone")
-    );
-    let mut local = job();
-    local["deliver"] = "local".into();
-    put(&root, &native(vec![local]));
-    assert!(
-        export_root(&root).unwrap().not_carried[0]
-            .reason
-            .contains("output")
+            .contains("exact chat")
     );
 }
 
@@ -177,4 +171,164 @@ fn a_zone_changed_after_export_refuses_clearing_even_when_jobs_bytes_are_unchang
         .is_err()
     );
     assert_eq!(std::fs::read(root.join(JOBS)).unwrap(), bytes);
+}
+
+/// A job as Hermes writes one: its instants to the microsecond.
+#[test]
+fn the_instants_hermes_writes_are_carried_to_the_second() {
+    let root = TempDir::new("hermes-micro");
+    let mut interval = job();
+    interval["next_run_at"] = "2026-10-30T08:30:17.482913+00:00".into();
+    let mut once = job();
+    once["id"] = "once".into();
+    once["name"] = "Once".into();
+    once["schedule"] = json!({"kind":"once", "run_at":"2026-10-30T08:30:17.000001+01:00"});
+    once["repeat"] = json!({"times":1,"completed":0});
+    put(&root, &native(vec![interval, once]));
+    let exported = export_root(&root).unwrap();
+    assert!(exported.not_carried.is_empty(), "{exported:?}");
+    assert_eq!(
+        exported.carried[0].when,
+        When::Every(WhenEvery {
+            seconds: 600,
+            anchor: instant("2026-10-30T08:30:17Z").unwrap()
+        })
+    );
+}
+
+#[test]
+fn an_interval_job_with_no_next_run_keeps_its_phase() {
+    let root = TempDir::new("hermes-paused");
+    let mut paused = job();
+    paused["enabled"] = false.into();
+    paused["next_run_at"] = Value::Null;
+    paused["created_at"] = "2026-10-30T08:00:00+00:00".into();
+    paused["last_run_at"] = Value::Null;
+    let mut ran = paused.clone();
+    ran["id"] = "ran".into();
+    ran["name"] = "Ran".into();
+    ran["last_run_at"] = "2026-10-30T09:00:00+00:00".into();
+    put(&root, &native(vec![paused, ran]));
+    let exported = export_root(&root).unwrap();
+    let anchors: Vec<_> = exported.carried.iter().map(|job| &job.when).collect();
+    let every = |anchor| {
+        When::Every(WhenEvery {
+            seconds: 600,
+            anchor: instant(anchor).unwrap(),
+        })
+    };
+    assert_eq!(
+        anchors,
+        [
+            &every("2026-10-30T08:10:00Z"),
+            &every("2026-10-30T09:10:00Z")
+        ],
+        "{exported:?}"
+    );
+    assert!(!exported.carried[0].enabled);
+}
+
+#[test]
+fn a_bare_platform_goes_to_the_home_chat_hermes_has_for_it() {
+    let root = TempDir::new("hermes-home-chat");
+    let thread = |deliver: &str, origin: Value| {
+        let mut bare = job();
+        bare["deliver"] = deliver.into();
+        bare["origin"] = origin;
+        put(&root, &native(vec![bare]));
+        let mut exported = export_root(&root).unwrap();
+        match exported.carried.pop().map(|job| job.to) {
+            Some(Destination::Thread(to)) => Ok(to.thread),
+            Some(Destination::Owner(_)) => Ok("owner".into()),
+            None => Err(exported.not_carried[0].reason.clone()),
+        }
+    };
+    let from = json!({"platform":"slack","chat_id":"C1"});
+    assert_eq!(thread("slack", from.clone()).unwrap(), "slack:C1");
+    assert!(
+        thread("telegram", Value::Null)
+            .unwrap_err()
+            .contains("home chat")
+    );
+    std::fs::write(
+        root.join("config.yaml"),
+        "platforms:\n  discord:\n    home_channel:\n      chat_id: 99\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join(".env"),
+        "TELEGRAM_HOME_CHANNEL=-100\nTELEGRAM_CRON_THREAD_ID=5\n",
+    )
+    .unwrap();
+    assert_eq!(thread("telegram", Value::Null).unwrap(), "telegram:-100.5");
+    assert_eq!(thread("discord", from).unwrap(), "discord:99");
+    // Made in no chat: the first home chat, as Hermes picks it.
+    assert_eq!(thread("origin", Value::Null).unwrap(), "telegram:-100.5");
+    assert_eq!(
+        thread("local,telegram:-7:3", Value::Null).unwrap(),
+        "telegram:-7.3"
+    );
+    assert_eq!(thread("bot-chat", Value::Null).unwrap(), "owner");
+    for (deliver, why) in [
+        ("telegram:-1,discord:2", "one chat"),
+        ("all", "exact chat"),
+        ("discord:#general", "exact chat"),
+        ("matrix:!room:server", "no matrix connection"),
+    ] {
+        let said = thread(deliver, Value::Null).unwrap_err();
+        assert!(said.contains(why), "{deliver}: {said}");
+    }
+}
+
+#[test]
+fn a_setting_link_s_schedules_have_no_place_for_is_named() {
+    let root = TempDir::new("hermes-settings");
+    let mut set = job();
+    set["grace_minutes"] = 10.into();
+    set["catch_up"] = false.into();
+    set["jitter_seconds"] = 30.into();
+    set["failure_deliver"] = "local".into();
+    let mut plain = job();
+    plain["id"] = "plain".into();
+    plain["name"] = "Plain".into();
+    put(&root, &native(vec![set, plain]));
+    std::fs::write(
+        root.join("config.yaml"),
+        "cron:\n  catch_up_missed: false\n",
+    )
+    .unwrap();
+    let exported = export_root(&root).unwrap();
+    assert_eq!(exported.carried.len(), 2, "{exported:?}");
+    let named: Vec<_> = exported
+        .not_carried
+        .iter()
+        .map(|n| n.job.as_str())
+        .collect();
+    assert_eq!(
+        named,
+        [
+            "inbox-am:grace_minutes",
+            "inbox-am:catch_up",
+            "inbox-am:jitter_seconds",
+            "inbox-am:failure_deliver",
+            "plain:cron.catch_up_missed",
+        ]
+    );
+}
+
+#[test]
+fn jobs_hermes_names_alike_or_over_lines_come_on_one_line_each_as_its_own() {
+    let root = TempDir::new("hermes-names");
+    let mut first = job();
+    first["name"] = "Check mail\nand reply".into();
+    let mut second = first.clone();
+    second["id"] = "second".into();
+    put(&root, &native(vec![first, second]));
+    let exported = export_root(&root).unwrap();
+    let names: Vec<_> = exported.carried.iter().map(|j| j.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["Check mail and reply", "Check mail and reply"],
+        "{exported:?}"
+    );
 }

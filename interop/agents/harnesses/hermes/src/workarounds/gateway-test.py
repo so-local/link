@@ -36,7 +36,7 @@ def ensure_gateway_runtime(home, **kwargs):
 
 refused = None
 
-async def connect():
+async def connect(sessions_only=None):
     home = object()
 # MANAGED_BODY
     return result
@@ -62,4 +62,4 @@ for managed in (True, False):
     assert not calls and not ensured
 refused = None
 assert asyncio.run(connect()).state == 'native'
-assert ensured == [{'idle_exit': True}]
+assert ensured == [{'idle_exit': True, 'sessions_only': False}]

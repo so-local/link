@@ -68,42 +68,6 @@ pub fn teams(id: &str, teams: &[Team]) -> Flags {
     flags
 }
 
-/// A team an account that hosts agents carries through its team relay,
-/// as its `agent-team list` says it: the team's ID, its owner's account
-/// and the relay's address.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RelayedTeam {
-    pub id: String,
-    pub owner: String,
-    pub relay: String,
-}
-
-/// The runner's team relay (`--team-relay`, `--team-owner`) for agent
-/// `id` on `teams`, of those `relayed` carries: the first relay, by the
-/// order of `teams`, and each team the agent is on that it carries, by
-/// its name here and its owner. None for an agent on no relayed team.
-/// The runner takes one relay, so a team carried by another is left
-/// out.
-pub fn relay(id: &str, teams: &[Team], relayed: &[RelayedTeam]) -> Flags {
-    let on: Vec<(&Team, &RelayedTeam)> = teams
-        .iter()
-        .filter(|team| team.has(id))
-        .filter_map(|team| Some((team, relayed.iter().find(|r| r.id == team.id)?)))
-        .collect();
-    let Some((_, first)) = on.first() else {
-        return Flags::default();
-    };
-    Flags {
-        team_relay: Some(first.relay.clone()),
-        team_owner: on
-            .iter()
-            .filter(|(_, r)| r.relay == first.relay)
-            .map(|(team, carried)| format!("{}={}", team.name, carried.owner))
-            .collect(),
-        ..Flags::default()
-    }
-}
-
 /// How long the runner waits on a firing (`--timeout`), the spec's
 /// `[tool.scheduler] firing`: the runner's alone, never `serve`'s. None
 /// when the spec sets none.
@@ -255,7 +219,7 @@ mod tests {
                 "--per-day",
                 "100",
                 "--subagents",
-                "5",
+                "10",
                 "--time-zone",
                 "local",
                 "--timeout",
@@ -445,52 +409,5 @@ mod tests {
         );
         assert_eq!(teams("c1b2c3d4e5f6", &[team]), Flags::default());
         assert!(teams("a1b2c3d4e5f6", &[]).argv().is_empty());
-    }
-
-    /// The team relay: the first relayed team's relay, and each team the
-    /// agent is on that it carries, by name and owner; a team on no relay,
-    /// on another relay or without the agent, nothing.
-    #[test]
-    fn the_relay_names_the_teams_it_carries() {
-        let team = |id: &str, name: &str, member: &str| {
-            crate::agent_spec::parse_team(&format!(
-                "schema = 1\nid = \"{id}\"\nname = \"{name}\"\n[member.max]\nid = \"{member}\"\n"
-            ))
-            .unwrap()
-        };
-        const MAX: &str = "a1b2c3d4e5f6";
-        const OWNER: &str = "acct-0123456789abcdef0123456789abcdef";
-        let teams = [
-            team("t1t2t3t4t5t6", "research", MAX),
-            team("u1u2u3u4u5u6", "local", MAX),
-            team("v1v2v3v4v5v6", "writers", MAX),
-            team("w1w2w3w4w5w6", "elsewhere", MAX),
-            team("x1x2x3x4x5x6", "theirs", "b1b2c3d4e5f6"),
-        ];
-        let carried = |id: &str, relay: &str| RelayedTeam {
-            id: id.into(),
-            owner: OWNER.into(),
-            relay: relay.into(),
-        };
-        let relayed = [
-            carried("t1t2t3t4t5t6", "https://dispatch.example"),
-            carried("v1v2v3v4v5v6", "https://dispatch.example"),
-            carried("w1w2w3w4w5w6", "https://other.example"),
-            carried("x1x2x3x4x5x6", "https://dispatch.example"),
-        ];
-        assert_eq!(
-            relay(MAX, &teams, &relayed).argv(),
-            [
-                "--team-owner",
-                &format!("research={OWNER}"),
-                "--team-owner",
-                &format!("writers={OWNER}"),
-                "--team-relay",
-                "https://dispatch.example"
-            ]
-        );
-        assert!(relay(MAX, &teams[1..2], &relayed).argv().is_empty());
-        assert!(relay(MAX, &teams, &[]).argv().is_empty());
-        assert!(relay("c1b2c3d4e5f6", &teams, &relayed).argv().is_empty());
     }
 }

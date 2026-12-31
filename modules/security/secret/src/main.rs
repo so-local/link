@@ -30,6 +30,67 @@ fn refused(headline: link_format::Sentence, err: anyhow::Error) -> Report {
         .next(cmd!("lnk secret list"), phrase!("see what is kept"))
 }
 
+/// `name` refused as a secret's name, with what was typed under a name
+/// that works where `name` is one but for its small letters or dashes.
+fn unnamed(out: &Out, name: &str, err: anyhow::Error) -> Report {
+    let headline = sentence!("That isn't a name a secret can have.");
+    let works = name.to_ascii_uppercase().replace('-', "_");
+    if link_spec::check_variable(&works).is_err() {
+        return refused(headline, err);
+    }
+    let typed = out.typed();
+    // The name comes after the command's own words, one of which it may be.
+    let mut past = false;
+    let again = typed.words().iter().map(|word| match word {
+        link_format::Word::Fixed(text) | link_format::Word::Value(text) if past && text == name => {
+            works.clone()
+        }
+        link_format::Word::Fixed(text) | link_format::Word::Value(text) if text == "create" => {
+            past = true;
+            text.clone()
+        }
+        link_format::Word::Fixed(text) | link_format::Word::Value(text) => text.clone(),
+        link_format::Word::Placeholder(text) => format!("<{text}>"),
+    });
+    failed(headline, err).exit(Exit::Usage).next(
+        link_format::Command::typed(again),
+        phrase!("keep it under this name"),
+    )
+}
+
+/// The ID of the secret a person named `name`, `secret:<id>`: every
+/// action on one secret takes its ID. A service's own secret has no name,
+/// and is found by what the list prints for it: refused where two print
+/// alike, as a key and a copy left of an earlier one do.
+fn lookup(name: &str) -> Result<String, String> {
+    let listed = secrets::list().map_err(|err| format!("The secrets can't be listed: {err:#}."))?;
+    let called: Vec<&Listed> = listed.iter().filter(|l| l.called() == name).collect();
+    match called.as_slice() {
+        [] => Err(format!(
+            "There is no secret {name} here: see lnk secret list."
+        )),
+        [one] => Ok(one.resource()),
+        several => {
+            let each: Vec<String> = several
+                .iter()
+                .map(|l| {
+                    let kept = match l.kept {
+                        true => "kept here".to_string(),
+                        false => link_format::clean(&described(l)),
+                    };
+                    format!("lnk secret delete {} ({kept})", l.resource())
+                })
+                .collect();
+            Err(format!(
+                "{} secrets are listed as {name}, so nothing changed. Delete the one you mean by \
+                 its ID: {}.",
+                several.len(),
+                each.join(", or ")
+            ))
+        }
+    }
+}
+
 /// `--to` names nothing here: what was typed, quoted, and where the
 /// workloads are listed. The agent journeys' grades read "That isn't a
 /// workload here." with only `lnk secret list` after it, which lists no
@@ -50,7 +111,22 @@ fn unknown_workload(to: &str, err: anyhow::Error) -> Report {
     )
 }
 
+/// Whether a move left a copy of a secret on a box, which is reached
+/// through its account and Link's SSH key. Secrets that can't be listed may
+/// have one.
+fn copied_to_a_box() -> bool {
+    match secrets::list() {
+        Ok(listed) => listed.iter().flat_map(|l| &l.copies).any(|p| !p.cloud),
+        Err(err) => {
+            link_format::aside_failed("list the copies of your secrets", &format!("{err:#}"));
+            true
+        }
+    }
+}
+
 fn try_main(out: &mut Out) -> Result<Done, Report> {
+    // A person names a secret; every action on one takes its ID.
+    link_actions::cli::names(secrets::SECRET_KIND, lookup);
     let command = cli::parse();
     match command {
         Command::Uninstall(args) => {
@@ -68,6 +144,10 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
                     ]),
                     keys: vec![secrets::KEYCHAIN.into()],
                     credentials: secrets::held(),
+                    needs: match copied_to_a_box() {
+                        true => vec!["clouds".into()],
+                        false => Vec::new(),
+                    },
                     ..u::Part::default()
                 }],
                 ..u::Kept::default()
@@ -80,13 +160,18 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
         Command::SecretAdd(args) => add(out, args),
         Command::SecretRemove(args) => remove(out, args),
         Command::SecretList(args) => list(out, args.to),
-        Command::SecretShow(args) => show(out, &args.secret),
+        Command::SecretShow(args) => show(out, &args.secret.0),
         Command::KeeperCreate(_) => keeper::make(out),
         Command::KeeperDelete(_) => keeper::unmake(out),
         // Offered on REST alone, served by a cloud: no command reads them
         // here.
         Command::SecretPass(_) | Command::SecretRead(_) | Command::SecretWrite(_) => {
             unreachable!("no command reads a REST action")
+        }
+        Command::SecretKeep(args) if args.remove_unused => {
+            link_secret_contract::keeper::remove_unused()
+                .map_err(|err| failed(sentence!("The unused stores weren't removed."), err))?;
+            Ok(Done::shown())
         }
         Command::SecretKeep(args) => {
             keeper::keep(args.socket, args.store, args.sealed)?;
@@ -101,6 +186,9 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
             Ok(Done::shown())
         }
         Command::SecretBridge(args) => {
+            // Each call it ends without its answer is a log line: it runs
+            // with no one to read it.
+            link_format::daemon::logs();
             let started = link_sandbox_route::bridge::Started {
                 socket: args.socket,
                 runtime: args.runtime,
@@ -130,11 +218,25 @@ fn create(out: &mut Out, args: cli::SecretCreateArgs) -> Result<Done, Report> {
         header,
         format,
         basic_user: basic,
+        value,
         yes,
         json: _,
     } = args;
-    link_spec::check_variable(&name)
-        .map_err(|err| refused(sentence!("That isn't a name a secret can have."), err))?;
+    // A secret's value comes from its source on the command line, never
+    // a flag's literal, which a shell's history and `ps` would keep.
+    if value.is_some() {
+        return Err(Report::error(sentence!(
+            "A secret's value is read from your input or asked without echo, never given as a flag."
+        ))
+        .exit(Exit::Usage)
+        .next(
+            out.typed().without(&[("--value", true)]),
+            phrase!("be asked for it"),
+        ));
+    }
+    if let Err(err) = link_spec::check_variable(&name) {
+        return Err(unnamed(out, &name, err));
+    }
     // A workload is given a secret sealed only, which its proxy adds
     // for one host: what it runs is its own to choose. One kept
     // plain is for what you run yourself (an environment you approve).
@@ -151,8 +253,8 @@ fn create(out: &mut Out, args: cli::SecretCreateArgs) -> Result<Done, Report> {
                 .why(prose!("Give --internet-host too."))
                 .exit(Exit::Usage)
                 .next(
-                    cmd!("lnk secret create <name> --internet-host <host>"),
-                    phrase!("keep one sealed"),
+                    out.typed().and("--internet-host <host>"),
+                    phrase!("keep it sealed"),
                 ));
             }
             None
@@ -165,10 +267,22 @@ fn create(out: &mut Out, args: cli::SecretCreateArgs) -> Result<Done, Report> {
             "sealed: the proxy adds it to requests for {} alone, in {}",
             sealing.host, sealing.header
         ),
-        None => "plain: what it's granted to reads it".to_string(),
+        None => "plain, for what you run yourself".to_string(),
     };
+    let sealed = sealing.is_some();
     let secrets::Added { id, before, left } = secrets::add(&name, &value, sealing, Vec::new())
         .map_err(|err| failed(sentence!("The secret could not be kept."), err))?;
+    // Its grants went with the value it replaced: what had it is refused
+    // until it's given again.
+    let regrant = before.as_ref().and_then(|before| regrant(&name, before));
+    // A workload is only given a sealed secret: a plain one in a sealed
+    // one's place has to be sealed again first.
+    let reseal = match (&sealed, &before) {
+        (false, Some(before)) if regrant.is_some() => before.sealed.as_ref().map(|was| {
+            link_format::Command::written(&format!("lnk secret create {name} {}", was.flags()))
+        }),
+        _ => None,
+    };
     if let Some(before) = before {
         out.block(Note(sentence!(
             "{} replaced, which was {} ({}). Its ID and grants went with it.",
@@ -179,8 +293,8 @@ fn create(out: &mut Out, args: cli::SecretCreateArgs) -> Result<Done, Report> {
     }
     if let Some(left) = left {
         out.block(Note(sentence!(
-            "The Keychain kept item {} of the secret this replaced ({}): it holds a value nothing \
-             reaches now. Delete it with Keychain Access.",
+            "The Keychain kept the value of the secret this replaced, or parts of it, which nothing \
+             reaches now. Delete each item whose name starts with {} with Keychain Access ({}).",
             Value::from(format!("{}:{}", secrets::keychain::SERVICE, left.account)),
             Foreign::new(&left.why)
         )));
@@ -189,16 +303,70 @@ fn create(out: &mut Out, args: cli::SecretCreateArgs) -> Result<Done, Report> {
         out,
         &serde_json::json!({"resource": secrets::resource(&id)}),
     )?;
-    Ok(Done::success(sentence!(
+    let done = Done::success(sentence!(
         "{} is kept on this machine as {}, {}, given to no one yet.",
         Name::new("secret", &name),
         Value::from(secrets::resource(&id)),
         Foreign::new(&how),
-    ))
-    .next(
-        cmd!("lnk secret add <name> --to <kind>:<name>"),
-        phrase!("give it to a workload"),
-    ))
+    ));
+    if let Some(command) = reseal {
+        return Ok(done.next(
+            command,
+            phrase!("seal it as before, since only a sealed secret is given to a workload"),
+        ));
+    }
+    Ok(match regrant {
+        Some(command) => done.next(
+            command,
+            phrase!("give it back to what had it, which then says how to restart it"),
+        ),
+        // An agent is given a sealed secret alone.
+        None if sealed => done.next(
+            cmd!(
+                "lnk secret add {} --to agent:<name>",
+                Name::new("secret", &name)
+            ),
+            phrase!("give it to an agent"),
+        ),
+        None => done
+            .next(
+                cmd!(
+                    "lnk secret create {} --internet-host <host>",
+                    Name::new("secret", &name)
+                ),
+                phrase!("seal it for one host, so an agent can use it"),
+            )
+            .next(
+                cmd!(
+                    "lnk sandbox tool add <tool> --env {} -- <command>",
+                    Name::new("secret", &name)
+                ),
+                phrase!("or give it to a local tool's server, which has no host"),
+            ),
+    })
+}
+
+/// The command that gives the secret `name` to what `before`, which it
+/// replaced, was given to by `lnk secret add`; none if nothing was.
+fn regrant(name: &str, before: &Listed) -> Option<link_format::Command> {
+    let mut to: Vec<String> = before
+        .to
+        .iter()
+        .filter(|grant| !grant.r#as.is_own())
+        .filter_map(|grant| {
+            let workload = grant.workload.to_string();
+            let (kind, _) = workload.split_once(':')?;
+            Some(format!("{kind}:{}", grant.name))
+        })
+        .collect();
+    to.sort();
+    to.dedup();
+    let words: Vec<String> = ["lnk", "secret", "add", name]
+        .into_iter()
+        .map(String::from)
+        .chain(to.iter().flat_map(|to| ["--to".to_string(), to.clone()]))
+        .collect();
+    (!to.is_empty()).then(|| link_format::Command::typed(words))
 }
 
 /// Who `texts` name, as `kind:name` each, parsed.
@@ -210,10 +378,30 @@ fn parsed_grants(texts: &[String]) -> Result<Vec<Grantee>, Report> {
         .map_err(|err| refused(sentence!("That isn't a grant."), err))
 }
 
+/// What a person calls the secret `which`, given as `given`: its name,
+/// where it has one, since the command line hands every action its ID.
+/// Where the secrets can't be listed, it's said, and `given` names it.
+fn said(which: &Called, given: &str) -> String {
+    match secrets::list() {
+        Ok(listed) => listed
+            .iter()
+            .find(|l| l.is(which))
+            .map(|l| l.called())
+            .unwrap_or_else(|| given.to_string()),
+        Err(err) => {
+            link_format::aside_failed(
+                &format!("list the secrets to name {given}"),
+                &format!("{err:#}"),
+            );
+            given.to_string()
+        }
+    }
+}
+
 /// `lnk secret add <NAME> --to <KIND>:<NAME> ...`: a secret given where it
 /// wasn't.
 fn add(_out: &mut Out, args: cli::SecretAddArgs) -> Result<Done, Report> {
-    let name = args.secret.clone();
+    let name = args.secret.0.clone();
     let which = called(&name)?;
     // What runs was given its secrets as it started: how each takes it now.
     let again = std::cell::RefCell::new(Vec::new());
@@ -233,7 +421,7 @@ fn add(_out: &mut Out, args: cli::SecretAddArgs) -> Result<Done, Report> {
     let changed = secrets::grant(&which, to, Vec::new()).map_err(|err| {
         failed(sentence!("The secret could not be given."), err).exit(Exit::Usage)
     })?;
-    let secret = Name::new("secret", &name);
+    let secret = Name::new("secret", said(&which, &name));
     let done = Done::success(match changed {
         true => sentence!(
             "{} is given to {}.",
@@ -262,14 +450,14 @@ fn add(_out: &mut Out, args: cli::SecretAddArgs) -> Result<Done, Report> {
 /// `lnk secret remove <NAME> --to <KIND>:<NAME> ...`: a secret no longer
 /// given where it was.
 fn remove(_out: &mut Out, args: cli::SecretRemoveArgs) -> Result<Done, Report> {
-    let name = args.secret.clone();
+    let name = args.secret.0.clone();
     let which = called(&name)?;
     let from = parsed_grants(&args.to)?;
     let ungranted = from.iter().map(Grantee::to_string).collect::<Vec<_>>();
     let changed = secrets::grant(&which, Vec::new(), from).map_err(|err| {
         failed(sentence!("The secret could not be taken from them."), err).exit(Exit::Usage)
     })?;
-    let secret = Name::new("secret", &name);
+    let secret = Name::new("secret", said(&which, &name));
     Ok(Done::success(match changed {
         true => sentence!(
             "{} is no longer given to {}.",
@@ -429,7 +617,7 @@ fn delete(
     }: cli::SecretDeleteArgs,
 ) -> Result<Done, Report> {
     let what = match (name, service, own) {
-        (Some(name), None, None) => Removal::Secret(called(&name)?),
+        (Some(name), None, None) => Removal::Secret(called(&name.0)?),
         (None, Some(service), Some(own)) => {
             let principal = service
                 .as_str()

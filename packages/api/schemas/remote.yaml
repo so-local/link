@@ -28,8 +28,10 @@ components:
       pattern: '^[A-Za-z0-9][A-Za-z0-9._-]*$'
     RemoteThread:
       type: string
-      pattern: '^link:[A-Za-z0-9][A-Za-z0-9._-]{0,63}(~[A-Za-z0-9][A-Za-z0-9._-]{0,62})?$'
-      maxLength: 69
+      pattern: '^chat:[a-z0-9]{12}$'
+    RemoteMessageId:
+      type: string
+      pattern: '^message:[a-z0-9]{12}$'
     RemoteAgentRequest:
       type: object
       additionalProperties: false
@@ -58,35 +60,47 @@ components:
       properties:
         agent: { $ref: "#/components/schemas/RemoteAgentId" }
         thread: { $ref: "#/components/schemas/RemoteThread" }
-        before: { type: integer, minimum: 1 }
+        before: { $ref: "#/components/schemas/RemoteMessageId" }
     RemoteMessage:
       type: object
       additionalProperties: false
-      required: [seq, role, text, at]
+      required: [id, role, text, at]
       properties:
-        seq: { type: integer, minimum: 1 }
+        id: { $ref: "#/components/schemas/RemoteMessageId" }
         role: { type: string, enum: [user, assistant] }
         text: { type: string }
         at: { type: string }
+    RemoteChat:
+      type: object
+      additionalProperties: false
+      required: [id, made]
+      properties:
+        id: { $ref: "#/components/schemas/RemoteThread" }
+        title: { type: string, maxLength: 120 }
+        opening: { type: string, maxLength: 100 }
+        made: { type: string }
+        last: { type: string }
     RemoteConversation:
       type: object
       additionalProperties: false
-      required: [thread, messages, fork]
+      required: [id, made, messages]
       properties:
-        thread: { $ref: "#/components/schemas/RemoteThread" }
+        id: { $ref: "#/components/schemas/RemoteThread" }
+        title: { type: string, maxLength: 120 }
+        opening: { type: string, maxLength: 100 }
+        made: { type: string }
+        last: { type: string }
         messages:
           type: array
           items: { $ref: "#/components/schemas/RemoteMessage" }
-        fork: { type: boolean }
     RemoteConversations:
       type: object
       additionalProperties: false
-      required: [threads, fork]
+      required: [chats]
       properties:
-        threads:
+        chats:
           type: array
-          items: { $ref: "#/components/schemas/RemoteThread" }
-        fork: { type: boolean }
+          items: { $ref: "#/components/schemas/RemoteChat" }
     RemoteEvent:
       oneOf:
         - { $ref: "#/components/schemas/RemoteText" }

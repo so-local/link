@@ -3,6 +3,11 @@
 
 use std::path::Path;
 
+/// A proxy nothing listens on, set where a test hands `lnk` a made-up
+/// key, with no NO_PROXY past it (the testing kit passes on the machine's):
+/// no provider is asked about the key, and one unreached refuses nothing.
+pub const UNREACHED: &str = "http://127.0.0.1:9";
+
 /// A scenario adapter's current capability answer, with no optional features.
 /// The rest of the script still owns its install, input, and launch behavior.
 /// Fixtures testing another contract answer write their program directly.
@@ -97,50 +102,6 @@ pub fn add_policy(home: &Path, lines: &str) {
     std::fs::write(&path, format!("{kept}{lines}")).unwrap();
 }
 
-/// The interaction store of the machine whose home is `home`.
-pub fn interactions(home: &Path) -> link_interactions::Store {
-    link_interactions::Store::at(link_files::layout::Hidden::Approvals.in_home(home))
-}
-
-/// Registers agent `agent`'s owner delivery as a reader of `home`'s
-/// interaction store, past one question's event, as its running bridge
-/// does: [`owner_reads`] then tells it's still registered.
-pub fn owner_reader(home: &Path, agent: &str) {
-    let store = interactions(home);
-    store
-        .create(
-            link_interactions::sources::requester("agent", "service:m1a2i3n4s5v6", agent).unwrap(),
-            link_interactions::sources::owner(),
-            link_interactions::QuestionDraft {
-                caller_idempotency_key: agent.into(),
-                title: "A Question".into(),
-                questions: vec![link_interactions::QuestionItem {
-                    id: link_interactions::ItemId::new("ok").unwrap(),
-                    prompt: "Go on?".into(),
-                    answer_shape: link_interactions::AnswerShape::Confirmation,
-                    default_answer: None,
-                }],
-                requested_timeout: None,
-            },
-            100,
-        )
-        .unwrap();
-    let reader = format!("owner-delivery:{agent}");
-    store.subscribe(&reader).unwrap();
-    let newest = store.events(0).unwrap().last().unwrap().id;
-    store.acknowledge(&reader, newest).unwrap();
-}
-
-/// Whether agent `agent`'s owner delivery is still a reader of `home`'s
-/// interaction store, as [`owner_reader`] registered it: a forgotten
-/// reader's cursor reads as a new one's, zero.
-pub fn owner_reads(home: &Path, agent: &str) -> bool {
-    interactions(home)
-        .cursor(&format!("owner-delivery:{agent}"))
-        .unwrap()
-        > 0
-}
-
 /// Run beside a test's fakes, so real modules in the workspace's shared
 /// build directory cannot take precedence over those on its PATH.
 pub fn harness(bin: &Path) -> std::path::PathBuf {
@@ -174,6 +135,29 @@ pub fn sandbox_module() -> std::path::PathBuf {
     link_test_kit::programs().join("lnk-sandbox")
 }
 
+/// Whether a sandbox here may have the host's network, as the sandbox
+/// itself says: a cloud's machine refuses it, and nothing makes one not a
+/// cloud's, so a test that opens it skips there.
+#[cfg(target_os = "linux")]
+pub fn host_network() -> bool {
+    let home = link_test_kit::TempDir::new("host-network");
+    let output = link_test_kit::env::command(sandbox_module(), &home)
+        .args(["spec", "show", "--network.mode", "host"])
+        .current_dir(&home)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&output.stderr);
+    if output.status.success() {
+        return true;
+    }
+    assert!(said.contains("isn't taken on a cloud's machine"), "{said}");
+    link_test_kit::gate::lacks(
+        "a machine that isn't a cloud's",
+        "a cloud's refuses a sandbox the host's network",
+        None,
+    )
+}
+
 /// A core at `bin/lnk` that runs sandbox commands and forwards registry
 /// discovery to the built core, refusing other calls, for `LNK_EXE`.
 #[cfg(target_os = "linux")]
@@ -182,7 +166,7 @@ pub fn core_with_sandbox(bin: &Path) -> std::path::PathBuf {
     link_test_kit::write_core(
         &lnk,
         format!(
-            "#!/bin/sh\n[ \"$1\" = sandbox ] && shift && exec '{}' \"$@\"\n[ \"$1\" = --link-registry ] && exec '{}' \"$@\"\necho \"fake lnk: $*\" >&2\nexit 1\n",
+            "#!/bin/sh\n[ \"$1\" = sandbox ] && shift && exec '{}' \"$@\"\n[ \"$1\" = --link-registry ] && exec '{}' \"$@\"\n[ \"$1 $2\" = \"cloud list\" ] && {{ echo []; exit 0; }}\n[ \"$1\" = measure ] && {{ echo '{{}}'; exit 0; }}\necho \"fake lnk: $*\" >&2\nexit 1\n",
             sandbox_module().display(),
             link_test_kit::programs().join("lnk").display()
         ),
@@ -192,10 +176,51 @@ pub fn core_with_sandbox(bin: &Path) -> std::path::PathBuf {
     lnk
 }
 
-pub use link_agent_contract::testing::kept_key;
 pub use link_agent_contract::testing::own_secrets;
 pub use link_agent_contract::testing::service_of;
-pub use link_agent_contract::testing::write_agent;
+
+/// Agent `name` in `home`, as [`link_agent_contract::testing::write_agent`]
+/// writes it, its keys where Link keeps them on this system.
+pub fn write_agent(home: &Path, name: &str, text: &str) {
+    link_agent_contract::testing::write_agent(home, name, text);
+    keep_as_link_does(home);
+}
+
+/// Every value a fixture wrote in `home`'s secrets, moved to the Keychain's
+/// stand-in where Link keeps it there: on a Mac, whose secrets' file never
+/// holds one.
+fn keep_as_link_does(home: &Path) {
+    let store = link_files::layout::Hidden::Secrets.in_home(home);
+    let mut kept: toml::Table = std::fs::read_to_string(&store).unwrap().parse().unwrap();
+    let mut moved = false;
+    for (id, entry) in kept["entry"].as_table_mut().unwrap() {
+        let entry = entry.as_table_mut().unwrap();
+        let Some(value) = entry.get("value").and_then(toml::Value::as_str) else {
+            continue;
+        };
+        if link_test_kit::keychain::keep(home, &format!("secret/{id}"), value) {
+            entry.remove("value");
+            moved = true;
+        }
+    }
+    if moved {
+        link_files::write_private(&store, toml::to_string(&kept).unwrap().as_bytes()).unwrap();
+    }
+}
+
+/// The value of `home`'s secret `id`, whose entry is `entry`, from where
+/// Link keeps it on this system.
+fn value_of(home: &Path, id: &str, entry: &toml::Table) -> Option<String> {
+    link_test_kit::keychain::kept(home, &format!("secret/{id}"))
+        .or_else(|| Some(entry.get("value")?.as_str()?.to_string()))
+}
+
+/// [`link_agent_contract::testing::kept_key`], its value from where Link
+/// keeps it on this system.
+pub fn kept_key(home: &Path, name: &str, r#use: &link_secret_contract::Use) -> Option<String> {
+    let (id, entry) = link_agent_contract::testing::kept_entry(home, name, r#use)?;
+    value_of(home, &id, &entry)
+}
 pub use link_agent_contract::testing::{record, set_record};
 
 /// Whether every sandbox among `pids` is set up: each bubblewrap that
@@ -233,3 +258,113 @@ pub fn sandboxes_set_up(pids: impl IntoIterator<Item = i32>) -> bool {
 }
 
 pub use link_agent_contract::testing::connection;
+
+/// Secret `name` kept as `value` in `home`'s store, sealed for `host` and
+/// given to agent `to`, its ID and name, as `lnk secret create` and `lnk
+/// secret add --to` keep it.
+pub fn keep_secret(home: &Path, name: &str, value: &str, host: &str, to: (&str, &str)) {
+    use link_secret_contract::{Grant, Grantee, Sealing, Use};
+    let store = link_files::layout::Hidden::Secrets.in_home(home);
+    let mut kept: toml::Table = std::fs::read_to_string(&store)
+        .map(|t| t.parse().unwrap())
+        .unwrap_or_default();
+    let id = link_id::candidate().unwrap();
+    let agent = Grantee::new(&format!("agent:{}", to.0), to.1, &service_of(to.0)).unwrap();
+    let grant = Grant::new(&agent, Use::Variable, &id, true).unwrap();
+    let mut entry = toml::Table::new();
+    entry.insert("kind".into(), "named".into());
+    entry.insert("name".into(), name.into());
+    entry.insert("value".into(), value.into());
+    let sealed = Sealing::new(host, None, None, None).unwrap();
+    entry.insert("sealed".into(), toml::Value::try_from(sealed).unwrap());
+    let to = vec![toml::Value::try_from(grant).unwrap()];
+    entry.insert("to".into(), toml::Value::Array(to));
+    kept.entry("entry")
+        .or_insert_with(|| toml::Table::new().into())
+        .as_table_mut()
+        .unwrap()
+        .insert(id, entry.into());
+    kept.entry("schema")
+        .or_insert_with(|| toml::Value::Integer(1));
+    std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+    link_files::write_private(&store, toml::to_string(&kept).unwrap().as_bytes()).unwrap();
+    keep_as_link_does(home);
+}
+
+/// Secret `name`'s value in `home`'s store, and the names of those it's
+/// given to as a variable; none when it isn't kept.
+pub fn kept_secret(home: &Path, name: &str) -> Option<(String, Vec<String>)> {
+    let text = std::fs::read_to_string(link_files::layout::Hidden::Secrets.in_home(home)).ok()?;
+    let store: toml::Table = text.parse().unwrap();
+    let (id, entry) = store
+        .get("entry")?
+        .as_table()?
+        .iter()
+        .find(|(_, e)| e.get("name").and_then(toml::Value::as_str) == Some(name))?;
+    let mut to: Vec<String> = entry
+        .get("to")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|g| g.clone().try_into::<link_secret_contract::Grant>().unwrap())
+        .filter(|g| g.r#as == link_secret_contract::Use::Variable)
+        .map(|g| g.name)
+        .collect();
+    to.sort();
+    Some((value_of(home, id, entry.as_table()?)?, to))
+}
+
+/// The lock file of `file` in the safe of `home`, as a child given
+/// `home`'s runtime folder asks for it.
+#[cfg(target_os = "linux")]
+pub fn lock_of(home: &Path, file: &Path) -> std::path::PathBuf {
+    let runtime = link_test_kit::env::made_runtime(home).join("lnk");
+    link_files::lock_path_in(&runtime, file).unwrap()
+}
+
+/// Runs `commands` at once while the test has the lock `held`, let go once
+/// each waits for one of `locks`, or is done: what each said.
+#[cfg(target_os = "linux")]
+pub fn at_once(
+    commands: [std::process::Command; 2],
+    held: std::fs::File,
+    locks: &[std::path::PathBuf],
+) -> [std::process::Output; 2] {
+    let root = link_test_kit::TempDir::new("at-once");
+    let mut running = Vec::new();
+    for (n, mut command) in commands.into_iter().enumerate() {
+        let said = root.join(format!("said-{n}"));
+        command.stdout(std::process::Stdio::piped());
+        command.stderr(std::fs::File::create(&said).unwrap());
+        running.push((command.spawn().unwrap(), said));
+    }
+    for (child, said) in &mut running {
+        let open = Path::new("/proc").join(child.id().to_string()).join("fd");
+        link_test_kit::wait::eventually(
+            "each waits for the other",
+            std::time::Duration::from_secs(20),
+            || {
+                // One waits for a lock it has open, or says so and asks again.
+                let has_open = std::fs::read_dir(&open).is_ok_and(|fds| {
+                    fds.flatten()
+                        .filter_map(|fd| std::fs::read_link(fd.path()).ok())
+                        .any(|file| locks.contains(&file))
+                });
+                let says = std::fs::read_to_string(&*said).unwrap();
+                let waits = has_open || says.contains("Waiting for another command");
+                (waits || child.try_wait().unwrap().is_some()).then_some(())
+            },
+        );
+    }
+    drop(held);
+    running
+        .into_iter()
+        .map(|(child, said)| {
+            let mut output = child.wait_with_output().unwrap();
+            output.stderr = std::fs::read(said).unwrap();
+            output
+        })
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap()
+}

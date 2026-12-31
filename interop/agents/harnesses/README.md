@@ -10,7 +10,7 @@ projects' agent harnesses. Each adapter is a module you install.
 ### Pages
 
 - [Harness Adapters](docs/agents/harnesses/adapters/README.md): Run a third-party harness through Local Link's agent commands, with your model, files, tools, and messaging connections
-  - [Compare Harnesses](docs/agents/harnesses/adapters/compare.md): Compare the harnesses Link can create and control, the existing installations it can adopt, and the state each adapter can transfer
+  - [Compare Harnesses](docs/agents/harnesses/adapters/compare.md): Start with Link Harness unless you already like another
 
 ### Modules
 

@@ -26,9 +26,9 @@ fn import(home: &std::path::Path, input: &serde_json::Value) -> Output {
 
 fn frame() -> serde_json::Value {
     serde_json::json!({"version":1,"account":{
-        "name":"qa-work","kind":"aws","place":"eu-west-2",
+        "name":"test-work","kind":"aws","place":"eu-west-2",
         "identity":"fixture account","login":"fixture raw key","region":"eu-west-2",
-        "profile":"qa-profile","project":"fixture-project",
+        "profile":"test-profile","project":"fixture-project",
         "settings":{"AWS_CONFIG_FILE":"/explicit/config","AWS_SHARED_CREDENTIALS_FILE":"/explicit/credentials"},
         "env":{"AWS_ACCESS_KEY_ID":"fixture-id","AWS_SECRET_ACCESS_KEY":"fixture-sensitive-value","AWS_SESSION_TOKEN":"fixture-session"}
     }})
@@ -50,11 +50,11 @@ fn exact_connected_account_roundtrips_without_signin_or_credential_output() {
     assert!(accepted.status.success());
     let ack: link_cloud_contract::account_input::Accepted =
         serde_json::from_slice(&accepted.stdout).unwrap();
-    assert_eq!(ack.name, "qa-work");
+    assert_eq!(ack.name, "test-work");
     assert!(!String::from_utf8_lossy(&accepted.stdout).contains("fixture-sensitive-value"));
     assert!(!String::from_utf8_lossy(&accepted.stderr).contains("fixture-sensitive-value"));
     let loaded = link_test_kit::env::command(env!("CARGO_BIN_EXE_lnk-cloud"), dir.path())
-        .args(["env", "qa-work", "--json"])
+        .args(["env", "test-work", "--json"])
         .output()
         .unwrap();
     assert!(loaded.status.success());

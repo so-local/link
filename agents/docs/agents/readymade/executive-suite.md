@@ -1,6 +1,6 @@
 # Executive Suite
 
-Executive Suite is a readymade team of six executive agents for a seed-stage company with one founder. You talk to the CEO, and the CEO hands each piece of work to the executive whose job it is.
+**Executive Suite is a readymade team of six executive agents for a seed-stage company with one founder.** You talk to the CEO, and the CEO hands each piece of work to the executive whose job it is.
 
 ## Who Executive Suite Is For
 
@@ -16,8 +16,8 @@ builds up over weeks instead of disappearing with each chat.
 Import Executive Suite as [Readymade Agents](README.md#bring-one-in)
 describes, from `link-executive-suite.tar.gz`. One import brings all six
 agents and their team. Start the team, then chat with the CEO, who leads
-it. Every executive's settings name Claude Sonnet 5.5, which takes an
-Anthropic API key, and each one starts on it without asking.
+it. Every executive recommends medium intelligence. The team asks for a model
+service once and reuses its credential across members.
 
 ```sh
 lnk archive import link-executive-suite.tar.gz
@@ -145,13 +145,13 @@ empty fields only, and fills as you work.
 
 ### One Model for the Whole Team
 
-Every executive's settings set Claude Sonnet 5.5, Anthropic's current
-Sonnet, as its model, so the whole team thinks alike.
+Every executive recommends medium intelligence. At the first team start,
+you choose its service and model once for all six members.
 [Switch Models](../../../../modules/agents/agent/docs/agents/models/agent/README.md)
 changes one executive's model, such as the CFO's.
 
 ```sh
-lnk agent model set anthropic/claude-sonnet-5-5 --agent cfo
+lnk agent model set anthropic/claude-sonnet-5-6 --agent cfo
 ```
 
 ## What Executive Suite Can Reach
@@ -159,8 +159,8 @@ lnk agent model set anthropic/claude-sonnet-5-5 --agent cfo
 Each executive's sandbox writes only its own files folder, its own
 instructions and skills, and the team's folders it's granted. Each reaches any
 public host through its proxy. The CFO runs Python, the CMO runs `curl`,
-and the CTO runs its toolchains, Git included. Import names everything
-each sandbox file opens before you start the team.
+and the CTO runs its toolchains, Git included. Import names what each
+sandbox file opens beyond Link's own before you start the team.
 
 ```sh
 lnk agent show --agent cmo --permissions

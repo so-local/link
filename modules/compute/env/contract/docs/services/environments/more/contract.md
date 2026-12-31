@@ -143,7 +143,7 @@ existing module interfaces.
 
 ### `Packed`
 
-`Packed` carries the environment file, its declared text files and its image hash, never secret values. Capture holds authoring directories open and refuses symbolic links, hard links, non-regular files and paths outside that origin. `Prepared` is `lnk env prepare` and `import`'s answer, with paths on the machine that prepared it.
+`Packed` carries the environment file, its declared text files and its image hash, never secret values. Capture holds authoring directories open and reads each file once. It refuses symbolic links, non-regular files, and paths outside that origin. `Prepared` is `lnk env prepare` and `import`'s answer, with paths on the machine that prepared it.
 
 ### On a box
 

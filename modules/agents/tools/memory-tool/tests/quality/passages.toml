@@ -1,0 +1,65 @@
+# Independent passage judgments, fixed before running a real model.
+name = "memory-passage-selection"
+cutoff = 5
+minimum_first = 0
+minimum_evidence = 0
+
+[[documents]]
+path = "memory/passages/passport.md"
+modified = "2026-02-01"
+text = "# Passport storage\n\nArchived checklist: check the expiry date before booking flights.\n\n## Location\n\nThe travel booklet is in the top drawer of the blue cabinet.\n"
+
+[[documents]]
+path = "memory/passages/train.md"
+modified = "2026-03-01"
+text = "# Train refund\n\nEarlier draft: find the conditions printed on the ticket.\n\n## Resolution\n\nThe ticket agent returned forty euros to the original payment card.\n"
+
+[[documents]]
+path = "memory/passages/garden.md"
+modified = "2026-04-01"
+text = "# Garden watering\n\nOld shopping list: buy a green hose and two watering cans.\n\n## Schedule\n\nThe vegetable beds get a deep soak every Tuesday and Saturday morning.\n"
+
+[[documents]]
+path = "memory/passages/delivery.md"
+modified = "2026-05-01"
+text = "# Delivery instructions\n\nArchived question: ask the courier which route they normally take.\n\n## Approved location\n\nParcels go inside the wooden chest beside the rear entrance.\n"
+
+[[questions]]
+id = "passage-passport"
+query = "Where do I keep my passport?"
+category = "passage-location"
+split = "tuning"
+[[questions.judgments]]
+path = "memory/passages/passport.md"
+grade = 3
+evidence = "top drawer of the blue cabinet"
+
+[[questions]]
+id = "passage-refund"
+query = "Did I get my money back for the train ticket?"
+category = "passage-resolution"
+split = "tuning"
+[[questions.judgments]]
+path = "memory/passages/train.md"
+grade = 3
+evidence = "returned forty euros"
+
+[[questions]]
+id = "passage-watering"
+query = "Which days should I water the garden?"
+category = "passage-schedule"
+split = "held-out"
+[[questions.judgments]]
+path = "memory/passages/garden.md"
+grade = 3
+evidence = "every Tuesday and Saturday morning"
+
+[[questions]]
+id = "passage-delivery"
+query = "Where should the courier leave a delivery?"
+category = "passage-location"
+split = "held-out"
+[[questions.judgments]]
+path = "memory/passages/delivery.md"
+grade = 3
+evidence = "wooden chest beside the rear entrance"

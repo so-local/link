@@ -15,6 +15,10 @@ use serde::Deserialize;
 
 use crate::constants::{FRAMEWORK, FRAMEWORK_VERSIONS};
 
+mod developer;
+
+pub use developer::{DeveloperTools, without_given_tools};
+
 pub use crate::spec::Toolchain;
 
 /// What the toolchains run, as declared.
@@ -36,6 +40,10 @@ pub struct Declared {
     /// Folders a build writes its own programs to, each beside the
     /// project file that makes it, in a folder the sandbox writes.
     pub builds: Vec<Build>,
+    /// Whether it compiles to programs of the machine's own, so what's made
+    /// in the folders the sandbox writes runs ([`Here::builds`]).
+    #[serde(default)]
+    pub runs_written: bool,
     /// What it carries of the owner's own settings, by name: git's
     /// identity, which their commits carry.
     #[serde(default)]
@@ -215,9 +223,9 @@ pub fn all() -> &'static BTreeMap<Toolchain, Declared> {
 /// What `toolchain` runs: `toolchains.toml` has a table for each one, as
 /// a test here proves.
 /// The toolchain whose programs include `program`, by its name on
-/// `PATH` (`python3`), and that toolchain's word (`python`): the first
-/// in the order they're declared, `shell` last, since its everyday
-/// programs are the fallback of every other.
+/// `PATH` (`python3`), and that toolchain's word (`python`): `shell` for
+/// its everyday programs, though another needs one too, else the first in
+/// the order they're declared.
 pub fn providing(program: &str) -> Option<(Toolchain, &'static str)> {
     use link_actions::value::Words;
     let mut found: Vec<(Toolchain, &'static str)> = Toolchain::WORDS
@@ -225,7 +233,7 @@ pub fn providing(program: &str) -> Option<(Toolchain, &'static str)> {
         .filter(|(toolchain, _)| named(*toolchain).programs.iter().any(|p| p == program))
         .copied()
         .collect();
-    found.sort_by_key(|(toolchain, _)| *toolchain == Toolchain::Shell);
+    found.sort_by_key(|(toolchain, _)| *toolchain != Toolchain::Shell);
     found.into_iter().next()
 }
 
@@ -267,6 +275,8 @@ fn developer_tools_on(commands: Option<&crate::spec::Commands>, macos: bool) -> 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Here {
     pub programs: Vec<PathBuf>,
+    /// Its build folders, and where it [`Declared::runs_written`] each folder
+    /// of `writes`, there or still to be made, that [`runs_whole`].
     pub builds: Vec<PathBuf>,
     /// Its builds' [`Build::variables`], each the folder inside the first
     /// project's build folder that it names.
@@ -298,6 +308,28 @@ pub fn installs(toolchains: &[Toolchain]) -> Vec<PathBuf> {
         }
     }
     found
+}
+
+/// The folders every program shares for temporary files, by the names
+/// programs know them by.
+pub fn temporary() -> Vec<PathBuf> {
+    let shared = crate::constants::TEMPORARY.iter().map(PathBuf::from);
+    shared.chain([std::env::temp_dir()]).collect()
+}
+
+/// Whether a compiler's programs may run from all of `write`, a path a
+/// sandbox writes: never one that's a file, or is or holds a temporary
+/// folder other programs share.
+pub fn runs_whole(write: &Path) -> bool {
+    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf()); // not there: as named
+    let shared = |temp: &PathBuf| temp.starts_with(write) || real(temp).starts_with(real(write));
+    !write.is_file() && !temporary().iter().any(shared)
+}
+
+/// Whether one of `toolchains` compiles to programs the sandbox runs from
+/// the folders it writes ([`Declared::runs_written`]).
+pub fn runs_written(toolchains: &[Toolchain]) -> bool {
+    toolchains.iter().any(|name| named(*name).runs_written)
 }
 
 /// The folders under `write` (it among them) that hold `beside`, as deep
@@ -417,6 +449,8 @@ impl Declared {
                         programs.push(version);
                     }
                     programs.extend(real);
+                    let behind = path.map(|path| link_files::programs_behind(name, path));
+                    programs.extend(behind.into_iter().flatten());
                 }
                 None => programs.push(found),
             }
@@ -454,6 +488,9 @@ impl Declared {
                     }
                 }
             }
+        }
+        if self.runs_written {
+            builds.extend(writes.iter().filter(|write| runs_whole(write)).cloned());
         }
         let mut values = self
             .identity

@@ -19,6 +19,7 @@ const SERVICE_START: Duration = Duration::from_secs(20);
 /// (in `dir`), started first when it isn't running. The agent is named
 /// here, from the tool Link defined for it, never by the harness.
 pub fn connect(dir: &Path, key: &str) -> anyhow::Result<()> {
+    link_format::daemon::keeps_running();
     ensure!(dir.is_dir(), "no memory service in {}", dir.display());
     std::env::set_current_dir(working(dir)?)
         .within(format!("no memory service in {}", dir.display()))?;
@@ -31,8 +32,8 @@ pub fn connect(dir: &Path, key: &str) -> anyhow::Result<()> {
     let generation = current_generation(dir, stamped)?;
     let first = session_on(dir, key, &generation)?;
     // Each message to the service of the agents served when it's sent:
-    // a session whose agents changed moves to the new service, so the
-    // old one ends after its last session moves on.
+    // a session whose agents changed moves to the new service, quiet or
+    // not, so the old one ends soon after.
     let (owned, agent) = (dir.to_path_buf(), key.to_string());
     let now = move || current_generation(&owned, stamps(&owned)?);
     let owned = dir.to_path_buf();
@@ -141,7 +142,7 @@ fn unanswered(err: &std::io::Error) -> bool {
 }
 
 /// Agent `key`'s binding for its memory, where its machine keeps what
-/// memory reads (its conversations, its notes, its index's copy) off its
+/// memory reads (its conversations, its index's copy) off its
 /// folder: its storage bridge, as its running bridge serves it to memory
 /// ([`crate::bridge::memory_storage`]), and its key for this start, from
 /// this machine's keyring. None where all of it is in its folder, or it
@@ -195,10 +196,10 @@ fn bound_for(
         key: binding.key,
         files: None,
         storage: Some(link_store_contract::storage::StorageAt {
+            chats: Vec::new(),
             places: storage.places,
             socket: Some(socket),
         }),
-        notes: None,
     }))
 }
 
@@ -240,7 +241,7 @@ fn start_service(dir: &Path, generation: &str) -> anyhow::Result<std::os::unix::
 /// `lnk agent memory service <dir> <generation>`, apart from the session
 /// that starts it, so it outlives the session: in a unit of its own where
 /// systemd runs Link's services (else stopping the agent that started it
-/// would stop every agent's), else in a session of its own.
+/// would stop every agent's), else apart from it ([`link_service::apart`]).
 fn spawn_service(dir: &Path, generation: &str) -> anyhow::Result<()> {
     let lnk = link_core::lnk();
     let program = lnk.get_program().to_string_lossy().into_owned();
@@ -267,14 +268,13 @@ fn spawn_service(dir: &Path, generation: &str) -> anyhow::Result<()> {
             .arg(format!("--property=StandardError=append:{}", log.display()));
         run.args(link_service::setenv_args());
         run.arg("--").arg(&program).args(&args);
-        if run
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
-        {
-            return Ok(());
+        match run.stdin(Stdio::null()).output() {
+            Ok(output) if output.status.success() => return Ok(()),
+            Ok(output) => link_format::aside_failed(
+                "run the bridge as a service",
+                &crate::answered::why_failed(&output),
+            ),
+            Err(err) => link_format::aside_failed("run the bridge as a service", &err),
         }
     }
     let log = std::fs::OpenOptions::new()
@@ -289,22 +289,8 @@ fn spawn_service(dir: &Path, generation: &str) -> anyhow::Result<()> {
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log);
-    // No agent's: a session of its own, and, forked once more with the
-    // middle process gone, no session's process's child, so the agent
-    // that started it ending, or waited for, isn't its end.
-    unsafe {
-        std::os::unix::process::CommandExt::pre_exec(&mut command, || {
-            match libc::fork() {
-                -1 => return Err(std::io::Error::last_os_error()),
-                0 => {}
-                _ => libc::_exit(0),
-            }
-            libc::setsid();
-            Ok(())
-        });
-    }
-    let mut middle = command.spawn().within("starting memory's service")?;
-    let _ = middle.wait();
+    // No agent's: the end of the one that started it isn't its end.
+    link_service::apart::start(&mut command).within("starting memory's service")?;
     Ok(())
 }
 
@@ -312,10 +298,11 @@ fn spawn_service(dir: &Path, generation: &str) -> anyhow::Result<()> {
 /// every agent of one owner on this machine (as the records in `dir`
 /// say, which must still be `generation`), confined to what each of
 /// theirs would be together: their folders and the engine read, their
-/// states and notes written, the network only for this machine's models,
+/// states written, the network only for this machine's models,
 /// served outside it, one each. It ends when the engine does, after its
 /// last session.
 pub fn service(dir: &Path, generation: &str) -> anyhow::Result<()> {
+    link_format::daemon::keeps_running();
     let records = records(dir)?;
     if self::generation(&records) != generation {
         bail!("the agents memory serves changed: the next session starts it again");
@@ -364,10 +351,7 @@ pub fn service(dir: &Path, generation: &str) -> anyhow::Result<()> {
     let file = runtime.input(generation)?;
     link_files::write_private(&file, &link_files::saved::print_json(&agents)?)?;
     let run = working(dir)?;
-    let writes: Vec<&Path> = records
-        .values()
-        .flat_map(|r| std::iter::once(r.state.as_path()).chain(r.notes.as_deref()))
-        .collect();
+    let writes: Vec<&Path> = records.values().map(|r| r.state.as_path()).collect();
     // Each agent's way to its storage bridge: the folder its socket is
     // in, made now, so a bridge started later is reached there; all of
     // them in the runtime folder's one for this owner, which the service
@@ -414,7 +398,8 @@ pub fn service(dir: &Path, generation: &str) -> anyhow::Result<()> {
         .collect();
     programs.sort();
     programs.dedup();
-    let status = link_core::lnk()
+    let mut engine = link_core::lnk();
+    engine
         .args(confined_writing(
             &program,
             &programs,
@@ -425,11 +410,26 @@ pub fn service(dir: &Path, generation: &str) -> anyhow::Result<()> {
             &[],
             &argv,
         ))
-        .current_dir(&run)
-        .status()
-        .within("running memory's service");
+        .current_dir(&run);
+    // Its models' addresses are held by this process: it never outlives
+    // them.
+    link_secretive::process::ends_with_parent(&mut engine, libc::SIGTERM);
+    // Held open and never written: closed when this process ends, killed
+    // too, which ends the engine on every system.
+    engine.stdin(Stdio::piped());
+    let served: Option<Vec<String>> = records
+        .values()
+        .map(|record| record.whose.as_ref().map(|whose| whose.name.clone()))
+        .collect();
+    let runs = || match &served {
+        Some(served) => crate::service::running_anywhere_each(served).contains(&true),
+        // One it can't name may run.
+        None => true,
+    };
+    let status = engine.spawn().and_then(|engine| held(engine, runs, LOOKS));
+    let status = status.within("running memory's service");
     drop(servers);
-    let _ = std::fs::remove_file(&file);
+    link_format::aside_unless_missing(&file, std::fs::remove_file(&file));
     let status = status?;
     if !status.success() {
         bail!("memory's service ended: {status}");
@@ -437,8 +437,48 @@ pub fn service(dir: &Path, generation: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Each model's address, as it was given it, whether or not it answers
-/// yet: none where it couldn't be started.
+/// How often the service looks whether an agent it serves runs.
+const LOOKS: Duration = Duration::from_secs(5);
+
+/// `engine` waited for, its input held open until it ends, or until the
+/// agents it serves, seen running, no longer do at two looks in a row
+/// (one starting again is between two): it goes on embedding what a
+/// quiet agent wrote, and never once its owner stopped them all.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "looks now and then until the engine ends"
+)]
+fn held(
+    mut engine: Child,
+    runs: impl Fn() -> bool,
+    every: Duration,
+) -> std::io::Result<std::process::ExitStatus> {
+    // Taken first: waiting would close it.
+    let mut input = engine.stdin.take();
+    let (mut seen, mut stopped) = (false, 0);
+    let mut looked = std::time::Instant::now();
+    while input.is_some() {
+        if let Some(status) = engine.try_wait()? {
+            return Ok(status);
+        }
+        std::thread::sleep(every.min(Duration::from_millis(200)));
+        if looked.elapsed() < every {
+            continue;
+        }
+        looked = std::time::Instant::now();
+        match runs() {
+            true => (seen, stopped) = (true, 0),
+            false => stopped += 1,
+        }
+        if seen && stopped >= 2 {
+            input = None;
+        }
+    }
+    engine.wait()
+}
+
+/// Each model's address, held for it whether or not it answers yet: none
+/// where none could be.
 fn addresses(servers: &[(String, Option<Served>)]) -> std::collections::BTreeMap<String, String> {
     servers
         .iter()
@@ -482,6 +522,7 @@ fn serve_many(generation: &str, agents: &Path, bridges: PathBuf) -> MemoryServeM
         socket_group: None,
         stay: false,
         storage_bridge: None,
+        until_input_ends: true,
     }
 }
 
@@ -499,7 +540,7 @@ mod tests {
         reason = "a stand-in model server Served starts and stops itself"
     )]
     fn the_service_starts_without_waiting_for_its_models() {
-        let silent = Served::start(|_| {
+        let silent = Served::start(|| {
             let mut silent = Command::new("sh");
             silent.args(["-c", "cat"]);
             silent
@@ -512,6 +553,30 @@ mod tests {
         assert!(embedding::port_of(&urls["qwen3-embedding"]).is_some());
         // One that couldn't be started has none: the engine's words alone.
         assert_eq!(addresses(&[("x".into(), None)])["x"], "");
+    }
+
+    /// The service ends once the agents it serves are stopped, whatever it
+    /// has left to embed: not before one ran, nor for one starting again.
+    #[test]
+    fn the_service_ends_once_its_agents_are_stopped() {
+        // Ends once its input does, as the engine is told to.
+        let engine = || {
+            link_secretive::process::command("cat")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap()
+        };
+        let looks = std::cell::RefCell::new(vec![false, false, true, false, true, false, false]);
+        let runs = || looks.borrow_mut().remove(0);
+        let every = Duration::from_millis(5);
+        assert!(held(engine(), runs, every).unwrap().success());
+        assert!(looks.borrow().is_empty(), "{looks:?}");
+        // One that ends by itself is waited for no longer.
+        let mut ended = engine();
+        drop(ended.stdin.take());
+        ended.stdin = None;
+        assert!(held(ended, || true, every).unwrap().success());
     }
 
     /// The service names the user who starts it as its peer, and shares
@@ -528,6 +593,7 @@ mod tests {
         let me = unsafe { libc::getuid() };
         assert_eq!(line.peer, Some(me.to_string()));
         assert_eq!(line.socket_group, None);
+        assert!(line.until_input_ends, "it never outlives this service");
         assert_eq!(line.socket, PathBuf::from(socket_name("g1")));
     }
 
@@ -621,7 +687,8 @@ mod tests {
             name: "main".into(),
         };
         let plan = |machine: serde_json::Value| crate::bridge::StoragePlan {
-            notes_most: None,
+            agent: "main".into(),
+            chats: Vec::new(),
             places: serde_json::from_value::<link_store_contract::storage::Supported>(machine)
                 .unwrap()
                 .resolve(&Default::default()),

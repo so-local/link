@@ -1,0 +1,31 @@
+# How dependencies are upgraded, read by `link_repository_check::upgrades`
+# (`cargo test -p link-repository-check -- --ignored upgrades --nocapture`).
+# The report sorts every lock's packages by these rules, and the user
+# approves the exact list before anything changes.
+schema = 1
+
+# A release this many days old has settled: an update within a major
+# version takes the newest release at least this old, never a newer one.
+# A security fix takes the smallest fixing release at any age.
+settle-days = 14
+
+# Packages that move together, never one by one. A pattern ending in
+# `*` matches every name it starts. A set with `within` applies only to
+# a manifest that depends on that package. A held major version already
+# keeps `@types/node` on the Node major the workspace runs.
+
+[[set]]
+name = "Expo SDK"
+within = "expo"
+packages = ["expo", "expo-*", "@expo/*", "react-native", "react-native-*", "@react-native-async-storage/*", "react", "react-dom"]
+moves = "npx expo install --fix"
+why = "Expo's SDK lists the version of each package it was tested with"
+
+# Packages that stay where they are locked, each with why. The report
+# lists a held dependency instead of proposing it, and reminds whoever
+# runs its commands to put back any held package they moved. Take one
+# off once its reason is gone.
+[held]
+"agent-client-protocol" = "3.6 refuses a request before the session's initialization, which link-harness-hub's tests send; held until they initialize first"
+"graceful-fs" = "4.2.12 moved from ISC to BlueOak-1.0.0, a license change the user hasn't approved"
+"serde_with" = "3.25 locks jiff 1 beside jiff 0.2, a second version of each jiff crate"

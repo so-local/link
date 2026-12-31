@@ -3,11 +3,14 @@
 //! and the carrier-grade range (100.64/10) only by an exact address;
 //! never this machine (its containers' and VMs' bridges too), a
 //! link-local address or a cloud's metadata service, whatever is listed.
-//! An IPv4 address written in IPv6 is judged as that IPv4 address.
+//! An IPv4 address written in IPv6 is judged as that IPv4 address; one under
+//! a NAT64 prefix the network's resolver gave, as itself and as what it
+//! translates to, so what a resolver says never opens anything.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use anyhow::ensure;
+use link_sandbox_contract::net::{canonical, reached};
 
 /// What `[lan]` counts as this machine's own ([`lan.toml`]).
 #[derive(serde::Deserialize)]
@@ -49,13 +52,17 @@ fn host_address(host: &str) -> Option<IpAddr> {
 }
 
 /// Whether `ip`, one of `host`'s addresses, may be reached as a machine
-/// of your network by `entries`.
+/// of your network by `entries`: listed by its own form, never by what a
+/// learned prefix translates it to, which can only refuse it: when that
+/// isn't private, or is an address never reached.
 pub fn allowed(ip: IpAddr, host: &str, entries: &[String]) -> bool {
-    let ip = canonical(ip);
+    let reached = reached(ip);
+    let (ip, translated) = (reached[0], &reached[1..]);
     let exact = entries
         .iter()
         .any(|e| e.parse::<IpAddr>().ok().map(canonical) == Some(ip));
-    if !private(ip) && !(carrier_grade(ip) && exact) {
+    let own = private(ip) || carrier_grade(ip) && exact;
+    if !own || !translated.iter().all(|ip| private(*ip)) {
         return false;
     }
     let host = host.trim_end_matches('.');
@@ -64,7 +71,7 @@ pub fn allowed(ip: IpAddr, host: &str, entries: &[String]) -> bool {
     });
     // Last, as it looks at this machine's interfaces: an internet
     // address, or one `[lan]` doesn't list, never gets this far.
-    listed && !never(ip)
+    listed && !reached.into_iter().any(never)
 }
 
 /// Never reached through `[lan]`: loopback, link-local (a cloud's
@@ -324,83 +331,6 @@ fn carrier_grade(ip: IpAddr) -> bool {
     }
 }
 
-/// An IPv4 address written as IPv6 as itself: mapped (`::ffff:a.b.c.d`),
-/// compatible (`::a.b.c.d`), NAT64 (`64:ff9b::a.b.c.d`) and 6to4
-/// (`2002:<v4>::`), each of which reaches that IPv4 address.
-pub fn canonical(ip: IpAddr) -> IpAddr {
-    let IpAddr::V6(v6) = ip else {
-        return ip;
-    };
-    if let Some(v4) = v6.to_ipv4_mapped() {
-        return IpAddr::V4(v4);
-    }
-    let s = v6.segments();
-    let v4 = |hi: u16, lo: u16| {
-        let [a, b] = hi.to_be_bytes();
-        let [c, d] = lo.to_be_bytes();
-        IpAddr::V4(Ipv4Addr::new(a, b, c, d))
-    };
-    match s {
-        [0, 0, 0, 0, 0, 0, ..] if !v6.is_loopback() && !v6.is_unspecified() => v4(s[6], s[7]),
-        [0x64, 0xff9b, 0, 0, 0, 0, ..] => v4(s[6], s[7]),
-        [0x2002, ..] => v4(s[1], s[2]),
-        _ if NAT64
-            .get()
-            .is_some_and(|prefixes| prefixes.iter().any(|p| p[..] == s[..6])) =>
-        {
-            v4(s[6], s[7])
-        }
-        _ => ip,
-    }
-}
-
-/// This network's own NAT64 prefixes (`/96`), learned from
-/// `ipv4only.arpa` ([`learn_nat64`]): an address in one is an IPv4
-/// address, judged as that one.
-static NAT64: tokio::sync::OnceCell<Vec<[u16; 6]>> = tokio::sync::OnceCell::const_new();
-
-/// How long learning this network's NAT64 prefix may take, once.
-const NAT64_LOOKUP: std::time::Duration = std::time::Duration::from_secs(2);
-
-/// Learns this network's own NAT64 prefixes once (RFC 7050): the IPv6
-/// addresses this machine's resolver gives `ipv4only.arpa`, which has
-/// only the IPv4 addresses 192.0.0.170 and 192.0.0.171, each that
-/// address under its network's prefix. None, or no answer in time,
-/// learns none: the well-known prefix alone counts.
-pub async fn learn_nat64() {
-    NAT64
-        .get_or_init(|| async {
-            let found =
-                tokio::time::timeout(NAT64_LOOKUP, tokio::net::lookup_host(("ipv4only.arpa", 0)))
-                    .await;
-            match found {
-                Ok(Ok(addrs)) => nat64_prefixes(addrs.map(|a| a.ip())),
-                _ => Vec::new(),
-            }
-        })
-        .await;
-}
-
-/// The `/96` NAT64 prefixes `addrs`, `ipv4only.arpa`'s addresses, show:
-/// each IPv6 address ending in 192.0.0.170 or 192.0.0.171.
-fn nat64_prefixes(addrs: impl Iterator<Item = IpAddr>) -> Vec<[u16; 6]> {
-    let mut prefixes: Vec<[u16; 6]> = Vec::new();
-    for addr in addrs {
-        let IpAddr::V6(v6) = addr else {
-            continue;
-        };
-        let s = v6.segments();
-        let known = [Ipv4Addr::new(192, 0, 0, 170), Ipv4Addr::new(192, 0, 0, 171)];
-        let embedded = Ipv4Addr::from((u32::from(s[6]) << 16) | u32::from(s[7]));
-        let mut prefix = [0u16; 6];
-        prefix.copy_from_slice(&s[..6]);
-        if known.contains(&embedded) && !prefixes.contains(&prefix) {
-            prefixes.push(prefix);
-        }
-    }
-    prefixes
-}
-
 /// Whether `entry`, an address or a range, holds `ip`.
 fn matches(entry: &str, ip: IpAddr) -> bool {
     let ip = canonical(ip);
@@ -542,21 +472,40 @@ mod tests {
         assert!(mac_on_cloud_at(&root));
     }
 
-    /// A network's own NAT64 prefix shows in `ipv4only.arpa`'s IPv6
-    /// addresses, each 192.0.0.170 or .171 under it; nothing else is one.
+    /// A learned prefix opens nothing: an address under one is reached only
+    /// where its own form is, and only if what it translates to is private
+    /// and never one `[lan]` never reaches.
     #[test]
-    fn a_networks_own_nat64_prefix_is_learned() {
-        let addrs = [
-            "2001:db8:64::c000:aa",
-            "2001:db8:64::c000:ab",
-            "192.0.0.170",
-            "2001:db8:1::1",
-        ]
-        .map(|a| a.parse::<IpAddr>().unwrap());
-        assert_eq!(
-            nat64_prefixes(addrs.into_iter()),
-            [[0x2001, 0xdb8, 0x64, 0, 0, 0]]
-        );
+    fn a_learned_prefix_opens_nothing() {
+        crate::tests::taught();
+        let star = list(&["*"]);
+        for ip in [
+            // Private itself, translated to what's never reached.
+            "fd64::a9fe:a9fe",
+            "fd64::7f00:1",
+            "fd64::808:808",
+            // Translated to 10.0.0.5, itself link-local, or public.
+            "fe80::a00:5",
+            "2a00:99::a00:5",
+        ] {
+            assert!(!allowed(ip.parse().unwrap(), ip, &star), "{ip}");
+        }
+        assert!(allowed("fd64::a01:203".parse().unwrap(), "x", &star));
+        // Listed by the IPv4 address, or by name, it isn't listed itself.
+        let listed = list(&["10.0.0.5", "10.0.0.0/24", "nas.lan"]);
+        for ip in ["2a00:99::a00:5", "fd64::a00:5"] {
+            assert!(!allowed(ip.parse().unwrap(), ip, &listed), "{ip}");
+            assert!(!may(ip, &listed), "{ip}");
+        }
+        assert!(!allowed(
+            "2a00:99::a00:5".parse().unwrap(),
+            "nas.lan",
+            &listed
+        ));
+        assert!(allowed("10.0.0.5".parse().unwrap(), "nas.lan", &listed));
+        // An entry under a prefix is still the range it was written as.
+        let range = list(&["fd64::/16"]);
+        assert!(allowed("fd64::a01:203".parse().unwrap(), "x", &range));
     }
 
     #[test]

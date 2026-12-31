@@ -1,8 +1,9 @@
-# Checks a signer's secret in a minute, without building a bundle: the
-# job reads SIGNING_SECRET from the bundle-<signer> environment as
-# bundle.yml's seal job does, cleans it the same way, signs a test file
-# and verifies it against the signer's committed line. It prints the
-# secret's length, line count and fingerprint, never the secret.
+# Checks a signer's two secrets in minutes, without building a bundle:
+# the job reads SIGNING_SECRET and SIGNING_SECRET_ML_DSA from the
+# bundle-<signer> environment as bundle.yml's seal job does, cleans them
+# the same way, signs a test file with each and verifies it against the
+# signer's committed lines. It prints each secret's length and line count,
+# and the first's fingerprint, never a secret.
 #
 #   gh workflow run check-signer.yml --ref main -f signer=link
 name: check-signer
@@ -18,8 +19,29 @@ on:
 permissions:
   contents: read
 
+env:
+  # As checks.yml's.
+  RUST_TOOLCHAIN: "1.99.0"
+
 jobs:
+  # Builds the check apart, so no package's build script runs in the job
+  # that's given the secrets.
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal && rustup default "$RUST_TOOLCHAIN"
+      - run: cargo build --locked -p link-bundle --example check-signer
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: check-signer
+          path: target/debug/examples/check-signer
+
   check:
+    needs: build
     environment: bundle-${{ inputs.signer }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -27,28 +49,37 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: check-signer
+          path: ${{ runner.temp }}/built
       - name: Sign and verify a test file
         env:
           SIGNER: ${{ inputs.signer }}
           SIGNING_SECRET: ${{ secrets.SIGNING_SECRET }}
+          SIGNING_SECRET_ML_DSA: ${{ secrets.SIGNING_SECRET_ML_DSA }}
         run: |
           signers="scripts/release/$SIGNER-signers"
-          if [ -z "$SIGNING_SECRET" ]; then
-            echo "::error::SIGNING_SECRET is empty in this job (environment bundle-$SIGNER)"
-            exit 1
-          fi
-          lines=$(printf '%s\n' "$SIGNING_SECRET" | wc -l)
-          echo "SIGNING_SECRET reached this job: ${#SIGNING_SECRET} characters on $lines lines"
-          secret="$RUNNER_TEMP/signing-secret"
-          (umask 077 && printf '%s\n' "$SIGNING_SECRET" \
-            | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e '/^$/d' > "$secret")
-          unset SIGNING_SECRET
+          # The secret named `$1`, `$2`, cleaned, in the file `$3` for its
+          # owner alone.
+          keep() {
+            if [ -z "$2" ]; then
+              echo "::error::$1 is empty in this job (environment bundle-$SIGNER)"
+              exit 1
+            fi
+            echo "$1 reached this job: ${#2} characters on $(printf '%s\n' "$2" | wc -l) lines"
+            (umask 077 && printf '%s\n' "$2" \
+              | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e '/^$/d' > "$3")
+          }
+          secret="$RUNNER_TEMP/signing-secret" ml_dsa_secret="$RUNNER_TEMP/ml-dsa-secret"
+          trap 'rm -f "$secret" "$ml_dsa_secret"' EXIT
+          keep SIGNING_SECRET "$SIGNING_SECRET" "$secret"
+          keep SIGNING_SECRET_ML_DSA "$SIGNING_SECRET_ML_DSA" "$ml_dsa_secret"
+          unset SIGNING_SECRET SIGNING_SECRET_ML_DSA
           echo "The secret's public key:"
           ssh-keygen -l -f "$secret"
           echo "The key $signers trusts:"
           grep -v '^#' "$signers" | awk '{print $3, $4}' | ssh-keygen -l -f -
-          echo test > "$RUNNER_TEMP/test" && rm -f "$RUNNER_TEMP/test.sig"
-          ssh-keygen -q -Y sign -n link-release -f "$secret" "$RUNNER_TEMP/test"
-          rm -f "$secret"
-          ssh-keygen -Y verify -f "$signers" -I link-release -n link-release \
-            -s "$RUNNER_TEMP/test.sig" < "$RUNNER_TEMP/test"
+          mkdir "$RUNNER_TEMP/signed"
+          chmod +x "$RUNNER_TEMP/built/check-signer"
+          "$RUNNER_TEMP/built/check-signer" "$SIGNER" "$secret" "$ml_dsa_secret" "$RUNNER_TEMP/signed"

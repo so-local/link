@@ -20,5 +20,6 @@
 
 - [`inbound.rs`](src/inbound.rs): checking a signed post from outside
 - [`lib.rs`](src/lib.rs): the secret types
+- [`openssh.rs`](src/openssh.rs): an OpenSSH key from a variable, in OpenSSH's form
 - [`process.rs`](src/process.rs): a process safe to hold secrets
 - [`sealed.rs`](src/sealed.rs): a secret sealed to one recipient

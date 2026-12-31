@@ -36,6 +36,12 @@ pub const MAC_CHROMIUMS: &[&str] = &[
     "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
 ];
 
+/// Playwright's folder of a Chromium build, before the build's number.
+pub(crate) const PLAYWRIGHT_BUILD: &str = "chromium-";
+
+/// Where a build's folder keeps the program, on Linux.
+pub(crate) const PLAYWRIGHT_PROGRAMS: &[&str] = &["chrome-linux64/chrome", "chrome-linux/chrome"];
+
 /// The folders of the system's programs, on its PATH: a browser's
 /// helpers are never allowed by its folder when it is one of these.
 pub const PROGRAM_FOLDERS: &[&str] = &[
@@ -51,6 +57,10 @@ pub const PROGRAM_FOLDERS: &[&str] = &[
 /// How many launcher scripts the search follows, one starting the next,
 /// to the Chromium program the last one starts.
 pub const LAUNCHER_DEPTH: usize = 4;
+
+/// How many links a program's path is followed through, as a kernel
+/// follows at most.
+pub(crate) const LINKS: usize = 40;
 
 /// The most bytes of a launcher script read for the program it starts.
 pub const LAUNCHER_BYTES: u64 = 65536;

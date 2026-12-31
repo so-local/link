@@ -1,7 +1,7 @@
 schema = 1
 
 [verbs]
-copy = { description = "Copy files from this computer to a box, over SSH", effect = "insert" }
+copy = { description = "Copy files and folders from this computer to a box, over SSH", effect = "insert" }
 end-here = { description = "End a disposable box by its first-boot policy", effect = "delete" }
 forward = { description = "Offer a box a proxy whose connections leave from this computer", effect = "insert" }
 machine = { description = "Exchange one versioned machine request", effect = "insert" }
@@ -29,7 +29,7 @@ spec = "box"
 checks = ["spec"]
 output = "checked"
 next = ["box.box.create", "box.size.list"]
-fail = ["cloud.cloud.list", "cloud.cloud.connect", "core.core.upgrade", "box.box.check"]
+fail = ["cloud.cloud.list", "cloud.cloud.connect", "box.box.delete", "core.core.upgrade", "box.box.check"]
 
 [actions."box.box.check".args]
 place = { type = "string", description = "A cloud account (`lnk cloud list`): short for --cloud <cloud>", x-link-cli = { position = 1 } }
@@ -40,7 +40,7 @@ json = { x-link-cli = { shared = "json" } }
 
 [actions."box.box.copy"]
 description = """
-Copy files from this computer to a box, over SSH
+Copy files and folders from this computer to a box, over SSH
 
 `lnk box copy web-1 deps.toml install.sh setup` puts both in the folder
 setup in the box's home folder, making it if it's missing. Over the
@@ -49,7 +49,7 @@ box's SSH, as `lnk box ssh` reaches it: never the relay.
 role = "secondary"
 docs = "/services/boxes/ssh#copy-files-to-a-box"
 output = "said"
-next = ["box.box.ssh", "box.box.run"]
+next = ["box.box.ssh", "box.box.run", "box.box.copy"]
 fail = ["box.box.start", "box.box.delete", "box.box.list", "cloud.cloud.list", "cloud.cloud.connect"]
 
 [actions."box.box.copy".args]
@@ -67,17 +67,17 @@ signed in as you. `lnk box spec show` prints the specification its field flags
 make, and `lnk box size list aws` the machines they'd pick.
 """
 role = "primary"
-docs = "/services/boxes/guide#create-a-box"
+docs = "/services/boxes#create-a-box"
 spec = "box"
 checks = ["spec"]
 output = "said"
-next = ["box.box.ssh", "box.box.stop", "box.box.list", "box.image.create", "box.box.delete"]
-fail = ["box.box.create", "box.size.list", "box.image.list", "box.box.start", "box.box.delete", "box.box.ssh", "box.box.stop", "box.box.list", "cloud.cloud.list", "cloud.cloud.connect", "core.core.upgrade", "box.spec.show"]
+next = ["box.box.ssh", "box.box.stop", "box.box.list", "box.image.create", "box.box.delete", "box.box.copy"]
+fail = ["box.box.create", "box.size.list", "box.image.list", "box.box.start", "box.box.delete", "box.box.ssh", "box.box.stop", "box.box.list", "cloud.cloud.list", "cloud.cloud.connect", "core.core.upgrade", "box.spec.show", "env.env.create"]
 
 [actions."box.box.create".args]
 place = { type = "string", description = "A cloud account, or here: short for --cloud <cloud> or --here", x-link-cli = { position = 1 } }
 cloud = { type = "string", description = "The one to make the box in (`lnk cloud list`)" }
-here = { type = "boolean", description = "Make a box here, in its sandbox (or none, with --no-sandbox), its home in ~/Link/Boxes" }
+here = { type = "boolean", description = "Make a box here, in its sandbox (or none, with --isolation.no_sandbox), its home in ~/Link/Boxes" }
 on = { type = "string", description = "Not taken: use --cloud or --here when creating a box", x-link-cli = { hidden = true } }
 zone = { type = "string", description = "A region or zone of the cloud" }
 name = { type = "string", description = "What to call a new box [default: <specification name, else account>-<n>]" }
@@ -97,12 +97,12 @@ role = "secondary"
 docs = "/services/boxes/lifecycle/delete#what-deletion-does"
 output = "said"
 next = ["box.box.list"]
-fail = ["box.box.stop", "box.box.list", "cloud.cloud.list", "cloud.cloud.connect"]
+fail = ["box.box.delete", "box.box.stop", "box.box.list", "cloud.cloud.list", "cloud.cloud.connect", "cloud.cloud.disconnect"]
 
 [actions."box.box.delete".args]
-name = { type = "string", description = "The box (`lnk box list`)", x-link-cli = { position = 1 } }
-id = { type = "string", description = "Remove by immutable cloud ID; already gone is success" }
-cloud = { type = "string", description = "The cloud account of the machine --id names (`lnk cloud list`)" }
+name = { type = "string", description = "The box (`lnk box list`), or <name>@<installation ID> for that one alone", x-link-cli = { position = 1 } }
+id = { type = "string", description = "The cloud ID of a machine Link made, whatever lives there; one not there is said" }
+cloud = { type = "string", description = "The cloud account of the machine --id names (`lnk cloud list`), or here" }
 zone = { type = "string", description = "The region or zone containing --id" }
 yes = { x-link-cli = { shared = "yes" } }
 
@@ -163,11 +163,11 @@ boxes made on another of your computers are found too (and kept here
 from then on).
 """
 role = "primary"
-docs = "/services/boxes/guide#list-your-boxes"
+docs = "/services/boxes#list-your-boxes"
 surfaces = ["cli", "tool"]
 output = "boxes"
-next = ["box.box.ssh", "box.box.show", "box.box.start", "box.box.stop", "box.box.delete", "box.box.create", "cloud.cloud.connect", "box.box.check"]
-fail = ["box.box.list", "cloud.cloud.list", "cloud.cloud.connect"]
+next = ["box.box.ssh", "box.box.copy", "box.box.show", "box.box.start", "box.box.stop", "box.box.delete", "box.box.create", "cloud.cloud.connect", "box.box.check"]
+fail = ["box.box.list", "cloud.cloud.list", "cloud.cloud.connect", "box.box.delete", "box.box.start"]
 
 [actions."box.box.list".args]
 place = { type = "string", description = "A cloud account (`lnk cloud list`): short for --cloud <cloud>, with --tag", x-link-cli = { position = 1 } }
@@ -226,10 +226,10 @@ Asks no cloud: `lnk box list --refresh` does.
 """
 diagnoses = "box"
 role = "secondary"
-docs = "/services/boxes/guide#show-one-box"
+docs = "/services/boxes#show-one-box"
 output = "said"
-next = ["box.box.ssh", "box.box.list", "box.spec.show", "box.user.list", "box.key.show"]
-fail = ["box.box.list", "cloud.cloud.list", "cloud.cloud.connect"]
+next = ["box.box.ssh", "box.box.copy", "box.box.list", "box.spec.show", "box.user.list", "box.key.show"]
+fail = ["box.box.list", "cloud.cloud.list", "cloud.cloud.connect", "box.box.delete"]
 
 [actions."box.box.show".args]
 name = { type = "string", description = "The box (`lnk box list`)", required = true, x-link-cli = { position = 1 } }
@@ -258,8 +258,8 @@ role = "secondary"
 docs = "/services/boxes/lifecycle#start-a-box"
 surfaces = ["cli", "tool"]
 output = "said"
-next = ["box.box.ssh"]
-fail = ["box.box.start", "box.box.ssh", "box.box.delete", "box.box.list", "cloud.cloud.list", "cloud.cloud.connect"]
+next = ["box.box.ssh", "box.box.copy"]
+fail = ["box.box.start", "box.box.ssh", "box.box.delete", "box.box.list", "cloud.cloud.list", "cloud.cloud.connect", "box.box.stop"]
 
 [actions."box.box.start".args]
 name = { type = "string", description = "The box (`lnk box list`)", required = true, x-link-cli = { position = 1 } }
@@ -281,10 +281,13 @@ docs = "/services/boxes/lifecycle#stop-a-box"
 surfaces = ["cli", "tool"]
 output = "said"
 next = ["box.box.start", "box.box.delete", "box.box.list"]
-fail = ["box.box.list", "cloud.cloud.list", "cloud.cloud.connect"]
+fail = ["box.box.stop", "box.box.list", "cloud.cloud.list", "cloud.cloud.connect", "box.box.delete"]
 
 [actions."box.box.stop".args]
-name = { type = "string", description = "The box (`lnk box list`)", required = true, x-link-cli = { position = 1 } }
+name = { type = "string", description = "The box (`lnk box list`)", x-link-cli = { position = 1 } }
+id = { type = "string", description = "Stop by immutable cloud ID, a machine Link made that this computer may not know" }
+cloud = { type = "string", description = "The cloud account of the machine --id names (`lnk cloud list`)" }
+zone = { type = "string", description = "The region or zone containing --id" }
 
 [actions."box.box.stop".route]
 bridge = "command"
@@ -298,14 +301,16 @@ Save a box's disk as an image in its cloud account
 The box is stopped while it's saved, then started again. Its lnk is
 signed out first, so the image holds no login, and a box with an agent
 on it, or holding other secrets (git credentials, a token in .npmrc or
-.pypirc, a cloud CLI's login), is refused. The image is billed to the
-account every month, by its size.
+.pypirc, a cloud CLI's login), is refused. Its keeper of secrets is
+removed first, once it keeps none, and made again after; a keeper that
+keeps some refuses it. The image is billed to the account every month,
+by its size.
 """
 role = "secondary"
 docs = "/services/boxes/image#create-an-image"
 output = "said"
-next = ["box.image.list", "box.image.delete", "box.box.create", "box.box.start"]
-fail = ["box.image.create", "box.image.delete", "box.box.start", "box.box.ssh", "box.box.list", "cloud.cloud.list", "cloud.cloud.connect", "agent.agent.move"]
+next = ["box.image.list", "box.image.delete", "box.box.create", "box.box.start", "box.box.run"]
+fail = ["box.image.create", "box.image.delete", "box.box.start", "box.box.ssh", "box.box.run", "box.box.list", "cloud.cloud.list", "cloud.cloud.connect", "box.box.delete", "agent.agent.move", "box.box.stop"]
 
 [actions."box.image.create".args]
 name = { type = "string", description = "The box (`lnk box list`)", required = true, x-link-cli = { position = 1 } }
@@ -325,7 +330,7 @@ role = "secondary"
 docs = "/services/boxes/image#delete-an-image"
 output = "said"
 next = ["box.image.list"]
-fail = ["box.image.list", "cloud.cloud.list", "cloud.cloud.connect", "box.image.delete"]
+fail = ["box.image.list", "cloud.cloud.list", "cloud.cloud.connect", "box.box.delete", "box.image.delete"]
 
 [actions."box.image.delete".args]
 image = { type = "string", description = "The image (`lnk box image list <cloud>`)", required = true, x-link-cli = { position = 1 } }
@@ -339,7 +344,7 @@ role = "secondary"
 docs = "/services/boxes/image#list-images"
 output = "images"
 next = ["box.image.create", "box.box.create", "box.image.delete"]
-fail = ["box.box.list", "cloud.cloud.list", "cloud.cloud.connect", "box.image.list"]
+fail = ["box.box.list", "cloud.cloud.list", "cloud.cloud.connect", "box.box.delete", "box.image.list"]
 
 [actions."box.image.list".args]
 place = { type = "string", description = "A cloud account (`lnk cloud list`): short for --cloud <cloud>", x-link-cli = { position = 1 } }
@@ -360,7 +365,7 @@ spec = "box"
 checks = ["spec"]
 output = "sizes"
 next = ["box.box.create", "box.box.check"]
-fail = ["cloud.cloud.list", "cloud.cloud.connect", "box.size.list"]
+fail = ["cloud.cloud.list", "cloud.cloud.connect", "box.box.delete", "box.size.list"]
 
 [actions."box.size.list".args]
 place = { type = "string", description = "A cloud account (`lnk cloud list`): short for --cloud <cloud>", x-link-cli = { position = 1 } }

@@ -1,6 +1,9 @@
 //! A clean: the local copies it may delete, each proven on every cloud
 //! first, and deleting them.
 
+use link_files::nofollow::step_down;
+use link_format::WithinExt;
+
 use super::*;
 
 /// What `clean` would delete, after checking every cloud.
@@ -52,21 +55,21 @@ fn common_folder<'a>(paths: impl Iterator<Item = &'a str>) -> String {
     common.unwrap_or_default().join("/")
 }
 
-/// At most this many folders a clean lists apart in a cloud; past it, the
-/// one folder all its files are in.
-const CLEAN_FOLDERS: usize = 8;
+/// Whether `path` is in the folder `folder`: "" is the bucket itself.
+pub(super) fn inside(path: &str, folder: &str) -> bool {
+    let rest = path.strip_prefix(folder);
+    folder.is_empty() || rest.is_some_and(|rest| rest.starts_with('/'))
+}
 
-/// The folders a clean of `paths` (which found `files`) lists in a cloud:
+/// At most this many folders are listed apart in a cloud; past it, the
+/// one folder all its files are in.
+const FOLDERS: usize = 8;
+
+/// The folders a command on `paths` (which found `files`) lists in a cloud:
 /// for each path, the folder its files share, leaving out any inside
 /// another. The folder every file shares instead, when that would be more
-/// than [`CLEAN_FOLDERS`] or leave a file out.
-fn clean_folders(paths: &[String], files: &[Local]) -> Vec<String> {
-    let inside = |path: &str, folder: &str| {
-        folder.is_empty()
-            || path
-                .strip_prefix(folder)
-                .is_some_and(|rest| rest.starts_with('/'))
-    };
+/// than [`FOLDERS`] or leave a file out.
+pub(super) fn listed_folders(paths: &[String], files: &[Local]) -> Vec<String> {
     let mut folders: Vec<String> = paths
         .iter()
         .map(|asked| {
@@ -90,14 +93,14 @@ fn clean_folders(paths: &[String], files: &[Local]) -> Vec<String> {
     let covered = files
         .iter()
         .all(|l| kept.iter().any(|folder| inside(&l.path, folder)));
-    if kept.is_empty() || kept.len() > CLEAN_FOLDERS || !covered {
+    if kept.is_empty() || kept.len() > FOLDERS || !covered {
         return vec![common_folder(files.iter().map(|l| l.path.as_str()))];
     }
     kept
 }
 
 /// [`Engine::written`] for each of `folders`, together.
-fn written_in(
+pub(super) fn written_in(
     engine: &dyn Engine,
     cloud: &Cloud,
     folders: &[String],
@@ -136,7 +139,7 @@ pub fn plan_clean(
         bail!("no clouds connected, so nothing is safe to delete");
     }
     let files = locals(root, paths, link_format::cmd!("lnk storage clean <folder>"))?;
-    let under = clean_folders(paths, &files);
+    let under = listed_folders(paths, &files);
     // Each cloud on its own, side by side: its listings and its check.
     let found: Vec<std::sync::Mutex<Option<anyhow::Result<CleanCheck>>>> =
         clouds.iter().map(|_| Default::default()).collect();
@@ -217,7 +220,7 @@ fn utc_second(at: std::time::SystemTime) -> String {
 
 /// [`plan_clean`]'s check of `files` in `cloud`, with `engine`. Each copy
 /// is listed first where a check reads copies back, from the folders
-/// `under` (each path's own, as [`clean_folders`] chooses): one proved before, unchanged here and there
+/// `under` (each path's own, as [`listed_folders`] chooses): one proved before, unchanged here and there
 /// since, isn't read again. Listed again after, when any was checked: a
 /// copy written while it was checked may not be the one checked.
 fn check_to_clean(
@@ -311,20 +314,39 @@ pub fn apply_clean(root: &Path, plan: &CleanPlan) -> anyhow::Result<Vec<String>>
     let mut kept = Vec::new();
     let mut deleted = Vec::new();
     for file in &plan.files {
-        let path = root.join(&file.path);
-        let unchanged = files::parents_are_real(root, &file.path)
-            && std::fs::symlink_metadata(&path).is_ok_and(|meta| {
-                meta.is_file() && meta.len() == file.size && files::Stamp::of(&meta) == file.stamp
-            });
-        if !unchanged {
-            kept.push(file.path.clone());
-            continue;
+        match delete_unchanged(root, file)? {
+            true => deleted.push(file.path.as_str()),
+            false => kept.push(file.path.clone()),
         }
-        std::fs::remove_file(&path)?;
-        deleted.push(file.path.as_str());
     }
     files::remove_empty_parents(root, &deleted);
     Ok(kept)
+}
+
+/// Deletes `file` in `root` if it's still as it was looked at: whether it
+/// did. Its owner may write there meanwhile, so it's looked at and deleted
+/// in its folder's own handle, no link followed on the way.
+fn delete_unchanged(root: &Path, file: &Local) -> anyhow::Result<bool> {
+    let (within, name) = files::split(&file.path);
+    let looked = step_down(root, within, None).and_then(|dir| {
+        let meta = dir.open_entry(name)?.metadata()?;
+        Ok((dir, meta))
+    });
+    let (dir, meta) = match looked {
+        Ok(looked) => looked,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => {
+            // What can't be looked at is kept, and the clean says it was.
+            link_format::aside_failed(&format!("look at {} to delete it", file.path), &err);
+            return Ok(false);
+        }
+    };
+    if !meta.is_file() || meta.len() != file.size || files::Stamp::of(&meta) != file.stamp {
+        return Ok(false);
+    }
+    dir.remove_file(name)
+        .within(format!("deleting {}", file.path))?;
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -355,7 +377,7 @@ mod tests {
                 })
                 .collect();
             let asked: Vec<String> = asked.iter().map(|p| p.to_string()).collect();
-            super::clean_folders(&asked, &files)
+            super::listed_folders(&asked, &files)
         };
         // Two folders apart: each listed, not the whole bucket.
         assert_eq!(
@@ -381,9 +403,7 @@ mod tests {
         // A path the files aren't named under: all their common folder.
         assert_eq!(folders(&["./photos"], &["photos/a.jpg"]), [""]);
         // More than CLEAN_FOLDERS: their common folder, once.
-        let many: Vec<String> = (0..=super::CLEAN_FOLDERS)
-            .map(|i| format!("p/{i}/f"))
-            .collect();
+        let many: Vec<String> = (0..=super::FOLDERS).map(|i| format!("p/{i}/f")).collect();
         let found: Vec<&str> = many.iter().map(String::as_str).collect();
         assert_eq!(folders(&found, &found), ["p"]);
     }

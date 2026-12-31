@@ -31,11 +31,13 @@ scheduler runner fires every agent's jobs in a time zone:
 
 ## An idle agent
 
-Where one bridge carries every agent, an agent stops when it's had
-nothing to do for its specification's `[run] idle_after` (Link's `5m`): no
+An agent stops when it's had nothing to do for its specification's
+`[run] idle_after`. Left to its harness, that's an hour on Link Harness,
+and never on the others, which start more slowly. Nothing to do means no
 message, no answer still coming however long it pauses, no turn running
-and no background command. It then holds no process, memory or port of
-its own, and its next message starts it again:
+and no background command. Its sandbox, harness and helpers end. Its own
+bridge, or the one every agent shares, stays, and its next message starts
+it again:
 
 - On Linux, for an agent sandboxed behind its proxy, the bridge listens
   on the agent's endpoint port in its proxy's place, awake or asleep,
@@ -58,15 +60,25 @@ its own, and its next message starts it again:
   or its start's program in a terminal.
 - A background command running holds its record's lock, and keeps its
   agent awake, so its supervisor, under the agent's own job, isn't
-  stopped. A turn running (Link Harness's `turn.json`) does too, and so
-  does any connection open to a harness holding its own port. The
-  answers of turns nobody took are asked for when a turn ends and as it
-  wakes.
+  stopped.
+- A turn running does too, its caller there or gone: Link Harness's
+  `turn.json` says so, and any other harness's endpoint, asked before the
+  agent sleeps. So does any connection open to a harness holding its own
+  port. The answers of turns nobody took are asked for when a turn ends
+  and as it wakes.
 - Where an owner's agents share one harness, a sleeping agent stays one
   it serves, so its stopping and waking cut no other agent's turn, and
   with every one of them asleep, that harness ends too.
 - A harness that speaks one of the agent's connections itself never
   sleeps: it would stop hearing it.
+- A change to its grants restarts a sleeping agent as it does one that's
+  awake, so it never wakes with a grant you took back.
 - `~/.lnk/safe/agents/bridges/asleep/<agent id>` marks an agent asleep. With
-  `idle_after = "never"`, or the shared bridge off, an agent runs as
-  before.
+  `idle_after = "never"`, an agent never sleeps.
+- What an agent may reach is read again before it wakes. With its
+  settings, specification, sandbox, harness answers or this machine's
+  policy changed while it slept, it's started anew instead, so access
+  taken away stays away. One started in a terminal
+  keeps what it had until you start it again there, asleep or awake.
+- A paused agent is never woken, and a stopped one has no bridge to
+  wake it.

@@ -180,3 +180,70 @@ fn malformed_published_definitions_never_reach_the_bridge() {
     assert!(!ok);
     assert!(bridge.seen.lock().unwrap().is_empty());
 }
+
+/// A runner killed as it fired a schedule leaves the job being fired. A
+/// schedule edited since (its text, or turned off) loads all the same:
+/// what was being fired waits again first, and the edit takes its place.
+#[test]
+fn a_schedule_edited_after_its_runner_was_killed_still_loads() {
+    for enabled in [true, false] {
+        let root = TempDir::short("sp-cut");
+        let keys = root.join("keys");
+        Keyring::at(&keys)
+            .bind(
+                &Identity {
+                    agent: AGENT.into(),
+                    service: String::new(),
+                    owner: "owner@fixture".into(),
+                    teams: Vec::new(),
+                },
+                &link_secretive::Secret::from("fixture-secret".repeat(4)),
+            )
+            .unwrap();
+        let socket = root.join("way.sock");
+        let Some(bridge) = Bridge::new(&socket, &keys) else {
+            return;
+        };
+        let at = link_scheduler_tool::now();
+        let schedule = |text: &str, revision: u64, enabled: bool| {
+            json!({"schedules": [{"id":"spec:inbox","name":"Morning inbox",
+                "when":{"kind":"at","at":at},"message":text,
+                "to":{"kind":"thread","thread":"telegram:-42.7"},"enabled":enabled,
+                "revision":revision}], "schema": 1})
+        };
+        let state = root.join("state");
+        let first: link_scheduler_tool_contract::definitions::Definitions =
+            link_files::saved::parse_json(
+                &serde_json::to_vec(&schedule("The first text.", 1, true)).unwrap(),
+            )
+            .unwrap();
+        let store = link_scheduler_tool::Store::new(&state).unwrap();
+        link_scheduler_tool::portable::install(&store, &first.schedules, at).unwrap();
+        // Killed mid-firing: its job is where the runner took it.
+        let id = store.jobs()[0].id.clone();
+        let schedule_dir = state.join("schedule");
+        std::fs::create_dir_all(schedule_dir.join("firing")).unwrap();
+        std::fs::rename(
+            schedule_dir.join(format!("jobs/{id}.json")),
+            schedule_dir.join(format!("firing/{id}.json")),
+        )
+        .unwrap();
+        assert_eq!(store.firing().len(), 1);
+        let file = root.join("portable.json");
+        let edited = schedule("The edited text.", 2, enabled);
+        std::fs::write(&file, serde_json::to_vec(&edited).unwrap()).unwrap();
+        let (ok, error) = wake(&root, &file, &socket);
+        assert!(ok, "{error}");
+        let seen = bridge.seen.lock().unwrap();
+        let texts: Vec<&str> = seen.iter().map(|f| f.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            if enabled {
+                vec!["The edited text."]
+            } else {
+                vec![]
+            }
+        );
+        assert!(store.firing().is_empty() && store.jobs().is_empty());
+    }
+}

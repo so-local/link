@@ -22,12 +22,21 @@ is followed to the program its last `exec` line names by an absolute
 path, through at most four scripts, and a script that names none that
 way is passed over.
 
+## Folders an Agent Writes
+
+A search is given the folders the agent writes (`written::Written`) and
+takes nothing from them. Each step of a program's path is looked at, each
+link followed, and compared with those folders by the folder itself, so
+another name or case for one is the same folder. A launcher script, the
+program it starts and the program on the `PATH` are each held to it.
+
 ## Launch Contents
 
 A search answers a `Launch`: the engine, and each launcher script that
 starts it, in the order they run, from the one on the `PATH`. None is
 there when the name on the `PATH` is the engine itself. A script passed
-over on the way is never among them.
+over on the way is never among them. What was passed over for being in a
+folder the agent writes is in `passed`, which the caller says.
 
 ## Browser and Agent Callers
 

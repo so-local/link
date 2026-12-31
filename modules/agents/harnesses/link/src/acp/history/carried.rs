@@ -38,9 +38,22 @@ pub(crate) fn carried(updates: &[SessionUpdate]) -> Vec<(Event, Vec<Media>)> {
                         continue;
                     };
                     let mut event = Event::user(&text);
+                    // A command as it was kept: nothing for the model.
+                    let command = chunk.meta.as_ref();
+                    let command = command.and_then(|meta| meta.get(super::COMMAND_META));
+                    if let Some(ran) = command.and_then(serde_json::Value::as_str)
+                        && said.from.is_none()
+                        && matches!(update, SessionUpdate::UserMessageChunk(_))
+                    {
+                        event.role = event::COMMAND.into();
+                        event.failed = ran != super::RAN;
+                        events.push((projected(event), media));
+                        continue;
+                    }
                     event.from = said.from;
                     event.from_name = said.from_name;
                     event.hops = said.hops;
+                    event.standing = said.standing;
                     if matches!(update, SessionUpdate::AgentMessageChunk(_)) {
                         event.role = event::ASSISTANT.into();
                     }
@@ -100,18 +113,65 @@ pub(crate) fn carried(updates: &[SessionUpdate]) -> Vec<(Event, Vec<Media>)> {
 pub(crate) fn goes_on(kept: &[Event], carried: &[(Event, Vec<Media>)]) -> Option<usize> {
     let own = turns(kept.iter().enumerate());
     let came = turns(carried.iter().map(|(event, _)| event).enumerate());
-    let held = own.iter().zip(&came).all(|((_, own), (_, came))| {
-        let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
-        words(came).contains(&words(own))
-    });
+    let held = own
+        .iter()
+        .zip(&came)
+        .all(|((_, own), (_, came))| in_words(came).contains(&in_words(own)));
     if !held || came.len() < own.len() {
         return None;
+    }
+    if let Some(at) = unanswered(kept, carried, &own, &came) {
+        return Some(at);
     }
     // A turn's first event follows the update it came from, kept with it.
     Some(
         came.get(own.len())
             .map_or(carried.len(), |(at, _)| at.saturating_sub(1)),
     )
+}
+
+/// `text` with one space between its words.
+fn in_words(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The index in `carried` right after the last message `kept` has, where
+/// nothing answered it: its answer is new, and so is what was said after it.
+fn unanswered(
+    kept: &[Event],
+    carried: &[(Event, Vec<Media>)],
+    own: &[(usize, String)],
+    came: &[(usize, String)],
+) -> Option<usize> {
+    let last = kept
+        .iter()
+        .rposition(|event| event.role != event::COMMAND)?;
+    if kept[last].role != event::USER {
+        return None;
+    }
+    let (opens, words) = own.last()?;
+    let (words, mut came_with) = (in_words(words), String::new());
+    let mut at = came.get(own.len() - 1)?.0;
+    let pictures = kept[*opens..].iter().any(|event| !event.parts.is_empty());
+    for (i, (event, _)) in carried.iter().enumerate().skip(at) {
+        let more =
+            !in_words(&came_with).contains(&words) || (pictures && event.text.trim().is_empty());
+        match event.role.as_str() {
+            event::USER if more => {
+                came_with.push(' ');
+                came_with.push_str(&event.text);
+                at = i + 1;
+            }
+            event::COMMAND => {}
+            _ => break,
+        }
+    }
+    // What came with it and is no message, such as a thought.
+    let beside = kept[last + 1..].iter().zip(&carried[at..]);
+    let same = beside.take_while(|(kept, (came, _))| {
+        came.role == event::COMMAND && kept.portable == came.portable
+    });
+    Some(at + same.count())
 }
 
 /// The owner's turns of `events`, each where it opens and its words: what
@@ -250,20 +310,20 @@ mod tests {
     #[test]
     fn a_conversation_goes_on_from_its_first_new_turn() {
         let kept = vec![
-            Event::user("remember qa-1"),
+            Event::user("remember test-1"),
             Event {
                 role: event::ASSISTANT.into(),
-                text: "qa-ok".into(),
+                text: "test-ok".into(),
                 ..Event::default()
             },
         ];
         let (user, agent) = ("user_message_chunk", "agent_message_chunk");
         let on = said(&[
             (user, "[Telegram] remember"),
-            (user, "qa-1"),
-            (agent, "qa-ok"),
+            (user, "test-1"),
+            (agent, "test-ok"),
             (user, "hello"),
-            (agent, "qa-ok"),
+            (agent, "test-ok"),
         ]);
         let at = goes_on(&kept, &on).expect("goes on");
         let rest: Vec<&str> = on[at..]
@@ -271,14 +331,54 @@ mod tests {
             .map(|(e, _)| e.text.as_str())
             .filter(|t| !t.is_empty())
             .collect();
-        assert_eq!(rest, ["hello", "qa-ok"]);
+        assert_eq!(rest, ["hello", "test-ok"]);
         assert_eq!(goes_on(&kept, &on[..6]), Some(6), "nothing new");
         assert_eq!(goes_on(&[], &on), Some(0));
         assert_eq!(
-            goes_on(&kept, &said(&[(user, "forget it"), (agent, "qa-ok")])),
+            goes_on(&kept, &said(&[(user, "forget it"), (agent, "test-ok")])),
             None,
             "parted"
         );
         assert_eq!(goes_on(&kept, &[]), None, "holds less");
+    }
+
+    /// A conversation whose last message has no answer goes on from its
+    /// answer, and from what was said right after it: neither is left out.
+    #[test]
+    fn a_conversation_without_its_last_answer_takes_it() {
+        let (user, agent) = ("user_message_chunk", "agent_message_chunk");
+        let thought = "agent_thought_chunk";
+        let began = [(user, "hello"), (agent, "hi"), (user, "and now?")];
+        for (more, on) in [
+            (vec![], vec![(agent, "done")]),
+            (
+                vec![],
+                vec![(agent, "done"), (user, "thanks"), (agent, "ok")],
+            ),
+            (vec![], vec![(user, "are you there?"), (agent, "yes")]),
+            (
+                vec![(thought, "Hm")],
+                vec![(agent, "done"), (user, "thanks")],
+            ),
+        ] {
+            let held = [began.to_vec(), more].concat();
+            let kept: Vec<Event> = said(&held).into_iter().map(|(event, _)| event).collect();
+            let all = said(&[held.clone(), on.clone()].concat());
+            assert_eq!(goes_on(&kept, &all), Some(kept.len()), "{on:?}");
+            assert_eq!(
+                goes_on(&kept, &said(&held)),
+                Some(kept.len()),
+                "nothing new"
+            );
+        }
+        // Kept as Link Harness writes it, its last message in two pieces.
+        let kept = [Event::user("hello there")];
+        let all = said(&[
+            (user, "[Telegram]hello"),
+            (user, "there"),
+            (user, "you?"),
+            (agent, "hi"),
+        ]);
+        assert_eq!(goes_on(&kept, &all), Some(4));
     }
 }

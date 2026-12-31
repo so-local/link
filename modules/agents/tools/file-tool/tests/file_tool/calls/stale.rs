@@ -208,6 +208,117 @@ fn a_file_reached_by_another_spelling_is_refused_when_changed() {
     assert_eq!(std::fs::read_to_string(&plan).unwrap(), "theirs\n");
 }
 
+/// A session serves every conversation of an agent, and each is held to
+/// what it saw itself: a file one of them wrote since another's read is
+/// refused to that other, whatever the session last saw of it. The conversation is the one the
+/// harness names (`_meta`), never one an argument gives.
+#[test]
+fn a_file_another_conversation_changed_is_refused() {
+    let files = files("conversations");
+    let plan = files.join("work/plan.md");
+    std::fs::write(&plan, "one\n").unwrap();
+    let apply = apply(&files, &["work"]);
+    let read = |path: &str| ("read", json!({"file_path": path}));
+    let write =
+        |path: &str, content: &str| ("write", json!({"file_path": path, "content": content}));
+    let edit = (
+        "edit",
+        json!({"file_path": "work/plan.md", "old_string": "b", "new_string": "a"}),
+    );
+    let calls = [
+        ("telegram:1", read("work/plan.md")),
+        ("telegram:2", read("work/plan.md")),
+        ("telegram:2", write("work/plan.md", "b's\n")),
+        // From the version before: refused, written or edited.
+        ("telegram:1", write("work/plan.md", "a's\n")),
+        ("telegram:1", edit),
+        // B's own version is the one it wrote.
+        ("telegram:2", write("work/plan.md", "b's again\n")),
+        // Read again, A's write is made, and B's is then the stale one.
+        ("telegram:1", read("work/plan.md")),
+        ("telegram:1", write("work/plan.md", "a's\n")),
+        ("telegram:2", write("work/plan.md", "b's\n")),
+        // A conversation that never read it replaces it, as ever.
+        ("telegram:3", write("work/plan.md", "c's\n")),
+    ];
+    let input: String = calls
+        .iter()
+        .map(|(thread, (name, arguments))| {
+            let message = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": name, "arguments": arguments,
+                    "_meta": {"link.local/thread": thread, "link.local/standing": "member"}}});
+            format!("{message}\n")
+        })
+        .collect();
+    let mut replies = Vec::new();
+    link_file_tool::serve(
+        &apply,
+        &link_file_tool::Offer::default(),
+        input.as_bytes(),
+        &mut replies,
+    )
+    .unwrap();
+    let refusals: Vec<bool> = String::from_utf8(replies)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let result = serde_json::from_str::<Value>(line).unwrap()["result"].clone();
+            result["isError"] == true && refused(&result).contains("changed since it was read")
+        })
+        .collect();
+    assert_eq!(
+        refusals,
+        [
+            false, false, false, true, true, false, false, false, true, false
+        ]
+    );
+    assert_eq!(std::fs::read_to_string(&plan).unwrap(), "c's\n");
+}
+
+/// A folder another program keeps locked is said to be in use within a
+/// few seconds, and the session goes on: a read waits for no lock.
+#[test]
+fn a_locked_folder_is_said_and_the_session_goes_on() {
+    let files = files("locked");
+    std::fs::write(files.join("work/plan.md"), "one\n").unwrap();
+    let held = link_files::nofollow::Dir::open(&files.join("work")).unwrap();
+    let held = held.lock(libc::LOCK_EX).unwrap();
+    let apply = apply(&files, &["work"]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let call = |id: usize, name: &str, arguments: Value| {
+            let message = json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+                "params": {"name": name, "arguments": arguments}});
+            format!("{message}\n")
+        };
+        let input = call(
+            1,
+            "write",
+            json!({"file_path": "work/plan.md", "content": "two\n"}),
+        ) + &call(2, "read", json!({"file_path": "work/plan.md"}));
+        let mut replies = Vec::new();
+        link_file_tool::serve(
+            &apply,
+            &link_file_tool::Offer::default(),
+            input.as_bytes(),
+            &mut replies,
+        )
+        .unwrap();
+        tx.send(String::from_utf8(replies).unwrap()).unwrap();
+    });
+    let replies = rx
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .expect("the write waits on the lock no longer than its limit");
+    let replies: Vec<Value> = replies
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap()["result"].clone())
+        .collect();
+    let why = refused(&replies[0]);
+    assert!(why.contains("another program is using"), "{why}");
+    assert_eq!(said(&replies[1]), crate::numbered("one\n"));
+    drop(held);
+}
+
 /// Input that gives `first`, then changes a file (`change`: its path and
 /// what it's written to hold, or nothing to remove it), then gives
 /// `then`: a person editing a file between a session's calls.

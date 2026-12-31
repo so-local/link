@@ -5,6 +5,7 @@
 //! checked. Every generator reads the catalog and never a file, so a rule
 //! checked once holds on every surface.
 
+mod access;
 pub mod answer;
 pub mod call;
 mod catalog;
@@ -14,30 +15,31 @@ mod config;
 mod conforms;
 mod crates;
 mod effect;
-mod iam;
 mod json;
 pub mod names;
 mod read;
+mod resources;
 pub mod schema;
 pub mod tools;
 pub mod transport;
 pub mod value;
 
+pub use access::{AccessCatalog, ActionAccess, ActsOn, ModuleAccess};
 pub use catalog::{Action, Catalog, Embedded, Module, Versions};
 pub use config::{Core, HeldSpec, Implied};
 pub use crates::Crates;
 pub use effect::Effect;
-pub use iam::On;
 pub use names::{ActionId, ActionRef, TypeName};
 pub use read::{
     actions::{
-        Arg, Caller, Cli, File as ActionsFile, Group, Keeps, Lasting, Limits, Program, Role, Route,
-        Surface, Tool, Tools, Verb, Written,
+        Arg, Caller, Cli, File as ActionsFile, Group, Keeps, Kind, Lasting, Limits, Program, Role,
+        Route, Substrate, Surface, Tool, Tools, Verb, Written,
     },
     module::{Dependency, Identity},
     types::Declared,
     variables::{Access, Carries, Definition, Scalar, Use, Variables, When, family, is_variable},
 };
+pub use resources::On;
 
 /// The JSON Schema dialect every rendered shape follows: the version
 /// OpenAPI 3.1 uses.

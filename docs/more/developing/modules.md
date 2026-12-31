@@ -2,14 +2,13 @@
 
 > Extend Link with a Module
 
-Add a module, a harness, a memory engine, a connection or a cloud to Link,
-with its code in the module it belongs to.
+**Add a module, a harness, a memory engine, a connection, or a cloud to Link.** Put the code in the module where the code belongs.
 
 ## How a module runs
 
 Why `lnk` is a core that runs modules, and the rules that follow, are in
 [The core and its modules](../architecture/guide.md#the-core-and-its-modules).
-Mechanically, [`lnk box create ...`](../../../modules/compute/box/docs/services/boxes/guide.md#create-a-box) runs `lnk-box create ...`
+Mechanically, [`lnk box create ...`](../../../modules/compute/box/docs/services/boxes/README.md#create-a-box) runs `lnk-box create ...`
 from `lnk`'s own folder, or else the PATH, with `LNK_EXE` set to the
 core. Modules use each other only by running `lnk <command>`
 (`link_core::lnk()`) and reading a documented output, and [Module
@@ -77,7 +76,7 @@ The first paragraph is the short help; the rest shows with --help.
 role = "primary"
 output = "core.report"
 spec = "agent"
-docs = "/agents/start/create#create-on-a-hosting-account"
+docs = "/agents/start/create#name-your-agent"
 
 [actions."agent.agent.create".args]
 name = { type = "string", description = "Its name", required = true, x-link-cli = { position = 1 } }
@@ -139,15 +138,15 @@ positional, short for `--cloud <cloud>`, with `here` short for `--here`
 Every action says what it is to its module with `role`:
 
 - `primary`: what gives the module its function, the tasks its pages
-  feature first, such as [`lnk box create`](../../../modules/compute/box/docs/services/boxes/guide.md#create-a-box).
-- `secondary`: what supports a primary one, such as [`lnk box show`](../../../modules/compute/box/docs/services/boxes/guide.md#show-one-box).
+  feature first, such as [`lnk box create`](../../../modules/compute/box/docs/services/boxes/README.md#create-a-box).
+- `secondary`: what supports a primary one, such as [`lnk box show`](../../../modules/compute/box/docs/services/boxes/README.md#show-one-box).
 - `plumbing`: what Link runs and a person doesn't, such as a bridge one
   program starts for another. Its parser hides it, and help never
   offers it.
 
 A primary or secondary command names the section explaining it, by its
 page's website address and the heading's anchor: `docs =
-"/services/boxes/guide#make-a-box"`. The address is what a reader's
+"/services/boxes"`. The address is what a reader's
 link uses, so it holds when a page moves between owners, and a command
 whose tool explains it, such as [`lnk agent browser`](../../../modules/agents/tools/browser-tool/docs/agents/tools/browser/README.md#terminal-actions), names the tool's page. The
 docs checks resolve it, want that section to show `lnk <command>`, and
@@ -309,9 +308,52 @@ workspace programs its tests require.
 A harness needs nothing of its own for the sandbox. The harness module
 runs every harness in the same one, with its home, `Launch.write`,
 `Launch.read` and its agent's grants. What it needs beyond Link's
-defaults, such as `[network] mode = "host"` as a sandbox's specification, or no
-sandbox at all, it says in `needs`, with why, and the user is asked
-before it runs. Change the harness to say it, never to fit the sandbox.
+defaults, such as `[network] mode = "host"` as a sandbox's specification,
+it says in `needs`, with why, and the user is asked before it runs. No
+harness asks for no sandbox: only the person chooses that, with
+[`lnk agent start --no-sandbox`](../../../modules/agents/agent/docs/agents/README.md#start-your-agent), which `Settings.unsandboxed` tells the
+adapter. Change the harness to say it, never to fit the sandbox.
+
+### Harness That Comes With a Sandbox
+
+A harness that comes with its own sandbox runs in Link's by default
+with its own off, and turns its own on when `Settings.unsandboxed` is
+true, so an agent always runs in a sandbox. The two can't nest, and Link
+guards every harness the same way.
+[Claude Code](../../../interop/agents/harnesses/claude/docs/agents/harnesses/claude/README.md#sandbox),
+[Codex](../../../interop/agents/harnesses/codex/docs/agents/harnesses/codex/README.md#sandbox)
+and [DeepSeek Harness](../../../interop/agents/harnesses/deepseek/docs/agents/harnesses/deepseek/README.md#sandbox)
+work this way.
+
+#### Which Sandbox at Each Start
+
+What starts the harness reads `LNK_SANDBOXED_BY`, never the settings
+`configure` wrote, since the agent can write those. A harness that keeps
+a session's sandbox with the session gets the current one as each session
+starts.
+
+#### What Leaves With the Sandbox
+
+The harness's data, such as its conversations and memory, goes in the
+adapter's `set_aside.toml`. Link
+[sets aside everything else](../../../modules/agents/harnesses/portability/contract/docs/agents/harnesses/more/protocol/contract.md#what-stays-as-the-sandbox-goes)
+in its home as an agent leaves its sandbox, so read that list again when
+you pin a new release.
+
+#### Sandbox Section of the Guide
+
+The harness's guide says so at the top, in a Sandbox section: by
+default it runs in Link's sandbox, the same one every harness uses, with
+its own off; with `lnk agent start --no-sandbox`, Link's sandbox is off
+and its own is on instead. No sentence says its own sandbox is off
+without saying Link's replaces it.
+
+#### Nobody Answers the Harness's Sandbox
+
+The harness's own sandbox runs with nobody to answer, so the harness
+refuses or answers itself what its sandbox would ask, and never sends
+it to Link, which answers yes to every ask. What its sandbox needs, such
+as bubblewrap on Linux, is in its guide.
 
 ## Adding a memory engine
 
@@ -432,8 +474,8 @@ and the tests in their `tests/aws/` and `tests/gcp/` drive a fake CLI.
 A cloud that hosts agents itself, with no box, answers the [hosting
 commands](../../../modules/agents/agent/contract/place/docs/agents/more/interface/contract/hosting.md)
 too. [`lnk agent move`](../../../modules/agents/agent/docs/agents/move/README.md#move-your-agent-to-the-cloud) then moves an agent
-to the account and back in the move's two phases, [`lnk storage push`](../../../modules/storage/storage/docs/services/storage/guide.md#back-up)
-and `pull` reach its Home there, and [`lnk agent chat send`](../../../modules/agents/agent/docs/agents/chat/README.md#talk-to-it-here) talks to it there.
+to the account and back in the move's two phases, [`lnk storage push`](../../../modules/storage/storage/docs/services/storage/README.md#back-up-a-folder)
+and `pull` reach its Home there, and [`lnk agent chat send`](../../../modules/agents/agent/docs/agents/chat/README.md#send-one-message-from-a-script) talks to it there.
 
 #### What the adapter owns
 
@@ -452,6 +494,6 @@ Contracts](../modules/contracts.md) lists every module's interface.
 
 ## Typed Inputs
 
-[Specifications and Command Lines](modules/specs.md) explains how configuration fields and runtime arguments enter through the
+[Specification Flags](modules/specs.md) explains how configuration fields and runtime arguments enter through the
 same typed declaration, so callers and help describe the values a module
 actually reads.

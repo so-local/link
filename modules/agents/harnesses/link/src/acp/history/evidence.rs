@@ -72,6 +72,7 @@ pub(crate) fn session(
         session_id: thread.name().to_string().into(),
         title: None,
         harness: None,
+        tools: None,
         updates,
         evidence: Some(manifest),
     })

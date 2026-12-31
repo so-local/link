@@ -18,14 +18,10 @@ undocumented = [
 unhooked = []
 
 # What each structure rule (`introduced`, `duplicates`, `depth`,
-# `docs-ratio`, `follows-code`, `group-pages`, `kind-leaves`,
-# `module-pages`) failed when it came in, by its id: the
+# `docs-ratio`, `follows-code`, `group-pages`) failed when it came in, by its id: the
 # pages and packages docs-rules.md says it holds. None joins, and each
 # leaves once it keeps its rule.
 [held]
-"retired-words" = [
-  "packages/signer/docs/more/libraries/files/signer.md",
-]
 depth = [
 ]
 "docs-ratio" = [
@@ -48,56 +44,20 @@ introduced = [
 words = [
 ]
 "group-pages" = [
-    "interop/agents/harnesses/docs/agents/harnesses/adapters/README.md",
-    "interop/cloud/gcp/docs/services/cloud/gcp.md",
     "docs/more/developing/modules.md",
-    "modules/agents/agent/docs/agents/chat/README.md",
-    "modules/agents/agent/docs/agents/migrate/README.md",
-    "modules/agents/agent/docs/agents/more/settings/README.md",
-    "modules/agents/agent/docs/agents/tools/use/skill/README.md",
-    "modules/agents/harnesses/link/docs/agents/harnesses/link/media/README.md",
-    "modules/agents/harnesses/link/docs/agents/harnesses/link/more/acp/README.md",
     "modules/agents/harnesses/mini/docs/agents/harnesses/more/mini/link/README.md",
     "modules/agents/harnesses/mini/docs/agents/harnesses/more/mini/runtime/README.md",
-    "modules/agents/harnesses/portability/hub/docs/agents/harnesses/more/protocol/hub.md",
     "modules/agents/model/contract/docs/agents/models/more/contract/README.md",
-    "modules/agents/tools/docs/agents/tools/more/README.md",
-    "modules/agents/tools/mcp/docs/agents/tools/mcp/README.md",
     "modules/agents/tools/memory-tool/document-converter/docs/agents/tools/memory/documents.md",
     "modules/compute/box/docs/services/boxes/image/README.md",
     "modules/compute/box/docs/services/boxes/more/README.md",
     "modules/compute/box/docs/services/boxes/user/README.md",
     "modules/compute/env/docs/services/environments/approval/README.md",
     "modules/security/sandbox/bridge/docs/tooling/sandbox/more/bridges.md",
-    "modules/security/sandbox/confine/docs/tooling/sandbox/wall/README.md",
     "modules/security/sandbox/docs/tooling/sandbox/tools/README.md",
-    "modules/tooling/archive/docs/tooling/archive/README.md",
-    "modules/tooling/bundle/docs/tooling/bundle/README.md",
     "packages/component/docs/more/libraries/types/component-metadata.md",
-    "packages/fetch/docs/more/libraries/runtime/fetch.md",
-    "packages/format/docs/more/libraries/runtime/format.md",
-    "packages/id/docs/more/libraries/types/id.md",
-    "packages/machine/docs/config/installation.md",
-    "packages/principal/docs/more/libraries/types/principal.md",
     "packages/secretive/docs/more/libraries/files/secretive.md",
     "packages/service/docs/more/libraries/runtime/services.md",
-    "packages/settings/docs/more/libraries/files/settings.md",
-    "packages/test-kit/docs/more/developing/testing/testing-kit.md",
-    "web/packages/flowers/docs/more/developing/website/flowers/README.md",
-]
-"kind-leaves" = [
-    "modules/security/sandbox/docs/tooling/sandbox/security.md",
-]
-"module-pages" = [
-    "core/cli",
-    "modules/agents/agent",
-    "modules/agents/tools/mcp",
-    "modules/cloud/cloud",
-    "modules/security/secret",
-    "modules/tooling/archive",
-    "modules/tooling/bundle",
-    "modules/tooling/manual",
-    "modules/tooling/spec",
 ]
 
 [lines]

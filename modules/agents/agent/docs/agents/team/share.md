@@ -1,6 +1,6 @@
 # Share a Team
 
-One archive file carries a whole team, with every agent on it, its file, and its shared folder. Whoever imports the archive gets a new team of new agents, ready to start.
+**One archive file carries a whole team, with every agent, the team file, and the shared folder.** Whoever imports the archive gets a new team of new agents, ready to start.
 
 ```sh
 lnk agent team stop research
@@ -50,6 +50,14 @@ A team's members are exactly the agents its archive brought. A member
 that came as anything but an agent, or that didn't come, refuses the
 team, so a stranger's archive never puts an agent already here on its
 team. The agents it brought stay imported.
+
+### Import on a Cloud
+
+`lnk agent team create copy --cloud <cloud> --archive research.tar.gz`
+sends the archive whole to a cloud that hosts teams. The cloud makes
+every member and the team, all or none, with new IDs, under the name
+given, which the command requires. Its answer names each member's
+connections to make again.
 
 ### Start the Team
 

@@ -4,6 +4,7 @@
 //! prompt's answer.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use link_agent_state_protocol::acp::schema::v1::{
     AudioContent, ContentBlock, ContentChunk, EmbeddedResourceResource, PromptRequest,
@@ -13,7 +14,7 @@ use link_agent_state_protocol::acp::{self, Client, ConnectionTo, Responder};
 use link_connection_contract::acp::{Meta, Said};
 use tokio::sync::broadcast::error::RecvError;
 
-use super::{Connection, history, internal, invalid, update};
+use super::{Connection, failed, history, internal, invalid, update};
 use crate::event::{Media, PARTS_MAX};
 use crate::server::turning::{self, Started};
 use crate::turn::Asked;
@@ -69,38 +70,68 @@ pub(super) fn asked(
             said.hops,
         )
         .await;
-        let message = match message {
+        let mut message = match message {
             Ok(mut message) => {
-                message.occurrence = said.occurrence;
                 message.standing = said.standing;
-                message.parent = said.parent;
                 message.delivery = said.delivery;
+                message.number = said.number;
                 message
             }
             Err(err) => return responder.respond_with_error(internal(err)),
         };
+        // What holds there comes with it; else it's asked for, and nothing
+        // starts before that's known.
+        match said.stops {
+            Some(news) => {
+                server.harness.hears(agent, &thread, news);
+            }
+            None => {
+                let threads = std::slice::from_ref(&thread);
+                server.harness.stops_known(agent, threads).await;
+            }
+        }
+        let refused = |why| {
+            let said = Said {
+                not_started: Some(why),
+                ..Said::default()
+            };
+            PromptResponse::new(StopReason::EndTurn).meta(said.into_meta(Meta::new()))
+        };
+        // What a call of the agent's made goes on under no more than it.
+        if let Some(made) = &said.made {
+            match server.harness.made(agent, made) {
+                Ok(Ok(number)) => message.number = message.number.min(number),
+                Ok(Err(why)) => return responder.respond(refused(why)),
+                Err(err) => return responder.respond_with_error(internal(err)),
+            }
+        }
         // Watched before it starts, so no call is missed.
         let mut written = server.harness.watch();
         let (mut reply, untaken) = match turning::start(server, agent, &thread, message, busy).await
         {
-            Started::Steered => {
+            started @ (Started::Steered | Started::Repeated) => {
                 let steered = Said {
                     steered: true,
+                    repeated: matches!(started, Started::Repeated),
                     ..Said::default()
                 };
                 return responder.respond(
                     PromptResponse::new(StopReason::EndTurn).meta(steered.into_meta(Meta::new())),
                 );
             }
+            Started::NotStarted(why) => return responder.respond(refused(why)),
             Started::Running(reply, untaken) => (reply, untaken),
         };
         // Taken: its asker needn't wait for the answer to know.
-        let _ = streams.send_notification(link_connection_contract::acp::Taken {
-            session_id: session.clone(),
-        });
+        link_format::Reported::reported(
+            streams.send_notification(link_connection_contract::acp::Taken {
+                session_id: session.clone(),
+            }),
+            "tell the client the prompt was taken",
+        );
         // Whether the client is still there to be told, and its chat
         // shows each call, as the conversation chose.
-        let mut there = true;
+        let there = AtomicBool::new(true);
         let verbose = server
             .harness
             .conversing(agent, &thread)
@@ -115,7 +146,7 @@ pub(super) fn asked(
                 _ => None,
             };
             let said = history::shown(history::titled(said, summary), verbose);
-            there &= update(&streams, &session, said).is_ok()
+            there.fetch_and(update(&streams, &session, said).is_ok(), Ordering::Relaxed);
         };
         loop {
             tokio::select! {
@@ -133,6 +164,9 @@ pub(super) fn asked(
                     Err(RecvError::Closed) => {}
                 },
             }
+            if !there.load(Ordering::Relaxed) {
+                reply.unheard();
+            }
         }
         // The calls written as its last piece came.
         while let Ok(wrote) = written.try_recv() {
@@ -149,34 +183,49 @@ pub(super) fn asked(
                     true => StopReason::Cancelled,
                     false => StopReason::EndTurn,
                 };
-                let receipt = if said.receipts && !answer.interrupted {
-                    server.harness.untaken(agent, &thread, answer.seq);
-                    Some(format!("{}/{}", thread.name(), answer.seq))
-                } else {
-                    None
+                // What it was cut off in stays its caller's alone.
+                let cut = answer.interrupted.then_some(answer.seq);
+                let own = untaken.own(answer);
+                let result_receipts = match said.receipts {
+                    true => untaken.receipts(cut),
+                    false => Vec::new(),
                 };
                 responder.respond(
                     PromptResponse::new(stop).meta(
                         Said {
-                            result_receipt: receipt,
+                            result_receipts,
+                            for_chat: untaken.is_for_chat(),
+                            own,
                             ..Said::default()
                         }
                         .into_meta(Meta::new()),
                     ),
                 )
             }
-            Ok(Ok(Asked::Steered)) => responder.respond(PromptResponse::new(StopReason::EndTurn)),
-            Ok(Err(err)) => responder.respond_with_error(internal(err)),
+            Ok(Ok(Asked::Along(answer))) => {
+                let along = Said {
+                    along: Some(answer.text.clone()),
+                    ..Said::default()
+                };
+                responder.respond(
+                    PromptResponse::new(StopReason::EndTurn).meta(along.into_meta(Meta::new())),
+                )
+            }
+            Ok(Ok(Asked::Steered | Asked::Repeated)) => {
+                responder.respond(PromptResponse::new(StopReason::EndTurn))
+            }
+            Ok(Ok(Asked::NotStarted(why))) => responder.respond(refused(why.clone())),
+            Ok(Err(err)) => responder.respond_with_error(failed(err)),
             Err(err) => responder.respond_with_error(internal(err)),
         };
-        if !there || answered.is_err() {
-            untaken.keep(&ended);
+        if !there.load(Ordering::Relaxed) || answered.is_err() {
+            untaken.keep_unheard();
         }
         // An owner's turn ended: its chat's goal, if it has one, is
         // pursued on.
         if said_from.is_none() && matches!(&ended, Ok(Ok(Asked::Answered(_)))) {
             tokio::spawn(turning::pursue(
-                connection.server.clone(),
+                connection.server.harness.clone(),
                 connection.agent.clone(),
                 thread.clone(),
             ));
@@ -217,8 +266,9 @@ fn busy(
 
 /// A prompt's text, and its images, documents and voice notes: text
 /// blocks, images, audio, and embedded resources, a blob's in base64 or
-/// a text's as it is. A link to a resource isn't taken: refused, never
-/// dropped unsaid.
+/// a text's as it is. A link to a resource, which ACP has every agent
+/// take, is a line of the text naming it, as a Markdown link: the agent
+/// reads it there if it can reach it, and it's never dropped unsaid.
 pub(super) fn message(prompt: Vec<ContentBlock>) -> Result<(String, Vec<Media>), String> {
     let (mut texts, mut media) = (Vec::new(), Vec::new());
     for block in prompt {
@@ -257,8 +307,8 @@ pub(super) fn message(prompt: Vec<ContentBlock>) -> Result<(String, Vec<Media>),
                 }
                 _ => return Err("a resource of that kind isn't taken".into()),
             },
-            ContentBlock::ResourceLink(_) => {
-                return Err("a resource must be sent embedded, not as a link to it".into());
+            ContentBlock::ResourceLink(link) => {
+                texts.push(format!("[{}]({})", link.name, link.uri))
             }
             _ => return Err("only text, images, audio and embedded resources are taken".into()),
         }
@@ -318,14 +368,16 @@ mod tests {
         ));
         let (_, media) = message(vec![pdf]).unwrap();
         assert_eq!(media[0].named(), "[document: b.pdf]");
-        for refused in [
-            vec![],
-            vec![ContentBlock::Text(TextContent::new("  "))],
-            vec![ContentBlock::ResourceLink(ResourceLink::new(
-                "a",
-                "file:///a",
-            ))],
-        ] {
+        let (text, media) = message(vec![
+            ContentBlock::Text(TextContent::new("read")),
+            ContentBlock::ResourceLink(ResourceLink::new("notes.md", "file:///a/notes.md")),
+        ])
+        .unwrap();
+        assert_eq!(
+            (text.as_str(), media.len()),
+            ("read\n[notes.md](file:///a/notes.md)", 0)
+        );
+        for refused in [vec![], vec![ContentBlock::Text(TextContent::new("  "))]] {
             assert!(message(refused).is_err());
         }
     }

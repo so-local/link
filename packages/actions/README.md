@@ -17,6 +17,7 @@
   - [Variables File](docs/more/developing/modules/catalog/variables.md): `variables.toml` defines the environment variables a crate owns and declares each one it reads, sets, removes, or passes to a child, so every variable has one home and every use is checked against it
   - [REST Transport](docs/more/developing/modules/catalog/transport.md): Every action declares what it does to state, its effect, and how its answer arrives, and HTTP is derived from those declarations: the method, where the inputs go, the status of each error, whether an answer may be cached, and how a stream…
   - [Tool Actions](docs/more/developing/modules/catalog/tools.md): An action offered on `tool` may name its MCP call in a `tool` table
+  - [Access Declarations](docs/more/developing/modules/catalog/access.md): A module's `actions.toml` declares what may be allowed beside its commands, so one file says both
 
 ### Packages
 

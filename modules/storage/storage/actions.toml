@@ -84,6 +84,7 @@ buckets of the owner with this ID put in place here, from JSON on stdin
 role = "plumbing"
 output = "core.report"
 stdin = "adopting"
+fail = ["storage.storage.find", "storage.storage.list"]
 
 [actions."storage.storage.adopt".args]
 owner = { type = "string", description = "The owner's ID, <kind>:<id>", required = true }
@@ -91,7 +92,7 @@ owner = { type = "string", description = "The owner's ID, <kind>:<id>", required
 [actions."storage.storage.clean"]
 description = "Delete files here, only if every cloud has a checked copy"
 role = "primary"
-docs = "/services/storage/guide#free-up-space"
+docs = "/services/storage#free-up-space"
 output = "core.report"
 next = ["storage.storage.clean", "storage.storage.list", "storage.storage.pull"]
 fail = ["storage.storage.list", "storage.storage.push", "storage.storage.clean"]
@@ -111,7 +112,7 @@ Use buckets that exist already (from another machine, or after
 disconnect)
 """
 role = "primary"
-docs = "/services/storage/guide#use-a-bucket-from-another-machine"
+docs = "/services/storage#use-a-bucket-from-another-machine"
 checks = ["owner_with_bucket"]
 next = ["storage.storage.push", "storage.storage.list", "storage.storage.pull"]
 fail = ["storage.storage.connect", "storage.storage.create", "storage.storage.list", "cloud.cloud.list"]
@@ -159,7 +160,7 @@ region = { type = "string", description = """
 Where new buckets go (aws: [default: the `lnk cloud` account's region];
 gcp: a location such as US or europe-west1)
 """ }
-setting = { type = "array", items = { type = "string" }, description = "An rclone type's setting, KEY=VALUE (repeatable; rclone asks for the rest)" }
+setting = { type = "array", items = { type = "string" }, description = "An rclone type's setting, KEY=VALUE (repeatable; the rest are asked for)" }
 
 [actions."storage.storage.create"]
 output = "core.report"
@@ -172,7 +173,7 @@ encrypted, on its first push). `lnk storage connect` uses
 buckets that exist already; `lnk storage delete` deletes them.
 """
 role = "primary"
-docs = "/services/storage/guide#what-lnk-storage-create-makes"
+docs = "/services/storage#approve-a-new-bucket"
 next = ["storage.storage.push", "storage.storage.list", "storage.storage.pull"]
 fail = ["storage.storage.create", "storage.storage.list", "cloud.cloud.list"]
 
@@ -207,7 +208,7 @@ region = { type = "string", description = """
 Where new buckets go (aws: [default: the `lnk cloud` account's region];
 gcp: a location such as US or europe-west1)
 """ }
-setting = { type = "array", items = { type = "string" }, description = "An rclone type's setting, KEY=VALUE (repeatable; rclone asks for the rest)" }
+setting = { type = "array", items = { type = "string" }, description = "An rclone type's setting, KEY=VALUE (repeatable; the rest are asked for)" }
 yes = { x-link-cli = { shared = "yes" } }
 
 [actions."storage.storage.delete"]
@@ -220,22 +221,22 @@ storage remove`; `lnk storage disconnect` forgets a cloud,
 deleting nothing.
 """
 role = "secondary"
-docs = "/services/storage/guide#disconnect-or-delete-a-cloud"
+docs = "/services/storage#delete-a-clouds-buckets"
 next = ["storage.storage.list", "storage.storage.create"]
-fail = ["storage.storage.list", "storage.storage.remove", "storage.storage.pull", "storage.storage.delete"]
+fail = ["storage.storage.list", "storage.storage.remove", "storage.storage.pull", "storage.storage.push", "storage.storage.delete", "storage.storage.disconnect"]
 
 [actions."storage.storage.delete".args]
 name = { type = "string", description = "The cloud's name (`lnk storage list`)", required = true, x-link-cli = { position = 1 } }
-everywhere = { type = "boolean", description = "Delete it even where it holds the only copy of some files" }
+everywhere = { type = "boolean", description = "Delete it even where it holds the only copy of some files, or files Link can't read" }
 yes = { x-link-cli = { shared = "yes" } }
 
 [actions."storage.storage.disconnect"]
 output = "core.report"
 description = "Forget a cloud and its secrets (deletes nothing in it)"
 role = "secondary"
-docs = "/services/storage/guide#disconnect-or-delete-a-cloud"
+docs = "/services/storage#disconnect-a-cloud"
 next = ["storage.storage.list", "storage.storage.connect"]
-fail = ["storage.storage.list"]
+fail = ["storage.storage.list", "storage.storage.disconnect"]
 
 [actions."storage.storage.disconnect".args]
 name = { type = "string", description = "The cloud's name (`lnk storage list`)", required = true, x-link-cli = { position = 1 } }
@@ -250,6 +251,7 @@ bucket:<id>, which it keeps where it arrives), or null
 """
 role = "plumbing"
 output = "exported"
+fail = ["storage.storage.find"]
 
 [actions."storage.storage.export".args]
 owner = { type = "string", description = "The owner's ID, <kind>:<id>", required = true }
@@ -277,6 +279,7 @@ for them before stops working
 """
 role = "plumbing"
 output = "keyed"
+fail = ["storage.storage.find"]
 
 [actions."storage.storage.keys".args]
 owner = { type = "string", description = "The owner's ID, <kind>:<id>", required = true }
@@ -290,6 +293,7 @@ a bucket is
 """
 role = "plumbing"
 output = "labelled"
+fail = ["storage.storage.find"]
 
 [actions."storage.storage.label".args]
 owner = { type = "string", description = "The owner's ID, <kind>:<id>", required = true }
@@ -302,6 +306,7 @@ owner with this ID's encryption, and clouds only for it, go
 """
 role = "plumbing"
 output = "core.report"
+fail = ["storage.storage.find", "storage.storage.list"]
 
 [actions."storage.storage.leave".args]
 owner = { type = "string", description = "The owner's ID, <kind>:<id>", required = true }
@@ -312,9 +317,9 @@ List your clouds, or with --tree what's where: here, offloaded, and in
 which clouds
 """
 role = "primary"
-docs = "/services/storage/guide#connect-a-cloud"
+docs = "/services/storage#connect-a-cloud"
 next = ["storage.storage.list", "storage.storage.show", "storage.storage.create", "storage.storage.push", "storage.storage.pull", "storage.storage.clean", "storage.storage.rclone"]
-fail = ["storage.storage.create"]
+fail = ["storage.storage.create", "storage.storage.list"]
 
 [actions."storage.storage.list".args]
 tree = { type = "boolean", description = "What's where instead: every file of each folder, here, offloaded, and in which clouds" }
@@ -333,7 +338,7 @@ json = { x-link-cli = { shared = "json" } }
 [actions."storage.storage.pull"]
 description = "Get files back from the cheapest cloud that has them, and check each"
 role = "primary"
-docs = "/services/storage/guide#get-files-back"
+docs = "/services/storage#restore-files"
 output = "core.report"
 next = ["storage.storage.list"]
 fail = ["storage.storage.list", "storage.storage.push", "storage.storage.pull"]
@@ -352,7 +357,7 @@ flags = { type = "array", items = { type = "string" }, description = "After --: 
 [actions."storage.storage.push"]
 description = "Send files to every cloud, and check each copy"
 role = "primary"
-docs = "/services/storage/guide#back-up"
+docs = "/services/storage#back-up-a-folder"
 output = "core.report"
 next = ["storage.storage.list", "storage.storage.clean"]
 fail = ["storage.storage.list", "storage.storage.push", "storage.storage.pull", "storage.storage.create", "cloud.cloud.list"]
@@ -389,7 +394,7 @@ Each cloud is a remote named after it; `lnk storage list` shows
 each one's remote.
 """
 role = "primary"
-docs = "/services/storage/guide#use-rclone-directly"
+docs = "/services/storage#use-rclone-directly"
 output = "ran"
 next = ["storage.storage.list"]
 fail = ["storage.storage.list"]
@@ -406,10 +411,10 @@ frees the space here. A cloud's buckets are `lnk storage
 delete`.
 """
 role = "primary"
-docs = "/services/storage/guide#remove-from-your-clouds"
+docs = "/services/storage#remove-from-your-clouds"
 output = "core.report"
 next = ["storage.storage.clean", "storage.storage.list", "storage.storage.pull"]
-fail = ["storage.storage.list", "storage.storage.pull", "storage.storage.remove"]
+fail = ["storage.storage.list", "storage.storage.pull", "storage.storage.push", "storage.storage.remove", "storage.storage.delete"]
 
 [actions."storage.storage.remove".args]
 paths = { type = "array", items = { type = "string" }, description = """
@@ -442,13 +447,16 @@ folder = { type = "string", x-link-path = true, description = "The folder its fi
 [actions."storage.storage.revoke"]
 description = """
 For the module that keeps an owner, when its folder moves back from a
-box: the keys `keys` made for the owner with this ID, gone
+box: the keys `keys` made for the owner with this ID, gone. It fails
+while one may still work, naming its cloud
 """
 role = "plumbing"
 output = "core.report"
+fail = ["storage.storage.revoke", "storage.storage.disconnect", "storage.storage.list", "storage.storage.find", "cloud.cloud.connect", "cloud.cloud.disconnect"]
 
 [actions."storage.storage.revoke".args]
 owner = { type = "string", description = "The owner's ID, <kind>:<id>", required = true }
+gone = { type = "string", description = "A bucket whose key you deleted in its cloud yourself, or whose cloud account is closed: its key is asked about no more" }
 
 [actions."storage.storage.show"]
 diagnoses = "storage"

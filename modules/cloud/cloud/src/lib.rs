@@ -34,6 +34,11 @@ pub fn check_name(name: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `given` as an account is named: `My_work` is `my-work`.
+pub fn account_name(given: &str) -> String {
+    given.to_ascii_lowercase().replace(['_', ' '], "-")
+}
+
 /// A name a cloud goes by, its kind `<name>` or `<name>-cloud`, is that
 /// cloud's own account's: an account of another kind never takes it.
 /// `is_kind` says whether a kind is one this installation has an adapter
@@ -240,6 +245,7 @@ impl Accounts {
     }
 
     pub fn get(&self, name: &str) -> Option<&Account> {
+        let name = account_name(name);
         self.accounts.iter().find(|a| a.name == name)
     }
 
@@ -252,6 +258,7 @@ impl Accounts {
     }
 
     pub fn remove(&mut self, name: &str) -> Option<Account> {
+        let name = account_name(name);
         let index = self.accounts.iter().position(|a| a.name == name)?;
         Some(self.accounts.remove(index))
     }
@@ -365,9 +372,37 @@ pub fn listed(account: &Account) -> serde_json::Value {
     })
 }
 
+/// Who an account says it is, its identity or else its login: a name, for
+/// what a person reads. It's a person's, as who a connection's bot
+/// answers is, never the account's own, which `lnk cloud show` takes.
+pub fn who(account: &Account) -> link_format::Name {
+    let said = match account.identity.is_empty() {
+        true => &account.login,
+        false => &account.identity,
+    };
+    link_format::Name::new("person", said)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Who an account is belongs to a person: it's a name, so what leaves
+    /// the machine stands in for it, whether its identity or its login.
+    #[test]
+    fn who_an_account_is_is_a_name() {
+        for (identity, login) in [("Acme Merger 42", ""), ("", "Acme Merger 42")] {
+            let account: Account = serde_json::from_value(serde_json::json!({
+                "name": "work", "kind": "fake", "place": "moon-1",
+                "identity": identity, "login": login, "env": {},
+            }))
+            .unwrap();
+            let value = link_format::Value::from(who(&account));
+            let mut shown = serde_json::to_value(&value).unwrap();
+            link_format::scrub::Scrub::new(None, None, None).json(&mut shown);
+            assert!(!shown.to_string().contains("Merger"), "{shown}");
+        }
+    }
 
     /// An account connected with `--name work` comes back as work only
     /// with `--name work`: a bare `lnk cloud connect gcp` connects gcp,
@@ -386,14 +421,14 @@ mod tests {
     /// any kind with no adapter.
     #[test]
     fn a_name_where_a_kind_goes_is_refused_naming_the_name_flag() {
-        let err = check_connect_kind("qa-no-cloud-adapter-33223").unwrap_err();
+        let err = check_connect_kind("test-no-cloud-adapter-33223").unwrap_err();
         assert!(
             err.chain().any(|c| c.is::<link_format::Refused>()),
             "{err:#}"
         );
         let said = err.to_string();
         assert!(
-            said.contains("lnk cloud connect aws --name qa-no-cloud-adapter-33223"),
+            said.contains("lnk cloud connect aws --name test-no-cloud-adapter-33223"),
             "{said}"
         );
         let err = check_connect_kind("My Cloud").unwrap_err();
@@ -538,6 +573,7 @@ link_test_kit::program!(unit);
 /// `lnk cloud connect <kind>` names an account after its kind, so any
 /// other name needs `--name`, or its buckets and boxes stay waiting.
 pub fn connect_again(kind: &str, name: &str) -> link_format::Command {
+    let kind = link_cloud_contract::word_of(kind);
     match kind == name {
         true => link_format::cmd!(
             "lnk cloud connect {}",

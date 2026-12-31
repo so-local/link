@@ -1,32 +1,37 @@
 # Chat Commands
 
 Chat commands manage a chat's conversations and what its next turn is
-sent: the `chat` namespace's actions beyond `/chat:create`, `/chat:stop`,
+sent: the `chat` namespace's actions beyond `/chat:reset`, `/chat:stop`,
 `/chat:status` and `/chat:goal`, which [Commands](README.md) explains.
 
-## Control Retained Work
+## Control Work
 
-`/work list` shows registered conversations, children, schedule definitions and occurrences. `/work status` shows this conversation's desired and observed state. Add `--target=ID` after a control verb to address a listed child, schedule or attempt. `--subtree` includes the selected work and its descendants; `--descendants` excludes the root. Each command records its membership once and returns a batch ID for `/work batch ID`.
+`/stop` ends this chat's turn, and your next message starts it again. The `/work` commands do that and more, for this chat or for one that `--target=ID` names.
+
+### See What There Is
+
+`/work list` shows the agent's conversations, subagents and schedules, each with whether it's open, stopped, paused, archived or being deleted. `/work status` shows this chat alone.
+
+### Reach Subagents
+
+`--subtree` adds the subagents a chat started, and theirs. `--descendants` reaches those subagents and leaves the chat itself alone. A command that doesn't find what `--target=` names does nothing and says so.
 
 ### Queue, Steer and Redirect
 
-`/work queue TEXT` waits for a new turn. `/work steer TEXT` updates the next safe model context and invalidates tools generated under older instructions. `/work redirect TEXT` first stops the old path, then promotes that exact input. `/stop` stops current execution and preserves progress. Accepted, Delivered and Included receipts distinguish retained input from input the provider actually used.
-With no retained work in the current conversation, a bare `/stop` says
-there is nothing to stop and makes no model call. Explicit `/work` controls
-still refuse a target that does not exist.
+`/work queue TEXT` waits for a new turn. `/work steer TEXT` joins the turn under way. `/work redirect TEXT` stops the turn, and TEXT is the next message.
 
 ### Pause and Return
 
-`/work pause` finishes the current model response without follow-on calls. `--immediate` interrupts the current step. `/work resume` releases the selected work's pause reasons. `/work start --target=ID` starts prepared work. `/work archive` retains progress after shutdown; `/work unarchive` makes it available while leaving it paused. A child's partial answer stays retained until execution can complete.
+`/work pause` ends the turn and holds every later message until `/work resume`. `/work pause --immediate` does the same. `/work start` is another word for resume. `/work archive` holds a chat you're done with, until `/work unarchive` brings it back. A chat that was also paused stays paused after that.
 
-### Hold and Delete
+### Delete
 
-`/work hold` blocks outgoing child creation, starts and child messages while the coordinator can keep thinking. The returned hold ID is required by `/work release ID`; release still requires proposal revalidation against the current plan. Only the owner can release a hold. `/work delete conversation`, `/work delete task` and `/work delete artifacts ID,ID` remove only their explicit scope after shutdown and effect reconciliation. `/work receipt ID` reads a member's evidence.
+`/work delete conversation` stops the chat, ends its schedules and has the harness erase it. `/work delete --target=ID task` deletes one subagent or schedule by its ID in `/work list`. Single artifacts can't be deleted one by one.
 
 ## Keep several conversations
 
 A chat holds conversations one after another, all in its one log.
-[`/chat:create`](../../../../../../../agent/docs/agents/chat/README.md#manage-history) begins one, and the commands below go back to one, copy one
+[`/chat:reset`](../../../../../../../agent/docs/agents/chat/README.md#manage-history) begins one, and the commands below go back to one, copy one
 or name one. The model is sent only the conversation the chat is on.
 
 ### Resume an earlier one
@@ -55,7 +60,7 @@ to `exports/` in the agent's folder, named by its chat and number:
 
 ### Each is a command event
 
-Each one kept is an event of the role `command`, like `/chat:create`, and
+Each one kept is an event of the role `command`, like `/chat:reset`, and
 the chat's conversations are read back from those events. Nothing is
 copied or moved, and one refused, such as a resume of the conversation
 the chat is on, is kept marked failed and begins nothing.
@@ -74,7 +79,8 @@ that one. `/chat:steer` is offered only where `[turns] busy` steers.
 happens on its own once the window fills to `[window] compact_at`. It is
 a turn of its own, so it waits for an answer being written. Your last
 message and what follows it stay, and the next turn starts with the
-summary. Where `compact_at` is `"never"`, it says nothing is summarized.
+summary. A chat larger than the model takes at once is summarized in
+steps, and the answer says when to send it again. Where `compact_at` is `"never"`, it says nothing is summarized.
 
 ## Show its tool calls
 

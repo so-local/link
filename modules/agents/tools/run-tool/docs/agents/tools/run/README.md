@@ -2,9 +2,7 @@
 
 > Run Shell Commands, Each in Its Own Sandbox
 
-**Your agent runs shell commands in the agent's files folder, each in a
-sandbox of its own, with the programs of the toolchains its sandbox
-grants.** [Run Tool Functions](functions.md) shows the functions the
+**Run lets your agent run shell commands in its files folder, each in a sandbox of its own.** Each command gets the programs of the toolchains the sandbox grants. [Run Tool Functions](functions.md) shows the functions the
 model receives: `command`, and `list`, `read`, and `stop` for commands
 left running in the background.
 
@@ -17,9 +15,7 @@ Start your agent and add the run tool. When the agent's sandbox file
 grants no program yet, adding Run asks which toolchains the agent may
 start, and names their programs before you approve them: the shell
 alone, the shell with git, Python, and Node.js for scripts, or every
-toolchain of Link's sandbox template. `--yes` takes the shell's. The
-[Run Guide](guide.md) puts Run to work on builds, tests, scripts, and
-commits.
+toolchain of Link's sandbox template. `--yes` takes the shell's.
 
 <!-- tool:works-on -->
 ## What Run Works On
@@ -33,17 +29,57 @@ says which programs each one lets run.
 
 <!-- inventory:toolchains:start -->
 
-- `c`: C and C++ compilers and binutils, make, CMake and Ninja, Valgrind, and clangd, with the programs a build makes in build/
+- `c`: C and C++ compilers and binutils, make, CMake and Ninja, Valgrind, and clangd, with what's compiled in the folders the sandbox writes
 - `desktop`: An X server with no screen (Xvfb), and the keymap compiler and shell it runs
 - `git`: Git, with its own programs and ssh, which it runs for a remote, and your git identity (user.name and user.email) for its commits
-- `go`: Go, its language server and golangci-lint, with the tests and programs go test and go run build in .go-build/
+- `go`: Go, its language server and golangci-lint, with the tests and programs go test and go run build in .go-build/, and what's compiled in the folders the sandbox writes
 - `jvm`: Java and Kotlin, their builds (Gradle, Maven), and their language servers
 - `node`: Node.js and its package managers (npm, pnpm, Yarn, Bun), with a package's commands
 - `python`: Python and its project tools (pip, uv, Poetry, tox), with a virtual environment's programs
-- `rust`: Rust: Cargo, rustc and rust-analyzer, with rustup's toolchains, the linker and binutils, proc-macro servers, and a build's scripts and tests
+- `rust`: Rust: Cargo, rustc and rust-analyzer, with rustup's toolchains, the linker and binutils, proc-macro servers, a build's scripts and tests, and what's compiled in the folders the sandbox writes
 - `shell`: A shell and the everyday programs a script runs
 
 <!-- inventory:toolchains:end -->
+
+### Build and Test a Project
+
+Ask `Fix the failing date parsing test and run the whole suite`. Your
+agent runs the tests, reads the end of the errors, edits the code, and
+runs them again, so grant the project's toolchain, such as `rust` or
+`node`. [Vibe Coder](../../../../../../../../agents/docs/agents/readymade/vibe-coder.md)
+is a readymade agent for this work. Run this from your repository's
+folder.
+
+```sh
+lnk agent create vibe-coder --from vibe-coder --run.files .
+```
+
+### Run Long Jobs in the Background
+
+Ask `Run the tests in the background and tell me how they went` for a
+full suite, a large download, or a dev server that outlasts one turn.
+Your agent goes on with your conversation and answers in your chat when
+the job ends. Ask for progress or a stop at any time.
+[Commands in the Background](#commands-in-the-background) has the
+details.
+
+### Compute and Transform With Scripts
+
+Ask `Rename Acme to Northwind in every note` or `Give me the median order
+in work/sales.csv`. Your agent writes a short Python or JavaScript script
+and runs it instead of editing each file by hand.
+[Grant a Toolchain](#grant-a-toolchain) adds `python` or `node`, and
+[Run Scripts](scripts.md) shows which libraries help. Before you grant a
+language, [narrow your agent's internet](scripts.md#narrow-your-agents-internet)
+to the sites your agent needs.
+
+### Commit Work With Git
+
+Ask `Commit this change on a branch of its own with a message in the
+repository's style`. Your agent runs `git status`, `git add`, and `git
+commit`, and reports the commit hashes, once you grant the `git`
+toolchain. Pushing needs the remote's host in `[internet]`, so leave the
+host out to keep every push yours. Vibe Coder leaves pushes to you.
 
 ### Programs Outside a Toolchain
 
@@ -54,7 +90,7 @@ offered, so without Python your agent is never told it has Python. This
 sandbox file grants both kinds.
 
 ```toml
-# ~/Link/Safe/Agents/main/sandbox.toml
+# ~/Link/Safe/Agents/link-up/sandbox.toml
 schema = 1
 [commands]
 allow = ["sh", "/opt/tools/bin/convert"]
@@ -79,9 +115,9 @@ has the whole sandbox file.
 
 Ask your agent `what's 2 to the power of 100, in Python?`, and the model
 calls [`command`](functions.md#command) with `python3 -c
-'print(2**100)'`. The shell runs the command in the files folder, and
-the answer is the exit status and what the command printed. Link
-Harness offers Run's functions in the `task` namespace, as `task__run`.
+'print(2**100)'`. The answer is the exit status and what the command
+printed. Link Harness offers Run's functions in the `task` namespace, as
+`task__run`.
 
 ### Arguments of a Command
 
@@ -112,6 +148,12 @@ longest, which it is when left out. When the command ends, a message
 from the command, never from you, tells the agent how it ended and the
 end of its output. Background commands are offered only to a harness
 that takes messages from others, as Link Harness does.
+
+### Who a Background Command Answers To
+
+When a background command ends, the agent acts with the standing of
+whoever asked for it. A command someone else in a shared chat asked for
+never comes back as yours.
 
 ### Commands That End at Once
 
@@ -156,31 +198,29 @@ is told the command was lost once the agent is back. Moving or deleting
 the agent stops every background command, and none moves with the
 agent.
 
-### Scripts
-
-A script does in one call what File does in many: renaming a word in
-every note, or working out a median from a table.
-[Run Scripts](scripts.md) shows what Python and JavaScript let an agent
-do, and how to give it libraries.
-
 <!-- tool:reach -->
 ## What Run Reaches
 
-Run offers `command` only when the sandbox grants the shell, and every
-program the shell starts must belong to a granted toolchain or
+Every program the shell starts must belong to a granted toolchain or
 `[commands] allow`, or the kernel refuses to run it. A command reads the
 files folder and the agent's own instructions and skills, in
 `~/Link/Agents/<agent>/agent`. A command writes only what `[files]`
-grants, `work/` among Link's, never `chats/`, and reaches the internet
-only to the hosts `[internet]` names. Of `chats/`, a call reads only its
-own conversation's folder, so another conversation's stays hidden.
+grants, `work/` among Link's, never `chats/`. Of `chats/`, a call reads
+only its own conversation's folder, so another conversation's stays
+hidden.
+
+### Reachable Hosts
+
+A command reaches the internet only at the hosts `[internet]` names. When
+it asks for another host, Run's answer names it and the command its owner
+runs to grant it.
 
 ### Shell First
 
 A call is a shell command, as the shells models are trained on take
-one, so Run offers `command` only when `[commands]` grants the shell:
-the `shell` toolchain, `sh` itself, or `allow = ["*"]`. Without the
-shell, your agent has no Run call.
+one. Run offers `command` only when `[commands]` grants the shell: the
+`shell` toolchain, `sh` itself, or `allow = ["*"]`. Without the shell,
+your agent has no Run call.
 
 ### Programs the Shell Starts
 
@@ -193,12 +233,12 @@ shell does, within the files and network the sandbox grants.
 
 ### Internet and Route
 
-A command reaches the internet through a proxy of its own with
-`[internet]`, and only the `hosts` it names unless `"*"`. The agent's
-tools are [its harness's alone](more/decisions.md#not-the-agents-tools),
-never a program's. With the agent's route, `lnk agent route`, the
-proxy goes out through the route's exit as the agent's does, and the
-network as it is and the LAN reach nothing past it.
+A command reaches the internet through a proxy of its own, and only the
+`[internet] hosts` it names unless `"*"`. The agent's tools are
+[its harness's alone](more/decisions.md#not-the-agents-tools), never a
+program's. With the agent's route, `lnk agent route`, the proxy goes out
+through the route's exit as the agent's does, and the network as it is
+and the LAN reach nothing past the route.
 
 ### Grant a Toolchain
 
@@ -261,9 +301,10 @@ command reaches, such as a paid API, costs what that service charges.
 <!-- tool:settings -->
 ## Run Settings
 
-A new agent has Run off, and [`lnk agent tool add run`](../../../../../../agent/docs/agents/README.md#tools)
-installs Link Run where it's missing, turns it on, and restarts the
-agent. `[tool.run]` in the agent's specification holds `timeout`, two
+A new agent has Run off. Adding Run installs Link Run where it's
+missing, turns it on, and restarts the agent, and
+[`lnk agent tool remove run`](../../../../../../agent/docs/agents/README.md#tools)
+takes the tool away again. `[tool.run]` in the agent's specification holds `timeout`, two
 minutes in Link's, and `output`, 16 KB of each stream. Background
 commands take `background`, `background_timeout`, `background_output`,
 `background_keep`, and `background_per_day`. The [Agent Specification](../../../../../../agent/docs/config/specs/agent.md#tool)
@@ -283,7 +324,8 @@ conversation's command is never refused for another's.
 
 ### Background Command Settings
 
-Four background commands run at once, each for at most an hour, and at
+Sixteen background commands run at once, each for at most 24 hours. Past
+four, another starts only while the machine has 1 GB of memory free. At
 most 100 start in any rolling 24 hours, since each one's ending starts
 a turn. The newest output is kept up to 16 MB, dropping its oldest half
 when full. An ended command's record and output become eligible for
@@ -303,13 +345,16 @@ says how the end of a command's errors always reaches the model.
 - `output_most = 1048576`: The most bytes kept of each of a command's output and its errors, and the most a background read gives at once, whatever `[tool.run] output` says: an answer of both, each byte of it shown as up to three (an invalid byte becomes U+FFFD), stays under the tools bridge's message cap, past which the `task` server's session would end.
 - `answer_room = 3072`: The bytes of a command's answer that aren't its output or its errors: its status line, two fences naming the command (up to 200 characters each), and a cut marker each. Each stream is kept to half of the answer cap less this, so the errors' end is never what the harness cuts, for output that is text (an invalid byte is shown as three).
 - `calls_at_once = 16`: The most calls one session runs at once; one past it waits for one to end.
+- `background_roomy = 4` and `background_free = 1073741824`: Past this many background commands at once, another starts only while the machine has this much memory free, however many the agent's specification allows: each is a process and its sandbox. A machine that doesn't say what's free holds to the specification alone.
 - `command_max = 1048576`: The most bytes of a call's command: a guard on what the model writes, not a limit a command meets.
 - `shell = "sh"`: The shell a command runs in, as `<shell> -c <command>`: a call is offered only where the programs a command may start name it (by name, or a path ending in it) or allow any.
 - `drain_ms = 1000`: How long a command's output is waited for once it exited, in milliseconds: a program it left running in the background may hold it open.
 - `stop_wait_ms = 10000`: How long `stop` waits for a background command's supervisor to record its end, in milliseconds.
 - `settle_ms = 500`: How long a background start waits to see whether its command ended at once, in milliseconds: one the sandbox refused, or that failed before doing anything, is answered with its ending, never as running.
 - `tick_ms = 50`: How often a background command's supervisor looks at its command, a stop asked, and the signals it was sent, in milliseconds.
-- `tell_for_secs = 600`: How long a sweep keeps trying to tell of a background command's end while the agent's way in isn't there, in seconds.
+- `gone_secs = 300`: How long a background command's folder may be gone before the command, which nobody could list or stop, is ended, in seconds: a network drive comes back a while after the machine wakes, and lost work costs more than a command left running.
+- `tell_for_secs = 600`: How long a sweep keeps trying to tell of a background command's end while the agent's way in isn't there, and its supervisor to save it on a full disk, in seconds.
+- `tell_answer_secs = 600`: How long the one who tells of a background command's end waits for the agent's bridge to answer, which it does once the agent's turn on that ending is done, in seconds: a refusal is answered at once, and one that comes later is still read.
 
 <!-- inventory:tool-limits:run:end -->
 
@@ -335,7 +380,6 @@ lists each.
 
 ### Pages
 
-- [Run Guide](guide.md): Run lets your agent build, test, script, and commit in your files folder, each command in a sandbox of its own
 - [Run Scripts](scripts.md): Give your agent Python or JavaScript, the two languages models write best, and it edits many files at once, works out sums and statistics, and queries tables, in a sandbox that reaches only what you grant
 
 ### References

@@ -20,12 +20,28 @@ lnk agent permission add --commands.developer_tools
 
 ## Install fails at Node on Linux with `libatomic.so.1`
 
-Its installer runs Node, which needs the `libatomic1` library, missing
-from minimal Ubuntu and Debian images. The installer tries to add it with
-`sudo`, which Link's sandbox refuses, so install it yourself, then set
-Hermes again, with `sudo apt-get install -y libatomic1`.
+Hermes installs a Node that needs the `libatomic.so.1` library, missing
+from minimal Ubuntu and Debian images. Link looks for the library before
+the install and adds its package, unasked on a box and after a yes in a
+terminal. Where Link can't, the start stops at once and names the command,
+`sudo apt-get install -y -q libatomic1` on Ubuntu. Run it, then start the
+agent again.
 
-## Something else on your Mac uses port 8642
+## Another program uses one of your agent's ports
 
-Or [the ports after it](security.md#its-ports). Stop it, because
-`main`'s port is fixed. Another agent's is in its own block, which [`lnk agent list --json`](../../../../../../../../modules/agents/agent/docs/agents/start/show.md#list-your-agents) shows.
+Find Hermes's ports with
+[`lnk agent list --json`](../../../../../../../../modules/agents/agent/docs/agents/start/show.md#list-your-agents), stop the other program, and start your agent again.
+
+## "can't be read, so it's left as it was"
+
+Link changes `config.yaml` at a start and keeps what else it holds,
+so it stops at one it can't read rather than replace it. Repair the file
+the message names, or move it aside to start with new settings, then run
+the command again. In an agent's home, a link where the file or a folder
+above it goes counts as one it can't read: put the file itself there.
+
+### Move Out of Link
+
+A move out of Link stops only where that file is a link. Any other it
+can't read is set aside whole, as `config.yaml.unread` in Link's copy of the
+home. The move says so and goes on without it.

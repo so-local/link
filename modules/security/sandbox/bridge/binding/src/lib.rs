@@ -35,10 +35,10 @@ pub use link_sandbox_bridge::serve::serve_streams_from;
 
 pub use link_sandbox_bridge::{
     BUSY_TRIES, Binding, Both, CALL_MAX, CALL_WAIT, CHALLENGE_WAIT, Challenge, Failure, Identity,
-    Keys, Limits, PEER_PROVING, PEERS, PROOF_WAIT, PROVEN_MAX, PROVING, Proven, Why, answer_of,
-    call, call_async, call_at, check_owner, proof, proof_matches, read_answer, read_answer_async,
-    read_line_async, retrying, same_agent, serve, serve_streams, serve_with, stream, take,
-    take_async, write_line_async,
+    Keys, LOOK_EVERY, LOOK_TRIES, Limits, PEER_PROVING, PEERS, PROOF_WAIT, PROVEN_MAX, PROVING,
+    Proven, Why, answer_of, busy_wait, call, call_async, call_at, check_owner, proof,
+    proof_matches, read_answer, read_answer_async, read_line_async, retrying, same_agent, serve,
+    serve_streams, serve_with, stream, take, take_async, write_line_async,
 };
 
 /// The agents bound on this machine and their keys, a file each
@@ -87,6 +87,12 @@ impl Keyring {
         &self.dir
     }
 
+    /// Its stable coordination inode, which contains no credential.
+    /// Never unlink it while another process may hold or await its lock.
+    pub fn coordination_path(&self) -> PathBuf {
+        self.dir.join(".lock")
+    }
+
     /// Binds `identity` with `secret`, in place of whatever key it had.
     pub fn bind(&self, identity: &Identity, secret: &Secret) -> anyhow::Result<Binding> {
         self.bind_for(identity, secret, None)
@@ -110,15 +116,18 @@ impl Keyring {
         let binding = Self::binding(identity, secret)?;
         let (path, holders) = self.paths(&binding);
         let _locked = self.lock()?;
-        let shared = match Self::kept_at(&path) {
+        let shared = match Self::kept_at(&path)? {
             Some(now) => match std::fs::File::open(&holders) {
                 // Bound for runs: shared with them.
                 Ok(file) => Some((now, share(file)?)),
                 // Bound by something else: used as it is.
-                Err(_) => None,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+                Err(err) => {
+                    return Err(err).with_context(|| format!("reading {}", holders.display()));
+                }
             },
             None => {
-                let _ = std::fs::remove_file(&holders);
+                link_format::aside_unless_missing(&holders, std::fs::remove_file(&holders));
                 let file = {
                     use std::os::unix::fs::OpenOptionsExt;
                     std::fs::OpenOptions::new()
@@ -130,7 +139,7 @@ impl Keyring {
                 };
                 let file = share(file)?;
                 if let Err(err) = self.write(&path, &binding, None) {
-                    let _ = std::fs::remove_file(&holders);
+                    link_format::aside_unless_missing(&holders, std::fs::remove_file(&holders));
                     return Err(err);
                 }
                 Some((binding, file))
@@ -170,7 +179,7 @@ impl Keyring {
         let binding = Self::binding(identity, secret)?;
         let (path, holders) = self.paths(&binding);
         let _locked = self.lock()?;
-        let _ = std::fs::remove_file(&holders);
+        link_format::aside_unless_missing(&holders, std::fs::remove_file(&holders));
         self.write(&path, &binding, group)?;
         Ok(binding)
     }
@@ -222,7 +231,10 @@ impl Keyring {
         if check_agent(agent).is_ok() {
             revoker.unbind(agent, None);
             let _locked = self.lock();
-            let _ = std::fs::remove_file(self.path(agent));
+            link_format::aside_unless_missing(
+                AsRef::<std::path::Path>::as_ref(&self.path(agent)),
+                std::fs::remove_file(self.path(agent)),
+            );
         }
     }
 
@@ -242,9 +254,10 @@ impl Keyring {
     /// keyring's lock held.
     fn unbind_locked(&self, binding: &Binding, revoker: &dyn Revoker) {
         let (path, _) = self.paths(binding);
-        if Self::kept_at(&path).is_some_and(|now| now.key == binding.key) {
+        // One that can't be read may be another's since: left, and said.
+        if Self::read_or_said(&path).is_some_and(|now| now.key == binding.key) {
             revoker.unbind(&binding.identity.agent, Some(&binding.key));
-            let _ = std::fs::remove_file(&path);
+            link_format::aside_unless_missing(&path, std::fs::remove_file(&path));
         }
     }
 
@@ -258,7 +271,7 @@ impl Keyring {
             .truncate(false)
             .write(true)
             .mode(0o600)
-            .open(self.dir.join(".lock"))?;
+            .open(self.coordination_path())?;
         // SAFETY: flock takes only the open file's descriptor.
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
             return Err(std::io::Error::last_os_error()).context("locking the keyring");
@@ -266,23 +279,49 @@ impl Keyring {
         Ok(file)
     }
 
-    /// Agent `agent`'s binding (its ID), if it's bound.
+    /// Agent `agent`'s binding (its ID), if it's bound: none too for one
+    /// that can't be read, which is said, since it proves nothing then.
     pub fn bound(&self, agent: &str) -> Option<Binding> {
         check_agent(agent).ok()?;
-        Self::kept_at(&self.path(agent)).filter(|binding| binding.identity.agent == agent)
+        Self::read_or_said(&self.path(agent)).filter(|binding| binding.identity.agent == agent)
     }
 
-    /// The binding the file at `path` keeps, if it keeps one.
-    fn kept_at(path: &Path) -> Option<Binding> {
+    /// [`Keyring::bound`], telling an agent not bound from one whose
+    /// binding can't be read, an error.
+    pub fn read_bound(&self, agent: &str) -> anyhow::Result<Option<Binding>> {
+        if check_agent(agent).is_err() {
+            return Ok(None);
+        }
+        let kept = Self::kept_at(&self.path(agent))?;
+        Ok(kept.filter(|binding| binding.identity.agent == agent))
+    }
+
+    /// [`Keyring::kept_at`], none for one that can't be read, which is
+    /// said.
+    fn read_or_said(path: &Path) -> Option<Binding> {
+        Self::kept_at(path).unwrap_or_else(|err| {
+            link_format::aside_failed("look up a bridge key", &format!("{err:#}"));
+            None
+        })
+    }
+
+    /// The binding the file at `path` keeps: none when there's no file, an
+    /// error when it can't be read or holds no binding.
+    fn kept_at(path: &Path) -> anyhow::Result<Option<Binding>> {
+        let read = || format!("reading {}", path.display());
+        let file = match std::fs::File::open(path) {
+            Ok(file) => file,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err).with_context(read),
+        };
         let mut bytes = Vec::new();
-        std::fs::File::open(path)
-            .ok()?
-            .take(64 << 10)
+        file.take(64 << 10)
             .read_to_end(&mut bytes)
-            .ok()?;
-        link_files::saved::parse_json::<Kept>(&bytes)
-            .ok()
-            .map(|kept| kept.0)
+            .with_context(read)?;
+        // Never the parser's words, which may quote the key it holds.
+        let kept = link_files::saved::parse_json::<Kept>(&bytes)
+            .map_err(|_quotes_the_key| anyhow::anyhow!("{} holds no binding", path.display()))?;
+        Ok(Some(kept.0))
     }
 
     /// Whether it binds no one: then no call can be proved against it.
@@ -343,7 +382,7 @@ impl Drop for Held {
         }
         let (_, holders) = self.keyring.paths(&binding);
         if same_file(&file, &holders) {
-            let _ = std::fs::remove_file(&holders);
+            link_format::aside_unless_missing(&holders, std::fs::remove_file(&holders));
         }
         self.keyring.unbind_locked(&binding, self.revoker.as_ref());
     }
@@ -394,7 +433,7 @@ fn write_shared(path: &Path, contents: &[u8], gid: u32) -> std::io::Result<()> {
         std::fs::rename(&tmp, path)
     })();
     if written.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+        link_format::aside_unless_missing(&tmp, std::fs::remove_file(&tmp));
     }
     written
 }
@@ -412,6 +451,13 @@ impl Keys for Keyring {
         self.binding_of(identity).map(|binding| binding.key)
     }
 
+    fn look_up(&self, identity: &Identity, _: Option<u32>) -> anyhow::Result<Option<Secret>> {
+        let bound = self.read_bound(&identity.agent)?;
+        Ok(bound
+            .filter(|binding| link_sandbox_bridge::same_agent(&binding.identity, identity))
+            .map(|binding| binding.key))
+    }
+
     fn service_of(&self, identity: &Identity) -> Option<String> {
         self.binding_of(identity)
             .map(|binding| binding.identity.service)
@@ -419,10 +465,13 @@ impl Keys for Keyring {
     }
 }
 
+/// The longest name an agent has in a keyring.
+pub const AGENT_MAX: usize = 64;
+
 /// An agent as a keyring names it: letters, digits, `-` and `_`, at most
-/// 64.
+/// [`AGENT_MAX`].
 pub fn check_agent(agent: &str) -> anyhow::Result<()> {
-    let plain = (1..=64).contains(&agent.len())
+    let plain = (1..=AGENT_MAX).contains(&agent.len())
         && agent.starts_with(|c: char| c.is_ascii_alphanumeric())
         && agent
             .bytes()
@@ -442,3 +491,6 @@ use link_secretive::Secret;
 
 #[cfg(test)]
 link_test_kit::program!(unit);
+
+#[cfg(test)]
+mod tests;

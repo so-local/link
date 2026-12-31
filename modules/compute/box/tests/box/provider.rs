@@ -28,14 +28,31 @@ const PROVIDER: &str = r#"[ "$*" = "--link-answer box.machine" ] || { echo "$0: 
 request=$(cat)
 op=$(printf '%s' "$request" | sed 's/.*"op":"\([a-z-]*\)".*/\1/')
 echo "$0 $op" >> "$HOME/provider.log"
+PENDING='{"input":{"name":"v1","machine_id":"b0x1a2w3s4b5","inputs":{"vm":null,"environment":null},"lease":{"kind":"retained","principal_expires_at":null},"lifetime":"retained"},"settings":{},"cancelled":false,"cleanup_complete":false,"failure":null}'
 case "$request" in '{"protocol":1,"question":{'*) ;; *) echo "$0: not enveloped: $request" >&2; exit 1 ;; esac
 case "$op" in
   policy) reply='{"version":1,"result":{"Ok":{"kind":"policy","value":{"revision":1,"vm_required":true}}}}' ;;
-  list) reply='{"version":1,"result":{"Ok":{"kind":"bindings","value":{"bindings":[],"pending":[]}}}}' ;;
-  lookup) reply='{"version":1,"result":{"Ok":{"kind":"not-managed"}}}' ;;
+  list) if [ -e "$HOME/vm-box" ]; then
+      reply='{"version":1,"result":{"Ok":{"kind":"bindings","value":{"bindings":[],"pending":['"$PENDING"']}}}}'
+    else reply='{"version":1,"result":{"Ok":{"kind":"bindings","value":{"bindings":[],"pending":[]}}}}'; fi ;;
+  # The one box it has, still being made, once a test plants it.
+  lookup|remove) if [ -e "$HOME/vm-box" ]; then
+      [ "$op" = remove ] && { cleaned=true; rm "$HOME/vm-box"; }
+      reply='{"version":1,"result":{"Ok":{"kind":"pending","value":{"input":{"name":"v1","machine_id":"b0x1a2w3s4b5","inputs":{"vm":null,"environment":null},"lease":{"kind":"retained","principal_expires_at":null},"lifetime":"retained"},"settings":{},"cancelled":false,"cleanup_complete":'"${cleaned:-false}"',"failure":null}}}}'
+    else reply='{"version":1,"result":{"Ok":{"kind":"not-managed"}}}'; fi ;;
   *) reply='{"version":1,"result":{"Err":"not in this stand-in"}}' ;;
 esac
 echo '{"protocol":'"${PROTOCOL:-1}"',"answer":'"$reply"'}'"#;
+
+/// A module that gives boxes something: asked what lives only on one,
+/// what `lives` in its home says, and once one is gone, a key that stays.
+const HOLDER: &str = r#"asked=$(cat)
+case "$*" in
+  "--link-answer box.held") echo "$asked" >> "$HOME/held.log"
+    [ -e "$HOME/lives" ] && lives='"Your agent main lives on v1."'
+    echo '{"protocol":1,"answer":{"lives":['"$lives"']}}' ;;
+  "--link-answer box.removed") echo '{"protocol":1,"answer":{"stays":["The key v1 had may still work."]}}' ;;
+esac"#;
 
 struct World {
     _temp: TempDir,
@@ -55,20 +72,26 @@ impl World {
         let listed = providers
             .iter()
             .map(|p| format!(r#"{{"name":"{p}","installed":true,"answers":["box.machine"]}}"#))
+            .chain([
+                r#"{"name":"holder","installed":true,"answers":["box.held","box.removed"]}"#.into(),
+            ])
             .collect::<Vec<_>>()
             .join(",");
         for p in providers {
             script(&bin.join(format!("lnk-{p}")), PROVIDER);
         }
+        script(&bin.join("lnk-holder"), HOLDER);
         script(
             &bin.join("lnk"),
             &format!(
                 r#"case "$*" in
   "module list --json") echo '[{listed}]' ;;
   box\ *) shift; exec '{lnk_box}' "$@" ;;
+  "sandbox describe") exec '{lnk_sandbox}' describe ;;
   *) echo "lnk: no $*" >&2; exit 1 ;;
 esac"#,
                 lnk_box = env!("CARGO_BIN_EXE_lnk-box"),
+                lnk_sandbox = link_test_kit::programs().join("lnk-sandbox").display(),
             ),
         );
         World {
@@ -137,6 +160,51 @@ fn the_module_answering_the_question_is_asked_and_its_policy_kept() {
     );
     assert!(world.asked().contains("policy"), "{}", world.asked());
     assert!(!world.home.join("Link/Boxes/h1").exists());
+}
+
+/// A VM box holding what lives only there isn't deleted, `--yes` or not:
+/// its provider is never asked to remove it. Once nothing lives there it
+/// is, and what a module couldn't take back is said.
+#[test]
+fn a_vm_box_an_agent_lives_on_is_not_deleted() {
+    let world = World::new("held", &["vmfake"]);
+    std::fs::write(world.home.join("vm-box"), "").unwrap();
+    std::fs::write(world.home.join("lives"), "").unwrap();
+    let refused = world.run(&["box", "delete", "v1", "--yes"]);
+    let said = text(&refused);
+    assert!(!refused.status.success(), "{said}");
+    assert!(said.contains("Your agent main lives on v1"), "{said}");
+    assert!(!world.asked().contains("remove"), "{}", world.asked());
+    let held = std::fs::read_to_string(world.home.join("held.log")).unwrap();
+    assert!(held.contains("b0x1a2w3s4b5"), "{held}");
+    std::fs::remove_file(world.home.join("lives")).unwrap();
+    let deleted = world.run(&["box", "delete", "v1", "--yes"]);
+    let said = text(&deleted);
+    assert!(deleted.status.success(), "{said}");
+    assert!(world.asked().contains("remove"), "{}", world.asked());
+    assert!(said.contains("The key v1 had may still work"), "{said}");
+}
+
+/// The refusal's last word deletes a VM box here by its ID, saying what
+/// lived there.
+#[test]
+fn a_vm_box_is_deleted_by_its_id_whatever_lives_there() {
+    let world = World::new("by-id", &["vmfake"]);
+    std::fs::write(world.home.join("vm-box"), "").unwrap();
+    std::fs::write(world.home.join("lives"), "").unwrap();
+    let refused = text(&world.run(&["box", "delete", "v1", "--yes"]));
+    let named = "box delete --id box-b0x1a2w3s4b5 --cloud here --zone here";
+    assert!(refused.contains(named), "{refused}");
+    let mut by_id: Vec<&str> = named.split(' ').collect();
+    by_id.push("--yes");
+    let deleted = world.run(&by_id);
+    let said = text(&deleted);
+    assert!(deleted.status.success(), "{said}");
+    assert!(said.contains("Your agent main lives on v1"), "{said}");
+    assert!(world.asked().contains("remove"), "{}", world.asked());
+    let again = world.run(&by_id);
+    assert!(again.status.success(), "{}", text(&again));
+    assert!(text(&again).contains("No box on this computer has the ID"));
 }
 
 /// Two modules answering the question are refused, rather than either

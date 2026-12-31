@@ -4,8 +4,8 @@
 
 use link_agent::settings::{self, Settings, ids};
 use link_format::{
-    Count, Done, Fields, Foreign, Money, Name, Out, Path, Phrase, Report, Section, Size, Value,
-    phrase,
+    Address, Count, Detail, Done, Fields, Foreign, Money, Name, Out, Path, Phrase, Report, Section,
+    Size, Value, phrase,
 };
 
 use crate::status;
@@ -50,23 +50,35 @@ pub(crate) fn show(
 fn grants(mut fields: Fields, agent: &Settings) -> Fields {
     let sandbox = link_agent::sandbox_file::of(&agent.name);
     let mut kinds: Vec<(Phrase, Vec<Value>)> = Vec::new();
+    // Each thing by its kind, so an issue stands in for a folder or a host
+    // whatever it's called.
     for item in sandbox
         .spec
         .on(link_sandbox_contract::spec::Os::here())
         .unwrap_or_default()
         .items()
     {
-        let shown = link_sandbox_client::flags::shown(&item);
-        let (flag, value) = shown.split_once(' ').unwrap_or((&shown, ""));
-        let label = match flag {
+        let words = link_spec::flags_of(&item).unwrap_or_default();
+        let (Some(flag), value) = (words.first(), words.get(1)) else {
+            continue;
+        };
+        // Each team's folders are said below.
+        if flag.starts_with("--teams.") {
+            continue;
+        }
+        let label = match flag.as_str() {
             "--files.write" => Phrase::from("Writes"),
             "--files.read" => Phrase::from("Reads"),
             "--internet.hosts" => Phrase::from("Internet"),
             "--commands.allow" => Phrase::from("Commands"),
             other => phrase!("{}", Foreign::new(other)),
         };
-        let value = value.trim_matches('\'');
-        let value = Value::from(Foreign::new(if value.is_empty() { "yes" } else { value }));
+        let value = match value {
+            None => Value::from("yes"),
+            Some(path) if flag.starts_with("--files.") => Path::new(path).into(),
+            Some(host) if flag == "--internet.hosts" => Address::new(host).into(),
+            Some(value) => Foreign::new(value).into(),
+        };
         match kinds.iter_mut().find(|(kind, _)| *kind == label) {
             Some((_, values)) => values.push(value),
             None => kinds.push((label, vec![value])),
@@ -80,29 +92,22 @@ fn grants(mut fields: Fields, agent: &Settings) -> Fields {
     }
     for (team, folders) in &sandbox.spec.teams {
         let names = |names: &[String]| {
-            names
-                .iter()
-                .map(|n| match n.as_str() {
-                    link_harness_contract::harness::WHOLE => "all".to_string(),
-                    n => format!("{n}/"),
-                })
-                .collect::<Vec<_>>()
-                .join(", ")
+            let name = |name: &String| match name.as_str() {
+                link_harness_contract::harness::WHOLE => Value::from("all"),
+                name => Detail::new("folder", name).into(),
+            };
+            Value::List(names.iter().map(name).collect())
         };
-        let mut reach = Vec::new();
+        let team = Name::new("team", team);
+        if folders.write.is_empty() && folders.read.is_empty() {
+            fields = fields.row(phrase!("Team {}", &team), "reaches none");
+        }
         if !folders.write.is_empty() {
-            reach.push(format!("writes {}", names(&folders.write)));
+            fields = fields.row(phrase!("Team {} writes", &team), names(&folders.write));
         }
         if !folders.read.is_empty() {
-            reach.push(format!("reads {}", names(&folders.read)));
+            fields = fields.row(phrase!("Team {} reads", &team), names(&folders.read));
         }
-        if reach.is_empty() {
-            reach.push("reaches none".into());
-        }
-        fields = fields.row(
-            phrase!("Team {}", Name::new("team", team)),
-            Foreign::new(&reach.join(", ")),
-        );
     }
     fields
 }
@@ -126,7 +131,13 @@ fn who(agent: &Settings) -> Fields {
             "Runs as",
             or_none(agent.service.as_deref().map(|s| ids::SERVICES.written(s))),
         )
-        .row("Owner", or_none(agent.owner.clone()))
+        .row(
+            "Owner",
+            match &agent.owner {
+                Some(owner) => Value::from(Detail::new("owner", owner)),
+                None => Value::from("none yet"),
+            },
+        )
         .row(
             "Teams",
             match teams.is_empty() {
@@ -185,7 +196,7 @@ fn skills(agent: &Settings) -> Value {
     let names: Vec<Value> = link_agent::skills::list(&agent.folder().agent)
         .unwrap_or_default()
         .into_iter()
-        .map(|skill| Value::from(Foreign::new(&skill.name)))
+        .map(|skill| Value::from(Detail::new("skill", skill.name)))
         .collect();
     match names.is_empty() {
         true => Value::from("none yet"),
@@ -193,20 +204,72 @@ fn skills(agent: &Settings) -> Value {
     }
 }
 
-/// Its memory's engine and how many notes it keeps.
+/// Its memory's engine and how many notes it keeps: its own of what it
+/// was told, and those in Home's `memory/`, which its memory reads; and
+/// how much can be searched by meaning, until all can.
 fn memory(agent: &Settings) -> Fields {
-    let notes = link_agent::identity::remembered(&agent.folder().agent)
-        .map(|notes| notes.into_iter().filter(|note| !note.deleted).count())
-        .unwrap_or_default();
-    Fields::new()
+    let folder = agent.folder();
+    let notes = link_agent::identity::remembered(&folder.agent).and_then(|notes| {
+        let own = notes.into_iter().filter(|note| !note.deleted).count();
+        Ok(own + notes_in(&folder.home)?)
+    });
+    let notes = match notes {
+        Ok(notes) => Value::from(notes),
+        Err(err) => Value::from(Foreign::new(&format!("not read: {err:#}"))),
+    };
+    let fields = Fields::new()
         .row(
             "Engine",
             match &agent.memory {
-                Some(engine) => Value::from(Foreign::new(engine)),
+                Some(engine) => Value::from(Name::new("engine", engine)),
                 None => Value::from("off"),
             },
         )
-        .row("Notes", Value::from(notes))
+        .row("Notes", notes);
+    let said = match crate::memory::reading(agent) {
+        Ok(None) => return fields,
+        Ok(Some(progress)) => match crate::memory::unread_said(agent, &progress) {
+            Ok(said) => Value::from(said),
+            Err(err) => Value::from(Foreign::new(&format!("not known: {}", err.headline))),
+        },
+        Err(err) => Value::from(Foreign::new(&format!("not known: {err:#}"))),
+    };
+    fields.row("Search by meaning", said)
+}
+
+/// How many files `home`'s `memory/` holds, in any folder of it: none it
+/// hides, and no link followed.
+fn notes_in(home: &std::path::Path) -> std::io::Result<usize> {
+    use link_files::nofollow::{Dir, Kind};
+    fn count(dir: &Dir) -> std::io::Result<usize> {
+        let mut found = 0;
+        for name in dir.names()? {
+            if name.as_encoded_bytes().starts_with(b".") {
+                continue;
+            }
+            found += match dir.stat(&name) {
+                Ok(stat) if stat.kind == Kind::File => 1,
+                Ok(stat) if stat.kind == Kind::Folder => match dir.folder(&name) {
+                    Ok(inner) => count(&inner)?,
+                    Err(err) => gone(err)?,
+                },
+                Ok(_) => 0,
+                Err(err) => gone(err)?,
+            };
+        }
+        Ok(found)
+    }
+    /// Gone since it was listed, it holds none.
+    fn gone(err: std::io::Error) -> std::io::Result<usize> {
+        match err.kind() {
+            std::io::ErrorKind::NotFound => Ok(0),
+            _ => Err(err),
+        }
+    }
+    match Dir::open(&home.join(link_store_contract::storage::Collection::Memory.name())) {
+        Ok(dir) => count(&dir),
+        Err(err) => gone(err),
+    }
 }
 
 /// Where each of its things is kept on this machine.
@@ -224,4 +287,23 @@ fn places(agent: &Settings) -> Fields {
         )
         .row("Harness home", Path::new(agent.box_of(harness)))
         .row("Log", Path::new(agent.log_path(harness)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The notes in `memory/` count, whatever folder they're in: an agent
+    /// that keeps four never says it has none.
+    #[test]
+    fn the_notes_in_memory_are_counted() {
+        let home = link_test_kit::TempDir::new("notes-counted");
+        assert_eq!(notes_in(&home).unwrap(), 0);
+        std::fs::create_dir_all(home.join("memory/trips")).unwrap();
+        for name in ["a.md", "b.md", "trips/oslo.md", ".hidden"] {
+            std::fs::write(home.join("memory").join(name), "A note.\n").unwrap();
+        }
+        std::os::unix::fs::symlink(home.join("memory"), home.join("memory/loop")).unwrap();
+        assert_eq!(notes_in(&home).unwrap(), 3);
+    }
 }

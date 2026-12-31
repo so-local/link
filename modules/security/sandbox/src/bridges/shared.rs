@@ -122,7 +122,7 @@ fn machine_secret(dir: &Path) -> anyhow::Result<link_secretive::OpaqueSecret> {
     link_files::write_private(&mine, kept.expose().as_bytes())
         .within(format!("writing {}", mine.display()))?;
     let linked = std::fs::hard_link(&mine, &file);
-    let _ = std::fs::remove_file(&mine);
+    link_format::aside_unless_missing(&mine, std::fs::remove_file(&mine));
     match linked {
         Ok(()) => Ok(made),
         Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -136,13 +136,33 @@ fn machine_secret(dir: &Path) -> anyhow::Result<link_secretive::OpaqueSecret> {
 /// program, `sandbox mcp-shared <name>`, apart from the proxy that
 /// started it, so it outlives it and isn't any agent's: in a unit of its
 /// own where systemd runs Link's services (else stopping the agent that
-/// started it would stop every agent's), else in a process group of its
-/// own.
+/// started it would stop every agent's), else apart from it
+/// ([`link_service::apart`]). It says first whose it is: agent `caller`'s,
+/// with which the hub ends, or none's.
+pub async fn connect(
+    runtime: &Path,
+    dir: &Path,
+    tool: &Tool,
+    network: &OwnerNetwork,
+    caller: Option<&str>,
+) -> anyhow::Result<tokio::net::UnixStream> {
+    use tokio::io::AsyncWriteExt;
+    let mut stream = reached(runtime, dir, tool, network).await?;
+    let named =
+        serde_json::json!({"jsonrpc": "2.0", "method": hub::CALLER, "params": {"id": caller}});
+    stream
+        .write_all(format!("{named}\n").as_bytes())
+        .await
+        .within(format!("telling tool {}'s hub whose it is", tool.name))?;
+    Ok(stream)
+}
+
+/// [`connect`]'s connection, before it says whose it is.
 #[expect(
     clippy::disallowed_methods,
     reason = "retries while the shared bridge starts"
 )]
-pub async fn connect(
+async fn reached(
     runtime: &Path,
     dir: &Path,
     tool: &Tool,
@@ -163,7 +183,7 @@ pub async fn connect(
     if let Ok(stream) = tokio::net::UnixStream::connect(&socket).await {
         return Ok(stream);
     }
-    let exe = std::env::current_exe().within("finding lnk-sandbox")?;
+    let exe = link_secretive::process::program().within("finding lnk-sandbox")?;
     // Its own log, beside its socket: it outlives the proxy whose output
     // it would otherwise hold.
     let log_path = socket.with_extension("log");
@@ -191,12 +211,8 @@ pub async fn connect(
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(log);
-        std::os::unix::process::CommandExt::process_group(&mut hub, 0);
-        let mut hub = hub
-            .spawn()
+        link_service::apart::start(&mut hub)
             .within(format!("starting tool {}'s hub", tool.name))?;
-        // Waited for when it stops, so it's never left a zombie of the proxy.
-        std::thread::spawn(move || hub.wait());
     }
     let started = Instant::now();
     loop {
@@ -246,14 +262,31 @@ fn in_unit(
             .map(|(name, value)| format!("--setenv={name}={value}")),
     )
     .arg(format!("--setenv={carried}={decided}"));
-    run.arg("--")
+    match run
+        .arg("--")
         .arg(exe)
         .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+        .output()
+    {
+        Ok(output) if output.status.success() => true,
+        Ok(output) => {
+            link_format::aside_failed(
+                "run the tool as a user service",
+                &format!(
+                    "systemd-run ended with {}: {}",
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr).trim()
+                ),
+            );
+            false
+        }
+        Err(err) => {
+            link_format::aside_failed("run the tool as a user service", &err);
+            false
+        }
+    }
 }
 
 /// Keeps `log` as `<log>.1` when it's past `max`, letting the one kept
@@ -262,7 +295,7 @@ fn rotate(log: &Path, max: u64) {
     if std::fs::symlink_metadata(log).is_ok_and(|m| m.len() > max) {
         let mut kept = log.as_os_str().to_owned();
         kept.push(".1");
-        let _ = std::fs::rename(log, kept);
+        link_format::Reported::reported(std::fs::rename(log, kept), "move a file");
     }
 }
 
@@ -320,6 +353,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let (one, two) = (root.join("one"), root.join("two"));
         let mut tool = Tool {
+            accepted: Vec::new(),
+            id: "t1t2t3t4t5t6".into(),
             name: "gh".into(),
             argv: vec!["gh-mcp".into()],
             env: [(
@@ -369,6 +404,7 @@ mod tests {
 
         // Another name is another tool, though it runs the same.
         let renamed = Tool {
+            id: "t1t2t3t4t5t6".into(),
             name: "gh-work".into(),
             ..tool.duplicate()
         };
@@ -376,6 +412,7 @@ mod tests {
         // Its socket fits macOS's runtime folder, whatever the tool's name.
         let mac = Path::new("/var/folders/jk/97dv7hyd3q59zhf1lb3t9tx40000gn/T/lnk-runtime-501");
         let long = Tool {
+            id: "t1t2t3t4t5t6".into(),
             name: "browser-spgjgu2icnyb".into(),
             ..tool.duplicate()
         };
@@ -431,6 +468,8 @@ mod tests {
         );
         let settings = link_test_kit::TempDir::new("tool-socket");
         let tool = Tool {
+            accepted: Vec::new(),
+            id: "t1t2t3t4t5t6".into(),
             name: longest,
             argv: vec!["server".into()],
             env: Default::default(),

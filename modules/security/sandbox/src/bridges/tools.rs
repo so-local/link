@@ -17,13 +17,24 @@
 //! `destructiveHint`) is shown when it asks, and never skips asking: the
 //! server sets it itself.
 
+mod calls;
+mod fenced;
 mod gating;
+mod handing;
+mod left;
 mod metadata;
 #[cfg(test)]
 mod metadata_tests;
 pub mod namespace;
+pub mod renewing;
+mod reply;
+pub mod room;
 mod route;
 mod session;
+mod standing;
+mod stopping;
+mod word;
+pub mod writable;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -31,12 +42,14 @@ use std::time::Duration;
 
 use anyhow::ensure;
 use link_format::WithinExt;
+use link_sandbox_client::routes::{tool_file, tools_dir};
 use link_sandbox_contract::owner_network::OwnerNetwork;
 use link_secretive::Duplicate;
 use serde::{Deserialize, Serialize};
 
 /// Who makes a namespace's calls (`lnk-sandbox mcp-namespace --by`).
 pub use crate::cli::SandboxMcpNamespaceArgsBy as By;
+pub(in crate::bridges) use left::Left;
 pub use route::{Tools, question, serve, unanswered};
 pub use session::{Session, calls};
 
@@ -44,13 +57,29 @@ pub use session::{Session, calls};
 /// session it serves, set by the bridge after the tool's own environment,
 /// so a namespace asks and pauses as its caller.
 pub const CALLER: &str = "LNK_SANDBOX_CALLER";
+/// The variable naming whose that sandbox's calls are, by the ID they're
+/// proved as: a namespace, whose calls ask you in it, checks what they may
+/// reach again once you've answered.
+pub const CALLER_ID: &str = "LNK_SANDBOX_CALLER_ID";
+
+/// The variable naming which of that agent's starts its calls were proved as
+/// ([`link_interactions::turns::name_of_start`]): a namespace holding its
+/// calls to their turns needs it.
+pub const CALLER_START: &str = "LNK_SANDBOX_CALLER_START";
+
+/// The variable a tool's server is started with naming the tool, set
+/// after the tool's own environment, so a server at a URL
+/// ([`crate::bridges::remote`]) says which tool failed without its URL.
+pub const TOOL: &str = "LNK_SANDBOX_TOOL";
 
 /// The largest message passed on, each way.
 const MAX_MESSAGE: usize = link_sandbox_client::routes::TOOL_MESSAGE_MAX;
 
 /// How long a server may take to start and answer `initialize` (`npx`
-/// may download it first).
-const START_TIMEOUT: Duration = Duration::from_secs(120);
+/// may download it first, on a slow network).
+const START_TIMEOUT: Duration = Duration::from_secs(600);
+/// How long one that has started may take to list its calls.
+const LIST_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The environment a tool is added with, and so runs with: what finds
 /// its programs and your logins, never the rest of your shell's.
@@ -69,14 +98,12 @@ const KEPT: &[&str] = &[
     "DBUS_SESSION_BUS_ADDRESS",
 ];
 
-/// Whether a tool's calls ask you.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Ask {
-    #[default]
-    All,
-    None,
+/// Whether variable `name` is one every tool is added with.
+fn kept(name: &str) -> bool {
+    KEPT.contains(&name) || name.starts_with("LC_")
 }
+
+pub use link_sandbox_contract::Ask;
 
 /// A tool: an MCP server that runs outside, over stdio. Its file,
 /// `tools/<name>.json`, names its schema; one with any other field (a
@@ -85,6 +112,13 @@ pub enum Ask {
 #[derive(Duplicate, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Tool {
+    /// Folders an agent writes that you let this command run from, asked
+    /// once as it was added ([`writable`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accepted: Vec<std::path::PathBuf>,
+    /// Its own for as long as it's defined: kept when it's added again,
+    /// new once it was removed ([`save`]).
+    pub id: String,
     pub name: String,
     /// The server's command, run in `/` ([`server`]): none of it written
     /// as a path from where it was added ([`from_here`]).
@@ -134,6 +168,21 @@ impl Tool {
         ask: Ask,
         allow: Vec<String>,
     ) -> anyhow::Result<Self> {
+        Self::here_lent(name, argv, extra, ask, allow, &mut |variable| {
+            anyhow::bail!("${variable} isn't set here")
+        })
+    }
+
+    /// [`Tool::here`], `lend` giving the value of a name alone that isn't
+    /// set here.
+    pub fn here_lent(
+        name: &str,
+        argv: Vec<String>,
+        extra: &[String],
+        ask: Ask,
+        allow: Vec<String>,
+        lend: &mut dyn FnMut(&str) -> anyhow::Result<link_secretive::Secret>,
+    ) -> anyhow::Result<Self> {
         link_sandbox_client::routes::check_tool_name(name)?;
         ensure!(
             !argv.is_empty(),
@@ -143,7 +192,7 @@ impl Tool {
             check_call(call)?;
         }
         let mut env: BTreeMap<String, link_secretive::Secret> =
-            link_secretive::process::variables(|k| KEPT.contains(&k) || k.starts_with("LC_"))
+            link_secretive::process::variables(kept)
                 .map(|(k, v)| (k, v.into()))
                 .collect();
         for pair in extra {
@@ -153,15 +202,18 @@ impl Tool {
                 // read from here.
                 Some((k, _)) if link_secretive::process::names_a_secret(k) => anyhow::bail!(
                     "--env {k}=… puts a secret on the command line, where other users of \
-                     this machine can see it: export {k}, then give --env {k}"
+                     this machine can see it: export {k} (or keep it with lnk secret create \
+                     {k}), then give --env {k}"
                 ),
                 Some((k, v)) => (k.to_string(), v.to_string().into()),
                 // A name alone: its value here, or handed to this program
                 // (a key `lnk` was given for the tool).
                 None => (
                     pair.clone(),
-                    link_secretive::Secret::from_env(pair)
-                        .within(format!("${pair} isn't set here"))?,
+                    match link_secretive::Secret::from_env(pair) {
+                        Some(value) => value,
+                        None => lend(pair)?,
+                    },
                 ),
             };
             ensure!(
@@ -177,6 +229,8 @@ impl Tool {
             );
         }
         Ok(Self {
+            accepted: Vec::new(),
+            id: link_id::candidate()?,
             name: name.into(),
             argv,
             env,
@@ -186,6 +240,25 @@ impl Tool {
             ask_if_hint: None,
             shared: false,
         })
+    }
+
+    /// The variables it was given beyond those every tool is ([`KEPT`]),
+    /// by name: a value may be a secret.
+    pub fn given(&self) -> Vec<&str> {
+        let names = self.env.keys().map(String::as_str);
+        names.filter(|name| !kept(name)).collect()
+    }
+
+    /// Whether the variables every tool is added with ([`KEPT`]) are as
+    /// they are here now, so adding it again would change none of them.
+    pub fn is_current(&self) -> bool {
+        let mut held = self.env.iter().filter(|(name, _)| kept(name));
+        let here: BTreeMap<String, link_secretive::Secret> =
+            link_secretive::process::variables(kept)
+                .map(|(name, value)| (name, value.into()))
+                .collect();
+        held.clone().count() == here.len()
+            && held.all(|(name, value)| here.get(name) == Some(value))
     }
 
     /// It, its calls also asking by the boolean arguments `ask_if` names
@@ -233,6 +306,9 @@ impl Tool {
                 self.name
             );
         }
+        if matches!(self.ask, Ask::Others | Ask::Owners) {
+            return "ask for it in a chat of your own with the agent, where you can answer".into();
+        }
         if let Some(hint) = &self.ask_if_hint {
             return hint.clone();
         }
@@ -245,9 +321,14 @@ impl Tool {
         format!("{call} asks by {argument} even when --add names it: given false, it doesn't ask")
     }
 
+    /// Whether it was added with call `call` let through.
+    fn lets(&self, call: &str) -> bool {
+        self.allow.iter().any(|a| a == call)
+    }
+
     /// Whether call `call` asks you first, whatever its arguments.
     pub fn asks(&self, call: &str) -> bool {
-        self.ask == Ask::All && !self.allow.iter().any(|a| a == call)
+        self.ask == Ask::All && !self.lets(call)
     }
 
     /// Whether call `call`, with `arguments`, asks you first: as
@@ -255,14 +336,22 @@ impl Tool {
     /// given false, even for a call `allow` lets through. `--ask none`
     /// asks nothing.
     pub fn asks_given(&self, call: &str, arguments: &serde_json::Value) -> bool {
-        self.asks_given_by(call, arguments, By::Model)
+        self.asks_given_by(call, arguments, By::Model, false)
     }
 
     /// [`Tool::asks_given`], for a call `by` makes: one the owner makes
     /// from their own command line skips each argument's ask, never a
-    /// whole call's.
-    pub fn asks_given_by(&self, call: &str, arguments: &serde_json::Value, by: By) -> bool {
+    /// whole call's. `others`: it's one its tool asks about for whose it may
+    /// be ([`Ask::Others`]).
+    pub fn asks_given_by(
+        &self,
+        call: &str,
+        arguments: &serde_json::Value,
+        by: By,
+        others: bool,
+    ) -> bool {
         self.asks(call)
+            || (others && !self.lets(call))
             || (by == By::Model
                 && self.ask == Ask::All
                 && self.ask_if.iter().any(|each| {
@@ -296,10 +385,6 @@ fn check_call(call: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn tools_dir(dir: &Path) -> PathBuf {
-    dir.join("tools")
-}
-
 /// `tool`'s server, as it's started (by a session or its hub): its
 /// command, in `/`, a folder no sandbox writes, so nothing a sandbox
 /// left where it was added is loaded as its own, with its environment
@@ -308,6 +393,8 @@ fn tools_dir(dir: &Path) -> PathBuf {
 /// opens a sandbox of its own, leaves through the owner's proxy as
 /// everything outside does, the one the owner has now.
 pub fn server(tool: &Tool, network: &OwnerNetwork) -> std::process::Command {
+    // Here, where a session's server and a shared one's both start.
+    writable::warn(tool);
     let mut command = link_secretive::process::command(&tool.argv[0]);
     command
         .args(&tool.argv[1..])
@@ -319,22 +406,46 @@ pub fn server(tool: &Tool, network: &OwnerNetwork) -> std::process::Command {
     for (name, value) in &tool.env {
         link_secretive::process::give(&mut command, name, value);
     }
+    command.env(TOOL, &tool.name);
     command
 }
 
-fn tool_file(dir: &Path, name: &str) -> PathBuf {
-    tools_dir(dir).join(format!("{name}.json"))
+/// Why `tool`'s server didn't start, as a sandbox is told it: the tool's
+/// name and what failed. The log beside it names the program too, for its
+/// owner, and neither says the rest of its command, whose arguments may
+/// hold a key.
+pub fn unstarted(tool: &Tool, err: std::io::Error) -> anyhow::Error {
+    link_sandbox_route::bridge::note(&format!(
+        "tool {} didn't start: its program, {}: {err}",
+        tool.name, tool.argv[0]
+    ));
+    anyhow::Error::new(err).context(format!("starting tool {}", tool.name))
 }
 
 /// Saves `tool` in `dir` (Link's `sandbox/`), in place of any of its
-/// name; whether one was there.
+/// name, whose ID it keeps; whether one was there.
 pub fn save(dir: &Path, tool: &Tool) -> anyhow::Result<bool> {
     let _policy = policy_fence(dir)?;
     link_sandbox_client::routes::check_tool_name(&tool.name)?;
     link_files::create_private_dir(&tools_dir(dir))?;
     let path = tool_file(dir, &tool.name);
     let existed = path.exists();
-    link_files::write_private(&path, &link_files::saved::print_json(tool)?)?;
+    let mut tool = link_secretive::Duplicate::duplicate(tool);
+    // One that can't be read is another's for all anyone knows: adding it
+    // again is what mends it, under an ID of its own.
+    if existed {
+        match load(dir, &tool.name) {
+            Ok(old) => tool.id = old.id,
+            Err(err) => link_format::aside_failed(
+                &format!(
+                    "read tool {}'s last definition, so it's a new tool",
+                    tool.name
+                ),
+                &format!("{err:#}"),
+            ),
+        }
+    }
+    link_files::write_private(&path, &link_files::saved::print_json(&tool)?)?;
     Ok(existed)
 }
 
@@ -358,6 +469,37 @@ pub fn load(dir: &Path, name: &str) -> anyhow::Result<Tool> {
     Ok(tool)
 }
 
+/// Tool `name` in `dir`, or none where there's none by that name.
+pub fn defined(dir: &Path, name: &str) -> anyhow::Result<Option<Tool>> {
+    match tool_file(dir, name).try_exists()? {
+        true => load(dir, name).map(Some),
+        false => Ok(None),
+    }
+}
+
+/// Tool `name` in `dir`, if it's the one a sandbox was given as it
+/// started, by its `id` then.
+fn given(dir: &Path, name: &str, id: Option<&String>) -> anyhow::Result<Tool> {
+    let tool = load(dir, name)?;
+    ensure!(
+        id == Some(&tool.id),
+        "tool {name} was added since this sandbox started, so it isn't the one it was given: \
+         start the sandbox again"
+    );
+    Ok(tool)
+}
+
+/// Whether tool `name` in `dir` is still the one with this `id`, or with
+/// none known is there at all. One that can't be read may be: the next
+/// call to it says why it can't.
+pub(crate) fn is_still(dir: &Path, name: &str, id: Option<&String>) -> bool {
+    match defined(dir, name) {
+        Ok(Some(tool)) => id.is_none_or(|id| *id == tool.id),
+        Ok(None) => false,
+        Err(_) => true, // said by its next call
+    }
+}
+
 /// Every tool in `dir`, by name.
 pub fn list(dir: &Path) -> Vec<Tool> {
     let Ok(entries) = std::fs::read_dir(tools_dir(dir)) else {
@@ -378,6 +520,11 @@ pub fn list(dir: &Path) -> Vec<Tool> {
 pub fn remove(dir: &Path, name: &str) -> anyhow::Result<bool> {
     let _policy = policy_fence(dir)?;
     link_sandbox_client::routes::check_tool_name(name)?;
+    // Link's copy of its script, where it has one.
+    match std::fs::remove_dir_all(writable::copies(dir, name)) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err.into()),
+        _ => {}
+    }
     match std::fs::remove_file(tool_file(dir, name)) {
         Ok(()) => Ok(true),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -385,9 +532,45 @@ pub fn remove(dir: &Path, name: &str) -> anyhow::Result<bool> {
     }
 }
 
+/// Where it's kept that a removed tool `name` may still be granted, till
+/// its grants are taken back. A grant that names a tool never here has
+/// none: it came with its agent, as an import's does.
+fn left_file(dir: &Path, name: &str) -> PathBuf {
+    tools_dir(dir).join(format!("{name}.left"))
+}
+
+/// Keeps whether tool `name`'s grants are `left`, some not taken back.
+pub fn keep_left(dir: &Path, name: &str, left: bool) -> anyhow::Result<()> {
+    link_sandbox_client::routes::check_tool_name(name)?;
+    let file = left_file(dir, name);
+    if left {
+        link_files::create_private_dir(&tools_dir(dir))?;
+        return Ok(link_files::write_private(&file, b"")?);
+    }
+    match std::fs::remove_file(&file) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err.into()),
+        _ => Ok(()),
+    }
+}
+
+/// Whether adding `name` adds another tool than the one its grants may
+/// have been for: one removed with some left, or one that can't be read.
+pub fn is_another(dir: &Path, name: &str) -> anyhow::Result<bool> {
+    match defined(dir, name) {
+        Ok(Some(_)) => Ok(false),
+        Ok(None) => Ok(left_file(dir, name).try_exists()?),
+        Err(_) => Ok(true), // said as it's added
+    }
+}
+
 const POLICY_FENCE: &str = "tool-policy";
-pub(super) fn policy_fence(dir: &Path) -> anyhow::Result<std::fs::File> {
+/// The lock on `dir`'s tools and their rules, for whoever changes one.
+fn policy_fence(dir: &Path) -> anyhow::Result<std::fs::File> {
     link_files::lock_of(&dir.join(POLICY_FENCE))
+}
+/// It, shared by the calls that go by them, or none while one changes.
+fn try_policy_shared(dir: &Path) -> anyhow::Result<Option<std::fs::File>> {
+    link_files::try_share_lock_of(&dir.join(POLICY_FENCE))
 }
 
 #[cfg(test)]
@@ -397,6 +580,8 @@ mod tests {
     #[test]
     fn a_call_asks_unless_allowed_by_name_or_none_ask() {
         let mut tool = Tool {
+            accepted: Vec::new(),
+            id: "t1t2t3t4t5t6".into(),
             name: "gh".into(),
             argv: vec!["gh-mcp".into()],
             env: Default::default(),
@@ -436,9 +621,9 @@ mod tests {
         assert!(!tool.asks_given("task", &json!({"recurring": true})));
         // The owner's own call skips the argument's ask, never a whole
         // call's.
-        assert!(!tool.asks_given_by("schedule", &json!({"recurring": true}), By::Owner));
-        assert!(tool.asks_given_by("cancel", &json!({}), By::Owner));
-        assert!(tool.asks_given_by("schedule", &json!({"recurring": true}), By::Model));
+        assert!(!tool.asks_given_by("schedule", &json!({"recurring": true}), By::Owner, false));
+        assert!(tool.asks_given_by("cancel", &json!({}), By::Owner, false));
+        assert!(tool.asks_given_by("schedule", &json!({"recurring": true}), By::Model, false));
         tool.ask = Ask::None;
         assert!(!tool.asks_given("schedule", &json!({})));
         for bad in [
@@ -541,13 +726,13 @@ mod tests {
             "DB_PASSWORD",
             "notes_token",
         ] {
-            let pair = format!("{name}=qa-value-on-the-line");
+            let pair = format!("{name}=test-value-on-the-line");
             let refused =
                 Tool::here("notes", vec!["x".into()], &[pair], Ask::All, vec![]).expect_err(name);
             let said = format!("{refused:#}");
             assert!(said.contains(&format!("--env {name}")), "{name}: {said}");
             assert!(said.contains("export"), "{name}: {said}");
-            assert!(!said.contains("qa-value-on-the-line"), "{name}: {said}");
+            assert!(!said.contains("test-value-on-the-line"), "{name}: {said}");
         }
         for pair in [
             "AWS_PROFILE=work",
@@ -632,6 +817,16 @@ mod tests {
             profile.env.get("AWS_PROFILE").map(|v| v.expose().clone()),
             Some("work".into())
         );
+        // As this machine has them, until one is changed or gone.
+        assert!(profile.is_current());
+        for change in [Some("/another"), None] {
+            let mut stale = profile.duplicate();
+            match change {
+                Some(value) => stale.env.insert("PATH".into(), value.to_string().into()),
+                None => stale.env.remove("PATH"),
+            };
+            assert!(!stale.is_current(), "{change:?}");
+        }
         // A name alone: its value here.
         let path = Tool::here("gh", vec!["x".into()], &["PATH".into()], Ask::All, vec![]).unwrap();
         assert_eq!(

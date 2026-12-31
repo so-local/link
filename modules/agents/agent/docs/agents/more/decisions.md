@@ -79,7 +79,8 @@ port. The proxy is the sandbox module's.
 #### Is an agent behind its proxy on your own computer too?
 
 Yes, whenever it has `[internet]` and the sandbox is on, not only on a
-box or with an exit. The network as it is, with no proxy, opens every
+box or with an exit. The network as it is, its proxy beside it rather
+than behind it, opens every
 localhost port and X11's sockets on Linux, and localhost through
 `::ffff:127.0.0.1` and the Mac's own address on macOS, which the proxy
 closes.
@@ -159,18 +160,24 @@ limit is `harness_waits.toml`'s, beside the code.
 
 #### Why do the scheduler and `run` take the conversation from the harness?
 
-Because nothing else knows it. Which conversation a call is made in, and
-its hops, come in the call's `_meta` (`link.local/thread`,
+Because nothing outside its sandbox knows it. Which conversation a call
+is made in, and its hops, come in the call's `_meta` (`link.local/thread`,
 `link.local/hops`), which the harness writes. The sandbox's tool proxy
 forwards a call as it comes, and its secret is one per sandbox, not per
 conversation, so it has nothing to check them against.
+
+##### Harnesses that don't write `_meta`
+
+Claude Code, Codex and DeepSeek are given each conversation's tools at
+addresses of its own on [Link's hub](../../../../harnesses/portability/hub/docs/agents/harnesses/more/protocol/hub/tools.md),
+which writes `_meta` from the message it's having answered.
 
 ##### What that trusts
 
 Link Harness writes `_meta` itself and runs nothing the model writes,
 and `run`'s commands reach no tool. A harness that runs what the model
-writes (a shell) could name another conversation, or reset its hops,
-bounded then by the caps a day alone. A source the proxy could trust, a
+writes (a shell) could call a tool past the hub, and name another
+conversation, or reset its hops, bounded then by the caps a day alone. A source the proxy could trust, a
 token per message the bridge makes and the proxy checks, would change
 the bridge, every adapter and the harness contract; [the trust is stated
 instead](../chat/security.md#messages-from-others).
@@ -392,10 +399,21 @@ is granted (it must) and every other team's (it must not).
 
 The agent owns one `sandbox` setting. `lnk agent start --no-sandbox`
 sets it to false, `--sandbox` turns it back on, and the setting persists
-across starts and appears in status. A harness reports whether it can
-run confined through its `needs` answer. A start that requires an
-explicit choice refuses until the person supplies `--no-sandbox`. The
+across starts and appears in status. No harness can ask for no sandbox,
+so the choice is the same for every harness. A harness that can't do
+something in the sandbox refuses it and says what works instead. The
 sandbox is enabled by default.
+
+#### Why Set Things Aside When the Sandbox Goes Off?
+
+An agent may change its own harness while a sandbox bounds what the
+change can do. With the sandbox off, the same change would run as you, so
+[all but its data is set aside](security.md#set-aside-at-the-switch)
+at the switch. A list of what's dangerous in another maker's program is
+never complete, so each adapter lists its data instead. Local Link keeps
+the rest rather than deletes it, because some of it may be yours. The switch does it, not every start, so what you put
+back stays. In a folder you chose, the files are yours and Git may track
+them, so Local Link asks.
 
 #### Who can turn the sandbox off?
 
@@ -403,8 +421,8 @@ You, or your script, from outside any sandbox, by name; never an agent.
 Running without one is reasonable on a machine you know, or in a test,
 so a script may, with `--no-sandbox`, the only way. `--yes` answers what
 a harness asks and never that, so a script that starts or restores an
-agent doesn't turn its sandbox off by running a harness that asks: no
-sandbox reads and writes all you can.
+agent never turns its sandbox off by accident: no sandbox reads and
+writes all you can.
 
 ##### Never an agent
 
@@ -484,7 +502,7 @@ or more than it said.
 
 ##### A specification
 
-A need is a sandbox's specification, as [`lnk sandbox run --spec`](../../../../../security/sandbox/docs/tooling/sandbox/guide.md#sandbox-guide) takes it, with
+A need is a sandbox's specification, as [`lnk sandbox run --spec`](../../../../../security/sandbox/docs/tooling/sandbox/README.md#sandbox) takes it, with
 no name, version or relative path, so it's shown and taken back as the
 flags `lnk agent permission add` takes.
 

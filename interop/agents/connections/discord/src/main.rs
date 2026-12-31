@@ -39,9 +39,16 @@ fn about() -> connection::About {
             secret_fields: vec!["bot_token".into()],
             hosts: vec!["discord.com".into(), "*.discord.gg".into()],
             disconnect_hint: "Your Discord bot stays yours: delete its application at https://discord.com/developers/applications.".into(),
+            identity: Some(
+                connection::Identity::parse(include_str!("identity.toml"))
+                    .expect("a checked identity.toml"),
+            ),
             ..Default::default()
         },
         rule: None,
+        send_file: Some(|bridge, chat, path| {
+            Box::pin(link_discord::bridge::send_file(bridge, chat, path))
+        }),
         send: Some(|bridge, chat, text| {
             Box::pin(link_discord::bridge::send(bridge, chat, text))
         }),

@@ -44,6 +44,13 @@ pub use refusals::{
     example_readers, omissions, required_refusals, scalar_choices, structural_types, type_refusals,
 };
 
+/// Whether `written`, a path as a spec writes it, is from the spec's
+/// folder: neither from home nor in full.
+pub(crate) fn from_folder(written: &Path) -> bool {
+    let text = written.to_string_lossy();
+    !written.is_absolute() && text != "~" && !text.starts_with("~/")
+}
+
 /// A path as a spec writes it, made absolute: `~/` is `home`, anything
 /// else relative is from `dir`, the spec's folder. `..` is refused, so a
 /// spec saved anywhere can't climb out of where it says.
@@ -62,7 +69,7 @@ pub fn path(written: &Path, dir: &Path, home: &Path) -> anyhow::Result<PathBuf> 
         home.to_path_buf()
     } else if let Some(rest) = text.strip_prefix("~/") {
         home.join(rest)
-    } else if written.is_absolute() {
+    } else if !from_folder(written) {
         written.to_path_buf()
     } else {
         dir.join(written)

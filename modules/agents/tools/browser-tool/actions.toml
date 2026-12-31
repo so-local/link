@@ -4,6 +4,7 @@ schema = 1
 serve = { description = "Serve the tool to a harness as an MCP server over stdio, until its input closes", effect = "insert" }
 open = { description = "Open a page, for a model calling the tool", effect = "insert" }
 read = { description = "Read the page, for a model calling the tool", effect = "find" }
+find = { description = "Find words on the page, for a model calling the tool", effect = "find" }
 click = { description = "Click a part of the page, for a model calling the tool", effect = "update" }
 type = { description = "Type into a field of the page, for a model calling the tool", effect = "update" }
 select = { description = "Choose an option of the page, for a model calling the tool", effect = "update" }
@@ -18,7 +19,7 @@ close = { description = "Close the conversation's page, for a model calling the 
 # What the program gives its tool calls at runtime: whose words a page's
 # are, said as the server says it.
 [tools]
-fills = ["authors"]
+fills = ["authors", "private"]
 
 [actions."browser-tool.browser-tool.install"]
 description = "Nothing to install: this program is the tool."
@@ -42,8 +43,11 @@ role = "plumbing"
 output = "served"
 
 [actions."browser-tool.browser-tool.serve".args]
+agent-write = { type = "array", items = { type = "string", x-link-path = true }, description = "A folder the agent writes: no browser, and no launcher of one, is taken from it (repeatable)" }
 chromium = { type = "string", x-link-path = true, description = "The Chromium program, as an agent's [tool.browser] program names it [default: found]" }
 floor = { enum = ["owner", "member"], default = "member", description = "The agent's floor, the least standing anyone reaches it with: owner while only its owner messages it, member once a chat is shared with it or it's on a team. A call that says no standing stands at it, and a call's own never goes above it" }
+idle-ms = { type = "integer", minimum = 1000, description = "How long a page stays open unused, and the browser with the last, in milliseconds, as an agent's [tool.browser] idle says [default: 90000, or 1800000 once it's clicked, typed or chosen on]" }
+asked-idle-ms = { type = "integer", minimum = 1000, description = "How long a question about a call on a page waits for its answer, in milliseconds, as an agent's [connections] ask_wait says: the page stays at least as long [default: 600000]" }
 internet-host = { type = "array", items = { type = "string", pattern = "^\\S+$" }, description = "An internet host it may reach, as the agent's [internet] hosts name it; * any (repeatable)" }
 private-host = { type = "array", items = { type = "string", pattern = "^\\S+$" }, description = "A private host it may reach (repeatable)" }
 profile = { type = "string", x-link-path = true, description = "The browser's profile folder", required = true }
@@ -53,7 +57,7 @@ sandbox = { type = "array", items = { type = "string" }, description = "Linux: t
 
 # The calls a model makes, as `serve` offers them (`tools/list`).
 [actions."browser-tool.browser-tool.open"]
-description = "Open a page in the browser by its URL, wait for it to load, and read it: its text, each part you can click or type into numbered ([3]). Pages on this machine or its network aren't opened. {authors}"
+description = "Open a page in the browser by its URL, wait for it to load, and read it: its text, each part you can click or type into numbered ([3]). Pages on this machine or its network are opened only from the hosts your owner allowed: {private}. Each conversation has a page of its own. {authors}"
 surfaces = ["tool"]
 output = "core.mcp"
 
@@ -65,7 +69,7 @@ open-world = true
 url = { type = "string", description = "The page's address: http:// or https://.", required = true, x-link-summary = 1 }
 
 [actions."browser-tool.browser-tool.read"]
-description = "Read the page as it is now: its text, each part you can click or type into numbered ([3]), 24 KB at a time. Read again after the page changes: the numbers are the last read's."
+description = "Read the page as it is now: its text, each part you can click or type into numbered ([3]), 24 KB at a time. The numbers are the last read's."
 surfaces = ["tool"]
 output = "core.mcp"
 
@@ -75,6 +79,18 @@ open-world = true
 
 [actions."browser-tool.browser-tool.read".args]
 start = { type = "integer", minimum = 0, description = "The byte of the page's text to start from, as the last read said (0 if left out)." }
+
+[actions."browser-tool.browser-tool.find"]
+description = "Find words on the page: only the lines holding them, each under the heading it sits below, each part in them numbered ([3]). The numbers are this find's, as a read's are."
+surfaces = ["tool"]
+output = "core.mcp"
+
+[actions."browser-tool.browser-tool.find".tool]
+name = "find"
+open-world = true
+
+[actions."browser-tool.browser-tool.find".args]
+text = { type = "string", minLength = 1, maxLength = 200, description = "The words to find, as the page shows them; case doesn't matter: Checkout, Departure, Add to cart.", required = true, x-link-summary = 1 }
 
 [actions."browser-tool.browser-tool.click"]
 description = "Click a part of the page, by its number: a link, a button, a box to tick. Says where the page is then."
@@ -116,7 +132,7 @@ part = { type = "integer", minimum = 1, description = "The part's number, as the
 values = { type = "array", items = { type = "string" }, minItems = 1, description = "The options to choose, each as the read shows it, or its value.", required = true, x-link-summary = 2 }
 
 [actions."browser-tool.browser-tool.scroll"]
-description = "Scroll the page down or up by most of a window, or a part into view by its number. A screenshot shows what's in view."
+description = "Scroll the page down or up by most of a window, or a part into view by its number."
 surfaces = ["tool"]
 output = "core.mcp"
 
@@ -138,7 +154,7 @@ name = "screenshot"
 open-world = true
 
 [actions."browser-tool.browser-tool.dialog"]
-description = "Say how the page's next confirm, prompt, or leave-page question is answered: OK, or dismissed, as each is unless this says OK. An alert is always answered OK. Call it when a note says the page asked, then do again what asked it."
+description = "Say how the page's next confirm, prompt, or leave-page question is answered: OK, or dismissed, as each is unless this says OK. An alert is always answered OK. A note says when the page asked, and what asked does it again."
 surfaces = ["tool"]
 output = "core.mcp"
 
@@ -172,7 +188,7 @@ name = "back"
 open-world = true
 
 [actions."browser-tool.browser-tool.hover"]
-description = "Move the pointer over a part, by its number, as a menu that opens on hover needs. Read the page after to see what opened."
+description = "Move the pointer over a part, by its number, as a menu that opens on hover needs."
 surfaces = ["tool"]
 output = "core.mcp"
 

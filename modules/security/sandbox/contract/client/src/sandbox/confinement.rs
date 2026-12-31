@@ -31,6 +31,10 @@ pub struct Confinement {
     /// sandbox (`.git`, `.envrc`, `.vscode`, `.idea`) it may write too.
     #[serde(default)]
     pub write_dot_files: Vec<PathBuf>,
+    /// In folders of `write`, those it only reads, but for what `write`
+    /// names inside them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keep: Vec<PathBuf>,
     /// Read only.
     pub read: Vec<PathBuf>,
     /// The whole home folder, read only (`[files] read = ["~"]`).
@@ -126,7 +130,7 @@ pub struct At<'a> {
     pub home: &'a Path,
     /// The account's own home folder, from the user database, where a
     /// toolchain's programs are installed (uv's Python in `~/.local`)
-    /// when `home` is an agent's or a case's own. None: `home` alone.
+    /// when `home` is an agent's or a test's own. None: `home` alone.
     pub account: Option<&'a Path>,
     /// Where `[commands]` finds a program it names: a `PATH`. None: a
     /// name is kept as written, for a confinement that's only checked,
@@ -167,6 +171,8 @@ pub struct ProxyAt {
     pub caller: Option<crate::bridge::Binding>,
     #[duplicate]
     pub secret: Option<link_secretive::Secret>,
+    /// The only models each local runtime's port may be asked for.
+    pub local_models: BTreeMap<u16, Vec<String>>,
     pub hold: bool,
     /// Whom its questions are asked for, and how long each waits; None:
     /// you alone, on this machine, as long as the sandbox's settings say.
@@ -243,6 +249,7 @@ impl Confinement {
             name: at.name.to_string(),
             write: Vec::new(),
             write_dot_files: Vec::new(),
+            keep: Vec::new(),
             read: Vec::new(),
             read_home: false,
             hide: Vec::new(),
@@ -270,6 +277,7 @@ impl Confinement {
                     folder.display()
                 );
             }
+            confinement.keep = paths(&files.keep, "keep")?;
             let read = paths(&files.read, "read")?;
             confinement.read_home = read.iter().any(|p| p == at.home);
             confinement.read = read.into_iter().filter(|p| p != at.home).collect();
@@ -286,14 +294,22 @@ impl Confinement {
                     !allow.is_empty() || !toolchains.is_empty(),
                     "[commands] needs allow or toolchains"
                 );
-                // `["*"]` is any program, until a sandbox made for
-                // toolchains and their builds replaces it.
-                let any = matches!(allow, [only] if only == "*");
+                // `"*"` is any program, until a sandbox made for
+                // toolchains and their builds replaces it: the programs
+                // named beside it (a desktop's browser, granted with an
+                // agent's own `*`) are among any, never names to find.
+                let any = allow.iter().any(|entry| entry == "*");
                 let mut programs: Vec<PathBuf> = allow
                     .iter()
                     .filter(|_| !any)
                     .map(|entry| program(entry, at.dir, at.home, at.path))
                     .collect::<anyhow::Result<_>>()?;
+                let named = allow.iter().filter(|entry| !any && !entry.contains('/'));
+                let behind: Vec<PathBuf> = at.path.map_or_else(Vec::new, |path| {
+                    named
+                        .flat_map(|name| link_files::programs_behind(name, path))
+                        .collect()
+                });
                 // A name found on PATH in a macOS framework (Homebrew's or
                 // python.org's Python) runs the rest of its version, as
                 // `python3` runs its `Python.app`: that version whole,
@@ -315,6 +331,7 @@ impl Confinement {
                         programs.push(version);
                     }
                 }
+                programs.extend(behind);
                 for name in toolchains {
                     let homes: Vec<&Path> = std::iter::once(at.home)
                         .chain(at.account.filter(|account| *account != at.home))
@@ -515,6 +532,7 @@ pub(super) fn proxy(opened: Opened, at: ProxyAt) -> anyhow::Result<Proxy> {
             routes::bridge()?,
             routes::Tools {
                 tools: opened.tools,
+                ids: Default::default(),
                 desktop: desktop.clone(),
                 asking: at.asking.clone(),
                 network: link_sandbox_contract::owner_network::OwnerNetwork::here()
@@ -528,6 +546,7 @@ pub(super) fn proxy(opened: Opened, at: ProxyAt) -> anyhow::Result<Proxy> {
         routes.push(crate::route::local_model::local(
             crate::route::local_model::bridge()?,
             opened.models,
+            at.local_models,
         )?);
     }
     if let Some(hosts) = opened.browser {
@@ -540,6 +559,7 @@ pub(super) fn proxy(opened: Opened, at: ProxyAt) -> anyhow::Result<Proxy> {
             routes::bridge()?,
             routes::Open {
                 hosts,
+                ports: opened.ports.union(&at.serve).copied().collect(),
                 desktop,
                 asking: at.asking.clone(),
             },
@@ -648,7 +668,7 @@ mod tests {
 
     /// An agent granted `python3` by name, on a Mac whose `python3` is
     /// Homebrew's, runs its framework's `Python.app`: the version whole
-    /// is read and run. QA: `readme-anthropic-header`, refused spawning
+    /// is read and run. A Mac once refused spawning
     /// `Python.app` ("posix_spawn: ... Undefined error: 0").
     #[cfg(unix)]
     #[test]
@@ -682,6 +702,34 @@ mod tests {
         };
         assert!(programs.contains(&version), "{programs:?}");
         assert!(c.read.contains(&version), "{:?}", c.read);
+    }
+
+    /// A name granted is the first file `PATH` finds and what that may be a
+    /// script in front of; a path written out stays the one file it names.
+    #[cfg(unix)]
+    #[test]
+    fn a_name_allowed_runs_the_program_behind_it_too() {
+        let root = link_test_kit::TempDir::new("allow-behind");
+        let front = root.join("sh");
+        link_test_kit::write_program(&front, "#!/bin/sh\n").unwrap();
+        let path = std::env::join_paths([&*root, Path::new("/bin")]).unwrap();
+        let of = |entry: &str| {
+            let text = format!("schema = 1\n[commands]\nallow = [\"{entry}\"]");
+            let at = At {
+                name: "x",
+                dir: Path::new("/specs"),
+                home: Path::new("/home/me"),
+                account: None,
+                path: Some(&path),
+                way: proxied(),
+            };
+            let c = Confinement::of(&link_spec::parse_spec(&text).unwrap(), at).unwrap();
+            c.commands.listed().unwrap()
+        };
+        let sh = Path::new("/bin/sh").canonicalize().unwrap();
+        assert_eq!(of("sh"), [front.canonicalize().unwrap(), sh]);
+        let written = front.display().to_string();
+        assert_eq!(of(&written), [front]);
     }
 
     fn proxied() -> Way {
@@ -831,13 +879,15 @@ mod tests {
             way: proxied(),
         };
         let c = Confinement::of(&spec, at()).unwrap();
-        assert_eq!(c.builds, [app.join("target/")]);
+        assert_eq!(c.builds, [app.join("target/"), app.clone(), notes.clone()]);
         let runs = c.commands.listed().unwrap();
         for program in [
             PathBuf::from("/usr/bin/"),
             "cargo".into(),
             "rustc".into(),
             app.join("target/"),
+            app.clone(),
+            notes.clone(),
         ] {
             assert!(runs.contains(&program), "{program:?}: {runs:?}");
         }
@@ -875,7 +925,7 @@ mod tests {
         }
         // A toolchain whose programs on a Mac are the developer tools'
         // grants them there: `/usr/bin/git` runs the Command Line Tools'
-        // git. QA: Vibe Coder's and Hacker's git on a Mac.
+        // git, as Vibe Coder's and Hacker's on a Mac need.
         let git = of("[commands]\ntoolchains = [\"git\"]", proxied()).unwrap();
         assert_eq!(git.developer_tools, cfg!(target_os = "macos"));
         let node = of("[commands]\ntoolchains = [\"node\"]", proxied()).unwrap();
@@ -883,6 +933,10 @@ mod tests {
         // `["*"]` is any program, until a sandbox for toolchains replaces it.
         let any = of("[commands]\nallow = [\"*\"]", proxied()).unwrap();
         assert_eq!(any.commands, Programs::Any);
+        // A program granted beside `*`, as a desktop's browser is beside
+        // an agent's own `*`, is among any: never a `*` looked up on PATH.
+        let beside = of("[commands]\nallow = [\"*\", \"/usr/bin/env\"]", proxied()).unwrap();
+        assert_eq!(beside.commands, Programs::Any);
         assert!(of("[commands]\ntoolchains = [\"cobol\"]", proxied()).is_err());
         assert!(of("[commands]\nallow = [\"no-such-program-here\"]", proxied()).is_err());
         // Only checked, never run: a name kept as written.

@@ -1,4 +1,5 @@
 port = 18860
 answer = 4096
 window = 128000
+rounds = 100
 instructions = "instructions.md"

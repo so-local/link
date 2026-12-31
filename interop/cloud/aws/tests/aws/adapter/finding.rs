@@ -11,6 +11,7 @@ fn a_denied_region_is_skipped_when_looking_everywhere() {
     let dir = TempDir::new("adapter-denied");
     std::fs::create_dir_all(dir.join("home")).unwrap();
     let script = r#"case "$*" in
+  "sts get-caller-identity") echo '{"Account": "111122223333"}' ;;
   "ec2 describe-regions") echo '{"Regions": [{"RegionName": "us-east-1"}, {"RegionName": "us-east-2"}]}' ;;
   "ec2 describe-instances --region us-east-1 "*) echo 'An error occurred (UnauthorizedOperation) when calling the DescribeInstances operation: explicit deny in a service control policy' >&2; exit 254 ;;
   "ec2 describe-instances --region us-east-2 "*) echo '{"Reservations": [{"Instances": [{"InstanceId": "i-2", "InstanceType": "t3.micro", "State": {"Name": "running"}, "Tags": [{"Key": "lnk-box", "Value": "aws-1"}, {"Key": "lnk-machine", "Value": "p8r2c4n6w0zt"}]}]}]}' ;;
@@ -48,6 +49,31 @@ esac"#;
     assert!(String::from_utf8_lossy(&output.stderr).contains("UnauthorizedOperation"));
 }
 
+/// A login denied in every region has no answer to give: an empty list
+/// would say it has no boxes.
+#[test]
+fn a_login_denied_everywhere_never_lists_no_boxes() {
+    let dir = TempDir::new("adapter-denied-all");
+    std::fs::create_dir_all(dir.join("home")).unwrap();
+    let aws = fake(
+        &dir,
+        r#"case "$*" in
+  "sts get-caller-identity") echo '{"Account": "111122223333"}' ;;
+  "ec2 describe-regions") echo '{"Regions": [{"RegionName": "us-east-1"}, {"RegionName": "us-east-2"}]}' ;;
+  *) echo 'An error occurred (UnauthorizedOperation) when calling the DescribeInstances operation' >&2; exit 254 ;;
+esac"#,
+    );
+    let account =
+        serde_json::json!({"name": "aws", "kind": "aws", "place": "us-east-2", "env": {}});
+    let said = call_fails(
+        &dir,
+        &aws,
+        "list",
+        serde_json::json!({"account": account, "owner": "github-7"}),
+    );
+    assert!(said.contains("UnauthorizedOperation"), "{said}");
+}
+
 /// A box found from another computer: by its owner tag in every enabled
 /// region, its key pushed with Instance Connect, its host key kept in a
 /// tag and read back.
@@ -56,6 +82,7 @@ fn boxes_are_found_by_their_tags_and_let_another_computer_in() {
     let dir = TempDir::new("adapter-found");
     std::fs::create_dir_all(dir.join("home")).unwrap();
     let script = r#"case "$*" in
+  "sts get-caller-identity") echo '{"Account": "111122223333"}' ;;
   "ec2 describe-regions") echo '{"Regions": [{"RegionName": "eu-west-1"}, {"RegionName": "us-east-1"}]}' ;;
   "ec2 describe-instances --region eu-west-1 --filters Name=tag:lnk-owner,Values=github-7 "*) echo '{"Reservations": [{"Instances": [{"InstanceId": "i-9", "InstanceType": "t3.small", "State": {"Name": "stopped"}, "Tags": [{"Key": "lnk-box", "Value": "aws-1"}, {"Key": "lnk-machine", "Value": "p8r2c4n6w0zt"}, {"Key": "lnk-owner", "Value": "github-7"}]}]}]}' ;;
   "ec2 describe-instances --region eu-west-1 --filters Name=tag-key,Values=lnk-owner "*) echo '{"Reservations": [{"Instances": [{"InstanceId": "i-9", "InstanceType": "t3.small", "State": {"Name": "running"}, "Tags": [{"Key": "lnk-machine", "Value": "p8r2c4n6w0zt"}, {"Key": "lnk-owner", "Value": "github-7"}]}, {"InstanceId": "i-8", "InstanceType": "t3.small", "State": {"Name": "running"}, "Tags": [{"Key": "lnk-machine", "Value": "k3v9q2x7m1ab"}, {"Key": "lnk-owner", "Value": "acct-9"}]}]}]}' ;;
@@ -254,4 +281,23 @@ esac
     assert!(String::from_utf8_lossy(&output.stderr).contains("isn't letters, digits"));
     let output = tunnel(&["--id", "i-0abc123"]);
     assert!(!output.status.success());
+}
+
+/// Each answer about a box names the AWS account it's from, so a box
+/// another account made is never taken for gone.
+#[test]
+fn an_answer_about_a_box_names_its_aws_account() {
+    let dir = TempDir::new("adapter-account");
+    std::fs::create_dir_all(dir.join("home")).unwrap();
+    let aws = fake(&dir, EC2);
+    let account =
+        serde_json::json!({"name": "aws", "kind": "aws", "place": "eu-west-1", "env": {}});
+    for (command, id) in [("defaults", ""), ("state", "i-gone"), ("list", "")] {
+        let mut request = serde_json::json!({"account": account, "places": ["eu-west-1"]});
+        if !id.is_empty() {
+            request["id"] = id.into();
+        }
+        let said = call(&dir, &aws, command, request);
+        assert_eq!(said["cloud_account"], "111122223333", "{command}: {said}");
+    }
 }

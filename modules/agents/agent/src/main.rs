@@ -3,33 +3,20 @@
 
 use std::path::PathBuf;
 
-use link_agent::{bridge, connections, interaction_mcp, moved, service, settings};
+use link_agent::{bridge, connections, moved, service, settings};
 use link_format::WithinExt;
 
-fn schedules_report(
-    out: &mut link_format::Out,
-    schedules: &link_harness_contract::asp::schedules::Schedules,
-) {
-    for job in &schedules.carried {
-        out.block(link_format::Note(link_format::Sentence::adopt(&format!(
-            "Schedule {} is carried by Link.",
-            link_agent::schedules::words(job)
-        ))));
-    }
-    for job in &schedules.not_carried {
-        out.block(link_format::Report::warning(link_format::Sentence::adopt(
-            &format!(
-                "Schedule {:?} ({}) is not carried: {}.",
-                job.name, job.job, job.reason
-            ),
-        )));
-    }
-}
 #[cfg(test)]
 link_test_kit::program!(unit);
 
+mod absent;
+mod acp;
 mod action_routes;
+mod answered;
 mod answering;
+mod box_chats;
+mod calling;
+mod chats;
 mod confine;
 mod connecting;
 mod context_mcp;
@@ -40,11 +27,13 @@ mod dispatch;
 mod environment;
 mod following;
 mod forgotten;
+mod giving_up;
 mod granting;
 mod inspecting;
 mod launching;
 mod listing;
 mod live;
+mod logs;
 mod machine;
 mod mcp_tool;
 mod memory;
@@ -56,30 +45,38 @@ mod namespaces;
 mod naming;
 #[cfg(test)]
 mod navigation;
+mod notepad;
 mod permissions;
 #[cfg(unix)]
 mod prompting;
 mod question_mcp;
 mod questions_cli;
+mod reach;
 mod read_sources;
 mod readout;
 mod removing;
+mod restarting;
 mod restoring;
 mod run_file;
 mod scheduler;
 mod screens;
+mod sending_files;
 mod services;
 mod shared;
 mod shares;
 mod slots;
 mod spec_file;
+mod starting_all;
 mod state_export;
 mod status;
 mod stopping;
 mod switching;
 mod teams;
+mod tool_marks;
 mod tools;
+mod ungranting;
 mod using;
+mod waiting;
 
 /// `names` as a sentence: `Telegram and Slack`.
 fn and_list<S: AsRef<str>>(names: &[S]) -> String {
@@ -110,12 +107,15 @@ fn main() -> std::process::ExitCode {
             memory::defining::saved,
             memory::recording::saved_record,
             memory::recording::saved_seen,
-            link_interactions::saved_approvals,
             link_interactions::chains::saved,
+            link_interactions::turns::saved,
             link_memory_tool_contract::saved_agents,
             link_scheduler_tool_contract::listed::saved,
+            link_scheduler_tool_contract::health::saved,
             link_harness_contract::harness::saved_shared_agents,
         ])
+        .chain(link_interactions::questions::SAVED)
+        .chain(link_interactions::stops::SAVED)
         .collect();
     // The guest service, which this program runs, keeps its state on Linux.
     #[cfg(target_os = "linux")]
@@ -125,12 +125,28 @@ fn main() -> std::process::ExitCode {
     // `permission add` and `remove` take the sandbox spec's field flags.
     link_core::descriptor::uses(&[|| link_spec::Exported::of::<link_sandbox_contract::Spec>()]);
     // A person names an agent; every action takes its ID.
-    link_actions::cli::names(settings::ids::KIND, naming::lookup);
+    let lookup = match link_spec::entry::runs("migrate") {
+        true => naming::lookup_or_new,
+        false => naming::lookup,
+    };
+    link_actions::cli::names(settings::ids::KIND, lookup);
+    // Asked by a module, at each tool call among others: answered before
+    // the command line is made, most of what a start costs.
+    if let Some(question) = link_core::answers::asked() {
+        return link_settings::output::run(|_| {
+            answering::answer(question)?;
+            Ok(link_format::Done::shown())
+        });
+    }
     link_settings::output::run(|out| {
         let parsed = link_agent::cli::parse();
         let parsed = match parsed.command.command {
             link_agent::cli::Command::GuestService(given) => {
                 link_service::guest_service_entry(given)?;
+                return Ok(link_format::Done::shown());
+            }
+            link_agent::cli::Command::AgentSchedulerServe(given) => {
+                scheduler::serve(&given.name, &given.command)?;
                 return Ok(link_format::Done::shown());
             }
             _ => parsed,
@@ -169,14 +185,17 @@ fn memory_process(command: &link_agent::cli::Command) -> bool {
 /// A report as an `anyhow` error, for a caller that takes no report: its
 /// headline and why, no more.
 pub(crate) fn lossy<T>(result: Result<T, link_format::Report>) -> anyhow::Result<T> {
-    result.map_err(|report| {
-        let mut said = report.headline.to_string();
-        if let Some(why) = &report.why {
-            said.push(' ');
-            said.push_str(&why.to_string());
-        }
-        anyhow::anyhow!(said)
-    })
+    result.map_err(|report| anyhow::anyhow!(said_plainly(&report)))
+}
+
+/// A report's headline and why, no more.
+pub(crate) fn said_plainly(report: &link_format::Report) -> String {
+    let mut said = report.headline.to_string();
+    if let Some(why) = &report.why {
+        said.push(' ');
+        said.push_str(&why.to_string());
+    }
+    said
 }
 
 fn expand(path: &str) -> PathBuf {
@@ -241,10 +260,6 @@ mod tests {
                 .is_err(),
             "a message given twice is refused"
         );
-        let Command::ChatShow(show) = parsed("chat show") else {
-            panic!("chat show isn't a show");
-        };
-        assert_eq!(show.chat, None);
         assert!(matches!(parsed("log"), Command::LogShow(_)));
     }
 

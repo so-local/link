@@ -2,8 +2,8 @@
 
 > Architecture From Parts to Programs
 
-Local Link programs are assembled from a small core and independently
-installed parts. This page follows a command through those parts. The
+**Local Link programs are assembled from a small core and independently
+installed parts.** This page follows a command through those parts. The
 [Developer Glossary](glossary.md) defines their names, and
 [Repository Organization](organization.md) explains where their code belongs.
 
@@ -57,7 +57,7 @@ services it can reach. Installation is a separate responsibility. Local Link
 organizes the software it installs, including third-party harnesses,
 and provides removal with an explicit choice about saved data.
 The footprint and its protected boundaries are in
-[Where Local Link Keeps Things](../reference/locations.md). The core's
+[File Locations](../reference/locations.md). The core's
 [Files and Variables](../../../core/cli/docs/more/architecture/files.md)
 reference lists the files and environment variables Local Link's programs read.
 
@@ -70,7 +70,7 @@ products used in these explanations. Read why Local Link is
 ## Implementation Details
 
 Dependency contracts and the runtime mechanisms behind these relationships
-are in the [Architecture Guide](guide.md). The guarantees and their limits
+are in [System Overview](guide.md). The guarantees and their limits
 are in [Security](security.md), and the rationale is in
 [Decisions](decisions.md). Build and contribution procedures belong in
 [Developing](../developing/README.md).
@@ -81,11 +81,11 @@ are in [Security](security.md), and the rationale is in
 
 ### Pages
 
-- [Architecture Guide](guide.md): `lnk` is a small core that runs a module for each part of Local Link, and every agent runs in Link's sandbox, which lets it touch only what you allow
-- [Developer Glossary](glossary.md): Names for the programs you run, the parts you install, and the Rust code developers build
-- [Built in Rust](rust.md): Every program in Local Link is written in Rust: `lnk` and its modules, Link Harness, Link's tools and the harness adapters
-- [Product Names](names.md): Every name in title case that Local Link's docs, websites and messages use for the company and what it makes, with what each one means
-- [Repository Organization](organization.md): Find a component by what it provides and which subject owns it
+- [System Overview](guide.md): Local Link is a small core that runs a module for each part
+- [Developer Glossary](glossary.md): The glossary names the programs you run, the parts you install, and the code developers build
+- [Built in Rust](rust.md): Every program in Local Link is a native executable for macOS or Linux
+- [Product Names](names.md): Product names are the Title Case names Local Link uses for the company and each thing the company makes
+- [Repository Organization](organization.md): Find each component by its purpose and its owning subject
 
 ### More
 

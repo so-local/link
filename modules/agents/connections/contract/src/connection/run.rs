@@ -1,4 +1,5 @@
 use super::*;
+use crate::constants::STOP_TELLING;
 use link_format::{
     Done, Exit, Foreign, Name, Out, Product, Prose, Refuser, Report, Sentence, WithinExt, cmd,
     phrase, prose, sentence,
@@ -177,8 +178,8 @@ pub fn token_refused(err: &anyhow::Error) -> bool {
     err.chain().any(|cause| cause.is::<TokenRefused>())
 }
 
-/// What a connection module's `take` exits with when the connection refused
-/// its answer (the chat gone, the bot blocked or removed from it): the
+/// What a connection module's `take` or `send` exits with when the
+/// connection refused its answer (the chat gone, the bot blocked or removed from it): the
 /// message reached the agent, and its answer the chat never got.
 pub const REPLY_REFUSED: u8 = 12;
 
@@ -186,8 +187,8 @@ pub const REPLY_REFUSED: u8 = 12;
 /// said no, as it does for a chat gone or a bot blocked, and for a request
 /// of the module's own it can't take (a malformed one), never a connection
 /// not reached, a refused token ([`TokenRefused`]) or a send told to
-/// wait. A module's `take` failing with it (or with an error it wraps)
-/// exits [`REPLY_REFUSED`].
+/// wait. A module's `take` or `send` failing with it (or with an error it
+/// wraps) exits [`REPLY_REFUSED`].
 #[derive(Debug)]
 pub struct ReplyRefused;
 
@@ -231,16 +232,16 @@ pub fn webhook_refused(err: &anyhow::Error) -> bool {
 
 type NoBridge = std::future::Ready<anyhow::Result<()>>;
 
-/// What an error a connection module's command ended with is: a refused
+/// What an error connection `connection`'s module ended with is: a refused
 /// token, answer or webhook, each its own exit and report, else as every
 /// module's.
-fn report(err: anyhow::Error) -> Report {
+fn report(connection: &str, err: anyhow::Error) -> Report {
     let (code, headline, why, next, because) = if token_refused(&err) {
         (
             TOKEN_REFUSED,
             sentence!("The connection refused the bot's token."),
             prose!("It won't answer until the token changes."),
-            cmd!("lnk agent connect <connection>"),
+            cmd!("lnk agent connect {}", Name::new("connection", connection)),
             phrase!("connect it again with a token it accepts"),
         )
     } else if reply_refused(&err) {
@@ -248,7 +249,7 @@ fn report(err: anyhow::Error) -> Report {
             REPLY_REFUSED,
             sentence!("The connection refused the answer."),
             prose!("The message reached the agent, and its answer the chat never got."),
-            cmd!("lnk agent connect <connection>"),
+            cmd!("lnk agent connect {}", Name::new("connection", connection)),
             phrase!("check the connection"),
         )
     } else if webhook_refused(&err) {
@@ -256,7 +257,7 @@ fn report(err: anyhow::Error) -> Report {
             WEBHOOK_REFUSED,
             sentence!("The connection refused the webhook."),
             prose!("Its pushes don't come."),
-            cmd!("lnk agent connect <connection>"),
+            cmd!("lnk agent connect {}", Name::new("connection", connection)),
             phrase!("check the connection"),
         )
     } else {
@@ -276,7 +277,7 @@ fn report(err: anyhow::Error) -> Report {
 /// with the command that makes a new one.
 pub fn failed(connection: &str, headline: Sentence, err: anyhow::Error) -> Report {
     if token_refused(&err) || reply_refused(&err) || webhook_refused(&err) {
-        return report(err);
+        return report(connection, err);
     }
     if let Some(expired) = err.downcast_ref::<super::Expired>() {
         let connection = Name::new("connection", &expired.connection);
@@ -321,9 +322,12 @@ where
     Ok(())
 }
 
-/// `future` on this process's runtime, its error a report.
-fn block_on<T>(future: impl std::future::Future<Output = anyhow::Result<T>>) -> Result<T, Report> {
-    link_runtime::block_on(future).map_err(report)
+/// `future` on this process's runtime, its error connection `name`'s report.
+fn block_on<T>(
+    name: &str,
+    future: impl std::future::Future<Output = anyhow::Result<T>>,
+) -> Result<T, Report> {
+    link_runtime::block_on(future).map_err(|err| report(name, err))
 }
 
 /// `link` found the connection unlinked, with no terminal to link it on.
@@ -337,6 +341,42 @@ impl std::fmt::Display for NotLinked {
 }
 
 impl std::error::Error for NotLinked {}
+
+/// Waits until `bridge` is asked to stop: its stdin closed, as whoever runs
+/// it stopped or died, maybe said how first, or a signal to end.
+async fn asked_to_stop() -> anyhow::Result<super::Ending> {
+    use tokio::signal::unix::{SignalKind, signal};
+    // A thread of its own, never waited for: a read of stdin can't be
+    // given up, and after a signal it may never end.
+    let (told, closed) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let mut ending = super::Ending::default();
+        for line in std::io::BufRead::lines(std::io::stdin().lock()) {
+            let read = line
+                .map_err(anyhow::Error::from)
+                .and_then(|line| super::read(CALLER, line.as_bytes()));
+            match read {
+                Ok(read) => ending = read,
+                Err(err) => {
+                    super::warn(&format!("reading how to stop on stdin: {err:#}"));
+                    break;
+                }
+            }
+        }
+        // None listens once a signal stopped it.
+        let _ = told.send(ending);
+    });
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut hang_up = signal(SignalKind::hangup())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    tokio::select! {
+        ending = closed => return Ok(ending?),
+        _ = terminate.recv() => {}
+        _ = hang_up.recv() => {}
+        _ = interrupt.recv() => {}
+    }
+    Ok(super::Ending::default())
+}
 
 fn run_main<F, B>(
     out: &mut Out,
@@ -356,6 +396,7 @@ where
         mut describe,
         rule,
         send,
+        send_file,
         pushed,
         share,
         owner,
@@ -371,14 +412,14 @@ where
             let request = connect_request(agent, &taken).map_err(|err| {
                 usage(
                     name,
-                    Sentence::adopt(&err.to_string()),
+                    Sentence::adopt(&format!("{err:#}")),
                     prose!("It is run with the agent's name."),
                 )
             })?;
             let connected = link_runtime::block_on(async {
                 Ok::<_, std::convert::Infallible>(run(request, out).await)
             })
-            .map_err(report)??;
+            .map_err(|err| report(name, err))??;
             // Its settings hold the bot's token: only to another program.
             let connected: crate::declared::Connected =
                 link_actions::answer::output(&super::Stated::new(&connected))?;
@@ -407,15 +448,28 @@ where
                     ),
                 ));
             };
-            let bridge = read_bridge(&mut std::io::stdin().lock()).map_err(report)?;
-            block_on(async {
-                // Until stdin closes: whoever runs it stopped, or died.
-                let closed = tokio::task::spawn_blocking(|| {
-                    let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
-                });
-                tokio::select! {
-                    result = carry(bridge) => result,
-                    _ = closed => Ok(()),
+            let bridge =
+                read_bridge(&mut std::io::stdin().lock()).map_err(|err| report(name, err))?;
+            if let Some(files) = &bridge.files
+                && let Err(err) = super::saving::clear_leftovers(files)
+            {
+                super::warn(&format!("Clearing half-saved files: {err}"));
+            }
+            block_on(name, async {
+                let (ask, stopping) = super::threads::Stopping::asked_by();
+                let mut carrying = std::pin::pin!(stopping.over(carry(bridge)));
+                let ending = tokio::select! {
+                    result = &mut carrying => return result,
+                    asked = asked_to_stop() => asked?,
+                };
+                // Whoever still waits is told, and then it ends.
+                ask.send_replace(Some(ending));
+                match tokio::time::timeout(STOP_TELLING, carrying).await {
+                    Ok(result) => result,
+                    Err(_) => {
+                        super::warn("stopped before everyone waiting was told");
+                        Ok(())
+                    }
                 }
             })?;
             Ok(Done::shown())
@@ -434,9 +488,36 @@ where
                 &mut line,
             )
             .within("reading what to send")?;
-            let sending: Sending =
+            let sending: super::SendingOn =
                 super::read(CALLER, line.as_bytes()).within("reading what to send")?;
-            let receipt = block_on(send(sending.bridge, sending.chat, sending.text))?;
+            let said = |parts| {
+                let part = super::SentParts { parts };
+                match link_actions::answer::json_line::<crate::declared::SentParts>(&part) {
+                    Ok(line) => out.data(&line),
+                    Err(err) => super::warn(&format!("saying what of a message went: {err:#}")),
+                }
+            };
+            let receipt = match sending.file {
+                None => {
+                    let sends = send(sending.bridge, sending.chat, sending.text);
+                    block_on(name, super::sends::counting(sending.sent, said, sends))?
+                }
+                Some(file) => {
+                    let Some(send_file) = send_file else {
+                        return Err(usage(
+                            name,
+                            sentence!("{} can't send a file.", program),
+                            prose!("Send its words instead."),
+                        ));
+                    };
+                    block_on(name, async {
+                        // Only where it may send words.
+                        let chat = sending.chat.clone();
+                        send(sending.bridge.duplicate(), chat, String::new()).await?;
+                        send_file(sending.bridge, sending.chat, file).await
+                    })?
+                }
+            };
             out.data(&link_actions::answer::json_line::<crate::declared::Sent>(
                 &receipt,
             )?);
@@ -458,7 +539,10 @@ where
             .within("reading the bridge")?;
             let bridge: Bridge =
                 super::read(CALLER, line.as_bytes()).within("reading the bridge")?;
-            document::<crate::declared::Owners>(out, &owner(&bridge).map_err(report)?)?;
+            document::<crate::declared::Owners>(
+                out,
+                &owner(&bridge).map_err(|err| report(name, err))?,
+            )?;
             Ok(Done::shown())
         }
         Operation::Share => {
@@ -469,7 +553,7 @@ where
                     prose!("Its chats are not ones an agent joins."),
                 ));
             };
-            let shared = block_on(take_share(name, share, &mut std::io::stdin().lock()))?;
+            let shared = block_on(name, take_share(name, share, &mut std::io::stdin().lock()))?;
             document::<crate::declared::Shared>(out, &shared)?;
             Ok(Done::shown())
         }
@@ -502,8 +586,9 @@ where
                     prose!("Its connection has a token."),
                 ));
             };
-            let bridge = read_bridge(&mut std::io::stdin().lock()).map_err(report)?;
-            match link(bridge, again, out).map_err(report)? {
+            let bridge =
+                read_bridge(&mut std::io::stdin().lock()).map_err(|err| report(name, err))?;
+            match link(bridge, again, out).map_err(|err| report(name, err))? {
                 true => Ok(Done::shown()),
                 // The harness's own code: it knows what to do with it.
                 false => Err(Report::error(sentence!(
@@ -557,11 +642,7 @@ fn run_pushed(
     pushed: pushed::Pushed,
 ) -> Result<Done, Report> {
     fn line<T: serde::de::DeserializeOwned>(what: &'static str) -> Result<T, Report> {
-        let line = raw_line(what)?;
-        // Said by where, never by what's in it.
-        serde_json::from_str(&line)
-            .within(what)
-            .map_err(Report::from)
+        protocol_line(&raw_line(what)?, what)
     }
     fn raw_line(what: &'static str) -> Result<String, Report> {
         let mut line = String::new();
@@ -592,28 +673,28 @@ fn run_pushed(
             std::io::stdin().lock(),
             link_format::streams::protocol(),
         )
-        .map_err(report)?,
+        .map_err(|err| report(name, err))?,
         "hook" => {
             let hook = pushed.hook.ok_or_else(missing)?;
             let hooking: pushed::Hooking = line("reading what to hook on stdin")?;
-            let hooked = block_on(hook(hooking))?;
+            let hooked = block_on(name, hook(hooking))?;
             document::<crate::declared::Hooked>(out, &hooked)?;
         }
         "unhook" => {
             let unhook = pushed.unhook.ok_or_else(missing)?;
             let unhooking: pushed::Unhooking = line("reading what to unhook on stdin")?;
-            block_on(unhook(unhooking))?;
+            block_on(name, unhook(unhooking))?;
         }
         "receive" => {
-            let what = "reading what to take on stdin";
-            let taking: pushed::Taking = super::read(CALLER, raw_line(what)?.as_bytes())
-                .within(what)
-                .map_err(Report::from)?;
-            block_on((pushed.take)(taking))?;
+            let taking: pushed::Taking = line("reading what to take on stdin")?;
+            // Its number is taken before anything of it is read.
+            let received = super::work::Received::now(&taking.bridge);
+            let turn = super::threads::Turn::of(received, None, true);
+            block_on(name, turn.over((pushed.take)(taking)))?;
         }
         _ => {
             let hold = pushed.hold.ok_or_else(missing)?;
-            block_on(async {
+            block_on(name, async {
                 let (lines, read) = tokio::sync::mpsc::channel(64);
                 let (write, mut held) = tokio::sync::mpsc::channel::<pushed::Held>(256);
                 // Lines in, until stdin closes: then every hold is let go.
@@ -621,7 +702,7 @@ fn run_pushed(
                     use std::io::BufRead as _;
                     for line in std::io::stdin().lock().lines() {
                         let Ok(line) = line else { break };
-                        match serde_json::from_str::<pushed::HoldLine>(&line) {
+                        match super::read::<pushed::HoldLine>(CALLER, line.as_bytes()) {
                             Ok(line) => {
                                 if lines.blocking_send(line).is_err() {
                                     break;
@@ -654,6 +735,19 @@ fn run_pushed(
     Ok(Done::shown())
 }
 
+/// The `T` on one line of the protocol that `hook`, `unhook` or
+/// `receive` read, `what` saying where: refused unless it states a
+/// version this release reads, and holds nothing else `T` doesn't name.
+fn protocol_line<T: serde::de::DeserializeOwned>(
+    line: &str,
+    what: &'static str,
+) -> Result<T, Report> {
+    // Said by where, never by what's in it.
+    super::read(CALLER, line.as_bytes())
+        .within(what)
+        .map_err(Report::from)
+}
+
 /// The [`Bridge`] on the first line of `input`.
 fn read_bridge(input: &mut impl std::io::BufRead) -> anyhow::Result<Bridge> {
     let mut line = String::new();
@@ -677,10 +771,10 @@ mod tests {
             .context("Telegram refused getMe")
             .context("answering");
         assert!(token_refused(&refused));
-        assert_eq!(report(refused).exit, Exit::Module(TOKEN_REFUSED));
+        assert_eq!(report("mini", refused).exit, Exit::Module(TOKEN_REFUSED));
         let other = anyhow::anyhow!("Telegram didn't answer sendMessage");
         assert!(!token_refused(&other));
-        assert_eq!(report(other).exit, Exit::Failure);
+        assert_eq!(report("mini", other).exit, Exit::Failure);
     }
 
     /// A pairing code that expired says so, however it's wrapped, and
@@ -721,12 +815,12 @@ mod tests {
             .context("Telegram refused sendMessage: Forbidden: bot was blocked by the user")
             .context("answering");
         assert!(reply_refused(&refused) && !token_refused(&refused));
-        assert_eq!(report(refused).exit, Exit::Module(REPLY_REFUSED));
+        assert_eq!(report("mini", refused).exit, Exit::Module(REPLY_REFUSED));
         let token = anyhow::Error::from(TokenRefused).context("answering");
         assert!(!reply_refused(&token));
         let other = anyhow::anyhow!("Telegram didn't answer sendMessage");
         assert!(!reply_refused(&other));
-        assert_eq!(report(other).exit, Exit::Failure);
+        assert_eq!(report("mini", other).exit, Exit::Failure);
     }
 
     /// A refused webhook is found however it's wrapped, and ends in
@@ -739,10 +833,10 @@ mod tests {
             .context("hooking");
         assert!(webhook_refused(&refused) && !token_refused(&refused));
         assert!(!reply_refused(&refused));
-        assert_eq!(report(refused).exit, Exit::Module(WEBHOOK_REFUSED));
+        assert_eq!(report("mini", refused).exit, Exit::Module(WEBHOOK_REFUSED));
         let token = anyhow::Error::from(TokenRefused).context("hooking");
         assert!(!webhook_refused(&token));
-        assert_eq!(report(token).exit, Exit::Module(TOKEN_REFUSED));
+        assert_eq!(report("mini", token).exit, Exit::Module(TOKEN_REFUSED));
     }
 
     /// The codes are the format's list, and an unlinked connection exits as
@@ -792,6 +886,7 @@ mod tests {
             anyhow::Error::from(TokenRefused),
         );
         assert_eq!(refused.exit, Exit::Module(TOKEN_REFUSED));
+        assert_eq!(refused.next.0[0].command.text(), "lnk agent connect mini");
     }
 
     #[test]
@@ -809,6 +904,28 @@ mod tests {
         assert!(connect_request("main".into(), "not json").is_err());
     }
 
+    /// What `hook` and `unhook` read is the line their caller writes: one
+    /// line of the protocol, stating its version, as every other line a
+    /// connection module reads.
+    #[test]
+    fn hook_and_unhook_read_a_protocol_line() {
+        let settings = || link_secretive::Secret::from(serde_json::json!({"bot_token": "1:t"}));
+        let hooking = pushed::Hooking {
+            settings: settings(),
+            url: "https://example.test/push/1".into(),
+            secret: "s".to_string().into(),
+        };
+        let line = super::super::stated(&hooking).unwrap();
+        let read: pushed::Hooking = protocol_line(&line, "reading what to hook").unwrap();
+        assert_eq!(read, hooking);
+        let unhooking = pushed::Unhooking {
+            settings: settings(),
+        };
+        let line = super::super::stated(&unhooking).unwrap();
+        let read: pushed::Unhooking = protocol_line(&line, "reading what to unhook").unwrap();
+        assert_eq!(read, unhooking);
+    }
+
     #[test]
     fn a_bridge_is_one_line_and_never_prints_its_token() {
         let bridge = Bridge {
@@ -822,6 +939,8 @@ mod tests {
             endpoint: "http://127.0.0.1:18800/acp".into(),
             key: "k".to_string().into(),
             proof: true,
+            recover: true,
+            files: None,
             parts: false,
             settings: serde_json::json!({"bot_token": "123:secret", "allowed_users": [42]}).into(),
             state: "/home/dana/.lnk/safe/agents/main/connections/telegram".into(),
@@ -830,6 +949,13 @@ mod tests {
                 ..Default::default()
             }),
             shared: Vec::new(),
+            chains: crate::Chains::Machine,
+            approvals: Some("/home/dana/.lnk/safe/approvals".into()),
+            unanswered: crate::Unanswered::Told {
+                text: "Try again in a minute.".into(),
+            },
+            account_url: None,
+            keyed: None,
         };
         let line = super::super::stated(&bridge).unwrap();
         assert_eq!(read_bridge(&mut line.as_bytes()).unwrap(), bridge);

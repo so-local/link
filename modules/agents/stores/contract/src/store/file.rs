@@ -47,7 +47,7 @@ use super::folder::{self, EVENTS, MARKDOWN, TOOLS};
 use super::under::{Dir, Kind, lock_fd};
 use super::{
     EVENT_MAX, FILE_MAX, FILES_MAX, JOB_MAX, Job, Kept, Lease, Place, Reply, Request, Stored, Took,
-    check_file_path, check_tools, file_data, seq_of,
+    check_file_path, check_tools, file_data, lasts, seq_of,
 };
 
 #[cfg(feature = "compact")]
@@ -158,6 +158,88 @@ impl super::Store for Folder {
     fn call(&self, request: &Request) -> anyhow::Result<Reply> {
         self.answer(request)
     }
+
+    fn attachments(&self) -> Option<&dyn super::Attachments> {
+        Some(self)
+    }
+
+    fn chat_records(&self) -> Option<&dyn super::ChatRecords> {
+        Some(self)
+    }
+}
+
+/// In each chat's folder, as Link Harness keeps it.
+impl super::ChatRecords for Folder {
+    fn all(&self) -> anyhow::Result<Vec<folder::ChatRecord>> {
+        let mut records = Vec::new();
+        let Some(conversations) = self
+            .data
+            .sub(link_harness_base::layout::CONVERSATIONS, false)?
+        else {
+            return Ok(records);
+        };
+        for name in conversations.names()? {
+            if name.starts_with('.') || conversations.kind(&name)? != Some(Kind::Dir) {
+                continue;
+            }
+            let Some(conv) = conversations.sub(&name, false)? else {
+                continue;
+            };
+            let record = conv
+                .read(folder::CHAT, folder::CHAT_FILE_MAX)
+                .map_err(anyhow::Error::from)
+                .and_then(|bytes| bytes.map(|b| folder::ChatRecord::read(&b)).transpose())
+                .and_then(|record| {
+                    let own = |r: &folder::ChatRecord| folder::folder_of(&r.id) == name;
+                    anyhow::ensure!(record.as_ref().is_none_or(own), "it's another chat's");
+                    Ok(record)
+                });
+            match record {
+                Ok(record) => records.extend(record),
+                Err(err) => link_format::aside_failed(
+                    &format!("read {name}/{}, so its title is left out", folder::CHAT),
+                    &format!("{err:#}"),
+                ),
+            }
+        }
+        Ok(records)
+    }
+
+    fn keep(&self, record: &folder::ChatRecord) -> anyhow::Result<()> {
+        let conv = self.conv(&record.id, true)?.context("no conversation")?;
+        // Its name first, which lists a chat nothing was said in.
+        conv.write(folder::THREAD, &serde_json::to_vec(&record.id)?)?;
+        Ok(conv.write(folder::CHAT, &record.file()?)?)
+    }
+}
+
+/// Beside its events, where Link Harness keeps them.
+impl super::Attachments for Folder {
+    fn names(&self, thread: &str) -> anyhow::Result<Vec<String>> {
+        Ok(match self.parts(thread, false)? {
+            Some(parts) => parts.names()?,
+            None => Vec::new(),
+        })
+    }
+
+    fn read(&self, thread: &str, name: &str, max: u64) -> anyhow::Result<Option<Vec<u8>>> {
+        Ok(match self.parts(thread, false)? {
+            Some(parts) => parts.read(name, max)?,
+            None => None,
+        })
+    }
+
+    fn write(&self, thread: &str, name: &str, bytes: &[u8]) -> anyhow::Result<()> {
+        let parts = self.parts(thread, true)?.context("no conversation")?;
+        Ok(parts.write(name, bytes)?)
+    }
+
+    fn remove(&self, thread: &str, name: &str) -> anyhow::Result<()> {
+        if let Some(parts) = self.parts(thread, false)? {
+            parts.remove_all(name)?;
+        }
+        Ok(())
+    }
 }
 
 impl Folder {
@@ -197,6 +279,10 @@ impl Folder {
             link_format::clean(&request.agent().id)
         );
         Ok(match request {
+            // Kept beside its caller: a batch is its one-file calls.
+            Request::FilesRead { .. } | Request::FilesWrite { .. } => {
+                super::answer_by_one(request, |one| self.answer(one))?
+            }
             Request::Append { thread, event, .. } => self.append(thread, event)?,
             Request::Read { thread, first, .. } => Reply::Events {
                 events: self.read(thread, *first)?,
@@ -218,6 +304,9 @@ impl Folder {
                     .sub(link_harness_base::layout::CONVERSATIONS, false)?
                     && let Some(conv) = conversations.sub(&name, false)?
                 {
+                    // What was sent in it first: a removal that stops
+                    // leaves its events, to remove again.
+                    conv.remove_all(folder::PARTS)?;
                     // Its events and lease; the tools it was narrowed to
                     // stay, so it's never made again with more.
                     narrowed = conv.kind(TOOLS)? == Some(Kind::File);
@@ -519,6 +608,15 @@ impl Folder {
         Self::conv_in(&self.data, thread, make)
     }
 
+    /// The folder of what was sent in conversation `thread`, beside its
+    /// events: made when `make`, else none when it isn't there.
+    fn parts(&self, thread: &str, make: bool) -> anyhow::Result<Option<Dir>> {
+        match self.conv(thread, make)? {
+            Some(conv) => Ok(conv.sub(folder::PARTS, make)?),
+            None => Ok(None),
+        }
+    }
+
     /// Conversation `thread`'s folder in its own folder, its copy for
     /// people: made when `make`, else none when it isn't there.
     fn copy_of(&self, thread: &str, make: bool) -> anyhow::Result<Option<Dir>> {
@@ -539,7 +637,11 @@ impl Folder {
         let line = line_of(event)?;
         let conv = self.conv(thread, true)?.context("no conversation")?;
         if compacted(&conv)? {
-            return compact::append(&conv, seq, &line);
+            let done = compact::append(&conv, seq, &line, lasts(event))?;
+            if lasts(event) {
+                self.last(&conv)?;
+            }
+            return Ok(done);
         }
         let mut file = conv.open(EVENTS, libc::O_RDWR | libc::O_CREAT, 0o600)?;
         // One writer at a time, of any process: the last number is read
@@ -551,10 +653,35 @@ impl Folder {
         }
         file.seek(std::io::SeekFrom::End(0))?;
         file.write_all(&line)?;
+        if lasts(event) {
+            file.sync_data()?;
+            self.last(&conv)?;
+        }
         drop(file);
-        let copy = self.copy_of(thread, true)?.context("no conversation")?;
-        self.copy(&conv, &copy, thread, event)?;
+        // It's kept, so that's the answer whatever becomes of its copy: the
+        // next answer's makes that anew.
+        let copied = self
+            .copy_of(thread, true)
+            .and_then(|copy| self.copy(&conv, &copy.context("no conversation")?, thread, event));
+        if let Err(err) = copied {
+            link_format::aside_failed(
+                &format!("bring {thread}'s {MARKDOWN} up to its last message"),
+                &format!("{err:#}"),
+            );
+        }
         Ok(Reply::Done)
+    }
+
+    /// Puts the names that lead to the log in `conv` on the disk: its own,
+    /// its folder's and the conversations'.
+    fn last(&self, conv: &Dir) -> anyhow::Result<()> {
+        conv.sync_all()?;
+        let conversations = self
+            .data
+            .sub(link_harness_base::layout::CONVERSATIONS, false)?;
+        conversations.context("no conversations")?.sync_all()?;
+        self.data.sync_all()?;
+        Ok(())
     }
 
     fn read(&self, thread: &str, first: u64) -> anyhow::Result<Vec<Value>> {

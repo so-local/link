@@ -28,18 +28,22 @@ use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, named_params, params};
 use serde::Serialize;
 
+pub mod algorithm;
 pub mod cache;
 mod checks;
 pub mod cli;
+mod context;
 #[cfg(unix)]
 pub mod copies;
+#[cfg(all(test, unix))]
+mod costs;
+mod evidence;
 pub mod extract;
 mod folder;
 pub mod index;
 pub mod limits;
 pub mod links;
 pub mod mcp;
-pub mod notes;
 mod opening;
 pub mod opinions;
 pub mod pages;
@@ -54,16 +58,18 @@ pub mod semantic;
 pub mod serve;
 #[cfg(unix)]
 pub mod service;
+mod snippets;
 mod source;
+mod titles;
 pub mod tree;
 pub mod vectors;
 mod writing;
-pub use reader::{Common, Reader};
+pub use reader::{Common, Reader, progress};
 use reading::kind_of;
-pub use reading::parse_since;
-use refreshing::title;
+pub use reading::parse_time;
 pub use schema::{check_copy, open_file};
 pub use searching::Searched;
+use titles::title;
 
 /// A warning logged along the way: the index holds no `Out`. The error's
 /// words follow the headline.
@@ -87,7 +93,7 @@ pub(crate) const TEXT: &[&str] = &[
 ];
 
 /// The index's layout; any other is rebuilt.
-const SCHEMA: i64 = 10;
+const SCHEMA: i64 = 12;
 
 /// Counts the passages and those embedded, in `meta` (`passages`,
 /// `embedded`) as each is written: a search's reply says how far
@@ -99,13 +105,18 @@ const COUNT_REMOVED: &str = "INSERT INTO meta (key, value)
      VALUES ('passages', -1), ('embedded', -(old.slot IS NOT NULL))
      ON CONFLICT (key) DO UPDATE SET value = value + excluded.value;";
 /// Keeps the embedding queue as passages are written and embedded: one
-/// not embedded waits, by its priority, conversations and notes first,
+/// not embedded waits, by its priority, conversations first,
 /// then documents whose text was extracted ([`QUEUE_LATER`] on), each
-/// newest first ([`queue`]).
+/// newest first, every document's opening before any's rest
+/// ([`queue::OPENING`]).
 const QUEUED: &str = "INSERT OR REPLACE INTO queue (passage, priority)
      SELECT new.id, CASE WHEN d.kind = 'conversation'
              OR NOT EXISTS (SELECT 1 FROM derived WHERE document = d.id) THEN 0
-             ELSE {QUEUE_LATER} END - d.modified
+             ELSE {QUEUE_LATER} END
+         - CASE WHEN EXISTS (SELECT 1 FROM passages
+                 WHERE document = new.document AND start < new.start) THEN 0
+             ELSE {OPENING} END
+         - min(d.modified, {LATEST})
      FROM documents d WHERE d.id = new.document AND new.slot IS NULL;
      DELETE FROM queue WHERE passage = new.id AND new.slot IS NOT NULL;";
 const UNQUEUED: &str = "DELETE FROM queue WHERE passage = old.id;";
@@ -136,16 +147,15 @@ const WORDS_SHARE: u64 = 4;
 /// Each reader's page cache, a session's: this share of it.
 const READER_SHARE: u64 = 16;
 
+/// All its readers' page caches together: this share of it.
+const READERS_SHARE: u64 = 4;
+
 /// How long after the last change it's told of a tree listed only on a
 /// change is listed again: a burst of writes, listed once.
 pub const SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// The most documents each of words and meaning ranks, before fusing.
 const RANKED: usize = 50;
-
-/// How close two scores are for their documents to match about as
-/// well: within a tenth. Among those, the newer ranks first.
-const AS_WELL: f64 = 0.1;
 
 /// Documents of at least this many passages are copies when nearly all
 /// their passages are the same ([`NEAR`]); shorter ones only when all
@@ -186,12 +196,19 @@ pub struct Hit {
     pub path: String,
     pub kind: Kind,
     pub title: String,
+    /// When it last changed, in seconds since 1970, as `list` gives it.
+    pub modified: i64,
     /// Where it matched, the words marked `**`.
     pub snippet: String,
     /// Why it came back: `words`, `meaning` or `both`.
     pub matched: &'static str,
-    /// The line where it matched, from 1 (for `read`'s `from`).
+    /// The snippet's first source line, from 1 (for `read`'s `from`).
     pub line: usize,
+    /// The source line in the snippet's text that holds the most of the
+    /// searched words, from 1, when it isn't `line`: where to say a fact
+    /// was found. None when no line holds half of them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub best_line: Option<usize>,
     /// Copies of it, the same words at other paths, left out of the
     /// results.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -275,7 +292,7 @@ pub struct Links {
 }
 
 /// Which documents a search or a list looks at: of a kind, under a
-/// folder, changed after a time. None of them: every document.
+/// folder, changed after a time or before one. None of them: every document.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Filter {
     pub kind: Option<Kind>,
@@ -283,6 +300,8 @@ pub struct Filter {
     pub under: Option<String>,
     /// Seconds since 1970: only what was changed, or first seen, after.
     pub since: Option<i64>,
+    /// Seconds since 1970: only what last changed before.
+    pub until: Option<i64>,
 }
 
 impl From<Option<Kind>> for Filter {
@@ -298,7 +317,8 @@ impl Filter {
     /// Its SQL, over `documents d`, with `:kind`, `:under` and `:since`.
     const SQL: &str = "(:kind IS NULL OR d.kind = :kind)
          AND (:under IS NULL OR d.path LIKE :under ESCAPE '\\')
-         AND (:since IS NULL OR d.modified > :since OR d.added > :since)";
+         AND (:since IS NULL OR d.modified > :since OR d.added > :since)
+         AND (:until IS NULL OR d.modified < :until)";
 
     fn kind(&self) -> Option<&'static str> {
         self.kind.map(Kind::as_str)
@@ -321,6 +341,11 @@ impl Filter {
     /// `since` in the index's nanoseconds.
     fn since(&self) -> Option<i64> {
         self.since.map(|s| s.saturating_mul(1_000_000_000))
+    }
+
+    /// `until` in the index's nanoseconds.
+    fn until(&self) -> Option<i64> {
+        self.until.map(|s| s.saturating_mul(1_000_000_000))
     }
 }
 
@@ -376,12 +401,17 @@ pub struct Index {
     reader: Reader,
     /// When the last refresh finished.
     refreshed: Option<std::time::Instant>,
+    /// How long until the next walk where no watch reaches: doubled by
+    /// each that found nothing ([`Index::due`]).
+    walk_wait: std::time::Duration,
     /// What the last walk found and isn't written yet.
     queue: Option<refreshing::Queue>,
     /// How many files the last walk found.
     listed_total: usize,
     /// What it may spend.
     opinions: opinions::Opinions,
+    /// What it held at its writer's last turn, in bytes ([`Index::fit`]).
+    fitted: u64,
     /// The watch on its folder, noting changes in its journal, while it
     /// has one ([`Index::watch`]).
     watch: Option<index::Watch>,
@@ -412,9 +442,15 @@ impl Drop for Index {
             for end in ["", "-wal", "-shm"] {
                 let mut path = self.common.file.clone().into_os_string();
                 path.push(end);
-                let _ = std::fs::remove_file(path);
+                link_format::aside_unless_missing(
+                    std::path::Path::new(&path),
+                    std::fs::remove_file(&path),
+                );
             }
-            let _ = std::fs::remove_dir_all(self.common.words.folder());
+            link_format::aside_unless_missing(
+                AsRef::<std::path::Path>::as_ref(&self.common.words.folder()),
+                std::fs::remove_dir_all(self.common.words.folder()),
+            );
         }
     }
 }

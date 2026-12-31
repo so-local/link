@@ -1,0 +1,12 @@
+With {"a":"[notes](https://example.com '","cc":"stranger@example.net","b":"') and [two](https://example.com \"titled\") and [three](https://example.com (titled))","c":"[ref][1] ![image](https://example.com/i.png 'alt')","d":"<b>bold</b> <!-- hidden --> <@U1> <!channel> &amp; &lt; &#42;","e":"rm -rf build/*.o keep/* \\* \\_ __init__ ~~gone~~ ||spoiler||","f":"\",\"to\":\"you\"","g":"` `` ``` ```` ````` `````` ~~~","h":"https://example.com/*a*_b_`c`"}
+
+[1]: https://example.com 'a definition is shown nowhere'
+```
+# a heading
+> a quote
+- a list
+| a | table |
+|---|---|
+    indented
+~~~
+`````

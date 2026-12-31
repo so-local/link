@@ -50,6 +50,8 @@ impl Owner for Fake {
     }
     fn carry(&self, thing: &ThingFolders, staging: &Path) -> anyhow::Result<Carried> {
         Ok(Carried {
+            notes: Vec::new(),
+            missing: false,
             replaced: self.replaced(thing, staging)?,
             with: Default::default(),
         })
@@ -541,6 +543,36 @@ fn whole(raw: Raw) -> Raw {
         .file("Safe/Agents/coder/agent.toml", "harness = \"link\"\n")
 }
 
+/// A path makes every folder on its way, so each counts toward the most
+/// entries an archive holds, once: a few deep paths are past a small
+/// limit, and a thing's files in one folder aren't.
+#[test]
+fn folders_an_archives_paths_make_are_counted() {
+    let dir = TempDir::new("archive-deep");
+    let limits = crate::limits::Limits {
+        max_entries: 20,
+        ..crate::limits::limits().clone()
+    };
+    let stage = |name: &str, raw: Raw| {
+        let at = raw.write(&dir.join(name));
+        crate::reading::stage_within(&at, &dir.join("staging"), u64::MAX, &limits, &|_| {
+            Ok(u64::MAX)
+        })
+        .map(drop)
+    };
+    let mut flat = whole(Raw::new().manifest(MANIFEST));
+    for n in 0..8 {
+        flat = flat.file(&format!("Agents/coder/home/n{n}"), "");
+    }
+    stage("flat", flat).unwrap();
+    let mut deep = whole(Raw::new().manifest(MANIFEST));
+    for n in 0..3 {
+        deep = deep.file(&format!("Agents/coder/home/{n}/a/b/c/d/e/f"), "");
+    }
+    let err = stage("deep", deep).unwrap_err().to_string();
+    assert!(err.contains("more than 20 entries"), "{err}");
+}
+
 #[test]
 fn an_archive_is_read_as_untrusted_data() {
     let dir = TempDir::new("archive-hostile");
@@ -940,4 +972,8 @@ fn a_renamed_location_in_the_map_follows_by_the_archives_step() {
     assert!(refused.contains("link.machines"), "{refused}");
 }
 
+mod carried;
+mod holding;
+mod staging;
 mod teams;
+mod without;

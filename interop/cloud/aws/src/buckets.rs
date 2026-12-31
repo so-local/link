@@ -6,6 +6,7 @@
 
 use link_format::WithinExt;
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 use anyhow::ensure;
 use link_cloud_contract::{FoundBucket, check_bucket, check_label};
@@ -30,6 +31,12 @@ const USERS: &str = "/lnk/";
 fn old_user_of(bucket: &str) -> String {
     format!("lnk-{bucket}")
 }
+
+/// How often a key just made is tried on its bucket, and for how long at
+/// most: IAM takes seconds to honor a key it made, and S3 refuses it
+/// (`InvalidAccessKeyId`, `AccessDenied`) until then.
+const KEY_POLL: Duration = Duration::from_secs(1);
+const KEY_WAIT: Duration = Duration::from_secs(120);
 
 /// The managed policy every bucket credential's user has as its permissions
 /// boundary, made in the account the first time: whatever policy a user
@@ -90,7 +97,7 @@ impl Aws {
             region,
         ]) {
             Ok(tags) => tags,
-            Err(err) if err.to_string().contains("NoSuchTagSet") => return Ok(BTreeMap::new()),
+            Err(err) if format!("{err:#}").contains("NoSuchTagSet") => return Ok(BTreeMap::new()),
             Err(err) => return Err(err),
         };
         Ok(tags["TagSet"]
@@ -208,7 +215,14 @@ impl Aws {
             &boundary,
         ]) {
             Ok(_) => {}
-            Err(err) if err.to_string().contains("EntityAlreadyExists") => {
+            Err(err) if format!("{err:#}").contains("EntityAlreadyExists") => {
+                ensure!(
+                    self.links_user(&user)?,
+                    "the IAM user {user} in this account isn't one Link made, and Link names a \
+                     bucket's own user as the bucket: it's left as it is, and no key is made. \
+                     Use a bucket of another name, or rename that user (aws iam update-user \
+                     --user-name {user} --new-user-name <name>)"
+                );
                 self.cli.run(&[
                     "iam",
                     "put-user-permissions-boundary",
@@ -233,7 +247,7 @@ impl Aws {
         ])?;
         self.delete_keys(&user)?;
         // The unbounded user an older lnk-aws made for it goes.
-        self.delete_user(&old_user_of(bucket))?;
+        self.delete_old_user(bucket)?;
         let made = self
             .cli
             .json(&["iam", "create-access-key", "--user-name", &user])?;
@@ -243,21 +257,105 @@ impl Aws {
                 .map(str::to_string)
                 .within(format!("aws made a key without {name}"))
         };
+        let (access, secret) = (field("AccessKeyId")?, field("SecretAccessKey")?);
+        self.until_honored(bucket, &region, &access, &secret)?;
         Ok(BTreeMap::from([
             ("type".into(), "s3".to_string().into()),
             ("provider".into(), "AWS".to_string().into()),
-            ("access_key_id".into(), field("AccessKeyId")?.into()),
-            ("secret_access_key".into(), field("SecretAccessKey")?.into()),
+            ("access_key_id".into(), access.into()),
+            ("secret_access_key".into(), secret.into()),
             ("region".into(), region.into()),
         ]))
     }
 
+    /// Returns once the key `access` just made for bucket `bucket` lists it,
+    /// tried every [`KEY_POLL`] for up to [`KEY_WAIT`], so whoever is given
+    /// it can use it at once: an error when it still can't.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "polls S3 for a new key, which IAM honors in its own time"
+    )]
+    fn until_honored(
+        &self,
+        bucket: &str,
+        region: &str,
+        access: &str,
+        secret: &str,
+    ) -> anyhow::Result<()> {
+        let mut env = BTreeMap::new();
+        env.insert("AWS_ACCESS_KEY_ID".into(), access.to_string().into());
+        env.insert("AWS_SECRET_ACCESS_KEY".into(), secret.to_string().into());
+        env.insert("AWS_REGION".into(), region.to_string().into());
+        env.insert("AWS_PAGER".into(), link_secretive::Secret::default());
+        env.insert("AWS_DEFAULT_OUTPUT".into(), "json".to_string().into());
+        let key = crate::cli::Cli {
+            program: self.cli.program.clone(),
+            env,
+        };
+        let start = Instant::now();
+        loop {
+            let tried = key.run(&[
+                "s3api",
+                "list-objects-v2",
+                "--bucket",
+                bucket,
+                "--max-keys",
+                "0",
+            ]);
+            match tried {
+                Ok(_) => return Ok(()),
+                Err(err) if not_yet(&err) && start.elapsed() < KEY_WAIT => {
+                    std::thread::sleep(KEY_POLL);
+                }
+                Err(err) => {
+                    return Err(err.context(format!(
+                        "the key made for {bucket} didn't reach it within {} s",
+                        KEY_WAIT.as_secs()
+                    )));
+                }
+            }
+        }
+    }
+
     /// Bucket `bucket`'s key gone: its user's keys, policy and the user,
-    /// and the user an older lnk-aws made for it.
+    /// and the user an older lnk-aws made for it. A user of that name Link
+    /// didn't make holds no key of Link's, and is left alone.
     pub fn revoke_key(&self, bucket: &str) -> anyhow::Result<()> {
         check_bucket(bucket)?;
-        self.delete_user(&user_of(bucket))?;
-        self.delete_user(&old_user_of(bucket))
+        let user = user_of(bucket);
+        if self.links_user(&user)? {
+            self.delete_user(&user)?;
+        }
+        self.delete_old_user(bucket)
+    }
+
+    /// Whether IAM user `user` is there and one Link made: under
+    /// [`USERS`], where only Link makes any.
+    fn links_user(&self, user: &str) -> anyhow::Result<bool> {
+        match self.cli.json(&["iam", "get-user", "--user-name", user]) {
+            Ok(found) => Ok(found["User"]["Path"] == USERS),
+            Err(err) if format!("{err:#}").contains("NoSuchEntity") => Ok(false),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// The user an older lnk-aws made for bucket `bucket` gone, if it's
+    /// there: one whose only policy is [`POLICY`], since it was made under
+    /// no path of Link's.
+    fn delete_old_user(&self, bucket: &str) -> anyhow::Result<()> {
+        let user = old_user_of(bucket);
+        let policies = match self
+            .cli
+            .json(&["iam", "list-user-policies", "--user-name", &user])
+        {
+            Ok(listed) => listed["PolicyNames"].clone(),
+            Err(err) if format!("{err:#}").contains("NoSuchEntity") => return Ok(()),
+            Err(err) => return Err(err),
+        };
+        match policies == serde_json::json!([POLICY]) {
+            true => self.delete_user(&user),
+            false => Ok(()),
+        }
     }
 
     /// The ARN of [`BOUNDARY`] in this account, made the first time. One
@@ -275,7 +373,7 @@ impl Aws {
         let wanted = boundary_document();
         let found = match self.cli.json(&["iam", "get-policy", "--policy-arn", &arn]) {
             Ok(found) => found,
-            Err(err) if err.to_string().contains("NoSuchEntity") => {
+            Err(err) if format!("{err:#}").contains("NoSuchEntity") => {
                 match self.cli.run(&[
                     "iam",
                     "create-policy",
@@ -288,7 +386,7 @@ impl Aws {
                 ]) {
                     Ok(_) => return Ok(arn),
                     // Another bucket credential made it meanwhile: it's checked.
-                    Err(err) if err.to_string().contains("EntityAlreadyExists") => {
+                    Err(err) if format!("{err:#}").contains("EntityAlreadyExists") => {
                         self.cli.json(&["iam", "get-policy", "--policy-arn", &arn])?
                     }
                     Err(err) => return Err(err.context(format!("making the policy {BOUNDARY}"))),
@@ -320,7 +418,7 @@ impl Aws {
     /// IAM user `user` gone, with its keys and policy; nothing if it isn't
     /// there.
     fn delete_user(&self, user: &str) -> anyhow::Result<()> {
-        let gone = |err: &anyhow::Error| err.to_string().contains("NoSuchEntity");
+        let gone = |err: &anyhow::Error| format!("{err:#}").contains("NoSuchEntity");
         match self.delete_keys(user) {
             Err(err) if gone(&err) => return Ok(()),
             other => other?,
@@ -379,7 +477,7 @@ impl Aws {
         use link_cloud_contract::upload;
         check_bucket(bucket)?;
         upload::check_object(object)?;
-        link_cloud_contract::deadline::check(expires)
+        link_cloud_contract::deadline::check_upload(expires)
             .map_err(|_| anyhow::anyhow!("an upload lasts at most seven days"))?;
         let lasts = expires.get().as_secs();
         #[derive(serde::Deserialize)]
@@ -425,22 +523,45 @@ impl Aws {
         )
     }
 
+    /// Object `object` of `bucket`, none when there's none: read up to one
+    /// byte past the limit, so a larger one is refused, never held whole.
     pub fn object_read(&self, bucket: &str, object: &str) -> anyhow::Result<Option<String>> {
+        use link_cloud_contract::upload;
         check_bucket(bucket)?;
-        link_cloud_contract::upload::check_object(object)?;
-        match self
+        upload::check_object(object)?;
+        let dir = link_files::private_temp_dir("cloud")?;
+        let file = dir.join("object");
+        let read = self
             .cli
-            .run(&["s3", "cp", &format!("s3://{bucket}/{object}"), "-"])
-        {
-            Ok(bytes) => Ok(Some(String::from_utf8(bytes)?)),
-            Err(err)
-                if err.to_string().contains("NoSuchKey") || err.to_string().contains("(404)") =>
-            {
-                Ok(None)
-            }
-            Err(err) => Err(err),
+            .run(&[
+                "s3api",
+                "get-object",
+                "--bucket",
+                bucket,
+                "--key",
+                object,
+                "--range",
+                &format!("bytes=0-{}", upload::READ_LIMIT),
+                &file.display().to_string(),
+            ])
+            .and_then(|_| Ok(std::fs::read(&file)?));
+        link_format::aside_unless_missing(&dir, std::fs::remove_dir_all(&dir));
+        match read {
+            Ok(bytes) => upload::contents(object, bytes).map(Some),
+            Err(err) => match format!("{err:#}") {
+                said if said.contains("NoSuchKey") || said.contains("(404)") => Ok(None),
+                // An empty object has no first byte.
+                said if said.contains("InvalidRange") => Ok(Some(String::new())),
+                _ => Err(err),
+            },
         }
     }
+}
+
+/// Whether `err` is S3 refusing a key IAM hasn't honored yet.
+fn not_yet(err: &anyhow::Error) -> bool {
+    let said = format!("{err:#}");
+    said.contains("InvalidAccessKeyId") || said.contains("AccessDenied")
 }
 
 /// AWS Signature V4. If-None-Match is signed: omitting it invalidates the URL.

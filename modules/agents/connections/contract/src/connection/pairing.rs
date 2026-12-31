@@ -55,17 +55,98 @@ pub fn warn(text: &str) {
     )));
 }
 
-/// What a bridge posts in the chat when agent `agent` couldn't answer:
-/// never why, which holds the endpoint's address or the harness's own
-/// error text, and may be read by everyone in a group. Why goes to the
-/// bridge's log (stderr, `bridge.log`), here.
-pub fn couldnt_answer(agent: &str, err: &anyhow::Error) -> String {
-    warn(&format!("{agent}: {err:#}"));
-    format!(
-        "Your agent couldn't answer. Its log on its computer says why: \
-         ~/.lnk/data/agents/{}/logs/bridge.log",
-        link_format::clean(agent)
-    )
+/// What a bridge posts in a chat when its agent couldn't answer: what its
+/// endpoint's refusal says the person is told ([`crate::Refused`]), that
+/// the agent can't answer now where its model was refused
+/// ([`crate::acp::Failed`]), else what the bridge says
+/// ([`crate::Unanswered`]): that its log on its computer says why, or the
+/// words of whoever runs it where the person can't read that log. Never
+/// why, which holds the endpoint's address or the harness's own error
+/// text, and may be read by everyone in a group. Why goes to the bridge's
+/// log (stderr, `bridge.log`), here.
+pub fn couldnt_answer(bridge: &crate::Bridge, err: &anyhow::Error) -> String {
+    unanswered(bridge, err, |refusal| {
+        refusal.others(std::time::SystemTime::now())
+    })
+}
+
+/// [`couldnt_answer`] in the owner's own chat, which hears why its model
+/// was refused and what to do, in Link's words.
+pub fn couldnt_answer_owner(bridge: &crate::Bridge, err: &anyhow::Error) -> String {
+    unanswered(bridge, err, owners_words)
+}
+
+/// What a chat is shown when `err` ended its turn after its model had
+/// answered: the answer, then what `told` says of `err`. Any other `err` is
+/// given back, for its chat to be told alone.
+pub fn answered_first(
+    err: anyhow::Error,
+    told: impl FnOnce(&anyhow::Error) -> String,
+) -> anyhow::Result<String> {
+    let answer = err
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<crate::acp::Answered>())
+        .and_then(|answered| answered.answer.as_deref());
+    match answer {
+        Some(answer) => Ok(format!("{}\n\n{}", answer.trim_end(), told(&err))),
+        None => Err(err),
+    }
+}
+
+fn unanswered(
+    bridge: &crate::Bridge,
+    err: &anyhow::Error,
+    refused: impl FnOnce(&link_model_contract::chat::refusal::Refusal) -> String,
+) -> String {
+    warn(&format!("{}: {err:#}", bridge.agent));
+    if let Some(failed) = failed(err) {
+        let why = link_format::clean(&failed.why);
+        warn(&format!("{}: its harness said: {why}", bridge.agent));
+    }
+    words(bridge, err, refused)
+}
+
+/// [`couldnt_answer`]'s words, nothing logged, or [`couldnt_answer_owner`]'s
+/// in the `owners` own chat.
+pub(super) fn why_unanswered(bridge: &crate::Bridge, err: &anyhow::Error, owners: bool) -> String {
+    words(bridge, err, |refusal| match owners {
+        true => owners_words(refusal),
+        false => refusal.others(std::time::SystemTime::now()),
+    })
+}
+
+fn owners_words(refusal: &link_model_contract::chat::refusal::Refusal) -> String {
+    let why = refusal.owner("its provider's", std::time::SystemTime::now());
+    format!("Your agent couldn't answer: {why}.")
+}
+
+fn failed(err: &anyhow::Error) -> Option<&crate::acp::Failed> {
+    err.chain()
+        .find_map(|cause| cause.downcast_ref::<crate::acp::Answered>())
+        .and_then(|answered| answered.failed.as_deref())
+}
+
+fn words(
+    bridge: &crate::Bridge,
+    err: &anyhow::Error,
+    refused: impl FnOnce(&link_model_contract::chat::refusal::Refusal) -> String,
+) -> String {
+    if let Some(failed) = failed(err) {
+        return refused(&failed.refusal);
+    }
+    let told = err
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<crate::Refused>())
+        .and_then(|refused| refused.told.clone());
+    match (told, &bridge.unanswered) {
+        (Some(told), _) => told,
+        (None, crate::Unanswered::Told { text }) => link_format::clean(text),
+        (None, crate::Unanswered::Log) => format!(
+            "Your agent couldn't answer. Its log on its computer says why: \
+             ~/.lnk/data/agents/{}/logs/bridge.log",
+            link_format::clean(&bridge.agent)
+        ),
+    }
 }
 
 /// Whether a message's `text` is the pairing `code`, alone (any case,
@@ -79,6 +160,32 @@ pub fn is_code(text: &str, code: &str) -> bool {
         _ => text,
     };
     !code.is_empty() && text.eq_ignore_ascii_case(code)
+}
+
+/// `text` itself, then `text` without each matching wrapper of `wrappers`
+/// around it: the styling a platform keeps around a pasted code (`*`,
+/// `` ` ``).
+pub fn unwrapped<'a>(text: &'a str, wrappers: &'a [String]) -> impl Iterator<Item = &'a str> {
+    let text = text.trim();
+    std::iter::once(text).chain(wrappers.iter().filter_map(move |wrapper| {
+        text.strip_prefix(wrapper.as_str())
+            .and_then(|inner| inner.strip_suffix(wrapper.as_str()))
+    }))
+}
+
+/// The code `text` is, alone, plain or inside one matching wrapper of
+/// `wrappers`, where it reads as one a cloud makes
+/// ([`crate::constants::CLOUD_CODE`]): how a bot that pairs on a cloud
+/// reads a code it doesn't know. A greeting, a sentence or a long message
+/// holding a code is none.
+pub fn looks_like_code(text: &str, wrappers: &[String]) -> Option<String> {
+    unwrapped(text, wrappers)
+        .map(str::trim)
+        .find(|inner| {
+            crate::constants::CLOUD_CODE.contains(&inner.len())
+                && inner.bytes().all(|b| b.is_ascii_alphanumeric())
+        })
+        .map(str::to_string)
 }
 
 /// Whether `text` holds `code` as a word of its own, in any case (its
@@ -219,12 +326,136 @@ mod tests {
     #[test]
     fn a_failure_is_told_without_its_details() {
         let err = anyhow::anyhow!("reaching the agent: http://127.0.0.1:18800/v1/chat/completions");
-        let said = couldnt_answer("main", &err);
+        let bridge = crate::Bridge {
+            agent: "main".into(),
+            ..Default::default()
+        };
+        let said = couldnt_answer(&bridge, &err);
         assert!(
             !said.contains("127.0.0.1") && !said.contains("18800"),
             "{said}"
         );
         assert!(said.contains("agents/main/logs/bridge.log"), "{said}");
+    }
+
+    /// An endpoint on a port of its own that refuses to open the
+    /// harness's ACP with `status` and `body`, once it's read each
+    /// request whole, as what relays to a harness does when it can't
+    /// reach it.
+    async fn refusing(status: &'static str, body: serde_json::Value) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let body = body.to_string();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    match stream.read(&mut byte).await {
+                        Ok(1) => head.push(byte[0]),
+                        _ => break,
+                    }
+                }
+                let answer = format!(
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\n\
+                     content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(answer.as_bytes()).await.unwrap();
+            }
+        });
+        format!("http://127.0.0.1:{port}")
+    }
+
+    /// What stands between the bridge and the harness refused to reach
+    /// it and said what the person is told: they're told that, whose
+    /// fault it is and what to do, never a log on a computer they can't
+    /// open. Why goes to the bridge's log.
+    #[tokio::test]
+    async fn an_endpoints_refusal_is_told_as_it_says() {
+        let told = "The relay couldn't hand your message to your agent. Try again in a minute.";
+        let endpoint = refusing(
+            "503 Service Unavailable",
+            serde_json::json!({"error": {
+                "message": "reaching the agent's machine: refused",
+                "told": told,
+            }}),
+        )
+        .await;
+        let bridge = crate::Bridge {
+            agent: "k3m4n5p6q7r8".into(),
+            endpoint,
+            ..Default::default()
+        };
+        let (progress, _) = tokio::sync::watch::channel(crate::Progress::default());
+        let err = crate::ask(&bridge, "telegram:42", "hello", &progress)
+            .await
+            .unwrap_err();
+        let said = couldnt_answer(&bridge, &err);
+        assert_eq!(said, told);
+    }
+
+    /// A refusal that says nothing for the person: a bridge on their own
+    /// machine points at its log there, and one run where they can't read
+    /// its log says its runner's words, never a path.
+    #[tokio::test]
+    async fn a_refusal_without_words_is_told_as_the_bridge_says() {
+        let endpoint = refusing(
+            "502 Bad Gateway",
+            serde_json::json!({"error": {"message": "the harness is starting"}}),
+        )
+        .await;
+        let here = crate::Bridge {
+            agent: "k3m4n5p6q7r8".into(),
+            endpoint,
+            ..Default::default()
+        };
+        let (progress, _) = tokio::sync::watch::channel(crate::Progress::default());
+        let err = crate::ask(&here, "telegram:42", "hello", &progress)
+            .await
+            .unwrap_err();
+        let refused = err.downcast_ref::<crate::Refused>().unwrap();
+        assert_eq!(
+            (refused.status, refused.message.as_str()),
+            (502, "the harness is starting")
+        );
+        assert!(
+            couldnt_answer(&here, &err).ends_with("agents/k3m4n5p6q7r8/logs/bridge.log"),
+            "{}",
+            couldnt_answer(&here, &err)
+        );
+        let words = "Your agent couldn't answer, through no fault of yours. Try again in a minute.";
+        let elsewhere = crate::Bridge {
+            unanswered: crate::Unanswered::Told { text: words.into() },
+            endpoint: here.endpoint.clone(),
+            ..Default::default()
+        };
+        assert_eq!(couldnt_answer(&elsewhere, &err), words);
+        // Any failure, refused or not.
+        assert_eq!(
+            couldnt_answer(&elsewhere, &anyhow::anyhow!("the agent answered: 401")),
+            words
+        );
+    }
+
+    /// The runner's words cross to the module on its line, and a bridge
+    /// that leaves them out points at its log.
+    #[test]
+    fn what_a_bridge_tells_is_on_its_line() {
+        let told = crate::Bridge {
+            unanswered: crate::Unanswered::Told { text: "x".into() },
+            ..Default::default()
+        };
+        let line = serde_json::to_value(&told).unwrap();
+        assert_eq!(
+            line["unanswered"],
+            serde_json::json!({"kind": "told", "text": "x"})
+        );
+        let back: crate::Bridge = serde_json::from_value(line).unwrap();
+        assert_eq!(back.unanswered, told.unanswered);
+        let plain = serde_json::to_value(crate::Bridge::default()).unwrap();
+        assert!(plain.get("unanswered").is_none(), "{plain}");
     }
 
     #[test]
@@ -237,6 +468,30 @@ mod tests {
         assert!(!is_code("my code is K7QM2XPA", "K7QM2XPA"));
         assert!(!is_code("/start", "K7QM2XPA"));
         assert!(!is_code("", ""));
+    }
+
+    /// A code a cloud makes is read alone, plain or in one wrapper, and
+    /// never out of a sentence, a greeting or one too short.
+    #[test]
+    fn a_cloud_code_is_read_alone() {
+        let wrappers = vec!["`".to_string(), "**".to_string()];
+        let code = "abcdefghijklmnopqrstuvwxyz";
+        for yes in [
+            code.to_string(),
+            format!(" `{code}` "),
+            format!("**{code}**"),
+        ] {
+            assert_eq!(
+                looks_like_code(&yes, &wrappers).as_deref(),
+                Some(code),
+                "{yes}"
+            );
+        }
+        let sentence = format!("my code is {code}");
+        let unmatched = format!("*{code}*");
+        for no in ["hi", "hello there", "short1", &sentence, &unmatched] {
+            assert_eq!(looks_like_code(no, &wrappers), None, "{no}");
+        }
     }
 
     #[test]

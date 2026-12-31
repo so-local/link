@@ -56,7 +56,7 @@ pub use addresses::{
     HttpsUrl, Loopback, SendUrl, is_on_this_machine, is_public, is_this_machine, may_send_to,
 };
 use addresses::{PublicOnly, is_public_url, may_send};
-pub use client::{Builder, Client};
+pub use client::{Builder, Client, unmade};
 use client::{Plain, Rules};
 pub use errors::{Error, Refusal, Route, printable};
 pub use request::{Request, Streamed};
@@ -73,6 +73,12 @@ pub const TIMEOUT: Duration = Duration::from_secs(30);
 /// another ([`Builder::connect_timeout`]).
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How long a connection is kept with nothing on it, for the next call. A
+/// server closes one it has kept idle long enough, and a call sent on it
+/// at that moment fails, so it's let go here well before Link's services
+/// or most others would.
+pub const IDLE: Duration = Duration::from_secs(8);
+
 /// The most of an answer read, unless the call says another
 /// ([`Request::limit`]): 1 MiB.
 pub const MAX_ANSWER: u64 = 1 << 20;
@@ -82,6 +88,10 @@ const MAX_REFUSAL: usize = 16 << 10;
 
 /// The most of a refusal's body shown ([`Refusal::reason`]).
 const MAX_REASON: usize = 512;
+
+/// The shortest part of a secret URL starred out of a refusal: a bot's
+/// token or a webhook's key is longer, and a method's name shorter.
+const MIN_URL_SECRET: usize = 20;
 
 /// The most of a field's path shown when an answer has one its type
 /// doesn't name.

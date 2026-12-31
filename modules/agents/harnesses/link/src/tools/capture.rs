@@ -1,6 +1,7 @@
 //! Bounded captured replies, separate from their model-facing text.
 
 use super::*;
+use crate::store::depth::deeper;
 use link_harness_wire::evidence::{
     Captured, Content, ModelView, Outcome, RemoteError, Reply, ReplyBody,
 };
@@ -11,6 +12,7 @@ use std::collections::BTreeMap;
 struct Limits {
     reply_bytes: usize,
     request_bytes: usize,
+    depth: usize,
     whole_every: u32,
 }
 
@@ -19,6 +21,7 @@ static LIMITS: std::sync::LazyLock<Limits> = std::sync::LazyLock::new(|| {
         toml::from_str(include_str!("capture.toml")).expect("reply capture limits");
     assert!(limits.reply_bytes > 0 && (limits.reply_bytes as u64) < crate::store::EVENT_MAX);
     assert!(limits.request_bytes > 0 && (limits.request_bytes as u64) < crate::store::EVENT_MAX);
+    assert!(limits.depth > 0 && limits.depth + 24 <= crate::store::EVENT_DEPTH);
     assert!(limits.whole_every > 0);
     limits
 });
@@ -27,6 +30,11 @@ static LIMITS: std::sync::LazyLock<Limits> = std::sync::LazyLock::new(|| {
 /// since the one before: the next is recorded whole.
 pub(crate) fn whole_every() -> u32 {
     LIMITS.whole_every
+}
+
+/// The most levels a call's arguments may nest.
+pub(crate) fn deepest() -> usize {
+    LIMITS.depth
 }
 
 pub(crate) fn request_projection(
@@ -52,6 +60,9 @@ fn value(value: &Value, left: &mut usize) -> Captured<Value> {
     let bytes = serde_json::to_vec(value).expect("JSON value serializes");
     if bytes.len() > *left {
         return omitted(&bytes, "reply capture byte limit");
+    }
+    if deeper(value, LIMITS.depth) {
+        return omitted(&bytes, "reply capture depth limit");
     }
     *left -= bytes.len();
     Captured::Retained {
@@ -214,7 +225,7 @@ mod tests {
     #[test]
     fn text_does_not_hide_structured_content_and_clipping_is_separate() {
         let answer = answered(
-            &json!({"content":[{"type":"text","text":"abcdefgh"}],"structuredContent":{"exit":7}}),
+            json!({"content":[{"type":"text","text":"abcdefgh"}],"structuredContent":{"exit":7}}),
             3,
         );
         let Outcome::Completed { reply } = captured(&answer, &answer.text, &[], &BTreeMap::new())
@@ -237,7 +248,7 @@ mod tests {
     #[test]
     fn omitted_replies_and_metadata_never_look_retained() {
         let result = json!({"content":[],"structuredContent":{"large":"x".repeat(LIMITS.reply_bytes + 1)},"_meta":{"credential":"never persisted"}});
-        let answer = answered(&result, 2);
+        let answer = answered(result.clone(), 2);
         let Outcome::Completed { reply } = captured(&answer, &answer.text, &[], &BTreeMap::new())
         else {
             panic!("no completed reply")
@@ -261,7 +272,7 @@ mod tests {
     fn aggregate_content_metadata_is_bounded_without_dropping_the_model_view() {
         let result =
             json!({"content":(0..20_000).map(|_| json!({"type":"unknown"})).collect::<Vec<_>>()});
-        let answer = answered(&result, 100);
+        let answer = answered(result.clone(), 100);
         let Outcome::Completed { reply } = captured(&answer, &answer.text, &[], &BTreeMap::new())
         else {
             panic!("missing reply")

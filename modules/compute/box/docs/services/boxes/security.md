@@ -66,7 +66,7 @@ next to `lnk`, else on the PATH.
 
 ### The cloud's CLI
 
-Link uses the CLI on your PATH, else one [`lnk cloud connect`](../../../../../cloud/cloud/docs/services/cloud/guide.md#connect-a-cloud-account) installed
+Link uses the CLI on your PATH, else one [`lnk cloud connect`](../../../../../cloud/cloud/docs/services/cloud/README.md#connect-a-cloud-account) installed
 when you said yes: AWS's installer from `awscli.amazonaws.com` into
 `~/.lnk/safe/aws` (on Linux, its zip and `install` script; on macOS, its
 package, for the current user only), or Google's archive from
@@ -174,8 +174,8 @@ this computer is off:
   reads as an IPv4 or IPv6 address, so nothing a cloud says reaches ssh
   as an option.
 
-What a box prints reaches your terminal line by line through Link's
-cleaning, without control characters, unless the session has a terminal
+What a box prints reaches your terminal line by line, a line over
+64 KiB in parts, through Link's cleaning, without control characters, unless the session has a terminal
 of its own (`-t`): a box's program never moves your cursor, retitles
 your window or writes what the screen hides. Output to a file or a pipe
 passes through untouched. An answer Link reads whole, a script's output
@@ -189,7 +189,7 @@ own, no SSH server and no forwarded ports.
 
 ### Its sandbox
 
-Its commands run under [`lnk sandbox run`](../../../../../security/sandbox/docs/tooling/sandbox/guide.md#sandbox-guide) with the specification captured when it
+Its commands run under [`lnk sandbox run`](../../../../../security/sandbox/docs/tooling/sandbox/README.md#sandbox) with the specification captured when it
 was made, which writes the box's home and opens what that specification opens.
 Link's own specification opens nothing more. The specification is never read from its
 source again, so editing that file changes no box. `lnk box copy` writes
@@ -197,7 +197,7 @@ only inside the home and never through a link.
 
 ### With no sandbox
 
-With `--no-sandbox` its commands have your own access, which this
+With `--isolation.no_sandbox` its commands have your own access, which this
 machine's agent policy (`unsandboxed = false`) forbids at creation and
 again at every command.
 
@@ -206,6 +206,7 @@ again at every command.
 A spot box the cloud takes back is stopped, never deleted, so its disk,
 with its `lnk` login, stays and is billed, as
 [Stopped by the Cloud](lifecycle/README.md#stopped-by-the-cloud) explains.
+One with a deadline is deleted with its disk instead.
 
 ## Removing
 
@@ -215,9 +216,9 @@ explains. Snapshots, images and anything else you made there stay.
 
 ### Disconnecting
 
-[`lnk cloud disconnect`](../../../../../cloud/cloud/docs/services/cloud/guide.md#disconnect-an-account) forgets the account and its key, and deletes
+[`lnk cloud disconnect`](../../../../../cloud/cloud/docs/services/cloud/README.md#disconnect-a-cloud-account) forgets the account and its key, and deletes
 nothing in it: [Disconnect an
-account](../../../../../cloud/cloud/docs/services/cloud/guide.md#disconnect-an-account).
+account](../../../../../cloud/cloud/docs/services/cloud/README.md#disconnect-a-cloud-account).
 
 ## Gaps
 
@@ -225,7 +226,9 @@ What Link doesn't protect, as each is today.
 
 - Keys are in a file, and so is the SSH authority's secret off a Mac:
   whoever reads it can sign certificates for every box this computer
-  reaches.
+  reaches, for as long as the box lasts. No command takes a lost
+  computer's authority off a box yet: delete the box, or remove its line
+  from the box's `/etc/ssh/lnk/user-cas.pub`.
 - SSH is open to the internet.
 - The first contact's host key is trusted when neither the cloud nor a
   box's console has it.
@@ -236,7 +239,8 @@ What Link doesn't protect, as each is today.
   What it makes is printed first.
 - An image holds whatever else is on the box's disk: Link checks for its
   own login, agents and the usual places secrets are left in the home
-  folder, not for a secret anywhere else.
+  folder, not for a secret anywhere else. Its keeper of secrets is
+  removed first, only when it keeps nothing, and made again after.
 - Two images of one name in a Google Cloud project shared with another
   Local Link user collide: the second save is refused.
 
@@ -248,9 +252,16 @@ A deadline is installed while the instance is made. On AWS the
 root-owned timer survives reboot; root can change it, so it is not a
 wall against a process running as root. Saving the box as an image
 leaves the timer out of the image and puts it back, at the same time,
-once the box runs again. On Google Cloud the cloud
-enforces deletion; no guest poweroff timer is installed because
-stopping the instance clears its scheduled deletion.
+as soon as the box takes SSH again. Until then nothing ends the box. When
+the save is cut short, the box may run with no deadline, which `lnk box
+list` says, and the next `lnk box start` puts the timer back.
+
+### Deadlines on Google Cloud
+
+On Google Cloud the cloud enforces deletion at the
+same time however often the box is stopped and started. No guest poweroff
+timer is installed there, because a stopped instance isn't deleted at its
+time. A program with `sudo` on the box can still stop it that way.
 
 ## Attached resources
 

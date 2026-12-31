@@ -3,6 +3,8 @@
 
 use super::*;
 
+use link_connection_contract::GivenUp;
+
 /// How the runner wakes, and how a firing reaches the agent.
 pub trait Driver: Send + Sync {
     /// Hands `firing` to the agent: what its answer was, once it went
@@ -23,6 +25,12 @@ pub trait Driver: Send + Sync {
         false
     }
 
+    /// Tells the owner that a schedule's firing is given up on. Nothing here,
+    /// for a driver whose caller sees each firing fail ([`InProcess`]).
+    fn give_up(&self, _given: &GivenUp) -> anyhow::Result<()> {
+        Ok(())
+    }
+
     /// Whether the runner stays, sleeping until the next job is due
     /// ([`run`]); else something else wakes it ([`Cron`], [`Addressed`]),
     /// and it fires what's due, waits for those firings to end, and stops
@@ -32,19 +40,11 @@ pub trait Driver: Send + Sync {
     }
 
     /// What a wake does once its firings ended, the jobs in `store` as
-    /// they're left: nothing, or tell the machine when the next is due
+    /// they're left and what came of it in `looked`: nothing, or tell the machine when the next is due
     /// ([`Addressed`]).
-    fn woken(&self, store: &Store) -> anyhow::Result<()> {
-        let _ = store;
+    fn woken(&self, store: &Store, looked: &Looked) -> anyhow::Result<()> {
+        let _ = (store, looked);
         Ok(())
-    }
-
-    /// What waits for the agent elsewhere, put in `store` as jobs at
-    /// each look of the runner: nothing, or a team relay's messages
-    /// ([`crate::Relayed`]). How many.
-    fn arrivals(&self, store: &Store) -> anyhow::Result<usize> {
-        let _ = store;
-        Ok(0)
     }
 }
 
@@ -57,6 +57,10 @@ pub trait Driver: Send + Sync {
 pub struct Cron(pub std::sync::Arc<dyn Driver>);
 
 impl Driver for Cron {
+    fn give_up(&self, given: &GivenUp) -> anyhow::Result<()> {
+        self.0.give_up(given)
+    }
+
     fn fire(&self, firing: &Firing) -> anyhow::Result<Fired> {
         self.0.fire(firing)
     }
@@ -72,10 +76,6 @@ impl Driver for Cron {
     fn resident(&self) -> bool {
         false
     }
-
-    fn arrivals(&self, store: &Store) -> anyhow::Result<usize> {
-        self.0.arrivals(store)
-    }
 }
 
 /// The address driver, for a machine that runs the agent only while it
@@ -88,6 +88,10 @@ impl Driver for Cron {
 pub struct Addressed(pub std::sync::Arc<dyn Driver>, pub Address);
 
 impl Driver for Addressed {
+    fn give_up(&self, given: &GivenUp) -> anyhow::Result<()> {
+        self.0.give_up(given)
+    }
+
     fn fire(&self, firing: &Firing) -> anyhow::Result<Fired> {
         self.0.fire(firing)
     }
@@ -107,12 +111,16 @@ impl Driver for Addressed {
         false
     }
 
-    fn woken(&self, store: &Store) -> anyhow::Result<()> {
+    fn woken(&self, store: &Store, looked: &Looked) -> anyhow::Result<()> {
+        // Still due, a held job would have the machine wake it at once,
+        // again and again.
+        for job in looked.held.iter().filter_map(|id| store.get(id)) {
+            store.put_again(&Job {
+                due: now().saturating_add(limits().held_wake_secs),
+                ..job
+            })?;
+        }
         self.1.post(store).map(|_| ())
-    }
-
-    fn arrivals(&self, store: &Store) -> anyhow::Result<usize> {
-        self.0.arrivals(store)
     }
 }
 
@@ -219,6 +227,11 @@ impl Caller {
 }
 
 impl Driver for WayIn {
+    fn give_up(&self, given: &GivenUp) -> anyhow::Result<()> {
+        link_connection_contract::give_up(&self.socket, &self.caller.binding()?, given)
+            .with_context(|| format!("at {}", self.socket.display()))
+    }
+
     /// Waits as long as the bridge takes: the runner gives up on a firing
     /// past its timeout, and its subagent counts until this ends.
     fn fire(&self, firing: &Firing) -> anyhow::Result<Fired> {
@@ -235,6 +248,10 @@ pub struct Ways {
 }
 
 impl Driver for Ways {
+    fn give_up(&self, given: &GivenUp) -> anyhow::Result<()> {
+        self.own.give_up(given)
+    }
+
     fn fire(&self, firing: &Firing) -> anyhow::Result<Fired> {
         self.own.fire(firing)
     }
@@ -242,7 +259,14 @@ impl Driver for Ways {
     fn fire_to(&self, agent: &str, firing: &Firing) -> anyhow::Result<Fired> {
         self.teammates
             .get(agent)
-            .with_context(|| format!("agent {agent} isn't a teammate any more"))?
+            // It left this machine or the team since this runner started, and
+            // no try brings it back.
+            .ok_or_else(|| {
+                link_sandbox_binding::Failure::new(
+                    link_sandbox_binding::Why::Refused,
+                    format!("agent {agent} isn't on this computer, or isn't a teammate any more"),
+                )
+            })?
             .fire(firing)
     }
 
@@ -269,6 +293,8 @@ mod tests {
     use super::*;
     use crate::tests::*;
     use std::sync::{Arc, Mutex};
+
+    mod unfinished;
 
     /// On the address driver, a wake fires what's due and tells the
     /// machine when the rest are next due ([`Driver::woken`]).
@@ -306,11 +332,31 @@ mod tests {
         assert_eq!(wake(&store, &driver, &CAPS, 600).unwrap().fired.len(), 1);
         assert_eq!(seen.lock().unwrap().len(), 1);
         wake(&store, &driver, &CAPS, 900).unwrap();
+        // One its owner's stops hold isn't due at once again, which would
+        // wake the machine again and again.
+        let approvals = dir.join("approvals");
+        std::fs::write(&approvals, "not a folder").unwrap();
+        let held =
+            store
+                .clone()
+                .with_approvals(Some(link_interactions::reached::Approvals::Folder {
+                    approvals,
+                    agent: "aaaaaaaaaaaa".into(),
+                }));
+        held.put(&job("aaaaaaaaaas3", 900)).unwrap();
+        let before = now();
+        assert_eq!(
+            wake(&held, &driver, &CAPS, before).unwrap().held,
+            ["aaaaaaaaaas3"]
+        );
+        let kept = held.get("aaaaaaaaaas3").unwrap();
+        assert!(kept.due >= before + limits().held_wake_secs);
         assert_eq!(
             *posts.lock().unwrap(),
             [
                 serde_json::json!({"next": 900}),
-                serde_json::json!({"next": null})
+                serde_json::json!({"next": null}),
+                serde_json::json!({"next": kept.due})
             ]
         );
     }
@@ -374,6 +420,7 @@ mod tests {
             |_: &str, _: &Firing| {
                 Ok(Fired {
                     answer: "Drafted.".into(),
+                    ..Fired::default()
                 })
             },
         ));
@@ -444,6 +491,105 @@ mod tests {
         }
     }
 
+    /// Whoever asked is told once a teammate's message or a subagent fails
+    /// for good, where it asked from: from the teammate, or the subagent.
+    #[test]
+    fn an_asker_is_told_what_failed_for_good() {
+        for wakes in EVERY_DRIVER {
+            let (_dir, store) = store(&format!("told-failed-{wakes:?}"));
+            let driver: Arc<dyn Driver> = Arc::new(Pair(
+                |_: &Firing| bail!("the model provider is unreachable"),
+                |_: &str, _: &Firing| bail!("the model provider is unreachable"),
+            ));
+            for (asked, from) in [
+                (sent("aaaaaaaaaak6"), format!("agent:{WRITER}")),
+                (subagent("aaaaaaaaaak7"), "task:aaaaaaaaaak7".to_string()),
+            ] {
+                store.put(&asked).unwrap();
+                while let Some(kept) = store.get(&asked.id) {
+                    assert_eq!(store.jobs().len(), 1, "told before it's given up on");
+                    fire_at(wakes, &store, &driver, &CAPS, kept.due);
+                }
+                told_once(&store, &from, "unreachable");
+            }
+        }
+    }
+
+    /// And once one gets no answer in its timeout, while it may still be
+    /// at work. A teammate's answer that comes after goes back too; a
+    /// subagent's bridge sends its own.
+    #[test]
+    fn an_asker_is_told_of_no_answer_in_time() {
+        for (asked, from, late) in [
+            (sent("aaaaaaaaaak8"), format!("agent:{WRITER}"), true),
+            (
+                subagent("aaaaaaaaaak9"),
+                "task:aaaaaaaaaak9".to_string(),
+                false,
+            ),
+        ] {
+            let (_dir, store) = store(&format!("told-late-{late}"));
+            let (go, wait) = std::sync::mpsc::channel::<()>();
+            let wait = Arc::new(Mutex::new(wait));
+            let (theirs, ours) = (wait.clone(), wait);
+            let answered = |wait: &Mutex<std::sync::mpsc::Receiver<()>>| {
+                wait.lock().unwrap().recv().unwrap();
+                Ok(Fired {
+                    answer: "Drafted.".into(),
+                    ..Default::default()
+                })
+            };
+            let driver: Arc<dyn Driver> = Arc::new(Pair(
+                move |_: &Firing| answered(&ours),
+                move |_: &str, _: &Firing| answered(&theirs),
+            ));
+            store.put(&asked).unwrap();
+            let caps = Caps {
+                timeout: Some(Duration::ZERO),
+                ..CAPS
+            };
+            look(&store, &driver, &caps, 5, false);
+            link_test_kit::eventually("the asker to be told", Duration::from_secs(10), || {
+                !store.jobs().is_empty()
+            });
+            assert_eq!(store.firing().len(), 1, "still at work");
+            told_once(&store, &from, "no answer");
+            go.send(()).unwrap();
+            link_test_kit::eventually("it to end", Duration::from_secs(10), || {
+                store.ended(&asked.id).is_some()
+            });
+            match late {
+                true => told_once(&store, &from, "Drafted."),
+                false => assert!(store.jobs().is_empty(), "{:?}", store.jobs()),
+            }
+        }
+    }
+
+    /// A subagent of `telegram:42`'s, due.
+    fn subagent(id: &str) -> Job {
+        Job {
+            kind: Kind::Task,
+            thread: format!("task-{id}"),
+            answer: AnswerTo::Thread("telegram:42".into()),
+            ..job(id, 5)
+        }
+    }
+
+    /// `store`'s one job waiting tells `telegram:42`, as `from`, words that
+    /// hold `text`; then it's gone.
+    fn told_once(store: &Store, from: &str, text: &str) {
+        let told = store.jobs();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(told[0].kind, Kind::Reply);
+        let firing = told[0].firing();
+        assert_eq!(firing.from, from);
+        assert_eq!(firing.thread, "telegram:42");
+        assert_eq!(firing.answer, AnswerTo::Chat);
+        assert_eq!(firing.hops, 2);
+        assert!(firing.text.contains(text), "{}", firing.text);
+        assert!(store.cancel(&told[0].id).unwrap());
+    }
+
     /// A teammate whose turn ends with no answer still answers its asker:
     /// a notice naming the teammate, so the asker never waits on silence.
     /// A schedule's empty answer (nowhere to send it) sends nothing.
@@ -455,6 +601,7 @@ mod tests {
             |_: &str, _: &Firing| {
                 Ok(Fired {
                     answer: " \n".into(),
+                    ..Fired::default()
                 })
             },
         ));
@@ -487,10 +634,11 @@ mod tests {
                 |_: &str, _: &Firing| {
                     Ok(Fired {
                         answer: "Drafted.".into(),
+                        ..Fired::default()
                     })
                 },
             ));
-            store.await_answer("aaaaaaaaaaw1").unwrap();
+            let _call = store.await_answer("aaaaaaaaaaw1").unwrap();
             store.put(&sent("aaaaaaaaaaw1")).unwrap();
             fire_at(wakes, &store, &driver, &CAPS, 5);
             assert!(store.jobs().is_empty(), "{:?}", store.jobs());
@@ -503,7 +651,7 @@ mod tests {
                 }
             );
             // Given up on by its call: the answer comes back as a job.
-            store.await_answer("aaaaaaaaaaw2").unwrap();
+            let _call = store.await_answer("aaaaaaaaaaw2").unwrap();
             assert!(store.take_awaited("aaaaaaaaaaw2"));
             store.put(&sent("aaaaaaaaaaw2")).unwrap();
             fire_at(wakes, &store, &driver, &CAPS, 5);
@@ -511,6 +659,78 @@ mod tests {
             assert_eq!(replies.len(), 1);
             assert_eq!(replies[0].kind, Kind::Reply);
         }
+    }
+
+    /// A call that ended while it waited (its process died, or its harness
+    /// went and can't be written to) leaves its answer to the runner: it comes
+    /// back as a message from the teammate, never lost.
+    #[test]
+    fn an_answer_whose_call_is_gone_comes_back() {
+        struct Gone;
+        impl std::io::Write for Gone {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let driver: Arc<dyn Driver> = Arc::new(Pair(
+            |_: &Firing| Ok(Fired::default()),
+            |_: &str, _: &Firing| {
+                Ok(Fired {
+                    answer: "Drafted.".into(),
+                    ..Fired::default()
+                })
+            },
+        ));
+        let came_back = |store: &Store| {
+            let replies = store.jobs();
+            assert_eq!(replies.len(), 1, "{replies:?}");
+            assert_eq!(replies[0].kind, Kind::Reply);
+            assert_eq!(replies[0].text, "Drafted.");
+            assert_eq!(replies[0].thread, "telegram:42");
+        };
+        // Its process died as it waited.
+        let (_dir, store) = store("awaited-died");
+        drop(store.await_answer("aaaaaaaaaaw3").unwrap());
+        store.put(&sent("aaaaaaaaaaw3")).unwrap();
+        fire_at(Wakes::Here, &store, &driver, &CAPS, 5);
+        came_back(&store);
+        // Its harness went as it waited.
+        let (_other, store) = crate::tests::store("awaited-unheard");
+        let tool = mcp::Tool {
+            store: store.clone(),
+            caps: CAPS,
+            teams: Teams {
+                agent: Some(SCOUT.into()),
+                teams: [("research".to_string(), "t4m9q2x7k1ab".to_string())].into(),
+                teammates: vec![Teammate {
+                    team: "research".into(),
+                    name: "writer".into(),
+                    agent: WRITER.into(),
+                }],
+            },
+            address: None,
+            floor: link_connection_contract::access::Standing::Owner,
+            connections: Vec::new(),
+            wait: Duration::from_secs(30),
+        };
+        let call = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "send",
+                "arguments": {"to": "writer", "message": "Draft the report."},
+                "_meta": {"link.local/standing": "owner", "link.local/thread": "telegram:42",
+                    "link.local/hops": 0}}});
+        std::thread::scope(|beside| {
+            beside.spawn(|| {
+                link_test_kit::eventually("the message", Duration::from_secs(10), || {
+                    !store.jobs().is_empty()
+                });
+                fire_at(Wakes::Here, &store, &driver, &CAPS, now());
+            });
+            mcp::serve(&tool, format!("{call}\n").as_bytes(), Gone).unwrap();
+        });
+        came_back(&store);
     }
 
     /// A message to a teammate goes to its bridge, from this agent, its
@@ -541,6 +761,7 @@ mod tests {
                     t.lock().unwrap().push((agent.to_string(), firing.clone()));
                     Ok(Fired {
                         answer: "Drafted.".into(),
+                        ..Fired::default()
                     })
                 },
             ));
@@ -616,19 +837,24 @@ mod tests {
             wait: std::time::Duration::ZERO,
         });
         let said = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
-        // Each agent's turn: send to the other, from the conversation the
-        // message came to, as many hops on as it was.
+        // Each agent's turn: send to the other, as many hops on as the
+        // message was. It sends from its owner's conversation, as a
+        // chain through a third teammate would reach it: from the
+        // conversation the message came to, its reply answers it, and a
+        // send back is refused at once
+        // (`a_teammates_message_is_answered_by_the_reply_never_a_send`).
         let turn = |tool: Arc<mcp::Tool>,
                     to: &'static str,
                     said: Arc<Mutex<Vec<serde_json::Value>>>| {
             move |firing: &Firing| -> anyhow::Result<Fired> {
                 let call = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                     "params": {"name": "send", "arguments": {"to": to, "message": "Again?"},
-                    "_meta": {"link.local/standing": firing.standing, "link.local/thread": firing.thread, "link.local/hops": firing.hops}}});
+                    "_meta": {"link.local/standing": firing.standing, "link.local/thread": "telegram:42", "link.local/hops": firing.hops}}});
                 let answer = mcp::answer(&tool, &call.to_string()).unwrap()["result"].clone();
                 said.lock().unwrap().push(answer);
                 Ok(Fired {
                     answer: "Sent.".into(),
+                    ..Fired::default()
                 })
             }
         };

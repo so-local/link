@@ -4,10 +4,13 @@
 use link_format::{Exit, Note, Question, Refuser};
 
 use super::*;
+use crate::changing::{self, Changing, Work};
 use crate::offers::it_or_them;
 
+mod stopping;
+pub(super) use stopping::{Stopped, running, stop_module, stop_outside, stops};
+
 mod why;
-use why::reasons;
 
 /// Required and recommended module edges come from their owning declarations.
 #[cfg(test)]
@@ -250,23 +253,33 @@ fn resolve(names: &[&str]) -> Result<Vec<usize>, Report> {
 
 /// Where lnk and its modules live: `lnk`'s own folder.
 pub(super) fn install_dir() -> Result<(PathBuf, PathBuf), Report> {
-    let exe = std::env::current_exe().within("finding the lnk binary")?;
+    let exe = link_secretive::process::program().within("finding the lnk binary")?;
     let exe = exe.canonicalize().unwrap_or(exe);
     if exe.components().any(|c| c.as_os_str() == "Cellar") {
-        return Err(Report::refusal(
-            Refuser::Policy("homebrew".into()),
-            sentence!(
-                "{} was installed with Homebrew, so brew changes it.",
-                Product::new("lnk")
-            ),
-        )
-        .next(
-            cmd!("brew list lnk"),
-            phrase!("see what Homebrew installed"),
-        ));
+        return Err(homebrews());
     }
     let dir = exe.parent().within("finding lnk's folder")?.to_path_buf();
     Ok((exe, dir))
+}
+
+/// The refusal to change an `lnk` Homebrew installed, naming what does.
+fn homebrews() -> Report {
+    Report::refusal(
+        Refuser::Policy("homebrew".into()),
+        sentence!(
+            "{} was installed with Homebrew, so brew changes it.",
+            Product::new("lnk")
+        ),
+    )
+    .why(prose!(
+        "Homebrew upgrades it. To add modules to it yourself, remove it with {} and install it \
+         with the script at https://local.link/install.sh.",
+        cmd!("brew uninstall lnk")
+    ))
+    .next(
+        cmd!("brew upgrade lnk"),
+        phrase!("get the newest release through Homebrew"),
+    )
 }
 
 /// The options of `lnk module add`, which are for a module from outside
@@ -360,8 +373,26 @@ pub(super) async fn add(out: &mut Out, names: &[&str]) -> Result<Done, Report> {
 }
 
 /// [`add`], each module of `wanted` with the use it was chosen for, if
-/// any: what's installed is said first, a row each with why.
+/// any: what's installed is said first, a row each with why. Root's
+/// copies of what it installed follow, as after `lnk upgrade`: one an
+/// uninstall kept (a box's worker launcher) is another build once Link
+/// is installed again from a newer release.
 async fn install(out: &mut Out, wanted: &[(&str, Option<usize>)]) -> Result<Done, Report> {
+    let names: Vec<&str> = wanted.iter().map(|(m, _)| *m).collect();
+    let installs = !missing(&names)?.is_empty();
+    let done = install_modules(out, wanted).await?;
+    if !installs {
+        return Ok(done);
+    }
+    let (exe, dir) = install_dir()?;
+    let left = crate::root_programs::follow(out, &exe, &dir, false)?;
+    Ok(left.into_iter().fold(done, |done, command| {
+        done.next(command, phrase!("bring root's copy to the new build"))
+    }))
+}
+
+/// [`install`]'s modules, without root's copies.
+async fn install_modules(out: &mut Out, wanted: &[(&str, Option<usize>)]) -> Result<Done, Report> {
     let names: Vec<&str> = wanted.iter().map(|(m, _)| *m).collect();
     let names = names.as_slice();
     let wanted_now = missing(names)?;
@@ -371,15 +402,17 @@ async fn install(out: &mut Out, wanted: &[(&str, Option<usize>)]) -> Result<Done
             _ => sentence!("The modules {} are installed.", modules_value(names)),
         }));
     }
-    out.now(
-        Section::new(phrase!("Installing {} Modules", wanted_now.len()))
-            .with(reasons(wanted, &wanted_now).within("reading why each module is installed")?),
-    );
+    if let Some(rows) =
+        why::installing(wanted, &wanted_now).within("reading why each module is installed")?
+    {
+        out.now(rows);
+    }
     let wanted = wanted_now;
     if let Some(checkout) = link_core::CHECKOUT {
         return source::install(out, &from_checkout(&checkout.root(), &wanted)?);
     }
     let (_, dir) = install_dir()?;
+    let _changing = Changing::begin(module_add(&wanted))?;
     let version = link_version::version();
     let base = release::base(&release::Source::here()?, Some(&version))?;
     let release = match Release::open(&base, &release::trusted_signers()).await {
@@ -399,8 +432,7 @@ async fn install(out: &mut Out, wanted: &[(&str, Option<usize>)]) -> Result<Done
             ));
         }
     };
-    let work = dir.join(format!("lnk-install-{}", std::process::id()));
-    std::fs::create_dir_all(&work).within("making a folder to install in")?;
+    let work = Work::new(&dir, changing::INSTALL)?;
     let result = async {
         // Any signed release could sit under this tag (someone with the
         // releases repo can move it), so check it is this lnk's version:
@@ -414,20 +446,20 @@ async fn install(out: &mut Out, wanted: &[(&str, Option<usize>)]) -> Result<Done
             );
             let asset = release::program_asset(module)?;
             let archive = release.get(&asset).await?;
-            release::unpack(&archive, &asset, &work)?;
+            release::unpack(&archive, &asset, work.path())?;
             let name = format!("lnk-{module}");
-            let found =
-                version_of(&work.join(&name)).within(format!("checking lnk-{module}'s version"))?;
+            let found = version_of(&work.path().join(&name))
+                .within(format!("checking lnk-{module}'s version"))?;
             ensure!(
                 found == version,
                 "the release under v{version} has lnk-{module} {found}; not installing it"
             );
-            release::put(&work.join(&name), &dir.join(&name))?;
+            release::put(&work.path().join(&name), &dir.join(&name))?;
         }
         anyhow::Ok(())
     }
     .await;
-    let _ = std::fs::remove_dir_all(&work);
+    drop(work);
     result.map_err(|err| {
         failed(sentence!("Installing modules failed."), err).next(
             cmd!("lnk module list"),
@@ -483,6 +515,11 @@ pub(super) fn remove(out: &mut Out, names: &[&str]) -> Result<Done, Report> {
         .iter()
         .partition(|n| MODULES.iter().any(|(p, _)| p == *n));
     let (_, dir) = install_dir()?;
+    let _changing = Changing::begin(lnk_command(
+        ["module", "remove"]
+            .into_iter()
+            .chain(names.iter().copied()),
+    ))?;
     let mut pinned = match others.is_empty() {
         true => outside::Pinned::default(),
         false => outside::Pinned::load()?,
@@ -629,86 +666,6 @@ fn with_dependents<'a>(names: &[&'a str]) -> Vec<&'a str> {
         }
     }
     all
-}
-
-/// What a module told it's going ([`stop_module`]) said: the names of
-/// the parts it keeps that are there, and what stopping it stopped, for
-/// the user, as the module says it, empty when it says nothing.
-pub(super) struct Stopped {
-    pub kept: Vec<String>,
-    pub stops: String,
-}
-
-/// What module `program` keeps (`uninstall --parts --json`), none when it
-/// doesn't answer.
-fn parts(program: &std::path::Path) -> Option<link_core::uninstall::Kept> {
-    link_secretive::process::ours(program)
-        .args(["uninstall", "--parts", "--json"])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| serde_json::from_slice::<link_core::uninstall::Kept>(&o.stdout).ok())
-}
-
-/// What runs module `program` now (`uninstall --parts --json`'s
-/// `running`), none when it doesn't answer.
-pub(super) fn running(program: &std::path::Path) -> Vec<link_core::uninstall::Running> {
-    parts(program).map(|kept| kept.running).unwrap_or_default()
-}
-
-/// Tells module `program` it's going (`uninstall`: it stops its
-/// services): a module that answers `uninstall`, as one declaring its
-/// removal does. One that can't list its parts can't stop, so it's an
-/// error, as is one that answers but fails to stop, with what it said.
-pub(super) fn stop_module(program: &std::path::Path) -> anyhow::Result<Stopped> {
-    let kept = parts(program).with_context(|| {
-        format!(
-            "{} didn't list what it keeps (uninstall --parts), so it can't be told to stop",
-            program.display()
-        )
-    })?;
-    stop(program, kept)
-}
-
-/// [`stop_module`] for a module from outside Link, which may not answer
-/// `uninstall`: one that doesn't keeps nothing and runs nothing the core
-/// knows of.
-pub(super) fn stop_outside(program: &std::path::Path) -> anyhow::Result<Stopped> {
-    match parts(program) {
-        Some(kept) => stop(program, kept),
-        None => Ok(Stopped {
-            kept: Vec::new(),
-            stops: String::new(),
-        }),
-    }
-}
-
-fn stop(program: &std::path::Path, kept: link_core::uninstall::Kept) -> anyhow::Result<Stopped> {
-    let output = link_core::answers::Said::shipped()
-        .output(
-            link_secretive::process::ours(program)
-                .arg("uninstall")
-                .stdin(std::process::Stdio::null()),
-        )
-        .within(format!("running {}", program.display()))?;
-    if !output.status.success() {
-        bail!(
-            "{} uninstall failed: {}",
-            program.display(),
-            link_format::clean(String::from_utf8_lossy(&output.stderr).trim())
-        );
-    }
-    Ok(Stopped {
-        kept: kept
-            .parts
-            .into_iter()
-            .filter(|p| p.paths.iter().any(|p| p.symlink_metadata().is_ok()))
-            .map(|p| link_format::clean(&p.name))
-            .collect(),
-        stops: link_format::clean(&kept.stops),
-    })
 }
 
 #[cfg(test)]

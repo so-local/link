@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::tree::DEEPEST;
+
 use super::journal::Journal;
 
 /// What a folder's watch notices.
@@ -46,8 +48,10 @@ pub struct Watch {
 impl Drop for Watch {
     fn drop(&mut self) {
         self.stopped.store(true, Ordering::SeqCst);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+        if let Some(thread) = self.thread.take()
+            && thread.join().is_err()
+        {
+            link_format::aside_failed("wait for a thread in drop", &"it panicked");
         }
     }
 }
@@ -139,12 +143,22 @@ impl Watched {
     }
 
     /// Watches on `dir` and every folder in it, `rel` its path from the
-    /// folder served: no hidden folder, and never a link. `dir`'s, as
+    /// folder served: no hidden folder, never a link, and none nested
+    /// deeper than a walk goes, where nothing is indexed. `dir`'s, as
     /// [`Watched::add`] says.
     fn add_all(&mut self, dir: &Path, rel: &str) -> Option<(i32, bool)> {
+        if crate::tree::depth(rel) > DEEPEST {
+            return None;
+        }
         let added = self.add(dir, Watching::Folder(rel.to_string()))?;
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return Some(added);
+        let entries = match std::fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(err) => {
+                if let Some(why) = unwatched_by(&err) {
+                    self.journal.watching(Some(why));
+                }
+                return Some(added);
+            }
         };
         for entry in entries.flatten() {
             let name = entry.file_name();

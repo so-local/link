@@ -1,0 +1,22 @@
+# Paid calls only by name (`link_repository_check::paid_tests`): a test's
+# file that reads a model provider's key holds a test ignored with
+# `marker`, so a plain `cargo test` never pays a provider, whatever the
+# environment holds. Its page:
+# docs/more/developing/testing/repository-checks.md#paid-calls-only-by-name.
+
+# The variables whose value pays for a call. A workspace's own list adds
+# its own.
+variables = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY"]
+
+# The calls that read a variable by name, its name the first argument:
+# `std::env::var`, `std::env::var_os` and `Secret::from_env`. A TOML file
+# reads one where a value is its name alone (`secret = "<name>"`).
+reads = ["var", "var_os", "from_env"]
+
+# A test's file: one in a folder of this name, or a name with this ending.
+folder = "tests"
+ending = "tests.rs"
+
+# The ignore a paid test carries, then the provider and how to run it:
+# `#[ignore = "a paid Anthropic call: run by name with --ignored"]`.
+marker = '#[ignore = "a paid '

@@ -3,9 +3,111 @@
 
 use super::*;
 
+/// Test the interior helper's recording boundary without requiring a
+/// second host identity: an unavailable record root must be irrelevant to
+/// it, just as the controller's ungranted logs are on an ordinary box.
+#[test]
+fn cleanup_of_owner_reports_is_not_initialized_by_an_interior_helper() {
+    let world = World::new("helper-records");
+    let logs = world.home.join(".lnk/data/logs");
+    std::fs::create_dir_all(logs.parent().unwrap()).unwrap();
+    std::fs::write(&logs, "owner's unavailable record root").unwrap();
+    let deadline = link_test_kit::Deadline::new(
+        "the interior helper's own streams",
+        std::time::Duration::from_secs(30),
+    );
+    for code in [0, 7] {
+        let sockets = world.short.join(format!("proxy-{code}"));
+        std::fs::create_dir_all(&sockets).unwrap();
+        let output = deadline.output(&mut world.lnk(&[
+            "proxy-inside",
+            "--dir",
+            sockets.to_str().unwrap(),
+            "--port",
+            "0",
+            "--",
+            "/bin/sh",
+            "-c",
+            &format!("printf it-ran; printf child-diagnostic >&2; exit {code}"),
+        ]));
+        assert_eq!(output.status.code(), Some(code));
+        assert_eq!(output.stdout, b"it-ran");
+        assert_eq!(String::from_utf8_lossy(&output.stderr), "child-diagnostic");
+    }
+    assert_eq!(read(&logs), "owner's unavailable record root");
+}
+
+/// Interior Link helpers cannot reach the owner's logs. Starting one must
+/// leave those logs closed and unchanged, without a failed cleanup warning.
+#[test]
+fn cleanup_does_not_touch_owner_logs_from_inside_the_sandbox() {
+    if !link_test_kit::gate::bubblewrap() {
+        return;
+    }
+    let world = World::new("helper-logs");
+    let logs = world.home.join(".lnk/data/logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    let kept = logs.join("owner.json");
+    std::fs::write(&kept, "owner's record").unwrap();
+    let deadline = link_test_kit::Deadline::new(
+        "the sandbox's interior helper",
+        std::time::Duration::from_secs(30),
+    );
+    let output = deadline.output(&mut world.lnk(&[
+        "run",
+        "--commands.allow",
+        "*",
+        "--internet.hosts",
+        "example.invalid",
+        "--",
+        "/bin/sh",
+        "-c",
+        "if cat \"$HOME/.lnk/data/logs/owner.json\" >/dev/null 2>&1; then exit 42; fi; printf it-ran",
+    ]));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert_eq!(output.stdout, b"it-ran");
+    assert!(stderr.is_empty(), "{stderr}");
+    assert_eq!(read(&kept), "owner's record");
+}
+
+/// Finishing one run removes its own files while a sibling keeps the
+/// shared parent alive. The last finished run removes the parent too.
+#[test]
+fn cleanup_keeps_a_runs_parent_while_another_run_remains() {
+    if !link_test_kit::gate::bubblewrap() {
+        return;
+    }
+    let world = World::new("sibling-run");
+    let runs = world.home.join(".lnk/safe/sandboxes/runs");
+    let sibling = runs.join("held");
+    std::fs::create_dir_all(&sibling).unwrap();
+    std::fs::write(sibling.join("routes.json"), "another run's routes").unwrap();
+    let deadline = link_test_kit::Deadline::new(
+        "two runs sharing their parent",
+        std::time::Duration::from_secs(30),
+    );
+    let run = || world.lnk(&["run", "--commands.allow", "*", "--", "/bin/true"]);
+    let output = deadline.output(&mut run());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(!stderr.contains("Directory not empty"), "{stderr}");
+    assert_eq!(read(&sibling.join("routes.json")), "another run's routes");
+    assert_eq!(std::fs::read_dir(&runs).unwrap().count(), 1);
+
+    std::fs::remove_dir_all(&sibling).unwrap();
+    let output = deadline.output(&mut run());
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!runs.exists(), "the last run left its empty parent");
+}
+
 #[test]
 fn a_workloads_launch_arguments_are_passed_unchanged() {
-    if !link_test_kit::gate::bubblewrap() {
+    if !link_test_kit::gate::sandbox_with_landlock() {
         return;
     }
     let world = World::new("launch-argument");
@@ -58,7 +160,7 @@ fn writing_the_home_folder_itself_is_refused_with_a_next_step() {
 /// writing `~/app` needs.
 #[test]
 fn run_makes_a_folder_it_writes_that_isnt_there() {
-    if !link_test_kit::gate::bubblewrap() {
+    if !link_test_kit::gate::sandbox_with_landlock() {
         return;
     }
     let world = World::new("made");
@@ -87,7 +189,7 @@ fn run_makes_a_folder_it_writes_that_isnt_there() {
 
 #[test]
 fn run_writes_only_what_it_was_given() {
-    if !link_test_kit::gate::bubblewrap() {
+    if !link_test_kit::gate::sandbox_with_landlock() {
         return;
     }
     let world = World::new("run");
@@ -151,6 +253,15 @@ fn wrap_prints_the_command_for_a_policy() {
     if !link_test_kit::gate::bubblewrap() {
         return;
     }
+    if link_sandbox_proxy::lan::on_cloud()
+        && !link_test_kit::gate::lacks(
+            "a machine that isn't a cloud's",
+            "a cloud's refuses a sandbox the host's network",
+            None,
+        )
+    {
+        return;
+    }
     let world = World::new("wrap");
     let mut child = world
         .lnk(&["wrap"])
@@ -188,12 +299,14 @@ fn wrap_prints_the_command_for_a_policy() {
         !joined.contains("--unshare-net"),
         "network was allowed: {joined}"
     );
-    // Link's settings are hidden whatever the policy says.
-    let settings = world.home.join(".lnk");
-    assert!(
-        joined.contains(&format!("--tmpfs {}", settings.display())),
-        "{joined}"
-    );
+    // What each path gets, for each start to mount: Link's settings are
+    // hidden whatever the policy says.
+    let paths = argv.iter().position(|word| word == "--paths").unwrap();
+    let paths: serde_json::Value = serde_json::from_str(&argv[paths + 1]).unwrap();
+    let settings = world.home.join(".lnk").display().to_string();
+    let hidden = paths["common"]["hide"].as_array().unwrap().iter();
+    let mut hidden = hidden.map(|at| at.as_str().unwrap());
+    assert!(hidden.any(|at| at.starts_with(&settings)), "{paths}");
     let ran = Command::new(&argv[0]).args(&argv[1..]).output().unwrap();
     assert!(!ran.status.success(), "it listed ~/.ssh");
 
@@ -216,7 +329,7 @@ fn wrap_prints_the_command_for_a_policy() {
 
 #[test]
 fn check_finds_nothing_getting_through() {
-    if !link_test_kit::gate::bubblewrap() {
+    if !link_test_kit::gate::sandbox_with_landlock() {
         return;
     }
     let world = World::new("check");
@@ -309,6 +422,7 @@ fn check_probes_the_ways_around_commands() {
     for gap in [
         "run a file it wrote with the loader",
         "load a library it wrote into a listed program",
+        "run a file it wrote, hiding its memory",
     ] {
         assert!(
             text.contains(&format!("open     {gap}")) || text.contains(&format!("blocked  {gap}")),
@@ -323,7 +437,7 @@ fn check_probes_the_ways_around_commands() {
 /// write there would land in whatever holds the other end.
 #[test]
 fn a_descriptor_left_open_never_reaches_the_program() {
-    if !link_test_kit::gate::bubblewrap() {
+    if !link_test_kit::gate::sandbox_with_landlock() {
         return;
     }
     let world = World::new("leftopen");
@@ -412,7 +526,7 @@ fn a_way_tried_leaves_no_copy_behind() {
 /// as `lnk sandbox check --ready` says it can.
 #[test]
 fn a_run_finds_bubblewrap_where_its_wall_does() {
-    if !link_test_kit::gate::bubblewrap() {
+    if !link_test_kit::gate::sandbox_with_landlock() {
         return;
     }
     let world = World::for_specs("bwrap-path");
@@ -467,4 +581,118 @@ fn question_list_with_none_waiting_has_no_line_and_says_so() {
     let shown = world.lnk(&["question", "list"]).output().unwrap();
     let text = String::from_utf8_lossy(&shown.stdout);
     assert!(text.contains("No questions are waiting."), "{text}");
+}
+
+/// Its proxy fails with the program's `HOME`, where it keeps no record, so
+/// the run, which has yours, keeps it: what "Report it" says to send is
+/// there. The program is never told of the folder its proxy tells it in.
+#[test]
+fn a_run_keeps_the_record_of_its_proxys_failure() {
+    use super::secrets::WithFd3;
+    if !link_test_kit::gate::bubblewrap() {
+        return;
+    }
+    let world = World::for_specs("proxy-fails");
+    let held = link_test_kit::net::Held::loopback();
+    let with = world.root.join("with.json");
+    let run = |serve: &[u16], command: &[&str]| {
+        std::fs::write(&with, serde_json::json!({ "serve": serve }).to_string()).unwrap();
+        let args = [
+            &["run", "--internet.hosts", "a.com", "--commands.allow", "*"][..],
+            &["--with-fd", "3", "--"],
+            command,
+        ];
+        world.lnk(&args.concat()).output_with_fd3(&with)
+    };
+    let records = || -> Vec<String> {
+        std::fs::read_dir(world.home.join(".lnk/data/logs"))
+            .into_iter()
+            .flatten()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|e| e == "json"))
+            .map(|path| read(&path))
+            .collect()
+    };
+    let failed = run(&[held.port()], &["true"]);
+    let said = String::from_utf8_lossy(&failed.stderr);
+    assert!(!failed.status.success(), "{said}");
+    assert_eq!(
+        said.matches("Report it: lnk issue create").count(),
+        1,
+        "{said}"
+    );
+    assert!(said.contains("everything is in"), "{said}");
+    let [record] = &records()[..] else {
+        panic!("one record: {:?}", records());
+    };
+    assert!(record.contains("listening on 127.0.0.1"), "{record}");
+    // A program's own failure is its own, and no variable names the folder.
+    let own = run(&[], &["sh", "-c", "env; exit 1"]);
+    let (env, said) = (
+        String::from_utf8_lossy(&own.stdout),
+        String::from_utf8_lossy(&own.stderr),
+    );
+    assert_eq!(own.status.code(), Some(1), "{said}");
+    assert!(env.contains("HOME=") && !env.contains("LNK_INNER"), "{env}");
+    assert!(!said.contains("Report it"), "{said}");
+    assert_eq!(records().len(), 1, "a program's failure is recorded");
+}
+
+/// A program named by its path is refused through another user's link, as
+/// a folder is, and its real path named.
+#[test]
+fn a_program_named_through_another_users_link_is_refused() {
+    if !link_test_kit::gate::sandbox_with_landlock() {
+        return;
+    }
+    let world = World::new("program-link");
+    let link = world.home.join("tool");
+    std::os::unix::fs::symlink("/usr/bin/id", &link).unwrap();
+    if std::os::unix::fs::lchown(&link, Some(65534), None).is_err() {
+        link_test_kit::gate::lacks("a link another user owns", "lchown is refused", None);
+        return;
+    }
+    let link = link.display().to_string();
+    let output = world
+        .lnk(&["run", "--commands.allow", &link, "--", "/usr/bin/id"])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success() && said.contains("symbolic link"),
+        "{said}"
+    );
+}
+
+/// A run that's refused leaves nothing made: its folders are made once all
+/// it's given is what a sandbox may have.
+#[test]
+fn a_refused_run_makes_no_folder() {
+    use crate::run::secrets::WithFd3;
+    if !link_test_kit::gate::sandbox_with_landlock() {
+        return;
+    }
+    let world = World::new("refused-makes");
+    let with = world.home.join("with.json");
+    let run = |env: serde_json::Value| {
+        std::fs::write(&with, serde_json::json!({ "env": env }).to_string()).unwrap();
+        let mut command = world.lnk(&["run", "--files.write"]);
+        command.arg(world.work.join("made/out")).args([
+            "--commands.allow",
+            "*",
+            "--with-fd",
+            "3",
+            "--",
+            "true",
+        ]);
+        command.output_with_fd3(&with)
+    };
+    let output = run(serde_json::json!({"LD_PRELOAD": "/x"}));
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{said}");
+    assert!(!world.work.join("made").exists(), "made: {said}");
+    let output = run(serde_json::json!({"KEPT": "x"}));
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{said}");
+    assert!(world.work.join("made/out").is_dir());
 }

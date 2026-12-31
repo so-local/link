@@ -16,12 +16,11 @@ use link_harness::{
 };
 use link_harness_contract::harness::Model;
 use link_test_kit::TempDir;
-use serde_json::json;
 
 struct World {
     root: TempDir,
     port: u16,
-    asked: common::Asked,
+    asked: common::Model,
 }
 
 /// An agent on a fake model, which answers "Noted".
@@ -38,19 +37,16 @@ async fn world_pausing(name: &str, pause: std::time::Duration) -> World {
 /// `fake`, `other` and `third`.
 async fn world_of(name: &str, pause: std::time::Duration, spec: Option<&str>) -> World {
     let root = TempDir::new(&format!("commands-{name}"));
-    let models = axum::Router::new().route(
-        "/v1/models",
-        axum::routing::get(|| async {
-            axum::Json(json!({"data": [{"id": "fake"}, {"id": "other"}, {"id": "third"}]}))
-        }),
+    let asked = common::model_held(
+        common::Script {
+            otherwise: "Noted".into(),
+            pieces: 2,
+            models: vec!["fake".into(), "other".into(), "third".into()],
+            ..common::Script::default()
+        },
+        pause,
     );
-    let (port, asked) = common::fake_model_with(models, pause, |_, _| {
-        vec![
-            common::delta(json!({"content": "Not"})),
-            common::delta(json!({"content": "ed"})),
-        ]
-    })
-    .await;
+    let port = asked.port();
     let (home, files) = (root.join("home"), root.join("files"));
     std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(&files).unwrap();
@@ -109,7 +105,7 @@ fn folder(world: &World) -> std::path::PathBuf {
 /// Every message's text the model was sent in its `n`th request.
 /// The conversation of the `n`th request, OpenAI's Responses input.
 fn sent(world: &World, n: usize) -> String {
-    world.asked.lock().unwrap()[n]["input"].to_string()
+    world.asked.asked()[n]["input"].to_string()
 }
 
 #[tokio::test]
@@ -122,14 +118,14 @@ async fn the_owners_new_starts_a_new_conversation() {
     let (status, body) = send(&world, "/new", None).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body, commands::NEW);
-    assert_eq!(world.asked.lock().unwrap().len(), 1);
+    assert_eq!(world.asked.asked().len(), 1);
 
     // Kept as an event of its own, and as the owner's in the copy.
     let events = common::events(&folder(&world));
     let ran = events.last().unwrap();
     assert_eq!(
         (ran["role"].as_str(), ran["text"].as_str()),
-        (Some("command"), Some("/chat:create"))
+        (Some("command"), Some("/chat:reset"))
     );
     let copy = std::fs::read_to_string(folder(&world).join("conversation.md")).unwrap();
     assert!(copy.contains("My name is Bea."), "{copy}");
@@ -155,7 +151,7 @@ async fn the_owners_new_starts_a_new_conversation() {
     assert!(!later.contains("Bea"), "{later}");
     let copy = std::fs::read_to_string(folder(&world).join("conversation.md")).unwrap();
     assert!(
-        copy.contains("## You") && copy.contains("/chat:create"),
+        copy.contains("## You") && copy.contains("/chat:reset"),
         "{copy}"
     );
 
@@ -179,7 +175,7 @@ async fn anyone_elses_new_is_a_message() {
     let (status, body) = send(&world, "/new", Some("member:telegram:7")).await;
     assert_eq!(status, 200, "{body}");
     // Sent to the model as theirs, and nothing before it left out.
-    assert_eq!(world.asked.lock().unwrap().len(), 2);
+    assert_eq!(world.asked.asked().len(), 2);
     let theirs = sent(&world, 1);
     assert!(
         theirs.contains("/new") && theirs.contains("Bea"),
@@ -215,7 +211,7 @@ async fn the_owners_stop_ends_the_answer_being_written() {
     });
     // Asked, the model's first piece written, its rest a while away.
     for _ in 0..100 {
-        if !world.asked.lock().unwrap().is_empty() {
+        if !world.asked.asked().is_empty() {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -234,7 +230,7 @@ async fn the_owners_stop_ends_the_answer_being_written() {
     assert_ne!(said, commands::NOTHING_TO_STOP);
 }
 
-/// A chat's conversations: named, left with `/chat:create`, taken up again
+/// A chat's conversations: named, left with `/chat:reset`, taken up again
 /// by name, forked and written out, the model sent only the one it's on.
 #[tokio::test]
 async fn the_owner_resumes_forks_renames_and_exports_conversations() {
@@ -248,7 +244,7 @@ async fn the_owner_resumes_forks_renames_and_exports_conversations() {
         ok(send(&world, "/chat:rename names", None).await),
         "Conversation 1 is names."
     );
-    ok(send(&world, "/chat:create", None).await);
+    ok(send(&world, "/chat:reset", None).await);
     ok(send(&world, "I like tea.", None).await);
     let listed = ok(send(&world, "/resume", None).await);
     assert_eq!(
@@ -316,9 +312,9 @@ async fn the_owner_compacts_the_conversation_now() {
     ok(send(&world, "My name is Bea.", None).await);
     ok(send(&world, "I like tea.", None).await);
     let compacted = ok(send(&world, "/chat:compact", None).await);
-    assert_eq!(compacted, commands::compacted(2, false));
+    assert_eq!(compacted, commands::compacted(2, false, true));
     // Asked once more, for the summary, of what leaves.
-    assert_eq!(world.asked.lock().unwrap().len(), 3);
+    assert_eq!(world.asked.asked().len(), 3);
     assert!(sent(&world, 2).contains("Bea"));
     let events = common::events(&folder(&world));
     let summary = events.iter().find(|e| e["role"] == "summary").unwrap();
@@ -341,7 +337,7 @@ async fn the_owner_asks_on_the_side() {
         body
     };
     ok(send(&world, "My name is Bea.", None).await);
-    assert_eq!(world.asked.lock().unwrap().len(), 1);
+    assert_eq!(world.asked.asked().len(), 1);
     let before = common::events(&folder(&world)).len();
     let answer = ok(send(&world, "/btw what's my name?", None).await);
     assert_eq!(answer, "Noted");
@@ -350,7 +346,7 @@ async fn the_owner_asks_on_the_side() {
         side.contains("Bea") && side.contains("what's my name?"),
         "{side}"
     );
-    assert!(world.asked.lock().unwrap()[1]["tools"].is_null());
+    assert!(world.asked.asked()[1]["tools"].is_null());
     assert_eq!(common::events(&folder(&world)).len(), before);
     assert_eq!(ok(send(&world, "/btw", None).await), commands::NO_QUESTION);
     ok(send(&world, "Go on.", None).await);
@@ -368,7 +364,7 @@ async fn the_owner_chooses_the_conversations_model() {
         assert_eq!(status, 200, "{body}");
         body
     };
-    let model = |n: usize| world.asked.lock().unwrap()[n]["model"].clone();
+    let model = |n: usize| world.asked.asked()[n]["model"].clone();
     assert_eq!(
         ok(send(&world, "/model:set high", None).await),
         "Model: other, in this conversation."
@@ -376,7 +372,7 @@ async fn the_owner_chooses_the_conversations_model() {
     ok(send(&world, "Hi", None).await);
     assert_eq!(model(0), "other");
     // A new conversation keeps the agent's.
-    ok(send(&world, "/chat:create", None).await);
+    ok(send(&world, "/chat:reset", None).await);
     ok(send(&world, "Again", None).await);
     assert_eq!(model(1), "fake");
     let refused = ok(send(&world, "/model nope", None).await);
@@ -385,10 +381,10 @@ async fn the_owner_chooses_the_conversations_model() {
     let fast = ok(send(&world, "/model:set --fast", None).await);
     assert!(fast.starts_with("Fast: fake"), "{fast}");
     ok(send(&world, "Quick", None).await);
-    assert_eq!(world.asked.lock().unwrap()[2]["service_tier"], "priority");
+    assert_eq!(world.asked.asked()[2]["service_tier"], "priority");
     ok(send(&world, "/model:set --no-fast", None).await);
     ok(send(&world, "Slow", None).await);
-    assert!(world.asked.lock().unwrap()[3]["service_tier"].is_null());
+    assert!(world.asked.asked()[3]["service_tier"].is_null());
     // How hard it thinks, alone and set.
     assert!(ok(send(&world, "/model:set", None).await).contains("Effort: "));
     assert_eq!(
@@ -401,7 +397,7 @@ async fn the_owner_chooses_the_conversations_model() {
         ok(send(&world, "/model:set third --every-chat", None).await),
         "Model: third, in every chat, until the agent starts again with its own."
     );
-    ok(send(&world, "/chat:create", None).await);
+    ok(send(&world, "/chat:reset", None).await);
     ok(send(&world, "Later", None).await);
     assert_eq!(model(4), "third");
     let status = ok(send(&world, "/chat:status", None).await);
@@ -437,10 +433,10 @@ async fn model_get_and_help_are_marked_commands_without_a_model_turn() {
         read.starts_with("🤖 Automated Response\nModel: other\n"),
         "{read}"
     );
-    assert!(world.asked.lock().unwrap().is_empty());
+    assert!(world.asked.asked().is_empty());
     assert_eq!(common::events(&folder(&world))[0]["text"], "/model:get");
     assert_eq!(ok(send(&world, "Hi", None).await), "Noted");
-    assert_eq!(world.asked.lock().unwrap()[0]["model"], "other");
+    assert_eq!(world.asked.asked()[0]["model"], "other");
     // A stranger's slash message is still a model turn, never marked.
     assert_eq!(
         ok(send(&world, "/model:help", Some("webhook:hook")).await),
@@ -468,7 +464,7 @@ async fn command_response_can_be_custom_or_empty() {
             ok(send(&world, "/new", None).await),
             format!("{expected}{}", commands::NEW)
         );
-        assert!(world.asked.lock().unwrap().is_empty());
+        assert!(world.asked.asked().is_empty());
     }
 }
 
@@ -486,7 +482,7 @@ async fn a_subagent_runs_on_the_model_it_was_started_with() {
     };
     let answer = common::ask_as(world.port, "task-a1b2c3d4e5f6", "Look it up.", asking).await;
     assert_eq!(answer.as_deref(), Ok("Noted"));
-    assert_eq!(world.asked.lock().unwrap()[0]["model"], "other");
+    assert_eq!(world.asked.asked()[0]["model"], "other");
     let events = common::events(&world.root.join("files/chats/task-a1b2c3d4e5f6"));
     let chose = events.iter().find(|e| e["role"] == "command").unwrap();
     assert_eq!(
@@ -506,7 +502,7 @@ async fn a_subagent_runs_on_the_model_it_was_started_with() {
     };
     let refused = common::ask_as(held.port, "task-a1b2c3d4e5f6", "Look it up.", asking).await;
     assert!(refused.is_err(), "{refused:?}");
-    assert!(held.asked.lock().unwrap().is_empty());
+    assert!(held.asked.asked().is_empty());
 }
 
 /// The owner's skills and the repository's run as `/skill:<name>`, and by
@@ -588,7 +584,7 @@ async fn the_owner_runs_skills_by_name() {
         }
     );
     // The model knows the repository's, by their paths.
-    let system = world.asked.lock().unwrap()[0]["instructions"].to_string();
+    let system = world.asked.asked()[0]["instructions"].to_string();
     assert!(
         system.contains("- review: review it. (.agents/skills/review/SKILL.md)"),
         "{system}"

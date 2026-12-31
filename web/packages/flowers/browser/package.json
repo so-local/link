@@ -6,6 +6,9 @@
   "type": "module",
   "exports": {
     ".": "./index.tsx",
+    "./preferences": "./preferences.tsx",
+    "./bootstrap": "./bootstrap.tsx",
+    "./controls": "./controls.tsx",
     "./art": "./art.tsx"
   },
   "scripts": {
@@ -15,7 +18,7 @@
     "picture": "node --import tsx picture.tsx"
   },
   "devDependencies": {
-    "tsx": "4.23.15",
+    "tsx": "4.23.16",
     "typescript": "~6.0.3",
     "@types/node": "^24",
     "@types/react": "~19.3.3",

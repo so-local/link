@@ -8,13 +8,49 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use link_harness_contract::harness::tool_limits;
 use serde_json::json;
 use tokio::sync::mpsc;
+
+use crate::core::Ended;
 
 use super::{
     model, threads,
     tools::{self, Tools},
 };
+
+/// A turn's stop, as its client asks for it (ACP's `session/cancel`).
+#[derive(Clone)]
+pub(crate) struct Stop(tokio::sync::watch::Receiver<bool>);
+
+impl Stop {
+    pub(crate) fn asked(&self) -> bool {
+        *self.0.borrow()
+    }
+
+    /// Until it's asked for: for ever when it never is.
+    pub(crate) async fn wait(&self) {
+        let mut asked = self.0.clone();
+        if asked.wait_for(|asked| *asked).await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+/// Why a stopped turn ended.
+#[derive(Debug)]
+pub(crate) struct Stopped;
+
+impl std::fmt::Display for Stopped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the turn was stopped")
+    }
+}
+
+impl std::error::Error for Stopped {}
+
+/// How long a stopped model request has to hand over what it said so far.
+const STOP_WITHIN: std::time::Duration = std::time::Duration::from_secs(2);
 
 pub(crate) struct Harness {
     client: reqwest::Client,
@@ -23,6 +59,10 @@ pub(crate) struct Harness {
     turns: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Each thread's MCP servers, as its session was given them.
     servers: Mutex<HashMap<String, Vec<(String, String)>>>,
+    /// How long a turn waits for a server to list its tools.
+    start: std::time::Duration,
+    /// Each thread's turns a client may stop, running or waiting.
+    stops: Mutex<HashMap<String, Vec<tokio::sync::watch::Sender<bool>>>>,
 }
 
 impl Harness {
@@ -32,6 +72,8 @@ impl Harness {
             tools_from_env,
             turns: Mutex::default(),
             servers: Mutex::default(),
+            start: tool_limits::OPEN_TIMEOUT,
+            stops: Mutex::default(),
         }
     }
     /// Remember the MCP servers supplied when a session opens or resumes.
@@ -46,6 +88,28 @@ impl Harness {
             .insert(thread.to_string(), super::acp::http(servers));
     }
 
+    /// A turn of `thread` about to run, for a stop to reach.
+    pub(crate) fn stoppable(&self, thread: &str) -> Stop {
+        let (stop, asked) = tokio::sync::watch::channel(false);
+        let mut stops = self.stops.lock().unwrap_or_else(|e| e.into_inner());
+        // Those of turns over are let go as others come.
+        stops.retain(|_, stops| {
+            stops.retain(|stop| stop.receiver_count() > 0);
+            !stops.is_empty()
+        });
+        stops.entry(thread.to_string()).or_default().push(stop);
+        Stop(asked)
+    }
+
+    /// Stop the turns of `thread` under way: what each waits for ends, a
+    /// model's answer or a tool's, and its conversation can go on.
+    pub(crate) fn cancel(&self, thread: &str) {
+        let stops = self.stops.lock().unwrap_or_else(|e| e.into_inner());
+        for stop in stops.get(thread).into_iter().flatten() {
+            stop.send_replace(true);
+        }
+    }
+
     /// Answer one message using the thread's history and allowed tools.
     /// Stream text through `pieces` and persist the completed answer.
     pub(crate) async fn turn(
@@ -55,10 +119,11 @@ impl Harness {
         message: &str,
         said: link_connection_contract::acp::Said,
         pieces: mpsc::Sender<String>,
+        stop: Stop,
     ) -> anyhow::Result<()> {
         let (requested_tools, hops) = (said.tools, said.hops);
         // Its sender's standing, at most its firing's.
-        let standing = link_connection_contract::access::Standing::of(said.from.as_deref());
+        let standing = link_connection_contract::access::standing_from(said.from.as_deref());
         let standing = said.standing.map_or(standing, |cap| standing.at_most(cap));
         let lock = self
             .turns
@@ -68,6 +133,9 @@ impl Harness {
             .or_default()
             .clone();
         let _turn = lock.lock().await;
+        if stop.asked() {
+            return Err(Stopped.into());
+        }
         if let Some(only) = requested_tools {
             threads::narrow(thread, only)?;
         }
@@ -87,7 +155,10 @@ impl Harness {
                 .cloned()
                 .unwrap_or_default(),
         };
-        let mut tools = Tools::open(&self.client, servers).await;
+        let mut tools = tokio::select! {
+            tools = Tools::open(&self.client, servers, self.start, options.opinions.clone()) => tools,
+            () = stop.wait() => return Err(Stopped.into()),
+        };
         if let Some(only) = only {
             tools.restrict(&only);
         }
@@ -106,19 +177,70 @@ impl Harness {
             tools: &offered,
             pieces: &pieces,
             thread,
+            stop: stop.0.clone(),
         };
         let request = &request;
+        let stop = &stop;
         let tools_ref = &tools;
         let client = &self.client;
         let meta = &meta;
         let answer = crate::core::run_turn(
             messages,
-            |messages| async move { request.ask_model(&messages).await },
-            |call| async move { tools_ref.call_tool(client, &call, meta).await },
+            super::defaults().rounds,
+            |messages| async move {
+                if stop.asked() {
+                    return Err(Stopped.into());
+                }
+                let asking = request.ask_model(&messages);
+                // What it said so far comes with the end of its stream; one
+                // that hasn't begun to answer is let go.
+                let gone = async {
+                    stop.wait().await;
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "the time a stopped answer is given to end by itself"
+                    )]
+                    tokio::time::sleep(STOP_WITHIN).await;
+                };
+                tokio::select! {
+                    answered = asking => answered,
+                    () = gone => Err(Stopped.into()),
+                }
+            },
+            |call| async move { tools_ref.call_tool(client, &call, meta, stop).await },
             |message| threads::append_message(thread, message),
         )
         .await;
         tools.close(&self.client).await;
-        answer
+        match answer {
+            Err(_) if stop.asked() => Err(Stopped.into()),
+            answer => {
+                let why = match answer? {
+                    Ended::Answered => return Ok(()),
+                    Ended::Cut(why) => why.to_string(),
+                    Ended::Rounds => {
+                        let why = rounds_made(super::defaults().rounds);
+                        threads::append(thread, "assistant", &why)?;
+                        why
+                    }
+                };
+                if pieces.send(format!("\n\n{why}")).await.is_err() {
+                    link_format::aside_failed("send to a listener", &"nothing is listening");
+                }
+                Ok(())
+            }
+        }
     }
 }
+
+/// What ends a turn that made `rounds` rounds of calls, as many as it may.
+fn rounds_made(rounds: u32) -> String {
+    format!(
+        "[Link: this turn ended here, after {rounds} rounds of tool calls, the most it makes. \
+         What they answered is kept: send a message to go on.]"
+    )
+}
+
+#[cfg(test)]
+#[path = "../../tests/link/agent.rs"]
+mod tests;

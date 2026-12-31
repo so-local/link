@@ -9,13 +9,19 @@ use std::path::Path;
 
 use agent_client_protocol::schema::v1::{AgentCapabilities, McpServer, McpServerHttp};
 use anyhow::Context;
-use link_harness_contract::harness::Settings;
+use link_harness_contract::harness::{Settings, home_files};
 
 /// Each server by name, at its address.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Tools {
     servers: BTreeMap<String, String>,
     pub(crate) actions: link_harness_contract::sandbox::namespace::Endpoints,
+    /// Whether the harness takes one set for all its conversations, from its
+    /// own settings ([`Tools::shared`]).
+    pub(crate) shared: bool,
+    /// Whether what a turn started may call tools after it
+    /// ([`Tools::leaving_work`]).
+    pub(crate) leaves_work: bool,
 }
 
 /// What [`Tools::keep`] writes.
@@ -39,37 +45,77 @@ impl Tools {
         Self {
             servers: settings.mcp_servers(),
             actions: settings.actions.clone(),
+            shared: false,
+            leaves_work: false,
         }
     }
 
-    /// Kept at `path`, readable only by this user, as each address holds
+    /// For a harness that takes no session's own: these are the agent's, at
+    /// the hub's addresses ([`Tools::addresses`]) in the harness's own
+    /// settings. The hub then answers one conversation at a time, and a call
+    /// is of the one being answered.
+    pub fn shared(self) -> Self {
+        Self {
+            shared: true,
+            actions: Default::default(),
+            ..self
+        }
+    }
+
+    /// For a harness whose turns may leave work running that calls tools, as
+    /// a subagent in the background: once anyone but the owner had a turn in
+    /// a conversation, a call there is of the turn being answered only when
+    /// that turn says it makes it.
+    pub fn leaving_work(self) -> Self {
+        Self {
+            leaves_work: true,
+            ..self
+        }
+    }
+
+    /// Where each answers for the whole agent, on the hub at `port` that
+    /// `key` opens.
+    pub fn addresses(&self, port: u16, key: &link_secretive::Secret) -> BTreeMap<String, String> {
+        let word = crate::calls::shared_word(key);
+        self.servers
+            .keys()
+            .map(|name| (name.clone(), crate::calls::address(port, &word, name)))
+            .collect()
+    }
+
+    /// Kept at `path` in home `home`, readable only by this user, as each address holds
     /// the proxy's secret.
-    pub fn keep(&self, path: &Path) -> anyhow::Result<()> {
+    pub fn keep(&self, home: &Path, path: &Path) -> anyhow::Result<()> {
         let text = link_files::saved::print_json(&Kept {
             servers: self.servers.clone(),
             actions: self.actions.clone(),
         })?;
-        link_files::write_private(path, &text)
+        home_files::write_in(home, path, &text)
             .with_context(|| format!("writing {}", path.display()))
     }
 
     /// What [`Tools::keep`] kept at `path`; none before the first.
     pub fn kept(path: &Path) -> anyhow::Result<Self> {
-        match std::fs::read(path) {
-            Ok(bytes) => {
+        match home_files::read(path) {
+            Ok(Some(bytes)) => {
                 let Kept { servers, actions } = link_files::saved::parse_json(&bytes)
                     .with_context(|| format!("reading {}", path.display()))?;
-                Ok(Self { servers, actions })
+                Ok(Self {
+                    servers,
+                    actions,
+                    shared: false,
+                    leaves_work: false,
+                })
             }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(err) => Err(err.into()),
+            Ok(None) => Ok(Self::default()),
+            Err(err) => Err(anyhow::Error::new(err).context(format!("reading {}", path.display()))),
         }
     }
 
     /// A session's `mcpServers`, each over HTTP, for a harness that says it
     /// takes them so; none for one that doesn't ([`Tools::unserved`] says so).
     pub(crate) fn servers(&self, caps: &AgentCapabilities) -> Vec<McpServer> {
-        if !caps.mcp_capabilities.http {
+        if self.shared || !caps.mcp_capabilities.http {
             return Vec::new();
         }
         self.servers
@@ -78,9 +124,14 @@ impl Tools {
             .collect()
     }
 
+    /// Where the tool `name` answers.
+    pub(crate) fn url(&self, name: &str) -> Option<link_secretive::Secret> {
+        self.servers.get(name).map(|url| url.clone().into())
+    }
+
     /// What's left out for a harness that takes no MCP server over HTTP.
     pub(crate) fn unserved(&self, caps: &AgentCapabilities) -> Option<String> {
-        (!caps.mcp_capabilities.http && !self.servers.is_empty()).then(|| {
+        (!self.shared && !caps.mcp_capabilities.http && !self.servers.is_empty()).then(|| {
             let names: Vec<&str> = self.servers.keys().map(String::as_str).collect();
             format!(
                 "The harness takes no MCP server over HTTP: Link's {} aren't served to it",

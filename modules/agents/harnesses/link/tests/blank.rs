@@ -18,7 +18,6 @@ use link_agent_spec::{Spec, Storage};
 use link_harness_contract::harness::{Bind, BindAgent, Model, Settings};
 use link_secretive::Duplicate;
 use link_test_kit::TempDir;
-use serde_json::json;
 
 use crate::common;
 
@@ -125,12 +124,8 @@ async fn a_blank_harness_answers_only_the_agent_it_was_bound_to() {
     std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(files.join("instructions")).unwrap();
     std::fs::write(files.join("instructions/instruction.md"), "Be brief.\n").unwrap();
-    let (model_port, asked) = common::fake_model(|_, _| {
-        vec![common::delta(
-            json!({"content": "Hello from Ada's harness"}),
-        )]
-    })
-    .await;
+    let asked = common::saying("Hello from Ada's harness");
+    let model_port = asked.port();
 
     // The machine's side: the agent's key bound in its keyring, and the
     // store bridge its conversations go through.
@@ -254,7 +249,7 @@ async fn a_blank_harness_answers_only_the_agent_it_was_bound_to() {
         let answered = ask(port, KEY, &[named], "As Bea").await;
         assert_eq!(answered.map(|(status, _)| status), Some(404), "{named:?}");
     }
-    assert_eq!(asked.lock().unwrap().len(), 2);
+    assert_eq!(asked.asked().len(), 2);
 
     // A second binding is refused: it stays the agent's it was bound to.
     let again = Bind {
@@ -299,5 +294,73 @@ async fn a_blank_harness_answers_only_the_agent_it_was_bound_to() {
     for path in &written {
         let text = String::from_utf8_lossy(&std::fs::read(path).unwrap_or_default()).to_string();
         assert!(!text.contains(KEY), "{} holds the key", path.display());
+    }
+}
+
+/// A machine that packs agents binds a unit because a message is about
+/// to come: its tools start then, and its model is reached, never once
+/// the message is in.
+#[tokio::test]
+async fn a_blank_harness_readies_its_tools_and_model_as_its_bound() {
+    link_fetch::install_crypto_provider();
+    let root = TempDir::new("blank-tools");
+    let (home, files) = (root.join("home"), root.join("files"));
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&files).unwrap();
+    let tool = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let model = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let control = root.join("control.sock");
+    let held = common::free_block();
+    let _harness = link_test_kit::process::ChildGroup::spawn(
+        link_test_kit::env::command(env!("CARGO_BIN_EXE_lnk-harness"), &home)
+            .args(["serve", "--control"])
+            .arg(&control)
+            .env_clear()
+            .env("HOME", &home)
+            .env("XDG_RUNTIME_DIR", link_test_kit::env::made_runtime(&home))
+            .env("PATH", "/usr/bin:/bin")
+            .env(
+                link_harness_contract::harness::PORT_ENV,
+                held.number().to_string(),
+            )
+            .stdout(Stdio::null()),
+    )
+    .unwrap();
+    link_test_kit::wait::appears("its control socket", &control, Duration::from_secs(20));
+    let binding = Bind {
+        agent: BindAgent {
+            name: "ada".into(),
+            id: ID.into(),
+            service: String::new(),
+            owner: OWNER.into(),
+            teams: Vec::new(),
+        },
+        key: KEY.to_string().into(),
+        settings: Settings {
+            files,
+            model: Model {
+                provider: "local".into(),
+                name: Some("fake".into()),
+                base_url: Some(format!("http://{}", model.local_addr().unwrap())),
+                ..Model::default()
+            },
+            spec: Some(link_agent_spec::link()),
+            tools: [(
+                "file".to_string(),
+                format!("http://{}/mcp", tool.local_addr().unwrap()),
+            )]
+            .into(),
+            ..Settings::default()
+        },
+        store: None,
+        files: None,
+    };
+    bind(&control, &binding).await.unwrap();
+    // No message is sent: both are asked all the same.
+    for (asked, listener) in [("tool", &tool), ("model", &model)] {
+        tokio::time::timeout(Duration::from_secs(20), listener.accept())
+            .await
+            .unwrap_or_else(|_| panic!("its {asked} was never asked"))
+            .unwrap();
     }
 }

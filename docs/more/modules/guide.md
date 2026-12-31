@@ -1,8 +1,7 @@
-# Modules Guide
+# Manage Modules
 
-**`lnk` is a small core, and each part of Link is a module**, so you install
-only the parts you use. The core only
-installs, runs, updates and removes them. You need `lnk`, which is free
+**Add, upgrade, or remove parts of Local Link, and see which ones you have.** Each part is a module, and a small core installs and runs
+them. You need `lnk`, which is free
 and which [Install](install.md) covers, picking your first ones.
 
 ```sh
@@ -65,7 +64,7 @@ lnk mod remove storage
 ```
 
 For a released `lnk`, `add` installs from its own version's release and includes
-required modules. For example, `agent` needs `sandbox` and `mcp`,
+required modules. For example, `agent` needs `sandbox` and `model`,
 `bucket-store` needs `storage`, and `aws`, `gcp` and `box` need `cloud`.
 [A source-built `lnk`](../developing/setup/install.md#add-modules-with-cargo) builds modules from its checkout instead.
 
@@ -86,8 +85,9 @@ indirect dependents. For example, `remove sandbox` removes `agent` and
 stops its agents first. Recommendations are optional: `remove agent`
 keeps its harness adapters and connections, which recommend it, and
 keeps `sandbox`, which it requires. Removing a module stops what it runs
-and keeps its saved data. On Linux it also ends any process still running
-its program, such as the browser tool's server an agent's sandbox started.
+and keeps its saved data. `remove` also ends any process still running
+its program, or the program an upgrade replaced, such as the browser
+tool's server an agent's sandbox started.
 
 ### A Module a Command Needs
 
@@ -115,7 +115,7 @@ backup` and `restore` the storage module, `lnk agent move <cloud>` the box
 and cloud modules, a bucket in a cloud account (not a folder's) the
 cloud module. In a terminal it asks first, naming everything it will
 install; a command
-naming the module itself, such as [`lnk agent connect slack`](../../../modules/agents/agent/docs/agents/connections/connect/README.md#choose-an-app), `lnk agent harness set hermes` or `lnk agent tool add web`, doesn't ask. A module's own call to
+naming the module itself, such as [`lnk agent connect slack`](../../../modules/agents/connections/docs/agents/connections/README.md#connect-an-app), `lnk agent harness set hermes` or `lnk agent tool add web`, doesn't ask. A module's own call to
 `lnk` underneath installs nothing: a missing module there is named, with
 the command that installs it.
 
@@ -123,7 +123,7 @@ the command that installs it.
 
 A module Link doesn't come with comes from its own GitHub repository, signed
 by its maker's key. A harness adapter is one example. The harnesses Link comes with are in
-[Use another harness](../../../modules/agents/agent/docs/agents/harnesses/use/README.md#use-another-harness).
+[Use another harness](../../../modules/agents/agent/docs/agents/harnesses/use/README.md#choose-a-harness).
 
 ```sh
 lnk mod add --url https://github.com/example/lnk-example
@@ -152,7 +152,8 @@ lnk mod remove example
 ## Upgrade
 
 `lnk upgrade` updates `lnk` and every installed module, only from a
-release whose signature it checked.
+release whose signature it checked. They go together: an `agent` module
+needs the `sandbox` module of its own release.
 
 ```sh
 lnk upgrade
@@ -180,10 +181,9 @@ why, and the check fails after naming what it did find.
 
 `lnk upgrade` first asks the release's programs what they will change
 in the files Link writes. Each tries its conversions without
-writing, so a file that won't convert stops the upgrade before anything
-is installed. It shows what it installs, each file it converts to the
-new release's shape and each setting that moves to its new owner, and
-asks once. A no installs nothing and deletes its downloads. History
+writing, so a file that won't convert is named, and stays as it is. It
+shows what it installs, each file it converts to the new release's shape
+and each setting that moves to its new owner, and asks once. A no installs nothing and deletes its downloads. History
 (conversations and logs) is never rewritten, and a specification
 you wrote is only offered for
 [`lnk spec convert`](../../../modules/tooling/spec/docs/config/specs/guides/kinds/README.md#convert-a-file).
@@ -193,8 +193,8 @@ Off a terminal, the upgrade is refused unless `--yes` agrees ahead.
 lnk upgrade --yes
 ```
 
-After your yes, your installed modules stop what they run, and the
-release's programs [make only the changes you agreed
+After your yes, if a file of yours changes, your modules stop what they
+run. The release's programs [make only the changes you agreed
 to](../../../packages/files/docs/more/libraries/files/files/upgrades.md)
 from the folder they were downloaded to. Only then is the release put in
 place. A file holding a setting whose new owner isn't installed is kept as
@@ -205,17 +205,33 @@ it was and named, and the other changes go on.
 A step that fails leaves your `lnk`, its modules and every file as they
 were. That covers a download, a signature or checksum, a module that can't
 stop, and a change a program can't make. The upgrade says what stopped,
-for you to start it again. An upgrade interrupted partway, such as by a
+for you to start it again.
+
+#### What Can't Be Put Back
+
+If a file can't be put back, as when its folder is gone, the upgrade
+says so, and names the file and
+[the copy it kept](../../../packages/files/docs/more/libraries/files/files/upgrades.md#copies-kept).
+
+#### Interrupted, or Two at Once
+
+An upgrade interrupted partway, such as by a
 lost machine, finishes when `lnk upgrade` runs again, removing a renamed
-or removed module's old program it left.
+or removed module's old program it left. That run also names what the
+interrupted one had stopped, for you to start again, unless it was cut
+off while still stopping things. Two upgrades of one home never run at
+once: the second waits for the first, and says so.
 
 ### What Still Runs
 
 An agent running while you upgrade keeps running the earlier release's
-programs until it starts again, unless the upgrade converted its files,
-which stops it first. Once the new programs are in place, `lnk upgrade`
-names each agent still running and the command that restarts it on
-the new ones:
+programs until it starts again, unless the upgrade changed any file of
+yours, which stops everything first. Once the new programs are in place, `lnk upgrade`
+names each agent still running, or that it couldn't tell which are, and
+the command that restarts one on the new ones. What your agents share, such
+as [one bridge for them all](../../../modules/agents/agent/docs/agents/start/README.md),
+follows with the first agent you restart, and the measuring watcher by itself
+at its next look:
 
 ```sh
 lnk agent restart --agent main
@@ -224,13 +240,22 @@ lnk agent restart --agent main
 Each module says what runs its program, [as it says what it
 keeps](../../../core/framework/docs/more/modules/protocol.md#what-runs-after-an-upgrade).
 
+#### Upgrading From Within an Agent
+
+An agent, or a program of its own outside a sandbox, may give `lnk upgrade`
+too. The upgrade goes on when the agent that gave it stops, and starts each
+agent it stopped again at the end. What it said is kept in
+`~/.lnk/data/logs/lnk-apart.out` and `lnk-apart.err`.
+
 ### Going Back
 
 `lnk upgrade <version>` installs an older release only when you name
 its version, and a bare `lnk upgrade` never goes back. The older
 release reads only the shapes it knows. A file a newer release
 converted is refused by name, never read or changed, and the refusal
-names `lnk upgrade` to return to the newer release. The [downgrade
+names `lnk upgrade` to return to the newer release. A module the older
+release doesn't have stays at the version you had, and the upgrade names
+it with the `lnk module remove` that removes it. The [downgrade
 rules](../../../core/framework/docs/more/modules/installation/releases.md#downgrades)
 say what each release checks.
 
@@ -255,7 +280,18 @@ lnk upgrade --yes
 ```
 
 The list of copies and their commands is `root_programs.toml`, beside
-the [upgrade's code](../../../core/cli/src/root_programs.rs).
+the [upgrade's code](../../../core/cli/src/root_programs.rs). It also names a
+copy's service: one started before its copy was made still runs the old
+build, as an interrupted update leaves it, so `lnk upgrade` offers that
+copy again too.
+
+#### Another User's Newer Copy
+
+Every user of the machine shares these copies, and each user has their
+own `lnk`. A copy from a newer release than yours stays, and `lnk
+upgrade` doesn't offer to replace it. Run either command yourself, and
+the newer copy sets itself up again. An `lnk` built from source has no
+release to compare, so it replaces any copy.
 
 ### Update Notices
 
@@ -265,7 +301,8 @@ never with `--json`, off a terminal, or with `LNK_UPDATE_NOTICE=off`.
 [Critical security advisories](../vulnerabilities.md#security-update-notices)
 remain visible under those settings. Notices never wait for the network: a day after
 the last check, they start `lnk upgrade --check` in the background, and
-the next command says what it found.
+the next command says what it found. `lnk --version` only shows them, and
+a `lnk` run from its Cargo target folder has none.
 
 ### Release Notes
 
@@ -285,18 +322,18 @@ how the box gets another build: on your own machine, `lnk box create
 
 ### Installed with Homebrew
 
-Installed with Homebrew, `lnk upgrade` refuses, saying `lnk` was
-installed with Homebrew and to use `brew` to change it: `brew upgrade lnk` upgrades it.
+Installed with Homebrew, `lnk upgrade` and `lnk module add` refuse: `brew upgrade lnk` upgrades it.
+To add modules yourself, `brew uninstall lnk`, then use [Link's installer](../../../README.md).
 
 ## Uninstall
 
 `lnk uninstall` removes everything Local Link put on your machine, but
 the parts you name to keep. Each module first stops the background
 services it runs, such as your agents and your environments' services,
-and each agent stops as [`lnk agent stop`](../../../modules/agents/agent/docs/agents/harnesses/use/README.md#one-running-in-a-terminal) stops
+and each agent stops as [`lnk agent stop`](../../../modules/agents/agent/docs/agents/harnesses/use/how-it-works.md#one-running-in-a-terminal) stops
 it, with its sandbox, its bridges and its tools' servers. Then `lnk`, its
-modules, `~/.lnk`, `~/Link`, Link's Keychain items and Link's runtime
-folder go. In a terminal, `lnk uninstall` asks whether to keep each part.
+modules, `~/.lnk`, `~/Link`, Link's Keychain items and runtime folder, a killed
+sandbox's temporary folders and an empty systemd folder go. It asks what to keep.
 
 ```sh
 lnk uninstall
@@ -308,7 +345,7 @@ lnk uninstall --yes --keep agents
 
 Installed modules report the parts they keep before you confirm removal.
 Common examples are
-`agents`, your agents, their memory, settings and keys, and what agents
+`agents`, your agents and teams, their memory, settings and keys, and what agents
 that left kept (`~/.lnk/data/agents/move`); `drive`, your files in
 Link Drive (`~/Link/Drive`); `buckets`, bucket settings and encrypted buckets'
 passwords; `clouds`, cloud keys and Link's SSH key and authority for your boxes;
@@ -318,10 +355,71 @@ and `rest`, everything else in `~/.lnk` and
 ### Keep a Part
 
 `--keep` names a part to keep, and the uninstall lists each path it
-keeps. Installing again picks up every part you kept. With no part kept,
+keeps. Installing again picks up every part you kept. A part whose
+module was removed, or fails to say where the part is, is kept with
+`rest`, which holds what no module claims. The questions then leave
+`rest` out, and `lnk` says it's kept before anything goes. With no part kept,
 `~/.lnk`, `~/Link` and Link's runtime folder go whole, so no file of
 Local Link's is left in any of them. The runtime folder holds Link's
 sockets and locks: `lnk` in `$XDG_RUNTIME_DIR`, else `/tmp/lnk-run-<uid>`.
+
+#### Agents Keep Your Secrets
+
+`--keep agents` keeps `secrets` too, which holds your agents' model keys
+and their connections' tokens. The uninstall says so before anything goes.
+
+#### Files Another Framework Works In
+
+An agent that moved out of Link left its files folder to its new framework.
+That folder is its own part, `files-in-use`, and `lnk uninstall --yes` keeps it.
+
+#### Frameworks You Installed
+
+Outside its folders, an uninstall takes only the services Link made. A framework
+you installed yourself stays whole. A service Link turned off is turned back on,
+or kept as `services-off` while an agent is elsewhere: it may be that one's.
+
+### When Something Won't Stop
+
+Every service stops before anything is deleted, and one that won't end
+when asked is killed. If one of Link's modules still can't stop what it
+runs, its parts, `rest`, `lnk` and every module stay, everything else
+goes, and `lnk uninstall` fails. It prints how to stop what runs and the
+command that finishes the uninstall. A module from outside Link is told
+to stop too, but never holds the uninstall up: when it can't stop, `lnk`
+says so and removes it with the rest, and what it runs may still be
+there.
+
+### What a Crashed Service Leaves
+
+On Linux without systemd for your user, a service that was killed can
+leave a process it started running. Local Link can't prove that process
+is still the service's, so `lnk uninstall` never ends it. The uninstall
+names the command that does, and finishes once you run that command and
+uninstall again.
+
+### When a Part Can't Be Deleted
+
+A module that can't delete a part holds the uninstall up the same way:
+the part, the parts it needs to go, `rest`, `lnk` and every module stay.
+Your secrets go before `clouds`, since a key a move left on a box is
+removed there first, through your cloud account and Link's SSH key. While
+a box can't be reached, or the keeper of your secrets doesn't answer,
+your secrets and `clouds` stay. The uninstall says why and prints the
+command that finishes it.
+
+### Ollama Stays
+
+Ollama isn't part of Link, so an uninstall leaves it and every model in it,
+even one Link downloaded. Once Link is gone, `ollama list` names each model
+and `ollama rm <model>` deletes one. On a Mac where `ollama` isn't a command
+yet, the uninstall names the app's own program to use in its place.
+
+### An Agent That Moved Away
+
+An agent you moved to a box or a cloud account runs on there. When its
+note here can't be read, the uninstall names the file, since Link can't
+say where that agent went, and goes on.
 
 ### Before You Uninstall
 
@@ -342,8 +440,9 @@ says why and prints the command to run.
 ### What Stays
 
 `lnk uninstall` removes what Local Link put in your home folder. The
-line you added to your shell's startup file stays, and you remove it
-yourself.
+line you added to your shell's startup file stays. On Linux, your
+services may keep running after you log out, as Local Link asked. Undo that
+with `loginctl disable-linger`.
 
 #### Root's Copies on Linux
 
@@ -351,9 +450,9 @@ On Linux, root's copies of `lnk-secret` and `lnk-sandbox` in
 `/usr/local/lib/lnk` run root's services. `lnk uninstall` offers to
 remove each with `sudo`, with its service, by `lnk secret keeper
 delete` and `lnk sandbox workers --uninstall`. `--yes` removes them
-without asking. Without a terminal, or after a no, the uninstall names
-the commands root's own copies run, which still work once `lnk` is
-gone.
+without asking, and the AppArmor profile Local Link added for bubblewrap on
+Ubuntu, `/etc/apparmor.d/lnk-bwrap`. Every user's sandbox needs that profile,
+so `--yes` leaves it on a machine with several. Named commands remove the rest.
 
 #### What Root Keeps
 
@@ -365,8 +464,7 @@ twice.
 #### Checking It's All Gone
 
 [Checking a Clean Removal](../reference/locations.md#checking-a-clean-removal)
-lists every place to look. Installing again picks up the parts you
-kept, the same installation included when you kept `rest`.
+lists every place to look. Installing again picks up what you kept.
 
 ## Get Help
 
@@ -389,7 +487,7 @@ machine needs in `~/.lnk`. [`lnk loc list`](../../../core/cli/docs/config/locati
 lists each location on this machine, and
 [`lnk loc set`](../../../core/cli/docs/config/locations.md#set-a-location)
 moves one, the Link folder included.
-[Where Local Link Keeps Things](../reference/locations.md) explains both
+[File Locations](../reference/locations.md) explains both
 folders, every location in them, and how to move one.
 
 ## More About It

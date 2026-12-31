@@ -20,6 +20,7 @@ pub mod pushed;
 mod socket;
 pub use pairing::{Pairing, PairingProgress};
 
+use link_connection_contract::Download;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
@@ -45,6 +46,21 @@ fn client() -> link_fetch::Client {
         .clone()
 }
 
+/// The client a file goes by, to or from Slack: as long as it takes,
+/// while it moves.
+fn moving() -> link_fetch::Client {
+    static CLIENT: std::sync::OnceLock<link_fetch::Client> = std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            link_fetch::Client::builder()
+                .streaming(link_connection_contract::FILE_STALL)
+                .outside()
+                .build()
+                .expect("a client by Link's rules is made")
+        })
+        .clone()
+}
+
 /// Whether `url` is Slack's own, where a message's files are kept: the
 /// bot's token is sent nowhere else. `LNK_SLACK_API`'s host is taken
 /// too (tests).
@@ -53,16 +69,83 @@ pub(crate) fn on_slack(url: &str) -> bool {
         || std::env::var("LNK_SLACK_API").is_ok_and(|api| url.starts_with(&format!("{api}/")))
 }
 
+/// Uploads the file at `path` to `channel`, in the thread at `in_thread`,
+/// as the bot `token`: the file's ID on Slack.
+pub(crate) async fn upload(
+    token: &link_secretive::Secret,
+    channel: &str,
+    in_thread: Option<&str>,
+    path: &std::path::Path,
+) -> anyhow::Result<String> {
+    let (file, name, bytes) =
+        link_connection_contract::outgoing(path).context("opening the file")?;
+    let bot = token.expose();
+    // A member's ID is no channel a file goes to: their direct one is.
+    let opened;
+    let channel = match channel.starts_with(['U', 'W']) {
+        true => {
+            opened = call(bot, "conversations.open", &[("users", channel)]).await?;
+            opened["channel"]["id"]
+                .as_str()
+                .context("Slack opened no chat")?
+        }
+        false => channel,
+    };
+    let length = bytes.to_string();
+    let asked = [("filename", name.as_str()), ("length", length.as_str())];
+    let at = call(bot, "files.getUploadURLExternal", &asked)
+        .await
+        .map_err(scoped)?;
+    let url = at["upload_url"].as_str().filter(|url| on_slack(url));
+    let url = url.context("Slack named no place for the file")?;
+    let id = at["file_id"].as_str().context("Slack named no file")?;
+    let client = moving();
+    let request = client.post(url);
+    request
+        .header("content-length", &length)
+        .reader_body("application/octet-stream", file)
+        .send()
+        .await
+        .context("uploading the file to Slack")?;
+    let files = serde_json::json!([{"id": id, "title": name}]).to_string();
+    let mut done = vec![("files", files.as_str()), ("channel_id", channel)];
+    done.extend(in_thread.map(|at| ("thread_ts", at)));
+    call(bot, "files.completeUploadExternal", &done)
+        .await
+        .map_err(scoped)?;
+    Ok(id.into())
+}
+
+/// An app made before Link sent files lacks the scope: what to do.
+fn scoped(err: anyhow::Error) -> anyhow::Error {
+    match format!("{err:#}").contains("missing_scope") {
+        true => err.context(
+            "your Slack app may not send files: at api.slack.com/apps, add the files:write \
+             scope under OAuth & Permissions and reinstall the app",
+        ),
+        false => err,
+    }
+}
+
 /// The bytes of a message's file at `url` ([`on_slack`]), with the bot's
 /// `token`.
-pub(crate) async fn download(token: &link_secretive::Secret, url: &str) -> anyhow::Result<Vec<u8>> {
+pub(crate) async fn download(
+    token: &link_secretive::Secret,
+    url: &str,
+    mut into: Download,
+) -> anyhow::Result<Download> {
     anyhow::ensure!(on_slack(url), "a file not on Slack");
-    let client = client();
-    let request = client
-        .get(url)
-        .bearer(token)
-        .limit(link_connection_contract::PART_MAX);
-    request.bytes().await.context("downloading a Slack file")
+    let client = moving();
+    let request = client.get(url).bearer(token);
+    let mut body = request
+        .limit(u64::MAX)
+        .stream()
+        .await
+        .context("downloading a Slack file")?;
+    while let Some(chunk) = body.chunk().await.context("downloading a Slack file")? {
+        into.write(&chunk)?;
+    }
+    Ok(into)
 }
 
 /// A bot token looks like `xoxb-...`.
@@ -126,7 +209,7 @@ pub(crate) async fn call_waiting(
     use link_fetch::Error;
     let token = link_secretive::Secret::new(token.to_string());
     let mut tries = 0;
-    let response = loop {
+    let (response, failed) = loop {
         let answer = client()
             .post(&format!("{}/{method}", api()))
             .bearer(&token)
@@ -135,7 +218,7 @@ pub(crate) async fn call_waiting(
             .await;
         tries += 1;
         let err = match answer {
-            Ok(said) => break said,
+            Ok(said) => break (said, false),
             Err(err) => err,
         };
         let wait = match &err {
@@ -158,10 +241,16 @@ pub(crate) async fn call_waiting(
             .refusal()
             .and_then(|refusal| refusal.read::<Value>().ok())
         {
-            Some(said) => break said,
+            Some(said) => break (said, matches!(err, Error::Later(_) | Error::Failed(_))),
             None => return Err(anyhow::Error::from(err).context("reaching Slack")),
         }
     };
+    // Slack always says whether it's `ok`: what doesn't is something
+    // between, which refuses nothing in its name.
+    anyhow::ensure!(
+        response["ok"].is_boolean(),
+        "something other than Slack answered {method}"
+    );
     if response["ok"] != Value::Bool(true) {
         let reason = response["error"].as_str().unwrap_or("no reason given");
         let refused = format!("Slack refused: {}", link_format::clean(reason));
@@ -171,18 +260,17 @@ pub(crate) async fn call_waiting(
                 anyhow::Error::from(link_connection_contract::TokenRefused).context(refused)
             );
         }
-        // Told to wait past what's waited: not a refusal.
-        if reason == "ratelimited" {
-            bail!(refused);
+        if !failed && FINAL.contains(&reason) {
+            return Err(Refused(refused).into());
         }
-        return Err(Refused(refused).into());
+        bail!(refused);
     }
     Ok(response)
 }
 
-/// Slack answered a call and said no (`"ok": false`), saying why: never
-/// its token refused, which is [`link_connection_contract::TokenRefused`], nor
-/// told to wait.
+/// Slack said no to a call (`"ok": false`) for good ([`FINAL`]): never its
+/// token refused, which is [`link_connection_contract::TokenRefused`], nor
+/// told to wait, nor a failure of its own.
 #[derive(Debug)]
 pub(crate) struct Refused(String);
 
@@ -194,11 +282,36 @@ impl std::fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
+/// What Slack says, `"ok": false`, that stands until a person changes
+/// something: the conversation or who's in it is gone, the bot may not write
+/// there, or the message itself isn't taken. With any other, the same call
+/// may be taken later.
+const FINAL: [&str; 17] = [
+    "channel_not_found",
+    "is_archived",
+    "not_in_channel",
+    "user_not_found",
+    "user_disabled",
+    "cannot_dm_bot",
+    "messages_tab_disabled",
+    "missing_scope",
+    "no_permission",
+    "restricted_action",
+    "restricted_action_read_only_channel",
+    "restricted_action_thread_only_channel",
+    "restricted_action_non_threadable_channel",
+    "msg_too_long",
+    "no_text",
+    "invalid_blocks",
+    "invalid_arguments",
+];
+
 /// What Slack says when it refuses the token itself.
-const TOKEN_REFUSED: [&str; 4] = [
+const TOKEN_REFUSED: [&str; 5] = [
     "invalid_auth",
     "not_authed",
     "token_revoked",
+    "token_expired",
     "account_inactive",
 ];
 
@@ -244,7 +357,8 @@ pub async fn check_app_token(token: &str) -> anyhow::Result<()> {
 /// Who sent `message`, if a person (not a bot, nor an edit or a join)
 /// sent `code` in it.
 fn sent_code(message: &Value, code: &str) -> Option<String> {
-    let human = message["bot_id"].is_null() && message["subtype"].is_null();
+    let human =
+        message["bot_id"].is_null() && message["subtype"].is_null() && message["edited"].is_null();
     let has_code = message["text"]
         .as_str()
         .is_some_and(|text| pairing_code_matches(text, code));
@@ -253,26 +367,29 @@ fn sent_code(message: &Value, code: &str) -> Option<String> {
     (human && has_code && member).then(|| user.to_string())
 }
 
+/// How a pasted code reads (`pairing-code.toml`).
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CodeShape {
+    /// The styling Slack keeps around a pasted code.
+    wrappers: Vec<String>,
+}
+
+static CODE_SHAPE: std::sync::LazyLock<CodeShape> = std::sync::LazyLock::new(|| {
+    link_spec::parse(include_str!("pairing-code.toml")).expect("Slack pairing code read")
+});
+
 /// Slack preserves pasted bold and code styling in its message text.
 /// Only a whole code, plain or inside one matching wrapper, can pair.
 fn pairing_code_matches(text: &str, code: &str) -> bool {
-    static WRAPPERS: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
-        let mut fields: std::collections::BTreeMap<String, Vec<String>> =
-            link_spec::parse(include_str!("pairing-code.toml"))
-                .expect("Slack pairing wrappers read");
-        let wrappers = fields
-            .remove("wrappers")
-            .expect("pairing wrappers are declared");
-        assert!(fields.is_empty(), "no unknown Slack pairing fields");
-        wrappers
-    });
-    let text = text.trim();
-    link_connection_contract::is_code(text, code)
-        || WRAPPERS.iter().any(|wrapper| {
-            text.strip_prefix(wrapper.as_str())
-                .and_then(|inner| inner.strip_suffix(wrapper.as_str()))
-                .is_some_and(|inner| link_connection_contract::is_code(inner, code))
-        })
+    link_connection_contract::unwrapped(text, &CODE_SHAPE.wrappers)
+        .any(|inner| link_connection_contract::is_code(inner, code))
+}
+
+/// The code `text` is, alone, plain or inside one matching wrapper, where
+/// it reads as one a cloud makes ([`link_connection_contract::looks_like_code`]).
+pub(crate) fn looks_like_code(text: &str) -> Option<String> {
+    link_connection_contract::looks_like_code(text, &CODE_SHAPE.wrappers)
 }
 
 /// A member's name, as they show it; "you" if Slack won't say.
@@ -423,6 +540,12 @@ mod tests {
         assert_eq!(sent(json!({"user": "U01ABC2DEF3", "text": "hello"})), None);
         assert_eq!(
             sent(json!({"user": "U0BOT", "bot_id": "B1", "text": "K7Q2M9XA"})),
+            None
+        );
+        assert_eq!(
+            sent(
+                json!({"user": "U01", "edited": {"user": "U01", "ts": "1.3"}, "text": "K7Q2M9XA"})
+            ),
             None
         );
         assert_eq!(

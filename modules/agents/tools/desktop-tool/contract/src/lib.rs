@@ -1,6 +1,7 @@
 //! What Link desktop, `lnk-desktop-tool`, takes: its command line ([`cli`]),
 //! which the agent module builds from these types and the tool reads
-//! back through them.
+//! back through them, and what a display's lock says ([`lock`]), which
+//! both read.
 
 /// The calls a model makes of the tool, as its declarations render them:
 /// the template its program fills ([`link_actions::tools::offer`]).
@@ -12,6 +13,7 @@ pub fn calls() -> anyhow::Result<Vec<String>> {
 }
 
 pub mod cli;
+pub mod lock;
 
 #[cfg(test)]
 link_test_kit::program!(unit);

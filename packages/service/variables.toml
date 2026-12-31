@@ -8,6 +8,43 @@ description = "Set to off to disable background service management."
 type = "string"
 description = "Debug builds only: select another service settings path while preserving root ownership, ancestor, mode and no-link trust checks."
 
+[defines.LNK_TEST_USER_RUNTIME]
+type = "string"
+description = "Debug builds only: the runtime folder a test gives its user in place of `/run/user/<uid>`, so that the systemd this machine runs for them is never found."
+
+[defines.LNK_NETWORK_AROUND]
+type = "string"
+description = "How the owner's machine reaches the internet, as `LNK_OWNER_NETWORK` says it, given to a harness with no sandbox: its proxy variables name its run's proxy, so a command it gives that stops that run goes on with this."
+
+[defines.XPC_SERVICE_NAME]
+type = "string"
+description = "macOS: the label of the launchd job a program is in, which launchd sets: a command that stops its own run finds the job's file by it."
+
+[[uses]]
+name = "LNK_OWNER_NETWORK"
+access = ["read", "set"]
+context = "runtime"
+
+[[uses]]
+name = "HOME"
+access = ["read"]
+context = "runtime"
+
+[[uses]]
+name = "LANG"
+access = ["read"]
+context = "runtime"
+
+[[uses]]
+name = "LOGNAME"
+access = ["read"]
+context = "runtime"
+
+[[uses]]
+name = "SHELL"
+access = ["read"]
+context = "runtime"
+
 [[uses]]
 name = "USER"
 access = ["read"]
@@ -29,7 +66,8 @@ access = ["set"]
 context = "runtime"
 
 [readers]
-"service::setenv_args" = "Each of this process's variables a unit is handed by name (`handed_on`): `HOME`, `PATH`, `LANG`, `XDG_CONFIG_HOME` and Link's own, never one naming a secret."
+"service::given::setenv_args" = "Each of this process's variables a unit is handed by name (`handed_on`): `HOME`, `PATH`, `LANG`, `XDG_CONFIG_HOME`, `XDG_RUNTIME_DIR` and Link's own, never one naming a secret."
 "service::render::handed_env" = "The same variables as `setenv_args`, with their values, for a job Link starts as a service (`handed_on`), never one naming a secret."
 "guest::worker::execute" = "The variables a guest's job is given, from its launch."
 "service::detached::launch" = "The variables a job started without a user manager is given, from its job."
+"apart::again::outside" = "Each variable of this process, by its name alone, to keep what a person's terminal gives and Link's own, and the owner's network from `LNK_OWNER_NETWORK`, else `LNK_NETWORK_AROUND`, set by the names it holds."

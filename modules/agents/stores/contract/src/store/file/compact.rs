@@ -71,8 +71,9 @@ impl compact::Folder for Dir {
 }
 
 /// `line`, numbered `seq`, added to the tail if `seq` is the next; then
-/// the tail folded once it's due ([`compact::appended`]).
-pub fn append(conv: &Dir, seq: u64, line: &[u8]) -> anyhow::Result<Reply> {
+/// the tail folded once it's due ([`compact::appended`]). One that
+/// `lasts` is on the disk first.
+pub fn append(conv: &Dir, seq: u64, line: &[u8], lasts: bool) -> anyhow::Result<Reply> {
     let mut tail = conv.open(TAIL, libc::O_RDWR | libc::O_CREAT, 0o600)?;
     lock_fd(std::os::fd::AsRawFd::as_raw_fd(&tail), libc::LOCK_EX)?;
     let last = match last_seq(&mut tail, true)? {
@@ -84,6 +85,9 @@ pub fn append(conv: &Dir, seq: u64, line: &[u8]) -> anyhow::Result<Reply> {
     }
     tail.seek(std::io::SeekFrom::End(0))?;
     tail.write_all(line)?;
+    if lasts {
+        tail.sync_data()?;
+    }
     compact::appended(conv, &mut tail);
     Ok(Reply::Done)
 }
@@ -138,7 +142,7 @@ mod tests {
         let n = FRAME_EVENTS as u64;
         for seq in 1..=n {
             assert_eq!(
-                append(&conv, seq, &line(seq, &marker)).unwrap(),
+                append(&conv, seq, &line(seq, &marker), false).unwrap(),
                 Reply::Done
             );
         }
@@ -148,7 +152,7 @@ mod tests {
         let (said, done) = std::sync::mpsc::channel();
         let other = conv.try_clone().unwrap();
         std::thread::spawn(move || {
-            let appended = append(&other, n + 1, &line(n + 1, "meanwhile")).ok();
+            let appended = append(&other, n + 1, &line(n + 1, "meanwhile"), false).ok();
             let read = read(&other, 1).ok().map(|events| events.len());
             let _ = said.send((appended, read));
         });
@@ -175,13 +179,16 @@ mod tests {
         let (dir, conv, marker) = conversation("compact-fold-refused");
         let n = FRAME_EVENTS as u64;
         for seq in 1..n {
-            append(&conv, seq, &line(seq, &marker)).unwrap();
+            append(&conv, seq, &line(seq, &marker), false).unwrap();
         }
         let refusal = testing::Refusal::of(&dir.join(TAIL)).unwrap();
-        assert_eq!(append(&conv, n, &line(n, &marker)).unwrap(), Reply::Done);
+        assert_eq!(
+            append(&conv, n, &line(n, &marker), false).unwrap(),
+            Reply::Done
+        );
         drop(refusal);
         assert_eq!(seqs(&conv), (1..=n).collect::<Vec<_>>());
-        append(&conv, n + 1, &line(n + 1, &marker)).unwrap();
+        append(&conv, n + 1, &line(n + 1, &marker), false).unwrap();
         settled();
         assert_eq!(std::fs::read(dir.join(TAIL)).unwrap(), b"");
         assert_eq!(seqs(&conv), (1..=n + 1).collect::<Vec<_>>());
@@ -194,7 +201,7 @@ mod tests {
         let (_dir, conv, marker) = conversation("compact-fold-settle");
         let hold = testing::Hold::compressing(marker.as_bytes());
         for seq in 1..=FRAME_EVENTS as u64 {
-            append(&conv, seq, &line(seq, &marker)).unwrap();
+            append(&conv, seq, &line(seq, &marker), false).unwrap();
         }
         wait::eventually("the fold to compress", Duration::from_secs(10), || {
             hold.entered()

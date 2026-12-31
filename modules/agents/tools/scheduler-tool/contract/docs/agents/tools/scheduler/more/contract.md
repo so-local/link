@@ -33,14 +33,6 @@ otherwise. A call to the scheduler that says no standing makes jobs that
 keep it, and a call's own standing never goes above it. `serve_flags`
 and `run_flags` include it, and the agent's own serve line does too.
 
-### `relay`
-
-`--team-relay <url>`, then `--team-owner <team>=<account>` for each team
-the agent is on that the relay carries (`RelayedTeam`, from a hosting
-account's `agent-team list`). The runner takes one relay: the first, by
-the order of the agent's teams, so a team another relay carries is left
-out. An agent on no relayed team gets none of them.
-
 ### `timeout`
 
 `--timeout`, the specification's `[tool.scheduler] firing`, how long the runner

@@ -1,0 +1,23 @@
+# Link's own model choices, by role: each role names one model ID,
+# `[router/]maker/model`, of a model Link's facts (link.toml) describe.
+# Explicit model choices and examples name a role, so a new model changes
+# one line here and every such choice moves with it. An agent's service
+# and level recommendations are resolved separately.
+# The rule: the current Sonnet for coding, the current Haiku for
+# everything else, and a maker's or router's own current model only
+# where it is the subject. A customer's own choice is never held to it.
+#
+#   default     the pinned Anthropic choice
+#   coding      a model that holds a whole change in mind
+#   openai      the pinned OpenAI choice, when OpenAI is the subject
+#   openrouter  the pinned OpenRouter choice, when OpenRouter is the subject
+#   executive   the current Sonnet for an explicit executive role
+
+schema = 1
+
+[role]
+default = "anthropic/claude-haiku-5-5"
+coding = "anthropic/claude-sonnet-5-6"
+openai = "openai/gpt-6-luna"
+openrouter = "openrouter/anthropic/claude-haiku-5.5"
+executive = "anthropic/claude-sonnet-5-6"

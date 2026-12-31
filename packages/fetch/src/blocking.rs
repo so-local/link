@@ -139,6 +139,11 @@ impl Builder {
         Self(self.0.trusting(pem))
     }
 
+    /// [`crate::Builder::reaching`].
+    pub fn reaching(self, name: &str, at: std::net::SocketAddr) -> Self {
+        Self(self.0.reaching(name, at))
+    }
+
     /// [`crate::Builder::direct`].
     pub fn direct(self) -> Self {
         Self(self.0.direct())
@@ -243,30 +248,7 @@ impl<'a> Request<'a> {
         content_type: &'static str,
         reader: impl Read + Send + 'static,
     ) -> Self {
-        let (pieces, taken) = tokio::sync::mpsc::channel::<std::io::Result<Vec<u8>>>(4);
-        std::thread::spawn(move || {
-            let mut reader = reader;
-            loop {
-                let mut piece = vec![0; 64 << 10];
-                let read = match reader.read(&mut piece) {
-                    Ok(0) => return,
-                    Ok(n) => {
-                        piece.truncate(n);
-                        Ok(piece)
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(e) => Err(e),
-                };
-                let failed = read.is_err();
-                if pieces.blocking_send(read).is_err() || failed {
-                    return;
-                }
-            }
-        });
-        let stream = futures_util::stream::unfold(taken, |mut taken| async move {
-            taken.recv().await.map(|piece| (piece, taken))
-        });
-        self.map(|r| r.streamed_body(content_type, Box::pin(stream)))
+        self.map(|r| r.reader_body(content_type, reader))
     }
 
     /// [`crate::Request::timeout`].

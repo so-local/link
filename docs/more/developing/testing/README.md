@@ -2,7 +2,7 @@
 
 > Every Check in One Command
 
-Local Link is tested by plain Cargo on your own machine, with no paid CI.
+**Local Link is tested by plain Cargo on your own machine, with no paid CI.**
 One command runs every check, and each test that starts a program runs
 alone in a process of its own, so tests never meet through what they
 share.
@@ -62,7 +62,8 @@ Each step prints one line as it ends: its name, and `ok`, `FAILED` or
 Every step runs even after one fails, so one failure never hides
 another. Each step's whole output is in `target/check/`, and the test
 step's report sorts each failure as the change's own, a known flake's or
-the machine's.
+the machine's. The last line, `git-status`, fails when the run left a
+file `git status` shows that wasn't there before it.
 
 ### Where the Steps Come From
 

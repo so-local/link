@@ -15,7 +15,7 @@ use crate::http::{HEAD_TIMEOUT, read_head};
 use crate::listen::{Folder, each, listen_unix};
 use crate::relay::{named_endpoints, serve_inbound, serve_local};
 use crate::run::{raise_open_files, run};
-use crate::serve::proxy;
+use crate::serve::served;
 
 /// What a proxy serves, made from what it was given: its rules, the
 /// program's ports it serves on this machine's loopback, and this
@@ -106,9 +106,7 @@ pub async fn blank(
     let out = listen_unix(&dir.join("out.sock"), sharing.given())?;
     tokio::spawn(each(out, move |mut client: UnixStream| async move {
         match rules.get() {
-            Some(filter) => {
-                let _ = proxy(client, *filter).await;
-            }
+            Some(filter) => served(client, *filter).await,
             None => not_bound(&mut client).await,
         }
     }));
@@ -133,7 +131,10 @@ pub async fn blank(
                 error: bound.err().map(|err| format!("{err:#}")),
             };
             let line = serde_json::to_string(&answer).unwrap_or_default() + "\n";
-            let _ = client.write_all(line.as_bytes()).await;
+            link_format::Reported::reported(
+                client.write_all(line.as_bytes()).await,
+                "write to a stream",
+            );
         }
     }));
     if argv.is_empty() {
@@ -184,7 +185,10 @@ async fn bind_blank(
 
 /// A blank proxy's answer to every call: 503, nobody's yet.
 async fn not_bound(client: &mut UnixStream) {
-    let _ = tokio::time::timeout(HEAD_TIMEOUT, read_head(client)).await;
+    link_format::Reported::reported(
+        tokio::time::timeout(HEAD_TIMEOUT, read_head(client)).await,
+        "read a refused connection's request",
+    );
     let why = "Link's sandbox: this proxy isn't bound to an agent yet\n";
     let _ = client
         .write_all(
@@ -218,14 +222,14 @@ pub async fn listening_on(
 ) -> anyhow::Result<i32> {
     raise_open_files();
     tokio::spawn(each(listener, move |client| async move {
-        let _ = proxy(client, filter).await;
+        served(client, filter).await;
     }));
     crate::run::run_at(argv, env).await
 }
 
 async fn serve_proxy(listener: UnixListener, filter: Filter) {
     each(listener, move |client| async move {
-        let _ = proxy(client, filter).await;
+        served(client, filter).await;
     })
     .await
 }

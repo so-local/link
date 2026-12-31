@@ -3,6 +3,6 @@
 # `version` says the version it speaks. An agent starts a harness whose
 # adapter speaks from `oldest` to `current`.
 name = "harness"
-current = 3
+current = 4
 oldest = 1
 upgrade = "lnk upgrade"

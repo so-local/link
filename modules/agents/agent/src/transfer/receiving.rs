@@ -2,14 +2,16 @@
 //! put in place, its connections' links and files with it.
 
 use super::*;
+use crate::moved::stop_here;
 use link_format::WithinExt;
 
 /// Receives a stream from `send` into the agent's staging, its manifest
 /// checked first, then by `check` (the caller's: whose it is, an agent of
 /// that name here). A copy is put with what staging holds; a switch is
 /// put there too, what it says was removed taken out first, and given back
-/// to put in place. A switch that fails leaves nothing: its staging is
-/// removed. A stream of another format is refused, by its name.
+/// to put in place. A switch that fails leaves the files
+/// copied for it, for the next try, and nothing else ([`keep_copied`]).
+/// A stream of another format is refused, by its name.
 ///
 /// With `recipient` (a switch, whose receiver said what to seal to), its
 /// whole stream is opened before its entries are read. Its final record
@@ -58,6 +60,7 @@ fn receive_tar(
                 let record = Record {
                     move_id: head.move_id.clone(),
                     at: crate::moved::now(),
+                    over: false,
                 };
                 link_files::write_private(
                     &dir.join(RECORD),
@@ -76,7 +79,10 @@ fn receive_tar(
                 // What an earlier switch left, and what's gone since the
                 // copy (of its harness's state too, which a copy carries).
                 for folder in ["connections", "schedule"] {
-                    let _ = std::fs::remove_dir_all(dir.join(folder));
+                    link_format::aside_unless_missing(
+                        AsRef::<std::path::Path>::as_ref(&dir.join(folder)),
+                        std::fs::remove_dir_all(dir.join(folder)),
+                    );
                 }
                 for removed in &head.removed {
                     stream::remove_under(&dir, removed)?;
@@ -94,7 +100,7 @@ fn receive_tar(
             if let Some((manifest, dir)) = parsed
                 && manifest.phase == Phase::Switch
             {
-                let _ = std::fs::remove_dir_all(dir);
+                keep_copied(&dir);
             }
             return Err(
                 err.context("receiving the agent (the stream stopped, or held what it may not)")
@@ -105,6 +111,7 @@ fn receive_tar(
         Phase::Switch => Ok(Received::Switched(Incoming {
             manifest,
             staging: dir,
+            most: Standing::Owner,
         })),
         _ => {
             let have = held(&dir)?;
@@ -116,7 +123,7 @@ fn receive_tar(
 /// Removes agent `id`'s staging, and what it holds: a move that failed.
 pub fn drop_staging(id: &str) {
     if let Ok(dir) = staging_of(id) {
-        let _ = std::fs::remove_dir_all(dir);
+        link_format::aside_unless_missing(&dir, std::fs::remove_dir_all(&dir));
     }
 }
 
@@ -127,7 +134,8 @@ pub fn drop_staging(id: &str) {
 /// refused, as is a hard link to a file outside. Links are unpacked as
 /// links, as `links` says (kept, left out, or refused: nothing more
 /// unpacked), and a file in a link's place replaces the link. Modes keep
-/// their permission bits only (`0o777`): never setuid, setgid or sticky.
+/// their permission bits only, less group and others writing
+/// ([`stream::OTHERS_WRITE`]): never setuid, setgid or sticky.
 pub(super) fn unpack_in(input: impl Read, staging: &Path, links: Links) -> anyhow::Result<()> {
     let mut archive = tar::Archive::new(input);
     // Not preserved, tar-rs sets `mode & 0o777` as it is, without the
@@ -155,10 +163,12 @@ pub(super) fn unpack_in(input: impl Read, staging: &Path, links: Links) -> anyho
             }
             _ => {}
         }
+        entry.set_mask(stream::OTHERS_WRITE);
         entry.unpack_in(staging)?;
     }
     folders.sort_by(|a, b| b.path_bytes().cmp(&a.path_bytes()));
     for mut folder in folders {
+        folder.set_mask(stream::OTHERS_WRITE);
         folder.unpack_in(staging)?;
     }
     // Read to the end: the archive stops at its first end block, and the
@@ -173,6 +183,9 @@ pub(super) fn read_manifest(value: serde_json::Value) -> anyhow::Result<Manifest
     link_agent_contract::moving::check_format(&value)?;
     let manifest: Manifest = serde_json::from_value(value).within(format!("reading {MANIFEST}"))?;
     stream::check_move_id(&manifest.move_id)?;
+    if let Some(picture) = &manifest.picture {
+        picture.bytes()?;
+    }
     for removed in &manifest.removed {
         stream::check_path(removed, &["files", "memory", "harness"])?;
     }
@@ -190,6 +203,10 @@ pub(super) fn read_manifest(value: serde_json::Value) -> anyhow::Result<Manifest
     }
     for team in &manifest.agent.teams {
         link_machine::machine::check_id(team)?;
+    }
+    crate::schedules::check_kept(&manifest.schedules)?;
+    for activation in &manifest.activations {
+        activation.definition.check()?;
     }
     if let Some(spec) = &manifest.spec {
         ensure!(
@@ -212,8 +229,10 @@ pub(super) fn read_manifest(value: serde_json::Value) -> anyhow::Result<Manifest
 
 impl Incoming {
     /// Puts the agent in place here: its state replaces the one in its home (its
-    /// install, if any, stays), its files overwrite the files folder's
-    /// (nothing there is deleted), each linked connection's link replaces the
+    /// install, if any, stays), its files overwrite those in the files
+    /// folder of `settings` (nothing there is deleted), which the caller
+    /// settled ([`Incoming::settle_workspace`]) and checked
+    /// ([`Settings::check_files`]) before anything is written, each linked connection's link replaces the
     /// one in its folder, and `settings` take what moves.
     ///
     /// What of its home comes is what `state`, this machine's adapter for
@@ -228,19 +247,22 @@ impl Incoming {
     /// connection is (its title, secret fields, whether it's linked) is what
     /// `describe(connection)`, this machine's module, says, never what came:
     /// a connection whose name isn't one, or whose module here says nothing,
-    /// is left out, and its name returned. The agent's permissions are
+    /// is left out, and returned with what its store here doesn't keep. The agent's permissions are
     /// the caller's to settle ([`settle_permissions`]). What came is gone
-    /// from staging after, whether or not it was put in place: a failure
-    /// never leaves a linked device's keys there for a prune.
+    /// from staging after; a failure leaves the files not yet put in place
+    /// ([`keep_copied`]), never a linked device's keys.
     pub fn apply(
         self,
         settings: &mut Settings,
         state: &State,
         state_of: impl Fn(&str) -> Option<State>,
         describe: impl Fn(&str) -> Option<link_connection_contract::Describe>,
-    ) -> anyhow::Result<Vec<String>> {
+    ) -> anyhow::Result<Applied> {
         let applied = self.apply_staged(settings, state, state_of, describe);
-        remove_staging(&self.staging);
+        match &applied {
+            Ok(_) => remove_staging(&self.staging),
+            Err(_) => keep_copied(&self.staging),
+        }
         applied
     }
 
@@ -250,15 +272,27 @@ impl Incoming {
         state: &State,
         state_of: impl Fn(&str) -> Option<State>,
         describe: impl Fn(&str) -> Option<link_connection_contract::Describe>,
-    ) -> anyhow::Result<Vec<String>> {
+    ) -> anyhow::Result<Applied> {
+        let mut unkept = None;
         collections::check(&stores::Folder(&self.staging))?;
-        // Its ID, taken here before anything of it is written: refused
-        // when this machine retired it.
+        let connections = self.staging.join("connections");
+        let harnesses = crate::carried::Arriving::read(&connections.join(crate::carried::CARRIED))?;
+        // Its ID, taken here before anything of it is made, its Home too:
+        // refused when this machine retired it, and a Home left by a
+        // refusal would be listed as an agent.
         crate::settings::ids::arrive(&settings.name, self.manifest.agent.id())?;
         if let Some(service) = &self.manifest.agent.service {
             crate::settings::ids::SERVICES.arrive(&settings.name, service)?;
         }
+        // First, so nothing of it starts that its owner stopped elsewhere.
+        if let Some(stops) = &self.manifest.stops {
+            stops_of(self.manifest.agent.id())?.take(stops.clone())?;
+        }
+        // Where its files land, opened before anything of it is written:
+        // refused where a link is on the way in its Home.
+        let landing = crate::layout::files(settings)?;
         let name = self.manifest.harness.clone();
+        stop_here();
         put_state(
             &self.staging.join("harness"),
             &settings.box_of(&name),
@@ -277,19 +311,12 @@ impl Incoming {
             &tail,
             &settings.box_of(&name),
         )?;
-        // Its workspace where its spec names one (`[run] files`), a home's
-        // folder in this machine's home: its files land there.
-        if let Some(files) = self
-            .manifest
-            .spec
-            .as_deref()
-            .and_then(|text| link_agent_spec::parse(text).ok())
-            .and_then(|spec| spec.run?.files)
-        {
-            settings.files = Some(crate::transfer::workspace_here(&files));
-        }
         let files = settings.files();
         crate::layout::lay_out(settings)?;
+        stop_here();
+        if self.manifest.phase == Phase::Switch {
+            crate::picture::put(&settings.folder().agent, self.manifest.picture.as_ref())?;
+        }
         let incoming_home = self.staging.join("files");
         std::fs::create_dir_all(&incoming_home)?;
         if incoming_home.is_dir() {
@@ -300,18 +327,24 @@ impl Incoming {
                 crate::schedules::put_record(&settings.name, &self.manifest.schedules)?;
             }
             let stores = stores::Stores::of(settings)?;
-            collections::put(&stores.kept(), &stores::Folder(&self.staging))?;
+            unkept = collections::put(&stores.kept(), &stores::Folder(&self.staging))?;
+            if self.manifest.phase == Phase::Switch {
+                crate::schedules::put_activations(settings, &self.manifest.activations)?;
+            }
             for collection in link_agent_contract::folder::SEEN {
                 let incoming = incoming_home.join(collection.directory());
                 if incoming.exists() {
                     std::fs::remove_dir_all(incoming)?;
                 }
             }
-            merge(&incoming_home, &files)?;
+            stop_here();
+            merge(&incoming_home, &landing, &files)?;
         }
+        harnesses.put(&settings.folder().agent)?;
         put_index(&self.staging.join("memory"), |engine| {
             settings.memory_state(engine)
         })?;
+        stop_here();
         let agent = self.manifest.agent.name.clone();
         let came = self.manifest.connected.duplicate();
         let (connected, left_out) = described_here(came, describe);
@@ -323,6 +356,12 @@ impl Incoming {
             &state_of,
             |connection| crate::bridge::state(&agent, connection),
         )?;
+        let owed = self
+            .staging
+            .join("connections")
+            .join(crate::bridge::owing::CARRIED);
+        crate::bridge::owing::put(&owed, &crate::bridge::owing::dir(&agent))?;
+        crate::bridge::put_held(&owed, &agent, &self.manifest.move_id, self.most)?;
         take_settings(settings, &self.manifest)?;
         settings.harness = Some(name);
         settings.connections = connected;
@@ -335,14 +374,95 @@ impl Incoming {
         if settings.files.is_none() {
             settings.files = Some(files);
         }
-        Ok(left_out)
+        Ok(Applied { left_out, unkept })
     }
 
-    /// Drops what was unpacked, changing nothing: the copy staged here
-    /// goes too.
+    /// Drops what the switch brought, changing nothing: the files copied
+    /// for it stay for the next try ([`keep_copied`]).
     pub fn discard(self) {
-        remove_staging(&self.staging);
+        keep_copied(&self.staging);
     }
+}
+
+/// After a switch that failed, leaves `staging` the files of the agent's
+/// Home and its memory's index, so the next try is sent only what's
+/// missing, until that try, or the prune of staging
+/// ([`crate::moved::STAGING_DAYS`]). All else goes: its harness's state, its
+/// connections, its schedule, and its instructions, skills, conversations
+/// and notes. Where that can't be made sure of, or no file is left, the
+/// whole staging goes.
+fn keep_copied(staging: &Path) {
+    match only_copied(staging) {
+        Ok(true) => {}
+        Ok(false) => remove_staging(staging),
+        Err(err) => {
+            link_format::aside(
+                link_format::Report::warning(link_format::sentence!(
+                    "Not keeping the files copied for the next try."
+                ))
+                .why(link_format::Sentence::adopt(&format!("{err:#}"))),
+            );
+            remove_staging(staging);
+        }
+    }
+}
+
+/// Removes all of `staging` but what [`keep_copied`] keeps: whether a file
+/// is kept.
+fn only_copied(staging: &Path) -> anyhow::Result<bool> {
+    let reading = || format!("reading {}", staging.display());
+    let mut kept = Vec::new();
+    for entry in std::fs::read_dir(staging).within(reading())? {
+        let entry = entry.within(reading())?;
+        let name = entry.file_name();
+        let folder = entry.file_type().within(reading())?.is_dir();
+        if folder && (name == FILES || name == MEMORY) {
+            kept.push(entry.path());
+        } else if folder || name != RECORD {
+            remove_sure(&entry.path())?;
+        }
+    }
+    for collection in link_agent_contract::folder::SEEN {
+        remove_sure(&staging.join(FILES).join(collection.directory()))?;
+    }
+    remove_sure(&staging.join(crate::bridge::NOTES))?;
+    for folder in kept {
+        let mut entries =
+            std::fs::read_dir(&folder).within(format!("reading {}", folder.display()))?;
+        if entries.next().is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Removes `path`, a file, a link or a folder, and makes sure it's gone.
+fn remove_sure(path: &Path) -> anyhow::Result<()> {
+    let removing = || format!("removing {}", path.display());
+    match path.symlink_metadata() {
+        Ok(meta) if meta.is_dir() => remove_staging(path),
+        Ok(_) => std::fs::remove_file(path).within(removing())?,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err).within(removing()),
+    }
+    match path.symlink_metadata() {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err).within(removing()),
+        Ok(_) => bail!("{} is still there", path.display()),
+    }
+}
+
+/// The folders of staging the agent's Home and its memory's index are in.
+const FILES: &str = "files";
+const MEMORY: &str = "memory";
+
+/// What of an agent that arrived isn't here, for the person who moved it.
+#[derive(Debug, Default, PartialEq)]
+pub struct Applied {
+    /// The connections left out, by name.
+    pub left_out: Vec<String>,
+    /// What its chats were sent that its store here doesn't keep.
+    pub unkept: Option<collections::Unkept>,
 }
 
 /// Removes `staging` and what's in it, a folder a stream unpacked
@@ -359,22 +479,29 @@ pub(super) fn remove_staging(staging: &Path) {
         }
         let mode = meta.permissions().mode();
         if mode & 0o700 != 0o700 {
-            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode | 0o700));
+            link_format::Reported::reported(
+                std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode | 0o700)),
+                "set a file's permissions",
+            );
         }
         for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             writable(&entry.path());
         }
     }
     writable(staging);
-    let _ = std::fs::remove_dir_all(staging);
+    link_format::aside_unless_missing(staging, std::fs::remove_dir_all(staging));
 }
 
 /// What of `manifest`'s settings `settings`, the agent's here, take: its
-/// ID, its service, its owner, and its memory engine, so memory serves it
+/// ID, its service (minted here when neither names one), its owner, and its memory engine, so memory serves it
 /// here as it did where it came from.
 pub(super) fn take_settings(settings: &mut Settings, manifest: &Manifest) -> anyhow::Result<()> {
     settings.id = Some(crate::settings::ids::workload(manifest.agent.id())?);
-    settings.service = service_after(manifest.agent.service.as_deref(), &settings.service);
+    settings.service = Some(service_after(
+        manifest.agent.service.as_deref(),
+        &settings.service,
+        || crate::settings::ids::SERVICES.reserve(),
+    )?);
     if let Some(owner) = &manifest.agent.owner {
         settings.owner = Some(owner.clone());
     }
@@ -384,9 +511,18 @@ pub(super) fn take_settings(settings: &mut Settings, manifest: &Manifest) -> any
 
 /// The service an arriving agent acts as: the one its stream names, or,
 /// naming none, the one `here` has, whose secrets and model keys are
-/// kept by it, never lost to nothing.
-pub(super) fn service_after(arriving: Option<&str>, here: &Option<String>) -> Option<String> {
-    arriving.map(str::to_string).or_else(|| here.clone())
+/// kept by it, never lost to nothing; else, new here from a stream that
+/// names none (a cloud that hosts agents keeps its service its own), one
+/// `mint` makes, before anything of it is kept.
+pub(super) fn service_after(
+    arriving: Option<&str>,
+    here: &Option<String>,
+    mint: impl FnOnce() -> anyhow::Result<String>,
+) -> anyhow::Result<String> {
+    match arriving.map(str::to_string).or_else(|| here.clone()) {
+        Some(service) => Ok(service),
+        None => mint(),
+    }
 }
 
 /// The connections that `came`, each as this machine's module describes it
@@ -545,14 +681,13 @@ pub(super) fn gone(removed: std::io::Result<()>, path: &Path) -> anyhow::Result<
     }
 }
 
-/// Moves what's in `from`, a folder of Link's own, into `to`, the files
-/// folder, folder by folder, replacing what's in the way. The harness
+/// Moves what's in `from`, a folder of Link's own, into `target`, the files
+/// folder open, at `to`, folder by folder, replacing what's in the way. The harness
 /// writes `to`, and a process of it may outlive `lnk agent stop`: it's
 /// walked from folder handles, as
 /// [`move_paths`](super::restoring::move_paths) walks a home, so a link
 /// in `to`, whenever it came, is replaced, never followed.
-pub(super) fn merge(from: &Path, to: &Path) -> anyhow::Result<()> {
+pub(super) fn merge(from: &Path, target: &Dir, to: &Path) -> anyhow::Result<()> {
     let source = Dir::open(from).within(format!("opening {}", from.display()))?;
-    let target = Dir::open(to).within(format!("opening {}", to.display()))?;
-    move_in(&source, from, &target, to, &[])
+    move_in(&source, from, target, to, &[])
 }

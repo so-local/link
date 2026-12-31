@@ -1,0 +1,20 @@
+# OpenClaw's `ps` stand-in (ps.rs): what it's called, where it sits and
+# how it prints, as macOS's own ps prints.
+
+# The name Codex's bundled server runs it by, found on PATH.
+name = "ps"
+# Its folder in the adapter's programs, which holds only a link named
+# `name` to this adapter.
+folder = "ps-stand-in"
+# The system's own ps. It's setuid on a Mac, so the sandbox there can't
+# run it.
+system = "/bin/ps"
+# `lstart`, as macOS's ps prints it: strftime's `%c` in the C locale.
+lstart_format = "%a %b %e %H:%M:%S %Y"
+
+# Each field's column width in macOS's ps (adv_cmds' keyword table).
+# Every column is padded to its width, the last one too, and one space
+# separates two columns.
+[widths]
+stat = 4
+lstart = 28

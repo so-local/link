@@ -25,7 +25,7 @@ async fn it_refuses_a_caller_without_the_key() {
     // A thread that would be a path is refused.
     let refused = common::ask_at(&world.endpoint, "../x", "hi", asking).await;
     assert!(refused.unwrap_err().contains("isn't a thread"));
-    assert!(world.asked.lock().unwrap().is_empty());
+    assert!(world.asked.asked().is_empty());
 
     // With the key: a whole answer.
     let answer = common::ask_at(&world.endpoint, "", "hi", asking).await;
@@ -62,7 +62,7 @@ async fn it_refuses_everyone_while_it_has_no_key() {
             "{auth:?}"
         );
     }
-    assert!(world.asked.lock().unwrap().is_empty());
+    assert!(world.asked.asked().is_empty());
 }
 
 /// It answers a connection's challenge with its key, and only a challenge:
@@ -104,5 +104,5 @@ async fn it_proves_it_holds_the_key() {
         assert_eq!(response.status(), 400, "{challenge:?}");
         assert!(response.headers().get(PROOF_HEADER).is_none());
     }
-    assert!(world.asked.lock().unwrap().is_empty());
+    assert!(world.asked.asked().is_empty());
 }

@@ -174,8 +174,8 @@ fn a_subagent_runs_on_its_model_or_its_parents() {
     };
     let given = started(call(json!({"prompt": "Go.", "model": "high"}), Some("a")));
     assert_eq!(given.firing().model.as_deref(), Some("high"));
-    let parents = started(call(json!({"prompt": "Go."}), Some("claude-opus-5-5")));
-    assert_eq!(parents.model.as_deref(), Some("claude-opus-5-5"));
+    let parents = started(call(json!({"prompt": "Go."}), Some("claude-opus-5-6")));
+    assert_eq!(parents.model.as_deref(), Some("claude-opus-5-6"));
     assert_eq!(started(call(json!({"prompt": "Go."}), None)).model, None);
     let refused = call(json!({"prompt": "Go.", "model": "two words"}), None);
     assert_eq!(refused["isError"], true, "{refused}");
@@ -349,4 +349,89 @@ fn a_subagents_description_is_listed() {
         0,
     );
     assert_eq!(refused["isError"], true, "{refused}");
+}
+
+/// Each job a call makes says the number, the call and the conversation it
+/// was made by, and whether it's the owner's: only what the call's
+/// harness said, and a schedule never as the owner's.
+#[test]
+fn a_job_says_what_made_it() {
+    let caps = Caps {
+        subagents: 10,
+        ..CAPS
+    };
+    let (_dir, tool) = tool("made", caps);
+    let called = |name: &str, arguments: Value, meta: Value| {
+        let mut said = json!({"link.local/thread": "telegram:42"});
+        for (key, value) in meta.as_object().unwrap() {
+            said[key] = value.clone();
+        }
+        let line = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": name, "arguments": arguments, "_meta": said}});
+        answer(&tool, &line.to_string()).unwrap()["result"].clone()
+    };
+    let kept = |answer: &Value| {
+        let id = answer["structuredContent"]["id"].as_str().expect("made");
+        tool.store.get(id).unwrap()
+    };
+    let task = json!({"prompt": "Draft it."});
+    let numbered = json!({"link.local/standing": "owner", "link.local/number": 7,
+        "link.local/call": "12"});
+    let job = kept(&called("task", task.clone(), numbered.clone()));
+    assert_eq!((job.number, job.owners), (Number(7), true));
+    let made = job.made.clone().unwrap();
+    assert_eq!(
+        (made.thread.as_str(), made.call.as_str()),
+        ("telegram:42", "12")
+    );
+    assert_eq!(made.job, job.id);
+    assert_eq!(job.firing().made, Some(made));
+    assert_eq!(job.firing().number, Number(7));
+
+    // A message to it says its own call.
+    let message = json!({"id": job.id, "message": "More."});
+    let message = kept(&called("message", message, numbered.clone()));
+    assert_eq!(message.thread, job.thread);
+    assert_eq!(message.made.unwrap().job, message.id);
+
+    // A schedule keeps what made it, and its firing takes its own number.
+    let later = json!({"prompt": "Later.", "cron": "0 0 1 1 *"});
+    let later = kept(&called("schedule", later, numbered));
+    assert_eq!((later.number, later.owners), (Number(7), false));
+    assert_eq!(later.firing().number, Number::default());
+    assert!(later.made.is_some() && later.occurrence.is_some());
+
+    // Said by nobody: the lowest number, and no call. One whose turn names
+    // a sender isn't the owner's, whatever it stands as.
+    let others =
+        json!({"link.local/standing": "owner", "link.local/from": "schedule:aaaaaaaaaaa1"});
+    let job = kept(&called("task", task.clone(), others));
+    assert_eq!((job.number, job.owners), (Number::default(), false));
+    assert_eq!(job.made, None);
+
+    // The owner's own command is theirs, and in no harness's log.
+    let own = json!({"link.local/standing": "owner", "link.local/number": 8,
+        "link.local/call": "owner-cli:one"});
+    let job = kept(&called("task", task.clone(), own));
+    assert_eq!((job.number, job.owners, job.made), (Number(8), true, None));
+
+    let refused = called("task", task, json!({"link.local/number": "soon"}));
+    assert_eq!(refused["isError"], true, "{refused}");
+}
+
+/// A message goes to a subagent of this conversation's that wasn't
+/// cancelled, and to nothing else.
+#[test]
+fn a_message_reaches_only_this_conversations_subagents() {
+    let (_dir, tool) = tool("message", CAPS);
+    let started = ask(&tool, "task", json!({"prompt": "Draft it."}), 0);
+    let id = started["structuredContent"]["id"].as_str().unwrap();
+    let message = json!({"id": id, "message": "More."});
+    let elsewhere = ask_in(&tool, "telegram:43", "message", message.clone(), 0);
+    assert_eq!(elsewhere["isError"], true, "{elsewhere}");
+    let sent = ask(&tool, "message", message.clone(), 0);
+    assert_ne!(sent["isError"], true, "{sent}");
+    assert!(tool.store.cancel(id).unwrap());
+    let refused = ask(&tool, "message", message, 0);
+    assert!(refused.to_string().contains("was cancelled"), "{refused}");
 }

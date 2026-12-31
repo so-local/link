@@ -54,7 +54,7 @@ pub fn sweep(now: u64) -> anyhow::Result<Vec<Unswept>> {
         }
         safes.push(safe);
     }
-    sweep_in(&safes, &Hidden::Maintenance.at(&hidden), now)
+    sweep_in(&safes, &Hidden::Maintenance.try_at(&hidden)?, now)
 }
 
 fn sweep_in(safes: &[PathBuf], state: &Path, now: u64) -> anyhow::Result<Vec<Unswept>> {

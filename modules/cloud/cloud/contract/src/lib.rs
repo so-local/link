@@ -23,18 +23,24 @@
 //!                     the cloud's `message` saying why and how to make room
 //! lnk-<kind> disconnect   {account} -> {}: what the adapter kept for the account
 //!                     (a credential file), gone; `lnk cloud disconnect`
-//! lnk-<kind> defaults {account} -> {"place", "size"}: where and how big a box is
-//!                     by default
+//! lnk-<kind> defaults {account} -> {"place", "size", "cloud_account"?}: where and how
+//!                     big a box is by default, and the cloud's own account
+//!                     (an AWS account's number, a project) it would be in
 //! lnk-<kind> sizes    {account, place} -> {"sizes"}: the machine types a box
 //!                     can be there ([`MachineSize`]), in the adapter's order
 //!                     of preference; `lnk box` picks among them
-//! lnk-<kind> launch   {account, place, spec} -> {"id"}: starts making a box
+//! lnk-<kind> launch   {account, place, spec} -> {"id"}: starts making a box. One
+//!                     that surely made nothing (its cloud refused it) exits as a
+//!                     refusal does; any other failure may have made one, which
+//!                     the caller asks `list` for
 //! lnk-<kind> wait     {account, place, id} -> {"ip"}: once it runs
 //! lnk-<kind> start    {account, place, id} -> {"ip"}: a stopped box, running again
 //! lnk-<kind> stop     {account, place, id} -> {}
-//! lnk-<kind> state    {account, place, id} -> {"state", "stopped_by_cloud"?}:
-//!                     running, stopped, gone, ...; whether its cloud stopped
-//!                     it, taking a spot machine back, when the adapter can tell
+//! lnk-<kind> state    {account, place, id} -> {"state", "stopped_by_cloud"?,
+//!                     "cloud_account"?, "stops"?}: running, stopped, gone, ...; whether
+//!                     its cloud stopped it, taking a spot machine back, when
+//!                     the adapter can tell; and which of the cloud's own
+//!                     accounts said so, as a box another one made isn't gone
 //! lnk-<kind> describe {account, place, id} -> {"boxes": [found]}: the box as its
 //!                     cloud says it is ([`Found`], with its spot, disk, OS and
 //!                     arch), for `lnk box spec`
@@ -56,7 +62,7 @@
 //!                     boxes (AWS: its security group, a key pair), if its cloud
 //!                     says no Link box uses it any more; else nothing. Google
 //!                     Cloud's shared firewall rules always stay
-//! lnk-<kind> list     {account, owner, places} -> {"boxes"}: every box tagged
+//! lnk-<kind> list     {account, owner, places} -> {"boxes", "cloud_account"?}: every box tagged
 //!                     `lnk-owner=<owner>`, in `places` (none: everywhere);
 //!                     with no owner, every box tagged `lnk-owner` at all,
 //!                     each [`Found`] saying whose (`owner`)
@@ -154,6 +160,7 @@ pub fn warned(headline: link_format::Sentence, err: anyhow::Error) -> link_forma
         .cause(err)
 }
 
+pub mod clock;
 pub mod deadline;
 pub mod declared;
 pub mod ending;
@@ -169,8 +176,9 @@ mod names;
 pub mod ownership;
 mod spec;
 pub use calling::{
-    NoCommand, Tunnel, account, adapter, ask, call, call_as, call_quietly, call_quietly_as,
-    read_request, read_request_line, read_stdin, reply, spawn, unknown_kind,
+    CONNECTING, NoCommand, Tunnel, account, adapter, ask, call, call_as, call_quietly,
+    call_quietly_as, connecting, kind_named, read_request, read_request_line, read_stdin, reply,
+    spawn, unknown_kind, word_of,
 };
 pub use messages::{
     Found, FoundBucket, FoundImage, MAX_DELETE_OBJECTS, Reply, Request, carried, said,
@@ -182,9 +190,21 @@ pub use names::{
 };
 pub use spec::{Arch, Attach, MachineSize, OSES, Os, Spec};
 
-/// The state `lnk-<kind> state` answers for a box its cloud no longer
-/// has (deleted there, by Link or outside it).
-pub const GONE: &str = "gone";
+/// What a machine is doing, in the contract's words: `gone` is one its
+/// cloud no longer has (deleted there, by Link or outside it).
+pub use declared::MachineState;
+
+impl MachineState {
+    /// Whether a machine never comes back from it.
+    pub fn ended(self) -> bool {
+        matches!(self, Self::Removing | Self::Gone)
+    }
+
+    /// The word it's kept and shown as.
+    pub fn as_str(self) -> &'static str {
+        link_actions::value::Words::word(self)
+    }
+}
 
 /// The clouds Link has adapters for, with what they are.
 pub const KNOWN: &[(&str, &str)] = &[("aws", "Amazon Web Services"), ("gcp", "Google Cloud")];
@@ -355,4 +375,4 @@ mod account_settings_tests {
 }
 
 #[cfg(test)]
-link_test_kit::program!(unit);
+link_test_kit::program!(system);

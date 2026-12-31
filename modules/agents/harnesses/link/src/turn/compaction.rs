@@ -2,14 +2,61 @@
 //! or after the answer, and the instructions it's asked with.
 
 use super::*;
+use crate::waiting;
+
+/// The conversations whose summaries failed, in this harness: how many
+/// times in a row, and the last event there was then.
+#[derive(Default)]
+pub(super) struct Unsummarized(
+    std::sync::Mutex<std::collections::HashMap<(Agent, Thread), (u32, u64)>>,
+);
+
+impl Unsummarized {
+    fn failures(
+        &self,
+    ) -> std::sync::MutexGuard<'_, std::collections::HashMap<(Agent, Thread), (u32, u64)>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn failed(&self, agent: &Agent, thread: &Thread, last: u64) {
+        let mut failures = self.failures();
+        let failed = failures.entry((agent.clone(), thread.clone()));
+        let (times, at) = failed.or_default();
+        (*times, *at) = (times.saturating_add(1), last);
+    }
+
+    /// Summarized, or asked for by the owner: tried from here on.
+    fn release(&self, agent: &Agent, thread: &Thread) {
+        self.failures().remove(&(agent.clone(), thread.clone()));
+    }
+
+    /// Whether `thread`'s summary waits: it failed as often as
+    /// `limits.toml` says, and `events` haven't grown since by its part of
+    /// `full`, the conversation's share of the window.
+    fn waits(&self, agent: &Agent, thread: &Thread, events: &[Event], full: usize) -> bool {
+        let retried = crate::limits::retried();
+        let failures = self.failures();
+        let Some((times, last)) = failures.get(&(agent.clone(), thread.clone())) else {
+            return false;
+        };
+        let since = events.iter().rev().take_while(|event| event.seq > *last);
+        let grown: usize = since.map(window::tokens).sum();
+        *times >= retried.failures && grown < full * retried.grown as usize / 100
+    }
+}
+
+/// What a summary's last round is told: no tool can be called now, so it
+/// writes the summary with what it has.
+pub(super) const LAST_SUMMARY_ROUND: &str = "[Link: the summary has made all the rounds of calls \
+it may, so no tool can be called now. Write the summary with what you have.]";
 
 impl Harness {
     /// A summary, asked of the model with `system` and the events of
     /// `said`, `request` after them: the prompt it was last sent and its
     /// answer, so the provider's cache holds up to there, or what leaves
     /// alone. With `save`, it may first save what matters to its notes,
-    /// `memory__remember` the only call made, in as many rounds as a turn
-    /// takes; else it calls nothing. Offered its tools as every round is,
+    /// `notepad__remember` the only call made, in as many rounds as a turn
+    /// takes, each added to `saved`; else it calls nothing. Offered its tools as every round is,
     /// so the cache holds for them too. None when it was cut short, wrote
     /// nothing, or its work was halted meanwhile ([`Self::same_work`]): a
     /// message steered in meanwhile leaves it standing. The summary's
@@ -27,7 +74,7 @@ impl Harness {
         toolbox: &Toolbox<'_>,
         system: &str,
         mut said: Vec<Event>,
-        (request, save): (String, bool),
+        (request, save, saved): (String, bool, &mut Vec<event::Call>),
         meta: &serde_json::Value,
         using: &mut Option<crate::fallback::Why>,
         events: &mut Vec<Event>,
@@ -59,41 +106,69 @@ impl Harness {
         let chat = format!("{}/compaction", turn.thread.name());
         let mut round = 0;
         loop {
-            let model_work = self.step_work(turn, link_interactions::runtime::Step::Model)?;
+            // Its last round is told it can call nothing, with the same
+            // tools offered, so the provider's cache still holds them.
+            if round == ask.others_rounds {
+                said.push(Event {
+                    seq: 0,
+                    ..Event::user(LAST_SUMMARY_ROUND)
+                });
+            }
             let parts = |part: &event::Part| self.store.part(turn.agent, turn.thread, &part.file);
-            let projected = off_runtime(|| {
-                self.requested
-                    .digests()
-                    .with(turn.agent, turn.thread, |digests| {
-                        digests.sweep();
-                        model::projected_kept(&said, !tools.is_empty(), &parts, digests)
-                    })
-            });
+            let project = |room| {
+                off_runtime(|| {
+                    self.requested
+                        .digests()
+                        .with(turn.agent, turn.thread, |digests| {
+                            digests.sweep();
+                            turn.refit.told(model::projected_within(
+                                &said,
+                                !tools.is_empty(),
+                                &parts,
+                                room,
+                                digests,
+                            ))
+                        })
+                })
+            };
+            let newest = model::fitting::newest(&said);
+            let whose = model::fitting::chat(turn.agent, turn.thread);
+            let room = self.off.room(&ask.config.model, &whose, newest);
+            let projected = project(room.clone());
             let prompt = model::Prompt {
                 chat: Some(&chat),
                 spans: ask.spans,
                 parent: Some(turn.thread.name()),
-                cache: ask.cache.as_deref(),
+                data: None,
+                cache: ask
+                    .cache
+                    .as_deref()
+                    .map_or(model::Cache::Unasked, model::Cache::Lasts),
                 system,
                 messages: &projected.messages,
                 tools: &tools,
-                no_calls: round >= ask.rounds,
                 answer: how.room,
                 window: ask.window,
                 price: ask.price,
                 above: &ask.above,
+                offers: &ask.offers,
                 thinking: ask.thinking,
                 fast: ask.fast,
             };
-            let mut answer = self
+            let (mut answer, _) = self
                 .ask_model(
                     turn,
                     request::Attempt {
                         first: &ask.config.model,
                         second: second.as_ref(),
                         prompt: &prompt,
-                        sources: &projected.sources,
-                        work: model_work.clone(),
+                        shown: &model::fitting::Shown {
+                            projection: &projected,
+                            room,
+                            newest,
+                            chat: &whose,
+                            project: &project,
+                        },
                         phase: link_harness_wire::evidence::Phase::Summary,
                         pieces: &unread,
                         separate: false,
@@ -106,28 +181,19 @@ impl Harness {
             summary.model = answer.model.clone();
             summary.provider = answer.provider.clone();
             if let Some(tokens) = &answer.tokens {
-                let sum = summary.tokens.get_or_insert_default();
-                sum.input += tokens.input;
-                sum.output += tokens.output;
-                sum.cached += tokens.cached;
+                summary.tokens.get_or_insert_default().add(tokens);
             }
             if let Some(cost) = answer.cost {
                 *summary.cost.get_or_insert(0.0) += cost;
             }
-            if answer.interrupted {
+            // Half a summary would stand for all that leaves.
+            if answer.interrupted || answer.unfinished {
                 return Ok(None);
             }
-            answer.calls.truncate(ask.calls);
-            let last = answer.calls.is_empty() || round >= ask.rounds;
+            let last = answer.calls.is_empty() || round >= ask.others_rounds;
             // The summary the model answered stands, whatever was
-            // steered in meanwhile, which is answered next; only work
-            // halted meanwhile refuses it. A call is made only under the
-            // control it was asked under.
-            let going = match last {
-                true => self.same_work(turn, &model_work),
-                false => self.same_step(turn, &model_work),
-            };
-            if going.is_err() {
+            // steered in meanwhile, which is answered next.
+            if *turn.cancelled.borrow() {
                 return Ok(None);
             }
             if last {
@@ -153,23 +219,16 @@ impl Harness {
                             &answer,
                             provider_ids,
                             link_harness_wire::evidence::Phase::Summary,
-                            model_work.clone(),
                         )
                         .into(),
                 ),
                 ..Event::default()
             };
-            off_runtime(|| self.append_next(turn.agent, turn.thread, &mut proposed, events))?;
+            off_runtime(|| {
+                self.append_by(turn.agent, turn.thread, turn.begun, &mut proposed, events)
+            })?;
             turn.wrote(&proposed);
             answer.seq = proposed.seq;
-            let mut meta = meta.clone();
-            meta["link.local/attempt"] = serde_json::json!(turn.attempt);
-            if let Some(binding) = self.carried(turn) {
-                meta["link.local/work"] = serde_json::json!(binding.token.expose());
-            }
-            if let Some(work) = &model_work {
-                meta["link.local/control_revision"] = serde_json::json!(work.control_revision);
-            }
             let made = self
                 .execute(
                     turn,
@@ -179,8 +238,9 @@ impl Harness {
                         clock,
                         phase: link_harness_wire::evidence::Phase::Summary,
                         calls: &answer.calls,
-                        expected: &model_work,
-                        meta,
+                        at_once: ask.at_once,
+                        seen: None,
+                        meta: meta.clone(),
                         policy: execution::Policy::Summary { save },
                     },
                     events,
@@ -193,7 +253,7 @@ impl Harness {
                         Some(link_harness_wire::evidence::Record::Finished { outcome: link_harness_wire::evidence::Outcome::Completed { reply }, .. }) if !reply.is_error
                     )
                 {
-                    summary.calls.push(call.clone());
+                    saved.push(call.clone());
                 }
             }
             said.push(answer.clone());
@@ -206,6 +266,7 @@ impl Harness {
             }
             round += 1;
         }
+        summary.calls = std::mem::take(saved);
         summary.latency_ms = Some(started.elapsed().as_millis() as u64);
         Ok((!summary.text.is_empty()).then_some(summary))
     }
@@ -216,7 +277,11 @@ impl Harness {
     /// only from a conversation the owner spoke in, never one of
     /// teammates', schedules' or subagents' alone. Whether it saved any.
     /// Cut short, or saying nothing, or failing, the turns leave
-    /// unsummarized, and the next round or turn tries again. Asked of the
+    /// unsummarized, and the next turn tries again: never this one's later
+    /// rounds, each of which would pay for it again. One that keeps
+    /// failing waits for the conversation to grow. Refused as too
+    /// long, it's asked once more, of the older half of what leaves, and
+    /// covers that. Asked of the
     /// fallback as the turn is (`using`, the turn's).
     #[expect(
         clippy::too_many_arguments,
@@ -229,58 +294,104 @@ impl Harness {
         how: &Compact,
         toolbox: &Toolbox<'_>,
         system: &str,
-        (said, leaving, at): (Vec<Event>, &[Event], u64),
+        (mut said, leaving, mut at): (Vec<Event>, &[Event], u64),
         events: &mut Vec<Event>,
         mark: &mut window::Mark,
         using: &mut Option<crate::fallback::Why>,
     ) -> anyhow::Result<bool> {
         let (agent, thread) = (turn.agent, turn.thread);
-        let save = how.save
+        if turn.unsummarized.load(Ordering::Relaxed)
+            || self.unsummarized.waits(agent, thread, events, how.full)
+        {
+            return Ok(false);
+        }
+        let last = events.last().map_or(0, |event| event.seq);
+        let mut save = how.save
             && leaving
                 .iter()
                 .any(|e| e.role == event::USER && e.from.is_none());
-        let staying = events
-            .iter()
-            .find(|e| e.seq == at && said.iter().any(|s| s.seq == at));
-        let request = compact::request(save, staying);
-        let meta = call_meta(
-            thread,
-            events,
-            &toolbox.offered(),
-            ask.config.model.named().as_deref(),
-        );
-        let summary = self
-            .compact(
-                turn,
-                ask,
-                how,
-                toolbox,
-                system,
-                said,
-                (request, save),
-                &meta,
-                using,
-                events,
-            )
-            .await;
+        let mut again = false;
+        // What the summary refused saved first is never saved twice.
+        let mut saved = Vec::new();
+        let summary = loop {
+            // Between two rounds of a turn, it's asked of all it's sent.
+            let staying = events
+                .iter()
+                .find(|e| e.seq == at && e.role == event::USER)
+                .filter(|_| said.iter().any(|s| s.seq == at));
+            let request = compact::request(save, staying);
+            // What a note saved now stands on: the messages the summary's
+            // model reads, never one that came after them, nor what Link
+            // says to it (unnumbered).
+            let read: Vec<&Event> = said.iter().filter(|e| e.seq > 0).collect();
+            let meta = call_meta(
+                thread,
+                &rounds::Stood::on(&read, &waiting::Places::of(events.iter())),
+                turn.begun.work,
+                &toolbox.offered(),
+                ask.config.model.named().as_deref(),
+            );
+            let summary = self
+                .compact(
+                    turn,
+                    ask,
+                    how,
+                    toolbox,
+                    system,
+                    std::mem::take(&mut said),
+                    (request, save, &mut saved),
+                    &meta,
+                    using,
+                    events,
+                )
+                .await;
+            match summary {
+                Err(err) if !again && err.is::<model::TooLong>() => {
+                    let Some((older, until)) = turn.refit.older(leaving) else {
+                        break Err(err);
+                    };
+                    again = true;
+                    save &= saved.is_empty();
+                    at = until.unwrap_or(at);
+                    said = compact::head(events)
+                        .cloned()
+                        .into_iter()
+                        .chain(older)
+                        .collect();
+                }
+                summary => break summary,
+            }
+        };
         match summary {
             Ok(Some(mut summary)) => {
                 summary.covers = at;
+                let before = compact::head(events);
+                let covered = before.map_or(0, |summary| summary.covers);
+                let start = events.partition_point(|e| e.seq < at);
+                let left = compact::leaving(events, start, covered);
+                summary.files = compact::files(before, &waiting::shown(events, left));
                 let saved = !summary.calls.is_empty();
-                off_runtime(|| self.append_next(agent, thread, &mut summary, events))?;
+                off_runtime(|| self.append_by(agent, thread, turn.begun, &mut summary, events))?;
                 turn.wrote(&summary);
                 mark.summary = summary.seq;
+                self.unsummarized.release(agent, thread);
                 Ok(saved)
             }
-            Ok(None) => Ok(false),
+            Ok(None) => {
+                turn.unsummarized.store(true, Ordering::Relaxed);
+                self.unsummarized.failed(agent, thread, last);
+                Ok(false)
+            }
             Err(err) => {
+                turn.unsummarized.store(true, Ordering::Relaxed);
+                self.unsummarized.failed(agent, thread, last);
                 crate::warn!(crate::said::in_chat(agent, thread) => "summarizing: {err:#}");
                 Ok(false)
             }
         }
     }
 
-    /// After the turn's answer, handed to whoever waits for it: what left
+    /// After the turn's answer, told to whoever waits for it: what left
     /// the window it was asked with summarized, asked as that prompt,
     /// `window` (its instructions, its events, and where they start in
     /// `events`), and the answer after it, so the provider's cache holds
@@ -302,24 +413,11 @@ impl Harness {
         mut mark: window::Mark,
         using: &mut Option<crate::fallback::Why>,
     ) {
-        if let Some(measuring) = turn.measuring {
-            measuring.ended();
-            turn.whole.store(true, Ordering::Relaxed);
-        }
-        turn.tell(answer);
-        let from = events
-            .iter()
-            .position(|e| e.seq == mark.seq)
-            .unwrap_or_default();
-        let start = from + window::walk(&events[from..], &mark).0;
+        let start = window::walk(&events, &mark).0;
         let Some(at) = events.get(start).map(|e| e.seq) else {
             return;
         };
-        let leaving: Vec<Event> = events[sent..start.max(sent)]
-            .iter()
-            .filter(|e| !matches!(e.role.as_str(), event::SUMMARY | event::EVIDENCE))
-            .cloned()
-            .collect();
+        let leaving = waiting::shown(&events, &events[sent..start.max(sent)]);
         if leaving.is_empty() {
             return;
         }
@@ -364,21 +462,22 @@ impl Harness {
         let Some(how) = ask.compact.as_ref() else {
             return Ok(told(crate::commands::NO_COMPACTION));
         };
+        self.unsummarized.release(turn.agent, turn.thread);
         let head = compact::head(&events).cloned();
         let covered = head.as_ref().map_or(1, |h| h.covers);
+        // The owner's last message the model reads, where it reads it.
+        let places = waiting::Places::of(&events);
         let staying = events
             .iter()
-            .rposition(|e| e.role == event::USER && e.from.is_none());
-        let leaving: Vec<Event> = events[..staying.unwrap_or_default()]
-            .iter()
-            .filter(|e| {
-                e.seq >= covered
-                    && !matches!(
-                        e.role.as_str(),
-                        event::SUMMARY | event::COMMAND | event::EVIDENCE
-                    )
-            })
-            .cloned()
+            .filter(|e| e.role == event::USER && e.from.is_none())
+            .filter_map(|e| places.place(e))
+            .max()
+            .and_then(|place| events.iter().position(|e| e.seq == place));
+        let until = staying.unwrap_or_default();
+        let from = events[..until].partition_point(|e| e.seq < covered);
+        let leaving: Vec<Event> = waiting::shown(&events, &events[from..until])
+            .into_iter()
+            .filter(|e| e.role != event::COMMAND)
             .collect();
         let (Some(at), Some(mut mark)) = (
             staying
@@ -402,10 +501,17 @@ impl Harness {
                 &mut None,
             )
             .await?;
-        if compact::head(&events).is_none_or(|h| h.covers != at) {
+        // Up to the last message, or as much of it as the model took.
+        let until = compact::head(&events).map_or(1, |h| h.covers);
+        if until <= covered {
             return Ok(told(crate::commands::NOT_COMPACTED));
         }
-        Ok(told(&crate::commands::compacted(leaving.len(), saved)))
+        let summarized = leaving.iter().filter(|e| e.seq < until).count();
+        Ok(told(&crate::commands::compacted(
+            summarized,
+            saved,
+            until == at,
+        )))
     }
 
     /// `agent`'s instructions, composed from the sections its spec says,
@@ -424,6 +530,7 @@ impl Harness {
             model: Some(&config.model),
             tools: &tools,
             others: !link_agent_identity::access::is_owners_thread(thread.name()),
+            notepad: toolbox.offers(crate::prompt::NOTEPAD),
         };
         off_runtime(|| crate::prompt::compose(self.store.as_ref(), agent, config, &folder, given))
     }

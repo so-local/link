@@ -25,7 +25,7 @@ pub fn sockets(
     } else {
         // Handed no secret: it joins the sandbox's namespaces, and needs
         // only its pid and the socket to send on.
-        link_secretive::process::command(std::env::current_exe()?)
+        link_secretive::process::command(link_secretive::process::program()?)
     };
     helper.args([
         "dns-socket",
@@ -68,33 +68,9 @@ pub fn sockets(
 #[cfg(target_os = "linux")]
 pub fn listen_in(pid: u32, fd: i32) -> anyhow::Result<()> {
     use anyhow::Context;
+    use link_sandbox_contract::bubblewrap::{Part, join};
     use std::os::fd::AsRawFd;
-    const NS_GET_USERNS: libc::c_ulong = 0xb701;
-    let net =
-        std::fs::File::open(format!("/proc/{pid}/ns/net")).context("the sandbox's network")?;
-    // SAFETY: an ioctl on our descriptor, returning a new one.
-    let user = unsafe { libc::ioctl(net.as_raw_fd(), NS_GET_USERNS as _) };
-    anyhow::ensure!(user >= 0, "its owner: {}", std::io::Error::last_os_error());
-    // SAFETY: this process has one thread, as joining a user namespace needs.
-    unsafe {
-        // An ordinary box's launcher creates the network in the machine's
-        // user namespace. Linux refuses re-entering the namespace already held.
-        use std::os::unix::fs::MetadataExt;
-        let current = std::fs::metadata("/proc/self/ns/user")?;
-        let target = std::fs::metadata(format!("/proc/self/fd/{user}"))?;
-        if (current.dev(), current.ino()) != (target.dev(), target.ino()) {
-            anyhow::ensure!(
-                libc::setns(user, libc::CLONE_NEWUSER) == 0,
-                "joining its user namespace: {}",
-                std::io::Error::last_os_error()
-            );
-        }
-        anyhow::ensure!(
-            libc::setns(net.as_raw_fd(), libc::CLONE_NEWNET) == 0,
-            "joining its network: {}",
-            std::io::Error::last_os_error()
-        );
-    }
+    join(pid, Part::Network)?;
     let udp = std::net::UdpSocket::bind("127.0.0.1:53").context("listening on 127.0.0.1:53")?;
     let tcp = std::net::TcpListener::bind("127.0.0.1:53").context("listening on 127.0.0.1:53")?;
     send_fds(fd, &[udp.as_raw_fd(), tcp.as_raw_fd()])

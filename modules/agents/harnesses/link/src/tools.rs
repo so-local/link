@@ -12,10 +12,12 @@
 //! derived from the servers: a process that hasn't listed a server yet
 //! lists it at its turn's start, all servers at once, so any process can
 //! take the next turn. What each listed is kept beside the agent's
-//! settings too ([`Lists`]): a server that fails to list its tools in a
-//! new process is offered as the last listed it, so the prompt, and the
-//! provider's cache, hold across a restart, and asked again at the next
-//! turn, so a tool added since appears. A process's first ask waits for
+//! settings too ([`Lists`]). A new process offers one of Link's own that
+//! would list the same without starting it, as the host's mark of it says
+//! ([`link_harness_contract::harness::ToolMark`]). Any other that fails to
+//! list its tools is offered as the last process listed it, so the prompt,
+//! and the provider's cache, hold across a restart, and asked again at the
+//! next turn, so a tool added since appears. A process's first ask waits for
 //! its sandbox to grant the tool, which a restart grants as it finishes.
 
 use std::collections::HashMap;
@@ -32,23 +34,28 @@ use crate::event::{Call, Media};
 mod answers;
 mod capture;
 mod skills;
-pub(crate) use capture::{captured, dispatch, request_projection, whole_every};
+pub(crate) use capture::{captured, deepest, dispatch, request_projection, whole_every};
 pub(crate) use skills::loaded;
 mod keeping;
 mod listing;
 mod observation;
+mod outside;
 mod servers;
 mod sessions;
 mod toolbox;
-use answers::cut;
 pub use answers::{Answered, answered};
 pub use keeping::Kept;
+pub(crate) use link_harness_contract::harness::tool_limits::OFFERED_MAX;
+use link_harness_contract::harness::tool_limits::{
+    DESCRIPTION_MAX, LISTED_MAX, NAME_MAX, SCHEMA_MAX, cut, plain_name,
+};
+pub use link_harness_contract::sandbox::namespace::INCOMPLETE_META;
 pub use listing::{KeptTool, List, Listed, Lists};
-pub use observation::{Dispatch, Observation, Observer};
-pub use servers::{Server, from_env, names_a_tool};
-use sessions::{Grant, Interrupted, NAME_MAX, Refused, TooLong, plain_name};
+pub use observation::{Dispatch, Halted, Observation, Observer};
+pub use servers::{Server, from_env, line, names_a_tool};
+use sessions::{Grant, Interrupted, Refused, TooLong};
 pub use sessions::{Session, start_limit};
-pub use toolbox::Toolbox;
+pub use toolbox::{Toolbox, start_ahead};
 
 /// The key of a call's `_meta` its server's own opinions are in.
 pub const SPEC_META: &str = "link.local/spec";
@@ -60,24 +67,9 @@ pub const SUMMARY_META: &str = "link.local/summary";
 /// Between a server's name and its tool's, in the name the model calls.
 pub const SEPARATOR: &str = link_connection_contract::policy::TOOL_SEPARATOR;
 
-/// The most tools one server may offer.
-const TOOLS_MAX: usize = 128;
-
-/// The most of a tool's description kept, in bytes: the rest is cut.
-const DESCRIPTION_MAX: usize = 2 << 10;
-
 /// The most of what a server says of itself (MCP's `instructions`)
 /// kept, in bytes: the rest is cut.
 const INSTRUCTIONS_MAX: usize = 2 << 10;
-
-/// The most a tool's schema may take, as JSON: a tool with a larger one
-/// is left out.
-const SCHEMA_MAX: usize = 16 << 10;
-
-/// The most every tool offered takes, together: names, descriptions and
-/// schemas, in bytes. A tool past it is left out, so the tools can't
-/// crowd out the conversation in every prompt.
-const OFFERED_MAX: usize = 128 << 10;
 
 /// The most arguments a tool's calls may be summed up by ([`SUMMARY_META`]).
 const SUMMARY_MAX: usize = 4;
@@ -85,16 +77,13 @@ const SUMMARY_MAX: usize = 4;
 /// The most pages of `tools/list` read from one server, each cursor once.
 const PAGES_MAX: usize = 16;
 
-/// How long a turn waits for a server to start a session and list its
-/// tools, before it's left out of the turn: at its first listing, and
-/// at each listing after a call, which keeps what it listed before. A
-/// first listing still going then goes on, within [`start_limit`], for
-/// the turns after; a call's own start has [`start_limit`] too.
-pub const OPEN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-
-/// How long a call may take when no spec says: Link's (`[tools] timeout`).
-const CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5 * 60);
-const INTERACTION_MAX_WAIT_MS: u64 = 24 * 60 * 60 * 1000;
+pub(crate) use link_harness_contract::harness::tool_limits::OFFERED_LEAST;
+/// How long a turn waits for a server to list its tools, at its first
+/// listing and at each listing after a call, which keeps what it listed
+/// before. A first listing still going then goes on, within
+/// [`start_limit`], for the turns after; a call's own start has
+/// [`start_limit`] too.
+pub use link_harness_contract::harness::tool_limits::OPEN_TIMEOUT;
 
 /// How long a server that failed to start is left out of turns before
 /// it's tried again: a broken tool doesn't hold up every message.
@@ -119,19 +108,27 @@ struct Offered {
     instructions: String,
     /// The arguments each tool's call is summed up by in its title
     /// ([`SUMMARY_META`]), by the model's name for it: for a turn's
-    /// activity only, so never kept ([`Lists`]) or compared, and none of
-    /// a list a process kept.
+    /// activity only, so never compared.
     summaries: HashMap<String, Vec<String>>,
     /// The model's names of the tools that only read (MCP's
     /// `readOnlyHint`), whose calls in one step run beside each other
-    /// ([`crate::turn`]'s order of a step's calls): never kept, so a tool
-    /// offered as a process kept it is taken as one that changes things.
+    /// ([`crate::turn`]'s order of a step's calls).
     reads: std::collections::HashSet<String>,
+    /// Those of them that Link itself knows only read
+    /// ([`READS_META`](link_connection_contract::access::READS_META)).
+    known: std::collections::HashSet<String>,
+    /// Whether it said that a tool behind it didn't answer
+    /// ([`INCOMPLETE_META`]): offered as it is, and never kept.
+    incomplete: bool,
+    /// The model's names of those it lists that no request can take.
+    left: Vec<String>,
 }
 
 /// As offered to the model: whatever its titles' summaries.
 impl PartialEq for Offered {
     fn eq(&self, other: &Self) -> bool {
-        self.tools == other.tools && self.instructions == other.instructions
+        self.tools == other.tools
+            && self.instructions == other.instructions
+            && self.left == other.left
     }
 }

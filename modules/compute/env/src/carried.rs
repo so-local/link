@@ -6,6 +6,7 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, ensure};
+use link_env_contract::opening;
 use link_format::WithinExt;
 
 use crate::environment::{self, Packed, Prepared};
@@ -15,19 +16,54 @@ use crate::{file, here, remote, values};
 pub fn export(read: &file::Read) -> anyhow::Result<Packed> {
     let packed = environment::pack(read, &file::hash(read, read.file.platform())?)?;
     ensure!(
-        packed.files.len() <= 1024 && serde_json::to_vec(&packed)?.len() <= 8 << 20,
-        "an environment carries at most 1024 files and 8 MiB"
+        serde_json::to_vec(&packed)?.len() <= 8 << 20,
+        "an environment carries at most 8 MiB of files"
     );
     Ok(packed)
 }
 
 /// Prepare before the program that works there starts. The image hash avoids repeating
 /// successful build stages; start stages and services run on every start.
-pub fn prepare(read: &file::Read) -> anyhow::Result<Prepared> {
-    let workdir = read
-        .file
+///
+/// What it opens is said and asked first, as [`remote::setup`] asks, and
+/// again whenever that changes, built or not; `yes` answers it. All of it
+/// is one copy of the files, read before anything is asked.
+pub fn prepare(
+    out: &mut link_format::Out,
+    read: &file::Read,
+    yes: bool,
+) -> Result<Prepared, link_format::Report> {
+    let (_staged, read) = &environment::captured(read)?;
+    let checked = checked(read)?;
+    if !checked.build {
+        opening::ask_once(out, read, None, opening::Runs::Start, yes)?;
+    } else {
+        remote::setup(out, read, None, None, yes)?;
+        link_files::write_private(&checked.receipt, checked.digest.as_bytes())
+            .within("keeping what was set up")?;
+    }
+    Ok(started(read)?)
+}
+
+/// What [`prepare`] found before anything ran.
+struct Checked {
+    /// The image's hash, which `receipt` holds once its stages passed.
+    digest: String,
+    receipt: PathBuf,
+    /// Whether the stages an image would save run first.
+    build: bool,
+}
+
+/// `read`'s workdir, which one prepared for a sandbox names.
+fn workdir(read: &file::Read) -> anyhow::Result<&Path> {
+    read.file
         .workdir()
-        .within("an environment prepared for a sandbox names a workdir")?;
+        .within("an environment prepared for a sandbox names a workdir")
+}
+
+/// Refuses what [`prepare`] never takes, then makes its workdir.
+fn checked(read: &file::Read) -> anyhow::Result<Checked> {
+    let workdir = workdir(read)?;
     ensure!(
         read.file.root_service().is_none(),
         "an environment prepared for a sandbox has no root service"
@@ -64,10 +100,16 @@ pub fn prepare(read: &file::Read) -> anyhow::Result<Prepared> {
         }
     }
     link_files::create_private_dir(&receipts)?;
-    if build {
-        remote::setup(read, None, None).map_err(|report| anyhow::anyhow!("{}", report.headline))?;
-        link_files::write_private(&receipt, digest.as_bytes())?;
-    }
+    Ok(Checked {
+        digest,
+        receipt,
+        build,
+    })
+}
+
+/// `read` started for the sandbox that works in its workdir.
+fn started(read: &file::Read) -> anyhow::Result<Prepared> {
+    let workdir = workdir(read)?;
     remote::copy_here(read)?;
     let env =
         here::files_dir(&read.file.name).join(read.path.file_name().within("the file's name")?);
@@ -111,7 +153,17 @@ pub fn prepared(read: &file::Read) -> anyhow::Result<()> {
 /// An incoming environment is bounded and staged before anything is
 /// installed. A computer accepts only its own reviewed copy; a box can
 /// take the environment sent by the person bringing work to it.
-pub fn import(input: impl std::io::Read) -> anyhow::Result<Prepared> {
+/// Neither is asked about again: the person brought it.
+pub fn import(
+    out: &mut link_format::Out,
+    input: impl std::io::Read,
+) -> Result<Prepared, link_format::Report> {
+    let read = received(input)?;
+    prepare(out, &read, true)
+}
+
+/// The environment `input` carries, checked and kept here.
+fn received(input: impl std::io::Read) -> anyhow::Result<file::Read> {
     const MAX: usize = 8 << 20;
     let mut bytes = Vec::new();
     input.take((MAX + 1) as u64).read_to_end(&mut bytes)?;
@@ -122,11 +174,10 @@ pub fn import(input: impl std::io::Read) -> anyhow::Result<Prepared> {
         Path::new(&packed.file).components().count() == 1,
         "the environment file is a filename"
     );
-    ensure!(packed.files.len() <= 1024, "too many environment files");
     struct Staging(PathBuf);
     impl Drop for Staging {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
+            link_format::aside_unless_missing(&self.0, std::fs::remove_dir_all(&self.0));
         }
     }
     let staging = Staging(link_files::private_temp_dir("env-arriving")?);
@@ -166,5 +217,5 @@ pub fn import(input: impl std::io::Read) -> anyhow::Result<Prepared> {
         }
     }
     remote::copy_here(&read)?;
-    prepare(&file::read(&kept)?)
+    file::read(&kept)
 }

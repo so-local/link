@@ -17,23 +17,21 @@ pub(super) fn make(
     image: Option<image::Pick>,
     yes: bool,
 ) -> anyhow::Result<Done> {
-    let again = create_again(place);
+    let again = out.typed();
     let target = named(place)?;
-    // The slots' zone is the region of the account's cloud's table.
     let account = match target {
         "here" => None,
         target => Some(account(target)?),
     };
-    let zone = match (place, &account) {
-        (
-            Target::Cloud {
-                zone: Some(zone), ..
-            },
-            Some(account),
-        ) => Some((account.kind.as_str(), zone.as_str())),
-        _ => None,
-    };
-    let made = BoxSpec::made(file, flags, zone)?;
+    // The command's cloud, with the slots' zone, which is its region.
+    let cloud = account.as_ref().map(|account| {
+        let zone = match place {
+            Target::Cloud { zone, .. } => zone.as_deref(),
+            _ => None,
+        };
+        (account.kind.as_str(), zone)
+    });
+    let made = BoxSpec::made(file, flags, cloud)?;
     // This build has no VM provider: a spec naming a VM is refused
     // wherever the box goes, never made in a sandbox instead.
     let isolation = made.spec.isolation();
@@ -59,24 +57,21 @@ pub(super) fn make(
     let inputs = link_box::machine::captured(&made, flags)?;
     if target == "here" {
         if image.is_some() {
-            return Err(said(
-                Report::error(sentence!("Couldn't make a box here from an image."))
-                    .why(prose!(
-                        "A box here runs on this machine, or in a VM whose base image the host's policy chooses, so --image and --image-hash don't apply."
-                    ))
-                    .next(
-                        again.clone(),
-                        "make it without them",
-                    )
-                    .exit(Exit::Usage),
-            ));
+            return Err(said(without_them(
+                Report::error(sentence!("Couldn't make a box here from an image.")).why(prose!(
+                    "A box here runs on this machine, or in a VM whose base image the host's policy chooses, so --image and --image-hash don't apply."
+                )),
+                &again,
+                IMAGE,
+                false,
+            )));
         }
         // A VM box only where the host's owner requires one: then the
         // host's default VM, as Agent makes one.
         if !link_box::machine::policy()?.vm_required {
-            return make_native(out, place, name, made.spec, yes, inputs);
+            return make_native(out, file.is_some(), name, made.spec, yes, inputs);
         }
-        return make_here(out, place, name, made.spec, yes, inputs);
+        return make_here(out, file.is_some(), name, made.spec, yes, inputs);
     }
     // Its environment, read back from what was captured, and the values
     // it's given, asked before anything is made.
@@ -95,14 +90,14 @@ pub(super) fn make(
         .as_ref()
         .is_some_and(|(_, env)| env.file.stages().iter().any(|stage| stage.saved()));
     if imaged && image.is_some() {
-        return Err(said(
-            Report::error(sentence!("Couldn't make a box from an image and an environment's image."))
-                .why(prose!(
-                    "The environment's saved stages make the image its box starts from, so --image and --image-hash don't apply."
-                ))
-                .next(again.clone(), "make it without them")
-                .exit(Exit::Usage),
-        ));
+        return Err(said(without_them(
+            Report::error(sentence!("Couldn't make a box from an image and an environment's image.")).why(prose!(
+                "The environment's saved stages make the image its box starts from, so --image and --image-hash don't apply."
+            )),
+            &again,
+            IMAGE,
+            false,
+        )));
     }
     let boxes = Boxes::load()?;
     let account = account.within("a box in a cloud names its account")?;
@@ -201,6 +196,16 @@ pub(super) fn make(
         &spec,
         from.as_ref().map(|(f, _)| f),
     ));
+    if want.spot && spec.deadline.is_some() {
+        out.block(Report::warning(sentence!(
+            "If its cloud takes this spot machine back before its deadline, it deletes it with its disk."
+        )));
+        if defaults.stops == Some(false) {
+            out.block(Report::warning(sentence!(
+                "It can't be stopped, or saved as an image, only deleted."
+            )));
+        }
+    }
     if let Some((_, Some(raised))) = &from {
         out.block(Note(Sentence::adopt(raised)));
     }
@@ -248,14 +253,23 @@ pub(super) fn make(
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
+    // Link's own tags, each checked before a name is kept for the box.
+    let link_tags = spec
+        .link_tags()
+        .iter()
+        .map(|tag| link_tag(tag))
+        .collect::<anyhow::Result<Vec<_>>>()?;
     let mut machine = Machine {
         price: chosen_size.price(&want),
         deadline: spec.deadline.map(|d| now + d.get().as_secs()),
+        // Until its first boot is known to have set its timer up.
+        timer_off: spec.deadline.is_some() && defaults.cloud_deadline != Some(true),
         name,
         machine_id: machine_id.clone(),
         tagged: true,
         from_cloud: false,
         account: target.to_string(),
+        cloud_account: defaults.cloud_account.clone(),
         kind: kind.clone(),
         place: place.clone(),
         id: String::new(),
@@ -274,6 +288,9 @@ pub(super) fn make(
         here: None,
         staged: releases.follows_staged(),
     };
+    // Held until its cloud has answered and its ID is saved: a delete
+    // meanwhile waits, rather than forget what's being made.
+    let launch = link_box::state::Launch::begin(&machine_id)?;
     // Its name, kept from here on (with no id until it's made), so another
     // `lnk box create` at the same time picks another.
     machine.name = Boxes::update(|boxes| {
@@ -288,11 +305,8 @@ pub(super) fn make(
     })??;
     let name = machine.name.clone();
     let shown = Name::new("box", &name);
-    let gpus = chosen_size
-        .info
-        .as_ref()
-        .map_or((0, ""), |s| (s.gpus(), s.gpu_model()));
-    let mut cloud_spec = match cloud_spec(&name, &size, &machine_id, &owner, &want, gpus) {
+    let info = chosen_size.info.as_ref();
+    let mut cloud_spec = match cloud_spec(&name, &size, &machine_id, &owner, &want, info) {
         Ok(spec) => spec,
         Err(err) => {
             forget(&machine)?;
@@ -300,10 +314,7 @@ pub(super) fn make(
         }
     };
     cloud_spec.attach = spec.attach.clone();
-    for tag in spec.link_tags() {
-        let (key, value) = link_tag(tag)?;
-        cloud_spec.tags.insert(key, value);
-    }
+    cloud_spec.tags.extend(link_tags);
     cloud_spec.self_remove = spec.self_remove().then_some(true);
     cloud_spec.deadline = spec.deadline;
     if let Some(deadline) = spec.deadline {
@@ -324,9 +335,52 @@ pub(super) fn make(
         image: from.as_ref().map(|(f, _)| f.id.clone()),
         ..Request::default()
     };
-    let launched = match cloud::call(&kind, "launch", &request) {
-        Ok(launched) => launched,
+    let launched = cloud::call(&kind, "launch", &request).and_then(|launched| {
+        launched
+            .id
+            .within("the adapter didn't say which machine it made")
+    });
+    let id = match launched {
+        Ok(id) => id,
         Err(err) => {
+            // Its answer can be lost after its cloud made the machine: the
+            // name stays while it may have, for `lnk box delete` to find.
+            // One the adapter refused, or its cloud did, made nothing.
+            let refused = err.chain().any(|c| c.is::<link_format::Refused>());
+            let found = match refused {
+                true => Ok(None),
+                false => {
+                    let _asking =
+                        out.activity(phrase!("Asking {}'s cloud whether it was made", &shown));
+                    link_box::made_just_now(&machine)
+                }
+            };
+            let kept = match found {
+                Ok(None) => None,
+                Ok(Some(id)) => {
+                    adopt(machine.clone(), id)?;
+                    Some(sentence!(
+                        "Made {}, but its cloud's answer was lost.",
+                        &shown
+                    ))
+                }
+                Err(asking) => {
+                    out.block(
+                        Report::warning(sentence!(
+                            "Couldn't find out whether {} was made.",
+                            &shown
+                        ))
+                        .why(words(&asking)),
+                    );
+                    Some(sentence!("{} may have been made.", &shown))
+                }
+            };
+            if let Some(headline) = kept {
+                return Err(said(
+                    failed(headline, err)
+                        .next(cmd!("lnk box delete {}", &shown), "delete it if it was"),
+                ));
+            }
             // What the adapter made for boxes before the launch failed
             // (AWS's security group, a key) goes again, unless a box uses
             // it; Google Cloud's firewall rules stay.
@@ -345,18 +399,10 @@ pub(super) fn make(
             ));
         }
     };
-    let Some(id) = launched.id else {
-        forget(&machine)?;
-        return Err(said(
-            Report::error(sentence!(
-                "Couldn't make the box, since the adapter didn't say which machine it made."
-            ))
-            .next(cmd!("lnk box list"), "see what your clouds hold"),
-        ));
-    };
     machine.id = id;
     // Kept from here on, so `lnk box delete` finds it whatever happens next.
     Boxes::update(|boxes| boxes.put(machine.clone()))?;
+    drop(launch);
     let set_up = (|| -> anyhow::Result<()> {
         let ip = call(&machine, "wait")?
             .ip
@@ -415,10 +461,19 @@ pub(super) fn make(
             script = format!("{}{script}", setup::forget_installation_script());
         }
         out.hand_over();
+        // First, since a failed first boot is only waited for: until its
+        // timer is on it, nothing ends it.
+        crate::reaching::timer_back(&mut machine, &ip)?;
         ssh::run_script(&ip, &script)?;
         Ok(())
     })();
     if let Err(err) = set_up {
+        if machine.timer_off {
+            out.block(
+                Report::warning(sentence!("{} may be running with no deadline.", &shown))
+                    .next(cmd!("lnk box start {}", &shown), "put its deadline back"),
+            );
+        }
         return Err(said(
             failed(sentence!("Made {} but couldn't set it up.", &shown), err)
                 .next(cmd!("lnk box ssh {}", &shown), "look at it")
@@ -450,15 +505,37 @@ pub(super) fn make(
     .next(cmd!("lnk box delete {}", &shown), "delete it"))
 }
 
-/// `lnk box create` for `place`, as a Next says to try it again.
-fn create_again(place: &Target) -> link_format::Command {
-    match place {
-        Target::Here => cmd!("lnk box create here"),
-        Target::On(machine) => cmd!("lnk box create --on {}", Name::new("installation", machine)),
-        Target::Cloud { cloud, .. } => {
-            cmd!("lnk box create {}", Name::new("cloud", cloud))
-        }
-    }
+/// The flags naming the image a box's disk starts from.
+const IMAGE: &[(&str, bool)] = &[("--image", true), ("--image-hash", true)];
+
+/// The flags that are a cloud machine's alone, each with whether it takes
+/// a value.
+const MACHINE: &[(&str, bool)] = &[
+    ("--machine", true),
+    ("--machine.spot", false),
+    ("--machine.", true),
+    ("--attach", true),
+    ("--attach.", true),
+    ("--lnk", true),
+    ("--lnk.version", true),
+    ("--lnk.login", false),
+    ("--self_remove", false),
+    ("--link_tags", true),
+];
+
+/// `report`, refusing `refused` of the options `again` gives: the same box
+/// made without them, which a specification file can hold too.
+fn without_them(
+    report: Report,
+    again: &link_format::Command,
+    refused: &[(&str, bool)],
+    file: bool,
+) -> Report {
+    let why = match file {
+        true => "make it without them, once your file has none either",
+        false => "make it without them",
+    };
+    report.next(again.without(refused), why).exit(Exit::Usage)
 }
 
 /// The name `place` stands for: `here` or a cloud account; anything else is refused with the slot it belongs in.
@@ -483,7 +560,7 @@ fn named(place: &Target) -> anyhow::Result<&str> {
         Target::On(name) => Err(said(
             Report::error(sentence!(
                 "Couldn't create a box on {}.",
-                Name::new("installation", name)
+                Name::new("account", name)
             ))
             .why(prose!("Create a box here or choose a cloud account."))
             .next(cmd!("lnk box create here"), "make a box here")
@@ -498,13 +575,13 @@ fn named(place: &Target) -> anyhow::Result<&str> {
 /// directly, from the inputs captured before anything was asked.
 fn make_native(
     out: &mut Out,
-    place: &Target,
+    file: bool,
     name: Option<String>,
     spec: BoxSpec,
     yes: bool,
     inputs: link_box_contract::MachineInputs,
 ) -> anyhow::Result<Done> {
-    let again = create_again(place);
+    let again = out.typed();
     if *spec.machine() != link_box::spec::Machine::default()
         || spec.attach() != Default::default()
         || spec.lnk().version.is_some()
@@ -513,14 +590,17 @@ fn make_native(
         || !spec.link_tags().is_empty()
         || spec.deadline.is_some()
     {
-        return Err(said(
+        let mut refused = MACHINE.to_vec();
+        refused.push(("--deadline", true));
+        return Err(said(without_them(
             Report::error(sentence!("Couldn't make a box here with those options."))
                 .why(prose!(
                     "A box here is this machine: a cloud machine size, attachments, a sign-in, self-removal, a deadline and a Link version don't apply."
-                ))
-                .next(cmd!("lnk box create here"), "make it without them")
-                .exit(Exit::Usage),
-        ));
+                )),
+            &again,
+            &refused,
+            file,
+        )));
     }
     // Its path is absolute already: a file's from its folder, a flag's
     // from the working folder.
@@ -562,11 +642,24 @@ fn make_native(
         link_format::Path::new(&home),
         how
     )));
-    if let Some(env) = &inputs.environment {
+    let environment = inputs
+        .environment
+        .as_ref()
+        .map(link_box::machine::staged_environment)
+        .transpose()?;
+    if let (Some(env), Some((_, read))) = (&inputs.environment, &environment) {
+        link_env_contract::remote::check_shared(read).map_err(said)?;
         out.block(Note(sentence!(
             "It runs the environment in {}, set up here.",
             link_format::Path::new(&env.provenance.reference)
         )));
+    }
+    if let link_box::state::Confinement::Sandbox { spec } = &confinement {
+        out.now(link_box::native::opening(
+            spec,
+            &home,
+            environment.as_ref().map(|(_, read)| read),
+        )?);
     }
     if !out.asks(Question::confirm(sentence!("Make the box {} here?", &shown), true).yes(yes))? {
         return Err(said(
@@ -581,11 +674,13 @@ fn make_native(
     let machine = Machine {
         price: None,
         deadline: None,
+        timer_off: false,
         name: name.clone(),
         machine_id: machine_id.clone(),
         tagged: true,
         from_cloud: false,
         account: "here".into(),
+        cloud_account: None,
         kind: "here".into(),
         place: "here".into(),
         id: machine_id,
@@ -629,9 +724,10 @@ fn make_native(
             .next(cmd!("lnk box delete {}", &shown), "delete it"),
         ));
     }
+    let (next, why) = link_box::native::use_it(&machine);
     Ok(
         Done::success(sentence!("The box {} is ready here.", &shown))
-            .next(cmd!("lnk box ssh {}", &shown), "open a shell in it")
+            .next(next, why)
             .next(cmd!("lnk box stop {}", &shown), "stop its services")
             .next(cmd!("lnk box delete {}", &shown), "delete it"),
     )
@@ -641,13 +737,13 @@ fn make_native(
 /// before anything was asked.
 fn make_here(
     out: &mut Out,
-    place: &Target,
+    file: bool,
     name: Option<String>,
     spec: BoxSpec,
     yes: bool,
     inputs: link_box_contract::MachineInputs,
 ) -> anyhow::Result<Done> {
-    let again = create_again(place);
+    let again = out.typed();
     if *spec.machine() != link_box::spec::Machine::default()
         || spec.attach() != Default::default()
         || spec.lnk().version.is_some()
@@ -657,14 +753,20 @@ fn make_here(
         || spec.isolation().no_sandbox
         || spec.isolation().sandbox.is_some()
     {
-        return Err(said(
+        let mut refused = MACHINE.to_vec();
+        refused.extend([
+            ("--isolation.no_sandbox", false),
+            ("--isolation.sandbox", true),
+        ]);
+        return Err(said(without_them(
             Report::error(sentence!("Couldn't make a VM box with those options."))
                 .why(prose!(
                     "This machine's owner requires a VM for a box here, which takes its resources and base images from the host's VM policy, and its guest sandboxes what runs in it; a cloud machine size, attachments, a sign-in on the guest, self-removal, a Link version, isolation.sandbox and isolation.no_sandbox don't apply."
-                ))
-                .next(again.clone(), "make it without them")
-                .exit(Exit::Usage),
-        ));
+                )),
+            &again,
+            &refused,
+            file,
+        )));
     }
     let mut taken = link_box::machine::bindings()?
         .into_iter()
@@ -806,6 +908,25 @@ fn question(
             "Image",
             format!("{} ({})", clean(&image.name), clean(&image.id)),
         );
+    }
+    // What it's given in the account and when it ends: the specification
+    // may be someone else's.
+    let attached = spec.attach();
+    for (what, given) in [
+        ("Acts as", attached.identity),
+        ("Network", attached.network),
+        ("Address", attached.address),
+        ("Data disks", attached.disks.map(|disks| disks.join(", "))),
+        ("Deadline", spec.deadline.map(|after| after.to_string())),
+        (
+            "Removes itself",
+            spec.self_remove()
+                .then(|| "yes, once told to on the box".to_string()),
+        ),
+    ] {
+        if let Some(given) = given {
+            fields = fields.row(what, clean(&given));
+        }
     }
     if let Some((dollars, partial)) = chosen.price(want).and_then(|p| p.hourly()) {
         let more = if partial { " and more" } else { "" };

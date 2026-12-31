@@ -2,6 +2,7 @@
 //! and the GPUs it attaches, read from a spec and from the zone's types.
 
 use super::*;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The image of each OS and processor, without and with NVIDIA's driver
 /// (x86_64 only), as an image family and the project publishing it:
@@ -70,8 +71,29 @@ pub fn image(spec: &Spec) -> anyhow::Result<(&'static str, &'static str)> {
         })
 }
 
-/// `spec`'s disk, spot and GPU arguments to `instances create`.
-pub fn machine_args(spec: &Spec) -> anyhow::Result<Vec<String>> {
+/// The soonest a machine made at `now` may end: Google Cloud takes a time
+/// at least 30 seconds ahead once it has the request.
+const SOONEST_END: Duration = Duration::from_secs(60);
+
+/// When a machine of `spec` made at `now` ends: its `lnk-deadline` tag's
+/// time, which `lnk box list` shows, else its deadline from now.
+fn ends_at(spec: &Spec, now: SystemTime) -> Option<SystemTime> {
+    let deadline = spec.deadline?;
+    let tagged = spec
+        .tags
+        .get("lnk-deadline")
+        .and_then(|time| time.parse().ok())
+        .map(|time| UNIX_EPOCH + Duration::from_secs(time));
+    Some(
+        tagged
+            .unwrap_or(now + deadline.get())
+            .max(now + SOONEST_END),
+    )
+}
+
+/// `spec`'s disk, spot, deadline and GPU arguments to `instances create`,
+/// made at `now`.
+pub fn machine_args(spec: &Spec, now: SystemTime) -> anyhow::Result<Vec<String>> {
     spec.check()?;
     ensure!(
         spec.deadline.is_none_or(|d| d.get().as_secs() >= 30),
@@ -96,28 +118,24 @@ pub fn machine_args(spec: &Spec) -> anyhow::Result<Vec<String>> {
         "--boot-disk-type".into(),
         disk_type.into(),
     ];
-    if let Some(deadline) = spec.deadline {
-        args.extend([
-            "--max-run-duration".into(),
-            format!("{}s", deadline.get().as_secs()),
-            "--instance-termination-action=DELETE".into(),
-        ]);
+    let ends = ends_at(spec, now);
+    if let Some(at) = ends {
+        // A time, never a run's longest duration, which counts from each
+        // start: a box stopped and started again still ends at it.
+        args.extend(["--termination-time".into(), link_format::time::rfc3339(at)]);
     }
     if spec.spot {
-        // Stopped, never deleted, when Google takes it back: its disk stays.
-        args.extend(
-            [
-                "--provisioning-model",
-                "SPOT",
-                "--instance-termination-action",
-                if spec.deadline.is_some() {
-                    "DELETE"
-                } else {
-                    "STOP"
-                },
-            ]
-            .map(String::from),
-        );
+        args.extend(["--provisioning-model", "SPOT"].map(String::from));
+    }
+    // One action for both ends: deleted at its deadline, and so when Google
+    // takes a spot machine back too; else stopped then, so its disk stays.
+    let action = match (ends.is_some(), spec.spot) {
+        (true, _) => Some("DELETE"),
+        (false, true) => Some("STOP"),
+        (false, false) => None,
+    };
+    if let Some(action) = action {
+        args.extend(["--instance-termination-action", action].map(String::from));
     }
     if let Some((accelerator, count)) = attached {
         args.extend([
@@ -206,8 +224,8 @@ pub fn split_size(size: &str) -> anyhow::Result<(&str, Option<(&'static str, u32
     }
 }
 
-/// The machine types `machine-types list` lists for a zone: not
-/// deprecated, with no GPU or GPUs built in that Link names, and each N1
+/// The machine types `machine-types list` lists for a zone that Google
+/// hasn't retired, with no GPU or GPUs built in that Link names, and each N1
 /// machine again with every count of GPUs `accelerator-types list` says
 /// the zone attaches to it ([`attached_size`]); in [`FAMILIES`]' order,
 /// then by CPUs, memory and GPUs. Google gives no price there.
@@ -442,7 +460,7 @@ mod tests {
             ("ubuntu-2404-lts-amd64", "ubuntu-os-cloud")
         );
         assert_eq!(
-            machine_args(&spec).unwrap(),
+            machine_args(&spec, SystemTime::now()).unwrap(),
             [
                 "--boot-disk-size",
                 "20GB",
@@ -455,7 +473,7 @@ mod tests {
             ..Spec::default()
         };
         assert_eq!(
-            machine_args(&axion).unwrap()[..4],
+            machine_args(&axion, SystemTime::now()).unwrap()[..4],
             [
                 "--boot-disk-size",
                 "20GB",
@@ -467,7 +485,7 @@ mod tests {
             disk_type: "fast".into(),
             ..axion
         };
-        assert!(machine_args(&fast_axion).is_err());
+        assert!(machine_args(&fast_axion, SystemTime::now()).is_err());
         assert_eq!(image_gb(&serde_json::json!({"diskSizeGb": "50"})), Some(50));
         assert_eq!(image_gb(&serde_json::json!({"diskSizeGb": 10})), Some(10));
         assert_eq!(image_gb(&serde_json::json!({})), None);
@@ -475,7 +493,7 @@ mod tests {
             os: "debian-12".into(),
             ..Spec::default()
         };
-        assert!(image(&bad).is_err() && machine_args(&bad).is_err());
+        assert!(image(&bad).is_err() && machine_args(&bad, SystemTime::now()).is_err());
         // An arm64 box: Canonical's arm64 image; with GPUs, none.
         let arm = Spec {
             arch: "arm64".into(),
@@ -553,7 +571,7 @@ mod tests {
                 "ubuntu-os-accelerator-images"
             )
         );
-        let args = machine_args(&spec).unwrap();
+        let args = machine_args(&spec, SystemTime::now()).unwrap();
         assert!(
             args.join(" ").ends_with(
                 "--accelerator type=nvidia-tesla-t4,count=1 --maintenance-policy TERMINATE"

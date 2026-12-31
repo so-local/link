@@ -11,16 +11,20 @@ const S3: &str = r#"case "$*" in
   "s3api get-bucket-tagging --bucket lnk-bucket-a1b2c3d4e5f6 "*) echo '{"TagSet": [{"Key": "lnk-folder", "Value": "p8r2c4n6w0zt"}, {"Key": "kept", "Value": "yes"}]}' ;;
   "s3api get-bucket-tagging "*) echo 'An error occurred (NoSuchTagSet)' >&2; exit 254 ;;
   "s3api put-bucket-tagging "*) echo "$*" > "$(dirname "$0")/tagged" ;;
-  "sts get-caller-identity "*) echo '{"Account": "123456789012"}' ;;
+  "sts get-caller-identity"*) echo '{"Account": "123456789012"}' ;;
   "iam get-policy "*) if [ -f "$(dirname "$0")/boundary" ]; then echo '{"Policy": {"DefaultVersionId": "v1"}}'; else echo 'An error occurred (NoSuchEntity)' >&2; exit 254; fi ;;
   "iam create-policy "*) prev=''; for a do [ "$prev" = --policy-document ] && printf '%s' "$a" > "$(dirname "$0")/boundary"; prev=$a; done; echo '{}' ;;
   "iam get-policy-version "*) printf '{"PolicyVersion": {"Document": %s}}\n' "$(cat "$(dirname "$0")/boundary")" ;;
   "iam create-user "*) echo 'An error occurred (EntityAlreadyExists)' >&2; exit 254 ;;
+  "iam get-user --user-name lnk-lnk-bucket-"*) echo '{"User": {"Path": "/"}}' ;;
+  "iam get-user "*) echo '{"User": {"Path": "/lnk/"}}' ;;
+  "iam list-user-policies "*) echo '{"PolicyNames": ["lnk-storage"]}' ;;
   "iam put-user-permissions-boundary "*) ;;
   "iam put-user-policy "*) echo "$*" > "$(dirname "$0")/policy" ;;
   "iam list-access-keys "*) echo '{"AccessKeyMetadata": [{"AccessKeyId": "AKIAOLD"}]}' ;;
   "iam delete-access-key "*|"iam delete-user-policy "*|"iam delete-user "*) ;;
   "iam create-access-key "*) echo '{"AccessKey": {"AccessKeyId": "AKIANEW", "SecretAccessKey": "the-new-secret"}}' ;;
+  "s3api list-objects-v2 --bucket lnk-bucket-a1b2c3d4e5f6 --max-keys 0") if [ -f "$(dirname "$0")/honored" ]; then echo '{}'; else touch "$(dirname "$0")/honored"; echo 'An error occurred (InvalidAccessKeyId) when calling the ListObjectsV2 operation' >&2; exit 254; fi ;;
   *) echo "unexpected: $*" >&2; exit 1 ;;
 esac"#;
 
@@ -58,6 +62,9 @@ fn an_agents_bucket_is_labelled_found_and_keyed_alone() {
             "labels": {"kept": "yes", "lnk-folder": "p8r2c4n6w0zt"}}])
     );
 
+    let account_of = found["cloud_account"].as_str().unwrap().to_string();
+    assert!(!account_of.is_empty());
+
     let credential = call(
         &dir,
         &aws,
@@ -69,6 +76,18 @@ fn an_agents_bucket_is_labelled_found_and_keyed_alone() {
         serde_json::json!({"type": "s3", "provider": "AWS", "access_key_id": "AKIANEW",
             "secret_access_key": "the-new-secret", "region": "eu-west-1"})
     );
+    // Given only once the new key lists its bucket: IAM refuses a key
+    // it just made for a while (a restore on a second home, which listed
+    // the bucket at once, was refused).
+    let log = std::fs::read_to_string(dir.join("aws.log")).unwrap();
+    let tries: Vec<&str> = log
+        .split("s3api list-objects-v2 --bucket lnk-bucket-a1b2c3d4e5f6 --max-keys 0\n")
+        .skip(1)
+        .collect();
+    assert_eq!(tries.len(), 2, "{log}");
+    for tried in tries {
+        assert!(tried.starts_with("AWS_ACCESS_KEY_ID=AKIANEW\n"), "{tried}");
+    }
     // Its own user, named as the bucket, with a policy for that bucket
     // alone; the old key goes.
     let policy = std::fs::read_to_string(dir.join("policy")).unwrap();
@@ -121,12 +140,13 @@ fn an_agents_bucket_is_labelled_found_and_keyed_alone() {
     let log = std::fs::read_to_string(dir.join("aws.log")).unwrap();
     assert_eq!(log.matches("iam create-policy ").count(), 1, "{log}");
 
-    call(
+    let revoked = call(
         &dir,
         &aws,
         "revoke-key",
         serde_json::json!({"account": account, "bucket": bucket}),
     );
+    assert_eq!(revoked["cloud_account"], account_of);
     let log = std::fs::read_to_string(dir.join("aws.log")).unwrap();
     assert!(
         log.contains(&format!("iam delete-user --user-name {bucket}")),
@@ -158,6 +178,50 @@ fn an_agents_bucket_is_labelled_found_and_keyed_alone() {
     assert!(!refused.status.success());
     let said = String::from_utf8_lossy(&refused.stderr);
     assert!(said.contains("isn't the one Link makes"), "{said}");
+}
+
+/// A user of yours named as its bucket, or as an older `lnk-aws` named
+/// one, isn't Link's: it keeps its keys, its policies and itself.
+#[test]
+fn a_user_link_didnt_make_is_never_touched() {
+    let dir = TempDir::new("adapter-buckets-yours");
+    std::fs::create_dir_all(dir.join("home")).unwrap();
+    let yours = S3
+        .replace(r#""Path": "/lnk/""#, r#""Path": "/""#)
+        .replace(r#"["lnk-storage"]"#, r#"["lnk-storage", "backups"]"#);
+    let aws = fake(&dir, &yours);
+    let request = serde_json::json!({
+        "account": {"name": "aws", "kind": "aws", "place": "us-east-1", "env": {}},
+        "bucket": "backups"
+    });
+    // Link made no key for this bucket: revoking one is done already.
+    call(&dir, &aws, "revoke-key", request.clone());
+    let mut child = lnk_aws(&dir, &aws)
+        .arg("bucket-credential")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(request.to_string().as_bytes())
+        .unwrap();
+    let refused = child.wait_with_output().unwrap();
+    let said = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success(), "{said}");
+    assert!(said.contains("user backups"), "{said}");
+    let log = std::fs::read_to_string(dir.join("aws.log")).unwrap();
+    for changed in [
+        "delete-access-key",
+        "delete-user",
+        "put-user-",
+        "create-access-key",
+    ] {
+        assert!(!log.contains(changed), "{changed} in {log}");
+    }
 }
 
 /// Buckets act as the account too: its profile or its key, as rclone's

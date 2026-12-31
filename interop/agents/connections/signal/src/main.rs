@@ -47,6 +47,7 @@ fn about() -> connection::About {
         },
         rule: None,
         send: Some(|bridge, chat, text| Box::pin(bridge::send(bridge, chat, text))),
+        send_file: Some(|bridge, chat, path| Box::pin(bridge::send_file(bridge, chat, path))),
         pushed: None,
         share: None,
         owner: Some(bridge::owner),
@@ -127,8 +128,8 @@ fn not_a_number(typed: &str, again: link_format::Command) -> Report {
 #[cfg(test)]
 mod tests {
     /// The number's question is one the formatter takes: an ellipsis in
-    /// it is refused, as progress adds its own. QA: connect/signal on a
-    /// Mac, where `lnk signal connect` stopped at its first question.
+    /// it is refused, as progress adds its own. On a Mac, `lnk signal
+    /// connect` once stopped at its first question.
     #[test]
     fn the_number_question_is_well_formed() {
         super::number_question();

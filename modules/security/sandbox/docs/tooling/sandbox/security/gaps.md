@@ -49,7 +49,9 @@ A socket in any other folder it reads, and one made in `~/.ssh` or
 `~/.gnupg` after the sandbox started (an SSH connection opened later),
 can still be connected to: a sandbox reading your home folder talks to
 whatever serves it. Folders of sockets Link knows (`/run`, `/tmp`,
-`$XDG_RUNTIME_DIR`) are refused in a grant and empty inside.
+`$XDG_RUNTIME_DIR`) are refused in a grant and empty inside. A project of
+yours in `/tmp` is granted while it holds none, so a socket a program makes
+there later can be connected to.
 
 ### A localhost port its specification names
 
@@ -100,6 +102,13 @@ closed. And a listed program loads a library the sandbox wrote when
 `LD_PRELOAD` names it: the variable is cleared when the sandbox starts,
 but a program can set it for a child it runs.
 
+#### A compiled file started as a script
+
+A program that swaps a [script](../security.md#scripts-by-name) for a
+compiled file as it starts, or hides its memory from the sandbox's watch,
+starts that file, only from a folder the sandbox writes. The file runs in the
+same sandbox, so it reaches nothing that one started by the loader doesn't.
+
 ## What `check` doesn't report
 
 These are open too, and `check` doesn't try them.
@@ -126,6 +135,13 @@ in any folder inside (`web/.git`, with a `core.fsmonitor`), and git run
 there, by you or by a shell prompt that shows git's status when you `cd`
 in, runs what it wrote, outside.
 
+#### A folder that's a repository itself
+
+Git also takes a folder with no `.git` for a repository where it holds a
+`HEAD`, `objects` and `refs`. A sandbox can't make its folder's top one, but
+can make one of a folder inside. `git config --global safe.bareRepository
+explicit` stops git from taking any up unless you name it (`--git-dir`).
+
 #### A repository of its own
 
 A repository it clones or makes in a folder inside is its own, hooks and
@@ -138,24 +154,92 @@ the project's, as its Makefile is.
 #### A hook manager's settings
 
 Those that aren't there (`.pre-commit-config.yaml`, `lefthook.yml`)
-aren't held: a sandbox can make one. A hook manager runs one only where
+aren't held: a sandbox can make one. Nor, where lefthook's settings are there,
+is each other name it reads while a run lasts, though what appears there is [put
+aside as the run
+ends](../../../../confine/docs/tooling/sandbox/wall/dot-files.md#what-is-put-aside-in-your-own-folders). A hook manager runs one only where
 its stub is in `.git/hooks`, which is read only, and its install makes
 the settings when there are none.
+
+#### A link in their place, on Linux
+
+A link a program makes there is told from yours when its run ends. Where
+the run was killed outright, or another run on the folder hasn't ended, it
+counts as yours, and the next start is refused until you remove it.
 
 #### The placeholders, on Linux
 
 Removing one of the empty placeholders made in a dot file's place while
-a sandbox runs (`git clean -d` does) lets that sandbox make it. A
-sandbox killed outright leaves its placeholders until the next sandbox
-on the folder ends.
+a sandbox runs (`git clean -d` does) lets that sandbox make it, until it's
+covered again a moment later. A sandbox killed outright leaves its placeholders until the next sandbox
+starts or ends.
+
+#### A hidden link in a saved command, on macOS
+
+A saved command, as a service's is, hides where a link led when it was saved.
+Point the link elsewhere, and what it leads to then is open until the command
+is saved again. Hide the path it leads to.
 
 #### Link's data folders, on Linux
 
 In `~/Link/Agents` and `~/Link/Teams` no placeholder is made, so a
-program can make a `.git`, `.envrc`, `.vscode` or `.idea` there. It
-stays until the program's run ends, or until the next run to end when
-the program's was killed outright. Git or an editor run there meanwhile
+program can make a `.git`, `.envrc`, `.vscode`, `.idea` or `HEAD` there. It
+stays until the program's run ends, or until the next one starts or ends
+when the program's was killed outright. From then on it's shown only inside
+the sandbox. Git or an editor run there meanwhile
 [runs what it wrote](../../../../confine/docs/tooling/sandbox/wall/decisions.md#why-are-links-data-folders-swept-rather-than-held).
+
+#### Folders on a network disk
+
+A network disk may show your folder as another user's. One that's also
+sticky and open to everyone is then taken for a folder every user writes,
+like `/tmp`, and keeps no dot files.
+
+### Programs on `PATH` that lead into a project
+
+A program in a folder outside the project, such as `~/.local/bin`, may be a
+link into it, as `npm link` makes. The sandbox writes the file at its end,
+which your shell then runs. A program in a [folder kept read
+only](../../../config/specs/guides/sandbox.md#folders-kept-read-only) is
+checked for links into its own project alone, and never for a second name of
+the same file (a hard link).
+
+### On Linux, a path replaced during a run
+
+A hidden or read-only path that you replace while a sandbox runs, as many
+editors do when they save, is [covered
+again](../../../../confine/docs/tooling/sandbox/wall/replaced.md).
+A program that tries all the while can win the moment between. That's a few
+thousandths of a second, and under a heavy load or [without a
+watch](../../../../confine/docs/tooling/sandbox/wall/replaced.md#without-a-watch)
+up to a tenth of one. What a program opens then stays open to the program
+until the run ends. [Hide the folder that holds a hidden
+file](../README.md#hide-the-folder-not-the-file-on-linux).
+
+#### What a program puts in a replaced path
+
+In that moment, a program can also put a file of its own at the path, such as a
+`lefthook.yml` whose hooks git would run outside the sandbox, or move your file
+to another name, which a later run could open. Both stay after the run. Local
+Link can't tell a program's file from yours, so the run [names each path that
+was replaced or is
+gone](../../../../confine/docs/tooling/sandbox/wall/replaced.md#files-replaced-or-taken),
+whoever did it. Look at each before you use it, or save such a file between runs.
+
+#### A second name for what's in a replaced folder
+
+A program that gives a replaced file [a second
+name](../../../../confine/docs/tooling/sandbox/wall/replaced.md#second-names)
+is stopped. Where you replace a hidden folder, a name it gives a file inside
+isn't looked for, and stays after the run. Replace one between runs instead.
+
+#### Where nothing is covered again
+
+A kernel before Linux 5.12, or a machine whose policy forbids it, as many
+containers' does, can't mount what covering a path again needs: a run there
+says so and goes on. [`lnk sandbox check`](../README.md) with a folder to write
+says whether this machine is one. What another computer changes on a network
+disk isn't heard of.
 
 ### On macOS, an `[internet] tcp` endpoint
 
@@ -240,3 +324,12 @@ on a port below 1024, and a folder it's given that another user owns (a
 project mounted as uid 1000 in a container run as root) can't be
 written: its user namespace maps only root, so those files belong to
 nobody inside.
+
+#### Links Followed for Root
+
+A folder reached through your own link needs its real path when root runs
+Local Link, unless the link is in your home itself, a system folder, or
+the top of a shared one such as `/opt`. A
+sandboxed program is root too, and could have made a link in any other
+folder:
+[Links When Root Runs Local Link](../../../../confine/docs/tooling/sandbox/wall/root.md#links-when-root-runs-local-link).

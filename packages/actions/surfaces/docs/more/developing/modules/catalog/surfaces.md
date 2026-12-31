@@ -219,6 +219,12 @@ folder that nothing writes any more. `Files::write` writes the absent
 and stale files, removes the orphans, and refuses to overwrite a file a
 person wrote.
 
+### Index Blocks
+
+A page's index block, the one between the `docs-tree` markers that the docs
+writer keeps, is never a change: a generated page is compared without it, and
+`Files::write` keeps it.
+
 ### Generated Files
 
 A file is generated only if it carries the marker on its first line, or as its top-level `x-link-generator` in JSON, so a person's

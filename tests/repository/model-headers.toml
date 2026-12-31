@@ -1,0 +1,111 @@
+# The headers each harness sends with a model's request, read in its source
+# at the version Link pins (`externals.json`), so a new version is read
+# again before it's pinned. Each passes (`[headers]` in the model bridge's
+# fields.toml) or is under `left_out`, on purpose, or `left_out_at` where
+# only that provider isn't sent it. What the libraries set
+# for every request is left unsaid: `accept`, `content-type`, `user-agent`,
+# and the key, host and length, which Link sets itself.
+
+[claude]
+# The Agent SDK 0.3.355, which holds Claude Code 2.1.355: a first request
+# of it carried the same names as 2.1.287's.
+version = "0.119.2"
+sends.anthropic = [
+    "anthropic-beta", "anthropic-dangerous-direct-browser-access",
+    "anthropic-version", "x-anthropic-additional-protection", "x-app",
+    "x-claude-code-agent-id", "x-claude-code-parent-agent-id",
+    "x-claude-code-session-id", "x-client-app", "x-client-request-id",
+    "x-stainless-helper", "x-stainless-lang", "x-stainless-timeout",
+]
+# How a turn began and which container it ran in: the maker's own counts.
+left_out = [
+    "x-claude-code-agent-type", "x-claude-code-prompt-id",
+    "x-claude-code-request-class", "x-claude-remote-container-id",
+    "x-claude-remote-session-id",
+]
+
+[codex]
+# Codex 0.179.0, which that version of codex-acp installs.
+version = "2.17.0"
+# `responses-lite` says how the body is written: a current model's tools go
+# in its input, read only with it.
+sends.openai = [
+    "openai-beta", "originator", "session-id", "thread-id",
+    "x-client-request-id", "x-codex-beta-features",
+    "x-codex-parent-thread-id", "x-codex-turn-state", "x-codex-window-id",
+    "x-openai-internal-codex-responses-lite", "x-openai-subagent",
+]
+sends.openrouter = [
+    "x-client-request-id", "x-openai-internal-codex-responses-lite",
+]
+# Which of its conversations asks, and its trials: OpenAI's to read.
+left_out_at.openrouter = [
+    "openai-beta", "originator", "session-id", "thread-id",
+    "x-codex-beta-features", "x-codex-parent-thread-id",
+    "x-codex-turn-state", "x-codex-window-id", "x-openai-subagent",
+]
+# Where the person's repository is, its last commit and which installation
+# asks, which no key of its settings turns off. Then a ChatGPT login's:
+# which account, where it's kept, that its app is real.
+left_out = [
+    "x-codex-installation-id", "x-codex-turn-metadata",
+    "chatgpt-account-id", "x-oai-attestation", "x-openai-fedramp",
+    "x-openai-internal-codex-residency", "x-openai-memgen-request",
+    "x-responsesapi-include-timing-metrics",
+    # What OpenAI may leave out of its answer: without these it sends it all.
+    "x-codex-exclude", "x-codex-exclude-stream-fields",
+]
+
+[deepseek]
+# Through `@earendil-works/pi-ai` 1.11.0, which its install resolves.
+version = "0.3.0-rc.4"
+sends.anthropic = [
+    "anthropic-beta", "anthropic-dangerous-direct-browser-access",
+    "anthropic-version", "x-app", "x-session-affinity", "x-stainless-lang",
+]
+sends.openai = [
+    "session_id", "x-client-request-id", "x-session-affinity",
+    "x-stainless-lang",
+]
+sends.openrouter = ["x-session-id", "x-stainless-lang"]
+# For DeepSeek's own API.
+left_out = [
+    "x-deepseek-harness-compact", "x-deepseek-harness-session-id",
+    "x-deepseek-harness-user-id",
+]
+
+[hermes]
+# Read at the commit Link pins.
+version = "1.0.8"
+sends.anthropic = [
+    "anthropic-beta", "anthropic-version", "x-app", "x-stainless-lang",
+]
+sends.openai = ["session_id", "x-client-request-id", "x-stainless-lang"]
+# `x-grok-conv-id` goes with a Grok model, to reach its prompt cache.
+sends.openrouter = [
+    "http-referer", "x-anthropic-beta", "x-grok-conv-id", "x-openrouter-cache",
+    "x-openrouter-cache-ttl", "x-openrouter-categories", "x-stainless-lang",
+    "x-title",
+]
+
+[openclaw]
+version = "2026.12.18"
+sends.anthropic = [
+    "anthropic-beta", "anthropic-dangerous-direct-browser-access",
+    "anthropic-version", "traceparent", "x-app", "x-session-affinity",
+    "x-stainless-lang",
+]
+sends.openai = [
+    "originator", "session_id", "traceparent", "version",
+    "x-client-request-id", "x-session-affinity", "x-stainless-lang",
+]
+sends.openrouter = [
+    "http-referer", "traceparent", "x-openrouter-cache",
+    "x-openrouter-cache-clear", "x-openrouter-cache-ttl",
+    "x-openrouter-categories", "x-openrouter-title", "x-session-id",
+    "x-stainless-lang",
+]
+# Its own names for a turn, which the body's metadata says too.
+left_out = [
+    "x-openclaw-session-id", "x-openclaw-turn-attempt", "x-openclaw-turn-id",
+]

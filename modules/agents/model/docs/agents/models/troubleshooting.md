@@ -16,6 +16,16 @@ addresses you add.
 lnk model install
 ```
 
+## "A program that isn't yours listens at …"
+
+A runtime that another account of this machine runs isn't asked, since
+it could read what your agents send. `lnk model install` and `lnk model
+delete` leave it alone too. Add its address if you trust it.
+
+```sh
+lnk model runtime add http://localhost:8000
+```
+
 ## A runtime on another port
 
 Remember it, or pass `--upstream <url>` to

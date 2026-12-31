@@ -68,11 +68,54 @@ fn topic(value: &str) -> Result<&str, Report> {
     Ok(value)
 }
 
-/// The refusal of a canonical path that names no topic.
-fn unknown_topic(path: &str) -> Report {
-    Report::error(sentence!("There is no documentation topic {}.", path))
-        .exit(Exit::Usage)
-        .next(cmd!("lnk manual"), phrase!("list the topics"))
+/// How many topics a refusal suggests: with the list of them all, no
+/// more than a report's Next holds.
+const SUGGESTED: usize = 3;
+
+/// The refusal of a canonical path that names no topic, with the topics
+/// of `pages` a person may have meant ([`near`]).
+fn unknown_topic(path: &str, pages: &[&Page]) -> Report {
+    let report =
+        Report::error(sentence!("There is no documentation topic {}.", path)).exit(Exit::Usage);
+    near(path, pages)
+        .into_iter()
+        .fold(report, |report, topic| {
+            report.next(cmd!("lnk manual {}", topic), phrase!("read about it"))
+        })
+        .next(cmd!("lnk manual"), phrase!("list every topic"))
+}
+
+/// The topics of `pages` nearest to `word`: those named for it first,
+/// the shortest path first, then those that say it most.
+fn near<'a>(word: &str, pages: &[&'a Page]) -> Vec<&'a str> {
+    let word = word.to_lowercase();
+    let mut found: Vec<_> = pages
+        .iter()
+        .filter(|page| !page.path.is_empty())
+        .filter_map(|page| {
+            let named = page.path.contains(&word);
+            let said = page.markdown.to_lowercase().matches(&word).count();
+            (named || said > 0).then_some((!named, usize::MAX - said, page.path.as_str()))
+        })
+        .collect();
+    found.sort_by_key(|(unnamed, said, path)| match unnamed {
+        false => (false, path.matches('/').count(), *path),
+        true => (true, *said, *path),
+    });
+    found.dedup_by_key(|(_, _, path)| *path);
+    let topics = found.into_iter().map(|(_, _, path)| path);
+    topics.take(SUGGESTED).collect()
+}
+
+/// `page` without the lines of HTML the website and repository draw, which
+/// a terminal would show as tags.
+fn without_html(page: &str) -> String {
+    let drawn = |line: &str| line.trim_start().starts_with('<');
+    page.lines()
+        .filter(|line| !drawn(line))
+        .skip_while(|line| line.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn try_main(out: &mut Out) -> Result<Done, Report> {
@@ -98,7 +141,7 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
         }
         // The front page, the website's `/`, then every topic.
         if let Some(front) = local.iter().find(|p| p.path.is_empty()) {
-            out.data(format!("{}\n", front.markdown).as_bytes());
+            out.data(format!("{}\n", without_html(&front.markdown)).as_bytes());
         }
         let paths: BTreeSet<_> = local
             .iter()
@@ -142,7 +185,13 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
         out.data(page.markdown.as_bytes());
         return Ok(Done::shown());
     }
-    let descriptor = owner.ok_or_else(|| unknown_topic(path))?;
+    let descriptor = owner.ok_or_else(|| {
+        let pages: Vec<&Page> = local
+            .iter()
+            .chain(registry.values().flat_map(|d| d.pages.iter()))
+            .collect();
+        unknown_topic(path, &pages)
+    })?;
     if let Some(program) = link_core::find_module(&descriptor.component.id) {
         let output = link_component::asking(&mut link_secretive::process::command(&program))
             .arg("--link-describe")
@@ -344,6 +393,13 @@ mod tests {
                 capture.stderr()
             );
         }
+    }
+
+    #[test]
+    fn the_front_page_shows_no_html() {
+        let page =
+            "<div align=\"center\">\n\n<img src=\"x\">\n\n# Local Link\n<!-- q -->\nText.\n</div>";
+        assert_eq!(without_html(page), "# Local Link\nText.");
     }
 
     #[test]

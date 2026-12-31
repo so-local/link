@@ -1,19 +1,21 @@
 //! How an action travels over HTTP, from `transport.toml` beside the
-//! crate: each effect's method and whether it takes a body, the formats a
-//! body may be in, a stream's media type, and each named error's status.
-//! Nothing here is written in an action's declaration: a transport
-//! derives it from the action's effect and output.
+//! crate: its path, each effect's method and whether it takes a body, the
+//! formats a body may be in, a stream's media type, and each named error's
+//! status. Nothing here is written in an action's declaration: a transport
+//! derives it from the action's ID, effect and output.
 
 use std::{collections::BTreeMap, sync::LazyLock};
 
 use serde::Deserialize;
 
-use crate::Effect;
+use crate::{Action, ActionId, Effect};
 
 /// `transport.toml`, read once.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Transport {
+    /// Every action's path starts with it.
+    pub prefix: String,
     effects: BTreeMap<Effect, Method>,
     pub formats: Formats,
     pub streams: Streams,
@@ -86,10 +88,38 @@ impl Transport {
         &self.effects[&effect]
     }
 
+    /// An action's path, `<prefix>/<namespace>/<resource>/<verb>`.
+    pub fn path(&self, id: &ActionId) -> String {
+        format!(
+            "{}/{}/{}/{}",
+            self.prefix,
+            id.namespace(),
+            id.resource(),
+            id.verb()
+        )
+    }
+
+    /// Where `action`'s argument `name` travels: every one in the query for
+    /// an effect that takes no body, and otherwise only the one naming
+    /// what it acts on.
+    pub fn goes(&self, action: &Action, name: &str) -> Goes {
+        match self.method(action.effect).body && action.resource.as_deref() != Some(name) {
+            true => Goes::Body,
+            false => Goes::Query,
+        }
+    }
+
     /// A named error's status, where `name` is one.
     pub fn status(&self, name: &str) -> Option<u16> {
         self.status.get(name).copied()
     }
+}
+
+/// Where an argument travels in a request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Goes {
+    Query,
+    Body,
 }
 
 /// The transport, as `transport.toml` declares it.

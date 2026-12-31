@@ -65,6 +65,13 @@ program, tool definition or credential. Web, scheduler and tool actions
 retain their providers' confinement, approval policies and caps.
 Namespace mutations are never broadcast or retried implicitly.
 
+### Approvals Route Identity
+
+The approvals route reads the agent's ID from its settings without fetching
+model or connection credentials. The binding proof fixes the caller's agent,
+and the route's grant names the agent. [Interaction Security](../../../../../../../packages/interactions/docs/more/libraries/interactions/interactions/security.md#approvals-route)
+says what the route answers.
+
 ### Owner messages
 
 Owner messages and scheduled answers use the selected connection's
@@ -144,6 +151,13 @@ keeping the restricted folder layout. A host-supplied authenticated
 binding can also expose portable context through typed storage calls. What crosses: collection records, leases and versioned files
 through typed store calls, never a raw query or host path. It holds the
 driver's program, and whatever it needs to reach its store.
+
+#### Places It Answers For
+
+A call may name the place its conversation is at, and is answered only for
+a place recorded in `~/.lnk/safe/agents/<name>/here.toml`, which no sandbox
+writes. A command run while the agent is stopped gets a bridge of its own,
+whose key ends with the command.
 
 #### Its limits
 
@@ -274,3 +288,7 @@ whatever it does with a call:
   time, an action sent a byte at a time, a peer's flood, one agent's
   calls past its share and everyone's past the bridge's, an answer never
   taken, and the envelope.
+
+## Agent Pictures
+
+Portraits are bounded image bytes in the move manifest, independent of the agent name. SVG and PNG each have a one-MiB decoded limit checked before apply. Local reads refuse links and multiple portrait files; writes replace the target atomically without following links. Image adapters render the bytes as images, never as inline markup. These checks bound transport and storage; they do not sanitize or validate image content.

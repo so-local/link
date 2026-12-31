@@ -8,7 +8,7 @@ A decision is in the code: what anyone with the facts would choose,
 such as Telegram's 4,096 characters a message, or how often its
 documentation says a bot may write. A model's own figures are facts too,
 so they are data. Its window, longest answer and price are in Link's file
-and yours, and [`lnk model show`](../../../../../../../model/docs/agents/models/guide.md#where-things-live) prints them.
+and yours, and [`lnk model show`](../../../../../../../model/docs/agents/models/README.md#where-things-live) prints them.
 
 ### An opinion
 
@@ -75,7 +75,7 @@ says](../../../../../../../../../docs/config/README.md#where-an-agents-things-ar
 ### Counts are yours
 
 `rounds`, `calls` and the scheduler's caps take any number from 1 to
-65,535. Within that range, counts above the warning thresholds of 64
+65,535. Within that range, counts above the warning thresholds of 100
 rounds, 128 calls, or 64 subagents or hops are allowed, and
 [`lnk agent start`](../../../../../../docs/agents/README.md#start-your-agent) says so.
 The scheduler’s daily-message cap still cannot exceed 65,535.
@@ -147,6 +147,13 @@ the least it can, as some always think. On a model that takes a budget,
 `thinking_budget` tokens, under the answer's. On OpenAI's reasoning
 models, the reasoning effort. A model Link doesn't know isn't asked to
 think.
+
+### Model Aliases
+
+`[model] default` may name an alias declared in `[model.aliases]`.
+When `[model] service` is set, the alias's model is read on that service.
+Without a selected service, its target needs a complete model ID.
+An undeclared default name still needs a complete ID or a pinned role.
 
 ### A tool's own keys
 

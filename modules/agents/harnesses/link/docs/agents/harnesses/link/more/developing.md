@@ -31,6 +31,16 @@ digest. Binary contents use existing stored part references, and failed
 decoding or storage remains explicit. Unrestricted reply metadata is
 omitted, and request authorization tokens never enter these records.
 
+### Outside words
+
+`src/tools/outside.rs` fences the text of an answer or an error of any
+server that isn't Link's, once, with `link_untrusted`. The captured
+reply keeps what the server sent. A server is Link's by the name its
+proxy serves it under, at the end of its address, since an added
+server may share a name Link's tools are handed by. A new tool of
+Link's is named in `src/tools/outside.toml`, or its answers are fenced
+twice.
+
 ### Unknown Outcomes
 
 A matching JSON-RPC error is distinct from a local refusal. Transport
@@ -99,3 +109,21 @@ let go and never how long anything took.
 
 `tests/conformance.rs` runs the conformance kit, the checks every
 harness passes. `tests/sandbox.rs` calls Link Memory as a tool. The tests also run the core's `lnk` and Link Memory's `lnk-memory-tool` from the workspace's `target/debug`. [The sandboxed tests skip without bubblewrap](../../../../../../../../../packages/test-kit/docs/more/developing/testing/test-environments.md) unless `LNK_REQUIRE_SANDBOX=1` makes that a failure, as CI sets it.
+
+## Start Blank and Bind Later
+
+A machine that runs each agent only while it answers can start Link
+Harness ahead, blank: `lnk-harness serve --control <control>` holds
+nothing of anyone's and answers on no port, only on the Unix socket
+`<control>`, the user's alone.
+
+### Bind to One Agent
+
+One line binds it to one agent (its name, ID and owner, a key made for
+that binding, its settings, and its bridges' sockets), and from then on
+it answers that agent alone, on its usual port, with that key; it keeps
+the settings in memory and writes none. As it's bound, its tools begin to start
+and its model's provider is asked for its list, so its first message
+waits less for either. It's bound once: a second
+binding is refused, and the process ends when the agent sleeps.
+[Why](../decisions.md#why-can-link-harness-start-blank).

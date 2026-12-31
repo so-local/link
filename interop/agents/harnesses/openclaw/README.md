@@ -10,8 +10,7 @@ commands every harness answers.
 
 ### Pages
 
-- [OpenClaw](docs/agents/harnesses/openclaw/README.md): OpenClaw is the personal AI assistant, with its own personality files and commands you send from your phone
-  - [OpenClaw Guide](docs/agents/harnesses/openclaw/guide.md): Run OpenClaw with a hosted model or Ollama, then use its personality and memory from your existing chats
+- [OpenClaw](docs/agents/harnesses/openclaw/README.md): OpenClaw is an open-source personal assistant, with its own personality files and commands you send from your phone
   - [Runtime](docs/agents/harnesses/openclaw/more/runtime.md): The openclaw adapter installs, configures, and runs the native harness for Link
 
 ### More

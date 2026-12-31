@@ -10,7 +10,7 @@ is `/task:run`, a tool is `task__run`, and a route is
 The [namespace command reference](../../../../../harnesses/link/docs/agents/harnesses/link/commands/namespace-commands.md)
 lists declared command actions. The separate [alias reference](../../../../../harnesses/link/docs/agents/harnesses/link/commands/aliases.md)
 maps familiar spellings to their targets. For example, `/new` and
-`/clear` resolve to [`/chat:create`](../../../../../harnesses/link/docs/agents/harnesses/link/commands/README.md#start-a-new-conversation). The target owns execution; aliases
+`/clear` resolve to [`/chat:reset`](../../../../../harnesses/link/docs/agents/harnesses/link/commands/README.md#start-a-new-conversation). The target owns execution; aliases
 add names without adding handlers or permissions. Root-level `/help`
 is a discovery command outside the namespaces.
 
@@ -37,7 +37,7 @@ owner management of tools in `lnk agent tool`.
 
 ### Questions
 
-`question__create` asks the owner a related set of confirmation, text or choice questions. The host binds the original conversation, attempt and tool call, then waits outside the sandbox on the [interaction engine](../../../../../../../packages/interactions/docs/more/libraries/interactions/interactions.md). Results retain selected supplied wording, recommendations, Other text, notes and explicit skips. Unsupported harness attempt bindings are refused. A sandboxed agent is not offered the question tool, because its harness attaches no binding to the exact work, so it asks its questions in plain chat. Ordinary answers and automatic fallbacks carry no execution authority.
+`question__create` asks the owner a related set of confirmation, text or choice questions. The question names the conversation and call that asked it, and waits outside the sandbox among the agent's [question files](../../../../../../../packages/interactions/docs/more/libraries/interactions/questions.md). Results retain selected supplied wording, recommendations, Other text, notes and explicit skips. A call that its harness names asks once. Ordinary answers and automatic fallbacks carry no execution authority.
 
 #### Timeout Opinions
 
@@ -67,10 +67,11 @@ approval rules still hold.
 ## Identity and Memory
 
 `agent/show` returns its name, harness, model and model limits. The
-`instructions` option includes its instructions. `memory/show`
-returns notes and their sources without host paths; the memory
-engine's tools retain their names. `tool/list` describes its granted
-namespaces, also shown by `lnk agent tool list --json`. Link MCP
+`instructions` option includes its instructions. `notepad/show`
+returns its notes and their sources without host paths, while its
+Notepad is on; the memory
+engine's tools retain their names. `tool/list` describes the
+namespaces it's granted now, also shown by `lnk agent tool list --json`. Link MCP
 (`mcp`) lists the reads its grant opens (`manual`, `agent__list`); its other
 calls ask first.
 
@@ -130,8 +131,9 @@ a fresh delivery.
 
 Namespace wrappers check each provider's current definition and
 approval policy, and refuse unlisted arguments. Removing a provider
-takes effect at the next call; reconnect after a running provider
-changes. `web/fetch` and `web/search` share typed page and result
+takes effect at the next call, and an agent whose settings or grants
+can't be read is refused every call until they can be. Reconnect after
+a running provider changes. `web/fetch` and `web/search` share typed page and result
 answers with their MCP tools.
 
 ## CLI and Commands

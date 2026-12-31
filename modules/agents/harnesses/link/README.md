@@ -8,14 +8,14 @@ Link Harness, `lnk-harness`, is Local Link's own harness, run like any other. It
 
 ### Pages
 
-- [Use Link Harness](docs/agents/link.md): Link Harness is Local Link's own harness, and it gives you an agent you can read, change, and measure
-- [Link Harness](docs/agents/harnesses/link/README.md): Link Harness is Local Link's own agent runner
-  - [Link Harness Guide](docs/agents/harnesses/link/guide.md): Configure Link Harness’s instructions, skills, tools, and model fallback, then inspect the prompt and conversation it keeps
+- [Link Harness](docs/agents/harnesses/link/README.md): Link Harness runs your agent from plain files you can read and change
+  - [Customize Link Harness](docs/agents/harnesses/link/customize.md): Change who your agent is, what it's told, and how long it may work
   - [Agent Client Protocol](docs/agents/harnesses/link/more/acp/README.md): Link Harness speaks ACP, so an ACP client can open a session on one of its conversations, prompt it, and receive the answer as it's written, with the tool calls beside it
   - [Commands](docs/agents/harnesses/link/commands/README.md): A command is an owner's slash message that Link Harness handles
-  - [Images, Documents and Voice Notes](docs/agents/harnesses/link/media/README.md): Link Harness reads the images, documents and voice notes a message holds, from the Agent Client Protocol (ACP), or from any of Local Link's connections, and keeps each as a file in the conversation's folder
+  - [Files and Voice Notes](docs/agents/harnesses/link/media/README.md): Link Harness reads the images, documents and voice notes a message holds, from the Agent Client Protocol (ACP), or from any of Local Link's connections, and keeps each as a file in the conversation's folder
   - [Conversations](docs/agents/harnesses/link/conversations.md): Link Harness retains conversations in your agent’s files or through its storage driver
-  - [Harness Benchmarks](docs/agents/harnesses/link/benchmarks.md): A controlled snapshot compares Link Harness's startup and idle memory with Hermes and OpenClaw
+  - [Chat Places](docs/agents/harnesses/link/chat-place/README.md): Link Harness finds the chats your agent kept in a bucket or database, and goes on without a place that no longer answers
+  - [Harness Benchmarks](docs/agents/harnesses/link/benchmarks.md): Link Harness uses less memory and processor time per message than Claude Code, Codex, DeepSeek, OpenClaw, and Hermes run on their own
 
 ### More
 

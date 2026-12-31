@@ -5,7 +5,7 @@ Every function the `file-tool` module's program offers a model once an agent's h
 
 ## Fills and Conditions
 
-A word in braces is a fill, which the program gives when it offers its functions: text in a description, or an argument's choices. This module's fills are `{diff}`. A function with a condition is offered only while the program says it holds. This module's conditions are `find`.
+A word in braces is a fill, which the program gives when it offers its functions: text in a description, or an argument's choices. This module's fills are `{diff}`, `{files}`, `{teams}`, `{writes}`, and `{yours}`. A function with a condition is offered only while the program says it holds. This module's conditions are `find`.
 
 ## `edit`
 
@@ -13,7 +13,7 @@ Replaces text in a file you may write: 'old_string' exactly as it is in the file
 
 It is always offered. It changes state (`readOnlyHint` false), may overwrite or remove (`destructiveHint` true), and changes nothing more when called again alike (`idempotentHint` true). It stays on the machine (`openWorldHint` false). Its call's title shows `file_path`.
 
-- `file_path`, string, at most 4096 characters, required: A file's path in your files folder, as 'work/notes.md'
+- `file_path`, string, at most 4096 characters, required: A file's path in your files folder, as 'work/plan.md'
 - `new_string`, string, required: The text to put in its place: empty removes it
 - `old_string`, string, required: The text to replace, exactly as the file holds it, its spaces and line ends included, without the line numbers 'read' shows
 - `replace_all`, boolean: Every time it's found
@@ -27,7 +27,7 @@ It is always offered. It changes state (`readOnlyHint` false), may overwrite or 
     "additionalProperties": false,
     "properties": {
       "file_path": {
-        "description": "A file's path in your files folder, as 'work/notes.md'.",
+        "description": "A file's path in your files folder, as 'work/plan.md'.",
         "maxLength": 4096,
         "type": "string"
       },
@@ -110,7 +110,7 @@ It is offered only while the program says `find`. It only reads (`readOnlyHint` 
 
 ## `grep`
 
-Finds a regular expression in the files of your files folder, at most 100 answers: the files that hold it (the default), each line with its path and number ('output_mode' content), or each file's count. Hidden files, what a .gitignore names, files over 1 MiB and binary files are passed over, and a last line says how many.
+Finds a regular expression in the files of your files folder, at most 100 answers: the files that hold it (the default), each line with its path and number ('output_mode' content), or each file's count. Hidden files, what a .gitignore names and binary files are passed over, and a last line says how many. A file of any size is searched, except over 4 MiB where your files are kept off this machine.
 
 It is offered only while the program says `find`. It only reads (`readOnlyHint` true). It stays on the machine (`openWorldHint` false). Its call's title shows `pattern`, `path`, and `glob`.
 
@@ -123,7 +123,7 @@ It is offered only while the program says `find`. It only reads (`readOnlyHint` 
 ```json
 {
   "name": "grep",
-  "description": "Finds a regular expression in the files of your files folder, at most 100 answers: the files that hold it (the default), each line with its path and number ('output_mode' content), or each file's count. Hidden files, what a .gitignore names, files over 1 MiB and binary files are passed over, and a last line says how many.",
+  "description": "Finds a regular expression in the files of your files folder, at most 100 answers: the files that hold it (the default), each line with its path and number ('output_mode' content), or each file's count. Hidden files, what a .gitignore names and binary files are passed over, and a last line says how many. A file of any size is searched, except over 4 MiB where your files are kept off this machine.",
   "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -172,11 +172,11 @@ It is offered only while the program says `find`. It only reads (`readOnlyHint` 
 
 ## `read`
 
-Gives a text file of your files folder, each line after its number and an arrow (' 1→'), whole lines, at most 24 KB a call: the answer says where it stopped, and 'offset' reads on. An image (PNG, JPEG, GIF, WebP) or a PDF of at most 2 MiB is given whole, for you to see.
+Gives a text file of your files folder, each line after its number and an arrow (' 1→'), whole lines, at most 24 KB a call: the answer says where it stopped, and 'offset' reads on. An image (PNG, JPEG, GIF, WebP) or a PDF of at most 2 MiB is given whole, for you to see. Your instructions/ and skills/ are read here too, and of chats/ only this conversation's own folder.{yours}{teams}
 
 It is always offered. It only reads (`readOnlyHint` true). It stays on the machine (`openWorldHint` false). Its call's title shows `file_path`.
 
-- `file_path`, string, at most 4096 characters, required: A file's path in your files folder, as 'work/notes.md'
+- `file_path`, string, at most 4096 characters, required: A file's path in your files folder, relative, as 'work/plan.md': never '/...' or through '..'
 - `limit`, integer, at least 1: How many lines to give at most; left out, as many as fit
 - `offset`, integer, at least 1: The line to start from, counted from 1; left out, the first
 
@@ -184,12 +184,12 @@ It is always offered. It only reads (`readOnlyHint` true). It stays on the machi
 ```json
 {
   "name": "read",
-  "description": "Gives a text file of your files folder, each line after its number and an arrow ('     1→'), whole lines, at most 24 KB a call: the answer says where it stopped, and 'offset' reads on. An image (PNG, JPEG, GIF, WebP) or a PDF of at most 2 MiB is given whole, for you to see.",
+  "description": "Gives a text file of your files folder, each line after its number and an arrow ('     1→'), whole lines, at most 24 KB a call: the answer says where it stopped, and 'offset' reads on. An image (PNG, JPEG, GIF, WebP) or a PDF of at most 2 MiB is given whole, for you to see. Your instructions/ and skills/ are read here too, and of chats/ only this conversation's own folder.{yours}{teams}",
   "inputSchema": {
     "additionalProperties": false,
     "properties": {
       "file_path": {
-        "description": "A file's path in your files folder, as 'work/notes.md'.",
+        "description": "A file's path in your files folder, relative, as 'work/plan.md': never '/...' or through '..'.",
         "maxLength": 4096,
         "type": "string"
       },
@@ -223,15 +223,15 @@ It is always offered. It only reads (`readOnlyHint` true). It stays on the machi
 
 ## `write`
 
-Writes a text file whole, making it and its folders if they're missing, in a folder you may write.{diff}
+Writes a text file whole, making it and its folders if they're missing, in a folder you may write: {writes}.{files}{diff}
 
-It is always offered. It changes state (`readOnlyHint` false), may overwrite or remove (`destructiveHint` true), and changes nothing more when called again alike (`idempotentHint` true). It stays on the machine (`openWorldHint` false). Its call's title shows `file_path`. It takes `content`, string, required: The file's whole text. It takes `file_path`, string, at most 4096 characters, required: A file's path in your files folder, as 'work/notes.md'.
+It is always offered. It changes state (`readOnlyHint` false), may overwrite or remove (`destructiveHint` true), and changes nothing more when called again alike (`idempotentHint` true). It stays on the machine (`openWorldHint` false). Its call's title shows `file_path`. It takes `content`, string, required: The file's whole text. It takes `file_path`, string, at most 4096 characters, required: A file's path in your files folder, as 'work/plan.md'.
 
 <!-- json: link_actions::tools::Offered -->
 ```json
 {
   "name": "write",
-  "description": "Writes a text file whole, making it and its folders if they're missing, in a folder you may write.{diff}",
+  "description": "Writes a text file whole, making it and its folders if they're missing, in a folder you may write: {writes}.{files}{diff}",
   "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -240,7 +240,7 @@ It is always offered. It changes state (`readOnlyHint` false), may overwrite or 
         "type": "string"
       },
       "file_path": {
-        "description": "A file's path in your files folder, as 'work/notes.md'.",
+        "description": "A file's path in your files folder, as 'work/plan.md'.",
         "maxLength": 4096,
         "type": "string"
       }

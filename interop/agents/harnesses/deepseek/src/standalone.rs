@@ -1,9 +1,10 @@
 //! `lnk-deepseek native <home>`: DeepSeek Harness set up to run a home
 //! outside Link, as `lnk agent migrate --to deepseek` writes it. Link's
 //! patch layer (its sandbox and approvals off, its tools, the model behind
-//! Link's proxy) goes, and the model a patch of the home's own, reached at
-//! its provider with its key in `dsh`'s store. DeepSeek Harness runs as a
-//! program a person starts, with no service, from the `dsh` npm installed.
+//! Link's proxy) goes, and the model becomes a provider every profile of
+//! the home knows, reached at its API with its key in `dsh`'s store, so
+//! the chats held under Link go on. DeepSeek Harness runs as a program a
+//! person starts, with no service, from the `dsh` npm installed.
 
 use std::path::{Path, PathBuf};
 
@@ -11,15 +12,11 @@ use link_format::{Done, Out, Report, WithinExt, sentence};
 use link_harness_contract::harness::{self, traces::NativeInstall};
 use serde_json::{Value, json};
 
-use super::{KEY_ENV, VERSION, credentials, write_private};
+use super::{KEY_ENV, VERSION, patches, stored};
 
-/// What of a harness home under Link stays Link's: its endpoint's key and
-/// its own hidden state.
-pub(super) const LEAVE: &[&str] = &[".deepseek/link.env", ".deepseek/.lnk"];
-
-/// The patch the home keeps of the agent's model, which `dsh` reads with
-/// `--patch`.
-pub(super) const MODEL_PATCH: &str = "model.patch.yml";
+/// What of a harness home under Link stays Link's: its endpoint's key,
+/// which session is which of its chats, and its own hidden state.
+pub(super) const LEAVE: &[&str] = &[".dsh/link.env", ".dsh/threads.json", ".dsh/.lnk"];
 
 /// `native <home> [--profile <name>] [--check]`.
 pub(super) fn native(
@@ -31,7 +28,7 @@ pub(super) fn native(
     let program = on_path("dsh");
     let refused = match (&program, profile) {
         (_, Some(_)) => Some(
-            "DeepSeek Harness is installed already at ~/.deepseek: Link writes DeepSeek Harness's \
+            "DeepSeek Harness is installed already at ~/.dsh: Link writes DeepSeek Harness's \
              own install only where there's none"
                 .to_string(),
         ),
@@ -51,9 +48,8 @@ pub(super) fn native(
             refused,
             // It runs no service, wherever it runs.
             start: Some(format!(
-                "DSH_HOME={} dsh --patch {}",
-                link_settings::folders::tilde(&home.join("home")),
-                link_settings::folders::tilde(&home.join(MODEL_PATCH))
+                "DSH_HOME={} dsh web",
+                link_settings::folders::tilde(home)
             )),
         };
         let line = serde_json::to_string(&answer).within("writing its answer")?;
@@ -76,12 +72,15 @@ pub(super) fn native(
     Ok(Done::shown())
 }
 
-/// Home `home` (`~/.deepseek`) set up as DeepSeek Harness runs on its own,
+/// Home `home` (`~/.dsh`) set up as DeepSeek Harness runs on its own,
 /// reaching `model` at its provider with its key.
 pub(super) fn set_up(home: &Path, model: Option<&harness::Model>) -> Result<(), Report> {
     own_skills(home).within("keeping the agent's skills")?;
-    for link in ["link.patch.yml", "link-tools.json"] {
-        let _ = std::fs::remove_file(home.join(link));
+    for link in ["link.patch.yml", "link-guard.mjs", "link-tools.json"] {
+        link_format::aside_unless_missing(
+            AsRef::<std::path::Path>::as_ref(&home.join(link)),
+            std::fs::remove_file(home.join(link)),
+        );
     }
     let Some(model) = model else {
         return Ok(());
@@ -90,21 +89,16 @@ pub(super) fn set_up(home: &Path, model: Option<&harness::Model>) -> Result<(), 
         return Ok(());
     };
     let (api, base_url) = super::route(model)?;
-    let patch = Value::Array(vec![
-        json!({"id": "llm-pi-ai", "config": {"providers": {"link": {
-            "apiKeyEnv": KEY_ENV,
-            "api": api,
-            "baseURL": base_url,
-            "models": [{"id": name}],
-        }}}}),
-        json!({"id": "acp", "config": {"provider": "link", "model": name}}),
-    ]);
-    let text = serde_json::to_string_pretty(&patch).within("writing the model's patch")?;
-    write_private(&home.join(MODEL_PATCH), &format!("{text}\n"))
-        .within("writing the model's patch")?;
-    let store = home.join("home/.credentials.yaml");
-    std::fs::create_dir_all(home.join("home")).within("making dsh's home")?;
-    write_private(&store, &credentials(&model.api_key)).within("writing the model's key")?;
+    let store = stored::store_in(home);
+    stored::keep(home, &store, KEY_ENV, &model.api_key).within("writing the model's key")?;
+    let keys = stored::names(home).within("reading dsh's keys")?;
+    let provider = patches::provider_row(json!({
+        "apiKeyEnv": KEY_ENV,
+        "api": api,
+        "baseURL": base_url,
+        "models": [{"id": name}],
+    }));
+    patches::keep_model(home, provider, &name, &keys).within("writing the model's settings")?;
     Ok(())
 }
 
@@ -112,18 +106,22 @@ pub(super) fn set_up(home: &Path, model: Option<&harness::Model>) -> Result<(), 
 /// outside home `home`, copied into the home's own skills folder, which
 /// `dsh` scans on its own.
 fn own_skills(home: &Path) -> anyhow::Result<()> {
-    let Ok(text) = std::fs::read_to_string(home.join("link.patch.yml")) else {
+    let patch = home.join("link.patch.yml");
+    let Some(rows) =
+        harness::home_files::settings(&patch, |text| serde_norway::from_str::<Value>(text))?
+    else {
         return Ok(());
     };
-    let rows: Value = serde_norway::from_str(&text).unwrap_or(Value::Null);
-    let to = home.join("home").join(&crate::state::LAYOUT.skills);
+    let to = home.join(&crate::state::LAYOUT.skills);
+    let ours = link_harness_contract::harness::identity::skills_relative();
     for row in rows.as_array().into_iter().flatten() {
         let dirs = row
             .pointer("/config/customSkillDirs")
             .and_then(Value::as_array);
         for dir in dirs.into_iter().flatten().filter_map(Value::as_str) {
             let from = PathBuf::from(dir);
-            if !from.starts_with(home) {
+            // Theirs stay where they are: only Link's copies are brought.
+            if from.ends_with(&ours) {
                 link_harness_contract::harness::identity::own_skills(&from, &to)?;
             }
         }
@@ -144,27 +142,38 @@ fn on_path(name: &str) -> Option<PathBuf> {
 mod tests {
     use super::*;
 
+    fn model() -> harness::Model {
+        harness::Model {
+            provider: "anthropic".into(),
+            name: Some("claude-haiku-5-5".into()),
+            api_key: link_secretive::Secret::new("sk-ant-test".to_string()),
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn a_home_set_up_for_link_reaches_the_model_itself() {
         let home = link_test_kit::TempDir::new("deepseek-native");
         std::fs::write(home.join("link.patch.yml"), "[]").unwrap();
         std::fs::write(home.join("link-tools.json"), "{}").unwrap();
-        let model = harness::Model {
-            provider: "anthropic".into(),
-            name: Some("claude-haiku-5-5".into()),
-            api_key: link_secretive::Secret::new("sk-ant-test".to_string()),
-            ..Default::default()
-        };
-        set_up(&home, Some(&model)).unwrap();
-        assert!(!home.join("link.patch.yml").exists() && !home.join("link-tools.json").exists());
-        let patch: Value =
-            serde_json::from_slice(&std::fs::read(home.join(MODEL_PATCH)).unwrap()).unwrap();
-        assert_eq!(
-            patch[0]["config"]["providers"]["link"]["baseURL"],
-            "https://api.anthropic.com"
-        );
-        assert_eq!(patch[1]["config"]["model"], "claude-haiku-5-5");
-        let store = std::fs::read_to_string(home.join("home/.credentials.yaml")).unwrap();
+        std::fs::write(home.join("link-guard.mjs"), "").unwrap();
+        set_up(&home, Some(&model())).unwrap();
+        for link in ["link.patch.yml", "link-guard.mjs", "link-tools.json"] {
+            assert!(!home.join(link).exists(), "{link}");
+        }
+        let store = std::fs::read_to_string(home.join(stored::STORE)).unwrap();
         assert!(store.contains("sk-ant-test"));
+    }
+
+    /// A model's key is never written through a link.
+    #[test]
+    fn a_key_is_never_written_through_a_link() {
+        let root = link_test_kit::TempDir::new("deepseek-native-link");
+        let (home, elsewhere) = (root.join("home"), root.join("elsewhere"));
+        std::fs::create_dir(&home).unwrap();
+        std::fs::write(&elsewhere, "").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, home.join(stored::STORE)).unwrap();
+        assert!(set_up(&home, Some(&model())).is_err());
+        assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "");
     }
 }

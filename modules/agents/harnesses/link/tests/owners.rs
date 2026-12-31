@@ -71,20 +71,22 @@ async fn fake_tool() -> (String, Arc<Mutex<Vec<String>>>) {
 
 /// A model that searches once for each new message, then answers with
 /// what the tool said; it keeps what it was asked.
-async fn fake_model() -> (String, common::Asked) {
-    let (port, asked) = common::fake_model(|body, _| {
-        let messages = body["messages"].as_array().unwrap();
-        let last = messages.last().unwrap();
-        vec![match last["role"].as_str() {
-            Some("user") => json!({"id": "g", "choices": [{"delta": {"tool_calls": [
-                {"index": 0, "id": format!("call_{}", messages.len()), "type": "function",
-                 "function": {"name": "memory__search", "arguments": "{}"}}]}}]}),
-            _ => json!({"id": "g", "choices": [{"delta": {"content":
-                format!("Found {}", last["content"].as_str().unwrap_or_default())}}]}),
-        }]
-    })
-    .await;
-    (format!("http://127.0.0.1:{port}"), asked)
+fn fake_model() -> (String, common::Model) {
+    let model = common::model(common::Script {
+        rules: vec![link_model_stand_in::Rule {
+            when: String::new(),
+            tool: Some("^memory__search$".into()),
+            arguments: Some(json!({})),
+            say: "Found {result}".into(),
+            no_tool: "Found {result}".into(),
+            calls: Vec::new(),
+            pick: None,
+            before: String::new(),
+            again: false,
+        }],
+        ..common::Script::default()
+    });
+    (model.url(), model)
 }
 
 /// Asks over ACP as a bridge would, naming the agent by `name` and,
@@ -105,7 +107,7 @@ async fn ask(endpoint: &str, name: &str, id: Option<&str>, key: &str, text: &str
 async fn two_owners_mains_never_meet() {
     link_fetch::install_crypto_provider();
     let root = link_test_kit::TempDir::new("owners");
-    let (model_url, asked) = fake_model().await;
+    let (model_url, asked) = fake_model();
     let (tool_url, sessions) = fake_tool().await;
     let alice = Agent::with_identity("main", "aaaaaaaaaaa1", "alice@box").unwrap();
     let bob = Agent::with_identity("main", "aaaaaaaaaaa1", "github-2").unwrap();
@@ -204,7 +206,7 @@ async fn two_owners_mains_never_meet() {
         bobs.iter().all(|t| !t.contains("Alice") && t != "Again"),
         "{bobs:?}"
     );
-    for body in asked.lock().unwrap().iter() {
+    for body in asked.asked().iter() {
         let prompt = body["messages"].to_string();
         assert!(
             !(prompt.contains("Alice's secret") && prompt.contains("Bob's secret")),
@@ -230,4 +232,79 @@ async fn two_owners_mains_never_meet() {
             .as_deref(),
         Some("bob-key")
     );
+
+    // Neither's conversations are listed or loaded by the other's key: one
+    // under a name both have is each owner's own.
+    let asking = common::Asking {
+        key: "bob-key",
+        agent: Some("main"),
+        id: Some(bob.id()),
+        ..Default::default()
+    };
+    let bobs_own = "slack:C1";
+    common::ask_at(&endpoint, bobs_own, "Bob's secret, again", asking)
+        .await
+        .unwrap();
+    let (names, replayed) = listed_and_loaded(&endpoint, "alice-key", bobs_own).await;
+    assert_eq!(names, ["telegram:42"]);
+    assert!(!replayed.contains("Bob"), "{replayed}");
+    assert!(replayed.contains("Alice's secret"), "{replayed}");
+    let (names, replayed) = listed_and_loaded(&endpoint, "bob-key", bobs_own).await;
+    assert_eq!(names, [bobs_own, "telegram:42"]);
+    assert!(!replayed.contains("Alice"), "{replayed}");
+    assert!(replayed.contains("Bob's secret, again"), "{replayed}");
+}
+
+/// The conversations `key` lists, and all it's replayed when it loads
+/// each of them and `more`, listed or not.
+async fn listed_and_loaded(endpoint: &str, key: &str, more: &str) -> (Vec<String>, String) {
+    use link_agent_state_protocol::acp::{
+        self, ConnectionTo,
+        schema::{
+            ProtocolVersion,
+            v1::{
+                InitializeRequest, ListSessionsRequest, LoadSessionRequest, SessionId,
+                SessionNotification,
+            },
+        },
+    };
+    // The ID both owners' agents have: the key tells which.
+    let named = [(link_connection_contract::AGENT_ID_HEADER, "aaaaaaaaaaa1")];
+    let replayed = Arc::new(Mutex::new(String::new()));
+    let heard = replayed.clone();
+    let mut names = acp::Client
+        .builder()
+        .on_receive_notification(
+            async move |said: SessionNotification, _cx| {
+                let said = serde_json::to_string(&said).unwrap();
+                heard.lock().unwrap().push_str(&said);
+                Ok(())
+            },
+            acp::on_receive_notification!(),
+        )
+        .connect_with(
+            common::acp_lines_with(endpoint, key, &named).await,
+            async |cx: ConnectionTo<acp::Agent>| {
+                cx.send_request(InitializeRequest::new(ProtocolVersion::V1))
+                    .block_task()
+                    .await?;
+                let listed = cx.send_request(ListSessionsRequest::new());
+                let names: Vec<String> = (listed.block_task().await?.sessions.iter())
+                    .map(|session| session.session_id.0.to_string())
+                    .collect();
+                for name in names.iter().map(String::as_str).chain([more]) {
+                    let load = LoadSessionRequest::new(SessionId::new(name), "/");
+                    // One that isn't there may be refused: what's told counts.
+                    if let Err(err) = cx.send_request(load).block_task().await {
+                        eprintln!("{name}: {err}");
+                    }
+                }
+                Ok(names)
+            },
+        )
+        .await
+        .unwrap();
+    names.sort();
+    let replayed = replayed.lock().unwrap().clone();
+    (names, replayed)
 }

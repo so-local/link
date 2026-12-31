@@ -23,6 +23,7 @@ struct Names {
     all: Vec<String>,
     bypass: Vec<String>,
     npm: Vec<String>,
+    kept: Vec<String>,
     sandbox_reads: String,
     authorities: Vec<String>,
 }
@@ -59,6 +60,17 @@ pub struct OwnerNetwork {
 }
 
 impl OwnerNetwork {
+    /// Whether `variable` is one that says how a machine reaches the
+    /// internet, handed on or not.
+    pub fn names(variable: &str) -> bool {
+        let names = names();
+        names
+            .every()
+            .chain(&names.kept)
+            .chain([&names.carried])
+            .any(|name| name == variable)
+    }
+
     /// The owner's network as this process was started with it: the
     /// decision it was handed ([`OwnerNetwork::carried`]), else its own
     /// variables, where the owner's terminal decides it.

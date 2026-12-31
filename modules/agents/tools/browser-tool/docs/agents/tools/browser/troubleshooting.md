@@ -14,7 +14,9 @@ was named.
 
 ### "no Chromium here"
 
-The tool found no browser it drives on the agent's `PATH`. On Linux the
+Local Link found no browser it drives on this computer. Without one, `lnk
+agent tool add browser` is refused, and an agent that had a browser starts
+without it until you install one and add the browser again. On Linux the
 refusal names Google Chrome's Debian package, with the two commands that
 download and install it, as
 [Browser on Ubuntu and Boxes](README.md#browser-on-ubuntu-and-boxes)
@@ -52,6 +54,15 @@ Name the program the script starts instead. A refusal that the setting
 isn't an absolute path, isn't a file here, or isn't executable names
 what to fix the same way. Your agent runs without its browser until a
 start finds the setting sound.
+
+### "in a folder the agent writes"
+
+A browser on the `PATH`, or the one your specification names, is in a
+folder you let the agent write, or a link in one leads to it. The agent
+could change that program, so [the browser takes none from
+there](README.md#folders-the-agent-writes). Install a browser in a folder
+the agent doesn't write, name its program as `[tool.browser] program`, or
+stop granting the agent that folder.
 
 ## "the browser didn't start"
 
@@ -106,13 +117,69 @@ normal page does. See why, then open it again by the name the answer gives:
 
 ```sh
 lnk sandbox list --paused
-lnk sandbox start run-4242
+lnk sandbox start run-4242-1a2b3c4d
 ```
 
-## "is under another part of the page"
+## Click Refused
+
+A click is made only where it lands on its part, and the answer says what
+is there instead.
+
+### "is under another part of the page"
 
 Something else, such as a cookie banner, covers the part, and the
 answer names it. The agent closes or scrolls past it, then clicks again.
+
+### "takes no click while a dialog of the page is open"
+
+The page put up a dialog that takes every click until it's answered, and
+the answer says which. The agent answers or closes it first.
+
+### "changed as the pointer came"
+
+The page renamed the part as it scrolled or the pointer reached it, as
+"Following" turns into "Unfollow". The answer gives the new name, and the
+agent clicks again if that's the one it wants.
+
+### "had put another part there"
+
+The press was on the part, and the page changed before it ended, so its
+end was kept from what came. The agent reads the page to see what the
+press did.
+
+### "The page heard nothing of the click"
+
+A script of the page or another site's frame took the click first. The
+agent reads the page before it clicks again.
+
+### "is hidden in a component of the page"
+
+The page keeps from every tool which button is there. The agent reaches
+it by the keyboard, or finds another part that does the same.
+
+### "would land on another part"
+
+The part is filled by another part, such as a row by its button. The
+answer gives that one's number, and the agent clicks the one it wants.
+
+### "would land in a frame of another site"
+
+The tool can't tell what such a frame shows. The agent opens the frame's
+address by itself to use it.
+
+### "takes no click where it stands"
+
+The part has no room on the page, or lets clicks through. The agent
+reaches it with `key`, by `Tab` and `Enter`, or finds another part that
+does the same.
+
+### "A dialog of the browser's own is open"
+
+Chrome opened a dialog of its own over the page, such as one asking
+whether to open another program, and it takes every click and key. No
+screenshot shows it. The agent's clicks, typing and Enter still work, made
+from inside the page, and any other key or a hover is refused. The agent
+opens a page to close the dialog.
 
 ## "on this machine or its network"
 

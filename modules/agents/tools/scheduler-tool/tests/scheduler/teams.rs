@@ -129,9 +129,11 @@ fn sent(dir: &Path, state: &Path, flags: &[&str], deadline: Duration) -> Value {
         .stderr(Stdio::null());
     let mut serve = serve.spawn().unwrap();
     let mut input = serve.stdin.take().unwrap();
+    let meta = json!({"link.local/standing": "owner", "link.local/thread": "telegram:42",
+        "link.local/hops": 0});
     let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
         "name": "send", "arguments": {"to": "writer", "message": "Draft the report."},
-        "_meta": {"link.local/standing": "owner", "link.local/thread": "telegram:42", "link.local/hops": 0}}});
+        "_meta": meta}});
     writeln!(input, "{call}").unwrap();
     drop(input);
     let (done, ended) = std::sync::mpsc::channel();
@@ -193,4 +195,93 @@ fn a_send_waits_for_the_teammates_answer_and_carries_it() {
         "{:?}",
         scout.lock().unwrap()
     );
+}
+
+/// What the scout's `send` to the writer says of it, given back long before
+/// the call's wait would end.
+fn told(dir: &Path, state: &Path) -> Value {
+    let answer = sent(dir, state, &[], Duration::from_secs(20));
+    assert_eq!(answer["result"]["isError"], Value::Null, "{answer}");
+    answer["result"]["structuredContent"]["sent"][0]["reply"].clone()
+}
+
+/// A teammate that isn't running: the call says so at once and that the
+/// message waits, rather than waiting in silence. Once the teammate runs,
+/// it has the message, once, and its answer comes back.
+#[test]
+fn a_teammate_that_isnt_running_is_said_at_once() {
+    let dir = dir();
+    let state = dir.join("state");
+    let (own, theirs) = (dir.join("scout.sock"), dir.join("writer.sock"));
+    let keys = dir.join("keys");
+    link_store_contract::testing::bound(&keys, SCOUT);
+    let scout = way_in(&own, &keys, "");
+    let mut run = runner(&dir, &state, &own, &theirs, &keys);
+    let reply = told(&dir, &state);
+    assert_eq!(reply["kind"], "later", "{reply}");
+    let why = reply["why"].as_str().unwrap();
+    for word in ["writer isn't running", "waits", "comes back here"] {
+        assert!(why.contains(word), "{word}: {why}");
+    }
+    assert!(scout.lock().unwrap().is_empty());
+    let writer = way_in(&theirs, &keys, "Drafted: three pages.");
+    link_test_kit::wait::eventually("the answer back", Duration::from_secs(40), || {
+        !scout.lock().unwrap().is_empty()
+    });
+    let _ = run.kill();
+    let _ = run.wait();
+    assert_eq!(writer.lock().unwrap().len(), 1);
+    let scout = scout.lock().unwrap().clone();
+    assert_eq!(scout.len(), 1);
+    assert_eq!(scout[0]["text"], "Drafted: three pages.");
+}
+
+/// A teammate that stops while its answer is waited for: the wait ends
+/// with that.
+#[test]
+fn a_teammate_that_stops_while_waited_for_is_said_at_once() {
+    let dir = dir();
+    let state = dir.join("state");
+    let (own, theirs) = (dir.join("scout.sock"), dir.join("writer.sock"));
+    let keys = dir.join("keys");
+    link_store_contract::testing::bound(&keys, SCOUT);
+    let _scout = way_in(&own, &keys, "");
+    let listener = std::os::unix::net::UnixListener::bind(&theirs).unwrap();
+    // It has the call, and ends.
+    std::thread::spawn(move || drop(listener.accept()));
+    let mut run = runner(&dir, &state, &own, &theirs, &keys);
+    let reply = told(&dir, &state);
+    let _ = run.kill();
+    let _ = run.wait();
+    assert_eq!(reply["kind"], "later", "{reply}");
+    let why = reply["why"].as_str().unwrap();
+    for word in ["writer went away before it answered", "tried again"] {
+        assert!(why.contains(word), "{word}: {why}");
+    }
+}
+
+/// A teammate whose model fails it for now: the wait ends with why, in the
+/// words its bridge gave for a teammate, though it's tried again.
+#[test]
+fn a_teammate_whose_model_fails_it_is_said_at_once() {
+    let dir = dir();
+    let state = dir.join("state");
+    let (own, theirs) = (dir.join("scout.sock"), dir.join("writer.sock"));
+    let keys = dir.join("keys");
+    link_store_contract::testing::bound(&keys, SCOUT);
+    let _scout = way_in(&own, &keys, "");
+    link_agent_contract::testing::stand_in_bridge(
+        &theirs,
+        &keys,
+        |_, _: Value| json!({"error": "its provider is busy", "why": "failed"}),
+    );
+    let mut run = runner(&dir, &state, &own, &theirs, &keys);
+    let reply = told(&dir, &state);
+    let _ = run.kill();
+    let _ = run.wait();
+    assert_eq!(reply["kind"], "later", "{reply}");
+    let why = reply["why"].as_str().unwrap();
+    for word in ["writer", "its provider is busy", "tried again"] {
+        assert!(why.contains(word), "{word}: {why}");
+    }
 }

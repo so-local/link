@@ -6,17 +6,18 @@ use std::sync::Arc;
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::schema::v1::{
-    AgentCapabilities, AvailableCommand, AvailableCommandsUpdate, ContentBlock, ContentChunk,
-    EmbeddedResourceResource, InitializeRequest, InitializeResponse, ListSessionsRequest,
-    ListSessionsResponse, McpCapabilities, McpServer, NewSessionRequest, NewSessionResponse,
-    PromptCapabilities, PromptRequest, PromptResponse, ResumeSessionRequest, ResumeSessionResponse,
-    SessionCapabilities, SessionId, SessionInfo, SessionListCapabilities, SessionNotification,
-    SessionResumeCapabilities, SessionUpdate, StopReason, TextContent,
+    AgentCapabilities, AvailableCommand, AvailableCommandsUpdate, CancelNotification, ContentBlock,
+    ContentChunk, EmbeddedResourceResource, InitializeRequest, InitializeResponse,
+    ListSessionsRequest, ListSessionsResponse, McpCapabilities, McpServer, NewSessionRequest,
+    NewSessionResponse, PromptCapabilities, PromptRequest, PromptResponse, ResumeSessionRequest,
+    ResumeSessionResponse, SessionCapabilities, SessionId, SessionInfo, SessionListCapabilities,
+    SessionNotification, SessionResumeCapabilities, SessionUpdate, StopReason, TextContent,
 };
 use agent_client_protocol::{self as sdk, ConnectionTo, Lines};
 use futures_util::SinkExt;
 use link_connection_contract::acp::Said;
 use link_harness_contract::asp::methods::{Describe, Export, Exported, Import};
+use link_harness_contract::asp::parts::Arriving;
 use link_harness_contract::harness::Model;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::mpsc;
@@ -29,6 +30,9 @@ pub(crate) struct Options {
     /// The window a turn fills, as the agent's spec says, if it says.
     pub window: Option<u32>,
     pub instructions: Option<std::path::PathBuf>,
+    /// The agent's opinions: what's kept of a tool's answer, and how long
+    /// its call may take.
+    pub opinions: link_harness_contract::agent_spec::Spec,
     pub tools_from_env: bool,
     pub commands: Vec<String>,
     pub state: bool,
@@ -42,6 +46,7 @@ impl Options {
             model_facts: None,
             window: None,
             instructions: None,
+            opinions: Default::default(),
             tools_from_env: false,
             commands: Vec::new(),
             state: true,
@@ -151,15 +156,30 @@ pub(crate) fn serve(options: Options) -> anyhow::Result<()> {
                 async |asked: Export, responder, _cx| {
                     responder.respond(Exported {
                         state: super::state::export(&asked.kinds).map_err(invalid)?,
+                        next_cursor: None,
                     })
                 },
                 sdk::on_receive_request!(),
             )
             .on_receive_request(
-                async |asked: Import, responder, _cx| {
-                    responder.respond(super::state::import(asked.state).map_err(invalid)?)
+                {
+                    let mut arriving = Arriving::default();
+                    async move |asked: Import, responder, _cx| {
+                        let state = arriving.take(asked);
+                        responder.respond(super::state::import(state).map_err(invalid)?)
+                    }
                 },
                 sdk::on_receive_request!(),
+            )
+            .on_receive_notification(
+                {
+                    let harness = harness.clone();
+                    async move |stopped: CancelNotification, _cx| {
+                        harness.cancel(&stopped.session_id.0);
+                        Ok(())
+                    }
+                },
+                sdk::on_receive_notification!(),
             )
             .on_receive_request(
                 async move |asked: PromptRequest, responder, cx: ConnectionTo<sdk::Client>| {
@@ -169,6 +189,8 @@ pub(crate) fn serve(options: Options) -> anyhow::Result<()> {
                     let message =
                         message(&asked.prompt, options.media_descriptions).map_err(invalid)?;
                     let (harness, options) = (harness.clone(), options.clone());
+                    // Before the next message is read, a stop among them.
+                    let stop = harness.stoppable(&thread);
                     tokio::spawn(async move {
                         let (pieces, mut received) = mpsc::channel::<String>(64);
                         let session = asked.session_id;
@@ -176,20 +198,31 @@ pub(crate) fn serve(options: Options) -> anyhow::Result<()> {
                             while let Some(piece) = received.recv().await {
                                 let chunk =
                                     ContentChunk::new(ContentBlock::Text(TextContent::new(piece)));
-                                let _ = cx.send_notification(SessionNotification::new(
-                                    session.clone(),
-                                    SessionUpdate::AgentMessageChunk(chunk),
-                                ));
+                                link_format::Reported::reported(
+                                    cx.send_notification(SessionNotification::new(
+                                        session.clone(),
+                                        SessionUpdate::AgentMessageChunk(chunk),
+                                    )),
+                                    "stream the answer to the client",
+                                );
                             }
                         });
                         let turn = harness
-                            .turn(&options, &thread, &message, said, pieces)
+                            .turn(&options, &thread, &message, said, pieces, stop)
                             .await;
                         let _ = streamed.await;
-                        let _ = responder.respond_with_result(match turn {
-                            Ok(()) => Ok(PromptResponse::new(StopReason::EndTurn)),
-                            Err(err) => Err(sdk::Error::internal_error().data(format!("{err:#}"))),
-                        });
+                        link_format::Reported::reported(
+                            responder.respond_with_result(match turn {
+                                Ok(()) => Ok(PromptResponse::new(StopReason::EndTurn)),
+                                Err(err) if err.is::<super::agent::Stopped>() => {
+                                    Ok(PromptResponse::new(StopReason::Cancelled))
+                                }
+                                Err(err) => {
+                                    Err(sdk::Error::internal_error().data(format!("{err:#}")))
+                                }
+                            }),
+                            "answer the client's prompt",
+                        );
                     });
                     Ok(())
                 },

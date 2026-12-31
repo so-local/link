@@ -42,5 +42,6 @@ context = "runtime"
 
 [readers]
 "route::bridge::start" = "The variables a route's bridge is started with: the desktop session's, and its own."
+"route::bridge::run_in_session" = "The variables that reach the user's systemd."
 "route::bridge::spawn" = "The variables a route's bridge is started with where no unit runs it: its own alone."
 "desktop::notify_on" = "The desktop session's variables, given to the notification it shows."

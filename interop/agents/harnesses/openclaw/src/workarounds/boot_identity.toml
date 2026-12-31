@@ -1,0 +1,27 @@
+# OpenClaw's boot identity on a Mac (boot_identity.rs): the one call its
+# preload answers, where the preload sits, and the value Link hands it.
+
+# The call OpenClaw 2026.12.18 makes for its boot identity on a Mac, by
+# absolute path, with no variable to override it. The preload answers
+# exactly this file with exactly these arguments, and nothing else. A
+# new pin rechecks it as Developing's "Move the Pin" says.
+file = "/usr/sbin/sysctl"
+args = ["-n", "kern.bootsessionuuid"]
+
+# The variable the preload reads Link's value from.
+variable = "LNK_OPENCLAW_BOOT_IDENTITY"
+
+# The preload's folder in the adapter's programs, and its file there.
+folder = "boot-identity"
+preload = "preload.cjs"
+# What the preload's text holds in place of the call above, written in
+# as JSON when it's placed.
+placeholder = "/*PIN*/null"
+
+# What the value is derived from: the boot's start, which the sandbox
+# lets a program read, and the words that make it this adapter's own.
+derived_from = "kern.boottime"
+salt = "link-openclaw-boot-identity"
+
+# What OpenClaw says of a lock's holder whose boot it can't tell.
+unknown = "unknown host"

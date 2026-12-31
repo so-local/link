@@ -35,6 +35,7 @@
 #      latest, it's no earlier than this script (MIN_VERSION): otherwise
 #      someone who took over the download page could hand you an old
 #      release Local Link really did sign, one with a known security hole.
+#      For the same reason it's no earlier than the lnk already installed.
 #   4. The lnk it downloaded runs here, and says it's that same version.
 #
 # How it prints
@@ -82,6 +83,7 @@ main() {
     check_version          # check 3
     download_lnk           # check 2, on the file that matters
     try_lnk                # check 4
+    stop_a_removed_install # what one deleted by hand still runs
     put_lnk_in_place
     say_what_next
 }
@@ -131,9 +133,10 @@ choose_build() {
 # must be a folder you can write to. We find out before downloading.
 choose_folder() {
     dir=${LNK_INSTALL_DIR:-$HOME/.lnk/exec/bin}
-    if ! mkdir -p "$dir" 2>/dev/null || [ ! -w "$dir" ]; then
+    made=''
+    if ! made=$(mkdir -p "$dir" 2>&1) || [ ! -w "$dir" ]; then
         fail "Couldn't install lnk in $(shown "$dir")." \
-            "You can't write to $(shown "$dir"), where lnk would install itself and its modules." \
+            "You can't write to $(shown "$dir"), where lnk would install itself and its modules.${made:+ mkdir said: $made}" \
             "Set LNK_INSTALL_DIR to a folder you own, or leave it out for ~/.lnk/exec/bin."
     fi
 }
@@ -175,7 +178,7 @@ check_signature() {
 }
 
 # Check 3: the release is the version you asked for, and the latest is no
-# earlier than this script.
+# earlier than this script or than the lnk already here.
 check_version() {
     step 3 "Checking which version the release is"
     if [ -z "$(fingerprint_in_list VERSION)" ]; then
@@ -190,6 +193,22 @@ check_version() {
     if [ "$version" = latest ] && [ -n "$MIN_VERSION" ] && older "$release" "$MIN_VERSION"; then
         refuse "The latest release is lnk $release, behind this installer's $MIN_VERSION." \
             "A release may be on its way: try again in a few minutes, or set LNK_VERSION."
+    fi
+    if [ "$version" = latest ] && [ -x "$dir/lnk" ]; then
+        if ! installed=$("$dir/lnk" --version 2>"$tmp/installed.txt"); then
+            report "$WARNING" "The lnk in $(shown "$dir") doesn't run, so it will be replaced." \
+                "It said: $(tail -n 1 "$tmp/installed.txt")"
+            echo >&2
+        fi
+        installed=$(echo "$installed" | head -n 1 | cut -d ' ' -f 2)
+        case $installed in
+            [0-9]*.[0-9]*.[0-9]*)
+                if older "$release" "$installed"; then
+                    refuse "The latest release is lnk $release, behind the lnk $installed in $(shown "$dir"), which stays." \
+                        "To go back to it anyway, set LNK_VERSION=$release."
+                fi
+                ;;
+        esac
     fi
 }
 
@@ -222,6 +241,121 @@ try_lnk() {
     if [ "$found" != "$release" ]; then
         refuse "The release is lnk $release, but it holds lnk ${found:-with no version}."
     fi
+}
+
+# Where no lnk is installed, a program still running from $dir may be left
+# from an install whose folder was deleted by hand. It would run on beside
+# the new one, so its services are stopped and removed, then its programs.
+stop_a_removed_install() {
+    for installed in "$dir"/lnk*; do
+        if [ -e "$installed" ]; then return; fi
+    done
+    real=$(CDPATH='' cd -P -- "$dir" && pwd)
+    unstopped=''
+    stop_its_services
+    left=$(removed_programs)
+    if [ -z "$left" ]; then
+        say_unstopped
+        return
+    fi
+    signal_each TERM "$left"
+    waited=0
+    while [ -n "$(removed_programs)" ] && [ "$waited" -lt 5 ]; do
+        sleep 1
+        waited=$((waited + 1))
+    done
+    signal_each KILL "$(removed_programs)"
+    echo "  Stopped the programs a removed install left running."
+    say_unstopped
+}
+
+# A service that didn't stop is worth saying where a program still runs, or
+# the service manager answers and may start it again. With no user systemd
+# its unit was never more than a file.
+say_unstopped() {
+    if [ -z "$unstopped" ]; then return; fi
+    if { [ "$os" = Linux ] && systemctl --user show-environment >"$tmp/answers.txt" 2>&1; } ||
+        [ -n "$(removed_programs)" ]; then
+        report "$WARNING" "Couldn't stop$unstopped, which a removed install left." \
+            "$(tail -n 1 "$tmp/stopped.txt")"
+    fi
+}
+
+# This user's services that start a program in $dir: systemd's units on
+# Linux, launchd's agents on a Mac. Each is stopped, removed and named.
+stop_its_services() {
+    removed=''
+    if [ "$os" = Linux ] && command -v systemctl >/dev/null 2>&1; then
+        for unit in "${XDG_CONFIG_HOME:-$HOME/.config}"/systemd/user/lnk-*; do
+            if [ -f "$unit" ] && grep -qF "$dir/" "$unit"; then
+                remove_service "$(basename "$unit")" "$unit" \
+                    systemctl --user disable --now "$(basename "$unit")"
+            fi
+        done
+        if [ -n "$removed" ] && ! systemctl --user daemon-reload 2>"$tmp/reload.txt"; then
+            report "$WARNING" "systemd didn't reload its services." "$(tail -n 1 "$tmp/reload.txt")"
+        fi
+    elif [ "$os" = Darwin ]; then
+        for plist in "$HOME"/Library/LaunchAgents/link.*.plist; do
+            if [ -f "$plist" ] && grep -qF "$dir/" "$plist"; then
+                remove_service "$(basename "$plist" .plist)" "$plist" \
+                    launchctl bootout "gui/$(id -u)" "$plist"
+            fi
+        done
+    fi
+    if [ -n "$removed" ] && [ -d "$HOME/.lnk/safe/agents" ]; then
+        echo "  Your agents are still here: lnk agent start brings one back."
+    fi
+}
+
+# Stops service $1 with the command after its file $2, then removes the
+# file. One that didn't stop keeps it, so it still has its name.
+remove_service() {
+    service=$1
+    file=$2
+    shift 2
+    if "$@" >"$tmp/stopped.txt" 2>&1; then
+        rm -f "$file"
+        removed=yes
+        echo "  Stopped $service, which a removed install left, and removed it."
+    else
+        unstopped="$unstopped $service"
+    fi
+}
+
+# The IDs of this user's processes left running from $dir. On Linux the
+# system says so itself: the file one runs is in $dir and deleted, which no
+# command line can claim and another install's or a container's isn't. A
+# Mac has no /proc, so there the command starts in $dir.
+removed_programs() {
+    if [ "$os" = Linux ]; then
+        for process in /proc/[0-9]*; do
+            # Another user's, or one that has ended, can't be read.
+            exe=$(readlink "$process/exe" 2>"$tmp/exe.txt") || continue
+            case $exe in
+                "$real"/lnk*" (deleted)") ;;
+                *) continue ;;
+            esac
+            # A container's has the same path in its own mounts: not ours.
+            mounts=$(readlink "$process/ns/mnt" 2>"$tmp/exe.txt") || continue
+            if [ "$mounts" = "$(readlink /proc/self/ns/mnt)" ]; then
+                echo "${process#/proc/}"
+            fi
+        done
+    else
+        ps -ww -u "$(id -u)" -o pid= -o command= | while read -r pid command; do
+            case $command in
+                "$dir"/lnk*) echo "$pid" ;;
+            esac
+        done
+    fi
+}
+
+# Signal $1 to each process of $2. One already gone needs none.
+signal_each() {
+    for pid in $2; do
+        kill -s "$1" "$pid" 2>"$tmp/kill.txt" || :
+    done
 }
 
 # Everything checked: move lnk into place. A move within one folder
@@ -260,11 +394,32 @@ say_what_next() {
     fi
 
     # Modules an earlier install left (lnk-agent and the like) belong to
-    # its release until `lnk upgrade` brings them up to this one.
+    # its release until `lnk upgrade` brings them up to this one. One this
+    # release doesn't list is one Link renamed or removed since, which the
+    # new lnk's history names, or comes from outside Link, with releases of
+    # its own.
     old_modules=''
+    history=''
     for module in "$dir"/lnk-*; do
         [ -f "$module" ] || continue
-        module_version=$("$module" --version 2>/dev/null | head -n 1 | cut -d ' ' -f 2)
+        if [ -z "$(fingerprint_in_list "$(basename "$module")-$build.tar.zst")" ]; then
+            if [ -z "$history" ] && ! history=$("$dir/lnk" --link-history); then
+                report "$WARNING" "lnk didn't say which modules Link no longer has."
+                history=unsaid
+            fi
+            history=$(printf '%s' "$history" | tr -d '[:space:]')
+            # The history names each as "module":"<name>".
+            case $history in
+                *"\"module\":\"$(basename "$module" | cut -c 5-)\""*) ;;
+                *) continue ;;
+            esac
+        fi
+        module_said=''
+        if ! module_said=$("$module" --version 2>&1); then
+            report "$WARNING" "$(basename "$module") didn't answer --version." \
+                "It said: $(printf '%s' "$module_said" | tail -n 3 | tr '\n' ' ')"
+        fi
+        module_version=$(printf '%s\n' "$module_said" | head -n 1 | cut -d ' ' -f 2)
         if [ "$module_version" != "$release" ]; then
             old_modules="$old_modules $(basename "$module")"
         fi
@@ -272,7 +427,7 @@ say_what_next() {
     if [ -n "$old_modules" ]; then
         echo
         echo "  Your modules are another release's:$old_modules."
-        next "lnk upgrade" "bring them, and your files, to lnk $release"
+        next "lnk upgrade $release" "bring them, and your files, to lnk $release"
     else
         next "lnk up" "choose what you want Local Link for"
     fi
@@ -363,19 +518,38 @@ path_line() {
 # --- Helpers -----------------------------------------------------------------
 
 # Downloads one file of the release into $tmp, or says why it couldn't:
-# the release has no such file, or the network didn't answer. curl's
+# the release has no such file, or the network didn't answer. A server may
+# send curl on to another address, over HTTPS alone. curl's
 # status tells them apart: 22 means the server answered "not found", and
 # 37 means a release in a local folder (a file:// URL) has no such file.
 download() {
     status=0
-    curl -fsSL --retry 3 "$url/$1" -o "$tmp/$1" 2>"$tmp/curl.txt" || status=$?
+    case "$url" in
+        github://*)
+            command -v gh >/dev/null 2>&1 || fail "Reading this release needs the GitHub command line." "Install gh and sign in with gh auth login."
+            github_location=${url#github://}
+            case "$github_location" in
+                */latest/download)
+                    github_repository=${github_location%/latest/download}
+                    gh release download --repo "$github_repository" --pattern "$1" --output "$tmp/$1" 2>"$tmp/download.txt" || status=$?
+                    ;;
+                */download/v*)
+                    github_repository=${github_location%%/download/*}
+                    github_tag=${github_location#*/download/}
+                    gh release download "$github_tag" --repo "$github_repository" --pattern "$1" --output "$tmp/$1" 2>"$tmp/download.txt" || status=$?
+                    ;;
+                *) fail "This isn't a GitHub release location: $url." ;;
+            esac
+            ;;
+        *) curl -fsSL --proto-redir '=https' --retry 3 "$url/$1" -o "$tmp/$1" 2>"$tmp/download.txt" || status=$? ;;
+    esac
     if [ "$status" = 0 ]; then
         return
     fi
-    why=$(tail -n 1 "$tmp/curl.txt")
+    why=$(tail -n 1 "$tmp/download.txt")
     if [ "$status" != 22 ] && [ "$status" != 37 ]; then
         fail "Couldn't download $1 from $url." \
-            "$why (curl exit $status)" \
+            "$why (download exit $status)" \
             "Check your connection and try again."
     fi
     if [ "$1" = SHA256SUMS.sig ]; then

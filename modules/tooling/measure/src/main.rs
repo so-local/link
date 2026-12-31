@@ -75,7 +75,11 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
                     true => vec![],
                     false => vec![settings::path().map_err(settings::unusable)?],
                 }),
+                coordination: Vec::new(),
+                needs: Vec::new(),
                 credentials,
+                outside: false,
+                in_use: false,
             }],
             stops: "Measuring (lnk measure) stops.".into(),
             stays: String::new(),
@@ -168,7 +172,8 @@ fn start(quiet: bool) -> Result<Done, Report> {
 fn stop() -> anyhow::Result<()> {
     stop_old()?;
     let (label, unit) = names();
-    service::stop(&label, &unit)
+    service::stop(&label, &unit)?;
+    watch::end()
 }
 
 /// This home's watcher's launchd label and systemd unit.

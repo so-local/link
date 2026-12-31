@@ -74,12 +74,12 @@ impl World {
     }
 
     fn compose(&self, config: &Config) -> Prompt {
-        self.compose_in(config, false)
+        self.compose_in(config, false, true)
     }
 
     /// As [`World::compose`], in a conversation another's than the owner's
-    /// when `others`.
-    fn compose_in(&self, config: &Config, others: bool) -> Prompt {
+    /// when `others`, of an agent with Notepad when `notepad`.
+    fn compose_in(&self, config: &Config, others: bool, notepad: bool) -> Prompt {
         prompt::compose(
             &self.store,
             &self.agent,
@@ -93,6 +93,7 @@ impl World {
                 }),
                 tools: &[("memory".into(), "Tool instructions.".into())],
                 others,
+                notepad,
             },
         )
         .unwrap()
@@ -141,7 +142,7 @@ fn a_markdown_file_is_the_whole_prompt_and_is_read_again() {
 fn only_the_owners_conversations_are_given_the_notes() {
     let world = World::new();
     let config = world.config("link");
-    let owners = world.compose_in(&config, false);
+    let owners = world.compose_in(&config, false, true);
     assert!(
         owners
             .system
@@ -150,12 +151,12 @@ fn only_the_owners_conversations_are_given_the_notes() {
         "{}",
         owners.system
     );
-    let others = world.compose_in(&config, true);
+    let others = world.compose_in(&config, true, true);
     assert!(!others.system.contains("A note."), "{}", others.system);
     assert!(!others.system.contains("# Your notes"));
     for (thread, owners) in [
         ("telegram:42", true),
-        ("link:main", true),
+        ("chat:mainmainmain", true),
         ("webhook:deploys", false),
         ("task-0a1b2c3d4e5f", false),
         ("agent-0a1b2c3d4e5f", false),
@@ -167,6 +168,28 @@ fn only_the_owners_conversations_are_given_the_notes() {
             "{thread}"
         );
     }
+}
+
+/// An agent switched here from another harness knows what it remembered
+/// there, with Notepad or without; its own notes only with it.
+#[test]
+fn what_another_harness_remembered_needs_no_notepad() {
+    let world = World::new();
+    let config = world.config("link");
+    let notes = world.root.join("files/memory/notes.md");
+    let remembered = "## From hermes (memories/MEMORY.md)\n\nThe cat is Miso.";
+    link_harness_contract::harness::identity::write_block(&notes, Some(remembered), None).unwrap();
+    let system = |others, notepad| world.compose_in(&config, others, notepad).system;
+    let without = system(false, false);
+    assert!(
+        without.contains("# Your memory from other harnesses")
+            && without.contains("> The cat is Miso."),
+        "{without}"
+    );
+    assert!(!without.contains("A note."), "{without}");
+    let with = system(false, true);
+    assert!(with.contains("Miso") && with.contains("A note."), "{with}");
+    assert!(!system(true, false).contains("Miso"));
 }
 
 #[test]
@@ -196,11 +219,7 @@ fn source_none_has_no_prompt_and_link_restores_the_assembly() {
     assert!(empty.swap("Extra text.".into()).is_none());
     assert!(prompt::now(&config, &Thread::new("telegram:42").unwrap(), None, 0).is_none());
     let assembled = world.compose(&world.config("link"));
-    assert!(
-        assembled
-            .system
-            .starts_with(link_agent_spec::LINK_BASE.trim())
-    );
+    assert!(assembled.system.starts_with("Primary model instructions."));
     assert!(assembled.system.contains("Primary model instructions."));
     assert!(assembled.system.contains("Tool instructions."));
     // Link's spec reads no repository's instructions until it's asked to.

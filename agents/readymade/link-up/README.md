@@ -15,8 +15,7 @@ does.
 
 ## What Link Up Comes With
 
-Link Up runs on Link Harness and stays awake. Its model is Link's
-default, `claude-haiku-5-5` on Anthropic, the current Haiku.
+Link Up runs on Link Harness and stays awake. It recommends a low intelligence model. You choose the model service at its first start.
 
 - **Tools:** Link MCP, which reads Local Link's offline manual, and file and scheduler, so you can try both.
 - **Skills:** `what-can-you-do`, which answers from its tools and the manual, `choose-an-agent`, which recommends the readymade agent for the job you want done, `map-my-install`, which maps where Local Link keeps things and your secrets from what `lnk loc list` prints on your computer, `make-a-helper`, which brings in a helper agent for a hobby or a job, and `share-an-agent`, which makes an agent into one file for a friend with its private lines taken out.

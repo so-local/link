@@ -18,6 +18,13 @@ The contract's source is
 [A sandbox's specification](../../../../../../../docs/config/specs/sandbox.md), `link_sandbox_client::Spec`, is the type a module keeps
 one as; what it opens is the sandbox module's to say, by running it.
 
+### `lnk sandbox describe`
+
+Reads `{"dir", "specs"}` (`link_sandbox_contract::opens::Asked`), each
+specification's text by name, on stdin, and prints what each opens on
+this machine by the same names, as lines to show and as grants to
+compare. It runs and remembers nothing.
+
 ## `lnk sandbox wrap`
 
 Reads `{"confinement", "argv"}`, or `{"unwalled", "argv"}`
@@ -55,8 +62,8 @@ unwalled, and [`lnk agent harness run`](../../../../../../../../../agents/agent/
 ## A confinement
 
 `link_sandbox_client::Confinement`, made from a specification by
-`Confinement::of`: `{"name", "write", "write_dot_files"?, "read",
-"read_home"?, "hide"?, "tmp_prefix"?, "terminal"?, "commands",
+`Confinement::of`: `{"name", "write", "write_dot_files"?, "keep"?,
+"read", "read_home"?, "hide"?, "tmp_prefix"?, "terminal"?, "commands",
 "developer_tools"?, "net"}`, `commands` `"any"` or `{"only":
 [<path>]}`.
 
@@ -71,6 +78,11 @@ them.
 At the top of each of `write`, a project's dot files that run outside
 (`.git`, `.envrc`, `.vscode`, `.idea`) are read only, but in those
 `write_dot_files` names.
+
+### Folders kept read only
+
+`keep` names folders in those of `write` that are read only, but for what
+`write` names in them.
 
 ### Its `net`
 
@@ -171,7 +183,7 @@ With `pointed`, the environment points it at the proxy
 
 ### What it refuses
 
-An `upstream` but `direct` is refused, and [`lnk sandbox check --policy`](../../../../../../../docs/tooling/sandbox/guide.md#sandbox-guide)
+An `upstream` but `direct` is refused, and [`lnk sandbox check --policy`](../../../../../../../docs/tooling/sandbox/README.md#sandbox)
 refuses it, having no wall to check.
 
 ## A blank proxy
@@ -217,7 +229,7 @@ and exits with its code.
 
 ### `--spec` and `--with-fd`
 
-[`lnk sandbox run --spec <file> --yes --with-fd <N> -- <argv>`](../../../../../../../docs/tooling/sandbox/guide.md#sandbox-guide) runs
+[`lnk sandbox run --spec <file> --yes --with-fd <N> -- <argv>`](../../../../../../../docs/tooling/sandbox/README.md#sandbox) runs
 `argv` in the specification's sandbox as `run` does, first reading
 `link_sandbox_client::RunWith` as JSON from descriptor `N` to its end:
 `{"env", "secrets": [{"secret", "url", "placeholder", "git"?}],
@@ -228,6 +240,8 @@ and exits with its code.
 Variables the program gets: none `run` keeps or sets, nor `LD_`, `DYLD_`
 or `_PROXY` ones. Its program and file and network grants still
 determine what code it explicitly asks to run can do.
+A variable Link's own programs outside the sandbox read too, such as
+`XDG_RUNTIME_DIR`, reaches the program alone.
 
 ### Refused in `env`
 
@@ -246,9 +260,10 @@ holds `secret_url`, the one `placeholder` names that placeholder.
 ### `git`
 
 With `git`, for a secret in a header, git's own configuration is in the
-variables too: `GIT_CONFIG_COUNT` with `url.<secret_url>/.insteadOf
-https://<host>/` and `http.<secret_url>/.extraHeader` holding the header
-with the placeholder, refused beside a `GIT_CONFIG_` variable of the
+variables too (`link_secret_contract::route::git_variables`, an agent's run
+the same): `GIT_CONFIG_COUNT` with `url.<secret_url>/.insteadOf
+https://<host>/` and `http.<secret_url>/.extraHeader`, empty first to drop
+one a checkout kept, then holding the header with the placeholder, refused beside a `GIT_CONFIG_` variable of the
 caller's.
 
 ### `serve` and `write`
@@ -292,9 +307,9 @@ which takes no stop from outside its namespace but SIGKILL. Every
 process in front of a sandbox (the placeholder stage, `lnk sandbox run`,
 the proxy and the box worker) is its child's subreaper, so what
 bubblewrap leaves becomes its child, killed and reaped once bubblewrap
-ends. A program the sandbox started to outlive it, such as a shared
-tool's server, goes on. The proxy, which runs for days, also reaps each
-child left a zombie (ended, unreaped) for a second while its program
+ends. A program Link started to outlive the run, such as a shared tool's
+server, [goes on](../../../../../../../../../../packages/service/docs/more/libraries/runtime/services.md#what-outlives-a-run). The proxy also reaps
+each child left a zombie (ended, unreaped) for a second while its program
 runs, since nothing else waits for one.
 
 ## Other commands
@@ -327,9 +342,8 @@ the next proxy startup remove stale files, while observation stays read-only.
 
 Its model route's (`lnk-model bridge`),
 `link_measure_contract::client::Tokens`, `{"requests", "unmetered",
-"input", "output", "cached", "written"}`: the requests for a model's
-answer it carried that were answered, and of them those whose answer
-gave no usage.
+"input", "output", "cached", "written"}`: the requests a model
+ran that it carried, and of them those whose usage never came whole.
 
 ### The tokens
 
@@ -346,7 +360,7 @@ measurements. These status and callback commands retain their own response shape
 
 `{"stopped", "sandboxes": [{"sandbox", "state", "paused"}]}`: whether
 every wire is stopped, and each sandbox (`<agent>-<harness>`, a box
-user's name, `run-<pid>`) this machine knows, `running` while its proxy
+user's name, `run-<pid>-<word>`) this machine knows, `running` while its proxy
 runs or `ended` once only its log is left, with why its wire is paused
 when it is. `--paused` keeps only those paused.
 
@@ -360,7 +374,7 @@ directory. This observation never replaces the proxy's enforcement checks.
 
 ### `lnk sandbox on-stop <name> [-- <args>]`
 
-Hidden: `lnk <args>` runs when [`lnk sandbox stop`](../../../../../../../docs/tooling/sandbox/guide.md#stop-a-sandbox) closes the wires, for
+Hidden: `lnk <args>` runs when [`lnk sandbox stop`](../../../../../../../docs/tooling/sandbox/README.md#stop-a-sandbox) closes the wires, for
 `<name>`, kept in `~/.lnk/safe/sandboxes/on-stop/<name>.json`; with no args,
 nothing does anymore. Never [`lnk sandbox`](../../../../../../../docs/tooling/sandbox/README.md#sandbox) itself.
 
@@ -381,15 +395,22 @@ apt if it's missing).
 ### Who reads it
 
 `lnk agent start`, [`lnk agent harness check`](../../../../../../../../../agents/agent/docs/agents/harnesses/use/harness/README.md#inspect-the-sandbox), and [`lnk agent move`](../../../../../../../../../agents/agent/docs/agents/move/README.md#move-your-agent-to-the-cloud) and
-[`lnk agent create --on`](../../../../../../../../../agents/agent/docs/agents/start/create.md#create-on-a-hosting-account) readying a box with `--yes`, through [`lnk box run`](../../../../../../../../../compute/box/docs/services/boxes/ssh.md#run-lnk-on-a-box).
+[`lnk agent create --on`](../../../../../../../../../agents/agent/docs/agents/start/create.md#name-your-agent) readying a box with `--yes`, through [`lnk box run`](../../../../../../../../../compute/box/docs/services/boxes/ssh.md#run-lnk-on-a-box).
 
 ### `lnk sandbox tool list --json`
 
 One JSON object per tool that runs outside: `{"name", "argv", "ask",
-"allow"}` (`ask`: `all` or `none`; `allow`: the calls that don't ask). A
-proxied confinement's proxy's `tools` names some of them; its program
+"allow", "ask_if", "shared", "env", "addresses", "current"}` (`ask`:
+`all` or `none`; `allow`: the calls that don't ask; `env`: the names given
+with `--env`; `addresses`: where each address among them points;
+`current`: whether its `PATH`, `HOME` and the like are as they are here).
+
+### Who Reads the Tool List
+
+A proxied confinement's proxy's `tools` names some of them; its program
 finds each at `$LNK_TOOL_<NAME>`. Read by [`lnk agent permission add --tools.names`](../../../../../../../../../agents/agent/docs/tooling/sandbox/permissions/README.md#choose-what-your-agent-can-reach), and
-`lnk agent start` (a tool removed since is left out).
+`lnk agent start`, which leaves out a tool removed since and defines
+again only one that differs.
 
 ### `lnk sandbox check --policy`
 

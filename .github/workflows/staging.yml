@@ -1,0 +1,80 @@
+# A deliberately updated staging branch builds one installable candidate.
+# Every candidate is immutable, signed separately from production, and
+# published as a prerelease that never changes the stable latest release.
+name: staging
+
+on:
+  push:
+    branches: [staging]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: staging-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Only from a staging branch
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          case $REF in
+            refs/heads/staging) echo "building staging from $REF" ;;
+            *) echo "a staging build comes only from staging, not $REF" >&2; exit 1 ;;
+          esac
+
+  bundle:
+    needs: check
+    uses: ./.github/workflows/bundle.yml
+    secrets: inherit
+    with:
+      bundle: staging
+      signer: staging
+      targets: aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+      releases: ${{ github.event.repository.private && format('github://{0}', github.repository) || format('https://github.com/{0}/releases', github.repository) }}
+
+  publish:
+    needs: bundle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bundle
+          path: bundle
+      - name: Publish an opt-in staging build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          set -- bundle/download/v*
+          if [ "$#" -ne 1 ] || [ ! -d "$1" ]; then
+            echo "the bundle must hold exactly one release" >&2
+            exit 1
+          fi
+          dist=$1
+          version=$(cat "$dist/VERSION")
+          case $version in
+            *-staging.*) ;;
+            *) echo "the bundle isn't a staging version: $version" >&2; exit 1 ;;
+          esac
+          {
+            echo "**This is a staging build, for testing.** For the released version, see [link-releases](https://github.com/so-local/link-releases/releases/latest)."
+            echo
+            echo "Install this build: \`curl -fsSL https://github.com/$REPOSITORY/releases/download/v$version/install.sh | sh\`. Built from https://github.com/$REPOSITORY/commit/$COMMIT. Production installs and updates are unchanged."
+          } > "$RUNNER_TEMP/notes.md"
+          gh release create "v$version" -R "$REPOSITORY" \
+            --target "$COMMIT" --prerelease --latest=false \
+            --title "Staging: lnk $version" \
+            --notes-file "$RUNNER_TEMP/notes.md" --generate-notes \
+            "$dist"/*

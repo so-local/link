@@ -17,13 +17,13 @@ With the API key already in its variable, such as `ANTHROPIC_API_KEY`
 in the environment you start it from, it asks for nothing.
 
 ```sh
-lnk agent start --model.default claude-sonnet-5-5
+lnk agent start --model.default anthropic/claude-sonnet-5-6
 ```
 
 ### Its default model
 
 With an API key and no `--model.default`, every harness gets its
-provider's default model, named on the pages for
+provider's default model, the provider's [role](../ids.md#roles), named on the pages for
 [Anthropic](anthropic.md), [OpenAI](openai.md), and
 [OpenRouter](openrouter.md). Each costs $0.10 a million tokens in and
 $0.50 out. A model whose price jumps past a prompt of so many tokens
@@ -56,6 +56,55 @@ provides, such as `link`. A model named by one goes to its module's
 provider, and with no installed module providing it, Link refuses it,
 saying no installed module provides link models. It never sends such a
 model to OpenRouter.
+
+### Register a Provider
+
+Add the provider's name to
+[`providers.toml`](../../../../contract/src/models/providers.toml), then
+implement [`model.providers`](../../../../contract/src/models/providers.rs)
+in a module. Return the title, HTTPS address, supported API, and
+credential prefix. The declaration types and validator
+define the accepted fields and values.
+
+## The Stand-In
+
+**The stand-in answers a hosted provider's models on your computer, with
+no key, no network and nothing spent.** Use it to run an agent through a
+whole task, a test or a demonstration without paying a provider.
+
+```sh
+lnk model provider set anthropic --kind stand-in
+lnk model provider set anthropic --kind hosted
+```
+
+### What It Answers
+
+Every model the provider names answers from the stand-in, whatever its
+ID, so an agent keeps `anthropic/claude-haiku-5-5` and needs no key. The
+stand-in answers "Reply with exactly ready" with `ready`, repeats a word
+it was told to remember, and answers anything else with `ok`. Its
+behavior is the
+[Model Stand-In](../../../../../../../packages/model-stand-in/docs/more/libraries/runtime/model-stand-in.md)
+package's.
+
+### What It Hears
+
+**The stand-in hears five cues, each at the start of a line of the
+owner's message, and nothing else.** A line `stand-in-call <tool> <JSON
+arguments>` calls the tool. A line `stand-in-results` has it say what
+those calls returned. A line `stand-in-holds <text>` has it say whether
+its instructions hold the text. A line `stand-in-slow <seconds>` has it
+begin its answer, then finish it that many seconds later. A line
+`stand-in-status <code> <message>` has it fail with that HTTP status.
+Any other line is only words.
+
+### Where It Works
+
+The stand-in answers the model route, so it works for every harness whose
+calls go through Local Link's proxy, and for `lnk model chat`. An agent's
+key is the stand-in's placeholder, which never leaves your computer.
+`lnk model provider set anthropic --kind hosted` sends the provider's
+models back to the provider, with your key.
 
 ## Keep the Key Outside the Harness
 
@@ -104,8 +153,8 @@ models OpenRouter lists. A model newer than your Link, or a figure
 that's wrong, is yours to add or correct, and yours wins field by field.
 
 ```sh
-lnk model show claude-sonnet-5-5
-lnk model show claude-sonnet-5-5 --json
+lnk model show claude-sonnet-5-6
+lnk model show claude-sonnet-5-6 --json
 ```
 
 ### Your own figures
@@ -124,7 +173,7 @@ price = { input = 0.2, output = 0.6 }
 above = [{ tokens = 32000, price = { input = 0.4, output = 1.2 } }]
 cache = [{ lasts = "5m", write = 1.25 }, { lasts = "1h", write = 2.0 }]
 
-[model."claude-sonnet-5-5"]
+[model."claude-sonnet-5-6"]
 window = 500000
 ```
 
@@ -132,10 +181,17 @@ window = 500000
 
 `window` is the model's whole window in tokens, the answer included, and
 `answer` the longest answer it writes. `thinking` is `adaptive`,
-`budget`, `effort` or `no`. `price` is in dollars a million tokens,
-cached too if it has one, and `above` is its price past a prompt of so
-many tokens. `cache` lists its provider's cache, the unasked one first.
-The `claude-sonnet-5-5` table corrects one of Link's figures and keeps
+`budget`, `effort` or `no`. `price` is in dollars a million tokens:
+`input` for the prompt past its cache, `output` for the answer, and
+`cached` and `thinking` where the provider prices its cache's reads or
+the answer's thinking apart, each left out costing as `input` and
+`output`.
+
+#### Long prompts and one corrected figure
+
+`above` is its price past a prompt of so many tokens. `cache`
+lists its provider's cache, the unasked one first. The
+`claude-sonnet-5-6` table corrects one of Link's figures and keeps
 the rest.
 
 ### Its provider's cache
@@ -154,11 +210,18 @@ one is in Link Harness's
 
 ### How a model is found
 
-A model is found by its own name, with a router's prefix such as
-`anthropic/claude-sonnet-5.5`, with a dated snapshot's suffix, or with
+A model is found by its own name, with its maker's or a router's prefix
+such as `openrouter/anthropic/claude-sonnet-5.6`, with a dated snapshot's suffix, or with
 `.` for `-`. Every harness is handed the facts of its agent's model.
 Why they're data and where they come from is in
 [Decisions](../more/decisions.md#where-do-a-models-figures-come-from).
+
+## Contribute Here
+
+Support another model router through the
+[provider declaration interface](#register-a-provider). A router
+speaking an existing API can reuse the model routes. A new API needs
+support in the model bridge and its shared routing contract.
 
 <!-- docs-tree:start -->
 

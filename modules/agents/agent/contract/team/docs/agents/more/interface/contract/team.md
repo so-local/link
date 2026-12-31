@@ -112,9 +112,9 @@ A team whose folder an account hosting agents keeps has one folder, on
 that account. A member running on your machine reaches it through its
 own files bridge at each call, never through `[files] shared` there.
 
-### IAM group
+### Membership
 
-A team is an IAM group: its roster supplies each member the
+A team's roster supplies each member the
 `team-<id>` role, granting `team.read`, `team.member` and messaging of
 its members. These grants combine with the principal's own policy.
 Folder access uses separate read/write grants, checked against current
@@ -133,7 +133,7 @@ unique name in the team (`link_connection_contract::addressing`).
 ### Through the owner's team chat
 
 It goes through the owner's own team chat (`lnk agent chat send --team <team>
---member <member> --message -`), in the team's conversation, and its
+--member <member>`, the message on its input), in the team's conversation, and its
 answer comes back on the chat, `@<team>/<member>: ` before it.
 
 ### What's refused
@@ -173,8 +173,8 @@ document; observed placement does not replace the desired roster.
 
 ### A member moved alone
 
-The file, the shared folder and the conversation's relay stay where the
-team is kept when one member moves. `link_agent_team::moving::check`
+The file, the shared folder and the conversation stay where the team is
+kept when one member moves. `link_agent_team::moving::check`
 decides, from the current roster, whether a destination keeps the
 member's ID, its place as lead, the folder and the conversation. It
 returns the member's role and folder grant derived again, or a refusal
@@ -184,9 +184,9 @@ naming the whole team's move.
 
 The ways back from a destination are a `Paths` seam. `Direct` reaches
 a team only where it's kept, as for a team kept on a machine. [`Ways`
-reaches a cloud's team from a machine](../../../../../../../docs/agents/team/move.md#one-member-alone),
-its folder where the cloud names a folder service and its conversation
-where it serves a team relay.
+reaches a cloud's team's folder from a machine](../../../../../../../docs/agents/team/move.md#what-reaches-a-team)
+where the cloud names a folder service. No way reaches a team's
+conversation away from where it's kept, so only a move there keeps it.
 
 ## Another account's agent
 
@@ -215,7 +215,7 @@ member = ["service:k3m4n5p6q7r8"]
 ### `[access] member`
 
 It holds `service:<agent id>`, the service each such agent acts as,
-[IAM's one list of who outside may be on it](../../../../../../identity/docs/config/specs/access.md).
+[the access list of outside members](../../../../../../identity/docs/config/specs/access.md).
 
 ### Its `[member.<name>]`
 

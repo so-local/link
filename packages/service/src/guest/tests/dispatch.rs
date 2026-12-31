@@ -118,7 +118,8 @@ fn run(role: &str, mode: &str) {
     let marker = home.join("untrusted-service.toml");
     std::fs::write(&marker, "version = 999\nmode = \"unknown\"\n").unwrap();
     std::fs::set_permissions(&marker, std::fs::Permissions::from_mode(0o666)).unwrap();
-    let mut command = link_test_kit::env::command(std::env::current_exe().unwrap(), &home);
+    let mut command =
+        link_test_kit::env::command(link_secretive::process::program().unwrap(), &home);
     command
         .args([
             "--exact",

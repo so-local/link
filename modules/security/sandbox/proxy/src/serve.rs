@@ -8,13 +8,11 @@ use crate::dial::dial;
 use crate::filter::Filter;
 use crate::http::{
     Browser, HEAD_TIMEOUT, RequestHead, from_a_browser, host_port, one_request, proxy_authorized,
-    read_head, refusal, reply, too_many, unauthorized,
+    read_head, refuse, reply, too_many, unauthorized,
 };
 use crate::routes::{Client, behind_secret, logged};
-use link_sandbox_route::io::Activity;
-use link_sandbox_route::io::IDLE;
-use link_sandbox_route::io::joined_until_idle;
-use link_sandbox_route::io::until_idle;
+use link_sandbox_route::io::idle;
+use link_sandbox_route::io::until_quiet;
 
 /// `call`, ended if every wire is stopped while it runs.
 pub async fn watched<F>(wire: Option<&'static crate::wire::Wire>, call: F) -> anyhow::Result<()>
@@ -27,7 +25,10 @@ where
     tokio::select! {
         biased;
         result = call => result,
-        () = wire.until_stopped() => bail!("refused: the wire was stopped or paused"),
+        () = wire.until_stopped() => Err(anyhow::Error::new(crate::wire::Ending(
+            "the wire was stopped or paused".into()
+        ))
+        .context("refused")),
     }
 }
 
@@ -43,6 +44,23 @@ where
     let result = watched(rules.wire, serve(client, rules, &mut call)).await;
     call.end(&result);
     result
+}
+
+/// One connection served as [`proxy`] serves it, for a listener that
+/// awaits nobody's result. Its end is in its wire's log, with why in Link's
+/// own words, at the level that log keeps for every call; with no wire, a
+/// failure is said on stderr in those words alone, since the error's own
+/// may carry the request's text ([`crate::wire::said`]).
+pub async fn served<S>(client: S, rules: Filter)
+where
+    S: Client + 'static,
+{
+    let logged = rules.wire.is_some();
+    if let Err(err) = proxy(client, rules).await
+        && !logged
+    {
+        link_format::aside_failed("serve a proxy connection", &crate::wire::said(&err));
+    }
 }
 
 /// `head` and `target` in origin-form, when `target` asks for Link's
@@ -197,7 +215,7 @@ where
             Ok(upstream) => upstream,
             Err(err) => {
                 call.metadata = err.is::<crate::wire::Metadata>();
-                reply(&mut client, refusal(&err)).await;
+                refuse(&mut client, &err).await;
                 return Err(err);
             }
         };
@@ -219,7 +237,7 @@ where
         };
         call.allowed();
         upstream.write_all(&rest).await?;
-        joined_until_idle(client, upstream, IDLE).await?;
+        crate::quietest::joined(client, upstream, rules.quiet.unwrap_or_else(idle)).await?;
         return Ok(());
     }
     // Its routes, those that need it behind the proxy's URL secret: on
@@ -291,7 +309,7 @@ where
         Ok(upstream) => upstream,
         Err(err) => {
             call.metadata = err.is::<crate::wire::Metadata>();
-            reply(&mut client, refusal(&err)).await;
+            refuse(&mut client, &err).await;
             return Err(err);
         }
     };
@@ -303,7 +321,7 @@ where
     let early = rest.len().min(length as usize);
     let (mut from_client, mut to_client) = tokio::io::split(client);
     let (mut from_upstream, mut to_upstream) = tokio::io::split(upstream);
-    let activity = Activity::new();
+    let activity = crate::quietest::tunnel();
     let relayed = async {
         let mut to_upstream = activity.watch(&mut to_upstream);
         to_upstream.write_all(head.as_bytes()).await?;
@@ -322,7 +340,7 @@ where
         answered?;
         Ok(())
     };
-    until_idle(&activity, relayed).await?;
+    until_quiet(&activity, rules.quiet.unwrap_or_else(idle), relayed).await?;
     to_client.shutdown().await?;
     Ok(())
 }

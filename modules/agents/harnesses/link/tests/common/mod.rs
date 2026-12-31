@@ -2,15 +2,17 @@
 //! (`lnk-sandbox` from the core, `LNK_CORE` for another place, and
 //! `lnk-memory-tool`, `lnk-run-tool` and `lnk-file-tool` from the
 //! workspace's `tools/`, `LINK_TOOLS`), each built there once, as Link
-//! harness runs them and links none; a fake model; and a conversation's
-//! events.
+//! harness runs them and links none; the model stand-in, answering as
+//! its script says; and a conversation's events.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::{Json, Router, extract::State, routing::post};
+use axum::{Json, Router, routing::post};
 use futures_util::StreamExt;
+use link_model_stand_in::{Listening, StandIn};
+pub use link_model_stand_in::{Script, ScriptHeld, Usage};
 use serde_json::{Value, json};
 
 /// `program` in the folder beside this one named `folder`, or at
@@ -45,6 +47,12 @@ pub fn file_driver() -> PathBuf {
 #[cfg(target_os = "linux")]
 pub fn memory() -> PathBuf {
     beside("LINK_TOOLS", "modules/agents/tools", "lnk-memory-tool")
+}
+
+/// `lnk-notepad-tool`, from `link-tools`.
+#[cfg(target_os = "linux")]
+pub fn notepad() -> PathBuf {
+    beside("LINK_TOOLS", "modules/agents/tools", "lnk-notepad-tool")
 }
 
 /// `lnk-run-tool`, from `link-tools`.
@@ -111,9 +119,6 @@ pub fn never_compacting() -> (link_agent_spec::Spec, Vec<String>) {
     (spec, defaults)
 }
 
-/// What a fake model was asked: each request's body, in order.
-pub type Asked = Arc<Mutex<Vec<Value>>>;
-
 /// Serves `app` on a random port of 127.0.0.1: the port.
 pub async fn serve(app: Router) -> u16 {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -122,40 +127,101 @@ pub async fn serve(app: Router) -> u16 {
     port
 }
 
-/// A model speaking OpenAI's chat completions, streamed, on a port of its
-/// own: it keeps each request, and answers with the events `answer` makes
-/// of it and of how many it has been asked (this one too), then `[DONE]`.
-pub async fn fake_model<F>(answer: F) -> (u16, Asked)
-where
-    F: Fn(&Value, usize) -> Vec<Value> + Clone + Send + Sync + 'static,
-{
-    fake_model_with(Router::new(), Duration::ZERO, answer).await
-}
-
-/// How a stand-in holds what it's asked, such as a fake model each answer
-/// after its first piece.
-#[derive(Clone)]
-pub enum Hold {
-    /// For a while.
-    For(Duration),
-    /// Until the test lets it go: the `n`th held once `n` are let go
-    /// ([`LetGo`]). A test that orders a step on it waits for what it
-    /// let go, never for a pause.
-    Until(tokio::sync::watch::Receiver<usize>),
-}
-
-impl Hold {
-    /// Waits as it says for what's held `n`th: a pause, or until `n`
-    /// are let go (or its test is gone).
-    #[expect(clippy::disallowed_methods, reason = "a stand-in taking its time")]
-    pub async fn wait(&self, n: usize) {
-        match self {
-            Self::For(pause) => tokio::time::sleep(*pause).await,
-            Self::Until(let_go) => {
-                let _ = let_go.clone().wait_for(|&up_to| up_to >= n).await;
+/// A Notepad speaking MCP over HTTP, its one tool `remember`, answering
+/// every call "Kept.": its address, as the `notepad` server's, for a
+/// harness that gives the agent's notes only while it offers Notepad.
+pub async fn fake_notepad() -> String {
+    let app = Router::new().route(
+        "/_link/mcp/notepad-main",
+        post(|Json(message): Json<Value>| async move {
+            use axum::response::IntoResponse;
+            let method = message["method"].as_str().unwrap_or_default();
+            if message.get("id").is_none() {
+                return axum::http::StatusCode::ACCEPTED.into_response();
             }
-        }
+            let result = match method {
+                "initialize" => json!({"protocolVersion": "2025-06-18",
+                    "capabilities": {"tools": {}}, "serverInfo": {"name": "fake", "version": "1"}}),
+                "tools/list" => json!({"tools": [{"name": "remember",
+                    "description": "Note something for yourself.",
+                    "inputSchema": {"type": "object", "properties": {"note": {"type": "string"}}}}]}),
+                "tools/call" => json!({"content": [{"type": "text", "text": "Kept."}]}),
+                _ => json!({}),
+            };
+            let answer = Json(json!({"jsonrpc": "2.0", "id": message["id"], "result": result}));
+            ([("mcp-session-id", "notepad")], answer).into_response()
+        }),
+    );
+    let port = serve(app).await;
+    format!("http://127.0.0.1:{port}/_link/mcp/notepad-main")
+}
+
+/// The model: the stand-in, answering as its script says on a port of
+/// its own while this lives, keeping each request.
+pub struct Model {
+    pub stand_in: StandIn,
+    listening: Listening,
+}
+
+impl Model {
+    /// Its port, on 127.0.0.1.
+    pub fn port(&self) -> u16 {
+        self.listening.port()
     }
+
+    /// Its address, a model's base URL.
+    pub fn url(&self) -> String {
+        self.listening.url()
+    }
+
+    /// The bodies of the answers it was asked for, oldest first.
+    pub fn asked(&self) -> Vec<Value> {
+        (self.stand_in.inferences().into_iter())
+            .map(|asked| asked.body)
+            .collect()
+    }
+}
+
+/// The model saying `words` to every turn, in one piece.
+pub fn saying(words: &str) -> Model {
+    model(Script {
+        otherwise: words.into(),
+        ..Script::default()
+    })
+}
+
+/// The model answering as `script` says.
+pub fn model(script: Script) -> Model {
+    model_held(script, Duration::ZERO)
+}
+
+/// [`model`], each answer's pieces `pause` apart.
+pub fn model_held(script: Script, pause: Duration) -> Model {
+    let stand_in = StandIn::new(Script {
+        gap_ms: pause.as_millis() as u64,
+        ..script
+    })
+    .unwrap();
+    let listening = stand_in.listen(0).unwrap();
+    Model {
+        stand_in,
+        listening,
+    }
+}
+
+/// The script `toml` declares.
+pub fn scripted(toml: &str) -> Script {
+    link_model_stand_in::toml_script(toml).unwrap()
+}
+
+/// How a test's model sends each answer's rest, after its first piece.
+#[derive(Clone, Copy, Debug)]
+pub enum Hold {
+    /// Each piece of its text this long after the one before.
+    For(Duration),
+    /// Once the test lets it go (`StandIn::let_go_up_to`): a test that
+    /// orders a step on it waits for what it let go, never for a pause.
+    Until,
 }
 
 impl From<Duration> for Hold {
@@ -164,155 +230,15 @@ impl From<Duration> for Hold {
     }
 }
 
-/// What lets a fake model's [`Hold::Until`] answers go.
-pub struct LetGo(tokio::sync::watch::Sender<usize>);
-
-impl LetGo {
-    /// None let go yet, and the hold that waits for it.
-    pub fn new() -> (Self, Hold) {
-        let (sender, receiver) = tokio::sync::watch::channel(0);
-        (Self(sender), Hold::Until(receiver))
+/// [`model`], each answer's rest sent as `hold` says.
+pub fn model_holding(script: Script, hold: impl Into<Hold>) -> Model {
+    match hold.into() {
+        Hold::For(pause) => model_held(script, pause),
+        Hold::Until => model(Script {
+            held: ScriptHeld::Rest,
+            ..script
+        }),
     }
-
-    /// The first `n` answers let go, and no more: those asked after
-    /// are held.
-    pub fn up_to(&self, n: usize) {
-        self.0.send_replace(n);
-    }
-
-    /// Every answer let go, those asked later too.
-    pub fn all(&self) {
-        self.up_to(usize::MAX);
-    }
-}
-
-/// [`fake_model`], with `routes` beside it, and the events after the
-/// first sent as `hold` says: a pause later, or once let go.
-pub async fn fake_model_with<F>(routes: Router, hold: impl Into<Hold>, answer: F) -> (u16, Asked)
-where
-    F: Fn(&Value, usize) -> Vec<Value> + Clone + Send + Sync + 'static,
-{
-    let asked = Asked::default();
-    let hold = hold.into();
-    // One answer, in Chat Completions' events or, `responses`, in OpenAI's
-    // Responses events made from them, as the provider streams each.
-    let answering = move |asked: Asked, body: Value, responses: bool| {
-        let answer = answer.clone();
-        let hold = hold.clone();
-        async move {
-            let n = {
-                let mut asked = asked.lock().unwrap();
-                asked.push(body.clone());
-                asked.len()
-            };
-            // Each of the answer's events a piece of the stream, the
-            // Responses events one makes together.
-            let events = answer(&body, n);
-            let (pieces, done) = match responses {
-                true => (as_responses(events), None),
-                false => (
-                    events.into_iter().map(|e| vec![e]).collect(),
-                    Some("data: [DONE]\n\n".to_string()),
-                ),
-            };
-            let mut events = pieces.into_iter().map(|piece| {
-                piece
-                    .iter()
-                    .map(|e| format!("data: {e}\n\n"))
-                    .collect::<String>()
-            });
-            let first = events.next().unwrap_or_default();
-            let rest: String = events.chain(done).collect();
-            let stream = futures_util::stream::iter([Ok::<_, std::io::Error>(first)]).chain(
-                futures_util::stream::once(async move {
-                    hold.wait(n).await;
-                    Ok(rest)
-                }),
-            );
-            axum::response::Response::builder()
-                .header("content-type", "text/event-stream")
-                .body(axum::body::Body::from_stream(stream))
-                .unwrap()
-        }
-    };
-    let chat = {
-        let answering = answering.clone();
-        move |State(asked): State<Asked>, Json(body): Json<Value>| answering(asked, body, false)
-    };
-    let responses =
-        move |State(asked): State<Asked>, Json(body): Json<Value>| answering(asked, body, true);
-    let app = Router::new()
-        .route("/v1/chat/completions", post(chat))
-        .route("/v1/responses", post(responses))
-        .with_state(asked.clone())
-        .merge(routes);
-    (serve(app).await, asked)
-}
-
-/// Chat Completions' streamed `events` as OpenAI's Responses streams the
-/// same answer, the events each one makes together: its text, each call
-/// an output item with its arguments in pieces, an error its own event,
-/// and its usage once it's complete.
-fn as_responses(events: Vec<Value>) -> Vec<Vec<Value>> {
-    let mut pieces = Vec::new();
-    let mut usage = json!({});
-    for event in events {
-        let mut out = Vec::new();
-        if pieces.is_empty() {
-            out.push(json!({"type": "response.created",
-                "response": {"id": "resp-1", "model": "fake"}}));
-        }
-        if let Some(message) = event["error"]["message"].as_str() {
-            out.push(json!({"type": "error", "message": message}));
-            pieces.push(out);
-            continue;
-        }
-        if let Some(input) = event["usage"]["prompt_tokens"].as_u64() {
-            usage = json!({"input_tokens": input,
-                "output_tokens": event["usage"]["completion_tokens"],
-                "input_tokens_details": {"cached_tokens":
-                    event["usage"]["prompt_tokens_details"]["cached_tokens"]}});
-        }
-        let delta = &event["choices"][0]["delta"];
-        if let Some(text) = delta["content"].as_str() {
-            out.push(
-                json!({"type": "response.output_text.delta", "output_index": 0,
-                "delta": text}),
-            );
-        }
-        for (n, part) in delta["tool_calls"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .enumerate()
-        {
-            let index = part["index"].as_u64().unwrap_or(n as u64) + 1;
-            if let Some(name) = part["function"]["name"].as_str() {
-                out.push(
-                    json!({"type": "response.output_item.added", "output_index": index,
-                    "item": {"type": "function_call", "call_id": part["id"], "name": name,
-                        "arguments": ""}}),
-                );
-            }
-            if let Some(arguments) = part["function"]["arguments"].as_str() {
-                out.push(json!({"type": "response.function_call_arguments.delta",
-                    "output_index": index, "delta": arguments}));
-            }
-        }
-        pieces.push(out);
-    }
-    let completed = json!({"type": "response.completed",
-        "response": {"id": "resp-1", "model": "fake", "usage": usage}});
-    match pieces.last_mut() {
-        Some(last) => last.push(completed),
-        None => pieces.push(vec![completed]),
-    }
-    pieces
-}
-
-/// A streamed event of one `delta`, such as `{"content": "Hi"}`.
-pub fn delta(delta: Value) -> Value {
-    json!({"id": "gen-1", "model": "fake", "choices": [{"delta": delta}]})
 }
 
 /// An agent's folder as a Link before Home, its own folder and its data
@@ -404,7 +330,10 @@ pub async fn ask_at(
     );
     match async { asked.await?.answer(&progress).await }.await {
         Ok(link_connection_contract::Asked::Answer(answer)) => Ok(answer),
-        Ok(link_connection_contract::Asked::Steered) => Ok(String::new()),
+        // Shown already, as another message's.
+        Ok(
+            link_connection_contract::Asked::Steered | link_connection_contract::Asked::Along(_),
+        ) => Ok(String::new()),
         Err(err) => Err(format!("{err:#}")),
     }
 }
@@ -454,6 +383,15 @@ pub async fn acp_lines(
     endpoint: &str,
     key: &str,
 ) -> impl link_agent_state_protocol::acp::ConnectTo<link_agent_state_protocol::acp::Client> {
+    acp_lines_with(endpoint, key, &[]).await
+}
+
+/// [`acp_lines`], opened with `headers` too.
+pub async fn acp_lines_with(
+    endpoint: &str,
+    key: &str,
+    headers: &[(&'static str, &str)],
+) -> impl link_agent_state_protocol::acp::ConnectTo<link_agent_state_protocol::acp::Client> {
     use futures_util::SinkExt;
     use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest};
     let mut request = endpoint
@@ -463,6 +401,9 @@ pub async fn acp_lines(
     request
         .headers_mut()
         .insert("authorization", format!("Bearer {key}").parse().unwrap());
+    for (name, value) in headers {
+        request.headers_mut().insert(*name, value.parse().unwrap());
+    }
     let (socket, _) = tokio_tungstenite::connect_async(request)
         .await
         .expect("the key opens it");

@@ -2,6 +2,7 @@
 //! it checked before it's used.
 
 use super::*;
+use crate::semantic::CHUNK_BYTES;
 
 /// Opens the index `file`, trusting nothing of its own ([`harden`]).
 pub fn open_file(file: &Path) -> Result<Connection> {
@@ -26,7 +27,10 @@ pub(super) fn harden(db: &Connection) -> Result<()> {
 /// never takes an ID one had before (`AUTOINCREMENT`): its words, in
 /// Tantivy, are named by it.
 pub(super) fn create(db: &Connection) -> Result<()> {
-    let queued = QUEUED.replace("{QUEUE_LATER}", &QUEUE_LATER.to_string());
+    let queued = QUEUED
+        .replace("{QUEUE_LATER}", &QUEUE_LATER.to_string())
+        .replace("{OPENING}", &queue::OPENING.to_string())
+        .replace("{LATEST}", &queue::LATEST.to_string());
     db.execute_batch(&format!(
         "CREATE TABLE IF NOT EXISTS documents (
                  id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -73,8 +77,10 @@ pub(super) fn create(db: &Connection) -> Result<()> {
              );
              CREATE INDEX IF NOT EXISTS queue_order ON queue(priority, passage);
              CREATE TABLE IF NOT EXISTS derived (
-                 document INTEGER PRIMARY KEY,
-                 body BLOB NOT NULL
+                 document INTEGER NOT NULL,
+                 start INTEGER NOT NULL,
+                 body BLOB NOT NULL,
+                 PRIMARY KEY (document, start)
              );
              CREATE TABLE IF NOT EXISTS links (
                  document INTEGER NOT NULL,
@@ -101,9 +107,53 @@ pub(super) fn create(db: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Each value of a copy that names a passage, a document or a slot.
+const IDS: &str = "
+    SELECT id FROM documents
+    UNION ALL SELECT id FROM passages
+    UNION ALL SELECT document FROM passages
+    UNION ALL SELECT slot FROM passages WHERE slot IS NOT NULL
+    UNION ALL SELECT slot FROM free_slots
+    UNION ALL SELECT passage FROM queue
+    UNION ALL SELECT seq FROM sqlite_sequence
+    UNION ALL SELECT value FROM meta WHERE key = 'slots'";
+
+/// The furthest into a file a passage starts, in bytes: past any file, and
+/// far from where adding to it could wrap around.
+const FURTHEST: i64 = 1 << 53;
+
+/// A time whose place in the queue is still a whole number.
+const EARLIEST: i64 = -(1 << 62);
+
+/// The numbers of each table that name no ID, each with the least and
+/// the most it may be: the index's own are always within, so a copy with
+/// one that isn't was made by something else.
+const NUMBERS: &[(&str, &str, i64, i64)] = &[
+    ("meta", "value", 0, FURTHEST),
+    ("documents", "size", 0, FURTHEST),
+    ("documents", "modified", EARLIEST, i64::MAX),
+    ("documents", "added", EARLIEST, i64::MAX),
+    ("documents", "hash", i64::MIN, i64::MAX),
+    ("documents", "since", i64::MIN, i64::MAX),
+    ("removed", "at", i64::MIN, i64::MAX),
+    ("passages", "start", 0, FURTHEST),
+    ("passages", "end - start", 0, CHUNK_BYTES as i64),
+    ("passages", "line", 1, u32::MAX as i64),
+    ("passages", "hash", i64::MIN, i64::MAX),
+    ("vectors", "dimensions", 0, u32::MAX as i64),
+    ("queue", "priority", i64::MIN, i64::MAX),
+    ("derived", "document", 0, FURTHEST),
+    ("derived", "start", 0, FURTHEST),
+    ("links", "document", 0, FURTHEST),
+    ("links", "line", 0, u32::MAX as i64),
+    ("unread", "attempts", 0, FURTHEST),
+];
+
 /// An error unless the index `file` (a copy fetched, not yet opened) is
 /// whole and holds only the schema [`Index::open_tree`] makes: no view,
-/// trigger, table or index of its own, and none made otherwise.
+/// trigger, table or index of its own, and none made otherwise; names no
+/// ID below zero or past [`crate::limits::Limits::copy_id_max`]; and has
+/// no other number a search or a write would fail at ([`NUMBERS`]).
 pub fn check_copy(file: &Path) -> Result<()> {
     let db = open_file(file)?;
     let checked: String = db.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
@@ -133,12 +183,76 @@ pub fn check_copy(file: &Path) -> Result<()> {
             link_format::clean(&format!("{odd:?}"))
         );
     }
+    let most = crate::limits::limits().copy_id_max;
+    let odd: bool = db.query_row(
+        &format!(
+            "SELECT EXISTS (SELECT 1 FROM ({IDS})
+             WHERE typeof(id) != 'integer' OR id NOT BETWEEN 0 AND ?1)"
+        ),
+        [most],
+        |row| row.get(0),
+    )?;
+    if odd {
+        bail!("the index names a passage, a document or a slot outside 0 to {most}");
+    }
+    for (table, number, least, most) in NUMBERS {
+        let odd: bool = db.query_row(
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM {table} WHERE {number} IS NOT NULL
+                 AND (typeof({number}) != 'integer' OR {number} NOT BETWEEN ?1 AND ?2))"
+            ),
+            [least, most],
+            |row| row.get(0),
+        )?;
+        if odd {
+            bail!("the index has a {number} of its {table} outside {least} to {most}");
+        }
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A copy with a number no index of ours has is made again: a passage
+    /// as long as a file, one ending before its start, a line past any,
+    /// a count that's text or below zero.
+    #[test]
+    fn a_copy_with_numbers_out_of_range_is_refused() {
+        let dir = link_test_kit::TempDir::new("index-numbers");
+        std::fs::create_dir_all(dir.join("memory")).unwrap();
+        // One of no text at all is cut as any other.
+        std::fs::write(dir.join("memory/odd.md"), [0x80; 20_000]).unwrap();
+        std::fs::write(dir.join("memory/a.md"), "# Sails\n\nBlue.\n").unwrap();
+        let file = dir.join("index.sqlite");
+        let mut index = Index::open(&dir, Some(&file)).unwrap();
+        index.refresh().unwrap();
+        drop(index);
+        check_copy(&file).unwrap();
+        for (n, odd) in [
+            "UPDATE passages SET end = start + 1000000000",
+            "UPDATE passages SET start = 9, end = 3",
+            "UPDATE passages SET start = -9, end = 3",
+            "UPDATE passages SET start = 9223372036854775800, end = 9223372036854775807",
+            "UPDATE passages SET line = 1e12",
+            "UPDATE passages SET line = 4294967296",
+            "UPDATE meta SET value = 'many' WHERE key = 'passages'",
+            "UPDATE meta SET value = 9223372036854775807 WHERE key = 'words'",
+            "UPDATE meta SET value = -1 WHERE key = 'passages'",
+            "UPDATE documents SET modified = -9223372036854775808",
+            "UPDATE documents SET size = x'00'",
+            "INSERT OR REPLACE INTO queue VALUES (1, 'soon')",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let copy = dir.join(format!("copy-{n}.sqlite"));
+            std::fs::copy(&file, &copy).unwrap();
+            Connection::open(&copy).unwrap().execute_batch(odd).unwrap();
+            assert!(check_copy(&copy).is_err(), "{odd}");
+        }
+    }
 
     /// The index's connection trusts nothing of its file: its schema
     /// can't be written as a table, and none of its own functions run.

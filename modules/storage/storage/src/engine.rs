@@ -5,10 +5,11 @@
 //! the module that keeps its owner ([`crate::hosted`]), and that account
 //! keeps its own key, so none of this is asked of it.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::clouds::Cloud;
+use crate::keeping::Keeping;
 
 /// How one file here compares with its copy in a cloud.
 #[derive(Debug, Clone, PartialEq)]
@@ -26,8 +27,12 @@ pub enum Found {
 /// What [`Engine::check`] takes to call a copy the same.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Proof {
-    /// The checksum the cloud reports: enough to know what to send.
+    /// The checksum the cloud reports: enough to know what to send. A copy
+    /// that has none is read back.
     Checksum,
+    /// As [`Self::Checksum`], and a copy that has none can't be told: to
+    /// look at copies nobody asked to pay for reading.
+    Reported,
     /// Enough to delete the file here on: a checksum only where the
     /// storage computed it from what it holds; a copy whose checksum its
     /// uploader could set is read back.
@@ -60,6 +65,9 @@ pub struct Listed {
 pub struct Upload {
     /// Replace copies that differ; otherwise they're left and reported.
     pub replace: bool,
+    /// Send each whose copy has no checksum, whatever that looks like: a
+    /// check told it from the file here where its size, and its time, don't.
+    pub whatever: bool,
     /// The storage class to store them in (`DEEP_ARCHIVE`).
     pub class: Option<String>,
     /// More flags for the engine, as the user gave them (`--bwlimit 10M`).
@@ -72,8 +80,26 @@ pub struct Download {
     /// Replace files here that differ from the copy; otherwise they're
     /// left and reported.
     pub replace: bool,
-    /// More flags for the engine, as the user gave them.
+    /// Every file is small ([`crate::constants::SMALL_FILE`]).
+    pub small: bool,
+    /// What it does with the files already here.
+    pub keeping: Keeping,
+    /// More flags for the engine, as the user gave them, but for those
+    /// [`Keeping`] took.
     pub flags: Vec<String>,
+}
+
+impl Download {
+    /// With `flags` as the user gave them: refused where one can't be met.
+    pub fn new(replace: bool, flags: Vec<String>) -> anyhow::Result<Self> {
+        let (keeping, flags) = Keeping::of(flags)?;
+        Ok(Self {
+            replace,
+            small: false,
+            keeping,
+            flags,
+        })
+    }
 }
 
 /// One cloud's part of a push: the files to send it, and how.
@@ -93,15 +119,40 @@ pub struct Sent {
     pub checked: anyhow::Result<Vec<(String, Found)>>,
 }
 
-/// Sends `sending`'s files with `engine`, then checks them.
+/// Sends `sending`'s files with `engine`, then checks them. Those to
+/// replace that still differ then, as the engine took a copy with no
+/// checksum for the same, are sent again, whatever it takes them for:
+/// none where the user's own flags may have left them.
 pub fn send_and_check_one<E: Engine + ?Sized>(engine: &E, root: &Path, sending: &Sending) -> Sent {
-    let failed = engine
-        .upload(sending.cloud, root, &sending.files, &sending.upload)
-        .err();
-    Sent {
-        failed,
-        checked: engine.check(sending.cloud, root, &sending.files, Proof::Checksum),
+    let send = |files: &[String], upload: &Upload| Sent {
+        failed: engine.upload(sending.cloud, root, files, upload).err(),
+        checked: engine.check(sending.cloud, root, files, Proof::Checksum),
+    };
+    let mut sent = send(&sending.files, &sending.upload);
+    let Ok(checked) = &mut sent.checked else {
+        return sent;
+    };
+    let again = sending.upload.replace && !crate::keeping::leaves(&sending.upload.flags);
+    let differs =
+        |(file, found): &(String, Found)| (*found == Found::Differs && again).then(|| file.clone());
+    let left: Vec<String> = checked.iter().filter_map(differs).collect();
+    if left.is_empty() {
+        return sent;
     }
+    let whatever = Upload {
+        whatever: true,
+        ..sending.upload.clone()
+    };
+    let again = send(&left, &whatever);
+    sent.failed = sent.failed.or(again.failed);
+    match again.checked {
+        Ok(again) => {
+            checked.retain(|(_, found)| *found != Found::Differs);
+            checked.extend(again);
+        }
+        Err(err) => sent.checked = Err(err),
+    }
+    sent
 }
 
 pub trait Engine {
@@ -113,6 +164,16 @@ pub trait Engine {
             .iter()
             .map(|one| send_and_check_one(self, root, one))
             .collect()
+    }
+
+    /// Of `files`, each whose copy in `cloud` a link stands in the way of,
+    /// with why: what the link leads to is no copy, and stays.
+    fn linked(
+        &self,
+        _cloud: &Cloud,
+        _files: &[String],
+    ) -> anyhow::Result<std::collections::HashMap<String, String>> {
+        Ok(Default::default())
     }
 
     /// `each(engine, i)` for each of `clouds` (`i` its place in them),
@@ -166,8 +227,9 @@ pub trait Engine {
         proof: Proof,
     ) -> anyhow::Result<Vec<(String, Found)>>;
 
-    /// Everything in `cloud`, except Link's own objects.
-    fn list(&self, cloud: &Cloud) -> anyhow::Result<Vec<Listed>>;
+    /// Everything in `cloud` below the folder `under` ("" for the whole
+    /// bucket), by its path in the bucket, except Link's own objects.
+    fn list(&self, cloud: &Cloud, under: &str) -> anyhow::Result<Vec<Listed>>;
 
     /// Of `files` in `cloud`, by path, what its listing says of each copy
     /// that changes whenever it's written again (its modification time,
@@ -182,6 +244,10 @@ pub trait Engine {
     ) -> anyhow::Result<std::collections::HashMap<String, String>> {
         Ok(Default::default())
     }
+
+    /// A path of its own for a folder what's downloaded arrives in, where
+    /// only Link writes.
+    fn aside(&self) -> anyhow::Result<PathBuf>;
 
     /// Copies `files` from `cloud` into `root`. Without `replace`, a file
     /// here that differs from the copy is left as it is (and fails).
@@ -237,6 +303,17 @@ pub mod fake {
         /// `pending_unknown`, none can be told.
         pub pending: RefCell<Vec<(String, String)>>,
         pub pending_unknown: RefCell<bool>,
+        /// Whether listing copies' stamps fails.
+        pub stamps_fail: RefCell<bool>,
+        /// Files no cloud takes or checks: each fails on its own.
+        pub failing: RefCell<Vec<String>>,
+        /// A file here its owner writes once more as it's sent.
+        pub written_while_sent: RefCell<Option<String>>,
+        /// What's at the first path moved away, if anything is, and a link
+        /// to the second put there, as a download arrives.
+        pub linked_while_arriving: RefCell<Option<(PathBuf, PathBuf)>>,
+        /// Where downloads arrive.
+        pub arriving: std::cell::OnceCell<link_test_kit::TempDir>,
     }
 
     impl Fake {
@@ -296,6 +373,19 @@ pub mod fake {
             let there = clouds.entry(cloud.name.clone()).or_default();
             let mut failed = Vec::new();
             for file in files {
+                if self.failing.borrow().contains(file) {
+                    failed.push(file.clone());
+                    continue;
+                }
+                if self
+                    .written_while_sent
+                    .borrow_mut()
+                    .take_if(|f| f == file)
+                    .is_some()
+                {
+                    let len = std::fs::metadata(root.join(file))?.len();
+                    std::fs::write(root.join(file), vec![b'!'; len as usize])?;
+                }
                 let contents = std::fs::read(root.join(file))?;
                 match there.get(file) {
                     Some((old, _)) if *old != contents && !options.replace => {
@@ -335,6 +425,9 @@ pub mod fake {
                 .map(|file| {
                     let here = std::fs::read(root.join(file));
                     let found = match (here, there.and_then(|t| t.get(file))) {
+                        _ if self.failing.borrow().contains(file) => {
+                            Found::Error("no answer".into())
+                        }
                         (Err(e), _) => Found::Error(e.to_string()),
                         (_, None) => Found::Missing,
                         (Ok(here), Some((copy, _))) if here == *copy => Found::Same,
@@ -374,9 +467,8 @@ pub mod fake {
             self.listed.borrow_mut().push(cloud.name.clone());
             let writes = self.writes.borrow();
             Ok(Some(
-                self.list(cloud)?
+                self.list(cloud, under)?
                     .into_iter()
-                    .filter(|l| under.is_empty() || l.path.starts_with(&format!("{under}/")))
                     .map(|l| {
                         let n = writes
                             .get(&(cloud.name.clone(), l.path.clone()))
@@ -392,12 +484,13 @@ pub mod fake {
             ))
         }
 
-        fn list(&self, cloud: &Cloud) -> anyhow::Result<Vec<Listed>> {
+        fn list(&self, cloud: &Cloud, under: &str) -> anyhow::Result<Vec<Listed>> {
             let clouds = self.clouds.borrow();
             Ok(clouds
                 .get(&cloud.name)
                 .into_iter()
                 .flatten()
+                .filter(|(path, _)| under.is_empty() || path.starts_with(&format!("{under}/")))
                 .map(|(path, (contents, class))| Listed {
                     path: path.clone(),
                     size: contents.len() as u64,
@@ -412,11 +505,19 @@ pub mod fake {
             cloud: &Cloud,
             files: &[String],
         ) -> anyhow::Result<std::collections::HashMap<String, String>> {
+            anyhow::ensure!(!*self.stamps_fail.borrow(), "the listing timed out");
             Ok(files
                 .iter()
                 .filter(|f| self.has(&cloud.name, f))
                 .filter_map(|f| Some((f.clone(), self.stamp(&cloud.name, f)?)))
                 .collect())
+        }
+
+        fn aside(&self) -> anyhow::Result<PathBuf> {
+            let arriving = self
+                .arriving
+                .get_or_init(|| link_test_kit::TempDir::new("ops-arriving"));
+            Ok(arriving.join("files"))
         }
 
         fn download(
@@ -426,6 +527,12 @@ pub mod fake {
             files: &[String],
             options: &Download,
         ) -> anyhow::Result<()> {
+            if let Some((at, to)) = self.linked_while_arriving.borrow_mut().take() {
+                if at.exists() {
+                    std::fs::rename(&at, at.with_extension("was"))?;
+                }
+                std::os::unix::fs::symlink(to, at)?;
+            }
             let clouds = self.clouds.borrow();
             let mut failed = Vec::new();
             for file in files {

@@ -1,8 +1,7 @@
-# Where Local Link Keeps Things
+# File Locations
 
-Local Link keeps what's yours in `~/Link` and what it needs in `~/.lnk`.
-This page explains why there are two folders, how each is split so no
-agent can change what steers it, and where every location is.
+**Local Link keeps what's yours in `~/Link` and what Local Link needs in `~/.lnk`.**
+See how each folder protects your choices and where everything lives.
 
 ```sh
 lnk loc list
@@ -146,8 +145,8 @@ can never widen its own access:
 A sandbox is the walls Local Link puts around a program it runs. Local
 Link makes Link Safe private before a run starts. Every sandbox hides
 Link Safe whole, for reading and writing, and lets a run only read
-`exec`. So no agent can change what steers it, even a setting
-that isn't secret, and no agent can plant a program another runs.
+`exec`. So nothing in a sandbox can change what steers it, even a setting
+that isn't secret, or plant a program another runs. Only [Link MCP](../../../modules/agents/tools/mcp/docs/agents/tools/mcp/README.md) runs `lnk` outside, as you.
 
 ### Link Safe
 
@@ -164,14 +163,13 @@ folder.** Each folder serves different readers:
 
 #### What Link Safe Keeps
 
-Link Safe keeps only what steers Local Link. A file's lock steers
-nothing, so no lock is kept beside its file: each is in the
-[runtime folder](#runtime-folder). What lives only while something runs,
-such as a socket, a harness's ports or a proxy's traffic, is there too.
-A log or a measurement is data, kept in its module's `~/.lnk/data`
-folder that no sandbox is given. What a service needs when the system
-starts it again at boot, such as a sandbox's rules, stays in Link Safe,
-since a restart empties the runtime folder.
+Link Safe keeps only what steers Local Link. A file's lock steers nothing, so each
+is in the [runtime folder](#runtime-folder), with what lives only while something
+runs, such as a socket, a harness's ports, or a proxy's traffic. Only a move's
+lock is in Link Safe, `transfers/moving/<id>.lock` beside the move's journal. A
+log or a measurement is data, kept in its module's `~/.lnk/data` folder that no
+sandbox is given. What a service needs at boot, such as a sandbox's rules, stays
+in Link Safe, since a restart empties the runtime folder.
 
 #### A Thing's Safe
 
@@ -289,7 +287,8 @@ and keeps your saved data only when you choose. This section and
 [Every Location](#every-location) let you check that by hand: stop the
 programs, remove their registrations, then look at each location.
 The map records moved folders, so check where the map says, not only
-the defaults.
+the defaults. After `~/.lnk` is deleted by hand, `install.sh` stops
+what still runs from it.
 
 ### `/etc/lnk/`
 
@@ -302,8 +301,8 @@ control information apart from the folders in your home folder.
 System-installed executables, including the secret keeper and sandbox
 worker's programs, live here. The system layout in
 [`layout.toml`](../../../packages/files/layout.toml) names the programs and their locations.
-`lnk uninstall` offers to remove both with their services, and once it
-has, this folder is empty.
+`lnk uninstall` offers to remove both with their services, the worker
+launcher only when it takes every part, and then this folder is empty.
 
 ### macOS
 
@@ -338,9 +337,9 @@ login material belonging to that harness.
 
 ### Linux
 
-Linux separates user services from system services and keeps system
-state under `/var/lib`. The configured service backend determines which
-registrations exist; prepared guests can use a process supervisor instead.
+Linux keeps system state under `/var/lib`. On Ubuntu 23.10 and newer, the
+sandbox's AppArmor profile is `/etc/apparmor.d/lnk-bwrap`. The service
+backend determines which service registrations exist.
 
 #### `~/.config/systemd/user/`
 
@@ -365,13 +364,12 @@ private state alias used by systemd-managed services.
 
 ### Runtime Folder
 
-With `XDG_RUNTIME_DIR` set, sockets live under its `lnk/` directory.
-Otherwise Linux uses `/run/user/<uid>/lnk/` when available. The fallback
-on either operating system is `/tmp/lnk-run-<uid>/`. These are runtime
-locations, which no sandbox is granted and a restart empties. Its
-`locks/` holds the lock of each control file, by the digest of its real
-path and its name; a data file's lock, such as a chat's, is beside it. Stop the
-processes using them before verifying their removal.
+With `XDG_RUNTIME_DIR` set, sockets live under its `lnk/` directory. Otherwise
+Linux uses `/run/user/<uid>/lnk/` when available. Elsewhere it is
+`/tmp/lnk-run-<uid>/`. No sandbox is granted these, and a restart empties
+them. Its `locks/` holds the lock of each control file, by the digest of its
+real path and its name; a data file's lock, such as a chat's, is beside it.
+Its `left/` holds what a failed stop left. Stop what uses them first.
 
 ### Shell and Package-Manager Records
 
@@ -452,6 +450,7 @@ machine's.
 - `~/.lnk/safe/envs/jobs`: control, envs, location `lnk.jobs`
 - `~/.lnk/safe/envs`: control, envs, location `lnk.envs`
 - `~/.lnk/safe/gcp`: control, gcp, location `lnk.gcp`
+- `~/.lnk/safe/link/apart`: control, Local Link's own, location `lnk.apart`
 - `~/.lnk/safe/link/approvals`: control, Local Link's own, location `lnk.approvals`
 - `~/.lnk/safe/link/artifacts`: control, Local Link's own, location `lnk.artifacts`
 - `~/.lnk/safe/link/installation.toml`: control, Local Link's own, location `lnk.installation`
@@ -468,6 +467,7 @@ machine's.
 - `~/.lnk/safe/measures/measures.jsonl`: control, measures, location `lnk.measure-log`
 - `~/.lnk/safe/measures`: control, measures, location `lnk.measures`
 - `~/.lnk/safe/models/facts.toml`: control, models, location `lnk.model-facts`
+- `~/.lnk/safe/models/policy.toml`: control, models, location `lnk.model-policy`
 - `~/.lnk/safe/sandboxes/grants`: control, sandboxes, location `lnk.sandbox-grants`
 - `~/.lnk/safe/sandboxes/runs`: control, sandboxes, location `lnk.sandbox-runs`
 - `~/.lnk/safe/sandboxes`: control, sandboxes, location `lnk.sandboxes`

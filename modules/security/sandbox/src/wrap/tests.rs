@@ -17,7 +17,7 @@ fn memory_runtime_mounts_and_rules_keep_records_closed() {
     // A broad home read must not expose the memory service's other files.
     policy.read_home = true;
     protected_closed(&policy, &settings, &link_files::try_link_dir().unwrap()).unwrap();
-    let rules = link_sandbox_confine::Rules::from_resolved(&policy);
+    let rules = link_sandbox_confine::Rules::from_resolved(&policy).unwrap();
     assert!(rules.common.closed.contains(&memory));
     let safe = settings.join(&link_files::layout::LAYOUT.boundaries.hidden_safe);
     assert!(rules.common.hide.contains(&safe));
@@ -64,29 +64,24 @@ fn memory_runtime_mounts_and_rules_keep_records_closed() {
     };
     let closed = profile.find(&denied(&memory)).unwrap();
     assert!(profile.find("; read-home").unwrap() < closed);
-    for (operation, path) in [
-        ("file-read*", &work),
-        ("file-write*", &work),
-        ("file-read*", &input),
+    for (rights, path) in [
+        ("file-read* file-map-executable file-write* (subpath", &work),
+        ("file-read* file-map-executable (literal", &input),
     ] {
-        let allow = format!("(allow {operation} (subpath \"{}\"))", path.display());
-        assert!(profile.rfind(&allow).unwrap() > closed, "{allow}");
+        let allow = format!("(allow {rights} \"{}\"))", path.display());
+        assert!(profile.rfind(&allow).expect(&allow) > closed, "{allow}");
     }
-    assert!(!profile.contains(&format!(
-        "(allow file-write* (subpath \"{}\"))",
-        input.display()
-    )));
     for path in [owner.join("agents/main.json"), owner.join("service.log")] {
         assert!(!profile.contains(&path.display().to_string()));
     }
-    // Safe settings remain denied after the runtime grants are reopened.
-    assert!(profile.rfind(&denied(&safe)).unwrap() > closed);
+    // Safe settings remain denied: no grant names anything in them.
+    assert!(profile.contains(&denied(&safe)));
 }
 
 #[test]
 fn memory_runtime_is_writable_but_its_handoff_records_and_logs_are_not() {
-    let settings = Path::new("/home/me/.lnk");
-    let home = Path::new("/home/me/Link");
+    let settings = Path::new("/Users/me/.lnk");
+    let home = Path::new("/Users/me/Link");
     let folder = link_files::layout::Hidden::SharedMemory
         .at(settings)
         .join("me@here");
@@ -123,20 +118,20 @@ fn memory_runtime_is_writable_but_its_handoff_records_and_logs_are_not() {
 
 #[test]
 fn links_settings_are_never_granted_nor_a_folder_holding_them_written() {
-    let settings = Path::new("/home/me/.lnk");
-    let home = Path::new("/home/me/Link");
+    let settings = Path::new("/Users/me/.lnk");
+    let home = Path::new("/Users/me/Link");
     let closed = |confinement: &Confinement| protected_closed(confinement, settings, home);
     let with = bare;
     for refused in [
-        with(&["/home/me"], &[]),
-        with(&["/home/me/.lnk"], &[]),
+        with(&["/Users/me"], &[]),
+        with(&["/Users/me/.lnk"], &[]),
         with(&["/"], &[]),
-        with(&["/home/me/.lnk/safe/sandboxes"], &[]),
-        with(&["/home/me/.lnk/exec/bin/lnk-x"], &[]),
-        with(&["/home/me/.lnk/exec/harnesses/claude"], &[]),
-        with(&[], &["/home/me/.lnk/safe"]),
-        with(&[], &["/home/me/Link/Safe/Agents/main"]),
-        with(&["/home/me/Link"], &[]),
+        with(&["/Users/me/.lnk/safe/sandboxes"], &[]),
+        with(&["/Users/me/.lnk/exec/bin/lnk-x"], &[]),
+        with(&["/Users/me/.lnk/exec/harnesses/claude"], &[]),
+        with(&[], &["/Users/me/.lnk/safe"]),
+        with(&[], &["/Users/me/Link/Safe/Agents/main"]),
+        with(&["/Users/me/Link"], &[]),
         with(&["/usr/local/lib/lnk/lnk-secret"], &[]),
         with(&["/usr/local/lib"], &[]),
     ] {
@@ -153,28 +148,28 @@ fn links_settings_are_never_granted_nor_a_folder_holding_them_written() {
     }
     // Read around them, write beside them.
     closed(&with(
-        &["/home/me/code"],
-        &["/home/me", "/home/me/Link", "/home/me/.lnk"],
+        &["/Users/me/code"],
+        &["/Users/me", "/Users/me/Link", "/Users/me/.lnk"],
     ))
     .unwrap();
     // A program of Link's, read by the file.
     closed(&with(
         &[],
         &[
-            "/home/me/.lnk/exec/bin/lnk-x",
-            "/home/me/.lnk/exec/harnesses/claude",
+            "/Users/me/.lnk/exec/bin/lnk-x",
+            "/Users/me/.lnk/exec/harnesses/claude",
         ],
     ))
     .unwrap();
     // A harness's own home, and what's in it, but not the folder of
     // them, nor the rest of its agent's.
-    let homes = "/home/me/.lnk/data/agents/main/harnesses";
+    let homes = "/Users/me/.lnk/data/agents/main/harnesses";
     closed(&with(&[&format!("{homes}/hermes")], &[])).unwrap();
     closed(&with(&[], &[&format!("{homes}/hermes/.env")])).unwrap();
-    closed(&with(&["/home/me/.lnk/data"], &[])).unwrap();
+    closed(&with(&["/Users/me/.lnk/data"], &[])).unwrap();
     for refused in [
-        with(&["/home/me/.lnk/safe/agents/main"], &[]),
-        with(&["/home/me/.lnk/safe/agents/main/proxy"], &[]),
+        with(&["/Users/me/.lnk/safe/agents/main"], &[]),
+        with(&["/Users/me/.lnk/safe/agents/main/proxy"], &[]),
     ] {
         assert!(closed(&refused).is_err(), "{refused:?}");
     }
@@ -211,5 +206,38 @@ fn every_path_it_names_is_plain() {
     for confinement in [looped, reaching, proxied] {
         let err = check_paths(&confinement).unwrap_err().to_string();
         assert!(err.contains("control character"), "{err}");
+    }
+}
+
+/// What's refused is refused before a folder its last run closed is opened
+/// again: nothing of the person's changes for a sandbox that never runs.
+#[test]
+fn a_refused_sandbox_leaves_a_closed_folder_closed() {
+    use std::os::unix::fs::PermissionsExt;
+    if !link_test_kit::gate::ordinary() {
+        return;
+    }
+    let root = link_test_kit::TempDir::new("wrap-refused-closed");
+    let app = root.canonicalize().unwrap().join("app");
+    std::fs::create_dir(&app).unwrap();
+    let mode = |bits| std::fs::set_permissions(&app, PermissionsExt::from_mode(bits)).unwrap();
+    let mut elsewhere = bare(&[app.to_str().unwrap()], &[]);
+    elsewhere.builds = vec!["/elsewhere/build".into()];
+    let fine = bare(&[app.to_str().unwrap()], &[]);
+    let mut proxied = proxied();
+    proxied.write = vec![app.clone()];
+    if let Net::Proxied { proxy, .. } = &mut proxied.net {
+        proxy.hosts = vec!["not a host".into()];
+    }
+    for (sandbox, argv) in [
+        (&elsewhere, &["true".to_string()][..]),
+        (&fine, &[]),
+        (&proxied, &["true".to_string()]),
+    ] {
+        mode(0o000);
+        let refused = wrap(sandbox, argv).is_err();
+        let left = app.metadata().unwrap().permissions().mode() & 0o777;
+        mode(0o755);
+        assert_eq!((refused, left), (true, 0));
     }
 }

@@ -9,8 +9,7 @@ over its Agent Client Protocol (ACP) adapter.
 
 ### Pages
 
-- [Codex](docs/agents/harnesses/codex/README.md): Codex is OpenAI's coding agent, and Link runs it as a harness over its Agent Client Protocol (ACP) adapter, in Link's sandbox, with your OpenAI or OpenRouter key
-  - [Codex Guide](docs/agents/harnesses/codex/guide.md): Run Codex with an OpenAI or OpenRouter API key, or a compatible local Responses API runtime
+- [Codex](docs/agents/harnesses/codex/README.md): Codex is OpenAI's coding agent, which Link runs as a harness
   - [Runtime](docs/agents/harnesses/codex/more/runtime.md): The Codex adapter installs, configures, and runs the native harness for Link
 
 ### More

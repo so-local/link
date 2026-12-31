@@ -39,6 +39,43 @@ pub fn discovery() -> Option<Discovery> {
     }
 }
 
+/// Whether this process was run with hidden root flag `flag` and nothing
+/// else, read as [`alone`] reads one with a value.
+pub fn asks(flag: &str) -> bool {
+    initialize();
+    INVOCATION
+        .get()
+        .is_some_and(|arguments| matches!(after(arguments, flag), Some([])))
+}
+
+/// The value of hidden root flag `flag`, where this process was run with it
+/// and nothing else: read without any command line made, so a program
+/// asked by another one answers as soon as it starts.
+pub fn alone(flag: &str) -> Option<&'static str> {
+    initialize();
+    match after(INVOCATION.get()?, flag)? {
+        [value] => value.to_str(),
+        _ => None,
+    }
+}
+
+/// Whether the first word this process was run with is `command`, for what
+/// its command line's own reading depends on.
+pub fn runs(command: &str) -> bool {
+    initialize();
+    INVOCATION
+        .get()
+        .is_some_and(|arguments| after(arguments, command).is_some())
+}
+
+/// What follows `flag` in a process's `arguments`, its first one.
+fn after<'a>(arguments: &'a [OsString], flag: &str) -> Option<&'a [OsString]> {
+    match arguments.get(1..)? {
+        [first, rest @ ..] if first == flag => Some(rest),
+        _ => None,
+    }
+}
+
 pub fn current<T: clap::Parser>(
     program: &impl Program,
     adjust: impl Fn(clap::Command) -> clap::Command,
@@ -60,6 +97,15 @@ pub fn try_current<T: clap::Parser>(
             .cloned(),
         adjust,
     )?;
+    link_format::set_words(
+        program
+            .namespace()
+            .map(str::to_string)
+            .into_iter()
+            .chain(parsed.words.iter().cloned())
+            .collect(),
+        parsed.replay.shorts(),
+    );
     let _ = REPLAY.set(parsed.replay.clone());
     Ok(parsed)
 }
@@ -97,6 +143,20 @@ impl Replay {
             fields,
             flags: at.get_arguments().cloned().collect(),
         }
+    }
+
+    /// The short flags the parsed command takes.
+    pub fn shorts(&self) -> Vec<link_format::Short> {
+        self.flags
+            .iter()
+            .filter_map(|flag| {
+                Some(link_format::Short {
+                    letter: flag.get_short()?,
+                    long: flag.get_long().map(str::to_string),
+                    value: flag.get_action().takes_values(),
+                })
+            })
+            .collect()
     }
 
     /// Forward the invocation without one declared scalar long runtime flag.
@@ -230,6 +290,23 @@ fn built(mut command: clap::Command) -> clap::Command {
 mod tests {
     use super::*;
     use clap::{CommandFactory, Parser};
+
+    /// Only a flag that comes first is a question: one after a command's
+    /// words, or joined to its value, is left to the command line.
+    #[test]
+    fn a_question_is_its_flag_first() {
+        let after = |arguments: &[&str]| {
+            let arguments: Vec<OsString> = arguments.iter().map(OsString::from).collect();
+            after(&arguments, "--ask").map(<[OsString]>::to_vec)
+        };
+        assert_eq!(after(&["p", "--ask"]), Some(vec![]));
+        assert_eq!(after(&["p", "--ask", "q"]), Some(vec!["q".into()]));
+        assert_eq!(after(&["p", "show", "--ask"]), None);
+        assert_eq!(after(&["p", "--ask=q"]), None);
+        assert_eq!(after(&["--ask"]), None);
+        assert_eq!(after(&[]), None);
+    }
+
     #[derive(Parser)]
     struct Cli {
         #[arg(long)]

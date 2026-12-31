@@ -146,12 +146,7 @@ pub fn section(found: &[Found], max: usize) -> (String, bool) {
     if found.is_empty() {
         return (String::new(), false);
     }
-    let mut text = format!(
-        "# The repository's instructions\n\nThe repository you work in says how to work in it, \
-         in its {} (else {}) files, the nearest folder's first: where they differ, the \
-         nearest folder's holds.\n",
-        NAMES[0], NAMES[1]
-    );
+    let mut text = String::from("# The repository's instructions\n");
     for (n, one) in found.iter().enumerate() {
         let part = format!("\n## {}\n\n{}\n", one.path.display(), one.text);
         if n > 0 && text.len() + part.len() > max {

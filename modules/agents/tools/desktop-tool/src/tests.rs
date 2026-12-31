@@ -110,6 +110,21 @@ fn a_taken_display_says_what_holds_it() {
     assert!(said.contains("another user's"), "{said}");
 }
 
+/// A lock that's a pipe nobody writes to is said to hold the display, at
+/// once.
+#[test]
+fn a_lock_that_is_a_pipe_holds_the_display() {
+    let dir = link_test_kit::TempDir::new("desktop-pipe");
+    let (lock, socket) = (dir.join(".X121-lock"), dir.join("X121"));
+    let pipe = std::ffi::CString::new(lock.as_os_str().as_encoded_bytes()).unwrap();
+    // SAFETY: a path in this test's folder.
+    assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+    let (told, told_by) = std::sync::mpsc::channel();
+    std::thread::spawn(move || told.send(holder(&lock, &socket, &anyhow::anyhow!("none"))));
+    let said = told_by.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(said.unwrap().contains("names no process"));
+}
+
 /// Xvfb is taken only where root keeps it: a program another may
 /// write, or a link to one, is passed over, whoever runs the test.
 #[test]
@@ -259,4 +274,31 @@ fn what_is_left_at_the_socket_is_said_with_its_owner() {
     let said = left_at(&socket);
     assert!(said.contains(&socket.display().to_string()), "{said}");
     assert!(said.contains(&format!("user {uid}'s")), "{said}");
+}
+
+/// A display this tool started before its process ended (idle, the
+/// agent's restart) is started again by the next process, which says so
+/// at its first call: the programs that were on it are gone.
+#[test]
+fn a_display_a_process_before_started_is_said_restarted() {
+    let dir = link_test_kit::TempDir::new("desktop-restarted");
+    let config = Config {
+        display: 121,
+        auth: dir.join("desktop").join("auth"),
+        xvfb: None,
+        sandbox: vec!["lnk".into()],
+    };
+    let mut first = Desktop::new(config.clone());
+    first.started(false, true);
+    assert!(!first.restarted(), "a first start has nothing to say");
+    drop(first);
+    // A process after: nothing in its memory of the first.
+    let mut second = Desktop::new(config.clone());
+    second.started(false, true);
+    assert!(second.restarted(), "its programs ended with the first");
+    assert!(!second.restarted(), "said once");
+    // A display already there isn't this tool's, and its start says nothing.
+    let mut shared = Desktop::new(config);
+    shared.started(false, false);
+    assert!(!shared.restarted());
 }

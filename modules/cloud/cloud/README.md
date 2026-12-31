@@ -11,12 +11,11 @@ machines in them.
 
 ### Pages
 
-- [Platforms](docs/services/cloud/README.md): Connect your AWS or Google Cloud account once, and your boxes and buckets there use it
-  - [Platforms Guide](docs/services/cloud/guide.md): Connect named cloud accounts, inspect their identities, and disconnect them without deleting their resources
+- [Platforms](docs/services/cloud/README.md): Connect your AWS or Google Cloud account once for all your boxes and storage there
 
 ### References
 
-- [Cloud Commands](docs/more/reference/modules/cloud/cloud.md): Every command the `cloud` module offers, from its declarations, in order of the resource each acts on
+- [Cloud Commands](docs/more/reference/modules/cloud/cloud.md): Look up what each command does and the flags it takes
 
 ### Packages
 
@@ -25,6 +24,7 @@ machines in them.
 ### More
 
 - [Interface](docs/services/cloud/more/protocol.md): What other programs can rely on from `lnk cloud`, and where the commands a cloud adapter, `lnk-<kind>`, answers are
+- [Troubleshooting](docs/services/cloud/troubleshooting.md): What to do when `lnk cloud` refuses to connect an account or can't find one
 
 <!-- docs-tree:end -->
 

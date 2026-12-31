@@ -56,7 +56,7 @@ fn signed_out_boxes_use_the_local_owner_for_creation_and_discovery() {
     std::fs::remove_file(config.join("safe/accounts/accounts.toml")).unwrap();
     link_files::write_private(
         &link_files::layout::Hidden::Installation.at(&config),
-        b"schema = 1\nid = \"abcdefabcdef\"\nname = \"qa-host\"\n",
+        b"schema = 1\nid = \"abcdefabcdef\"\nname = \"test-host\"\n",
     )
     .unwrap();
     let lnk = world.bin.join("lnk");
@@ -90,7 +90,7 @@ fn signed_out_boxes_use_the_local_owner_for_creation_and_discovery() {
         .1;
     let local = link_machine::owner::local_owner_of(
         &link_machine::machine::user_name().unwrap(),
-        "qa-host",
+        "test-host",
     );
     let owner = format!("local-{}", &link_digest::sha256(local.as_bytes())[..56]);
     assert_eq!(launch["spec"]["tags"]["lnk-owner"], owner);
@@ -316,11 +316,27 @@ fn a_box_is_made_set_up_stopped_started_and_removed() {
         "5555",
     ]);
     assert!(
-        world.read("ssh.log").lines().any(|l| l.contains("-N")
-            && l.ends_with("-R 127.0.0.1:40780:127.0.0.1:5555 -- ubuntu@192.0.2.10")),
+        world
+            .read("ssh.log")
+            .contains("-R 127.0.0.1:40780:127.0.0.1:5555 -- ubuntu@192.0.2.10"),
         "{}",
         world.read("ssh.log")
     );
+    // A user added while the port is forwarded ends it: it would be theirs
+    // too.
+    std::fs::write(world.dir.join("users-later"), "").unwrap();
+    let ended = world.lnk_box_fails(&[
+        "box",
+        "forward",
+        "b1",
+        "--port",
+        "40780",
+        "--proxy-port",
+        "5555",
+    ]);
+    let said = String::from_utf8_lossy(&ended.stderr);
+    assert!(said.contains("has users of its own"), "{said}");
+    std::fs::remove_file(world.dir.join("users-later")).unwrap();
     // A socket is forwarded in the box's runtime folder, and forward says
     // where, since that's where the box's programs reach the proxy.
     let socket = world.lnk_box(&[
@@ -377,6 +393,8 @@ fn a_box_is_made_set_up_stopped_started_and_removed() {
             "hostkeys",
             "save-hostkeys",
             "stop",
+            // One its cloud didn't list is asked after before it's started.
+            "state",
             "start",
             // A delete asks the cloud whether the box is still there first.
             "state",
@@ -711,9 +729,11 @@ fn a_box_its_cloud_deleted_is_forgotten_saying_what_it_held() {
     );
     assert!(said.contains("Your agent main lives on b1"), "{said}");
     assert!(said.contains("which its cloud no longer had"), "{said}");
+    // What would make it again there ends too, found by the box's own ID.
     let adapter = world.read("adapter.log");
+    let removed = adapter.lines().find(|l| l.starts_with("remove"));
     assert!(
-        !adapter.lines().any(|l| l.starts_with("remove")),
+        removed.is_some_and(|l| l.contains("\"tags\":{\"lnk-machine\":\"")),
         "{adapter}"
     );
     let asked = world.read("removed.log");

@@ -1,6 +1,6 @@
 # Repository Organization
 
-Find a component by what it provides and which subject owns it. The
+**Find each component by its purpose and its owning subject.** The
 source tree separates Link's own capabilities, adapters for other products,
 and shared libraries; [Architecture](README.md) explains
 how those parts work together.

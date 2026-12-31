@@ -292,7 +292,6 @@ fn hello(client: &files::Client) -> Value {
             key: client.binding.key.duplicate(),
             files: Some(client.socket.clone()),
             storage: None,
-            notes: None,
         }),
         team: None,
     })

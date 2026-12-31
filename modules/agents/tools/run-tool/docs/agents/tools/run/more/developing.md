@@ -24,10 +24,16 @@ gives it everything at a start.
 The programs of the sandbox file's `[commands]` this machine has
 (`--program`), the shell among them or no `command` is offered
 (`[tools] conditions`' `shell`, and `background` only beside it), the
-specification's `[tool.run]`, and the sandbox, [`lnk sandbox run`](../../../../../../../../security/sandbox/docs/tooling/sandbox/guide.md#sandbox-guide) with the flags
+specification's `[tool.run]`, and the sandbox, [`lnk sandbox run`](../../../../../../../../security/sandbox/docs/tooling/sandbox/README.md#sandbox) with the flags
 the sandbox file makes, `--commands.developer_tools` among them on a Mac
 when `[commands.macos] developer_tools` grants Xcode's tools. No number or grant is the program's own, and
 with no sandbox after `--` it refuses to start.
+
+### The sandbox's own program
+
+Link names `lnk-sandbox run` itself, so a call doesn't start
+`lnk` first. Each start of the agent lists its tools through `lnk`,
+which checks there that both are from the same build.
 
 ### A call
 
@@ -135,7 +141,21 @@ The same file holds the rest the tool holds to: the most bytes of a
 call's command (`command_max`), the shell (`shell`), how long a command's output is drained once it exited
 (`drain_ms`), and a background command's timings, how long `stop` waits
 (`stop_wait_ms`), how often its supervisor looks (`tick_ms`), and how
-long a sweep tries to tell of its end (`tell_for_secs`).
+long a sweep tries to tell of its end, and its supervisor to save it
+(`tell_for_secs`).
+
+### A record that can't be saved
+
+A record that can't be saved while it runs never ends
+the command, and one that can't at its end is given up once it's asked to stop. A
+command whose folder is gone for `gone_secs` is ended, and says so if the
+folder comes back while its end is still being saved.
+
+### An agent's folder deleted by hand
+
+A folder deleted by hand looks the same as one that's away. Its commands
+run on for `gone_secs`, and their supervisors for up to `tell_for_secs`
+more. [`lnk agent delete`](../../../../../../../agent/docs/agents/start/create.md#delete-an-agent) stops them at once.
 
 ### `tests/run/command.rs`
 
@@ -158,10 +178,11 @@ It checks the call as any `command` does, its `timeout` at most
 `--background-timeout`, then, under a lock on
 `<state>/start.lock`, counts what runs, writes the record
 (`<state>/<id>.json`, naming its schema, outside the files folder: no
-sandbox writes it) and starts `lnk-run-tool supervise <id> --state <state>`. The conversation and
-hops come from the call's `_meta` (`link.local/thread`,
-`link.local/hops`): without a conversation, or at `--hops`, it's
-refused.
+sandbox writes it) and starts `lnk-run-tool supervise <id> --state <state>`. The conversation, the
+standing and the hops come from the call's `_meta` (`link.local/thread`,
+`link.local/standing`, `link.local/hops`): without a conversation, with
+a standing that isn't one, or at `--hops`, it's refused. A call that
+names no standing starts a member's command.
 
 ### The record's lock
 
@@ -195,11 +216,21 @@ offsets.
 ### Its end
 
 It stops the group at its timeout or on `<id>.stop`, records the end,
-then hands the bridge's way in a message from `run:<id>`, a bridge's
-call proved as its agent (`--as`) with the agent's key from the
-keyring, read then. The record is marked told before, and unmarked only
-when the way in can't be reached. SIGTERM, SIGINT and SIGHUP, the
-agent's service stopping, end it lost, untold.
+then hands the bridge's way in a message from `run:<id>`, with the
+standing of the record, or a member's when the record names none. It's
+a bridge's call proved as its agent (`--as`) with the agent's key from the
+keyring, read then. It carries the number of the turn that started the
+command (`link.local/number`), so a stop since holds it.
+
+### Told once
+
+The record is marked told before, and unmarked only when the way in can't
+be reached or answers busy. It then lets go of the record's lock and tries
+again for ten minutes, unless a sweep tells it first. Once an ending is
+handed over, its supervisor waits up to ten minutes for the agent's turn
+to end, and never tells twice. `told_error` and the log keep why a try
+failed, or what the bridge refused. SIGTERM, SIGINT and SIGHUP, as the
+agent's service stops, end it lost, untold.
 
 ### `sweep <state>`
 
@@ -212,7 +243,7 @@ told past their keep measured from the end are removed with their output.
 
 ### `stop --state <dir>` and `remove --state <dir>`
 
-`stop`, by [`lnk agent stop`](../../../../../../../agent/docs/agents/harnesses/use/README.md#one-running-in-a-terminal), and `delete`, by [`lnk agent delete`](../../../../../../../agent/docs/agents/start/create.md#delete-an-agent) or a move,
+`stop`, by [`lnk agent stop`](../../../../../../../agent/docs/agents/harnesses/use/how-it-works.md#one-running-in-a-terminal), and `delete`, by [`lnk agent delete`](../../../../../../../agent/docs/agents/start/create.md#delete-an-agent) or a move,
 stop what runs, and `delete` then deletes everything.
 
 ### `tests/run/background.rs`

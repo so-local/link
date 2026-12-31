@@ -15,6 +15,38 @@ impl std::fmt::Display for Said {
 
 impl std::error::Error for Said {}
 
+/// A cloud's answer about a box that can't be had, or can't be trusted:
+/// the account it was made in isn't connected here. Its record can still
+/// be forgotten, knowingly (`lnk box delete`).
+#[derive(Debug)]
+pub struct Unanswered(Said);
+
+impl std::fmt::Display for Unanswered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for Unanswered {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
+/// `err`, when it is a [`Said`], as [`Unanswered`]; any other as it is.
+pub fn unanswered(err: anyhow::Error) -> anyhow::Error {
+    match err.downcast::<Said>() {
+        Ok(said) => anyhow::Error::new(Unanswered(said)),
+        Err(err) => err,
+    }
+}
+
+/// `headline`, with `err` as why, whatever `err` is a report of its own:
+/// for what matters more than the step that failed.
+pub fn despite(headline: Sentence, err: anyhow::Error) -> Report {
+    Report::error(headline).why(words(&err)).cause(err)
+}
+
 /// `report` as an error.
 pub fn said(report: Report) -> anyhow::Error {
     anyhow::Error::new(Said(report))

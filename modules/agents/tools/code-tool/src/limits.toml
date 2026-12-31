@@ -6,8 +6,11 @@
 listed-max = 200              # places or problems listed: the rest are counted
 line-max = 200                # characters of a file's line shown beside a place
 message-max = 2000            # characters of one diagnostic's message
+label-max = 100               # characters of a diagnostic's source or code
+path-max = 4096               # characters of a path a server names
 answer-max = 32768            # bytes of an answer's listing: the rest are counted
 file-max = 16777216           # bytes of a file read to give a server or show a line
+texts-max = 67108864          # bytes of files' text kept while one call is answered, each read once
 
 # The protocol versions it speaks to a model's harness, newest first:
 # it answers in the one asked for, else the newest.
@@ -19,6 +22,11 @@ body-max = 67108864           # bytes of one message
 errors-kept = 4096            # bytes kept of its errors, their end, to say why it stopped
 progress-max = 256            # pieces of work in progress followed at once
 diagnostics-max = 1000        # diagnostics kept of one file
+diagnostics-kept = 20000      # diagnostics kept of the files it wasn't given: past it, an answer says it may not be all
+
+# What a server is sent and hasn't read.
+unread-max = 67108864         # bytes waiting to be written to it
+unread-wait-ms = 2000         # a message waits for room past that before it's an error
 
 # A name asked for that matches no symbol.
 close-names-max = 10          # close names suggested instead
@@ -36,6 +44,6 @@ errors-wait-ms = 2000         # an ended server's errors may stay open before it
 stop-ms = 1000                # a server is given to shut down before it's stopped
 stop-poll-ms = 10             # between looks whether a stopping server ended
 
-# A definition or references call waits this share of its time, in
+# A definition, references or diagnostics call waits this share of its time, in
 # percent, for its server to settle, and leaves the rest to its answer.
 settle-percent = 50

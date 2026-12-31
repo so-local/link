@@ -129,13 +129,20 @@ pub fn tag_specifications(tags: &BTreeMap<String, String>, spot: bool) -> anyhow
 
 /// `--instance-market-options` for a spot box: a persistent request,
 /// stopping (never terminating) the instance when AWS takes it back, so
-/// its disk stays.
-pub fn spot_options() -> String {
+/// its disk stays. One that `ends` itself, at a deadline, does so by
+/// terminating, and a persistent request would then make it again with
+/// nothing to end that one: its request is one-time, whose only
+/// interruption is to terminate.
+pub fn spot_options(ends: bool) -> String {
+    let (request, interruption) = match ends {
+        true => ("one-time", "terminate"),
+        false => ("persistent", "stop"),
+    };
     serde_json::json!({
         "MarketType": "spot",
         "SpotOptions": {
-            "SpotInstanceType": "persistent",
-            "InstanceInterruptionBehavior": "stop",
+            "SpotInstanceType": request,
+            "InstanceInterruptionBehavior": interruption,
         },
     })
     .to_string()
@@ -390,7 +397,7 @@ mod tests {
         assert_eq!(specs[0]["Tags"][0]["Value"], "research");
         let comma = BTreeMap::from([("a".to_string(), "b},{Key=c".to_string())]);
         assert!(tag_specifications(&comma, false).is_err());
-        let spot: serde_json::Value = serde_json::from_str(&spot_options()).unwrap();
+        let spot: serde_json::Value = serde_json::from_str(&spot_options(false)).unwrap();
         assert_eq!(spot["SpotOptions"]["SpotInstanceType"], "persistent");
         assert_eq!(spot["SpotOptions"]["InstanceInterruptionBehavior"], "stop");
     }

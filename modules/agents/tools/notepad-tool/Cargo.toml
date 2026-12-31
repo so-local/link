@@ -1,0 +1,66 @@
+[package]
+authors.workspace = true
+name = "link-notepad-tool"
+description = "Link Notepad (`lnk-notepad-tool`) lets an agent keep notes for itself with one call, `remember`, which its harness puts in every prompt of its owner's conversations"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+# One test program, tests/main.rs, with every file a module of it.
+autotests = false
+
+[[test]]
+name = "notepad"
+path = "tests/main.rs"
+
+[[bin]]
+name = "lnk-notepad-tool"
+path = "src/main.rs"
+
+[dependencies]
+link-actions.workspace = true
+link-spec.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Its limits, read from `src/limits.toml`.
+toml.workspace = true
+libc.workspace = true
+
+[dependencies.link-notepad-tool-contract]
+workspace = true
+
+[dependencies.link-connection-contract]
+workspace = true
+
+[dependencies.link-core]
+workspace = true
+
+[dependencies.link-files]
+workspace = true
+
+[dependencies.link-format]
+workspace = true
+
+[dependencies.link-secretive]
+workspace = true
+
+[dependencies.link-settings]
+workspace = true
+
+[dev-dependencies]
+link-test-kit.workspace = true
+
+[build-dependencies]
+link-component-build.workspace = true
+link-actions-build.workspace = true
+anyhow.workspace = true
+
+[lib]
+doctest = false
+
+[lints]
+workspace = true
+
+[dependencies.link-types]
+workspace = true

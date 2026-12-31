@@ -377,6 +377,15 @@ fn every_option_team_observations() -> Vec<serde_json::Value> {
             if let Some(tools) = payload.get_mut("tools").and_then(toml::Value::as_table_mut) {
                 tools.remove("strangers");
             }
+            if let Some(instructions) = payload
+                .get_mut("instructions")
+                .and_then(toml::Value::as_table_mut)
+            {
+                instructions.remove("labels");
+            }
+            if let Some(instructions) = &mut expected.instructions {
+                instructions.labels = None;
+            }
             expected.name = None;
             expected.version = None;
             expected.extends = None;

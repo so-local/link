@@ -174,8 +174,10 @@ impl Kept {
             end(child);
         }
         let keeper = self.keeper.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if let Some(keeper) = keeper {
-            let _ = keeper.join();
+        if let Some(keeper) = keeper
+            && keeper.join().is_err()
+        {
+            link_format::aside_failed("wait for a thread in stop", &"it panicked");
         }
     }
 }
@@ -233,12 +235,12 @@ fn end(mut child: Child) {
     let asked = Instant::now();
     while matches!(child.try_wait(), Ok(None)) {
         if asked.elapsed() > END_WITHIN {
-            let _ = child.kill();
+            link_format::Reported::reported(child.kill(), "stop a child program");
             break;
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    let _ = child.wait();
+    link_format::Reported::reported(child.wait(), "wait for a child program");
 }
 
 #[cfg(test)]

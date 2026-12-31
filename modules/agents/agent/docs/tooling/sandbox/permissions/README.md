@@ -1,7 +1,6 @@
 # Permissions
 
-**What your agent may do comes in two layers: what you grant it, and what
-its harness asks for beyond Local Link's defaults.** By default your agent
+**Choose which folders, programs, and hosts your agent can reach.** You grant some of that yourself, and your agent's harness may ask you for more. By default your agent
 changes only its own folders and reaches the internet through a filtering
 proxy, in Local Link's [sandbox](../../../../../../security/sandbox/docs/tooling/sandbox/README.md).
 
@@ -9,8 +8,9 @@ proxy, in Local Link's [sandbox](../../../../../../security/sandbox/docs/tooling
 
 What you grant is your agent's own and follows it to any harness.
 `lnk agent permission add` and `remove` save the change. A running background agent restarts
-with it at once, and a stopped one uses it at its next start. Restart a
-foreground agent from its own terminal.
+with it at once, and a stopped one uses it at its next start. `remove` stops the
+agent as soon as the change is saved, then starts it without what you took away.
+An agent that can't restart stays stopped, and the command says why. Restart a foreground agent from its own terminal.
 `lnk agent show --permissions` marks each grant as yours or [its harness's](#allow-what-a-harness-needs).
 
 ```sh
@@ -60,7 +60,7 @@ for a file it writes.
 
 ### Add and Remove Grants
 
-`add` and `remove` take the flags [`lnk sandbox run`](../../../../../../security/sandbox/docs/tooling/sandbox/guide.md#sandbox-guide) takes, one for each key of a
+`add` and `remove` take the flags [`lnk sandbox run`](../../../../../../security/sandbox/docs/tooling/sandbox/README.md#sandbox) takes, one for each key of a
 [sandbox's specification](../../../../../../security/sandbox/docs/config/specs/sandbox.md):
 `add` adds what the flags name (`"*"` takes the place of the rest of its
 list, which then holds `"*"` alone), and `remove` takes each item away again
@@ -85,12 +85,12 @@ more.
 ### Edit the Sandbox File
 
 Local Link keeps what you grant in the agent's sandbox file,
-`~/Link/Safe/Agents/main/sandbox.toml` for the agent `main`, a sandbox's
+`~/Link/Safe/Agents/link-up/sandbox.toml` for Link Up, your first agent, a sandbox's
 specification, which `lnk agent start --sandbox <file>` reads and
 `permission add` writes.
 
 ```toml
-# ~/Link/Safe/Agents/main/sandbox.toml
+# ~/Link/Safe/Agents/link-up/sandbox.toml
 schema = 1
 [files]
 write = ["work", "instructions", "skills"]
@@ -147,6 +147,18 @@ scheduler, run or file (`memory-<id>`, `scheduler-<id>`, `run-<id>`,
 `file`, `agent`), a model's port (its model is its own), or a command
 that isn't a program's name or an absolute path.
 
+#### A folder whose programs run outside
+
+A file may be anyone's, so `--sandbox <file>` is refused where it writes
+what [no file may](../../../../../../security/sandbox/docs/config/specs/guides/sandbox.md#refused-in-a-file), such as `~/.ssh`,
+`~/.config`, `~/bin` or `~/Library`. What your shell or your login starts
+from them would run outside the sandbox. To give one on purpose, name it
+yourself, which asks first (`--yes` answers), and the same file then starts:
+
+```sh
+lnk agent permission add --files.write '~/.config/app'
+```
+
 ### A file from an older Link
 
 A sandbox file from an older Link, which named `permissions`, is read
@@ -193,7 +205,7 @@ over SSH, does.
 
 ### Tools
 
-Add one with [`lnk sandbox tool add`](../../../../../../security/sandbox/docs/tooling/sandbox/reach.md#call-a-tool-that-runs-outside), then `allow --tools.names`. Any other
+Add one with [`lnk sandbox tool add`](../../../../../../security/sandbox/docs/tooling/sandbox/reach.md#call-a-tool-that-runs-outside), then allow it with `lnk agent permission add --tools.names`. Any other
 harness finds it in its own MCP settings, and Link Harness at
 `$LNK_TOOL_<NAME>`. Each is an HTTP MCP server on its proxy, and calls
 you didn't allow by name ask you first.
@@ -238,7 +250,7 @@ may only read; it reads the rest of Home. By default it writes `work`,
 `instructions` and `skills`, so asked to change its standing
 instructions or a skill, it does. Move `instructions` or `skills` under
 `read` to keep them yours alone: it then writes only its notes, through
-its memory's `remember`, and `instructions` under `read` locks those too.
+Notepad's `remember`, and `instructions` under `read` locks those too.
 
 #### All of Home
 
@@ -293,21 +305,23 @@ harness check` shows as `open`.
 
 #### What Opens Nothing
 
-Nothing then filters or logs its network, so a list of hosts, `tcp`,
-tools and pages, [which only its proxy carries](../../../agents/more/security.md#permissions), open nothing, Link's own
-tools among them.
+Nothing then filters or logs its own network, so a list of hosts and
+`tcp`, [which only a proxy behind it carries](../../../agents/more/security.md#permissions), open nothing. Its proxy
+runs beside its sandbox instead, on the agent's own port of this
+machine's loopback, so Link's own tools and its memory still reach it.
 
 ### No sandbox at all
 
 No sandbox is no grant: `lnk agent start --no-sandbox` runs your agent
 without one, so its harness reads your whole home folder, until `lnk
 agent start --sandbox`. Every start warns, and `lnk agent show` shows
-it. A harness that can't run in a sandbox says so, and its start is
+it. The first one [sets aside](../../../agents/more/security.md#set-aside-at-the-switch)
+all the harness's home holds but its data. A harness that can't run in a sandbox says so, and its start is
 refused until you add `--no-sandbox`.
 
 #### Keep the Proxy Anyway
 
-The agent keeps its proxy, its tools, the log, and [`lnk sandbox stop`](../../../../../../security/sandbox/docs/tooling/sandbox/guide.md#stop-a-sandbox) with
+The agent keeps its proxy, its tools, the log, and [`lnk sandbox stop`](../../../../../../security/sandbox/docs/tooling/sandbox/README.md#stop-a-sandbox) with
 it, but the proxy is then [advice the harness may ignore](../../../../../../security/sandbox/proxy/docs/tooling/sandbox/more/proxy/README.md#with-no-sandbox), not a wall. The sandbox itself,
 its proxy, [its log](../../../../../../security/sandbox/docs/tooling/sandbox/security/log/README.md#see-every-call-on-the-wire) and stopping every agent's way
 out at once (`lnk sandbox stop`) are on the [sandbox](../../../../../../security/sandbox/docs/tooling/sandbox/README.md)

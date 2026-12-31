@@ -1,6 +1,6 @@
-# Developing Guide
+# Build and Test
 
-Build `lnk` from source, test it, and ship a change to `main`. Where new
+**Build `lnk` from source, test your build, and ship a change to `main`.** Where new
 code goes is in [Architecture](../architecture/README.md).
 
 ## What you need
@@ -95,7 +95,7 @@ allows.
 A test that runs `lnk` gives it a temporary `HOME` and
 `LNK_SERVICES=off`. On a Mac, Link always keeps secrets in the Keychain,
 so the testing kit's child environment also points `LNK_SECURITY` at a
-stand-in for Apple's `security` tool, [`link_test_kit::keychain`](../../../packages/test-kit/docs/more/developing/testing/testing-kit.md#the-keychain-and-users).
+stand-in for Apple's `security` tool, [`link_test_kit::keychain`](../../../packages/test-kit/docs/more/developing/testing/testing-kit.md#the-keychain).
 A service's or a Keychain item's name doesn't depend on `HOME`, so
 without them a test on a Mac stops or replaces your agent and writes
 your Keychain.
@@ -129,7 +129,7 @@ address with `LNK_TEST_RESOLVE` (`example.com=192.0.2.1`), so it passes
 on a machine without DNS, behind an HTTPS proxy alone (Claude Code on the
 web). One whose proxy speaks TLS to a host of its own gives the proxy
 that host's authority with `LNK_TEST_CA` (a PEM file), and reaches it
-through an upstream given with [`lnk sandbox run --upstream http://127.0.0.1:<port>`](../../../modules/security/sandbox/docs/tooling/sandbox/guide.md#sandbox-guide).
+through an upstream given with [`lnk sandbox run --upstream http://127.0.0.1:<port>`](../../../modules/security/sandbox/docs/tooling/sandbox/README.md#sandbox).
 
 ## Gotchas
 
@@ -202,16 +202,16 @@ import moved under it, or the dead code deleted. Never
 
 ## Ship it
 
-A change goes on a branch of its own off `main`, and into `main` by a
+A change goes on a branch of its own off `staging`, and into `staging` by a
 pull request.
 
 ```sh
-git checkout -b my-change origin/main
+git checkout -b my-change origin/staging
 ```
 
 Try committed changes on a cloud machine with
 [Developer Boxes](../../../scripts/docs/more/developing/setup/dev-boxes.md).
-A release is a version bump merged into `main`, as [Branches and
+A release promotes a reviewed staging candidate into `main`, as [Branches and
 Releases](../../../scripts/docs/more/developing/releases.md) says.
 
 ## More
@@ -228,5 +228,5 @@ The pages below hold the detail this one leaves out.
 - [Test Environments](../../../packages/test-kit/docs/more/developing/testing/test-environments.md): the rules that keep a test correct on every machine it runs on
 - [Write a Module](modules.md): adding a module, harness, connection or cloud
 - [Module Contracts](../modules/contracts.md): what each `lnk ... --json` prints
-- [Specifications and Command Lines](modules/specs.md): adding a command's flags, or a specification, and its tests
+- [Specification Flags](modules/specs.md): adding a command's flags, or a specification, and its tests
 - [Decisions](decisions.md): why it works this way

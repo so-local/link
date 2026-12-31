@@ -46,7 +46,7 @@ fn model_selection_recovery_names_the_agent_and_a_supported_command() {
             &mut out,
             "writer",
             true,
-            vec![(Value::from("qa-standin"), phrase!("on this machine"))],
+            vec![(Value::from("test-standin"), phrase!("on this machine"))],
         )
         .unwrap_err();
         assert_eq!(refusal.next.0.len(), 1);
@@ -73,7 +73,7 @@ fn model_selection_recovery_names_the_agent_and_a_supported_command() {
         &mut out,
         "writer",
         false,
-        vec![(Value::from("qa-standin"), phrase!("on this machine"))],
+        vec![(Value::from("test-standin"), phrase!("on this machine"))],
     )
     .unwrap_err();
     let recovery = &refusal.next.0[0].command;
@@ -81,6 +81,29 @@ fn model_selection_recovery_names_the_agent_and_a_supported_command() {
         recovery.text(),
         "lnk agent create writer --model.default <model>"
     );
+    // It keeps what was typed, but what only a box is given.
+    for (typed, again) in [
+        (
+            "lnk agent create writer aws --sandbox s.toml --run.files work --env dev",
+            "lnk agent create writer aws --sandbox s.toml --run.files work --env dev \
+             --model.default <model>",
+        ),
+        (
+            "lnk agent create writer --machine laptop --key-on-stdin --from coder \
+             --model.service openrouter --model.maker mistral",
+            "lnk agent create writer --from coder --model.default <model>",
+        ),
+        (
+            "lnk agent team start research",
+            "lnk agent create writer --model.default <model>",
+        ),
+    ] {
+        let words: Vec<&str> = typed.split(' ').collect();
+        let (mut out, _) = Out::capture(false, &words);
+        let options = vec![(Value::from("test-standin"), phrase!("on this machine"))];
+        let refusal = ask_model_of(&mut out, "writer", false, options).unwrap_err();
+        assert_eq!(refusal.next.0[0].command.text(), again, "{typed}");
+    }
     // The name the recovery names is looked up as the command line
     // looks one up, here a stand-in finding every name.
     link_actions::cli::names(link_agent::settings::ids::KIND, |_| {
@@ -91,7 +114,7 @@ fn model_selection_recovery_names_the_agent_and_a_supported_command() {
             "lnk-agent",
             "model",
             "set",
-            "local/qa-standin",
+            "local/test-standin",
             "--agent",
             "writer"
         ])
@@ -104,7 +127,7 @@ fn model_selection_recovery_names_the_agent_and_a_supported_command() {
             "start",
             "research",
             "--model",
-            "local/qa-standin"
+            "local/test-standin"
         ])
         .is_err()
     );
@@ -128,13 +151,13 @@ fn a_name_two_runtimes_serve_is_yours_or_refused() {
     let runtime = |name: &str, url: &str, added: bool| Runtime {
         name: name.into(),
         base_url: url.into(),
-        models: vec!["qa-standin".into(), "qwen3:8b".into()],
+        models: vec!["test-standin".into(), "qwen3:8b".into()],
         added,
     };
     let ollama = runtime("Ollama", "http://localhost:11434", false);
-    let yours = runtime("qa", "http://localhost:5000", true);
+    let yours = runtime("test", "http://localhost:5000", true);
     let both = [ollama.clone(), yours.clone()];
-    let found = find_local(&both, "qa-standin").unwrap();
+    let found = find_local(&both, "test-standin").unwrap();
     assert_eq!(found.base_url.as_deref(), Some("http://localhost:5000"));
     assert_eq!(found.provider, "local");
     let (mut out, said) = Out::capture(false, &["lnk-agent", "start"]);
@@ -148,7 +171,7 @@ fn a_name_two_runtimes_serve_is_yours_or_refused() {
         ollama.clone(),
         runtime("LM Studio", "http://localhost:1234", false),
     ];
-    let picked = find_local(&found, "qa-standin").unwrap();
+    let picked = find_local(&found, "test-standin").unwrap();
     let refusal = chosen_among(&mut out, &found, &picked).unwrap_err();
     let refused = refusal.headline.to_string();
     assert!(
@@ -160,27 +183,34 @@ fn a_name_two_runtimes_serve_is_yours_or_refused() {
         runtime("Ollama", "http://localhost:11434", true),
         yours.clone(),
     ];
-    let picked = find_local(&added, "qa-standin").unwrap();
+    let picked = find_local(&added, "test-standin").unwrap();
     assert!(chosen_among(&mut out, &added, &picked).is_err());
     let alone = [ollama];
-    assert!(chosen_among(&mut out, &alone, &find_local(&alone, "qa-standin").unwrap()).is_ok());
+    assert!(
+        chosen_among(
+            &mut out,
+            &alone,
+            &find_local(&alone, "test-standin").unwrap()
+        )
+        .is_ok()
+    );
     let actions: toml::Value = crate::navigation::navigation();
     for (action, typed) in [
         (
             "agent start",
-            cmd!("lnk agent start --model.default local/qa-standin"),
+            cmd!("lnk agent start --model.default local/test-standin"),
         ),
         (
             "agent create",
-            cmd!("lnk agent create another --model.default local/qa-standin"),
+            cmd!("lnk agent create another --model.default local/test-standin"),
         ),
         (
             "agent restart",
-            cmd!("lnk agent start --model.default local/qa-standin"),
+            cmd!("lnk agent start --model.default local/test-standin"),
         ),
         (
             "agent model set",
-            cmd!("lnk agent model set local/qa-standin"),
+            cmd!("lnk agent model set local/test-standin"),
         ),
     ] {
         let fail: Vec<String> = actions[action]["fail"]
@@ -203,6 +233,9 @@ fn a_name_two_runtimes_serve_is_yours_or_refused() {
 fn a_small_local_model_is_one_named_under_30_billion() {
     let model = |provider: &str, name: &str| Model {
         actions_url: None,
+        names_requests: false,
+        account_url: None,
+        secret: None,
         provider: provider.into(),
         api_key: Secret::default(),
         name: Some(name.into()),
@@ -246,4 +279,33 @@ fn an_agent_whose_local_model_is_down_doesnt_start() {
         ..Default::default()
     };
     assert!(model_ready(&hosted).is_ok());
+}
+
+/// `--yes` keeps the agent's folder unasked, where a terminal would be
+/// asked: a restore or start given it never waits on that question.
+#[test]
+fn yes_keeps_the_agents_folder_unasked() {
+    let folder = std::path::Path::new("/agents/work/home");
+    let (mut out, said) = Out::capture(false, &["lnk-agent", "restore", "work", "--yes"]);
+    assert!(out.ask(keep_files(folder, true)).unwrap());
+    assert!(
+        !said.stderr().contains("picks another"),
+        "{}",
+        said.stderr()
+    );
+    // Without it, a run that can't ask says the folder it took.
+    let (mut out, said) = Out::capture(false, &["lnk-agent", "restore", "work"]);
+    assert!(out.ask(keep_files(folder, false)).unwrap());
+    assert!(said.stderr().contains("picks another"), "{}", said.stderr());
+}
+
+/// A key found names the flag that picks its service, in its own line:
+/// the next line said, the folder's, names a flag too.
+#[test]
+fn a_key_found_names_the_flag_that_picks_its_service() {
+    let (mut out, said) = Out::capture(false, &["lnk-agent", "create", "work"]);
+    out.block(key_found("anthropic"));
+    let said = said.stderr();
+    assert!(said.contains("Anthropic"), "{said}");
+    assert!(said.contains("--model.service picks another"), "{said}");
 }

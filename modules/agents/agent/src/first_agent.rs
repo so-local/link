@@ -23,15 +23,16 @@ pub fn create() -> anyhow::Result<link_archive::ImportedThing> {
         link_archive::pack(&folder, &archive)?;
         import(&archive, &roots, NAME, None)
     });
-    let _ = std::fs::remove_dir_all(&folder);
-    let _ = std::fs::remove_file(&archive);
+    link_format::aside_unless_missing(&folder, std::fs::remove_dir_all(&folder));
+    link_format::aside_unless_missing(&archive, std::fs::remove_file(&archive));
     imported
 }
 
 /// Imports the agent `name` from `archive`, under `to` when given,
 /// answered by this module's own archive answers rather than through
 /// `lnk-agent answer`: the first agent, and one `lnk agent create --from`
-/// brought from a release ([`crate::released`]).
+/// brought from a release ([`crate::released`]), its signature checked. So
+/// it's Local Link's own, which keeps the Link MCP it's made with.
 pub(crate) fn import(
     archive: &Path,
     roots: &link_archive::Roots,
@@ -115,11 +116,14 @@ impl link_archive::Owner for Answers {
         was: &str,
         with: &std::collections::BTreeMap<String, String>,
     ) -> anyhow::Result<Adopted> {
-        let adopted = crate::archives::adopt(&link_archive_contract::Adopt {
-            thing: thing(folders),
-            was: was.into(),
-            with: with.clone(),
-        })?;
+        let adopted = crate::archives::adopt_from(
+            &link_archive_contract::Adopt {
+                thing: thing(folders),
+                was: was.into(),
+                with: with.clone(),
+            },
+            crate::settings::arriving::Maker::Link,
+        )?;
         Ok(Adopted {
             notes: adopted.notes,
             next: adopted.next,
@@ -151,6 +155,48 @@ mod tests {
         assert!(manifest.things.contains_key(&selection), "{selection}");
     }
 
+    /// An agent Local Link makes keeps the Link MCP it's made with, whoever
+    /// starts it; the same files from anyone else's archive don't.
+    #[test]
+    fn only_local_links_own_agent_keeps_link_mcp() {
+        if !crate::settings::tests::own_config() {
+            return;
+        }
+        let first = create().unwrap();
+        let mcp = |name: &str| {
+            let agent = crate::settings::Settings::load(name).unwrap();
+            agent.spec().unwrap().tool("mcp").enabled == Some(true)
+        };
+        assert!(mcp(&first.name));
+        let said = |notes: &[String], words: &str| notes.iter().any(|n| n.contains(words));
+        assert!(said(&first.notes, "lnk agent tool remove mcp"));
+
+        let theirs = "theirs";
+        let folder = crate::settings::configuration_of(theirs);
+        link_files::create_private_dir(&folder).unwrap();
+        let (_, text) = FILES
+            .iter()
+            .find(|(path, _)| path.ends_with("agent.toml"))
+            .unwrap();
+        link_files::write_private(&folder.join("agent.toml"), text).unwrap();
+        let folders = [(
+            link_files::layout::map::Entry::Home(link_files::layout::Home::AgentSettings).name(),
+            folder,
+        )];
+        let adopted = crate::archives::adopt(&link_archive_contract::Adopt {
+            thing: link_archive_contract::Thing {
+                kind: crate::archives::KIND.into(),
+                name: theirs.into(),
+                folders: folders.into(),
+            },
+            was: NAME.into(),
+            with: Default::default(),
+        })
+        .unwrap();
+        assert!(!mcp(theirs));
+        assert!(said(&adopted.notes, "lnk agent tool add mcp"));
+    }
+
     /// The pages that follow the first `lnk agent start` share the agent
     /// it made: each `lnk archive export` there selects [`NAME`], so the
     /// line a person types next to their first start finds its agent.
@@ -167,7 +213,11 @@ mod tests {
         );
         for (page, text) in pages {
             for line in text.lines().filter(|l| l.starts_with("lnk archive export")) {
-                assert_eq!(line, wanted, "{page}");
+                let rest = line.strip_prefix(&wanted);
+                assert!(
+                    rest.is_some_and(|r| r.is_empty() || r.starts_with(" --")),
+                    "{page}: {line}"
+                );
             }
         }
     }

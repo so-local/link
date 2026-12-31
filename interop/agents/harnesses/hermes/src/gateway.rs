@@ -1,12 +1,13 @@
 //! The private native gateway is owned with ACP, rather than detached by it.
 
+use link_harness_contract::harness::home_files;
 use std::{
     io,
     path::PathBuf,
     process::{Command, Stdio},
     sync::{
         Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -47,6 +48,9 @@ pub(crate) struct Gateway {
     wait: Duration,
     child: Mutex<Option<OwnedChild>>,
     stopping: AtomicBool,
+    /// The one last started, by its ID; none is 0.
+    pid: AtomicU32,
+    opened: AtomicBool,
 }
 
 impl Gateway {
@@ -61,6 +65,8 @@ impl Gateway {
             wait,
             child: Mutex::new(None),
             stopping: AtomicBool::new(false),
+            pid: AtomicU32::new(0),
+            opened: AtomicBool::new(false),
         }
     }
 
@@ -82,10 +88,22 @@ impl Gateway {
         if held.is_none() {
             let mut command = (self.command)().map_err(|e| io::Error::other(format!("{e:#}")))?;
             command.args(&SETTINGS.argv).stdin(Stdio::null());
+            // The gateway is stopped with SIGINT, so it starts able to take
+            // one, though this program may have been started ignoring it, as
+            // a shell's background job is.
+            use std::os::unix::process::CommandExt;
+            // SAFETY: only async-signal-safe calls, in the child before exec.
+            unsafe {
+                command.pre_exec(|| {
+                    libc::signal(libc::SIGINT, libc::SIG_DFL);
+                    Ok(())
+                });
+            }
             *held = Some(OwnedChild::spawn(&mut command)?);
         }
         let child = held.as_mut().expect("the native gateway was started");
         let pid = child.child().id();
+        self.pid.store(pid, Ordering::SeqCst);
         let began = Instant::now();
         loop {
             if self.stopping.load(Ordering::SeqCst) {
@@ -99,13 +117,7 @@ impl Gateway {
                     "Hermes's owned gateway ended before readiness",
                 ));
             }
-            let ready = std::fs::read(self.home.join(&SETTINGS.state_file))
-                .ok()
-                .and_then(|text| serde_json::from_slice::<Status>(&text).ok())
-                .is_some_and(|status| {
-                    status.pid == pid && status.gateway_state == SETTINGS.ready_state
-                });
-            if ready {
+            if self.ready(pid) {
                 return Ok(());
             }
             if began.elapsed() >= self.wait {
@@ -116,6 +128,35 @@ impl Gateway {
             }
             poll();
         }
+    }
+
+    /// Whether the gateway `pid` says it's ready, noted once it does.
+    fn ready(&self, pid: u32) -> bool {
+        // None yet, or not whole: not ready, and read again at the next look.
+        let ready = home_files::read(&self.home.join(&SETTINGS.state_file))
+            .unwrap_or_default()
+            .and_then(|text| serde_json::from_slice::<Status>(&text).ok())
+            .is_some_and(|status| {
+                status.pid == pid && status.gateway_state == SETTINGS.ready_state
+            });
+        self.opened.fetch_or(ready, Ordering::SeqCst);
+        ready
+    }
+
+    /// Whether the gateway has ever been ready, told while it starts too.
+    /// Hermes says so before it goes on with a turn a stop cut off, and
+    /// before its cron starts.
+    pub(crate) fn opened(&self) -> bool {
+        self.opened.load(Ordering::SeqCst) || self.ready(self.pid.load(Ordering::SeqCst))
+    }
+
+    /// Whether the gateway started here still runs.
+    pub(crate) fn running(&self) -> bool {
+        self.child
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|child| matches!(child.exited(), Ok(false)))
     }
 
     /// Called after ACP closes. Keep wait ownership through graceful stop and final group cleanup.
@@ -152,7 +193,16 @@ impl Gateway {
 
 impl Drop for Gateway {
     fn drop(&mut self) {
-        let _ = self.stop();
+        if let Err(err) = self.stop() {
+            link_format::aside(
+                link_format::Report::warning(link_format::sentence!(
+                    "Hermes's owned gateway didn't stop cleanly."
+                ))
+                .why(link_format::Prose::from(link_format::Sentence::adopt(
+                    &err.to_string(),
+                ))),
+            );
+        }
     }
 }
 

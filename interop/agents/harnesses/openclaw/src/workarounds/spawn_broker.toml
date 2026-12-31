@@ -1,0 +1,19 @@
+# The folder OpenClaw's spawn broker makes its socket in on a Mac
+# (spawn_broker.rs).
+
+# Where the adapter's short temporary folder goes, and what its name
+# starts with: a Mac's sandbox lets OpenClaw write there under its own
+# name only.
+root = "/tmp"
+prefix = "openclaw"
+# How many characters of its home's digest name it, so each agent's
+# OpenClaw has its own.
+digest = 12
+
+# What OpenClaw 2026.12.18 adds to its temporary folder, and the longest
+# socket path it takes there before it turns to `/tmp` itself. A new pin
+# rechecks both, as Developing's "Move the Pin" says.
+broker = "oc-br-"
+broker_random = 32
+socket = "resource.sock"
+longest = 103

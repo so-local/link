@@ -8,8 +8,7 @@ Link Desktop (`lnk-desktop-tool`) gives an agent a virtual desktop of its own, w
 
 ### Pages
 
-- [Desktop](docs/agents/tools/desktop/README.md): Your agent works a virtual desktop, seen as screenshots and worked with the mouse and keys, so the agent can use programs with no command line or API
-  - [Desktop Guide](docs/agents/tools/desktop/guide.md): Use Desktop on Linux to work programs that have no command line or API, by screenshot, mouse, and keyboard
+- [Desktop](docs/agents/tools/desktop/README.md): Desktop gives your agent a virtual screen, mouse, and keyboard, for programs with no command line or API
 
 ### References
 

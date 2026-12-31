@@ -52,6 +52,21 @@ impl Drop for Group {
     }
 }
 
+/// Every file under `dir`, as text.
+fn everything_in(dir: &Path) -> String {
+    let mut all = String::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        match entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            true => all.push_str(&everything_in(&path)),
+            false => all.push_str(&String::from_utf8_lossy(
+                &std::fs::read(&path).unwrap_or_default(),
+            )),
+        }
+    }
+    all
+}
+
 struct Removed(PathBuf);
 
 impl Drop for Removed {
@@ -86,9 +101,13 @@ const HELD: &str = "answer when let go";
 /// A local model on this machine, OpenAI's chat completions at any path:
 /// it answers each owner's message with "heard: <it>", after a while for
 /// [`SLOW`], and once `holding` is false for [`HELD`]; what each message
-/// was, as it was asked.
+/// was, as it was asked, and each prompt whole.
 #[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
-fn stand_in(asked: Shared<Vec<String>>, holding: Arc<AtomicBool>) -> u16 {
+fn stand_in(
+    asked: Shared<Vec<String>>,
+    prompts: Shared<Vec<String>>,
+    holding: Arc<AtomicBool>,
+) -> u16 {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
@@ -98,6 +117,7 @@ fn stand_in(asked: Shared<Vec<String>>, holding: Arc<AtomicBool>) -> u16 {
             let listener = tokio::net::TcpListener::from_std(listener).unwrap();
             let chat = post(move |Json(body): Json<Value>| {
                 let (asked, holding) = (asked.clone(), holding.clone());
+                prompts.lock().unwrap().push(body.to_string());
                 async move {
                     let said = body["messages"]
                         .as_array()
@@ -219,7 +239,8 @@ fn two_agents(case: Case) {
     .unwrap();
     let asked: Shared<Vec<String>> = Arc::default();
     let holding = Arc::new(AtomicBool::new(true));
-    let model = stand_in(asked.clone(), holding.clone());
+    let prompts: Shared<Vec<String>> = Arc::default();
+    let model = stand_in(asked.clone(), prompts.clone(), holding.clone());
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let chat = runtime.block_on(ConnectionFixture::serve());
     // Each agent's ports, held until the test ends.
@@ -386,6 +407,20 @@ fn two_agents(case: Case) {
     assert!(processes("lnk-agent", &["bridge"], &home).is_empty());
     assert_eq!(sent(bea_token, bea_owner, "heard: hello ada"), 0);
     assert_eq!(sent(ada_token, ada_owner, "heard: hello bea"), 0);
+    // Nor are they in the other's folders, or in a prompt with its own.
+    let folders = |name: &str| {
+        let own = everything_in(&home.join(format!("Link/Agents/{name}")));
+        own + &everything_in(&home.join(format!(".lnk/data/agents/{name}")))
+    };
+    let (adas, beas) = (folders("ada"), folders("bea"));
+    assert!(adas.contains("hello ada") && !adas.contains("hello bea"));
+    assert!(beas.contains("hello bea") && !beas.contains("hello ada"));
+    for prompt in prompts.lock().unwrap().iter() {
+        assert!(
+            !(prompt.contains("hello ada") && prompt.contains("hello bea")),
+            "{prompt}"
+        );
+    }
     if idle {
         // Its proxy held alone, named by its network folder, by its ID.
         let network = link_files::layout::Runtime::AgentNetwork.relative();

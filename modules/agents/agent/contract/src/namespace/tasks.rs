@@ -4,7 +4,7 @@
 //! is read into the requests its providers already take: a schedule's
 //! `cron`, one `stop` for each thing listed, and the list's subagents.
 
-use anyhow::{bail, ensure};
+use anyhow::ensure;
 use link_format::WithinExt;
 use serde_json::{Value, json};
 
@@ -94,23 +94,21 @@ pub fn schedule(arguments: &str) -> Option<anyhow::Result<Value>> {
 }
 
 /// The cron of every `every`: `5m` every five minutes from the hour,
-/// `2h` every two hours on the hour, `1d` each midnight, in the agent's
-/// time zone. A duration cron can't keep evenly is refused.
+/// `2h` every two hours on the hour, `1d` each midnight and `1w` each
+/// Sunday's, in the agent's time zone. One the five fields can't keep
+/// evenly is `@every` and the interval, counted from when it was made.
 pub fn cron_every(every: &str) -> anyhow::Result<String> {
-    let split = every
-        .find(|c: char| !c.is_ascii_digit())
-        .within("an interval first: 10m, 2h or 1d")?;
+    let first = "an interval first: 10m, 2h, 1d or 1w";
+    let split = every.find(|c: char| !c.is_ascii_digit()).within(first)?;
     let (n, unit) = every.split_at(split);
-    let n: u32 = n.parse().within("an interval first: 10m, 2h or 1d")?;
+    let n: u32 = n.parse().within(first)?;
+    ensure!(n > 0 && matches!(unit, "m" | "h" | "d" | "w"), "{first}");
     Ok(match unit {
-        "m" if n > 0 && 60 % n == 0 => format!("*/{n} * * * *"),
-        "h" if n > 0 && 24 % n == 0 => format!("0 */{n} * * *"),
+        "m" if 60 % n == 0 => format!("*/{n} * * * *"),
+        "h" if 24 % n == 0 => format!("0 */{n} * * *"),
         "d" if n == 1 => "0 0 * * *".into(),
-        "m" | "h" | "d" => bail!(
-            "{every} can't be kept evenly: minutes that divide an hour, hours that divide a \
-             day, or 1d; a cron for others"
-        ),
-        _ => bail!("an interval first: 10m, 2h or 1d"),
+        "w" if n == 1 => "0 0 * * 0".into(),
+        _ => format!("@every {n}{unit}"),
     })
 }
 
@@ -168,9 +166,9 @@ pub fn listed(answer: &Value) -> Vec<Listed> {
     all
 }
 
-/// The `task stop` request for `listed`, in `thread`.
-pub fn stop_request(listed: &Listed, thread: &str) -> Value {
-    json!({"kind": listed.provider, "id": listed.id, "thread": thread})
+/// The `task stop` request for `listed`.
+pub fn stop_request(listed: &Listed) -> Value {
+    json!({"kind": listed.provider, "id": listed.id})
 }
 
 /// `task list`'s `answer` with its subagents alone.
@@ -196,8 +194,17 @@ mod tests {
         );
         assert_eq!(cron_every("2h").unwrap(), "0 */2 * * *");
         assert_eq!(cron_every("1d").unwrap(), "0 0 * * *");
-        for uneven in ["7m", "5h", "2d", "0m", "m", "10", "10s"] {
-            assert!(cron_every(uneven).is_err(), "{uneven}");
+        assert_eq!(cron_every("1w").unwrap(), "0 0 * * 0");
+        for (every, kept) in [
+            ("7m", "@every 7m"),
+            ("5h", "@every 5h"),
+            ("2d", "@every 2d"),
+            ("3w", "@every 3w"),
+        ] {
+            assert_eq!(cron_every(every).unwrap(), kept);
+        }
+        for none in ["0m", "m", "10", "10s"] {
+            assert!(cron_every(none).is_err(), "{none}");
         }
         assert!(schedule("10m").unwrap().is_err());
         assert!(schedule("check the build").unwrap().is_err());
@@ -245,8 +252,8 @@ mod tests {
         assert_eq!(listed(&run).len(), 2);
         assert_eq!(listed(&schedule).len(), 2);
         assert_eq!(
-            stop_request(&all[2], "telegram:42"),
-            json!({"kind": "schedule", "id": "a1", "thread": "telegram:42"})
+            stop_request(&all[2]),
+            json!({"kind": "schedule", "id": "a1"})
         );
         assert_eq!(
             agents_of(&combined),

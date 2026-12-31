@@ -1,9 +1,6 @@
 # Agent Access
 
-`[access]` says who besides its owner may do something with the agent,
-each verb a list: chats on its connections, which are groups, or
-[principals](https://github.com/so-local/link/blob/main/packages/api/schemas/account.yaml), `service:<id>`, written as Link's access tokens write who
-acts.
+**The `[access]` section says who besides the owner may do something with the agent.** Each verb is a list: chats on the agent's connections, which are groups, or [principals](https://github.com/so-local/link/blob/main/packages/api/schemas/account.yaml), `service:<id>`, written as Link's access tokens write who acts.
 
 ## One section, many specifications
 
@@ -38,11 +35,13 @@ the owner, a member or a stranger.
 ### The owner
 
 The owner, or the agent on their behalf (its schedules, subagents and
-background commands), may do all the agent can.
+background commands), may do all the agent can. A schedule, subagent or
+background command that someone else's message set off stands no higher
+than that sender.
 
 ### A member
 
-A member is let in by its owner: someone in a shared chat (`user:`),
+A member is let in by its owner: someone in a shared chat (`member:`),
 or a teammate (`agent:`). A member may do all the agent can, never as
 its owner.
 

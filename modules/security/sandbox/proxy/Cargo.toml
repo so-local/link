@@ -50,6 +50,9 @@ workspace = true
 [dependencies.link-format]
 workspace = true
 
+[dependencies.link-service]
+workspace = true
+
 [dependencies.link-secretive]
 workspace = true
 

@@ -66,6 +66,11 @@ Their output is for that program, so each prints the JSON below with
 or without `--json`, while every command a person runs prints JSON only
 with it.
 
+### Never on a Terminal
+
+`export` and `keys` print a password and credentials, so on a terminal
+each refuses, and `keys` makes no key.
+
 ### `lnk storage export --owner <kind>:<id>`
 
 `{"password", "buckets": {"<cloud>": "<bucket>"}}`: the owner's buckets
@@ -89,10 +94,26 @@ its buckets stay known.
 
 `{"<cloud>": {"bucket", "credential"}}`: through [`lnk cloud`](../../../../../../cloud/cloud/docs/services/cloud/README.md#platforms), a credential reaching
 only each of the owner's buckets (found by its `lnk-folder` label), any
-before replaced; or those credentials gone. Read when its folder moves to a box
-and back. `lnk storage delete` revokes them too, each with the IAM user
-or service account holding it, before its bucket goes; a bucket whose
-credential can't be revoked stays, and the command says why.
+before replaced; or those credentials gone. `lnk storage delete` revokes
+them too, with the account that holds each, before its bucket goes; a
+bucket whose credential can't be revoked stays, and the command says why.
+
+#### Keys Still to Revoke
+
+`keys` keeps a line for each credential it makes, apart from the bucket's
+record: whose bucket, which cloud, and the cloud's own account. The line
+goes once that account answers that the credential is gone, whoever asked
+it. `revoke` asks about each line, so a cloud disconnected or a bucket
+deleted since hides none, and it succeeds only when no line is left. A
+caller needs its exit code alone.
+
+#### Accounts Gone for Good
+
+A refused `revoke` names each bucket, cloud and account whose credential may
+still work, and an account that couldn't be reached or even listed. An
+account that's closed can't answer. `lnk storage revoke --owner
+<kind>:<id> --gone <bucket>` says that you closed it, or deleted the
+credential there yourself, and ends its line.
 
 ### `lnk storage restore --owner <kind>:<name> --folder <folder>`
 

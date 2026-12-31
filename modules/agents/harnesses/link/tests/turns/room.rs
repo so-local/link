@@ -10,7 +10,7 @@ use super::*;
 #[tokio::test]
 async fn a_window_its_instructions_fill_is_refused_naming_one_that_fits() {
     let root = TempDir::new("turns-too-small");
-    let (model_url, asked) = fake_model().await;
+    let (model_url, asked) = fake_model();
     let (home, files) = (root.join("home"), root.join("files"));
     std::fs::create_dir_all(files.join("instructions")).unwrap();
     std::fs::create_dir_all(&home).unwrap();
@@ -58,7 +58,7 @@ async fn a_window_its_instructions_fill_is_refused_naming_one_that_fits() {
         .unwrap_or_else(|| panic!("{said}"));
     assert!(named > 1000 && named.is_multiple_of(1000), "{said}");
     assert!(!said.contains("refused"), "{said}");
-    assert!(asked.lock().unwrap().is_empty());
+    assert!(asked.asked().is_empty());
 }
 
 /// A window assumed for a model nobody described (`[window] unknown`)
@@ -67,7 +67,7 @@ async fn a_window_its_instructions_fill_is_refused_naming_one_that_fits() {
 #[tokio::test]
 async fn an_assumed_window_its_instructions_fill_is_still_sent() {
     let root = TempDir::new("turns-assumed-small");
-    let (model_url, asked) = fake_model().await;
+    let (model_url, asked) = fake_model();
     let (home, files) = (root.join("home"), root.join("files"));
     std::fs::create_dir_all(files.join("instructions")).unwrap();
     std::fs::create_dir_all(&home).unwrap();
@@ -105,7 +105,7 @@ async fn an_assumed_window_its_instructions_fill_is_still_sent() {
         .await
         .unwrap();
     assert_eq!(answer.text, "Answer 1");
-    let asked = asked.lock().unwrap();
+    let asked = asked.asked();
     assert_eq!(asked.len(), 1);
     assert!(asked[0].to_string().contains("hello"), "{}", asked[0]);
 }

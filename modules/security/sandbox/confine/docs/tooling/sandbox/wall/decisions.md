@@ -58,10 +58,20 @@ capability check.
 
 A hidden folder is closed whatever else is open, but for what the
 specification names in it. An agent's sandbox hides every agent's folder and
-reopens its own, so an agent made later is hidden too. On Linux the
-folders holding a hidden one are mounted before it's hidden, and the
-ones inside after. On macOS the deny follows `[files] read = ["~"]`, and the
-specification's own folders in there are allowed again after it.
+opens its own, so an agent made later is hidden too. What each path gets is
+one list for every system, the outermost path first, and the nearest rule
+above a path decides. Linux mounts each in that order, and macOS writes its
+rules in it.
+
+#### How does it stay hidden from the next run?
+
+Each folder between one it writes and a hidden one is held in place, as the
+[folders above a dot file](dot-files.md#husky-and-folders-below-the-top)
+are, and so is one above a hidden folder that isn't there yet. One moved aside
+would show what's in it to the next run, which hides
+the path alone. On macOS that holds in a program's own names in `/tmp` too,
+which it writes as any folder of its own. On Linux such a folder is a mount of its own, so moving a
+file out of it copies the file, and a hard link across its edge is refused.
 
 ### Why does a sandbox run by root drop every capability?
 
@@ -91,6 +101,13 @@ replaced before bubblewrap starts. So the launch stage opens every
 source one path component at a time without following links and hands
 bubblewrap a held descriptor; a missing optional source is left out.
 The inner confiner closes inherited descriptors before the target runs.
+
+#### Each Mount Is Compared Inside
+
+Bubblewrap looks a held folder's path up again to mount it, with
+`--bind-fd` too, and not every build with that option compares the two
+afterwards. So the first program inside compares each mount's device and
+number with what was opened, whatever bubblewrap's version.
 
 #### Pinned Files No Name Reaches Are Given by Their Contents
 
@@ -339,8 +356,16 @@ as the agent. So its Home, its team's folder and its chats would show
 empty `.git`, `.vscode` and `.idea` folders for good, to you and to the
 program working there, which takes them for its own. `~/Link/Agents` and `~/Link/Teams`
 hold no person's project, so no tool of yours opens them as one, and a
-name made there can be removed rather than covered. The file tool refuses
-the names, and each run's end removes what a program made.
+name made there can be taken away rather than covered. The file tool refuses
+the names, and each run's end keeps what a program made for the next, since a
+repository there may hold an agent's only copy of its work.
+
+#### Why keep it in the folder?
+
+A repository moved to Link's own folder would be left behind by a move, a
+backup or a rename of the agent. In the folder's `.lnk/kept` it goes along.
+Its name there is one no tool looks for, and each run hides that folder, so
+`git add` and `git clean` never reach it.
 
 #### Why not Landlock?
 

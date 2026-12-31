@@ -368,8 +368,8 @@ fn sift_reads_lines_and_answers_each() {
         ..Post::link()
     };
     for post in [right, wrong, stale] {
-        let line = serde_json::to_string(&post.sifting()).unwrap();
-        writeln!(stdin, "{line}").unwrap();
+        let line = link_connection_contract::stated(&post.sifting()).unwrap();
+        write!(stdin, "{line}").unwrap();
     }
     writeln!(stdin, "not a line it can read").unwrap();
     drop(stdin);

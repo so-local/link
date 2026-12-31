@@ -6,6 +6,11 @@ access = ["read"]
 context = "runtime"
 
 [[uses]]
+name = "LNK_INNER"
+access = ["unset"]
+context = "runtime"
+
+[[uses]]
 name = "LNK_PROXY_LISTENER_FD"
 access = ["read", "unset"]
 context = "runtime"
@@ -16,5 +21,5 @@ access = ["read"]
 context = "runtime"
 
 [readers]
-"run::run_at" = "The variables the proxy's program is given, from its wrap."
+"run::run_within" = "The variables the proxy's program is given, from its wrap."
 "run::command" = "The owner's network (`OwnerNetwork`), removed from the proxy's program but for the certificate authorities it may read."

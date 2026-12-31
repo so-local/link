@@ -54,8 +54,16 @@ impl DirStore {
         Ok(file)
     }
 
-    fn version_of(path: &Path) -> Option<Version> {
-        link_digest::sha256_of(std::fs::File::open(path).ok()?).ok()
+    /// The version at `path`, none when no object is there (a folder of
+    /// them isn't one): an error for one that can't be read, which is
+    /// there all the same.
+    fn version_of(path: &Path) -> anyhow::Result<Option<Version>> {
+        use std::io::ErrorKind::{IsADirectory, NotADirectory, NotFound};
+        match std::fs::File::open(path).and_then(link_digest::sha256_of) {
+            Ok(version) => Ok(Some(version)),
+            Err(e) if matches!(e.kind(), NotFound | IsADirectory | NotADirectory) => Ok(None),
+            Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+        }
     }
 
     fn expected(name: &str, now: Option<&Version>, expect: &Expect) -> anyhow::Result<()> {
@@ -100,7 +108,7 @@ impl Store for DirStore {
         use std::io::Seek;
         let path = self.path(name)?;
         let _locked = self.lock()?;
-        Self::expected(name, Self::version_of(&path).as_ref(), expect)?;
+        Self::expected(name, Self::version_of(&path)?.as_ref(), expect)?;
         let expected_size = file.metadata()?.len();
         let capacity = self.begin_capacity(name, Some(expected_size), None)?;
         if let Some(parent) = path.parent() {
@@ -128,7 +136,7 @@ impl Store for DirStore {
             std::fs::rename(&name, &path)?;
             Ok(version)
         })();
-        let _ = std::fs::remove_file(&name);
+        link_format::aside_unless_missing(&name, std::fs::remove_file(&name));
         result.and_then(|version| {
             self.commit_capacity(capacity, &path)?;
             Ok(version)
@@ -199,7 +207,7 @@ impl DirStore {
     ) -> anyhow::Result<Version> {
         let path = self.path(name)?;
         let _locked = self.lock()?;
-        Self::expected(name, Self::version_of(&path).as_ref(), expect)?;
+        Self::expected(name, Self::version_of(&path)?.as_ref(), expect)?;
         let capacity = self.begin_capacity(name, Some(data.len() as u64), requested)?;
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
@@ -212,7 +220,7 @@ impl DirStore {
         ));
         std::fs::write(&aside, data).with_context(|| format!("writing {name}"))?;
         std::fs::rename(&aside, &path).inspect_err(|_| {
-            let _ = std::fs::remove_file(&aside);
+            link_format::aside_unless_missing(&aside, std::fs::remove_file(&aside));
         })?;
         self.commit_capacity(capacity, &path)?;
         Ok(version(data))
@@ -229,7 +237,7 @@ impl DirStore {
         }
         let path = self.path(name)?;
         let _locked = self.lock()?;
-        let now = Self::version_of(&path);
+        let now = Self::version_of(&path)?;
         if now.is_none() {
             return Ok(());
         }
@@ -323,5 +331,23 @@ mod tests {
         store.delete("a/b", &Expect::Any).unwrap();
         assert!(store.get("a/b").unwrap().is_none());
         assert!(!dir.join("s/objects/a").exists());
+    }
+
+    /// An object that can't be read is there: never written over as if it
+    /// weren't, and never said to be removed.
+    #[test]
+    fn an_object_that_cannot_be_read_is_never_taken_as_absent() {
+        let dir = TempDir::short("files-unread");
+        let store = DirStore::new(&dir.join("s")).unwrap();
+        store.put("a/b", b"one", &Expect::Absent).unwrap();
+        // A socket opens for no one, root included.
+        let at = dir.join("s/objects/a/c");
+        let _held = std::os::unix::net::UnixListener::bind(&at).unwrap();
+        assert!(store.put("a/c", b"two", &Expect::Absent).is_err());
+        assert!(store.delete("a/c", &Expect::Any).is_err());
+        assert!(at.exists());
+        // A folder of objects is no object.
+        store.delete("a", &Expect::Any).unwrap();
+        assert!(store.get("a/b").unwrap().is_some());
     }
 }

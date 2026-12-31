@@ -39,6 +39,25 @@ pub struct Trace {
     pub kind: Option<Kind>,
 }
 
+/// The places the adapter names (`traces`) that exist outside `keep`.
+pub fn declared(traces: &[Declared], home: &Path, keep: &[PathBuf]) -> Vec<Trace> {
+    let uid = uid();
+    // Other programs read what's shared, so it's never this one's.
+    let own = traces.iter().filter(|t| t.kind != Kind::Shared);
+    let named = own.map(|t| (t.at(home, &uid), t.kind));
+    let there = named.filter(|(path, _)| path.symlink_metadata().is_ok());
+    tidied(
+        there
+            .map(|(path, kind)| Trace {
+                path,
+                known: true,
+                kind: Some(kind),
+            })
+            .collect(),
+        keep,
+    )
+}
+
 /// Everything of harness `name` outside `keep` (its home and the rest of
 /// `~/Link`, Link's own settings): the adapter's `traces` that exist, and
 /// what the look through `home` and `tmp` finds. Sorted, without
@@ -50,17 +69,7 @@ pub fn outside(
     tmp: &Path,
     keep: &[PathBuf],
 ) -> Vec<Trace> {
-    let uid = uid();
-    let mut found: Vec<Trace> = traces
-        .iter()
-        .map(|t| (t.at(home, &uid), t.kind))
-        .filter(|(p, _)| p.symlink_metadata().is_ok())
-        .map(|(path, kind)| Trace {
-            path,
-            known: true,
-            kind: Some(kind),
-        })
-        .collect();
+    let mut found = declared(traces, home, keep);
     let dirs = PLACES
         .iter()
         .map(|place| home.join(place))
@@ -79,6 +88,11 @@ pub fn outside(
             }
         }
     }
+    tidied(found, keep)
+}
+
+/// `found` outside `keep`, sorted, without duplicates or nested entries.
+fn tidied(mut found: Vec<Trace>, keep: &[PathBuf]) -> Vec<Trace> {
     found.retain(|t| {
         !keep
             .iter()
@@ -116,9 +130,16 @@ pub fn size(path: &Path) -> Option<u64> {
     let output = link_secretive::process::command("du")
         .arg("-sk")
         .arg(path)
-        .stderr(std::process::Stdio::null())
         .output()
+        .map_err(|err| link_format::aside_failed("measure a folder's size", &err))
         .ok()?;
+    if !output.status.success() {
+        link_format::aside_failed(
+            "measure a folder's size",
+            &crate::answered::why_failed(&output),
+        );
+        return None;
+    }
     let kb: u64 = String::from_utf8_lossy(&output.stdout)
         .split_whitespace()
         .next()?
@@ -183,6 +204,16 @@ mod tests {
                 ("tmp/otter-state-locks-501".into(), None),
             ]
         );
+    }
+
+    /// What other programs use too is no harness's to remove.
+    #[test]
+    fn a_shared_place_is_never_listed_to_remove() {
+        let home = link_test_kit::TempDir::new("shared");
+        std::fs::create_dir_all(home.join(".agents")).unwrap();
+        let traces = [Declared::new(Kind::Shared, "~/.agents")];
+        let found = outside("otter", &traces, &home, &home.join("tmp"), &[]);
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]

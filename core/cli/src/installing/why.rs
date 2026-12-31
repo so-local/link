@@ -9,7 +9,7 @@ use super::*;
 enum Why {
     /// It's of a use the person chose: the use's name and what it's for.
     Chosen { by: &'static str },
-    /// The person named it.
+    /// The command names it: a person's, or one of Link's that needs it.
     Named,
     /// Another module being installed can't run without it.
     Required { by: &'static str },
@@ -50,7 +50,7 @@ impl Why {
     fn wanted_by(&self) -> Value {
         Value::from(match self {
             Why::Chosen { by } => format!("you chose {by}"),
-            Why::Named => "you named it".to_string(),
+            Why::Named => "asked for".to_string(),
             Why::Required { by } => format!("required by {by}"),
             Why::Recommended { with } => format!("goes with {with}"),
         })
@@ -59,10 +59,27 @@ impl Why {
 
 /// What installing `wanted` installs, a row each: the module and who
 /// wants it, in one screen. `lnk module show` says what each one does.
-pub(super) fn reasons(
+/// None when only what the command names is installed: the step that
+/// installs each says as much.
+pub(super) fn installing(
     wanted: &[(&str, Option<usize>)],
     installing: &[&str],
-) -> anyhow::Result<Table> {
+) -> anyhow::Result<Option<Section>> {
+    if installing
+        .iter()
+        .all(|module| wanted.contains(&(*module, None)))
+    {
+        return Ok(None);
+    }
+    let title = match installing.len() {
+        1 => phrase!("Installing 1 Module"),
+        many => phrase!("Installing {} Modules", many),
+    };
+    Ok(Some(Section::new(title).with(reasons(wanted, installing)?)))
+}
+
+/// [`installing`]'s rows.
+fn reasons(wanted: &[(&str, Option<usize>)], installing: &[&str]) -> anyhow::Result<Table> {
     let roots: Vec<&str> = wanted.iter().map(|(m, _)| *m).collect();
     let closure = with_needs(&roots)?;
     let mut table = Table::new(["Module", "For"], sentence!("Nothing to install."));
@@ -100,6 +117,33 @@ mod tests {
             }
         }
         assert!(said > 10, "only {said} reasons read");
+    }
+
+    /// A module Link installs because a command needs it (`lnk agent
+    /// start`, its `mcp`) is never said to be one the person named, and
+    /// alone it has no table: its step says it. What it needs is told apart.
+    #[test]
+    fn a_module_the_command_names_is_never_said_to_be_the_persons_choice() {
+        assert!(installing(&[("mcp", None)], &["mcp"]).unwrap().is_none());
+        let (mut out, captured) = Out::capture(false, &["lnk", "module", "add"]);
+        out.now(
+            installing(&[("agent", None)], &["sandbox", "agent"])
+                .unwrap()
+                .unwrap(),
+        );
+        let shown = format!("{}{}", captured.stdout(), captured.stderr());
+        assert!(shown.contains("Installing 2 Modules"), "{shown}");
+        assert!(shown.contains("required by agent"), "{shown}");
+        assert!(shown.contains("asked for"), "{shown}");
+        assert!(!shown.contains("you named"), "{shown}");
+        let (mut out, captured) = Out::capture(false, &["lnk", "module", "add"]);
+        out.now(
+            installing(&[("agent", None)], &["sandbox"])
+                .unwrap()
+                .unwrap(),
+        );
+        let shown = format!("{}{}", captured.stdout(), captured.stderr());
+        assert!(shown.contains("Installing 1 Module\n"), "{shown}");
     }
 
     /// Each module a use installs says who wants it, on one line: what the

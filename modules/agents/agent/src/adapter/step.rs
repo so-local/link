@@ -57,7 +57,7 @@ impl Step {
     }
 }
 
-use crate::constants::{SAID_BYTES, SAID_LINES};
+use crate::constants::{FAILED_MARKS, SAID_BYTES, SAID_LINES};
 
 /// A step that ran to its end: how it ended, and the last lines it wrote
 /// on its stderr, each cleaned, for its failure to say why.
@@ -97,12 +97,21 @@ pub(super) fn run_saying(mut command: Command, input: Option<&[u8]>) -> std::io:
         };
         // The step's own words, passed on as they come: never Link's.
         let mut passed = link_format::streams::passed(link_format::streams::Stream::Err);
+        let mut passing = true;
         while let Ok(read) = stderr.read(&mut chunk) {
             if read == 0 {
                 break;
             }
-            let _ = passed.write_all(&chunk[..read]);
-            let _ = passed.flush();
+            if passing
+                && let Err(err) = passed
+                    .write_all(&chunk[..read])
+                    .and_then(|()| passed.flush())
+            {
+                // Still read, so the step never blocks on a full pipe, and
+                // kept for its failure's cause.
+                passing = false;
+                link_format::aside_failed("pass on the step's own words", &err);
+            }
             kept.extend_from_slice(&chunk[..read]);
             if kept.len() > SAID_BYTES {
                 kept.drain(..kept.len() - SAID_BYTES);
@@ -113,13 +122,19 @@ pub(super) fn run_saying(mut command: Command, input: Option<&[u8]>) -> std::io:
     if let Some(input) = input {
         let handed = super::hand(&mut child, input);
         if let Err(err) = handed {
-            let _ = child.kill();
-            let _ = child.wait();
+            link_format::Reported::reported(child.kill(), "stop the step after its input failed");
+            link_format::Reported::reported(
+                child.wait(),
+                "wait for the step after its input failed",
+            );
             return Err(err);
         }
     }
     let status = child.wait()?;
-    let kept = passed.join().unwrap_or_default();
+    let kept = passed.join().unwrap_or_else(|_| {
+        link_format::aside_failed("read the step's own words", &"its reader stopped early");
+        Vec::new()
+    });
     Ok(Ran {
         status,
         said: last_lines(&String::from_utf8_lossy(&kept)),
@@ -127,7 +142,9 @@ pub(super) fn run_saying(mut command: Command, input: Option<&[u8]>) -> std::io:
 }
 
 /// The last [`SAID_LINES`] lines of `text` with anything in them, each
-/// cleaned of what a terminal would act on.
+/// cleaned of what a terminal would act on, after the last as many before
+/// them that open with a mark of a failure ([`FAILED_MARKS`]): an installer
+/// says what failed, then goes on with what it had begun.
 fn last_lines(text: &str) -> Vec<String> {
     let lines: Vec<String> = text
         .lines()
@@ -135,7 +152,17 @@ fn last_lines(text: &str) -> Vec<String> {
         .map(|line| line.trim().to_string())
         .filter(|line| !line.is_empty())
         .collect();
-    lines[lines.len().saturating_sub(SAID_LINES)..].to_vec()
+    let (before, last) = lines.split_at(lines.len().saturating_sub(SAID_LINES));
+    let mut said: Vec<String> = before
+        .iter()
+        .rev()
+        .filter(|line| FAILED_MARKS.iter().any(|mark| line.starts_with(mark)))
+        .take(SAID_LINES)
+        .cloned()
+        .collect();
+    said.reverse();
+    said.extend_from_slice(last);
+    said
 }
 
 #[cfg(test)]
@@ -172,6 +199,27 @@ mod tests {
         assert_eq!(
             last_lines(&format!("{text}50%\r100% done\x07\n")),
             ["line 17", "line 18", "line 19", "line 20", "100% done"]
+        );
+    }
+
+    /// What failed is kept though the installer went on to finish other
+    /// downloads after it: Hermes's says "pm install failed" last, and why
+    /// long before.
+    #[test]
+    fn what_failed_is_kept_from_before_the_last_lines() {
+        let went_on: String = (1..=30).map(|n| format!("  python: {n}%\n")).collect();
+        assert_eq!(
+            last_lines(&format!(
+                "✗ node: libatomic.so.1: cannot open shared object file\n{went_on}✗ pm install failed\n"
+            )),
+            [
+                "✗ node: libatomic.so.1: cannot open shared object file",
+                "python: 27%",
+                "python: 28%",
+                "python: 29%",
+                "python: 30%",
+                "✗ pm install failed"
+            ]
         );
     }
 

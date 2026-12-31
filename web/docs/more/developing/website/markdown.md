@@ -75,6 +75,10 @@ files or contacts storage. The documentation reader supplies repository pages,
 and a website can supply a verified bucket snapshot through the same reader.
 Navigation, breadcrumbs and pagination remain separate from page formatting.
 
+### Export Markdown
+
+The [serializer](../../../../packages/site/src/serialize.ts) writes a parsed tree back to Markdown for document exports. It attaches the existing writer only to that export processor. Parsing, metadata, and HTML formatting do not import the writer. Websites that only read Markdown use the formatter directly.
+
 ## Explore the Website
 
 These pages use the same card-grid directive as any other collection. Their

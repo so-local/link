@@ -15,8 +15,8 @@ use anyhow::{anyhow, bail};
 use link_agent_spec as agent_spec;
 use link_format::{Address, Done, Out, Report, WithinExt, cmd, sentence};
 use link_harness::cli::{
-    Command, ConversationsForkArgs, ConversationsMoveArgs, HarnessAskArgs, HarnessConversationArgs,
-    HarnessServeArgs,
+    Command, ConversationsCreateArgs, ConversationsForkArgs, ConversationsMoveArgs, HarnessAskArgs,
+    HarnessConversationArgs, HarnessServeArgs,
 };
 use link_harness::{
     agent::{Agent, Agents, Folder},
@@ -28,8 +28,11 @@ use link_harness::{
     turn::Harness,
 };
 use link_harness_contract::declared;
-use link_harness_contract::harness::{self, Launch, Settings};
+use link_harness_contract::harness::{self, HandedStorage, Launch, Settings};
 
+mod blank;
+mod shared;
+use shared::{approvals, shared};
 /// Its port: the first of the block Link gives its agent (`LNK_PORT`),
 /// else its own ([`Port`]).
 fn port() -> u16 {
@@ -49,7 +52,7 @@ static PORT: std::sync::LazyLock<Port> = std::sync::LazyLock::new(|| {
 
 /// This program, as it runs in the sandbox: where it's installed.
 fn program() -> anyhow::Result<PathBuf> {
-    let me = std::env::current_exe().within("finding this program")?;
+    let me = link_secretive::process::program().within("finding this program")?;
     Ok(me.canonicalize().unwrap_or(me))
 }
 
@@ -128,6 +131,8 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
                 proof: true,
                 // It's an ACP agent: every client reaches it so.
                 agent: true,
+                // This program is all of it.
+                installed: true,
                 // Its one port: its endpoint.
                 ports: Some(1),
                 // Its default instructions are the spec's.
@@ -137,6 +142,11 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
                 recover: true,
                 // It keeps a conversation's tools, narrowed by a list.
                 tools: true,
+                // The commands and code its model runs are in sandboxes of
+                // their own, never beside it.
+                vouches: true,
+                // It sends each call with its work's binding.
+                work: true,
                 // It takes a message's images and documents.
                 parts: true,
                 // It writes only chats/ of the agent's files.
@@ -152,6 +162,9 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
                 conversation_fork: true,
                 // It can start blank, and be bound to one agent later.
                 blank: true,
+                // An hour: asleep, its first words take a second, while
+                // awake and idle it holds little, its tools' servers ended.
+                idle_after: Some("1h".into()),
                 // Its conversations, given and taken over ASP; its notes
                 // the agent's own, where a switch writes what it remembered
                 // elsewhere.
@@ -165,12 +178,13 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
                         .map(|f| (f, harness::features::Honor::Spec))
                         .collect(),
                 ),
+                logins: true,
                 ..harness::Contract::new(true)
             };
             answer_with::<declared::Contract>(out, &contract)
         }
         Command::HarnessCommand(_) => {
-            answer_with::<declared::Launch>(out, &launch(program().map_err(failed)?, drivers()))
+            answer_with::<declared::Launch>(out, &launch(program().map_err(failed)?))
         }
         Command::HarnessAsk(given) => ask(out, given),
         Command::HarnessHealth(_) => match harness::http_ok(port(), "/health") {
@@ -199,6 +213,11 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
         Command::HarnessConnections(_) => {
             answer_with::<declared::Connections>(out, &Vec::<()>::new())
         }
+        // It has no way to sign in to a provider: its model's key is the
+        // only one it takes, and Link hands it.
+        Command::HarnessLogins(_) => {
+            answer_with::<declared::Logins>(out, &harness::logins::Logins::default())
+        }
         Command::HarnessTraces(_) => answer_with::<declared::Traces>(out, &Vec::<()>::new()),
         // Its conversations and instructions are in the agent's files,
         // which move anyway; its home holds what `configure` writes, and
@@ -206,7 +225,7 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
         Command::StateShow(_) => answer_with::<declared::State>(out, &harness::State::default()),
         Command::StateExport(_) => {
             let (agent, agents) = agents(None).map_err(failed)?;
-            let store = Files::new(agents).without_bridge();
+            let store = Files::new(agents).through(HandedStorage::taken().map_err(failed)?);
             let state = link_harness::acp::exported_state(
                 &store,
                 &agent,
@@ -215,13 +234,17 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
             .map_err(failed)?;
             answer_with::<declared::Exported>(out, &state)
         }
-        Command::HarnessServe(given) => serve(given).map(|()| Done::shown()).map_err(failed),
+        Command::HarnessServe(given) => {
+            link_format::daemon::keeps_running();
+            serve(given).map(|()| Done::shown()).map_err(failed)
+        }
         // The prompt its model is sent now, from the store as a turn reads
         // it: exactly, or as JSON with its sections.
         Command::HarnessInstructions(_) => instructions(out),
         // A conversation as a person reads it, wherever it's kept.
         Command::HarnessConversation(given) => conversation(out, given),
         Command::ConversationsList(_) => conversations(out, Conversations::List),
+        Command::ConversationsCreate(given) => conversations(out, Conversations::Create(given)),
         Command::ConversationsFork(given) => conversations(out, Conversations::Fork(given)),
         // Each conversation kept another way than the spec says, moved to
         // its way, the agent stopped.
@@ -236,10 +259,14 @@ fn instructions(out: &mut Out) -> Result<Done, Report> {
     let store = Files::new(agents);
     let config = store.config(&agent).map_err(failed)?;
     // Its tools as a turn last listed them: this process starts none.
-    let mut tools: Vec<(String, String)> = store
+    let servers = store
         .tool_lists(&agent)
         .map(|lists| lists.servers)
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let notepad = servers
+        .iter()
+        .any(|list| list.name == prompt::NOTEPAD && !list.tools.is_empty());
+    let mut tools: Vec<(String, String)> = servers
         .into_iter()
         .filter(|list| !list.instructions.is_empty() && !list.tools.is_empty())
         .map(|list| (list.name, list.instructions))
@@ -250,6 +277,7 @@ fn instructions(out: &mut Out) -> Result<Done, Report> {
         model: Some(&config.model),
         tools: &tools,
         others: false,
+        notepad,
     };
     let prompt = prompt::compose(&store, &agent, &config, &folder, given).map_err(failed)?;
     match out.is_json() {
@@ -264,7 +292,7 @@ fn conversation(out: &mut Out, given: HarnessConversationArgs) -> Result<Done, R
     let thread = given.thread;
     let thread = link_harness::agent::Thread::new(&thread).map_err(failed)?;
     let (agent, agents) = agents(None).map_err(failed)?;
-    let store = Files::new(agents).without_bridge();
+    let store = Files::new(agents).through(HandedStorage::taken().map_err(failed)?);
     if out.is_json() {
         let history = store.history(&agent, &thread).map_err(failed)?;
         link_actions::answer::reply::<declared::History>(out, &history)?;
@@ -277,26 +305,33 @@ fn conversation(out: &mut Out, given: HarnessConversationArgs) -> Result<Done, R
     Ok(Done::shown())
 }
 
-/// Which of `conversations list | fork | move` it was given.
+/// Which of `conversations list | create | fork | move` it was given.
 enum Conversations {
     List,
+    Create(ConversationsCreateArgs),
     Fork(ConversationsForkArgs),
     Move(ConversationsMoveArgs),
 }
 
-/// `conversations list | fork | move`.
+/// `conversations list | create | fork | move`.
 fn conversations(out: &mut Out, given: Conversations) -> Result<Done, Report> {
     let (agent, agents) = agents(None).map_err(failed)?;
-    let store = Files::new(agents).without_bridge();
+    let store = Files::new(agents).through(HandedStorage::taken().map_err(failed)?);
     match given {
         Conversations::List => answer_with::<declared::Conversations>(
             out,
             &store.list_conversations(&agent).map_err(failed)?,
         ),
+        Conversations::Create(given) => answer_with::<declared::History>(
+            out,
+            &store
+                .create_chat(&agent, given.title.as_deref())
+                .map_err(failed)?,
+        ),
         Conversations::Fork(given) => {
             let thread = link_harness::agent::Thread::new(&given.thread).map_err(failed)?;
             let forked = store
-                .fork_conversation(&agent, &thread, given.before)
+                .fork_conversation(&agent, &thread, &given.before)
                 .map_err(failed)?;
             answer_with::<declared::History>(out, &forked)
         }
@@ -310,42 +345,45 @@ fn conversations(out: &mut Out, given: Conversations) -> Result<Done, Report> {
                 }
                 None => store.configured(&agent),
             };
-            let moved = store.move_conversations(&agent, &to).map_err(failed)?;
+            let moves = store.move_conversations(&agent, &to).map_err(failed)?;
             let mut text = String::new();
-            for (thread, from) in &moved {
+            for (thread, from) in &moves.moved {
                 text += &format!("{}: {} to {}\n", thread.name(), from.name(), to.name());
             }
-            if moved.is_empty() {
+            for (thread, from) in &moves.left {
+                text += &format!(
+                    "{}: left in {}, which has no messages of it\n",
+                    thread.name(),
+                    from.name()
+                );
+            }
+            if text.is_empty() && moves.failed.is_empty() {
                 text = format!("Every conversation is kept {} already.\n", to.name());
             }
             out.data(text.as_bytes());
+            if !moves.failed.is_empty() {
+                let each: Vec<String> = moves
+                    .failed
+                    .iter()
+                    .map(|(name, why)| format!("{name}: {why:#}"))
+                    .collect();
+                return Err(failed(anyhow::anyhow!(
+                    "these weren't moved, and are kept as they were: {}",
+                    each.join("; ")
+                )));
+            }
             Ok(Done::shown())
         }
     }
 }
 
-/// The programs of the store drivers the agent's conversations are kept
-/// by, or its spec names, that are installed: its sandbox reads them, to
-/// run them.
-fn drivers() -> Vec<PathBuf> {
-    let Ok((agent, agents)) = agents(None) else {
-        return Vec::new();
-    };
-    Files::new(agents)
-        .drivers(&agent)
-        .iter()
-        .filter_map(|name| link_core::find_module(link_store_contract::store::module_for(name)))
-        .map(|program| program.canonicalize().unwrap_or(program))
-        .collect()
-}
-
 /// Runs `program`, which its sandbox reads, and nothing beside it: every
-/// agent shares the one file, and its pages in memory. It runs `drivers`
-/// too, which its sandbox reads.
-fn launch(program: PathBuf, drivers: Vec<PathBuf>) -> Launch {
+/// agent shares the one file, and its pages in memory. The stores that keep
+/// its conversations are the host's to add, which sees them.
+fn launch(program: PathBuf) -> Launch {
     Launch {
         argv: vec![program.display().to_string(), "serve".into()],
-        read: std::iter::once(program).chain(drivers).collect(),
+        read: vec![program],
         ports: vec![port()],
         serve: Some(vec![port()]),
         ..Launch::default()
@@ -374,7 +412,9 @@ fn agents(files: Option<PathBuf>) -> anyhow::Result<(Agent, Agents)> {
         .map(PathBuf::from)
         .or(files)
         .ok_or_else(|| {
-            link_format::refused(anyhow!("LNK_FILES isn't set: lnk agent start runs it"))
+            link_format::refused(anyhow!(
+                "LNK_FILES isn't set: lnk agent start --agent <name> runs it"
+            ))
         })?;
     let own = std::env::var_os(link_harness_contract::harness::AGENT_FOLDER_ENV)
         .map(PathBuf::from)
@@ -444,7 +484,8 @@ fn ask(out: &mut Out, given: HarnessAskArgs) -> Result<Done, Report> {
                 &progress,
             ))?;
     match asked {
-        link_connection_contract::Asked::Answer(answer) => {
+        link_connection_contract::Asked::Answer(answer)
+        | link_connection_contract::Asked::Along(answer) => {
             out.data(format!("{answer}\n").as_bytes())
         }
         link_connection_contract::Asked::Steered => out.data(b"\n"),
@@ -465,7 +506,7 @@ fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
 /// agent until one is bound ([`blank`]).
 fn serve(given: HarnessServeArgs) -> anyhow::Result<()> {
     let mut until_gone = None;
-    let (agents, served) = match (
+    let (agents, served, its_approvals) = match (
         given.agents.map(PathBuf::from),
         given.control.map(PathBuf::from),
     ) {
@@ -475,11 +516,11 @@ fn serve(given: HarnessServeArgs) -> anyhow::Result<()> {
             // The tools Link's bridge runs for it, outside its sandbox.
             let servers = tools::from_env(link_secretive::process::variables(tools::names_a_tool));
             // By name: its address holds the path that is its secret.
-            for server in &servers {
-                link_harness::note!("Tool {}", server.name);
+            if let Some(line) = tools::line(servers.iter().map(|s| s.name.as_str())) {
+                link_harness::note!("{line}");
             }
             agents.allow_tools(&agent, servers);
-            (agents, vec![(agent, port())])
+            (agents, vec![(agent, port())], Vec::new())
         }
         (Some(file), None) => {
             // Its agents' lines each name their own.
@@ -489,14 +530,16 @@ fn serve(given: HarnessServeArgs) -> anyhow::Result<()> {
         }
         (None, Some(control)) => {
             link_harness::said::to_log(None);
-            return blank(&control);
+            return blank::start(&control);
         }
         _ => bail!("serve [--agents <file> | --control <control>]"),
     };
     let store = Arc::new(Files::new(agents.clone()));
-    let harness = Arc::new(
-        Harness::new(agents, store)?.with_interactions(link_interactions::Host::of_harness()?),
-    );
+    for (agent, _) in &served {
+        store.finish_cut_moves(agent);
+    }
+    let harness = Harness::new(agents, store)?.with_approvals(its_approvals);
+    let harness = Arc::new(harness);
     let runtime = runtime()?;
     runtime.block_on(async {
         // Each port taken at once, so one held already fails the start
@@ -570,15 +613,17 @@ async fn answer(
     // not made again, and the model asked to go on.
     for (agent, _) in &listening {
         let (recovering, agent) = (harness.clone(), agent.clone());
-        tokio::spawn(async move { recovering.recover(&agent).await });
+        tokio::spawn(async move { recovering.recovering(&agent).await });
     }
     // Tools' sessions no turn has used for a while, or started long
-    // ago, end, and their processes with them.
+    // ago, end, and their processes with them; so does what's remembered
+    // of conversations no one reads.
     let idle = harness.clone();
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(60)).await;
             idle.end_idle_tools().await;
+            idle.rest();
         }
     });
     let (stop, stopping) = tokio::sync::watch::channel(false);
@@ -588,13 +633,16 @@ async fn answer(
         // Each piece of an answer goes out at once, not after the
         // connection's delayed ACK: every message opens a new connection.
         let listener = axum::serve::ListenerExt::tap_io(listener, |tcp| {
-            let _ = tcp.set_nodelay(true);
+            link_format::Reported::reported(tcp.set_nodelay(true), "set a connection's delay");
         });
         let mut stopping = stopping.clone();
         serving.spawn(async move {
             axum::serve(listener, server::router(server))
                 .with_graceful_shutdown(async move {
-                    let _ = stopping.wait_for(|stop| *stop).await;
+                    link_format::Reported::reported(
+                        stopping.wait_for(|stop| *stop).await,
+                        "wait for the answer to stop",
+                    );
                 })
                 .await
         });
@@ -618,7 +666,9 @@ async fn answer(
         _ = hangup.recv() => {}
     }
     link_harness::note!("Stopping: finishing the turns being answered.");
-    let _ = stop.send(true);
+    if stop.send(true).is_err() {
+        link_format::aside_failed("send to a listener", &"nothing is listening");
+    }
     let drained = tokio::time::timeout(DRAIN, async {
         while let Some(ended) = serving.join_next().await {
             ended??;
@@ -672,301 +722,9 @@ async fn gone(file: Option<std::path::PathBuf>) {
 /// How long a stopping harness lets the turns it's answering finish.
 const DRAIN: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Started blank, for a machine that runs an agent only while it
-/// answers: its runtime up, nothing of any agent's loaded and no port
-/// answering, it listens on the Unix socket `control` (mode 0600) for one
-/// [`harness::Bind`] line, answered with [`harness::Bound`]. A line it
-/// can't bind with is refused, and it stays blank; once bound, it answers
-/// that agent alone, as `serve` does, and refuses any other `Bind`. There
-/// is no unbinding: the process ends when the agent sleeps.
-fn blank(control: &std::path::Path) -> anyhow::Result<()> {
-    let runtime = runtime()?;
-    runtime.block_on(async {
-        let listener = link_sandbox_bridge::socket::listen_async(
-            control,
-            link_sandbox_bridge::socket::Given::default(),
-        )?;
-        link_harness::note!("Link Harness started blank, bound at {}", control.display());
-        let (harness, agent, port, mut stream) = loop {
-            let Ok((mut stream, _)) = listener.accept().await else {
-                continue;
-            };
-            let bound = match read_bind(&mut stream).await {
-                Ok(bind) => bound(bind),
-                Err(err) => Err(err),
-            };
-            match bound {
-                Ok((harness, agent, port)) => break (harness, agent, port, stream),
-                Err(err) => {
-                    let refused = harness::Bound {
-                        error: Some(format!("{err:#}")),
-                    };
-                    let _ = write_bound(&mut stream, &refused).await;
-                }
-            }
-        };
-        let listening = match listen(port).await {
-            Ok(listening) => listening,
-            Err(err) => {
-                let refused = harness::Bound {
-                    error: Some(format!("{err:#}")),
-                };
-                let _ = write_bound(&mut stream, &refused).await;
-                return Err(err);
-            }
-        };
-        // Answered once its port is: the agent can be sent its first
-        // message at once.
-        write_bound(&mut stream, &harness::Bound::default()).await?;
-        link_format::log::set_agent(agent.id());
-        link_harness::note!("Link Harness bound to agent {}", agent.name());
-        let name = agent.name().to_string();
-        tokio::spawn(async move {
-            while let Ok((mut stream, _)) = listener.accept().await {
-                let _ = read_bind(&mut stream).await;
-                let refused = harness::Bound {
-                    error: Some(format!(
-                        "this harness is bound to agent {name}, once: start another for another"
-                    )),
-                };
-                let _ = write_bound(&mut stream, &refused).await;
-            }
-        });
-        answer(harness, vec![(agent, listening)], None).await
-    })
-}
-
-/// The [`harness::Bind`] line on `stream`, at most
-/// [`harness::BIND_MAX`] of it.
-async fn read_bind(stream: &mut tokio::net::UnixStream) -> anyhow::Result<harness::Bind> {
-    use tokio::io::AsyncBufReadExt;
-    let mut line = String::new();
-    tokio::io::BufReader::new(tokio::io::AsyncReadExt::take(stream, harness::BIND_MAX))
-        .read_line(&mut line)
-        .await
-        .within("reading its binding")?;
-    anyhow::ensure!(line.ends_with('\n'), "its binding isn't a line of JSON");
-    serde_json::from_str(&line).within("reading its binding")
-}
-
-async fn write_bound(
-    stream: &mut tokio::net::UnixStream,
-    bound: &harness::Bound,
-) -> anyhow::Result<()> {
-    use tokio::io::AsyncWriteExt;
-    stream
-        .write_all(format!("{}\n", serde_json::to_string(bound)?).as_bytes())
-        .await?;
-    Ok(())
-}
-
-/// The harness for the agent `bind` names, and its port: its identity
-/// from the binding, its endpoint's key the binding's, its settings those
-/// it was bound with, held in memory (no settings file is read or
-/// written), its conversations' driver called through the store bridge
-/// at `bind.store`, and its tools those its settings name.
-fn bound(bind: harness::Bind) -> anyhow::Result<(Arc<Harness>, Agent, u16)> {
-    let agent = Agent::with_identity(&bind.agent.name, &bind.agent.id, &bind.agent.owner)?;
-    anyhow::ensure!(
-        !bind.key.is_empty() && !bind.key.expose().chars().any(char::is_control),
-        "its binding has no key"
-    );
-    let settings = &bind.settings;
-    anyhow::ensure!(
-        settings.files.is_absolute(),
-        "its binding's files folder isn't an absolute path"
-    );
-    let mut config = Config::from_settings(settings);
-    config.endpoint_key = Some(bind.key.duplicate());
-    // Its conversations' driver: their place, where its machine keeps
-    // them off the machine; else as its settings or its spec name it.
-    // Called through the bridge it was bound with; none bound, none.
-    let placed = settings.storage.as_ref().and_then(|storage| {
-        let places = &storage.places;
-        places
-            .elsewhere(link_store_contract::storage::Collection::Conversations)
-            .then(|| {
-                places
-                    .of(link_store_contract::storage::Collection::Conversations)
-                    .to_string()
-            })
-    });
-    let driver = placed
-        .or_else(|| settings.store.as_ref().map(|at| at.driver.clone()))
-        .or_else(|| {
-            let way = config
-                .opinions()
-                .storage
-                .unwrap_or_default()
-                .conversations()
-                .to_string();
-            (![agent_spec::LOG, agent_spec::COMPACT].contains(&way.as_str())).then_some(way)
-        });
-    // The storage bridge: the socket its settings name, else the one
-    // it was bound with.
-    if let Some(storage) = config.storage.as_mut()
-        && storage.socket.is_none()
-    {
-        storage.socket = bind.store.clone();
-    }
-    let socket = config
-        .storage
-        .as_ref()
-        .and_then(|s| s.socket.clone())
-        .or_else(|| bind.store.clone());
-    config.store = match (socket, driver) {
-        (Some(socket), Some(driver)) => {
-            link_store_contract::store::check_name(&driver)?;
-            Some(link_store_contract::store::BridgeAt { driver, socket })
-        }
-        _ => None,
-    };
-    let mut agents = Agents::default();
-    agents.add(agent.clone(), link_files::home_dir(), {
-        let agent = settings
-            .agent
-            .clone()
-            .unwrap_or_else(|| settings.files.clone());
-        Folder {
-            home: settings.files.clone(),
-            data: settings.data.clone().unwrap_or_else(|| agent.clone()),
-            agent,
-        }
-    });
-    let servers = tools::from_env(tool_env(settings));
-    for server in &servers {
-        link_harness::note!("Tool {}", server.name);
-    }
-    agents.allow_tools(&agent, servers);
-    let store = Arc::new(Files::new(agents.clone()).holding(&agent, config));
-    Ok((
-        Arc::new(
-            Harness::new(agents, store)?.with_interactions(link_interactions::Host::of_harness()?),
-        ),
-        agent,
-        port(),
-    ))
-}
-
-/// The tools `settings` name, as the environment a start would have
-/// given them in: memory at `$LNK_MEMORY`, `run`, `file` and `code` at
-/// theirs, each other at `$LNK_TOOL_<NAME>`.
-fn tool_env(settings: &Settings) -> Vec<(String, String)> {
-    settings
-        .mcp_servers()
-        .into_iter()
-        .map(|(name, url)| {
-            let key = match name.as_str() {
-                "memory" => link_memory_tool_contract::MEMORY_ENV.to_string(),
-                "run" => link_harness_contract::harness::RUN_ENV.to_string(),
-                "file" => link_harness_contract::harness::FILE_ENV.to_string(),
-                "code" => link_harness_contract::harness::CODE_ENV.to_string(),
-                _ => format!("LNK_TOOL_{}", name.to_ascii_uppercase().replace('-', "_")),
-            };
-            (key, url)
-        })
-        .collect()
-}
-
-/// The agents of `file` ([`harness::SharedAgents`]), each with its
-/// folders and its tools from the environment it would have had on its
-/// own, and the port it's answered on.
-fn shared(file: &std::path::Path) -> anyhow::Result<(Agents, Vec<(Agent, u16)>)> {
-    let read = link_files::saved::parse_json::<harness::SharedAgents>(
-        &std::fs::read(file).within(format!("reading {}", file.display()))?,
-    )
-    .within(format!("reading {}", file.display()))?
-    .agents;
-    anyhow::ensure!(!read.is_empty(), "{} names no agent", file.display());
-    let mut agents = Agents::default();
-    let mut served = Vec::new();
-    for one in read {
-        let agent = Agent::with_identity(&one.name, &one.id, &one.owner)?;
-        anyhow::ensure!(
-            served
-                .iter()
-                .all(|(a, p): &(Agent, u16)| *a != agent && *p != one.port),
-            "{} names agent {} or port {} twice",
-            file.display(),
-            one.name,
-            one.port
-        );
-        let own = one.agent.unwrap_or_else(|| one.files.clone());
-        agents.add(
-            agent.clone(),
-            one.home,
-            Folder {
-                home: one.files,
-                data: one.data.unwrap_or_else(|| own.clone()),
-                agent: own,
-            },
-        );
-        let servers = tools::from_env(one.env);
-        for server in &servers {
-            link_harness::note!(
-                link_harness::said::Ids::agent(agent.id()) =>
-                "{}'s tool {} at {}", one.name, server.name, server.url
-            );
-        }
-        agents.allow_tools(&agent, servers);
-        served.push((agent, one.port));
-    }
-    Ok((agents, served))
-}
-
 #[cfg(test)]
-mod tests {
-    /// A chat that isn't there is the person's to name again: its report
-    /// offers no issue and leads to the agent's chats, never to a start.
-    #[test]
-    fn a_chat_that_isnt_there_leads_to_the_list_of_chats() {
-        let report = super::unknown_chat(
-            link_format::refused(anyhow::anyhow!("link-up has no conversation link:main")),
-            super::failed,
-        );
-        assert!(!report.is_bug());
-        let next = format!("{:?}", report.next);
-        assert!(next.contains(r#"Fixed("chat"), Fixed("list")"#), "{next}");
-        assert!(!next.contains(r#"Fixed("start")"#), "{next}");
-        // Any other failure keeps the harness's own way on.
-        let other = super::unknown_chat(anyhow::anyhow!("its folder is gone"), super::failed);
-        assert!(format!("{:?}", other.next).contains(r#"Fixed("start")"#));
-    }
-
-    /// Its own port, outside Link, is `port.toml`'s: an unprivileged one
-    /// with room after it for the block an agent's harness takes.
-    #[test]
-    fn its_own_port_is_its_files() {
-        let port = super::PORT.default;
-        assert!(port >= 1024, "{port}");
-        assert!(
-            port <= u16::MAX - link_harness_contract::harness::PORT_BLOCK,
-            "{port}"
-        );
-    }
-
-    /// An idle agent's harness has its few workers, however many cores
-    /// the machine has.
-    #[test]
-    fn the_runtime_has_its_workers_whatever_the_cores() {
-        let runtime = super::runtime().unwrap();
-        assert_eq!(runtime.metrics().num_workers(), super::WORKERS);
-    }
-
-    /// Every agent runs the program as installed, read-only in its
-    /// sandbox, not a copy of its own.
-    #[test]
-    fn agents_run_the_one_program() {
-        let program = std::path::PathBuf::from("/home/me/.lnk/exec/bin/lnk-harness");
-        let launch = super::launch(program.clone(), Vec::new());
-        assert_eq!(launch.argv[0], program.display().to_string());
-        assert_eq!(launch.read, std::slice::from_ref(&program));
-        // A store driver's program, read to be run.
-        let driver = std::path::PathBuf::from("/usr/local/bin/lnk-sqlite-store");
-        let launch = super::launch(program.clone(), vec![driver.clone()]);
-        assert_eq!(launch.read, [program, driver]);
-    }
-}
+#[path = "main_tests.rs"]
+mod tests;
 
 #[cfg(test)]
 link_test_kit::program!(unit);

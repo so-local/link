@@ -4,7 +4,7 @@
 use super::*;
 
 /// How a sealed secret is given, set with its value: the one host it's
-/// sent to, over HTTPS, the header it goes in, and that header's value.
+/// sent to, over HTTPS, with its port where that isn't HTTPS's own, the header it goes in, and that header's value.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Sealing {
@@ -36,13 +36,8 @@ impl Sealing {
         format: Option<&str>,
         basic: Option<&str>,
     ) -> anyhow::Result<Sealing> {
-        crate::net::check_host(host)?;
-        ensure!(
-            !host.contains('*') && host.parse::<std::net::IpAddr>().is_err(),
-            "{host} isn't one host's name"
-        );
         let sealing = Sealing {
-            host: host.to_ascii_lowercase(),
+            host: crate::net::https_host(host)?,
             header: header.map_or_else(authorization, String::from),
             format: format.map(String::from),
             basic: basic.map(String::from),
@@ -159,6 +154,9 @@ mod tests {
         assert!(Sealing::new("github.com", Some("X-Api-Key"), None, Some("x")).is_err());
         assert!(Sealing::new("github.com", None, None, Some("a:b")).is_err());
         assert!(Sealing::new("*.github.com", None, None, None).is_err());
+        let own = Sealing::new("Git.Example:8443", None, None, None).unwrap();
+        assert_eq!(own.flags(), "--internet-host git.example:8443");
+        own.rule().check().unwrap();
         assert_eq!(
             Sealing::new("api.stripe.com", None, None, None)
                 .unwrap()

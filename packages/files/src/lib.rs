@@ -4,15 +4,20 @@
 pub mod fs;
 pub mod layout;
 pub mod maintenance;
+pub mod moving;
 pub mod nofollow;
 pub mod reading;
 pub mod refusal;
 pub use refusal::{Refused, refused};
+#[cfg(unix)]
+pub mod run_folders;
 pub mod saved;
 pub mod schema;
 pub mod settings;
 pub mod state;
 mod system_dirs;
+#[cfg(unix)]
+pub mod tighten;
 pub mod upgrade;
 
 use std::path::PathBuf;
@@ -130,31 +135,135 @@ fn check_own(path: &std::path::Path, meta: &std::fs::Metadata) -> std::io::Resul
 /// Holds the lock file `path` until the returned file is dropped: the
 /// next to ask waits. Its folder is made private ([`create_private_dir`],
 /// another user's refused), and the file is opened in place, never
-/// replaced and never through a link (`O_NOFOLLOW`), readable by this
-/// user alone (0600), so every holder locks the same file.
+/// replaced and never through a link, readable by this user alone (0600),
+/// so every holder locks the same file. Anything but a file there, a pipe
+/// among them, is refused, never waited on.
 pub fn lock_file(path: &std::path::Path) -> anyhow::Result<std::fs::File> {
     use anyhow::Context;
-    if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
-        create_private_dir(dir).with_context(|| format!("making {}", dir.display()))?;
-    }
-    let mut options = std::fs::OpenOptions::new();
-    options.create(true).truncate(false).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW).mode(0o600);
-    }
-    let file = options
-        .open(path)
-        .with_context(|| format!("opening {}", path.display()))?;
+    let file = open_lock(path)?;
     fs::lock(&file).with_context(|| format!("locking {}", path.display()))?;
     Ok(file)
+}
+
+/// [`lock_file`]'s file, opened and not yet locked.
+fn open_lock(path: &std::path::Path) -> anyhow::Result<std::fs::File> {
+    use anyhow::Context;
+    let folder = match path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        Some(dir) => {
+            create_private_dir(dir).with_context(|| format!("making {}", dir.display()))?;
+            dir
+        }
+        None => std::path::Path::new("."),
+    };
+    let folder = nofollow::Dir::open_passing(folder)
+        .with_context(|| format!("opening {}", folder.display()))?;
+    lock_in(&folder, path)
+}
+
+/// The lock file at `path`, opened in `folder`, a handle on its folder,
+/// and not yet locked.
+fn lock_in(folder: &nofollow::Dir, path: &std::path::Path) -> anyhow::Result<std::fs::File> {
+    use anyhow::Context;
+    let name = path
+        .file_name()
+        .with_context(|| format!("{} names no file", path.display()))?;
+    folder
+        .open_file(name, libc::O_WRONLY | libc::O_CREAT, 0o600)
+        .with_context(|| format!("opening {}", path.display()))
 }
 
 /// Holds the lock of the file `file` until the returned file is dropped:
 /// the next to ask for it waits. The lock is [`lock_path`]'s.
 pub fn lock_of(file: &std::path::Path) -> anyhow::Result<std::fs::File> {
     lock_file(&lock_path(file)?)
+}
+
+/// [`lock_of`], but none, without waiting, while another holds it.
+pub fn try_lock_of(file: &std::path::Path) -> anyhow::Result<Option<std::fs::File>> {
+    use anyhow::Context;
+    let path = lock_path(file)?;
+    let lock = open_lock(&path)?;
+    let held = fs::try_lock(&lock).with_context(|| format!("locking {}", path.display()))?;
+    Ok(held.then_some(lock))
+}
+
+/// The lock of the file `file` shared until the returned file is dropped:
+/// with any other that shares it, and waiting for one that holds it alone
+/// ([`fs::try_lock`] on the returned file).
+pub fn share_lock_of(file: &std::path::Path) -> anyhow::Result<std::fs::File> {
+    use anyhow::Context;
+    let path = lock_path(file)?;
+    let lock = open_lock(&path)?;
+    lock.lock_shared()
+        .with_context(|| format!("sharing the lock {}", path.display()))?;
+    Ok(lock)
+}
+
+/// [`try_lock_of`], shared: held beside any other that shares it, and with
+/// none that holds it alone.
+pub fn try_share_lock_of(file: &std::path::Path) -> anyhow::Result<Option<std::fs::File>> {
+    let held = open_lock(&lock_path(file)?)?;
+    match held.try_lock_shared() {
+        Ok(()) => Ok(Some(held)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(err)) => Err(err.into()),
+    }
+}
+
+/// [`lock_of`], saying `say` first when another holds it, so this waits.
+pub fn lock_of_saying(
+    file: &std::path::Path,
+    say: impl FnOnce() + Send,
+) -> anyhow::Result<std::fs::File> {
+    use anyhow::Context;
+    let path = lock_path(file)?;
+    let lock = open_lock(&path)?;
+    lock_saying(&lock, std::time::Duration::ZERO, say)
+        .with_context(|| format!("locking {}", path.display()))?;
+    Ok(lock)
+}
+
+/// Holds the lock of folder `folder`, which a sandbox may write, until the
+/// returned file is dropped: the next to ask for it waits. It's in the
+/// runtime folder's `locks`, which no sandbox reaches, so what runs in one
+/// can't hold it: never on the folder itself, or beside it. A wait longer
+/// than `unsaid` is said once, by `say`.
+pub fn lock_of_folder(
+    folder: &std::path::Path,
+    unsaid: std::time::Duration,
+    say: impl FnOnce() + Send,
+) -> anyhow::Result<std::fs::File> {
+    use anyhow::Context;
+    // Its own links resolved too, so every spelling of it finds one lock.
+    let real =
+        std::fs::canonicalize(folder).with_context(|| format!("finding {}", folder.display()))?;
+    let path = in_runtime(&layout::Root::Runtime.try_path()?, &real);
+    let file = open_lock(&path)?;
+    lock_saying(&file, unsaid, say).with_context(|| format!("locking {}", path.display()))?;
+    Ok(file)
+}
+
+/// [`fs::lock`] of `file`, a wait longer than `unsaid` said by `say`.
+fn lock_saying(
+    file: &std::fs::File,
+    unsaid: std::time::Duration,
+    say: impl FnOnce() + Send,
+) -> std::io::Result<()> {
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+    if fs::try_lock(file)? {
+        return Ok(());
+    }
+    std::thread::scope(|scope| {
+        let (waiting, over) = channel::<()>();
+        scope.spawn(move || {
+            if over.recv_timeout(unsaid) == Err(RecvTimeoutError::Timeout) {
+                say();
+            }
+        });
+        let locked = fs::lock(file);
+        drop(waiting);
+        locked
+    })
 }
 
 /// Where the lock of the file `file` is. A file in a safe ([`in_a_safe`])
@@ -303,21 +412,7 @@ pub fn write_private(path: &std::path::Path, contents: &[u8]) -> std::io::Result
     let name = path
         .file_name()
         .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
-    let dir = nofollow::Dir::open(parent)?;
-    let tmp = std::ffi::OsString::from(layout::temporary_name());
-    let written = (|| {
-        let mut staged = dir.create_new(&tmp, 0o600)?;
-        // Lock this transaction, independently of any caller's directory lock.
-        fs::lock(&staged)?;
-        std::io::Write::write_all(&mut staged, contents)?;
-        staged.sync_all()?;
-        dir.rename(&tmp, name)?;
-        dir.sync_all()
-    })();
-    if written.is_err() {
-        let _ = dir.remove_file(&tmp);
-    }
-    written
+    nofollow::Dir::open(parent)?.write_whole(name, contents, 0o600)
 }
 
 /// Writes `contents` to `path` as a program (mode 755), never open for
@@ -333,13 +428,42 @@ pub fn write_program(path: &std::path::Path, contents: impl AsRef<[u8]>) -> std:
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let written = std::io::Write::write_all(&mut options.open(&staged)?, contents.as_ref());
-    if let Err(err) = written {
-        let _ = std::fs::remove_file(&staged);
-        return Err(err);
+    if written.is_err() {
+        return cleaned_up(written, std::fs::remove_file(&staged), &staged);
     }
     let installed = copy_program(&staged, path);
-    let _ = std::fs::remove_file(&staged);
-    installed
+    cleaned_up(installed, std::fs::remove_file(&staged), &staged)
+}
+
+/// How a step that wrote the staged file `staged` went, with its removal
+/// after: a failed removal is said, beside the step's own failure or as
+/// the failure of a step that went well, since the copy left behind sits
+/// beside the program. Nothing to remove is no failure.
+fn cleaned_up(
+    done: std::io::Result<()>,
+    removed: std::io::Result<()>,
+    staged: &std::path::Path,
+) -> std::io::Result<()> {
+    let also = match removed {
+        Err(also) if also.kind() != std::io::ErrorKind::NotFound => also,
+        _ => return done,
+    };
+    Err(match done {
+        Err(err) => std::io::Error::new(
+            err.kind(),
+            format!(
+                "{err}; and removing its staged file {} failed: {also}",
+                staged.display()
+            ),
+        ),
+        Ok(()) => std::io::Error::new(
+            also.kind(),
+            format!(
+                "the program is in place, but removing its staged file {} failed: {also}",
+                staged.display()
+            ),
+        ),
+    })
 }
 
 /// Copies the program `from` to `to` (mode 755), never open for writing in
@@ -365,6 +489,29 @@ mod lock_tests {
     use super::*;
 
     /// One lock file, held by one at a time, never through a link.
+    #[test]
+    fn a_long_wait_for_a_lock_is_said() {
+        let root = link_test_kit::TempDir::new("lock-saying");
+        let path = root.join("x.lock");
+        let held = super::lock_file(&path).unwrap();
+        let (say, said) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let file = super::open_lock(&path).unwrap();
+                super::lock_saying(&file, std::time::Duration::ZERO, move || {
+                    say.send(()).unwrap()
+                })
+                .unwrap();
+            });
+            // Said while it waits: it's held until then.
+            said.recv().unwrap();
+            drop(held);
+        });
+        // One that needn't wait says nothing.
+        let file = super::open_lock(&path).unwrap();
+        super::lock_saying(&file, std::time::Duration::ZERO, || panic!("no wait")).unwrap();
+    }
+
     #[test]
     fn a_lock_file_is_held_by_one_and_never_followed() {
         let dir = private_temp_dir("lock").unwrap();
@@ -402,6 +549,17 @@ mod lock_tests {
         std::os::unix::fs::symlink(dir.join("elsewhere"), &link).unwrap();
         assert!(lock_file(&link).is_err());
         assert!(!dir.join("elsewhere").exists());
+        // So is a pipe, at once, whether or not another reads it.
+        let pipe = dir.join("a").join("z.lock");
+        let at = std::ffi::CString::new(pipe.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: a NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(at.as_ptr(), 0o600) }, 0);
+        assert!(lock_file(&pipe).is_err());
+        let _reader = nofollow::Dir::open(&dir.join("a"))
+            .unwrap()
+            .open_entry("z.lock".as_ref())
+            .unwrap();
+        assert!(lock_file(&pipe).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -468,6 +626,41 @@ pub fn find_program(name: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// The other files named `name` on `path`, a PATH value, that only root can
+/// change, each as it really is: what the first ([`find_program`]) may be a
+/// script in front of, by the same name (a `/usr/local/bin/curl` that sets
+/// `/usr/bin/curl` up). One that anyone else could put there is left out.
+pub fn programs_behind(name: &str, path: &std::ffi::OsStr) -> Vec<PathBuf> {
+    let named = path_dirs(path).into_iter().map(|dir| dir.join(name));
+    let mut named = named.filter(|file| file.is_file());
+    let first = named.next().and_then(|file| file.canonicalize().ok()); // gone since
+    let mut behind = Vec::new();
+    for file in named {
+        // Gone since, or closed: it can't be run either.
+        let Ok(real) = file.canonicalize() else {
+            continue;
+        };
+        let known = Some(&real) == first.as_ref() || behind.contains(&real);
+        if !known && roots_alone(&file) && roots_alone(&real) {
+            behind.push(real);
+        }
+    }
+    behind
+}
+
+/// Whether only root can change `file`, a link itself, or put another in its
+/// place: false where that can't be told.
+fn roots_alone(file: &std::path::Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let roots = |at: &std::path::Path| {
+        let is = at.symlink_metadata();
+        // A link has no mode of its own.
+        is.is_ok_and(|is| is.uid() == 0 && (is.is_symlink() || is.mode() & 0o022 == 0))
+    };
+    let folder = file.parent().and_then(|folder| folder.canonicalize().ok()); // gone since
+    roots(file) && folder.is_some_and(|folder| folder.ancestors().all(roots))
+}
+
 /// The folders in a PATH value, without empty or relative entries: those
 /// mean the current folder, where anyone could have put an `lnk-<module>`.
 pub fn path_dirs(path: &std::ffi::OsStr) -> Vec<PathBuf> {
@@ -486,6 +679,59 @@ pub fn absolute_path(path: &std::ffi::OsStr) -> std::ffi::OsString {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a script first on `PATH` may run by its own name is only what root
+    /// alone can change, and each file is named once.
+    #[test]
+    fn a_program_behind_another_is_roots_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let behind = |name: &str, path: &str| programs_behind(name, path.as_ref());
+        let sh = std::path::Path::new("/bin/sh").canonicalize().unwrap();
+        let temp = link_test_kit::TempDir::new("files-behind");
+        let put = |folder: &str, mode: u32| {
+            let folder = temp.join(folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            link_test_kit::write_program(&folder.join("sh"), "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&folder, PermissionsExt::from_mode(mode)).unwrap();
+            folder.display().to_string()
+        };
+        let (own, open) = (put("own", 0o755), put("open", 0o777));
+        assert_eq!(behind("sh", "/bin"), [] as [PathBuf; 0]);
+        assert_eq!(
+            behind("sh", &format!("{own}:/bin:/usr/bin")),
+            std::slice::from_ref(&sh)
+        );
+        assert_eq!(behind("sh", &format!("/bin:{open}")), [] as [PathBuf; 0]);
+        // A user's own folder is one only where that user is root, and no
+        // folder above is open to others.
+        let path = temp.join("own/sh").canonicalize().unwrap();
+        let mut expected = Vec::new();
+        if roots_alone(&path) {
+            expected.push(path);
+        }
+        assert!(link_test_kit::gate::root() || expected.is_empty());
+        assert_eq!(behind("sh", &format!("/bin:{own}")), expected);
+    }
+
+    /// A staged copy left beside a program is said, whether the install
+    /// went well or failed, and nothing to remove is no failure.
+    #[test]
+    fn a_staged_copy_left_behind_is_said() {
+        let staged = std::path::Path::new("/bin/.lnk-staged");
+        let denied = || Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        let gone = || Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+        let left = cleaned_up(Ok(()), denied(), staged).unwrap_err();
+        assert!(
+            left.to_string()
+                .contains("removing its staged file /bin/.lnk-staged"),
+            "{left}"
+        );
+        let both = cleaned_up(Err(std::io::Error::other("copy failed")), denied(), staged);
+        let both = both.unwrap_err().to_string();
+        assert!(both.starts_with("copy failed; and removing"), "{both}");
+        assert!(cleaned_up(Ok(()), gone(), staged).is_ok());
+        assert!(cleaned_up(Ok(()), Ok(()), staged).is_ok());
+    }
 
     /// Two `lnk` commands saving one file at once (two concurrent commands
     /// pinning host keys): each write lands whole, and none fails.

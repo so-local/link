@@ -14,7 +14,7 @@ use crate::{
     names::{ActionId, TypeName},
     read::{
         self,
-        actions::{Arg, Program, Role, Route, Surface, Tool, Tools},
+        actions::{Arg, Kind, Program, Role, Route, Surface, Tool, Tools},
         module::{Dependency, Identity},
         types::Declared,
         variables::Variables,
@@ -66,8 +66,11 @@ pub struct Module {
     /// for the kind named as the namespace, `<kind>-schema.toml` for
     /// another.
     pub schemas: BTreeMap<String, Versions>,
-    /// Reserved for IAM: the roles it comes with, as written.
+    /// The built-in roles, as declared.
     pub roles: toml::Table,
+    /// What it says of its kinds of resource. A kind with no entry has no
+    /// holder and never acts.
+    pub kinds: BTreeMap<String, Kind>,
     /// The actions of each contract it implements, as the contract
     /// declares them; each is among `actions` under its own namespace.
     pub implements: BTreeMap<String, Vec<ActionId>>,
@@ -120,7 +123,7 @@ pub struct Action {
     pub checks: Vec<String>,
     /// The guide section a person reads about it, `/<address>#<anchor>`.
     pub docs: Option<String>,
-    /// Reserved for IAM: the argument naming the resource it acts on.
+    /// The argument naming the resource it acts on.
     pub resource: Option<String>,
     /// Whether its group, typed with no command after it, runs it.
     pub default: bool,
@@ -135,6 +138,10 @@ pub struct Action {
     pub rest_args: Option<Vec<String>>,
     /// Whether it reads or writes a control file: never a run's.
     pub control: bool,
+    /// Whether it may take from what the module runs something that may
+    /// not run on with it: said by each action that isn't a find, or by
+    /// none of the module's.
+    pub takes: Option<bool>,
     /// How the agent's bridge offers it, its answer the output above.
     pub route: Option<Route>,
     /// How it's named and annotated as an MCP call, offered on `tool`.
@@ -229,6 +236,28 @@ impl Catalog {
             })
             .collect::<anyhow::Result<Vec<_>>>()?;
         Self::assemble(all)
+    }
+
+    /// The module in `directory` with the actions of each contract it
+    /// implements, whose folders are `contracts`, and no rule checked: a
+    /// shape may name a module that isn't here.
+    pub(crate) fn unchecked(directory: &Path, contracts: &[PathBuf]) -> anyhow::Result<Self> {
+        let mut catalog = Self::default();
+        let folders = std::iter::once(directory).chain(contracts.iter().map(PathBuf::as_path));
+        for folder in folders {
+            let module = load(folder)?;
+            catalog.modules.insert(module.identity.id.clone(), module);
+        }
+        catalog.implement()?;
+        Ok(catalog)
+    }
+
+    /// What these modules declare that access is given over.
+    pub fn access(&self) -> anyhow::Result<crate::AccessCatalog> {
+        let modules = self
+            .modules()
+            .map(|module| crate::ModuleAccess::of(self, module));
+        crate::AccessCatalog::new(modules.collect::<anyhow::Result<Vec<_>>>()?)
     }
 
     /// The catalog of the modules read.
@@ -528,7 +557,7 @@ pub(crate) fn core_shapes() -> anyhow::Result<Module> {
     .context("core's shapes, as built")
 }
 
-fn load(directory: &Path) -> anyhow::Result<Module> {
+pub(crate) fn load(directory: &Path) -> anyhow::Result<Module> {
     from(directory, |name| read::text(directory, name))
 }
 
@@ -615,6 +644,7 @@ fn from(
         variables,
         schemas,
         roles: toml::Table::new(),
+        kinds: BTreeMap::new(),
         implements: BTreeMap::new(),
         groups: BTreeMap::new(),
         tools: Tools::default(),
@@ -623,6 +653,7 @@ fn from(
     if let Some(file) = actions {
         out.verbs = file.verbs;
         out.roles = file.roles;
+        out.kinds = file.kinds;
         out.args = file.args;
         out.program = file.program;
         out.implements = file.implements;
@@ -652,6 +683,7 @@ fn from(
         }
     }
     crate::tools::check(&out)?;
+    crate::check::takes(&out)?;
     Ok(out)
 }
 

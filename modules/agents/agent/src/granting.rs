@@ -4,7 +4,7 @@
 use link_agent::{
     adapter::Adapter,
     grants::{self, Grants},
-    sandbox_file, service,
+    losses, sandbox_file,
     settings::{self, Settings},
 };
 use link_agent_contract::agent_sandbox::{AgentSandbox, Route};
@@ -15,140 +15,27 @@ use link_format::{
 use link_sandbox_client::Spec;
 use link_sandbox_contract::spec::Os;
 
+mod restarts;
+
+use restarts::restart_these;
+pub(crate) use restarts::running_on;
+pub(crate) use restarts::{
+    catch_up, finish, restart_agent, restart_agent_modelled, restart_agent_now, restart_running,
+    taking,
+};
+
 use crate::confine::defined_tools;
-use crate::launching::{launch, up};
-
-/// Restarts every agent here running harness `name`, with what it may do
-/// now.
-///
-/// Each one, whatever another's restart does: set up and started one
-/// after another, then waited for together, each until it answers; then
-/// says which still run with what the harness had before (one that
-/// failed to restart, or one running in a terminal, which only its
-/// terminal restarts), and fails if any didn't restart.
-pub(crate) async fn restart_running(out: &mut Out, name: &str) -> Result<(), Report> {
-    let harness = Name::new("harness", name);
-    let mut failed = Vec::new();
-    let mut in_terminal = Vec::new();
-    let mut restarted = Vec::new();
-    // Its harness first, without its keys: only an agent restarted loads
-    // them (the Keychain, on a Mac); and only the agents of this harness
-    // are asked whether they run, all at once.
-    let ours: Vec<String> = settings::names()?
-        .into_iter()
-        .filter(|agent| !Settings::load_without_keys(agent).is_ok_and(|s| s.harness() != name))
-        .collect();
-    let running = service::running_each(&ours);
-    let mut started = Vec::new();
-    for (agent, running) in ours.into_iter().zip(running) {
-        let foreground = service::foreground_running(&agent);
-        if !foreground && !running {
-            continue;
-        }
-        let shown = Name::new("agent", &agent);
-        let settings = match Settings::load(&agent) {
-            Ok(settings) => settings,
-            Err(err) => {
-                out.block(
-                    Report::warning(sentence!("{} didn't restart.", &shown))
-                        .why(Sentence::adopt(&format!("{err:#}"))),
-                );
-                failed.push(agent);
-                continue;
-            }
-        };
-        if settings.harness() != name {
-            continue;
-        }
-        if foreground {
-            in_terminal.push(agent);
-            continue;
-        }
-        out.block(Note(sentence!("Restarting {} with it.", &shown)));
-        match launch(out, &settings, name, false).await {
-            Ok(Some(each)) => started.push((agent, settings, each)),
-            Ok(None) => restarted.push(agent),
-            Err(err) => {
-                out.block(
-                    Report::warning(sentence!("{} didn't restart.", &shown))
-                        .why(Sentence::adopt(&err.headline.to_string())),
-                );
-                failed.push(agent);
-            }
-        }
-    }
-    // Each started, waited for at once: a harness takes seconds to
-    // answer, which one after another would add up.
-    let agents: Vec<String> = started.iter().map(|(agent, _, _)| agent.clone()).collect();
-    let answered: Vec<bool> = std::thread::scope(|scope| {
-        let waits: Vec<_> = started
-            .into_iter()
-            .map(|(_, settings, each)| scope.spawn(move || each.answered(&settings)))
-            .collect();
-        waits
-            .into_iter()
-            .map(|wait| wait.join().unwrap_or(false))
-            .collect()
-    });
-    for (agent, answered) in agents.into_iter().zip(answered) {
-        match answered {
-            true => restarted.push(agent),
-            false => {
-                let shown = Name::new("agent", &agent);
-                out.block(
-                    Report::warning(sentence!("{} didn't restart.", &shown))
-                        .why(prose!("{} started but isn't answering yet.", &harness))
-                        .next(cmd!("lnk agent log show --agent {}", &shown), "see why"),
-                );
-                failed.push(agent);
-            }
-        }
-    }
-    if !restarted.is_empty() {
-        out.block(Note(sentence!(
-            "Running with it: {}.",
-            names("agent", &restarted)
-        )));
-    }
-    let old: Vec<String> = failed.iter().chain(&in_terminal).cloned().collect();
-    if !old.is_empty() {
-        let mut still = Report::warning(sentence!(
-            "Still running with what {} had before: {}.",
-            &harness,
-            names("agent", &old)
-        ))
-        .next(
-            cmd!("lnk agent start --agent <agent>"),
-            "restart one with it",
-        );
-        if !in_terminal.is_empty() {
-            still = still.why(prose!("One in a terminal restarts from that terminal."));
-        }
-        out.block(still);
-    }
-    if !failed.is_empty() {
-        return Err(Report::error(sentence!(
-            "{} didn't restart with the grants of {}.",
-            names("agent", &failed),
-            &harness
-        )));
-    }
-    Ok(())
-}
-
-/// `kind` names as a list value.
-fn names(kind: &'static str, names: &[String]) -> Value {
-    Value::List(names.iter().map(|n| Name::new(kind, n).into()).collect())
-}
+use crate::launching::up;
+use crate::restarting::{self, Change};
 
 /// The note when a grant of agent `settings` applies only behind its
-/// proxy, which its harness runs it without.
+/// proxy, which its harness runs beside.
 pub(crate) fn unproxied_note(out: &mut Out, settings: &Settings) {
     let name = settings.harness();
-    if !settings.sandbox || settings.proxy_of(name).is_none() {
+    if !settings.behind_proxy(name) {
         out.block(Note(sentence!(
-            "It applies behind its proxy, which {} runs it without (no --internet.hosts, \
-             --network.mode host, or no sandbox).",
+            "It applies behind its proxy, and {} runs beside it, on the network as it is \
+             (--network.mode host, or no sandbox).",
             Name::new("harness", name)
         )));
     }
@@ -163,6 +50,7 @@ pub(crate) async fn allow_or_deny(
     settings: &mut Settings,
     fields: link_spec::FieldFlags,
     allow: bool,
+    yes: bool,
 ) -> Result<Done, Report> {
     let agent = settings.name.clone();
     let shown = Name::new("agent", &agent);
@@ -211,9 +99,62 @@ pub(crate) async fn allow_or_deny(
             }
         }
     }
-    let before = sandbox_file::load_or_warn(&agent);
-    let readable = sandbox_file::load(&agent).is_ok();
-    let sandbox = changed(&before, &given, allow)?;
+    // A folder whose programs you run is yours to give, asked before it is.
+    let mut below = None;
+    if allow {
+        let before = sandbox_file::of(&agent);
+        let after = changed(&before, &given, allow)?;
+        let new = sandbox_file::newly_written(&before, &after)?;
+        if let Some((folder, why)) = sandbox_file::runs_as_you(&after, &new)? {
+            if link_sandbox_contract::run_by_an_agents_tool() {
+                return Err(Report::error(sentence!(
+                    "Only you grant {}, so nothing changed: what is written there runs as you.",
+                    Foreign::new(&folder)
+                ))
+                .exit(Exit::Usage)
+                .next(
+                    cmd!(
+                        "lnk agent permission add --agent {} --files.write {}",
+                        &shown,
+                        Foreign::new(&folder)
+                    ),
+                    "in your own terminal",
+                ));
+            }
+            let asked = Question::confirm(
+                sentence!(
+                    "Let {} change {}? What it writes there runs as you, outside its sandbox.",
+                    &shown,
+                    Foreign::new(&folder)
+                ),
+                false,
+            )
+            .why(Sentence::adopt(&format!("A file may not give it: {why}.")))
+            .yes(yes);
+            if !out.ask(asked)? {
+                return Ok(Done::success(sentence!("Nothing granted.")));
+            }
+        }
+        below = new.iter().find_map(|(folder, place)| {
+            sandbox_file::repository_below(place).map(|repo| (folder.clone(), repo))
+        });
+    }
+    let ((unchanged, readable), took) = settings.regrant(!allow, |read| {
+        let readable = read.is_ok();
+        let before = sandbox_file::or_warn(&agent, read);
+        let sandbox = changed(&before, &given, allow)?;
+        let unchanged = sandbox == before;
+        // A file that couldn't be read is written anew, as what it was
+        // taken for.
+        let save = !(unchanged && readable);
+        Ok::<_, Report>((save.then_some(sandbox), (unchanged, readable)))
+    })?;
+    // A limit is given, and takes; and one whose file couldn't be read
+    // may have run with anything.
+    let change = match took {
+        true => Change::Took,
+        false => Change::Gave,
+    };
     let named = Value::List(
         given
             .items()
@@ -222,13 +163,13 @@ pub(crate) async fn allow_or_deny(
             .collect(),
     );
     let kept = Path::new(sandbox_file::path(&agent));
-    if sandbox == before {
-        // A file that couldn't be read is written anew, as what it was
-        // taken for.
+    if unchanged {
         // Nothing to change is the command's result, said as one, with
         // where every grant shows (`published-refusal-names-next-step`'s
         // grade: "starter has --files.write . already." stood alone).
         if readable {
+            // What an earlier removal took, cut short before it restarted.
+            catch_up(out, settings).await?;
             return Ok(Done::success(match allow {
                 true => sentence!("{} has {} already, so nothing changed.", &shown, named),
                 false => sentence!("{} doesn't have {}, so nothing changed.", &shown, named),
@@ -238,14 +179,12 @@ pub(crate) async fn allow_or_deny(
                 "see every grant it has",
             ));
         }
-        sandbox_file::save(&agent, &sandbox)?;
-        restart_agent_now(out, settings).await?;
+        restart_agent_now(out, settings, change).await?;
         return Ok(
             Done::success(sentence!("The grants of {} are written anew.", &shown))
                 .changed("Its sandbox file", kept),
         );
     }
-    sandbox_file::save(&agent, &sandbox)?;
     let done = Done::success(match allow {
         true => sentence!("The grants of {} now include {}.", &shown, named.clone()),
         false => sentence!(
@@ -261,7 +200,7 @@ pub(crate) async fn allow_or_deny(
         [Route::Direct, Route::Proxied].map(|route| settings.spec_of(settings.harness(), route));
     let still = still_granted(&held, &given, Os::here());
     if !allow && !still.is_empty() {
-        restart_agent_now(out, settings).await?;
+        restart_agent_now(out, settings, change).await?;
         return Err(Report::error(sentence!(
             "{} still runs with {} as the grant of {}.",
             &shown,
@@ -283,6 +222,13 @@ pub(crate) async fn allow_or_deny(
     if allow && proxied {
         unproxied_note(out, settings);
     }
+    if let Some((folder, repository)) = below {
+        out.block(Note(sentence!(
+            "Only {}'s own .git is read only: {}'s, and any other below it, can be changed.",
+            Foreign::new(&folder),
+            Path::new(&repository)
+        )));
+    }
     if allow {
         for host in browser_hosts_here(&given) {
             out.block(Note(sentence!(
@@ -296,7 +242,7 @@ pub(crate) async fn allow_or_deny(
             )));
         }
     }
-    restart_agent_now(out, settings).await?;
+    restart_agent_now(out, settings, change).await?;
     Ok(done)
 }
 
@@ -398,14 +344,16 @@ fn changed(
 }
 
 /// Each item of `given` that one of `held`, the specs an agent runs with
-/// on each route, still grants on `os`, as its flag.
+/// on each route, still grants on `os`, as its flag. One that only narrows
+/// (`[files] keep`) is no grant.
 fn still_granted(held: &[Spec], given: &Spec, os: Os) -> Vec<Spec> {
     given
         .items()
         .into_iter()
         .filter(|item| {
-            held.iter()
-                .any(|spec| spec.covers(item, os).unwrap_or(false))
+            let grants = !Spec::default().covers(item, os).unwrap_or(false);
+            let mut held = held.iter();
+            grants && held.any(|spec| spec.covers(item, os).unwrap_or(false))
         })
         .collect()
 }
@@ -423,67 +371,6 @@ fn harness_remove(items: &[Spec], harness: &str) -> link_format::Command {
             .chain(flags)
             .chain(["--harness".into(), harness.into()]),
     )
-}
-
-/// Restarts agent `settings` with what it may do now, if it runs and you
-/// say so (or gave `--yes`): in a terminal, said, since only its terminal
-/// restarts it, and otherwise, how to restart it later.
-pub(crate) async fn restart_agent(out: &mut Out, settings: &mut Settings) -> Result<(), Report> {
-    restart_asking(out, settings, true).await
-}
-
-/// [`restart_agent`] for a command whose help says it restarts a running
-/// agent (`permission add` and `remove`, `model set`): restarted, never
-/// asked, so the change holds at once.
-pub(crate) async fn restart_agent_now(
-    out: &mut Out,
-    settings: &mut Settings,
-) -> Result<(), Report> {
-    restart_asking(out, settings, false).await
-}
-
-/// [`restart_agent`], asking first only if `ask`.
-async fn restart_asking(out: &mut Out, settings: &mut Settings, ask: bool) -> Result<(), Report> {
-    let agent = Name::new("agent", &settings.name);
-    if service::foreground_running(&settings.name) {
-        out.block(Report::warning(sentence!(
-            "{} runs in a terminal, so it runs with what it had until you start it again there.",
-            &agent
-        )));
-        return Ok(());
-    }
-    if !service::running(&settings.name) {
-        return Ok(());
-    }
-    settings.save()?;
-    // Asked first: a change shouldn't restart what you're talking to
-    // unawares. `--yes` restarts it; with no terminal to ask, it waits.
-    let yes = !ask || crate::permissions::YES.load(std::sync::atomic::Ordering::Relaxed);
-    if !restart_now(out, &agent, yes)? {
-        out.block(Note(sentence!(
-            "{} runs as it was until it restarts: {} restarts it.",
-            &agent,
-            Value::Command(cmd!("lnk agent restart"))
-        )));
-        return Ok(());
-    }
-    out.block(Note(sentence!("Restarting {} with them.", &agent)));
-    let name = settings.harness().to_string();
-    up(out, settings, &name, false).await?;
-    Ok(())
-}
-
-/// Whether to restart a running agent now: given `--yes`, or answered
-/// yes in a terminal. With no terminal to ask in, it waits.
-fn restart_now(out: &mut Out, agent: &Name, yes: bool) -> Result<bool, Report> {
-    if yes {
-        return Ok(true);
-    }
-    Ok(out.can_ask()
-        && out.ask(Question::confirm(
-            sentence!("Restart {} now, so it has the change?", agent),
-            true,
-        ))?)
 }
 
 /// Whether harness `name` declares what `given` names (`lnk-<name>
@@ -550,7 +437,7 @@ impl Given {
         if !spec.teams.is_empty() {
             return Err(Report::error(sentence!(
                 "{} takes no team's folders.",
-                cmd!("lnk agent harness {}", verb.to_string())
+                cmd!("lnk agent harness-permission {}", verb.to_string())
             ))
             .why(prose!(
                 "A team's shared folder is an agent's grant, given with {}.",
@@ -565,7 +452,7 @@ impl Given {
             }
             _ => Err(Report::error(sentence!(
                 "{} takes a risk the harness names, or a spec's flags.",
-                cmd!("lnk agent harness {}", verb.to_string())
+                cmd!("lnk agent harness-permission {}", verb.to_string())
             ))
             .why(prose!(
                 "A spec's flags are given as {} takes them, such as --network.mode host.",
@@ -591,10 +478,9 @@ impl Given {
 /// asked for.
 pub(crate) async fn allow_need(out: &mut Out, name: &str, given: Given) -> Result<Done, Report> {
     let harness = Name::new("harness", name);
-    let mut grants = Grants::load_or_warn(name);
-    let readable = Grants::load(name).is_ok();
     let key = given.key();
-    if !declares(name, &given, &grants) {
+    // Asked of the harness before its grants are held: it can take long.
+    if !declares(name, &given, &Grants::of(name)) {
         return Err(Report::error(sentence!(
             "{} doesn't ask for {} for the agents here.",
             &harness,
@@ -607,19 +493,24 @@ pub(crate) async fn allow_need(out: &mut Out, name: &str, given: Given) -> Resul
             "grant your agent what you choose",
         ));
     }
-    let before = grants.clone();
-    match &given {
-        Given::Risk(risk) => {
-            grants.risks.insert(risk.clone());
-            grants.answered.insert(risk.clone());
+    let (unchanged, readable) = Grants::change(name, &running_on(name)?, |read| {
+        let readable = read.is_ok();
+        let mut grants = Grants::or_warn(name, read);
+        let before = grants.clone();
+        match &given {
+            Given::Risk(risk) => {
+                grants.risks.insert(risk.clone());
+                grants.answered.insert(risk.clone());
+            }
+            Given::Spec(spec) => {
+                grants.spec = grants.spec.join(spec);
+                grants.asked = grants.asked.join(spec);
+            }
         }
-        Given::Spec(spec) => {
-            grants.spec = grants.spec.join(spec);
-            grants.asked = grants.asked.join(spec);
-        }
-    }
-    grants.check()?;
-    if grants == before && readable {
+        let unchanged = grants == before && readable;
+        Ok::<_, Report>(((!unchanged).then_some(grants), (unchanged, readable)))
+    })?;
+    if unchanged {
         return Ok(Done::success(sentence!(
             "{} has {} already, so nothing changed.",
             &harness,
@@ -630,8 +521,11 @@ pub(crate) async fn allow_need(out: &mut Out, name: &str, given: Given) -> Resul
             "see what it asks for",
         ));
     }
-    grants.save(name)?;
-    restart_running(out, name).await?;
+    let change = match readable {
+        true => Change::Gave,
+        false => Change::Took,
+    };
+    restart_running(out, name, change).await?;
     Ok(Done::success(sentence!(
         "The grants of {} now include {}.",
         &harness,
@@ -648,14 +542,13 @@ pub(crate) async fn allow_need(out: &mut Out, name: &str, given: Given) -> Resul
 /// without it refuses to start.
 pub(crate) async fn deny_need(out: &mut Out, name: &str, given: Given) -> Result<Done, Report> {
     let harness = Name::new("harness", name);
-    let mut grants = Grants::load_or_warn(name);
-    let readable = Grants::load(name).is_ok();
     let key = given.key();
+    let had = Grants::of(name);
     // A risk it never named is no need of its own to take back: refused,
     // as `add` refuses one, rather than said to be already off.
     if let Given::Risk(risk) = &given
-        && !grants.risks.contains(risk)
-        && !declares(name, &given, &grants)
+        && !had.risks.contains(risk)
+        && !declares(name, &given, &had)
     {
         return Err(Report::error(sentence!(
             "{} never asks for {}, so there's nothing to take back.",
@@ -669,28 +562,39 @@ pub(crate) async fn deny_need(out: &mut Out, name: &str, given: Given) -> Result
             "see what it asks for",
         ));
     }
-    let before = grants.clone();
-    match &given {
-        Given::Risk(risk) => {
-            if grants.risks.remove(risk) {
-                grants.answered.insert(risk.clone());
+    let ours = running_on(name)?;
+    let unchanged = Grants::change(name, &ours, |read| {
+        let readable = read.is_ok();
+        let mut grants = Grants::or_warn(name, read);
+        let before = grants.clone();
+        match &given {
+            Given::Risk(risk) => {
+                if grants.risks.remove(risk) {
+                    grants.answered.insert(risk.clone());
+                }
+            }
+            Given::Spec(spec) => {
+                if let Some(why) = grants.spec.widened_by_taking(spec)? {
+                    return Err(Report::error(sentence!(
+                        "Nothing was denied, since a deny never widens."
+                    ))
+                    .why(Sentence::adopt(&why.to_string()))
+                    .exit(Exit::Usage));
+                }
+                grants.spec = grants.spec.without(spec);
+                if grants.spec != before.spec {
+                    grants.asked = grants.asked.join(spec);
+                }
             }
         }
-        Given::Spec(spec) => {
-            if let Some(why) = grants.spec.widened_by_taking(spec)? {
-                return Err(Report::error(sentence!(
-                    "Nothing was denied, since a deny never widens."
-                ))
-                .why(Sentence::adopt(&why.to_string()))
-                .exit(Exit::Usage));
-            }
-            grants.spec = grants.spec.without(spec);
-            if grants.spec != before.spec {
-                grants.asked = grants.asked.join(spec);
-            }
-        }
-    }
-    if grants == before && readable {
+        let unchanged = grants == before && readable;
+        Ok(((!unchanged).then_some(grants), unchanged))
+    })?;
+    if unchanged {
+        // What an earlier removal took, cut short before each restarted.
+        restarting::end_left(&ours);
+        let behind = ours.into_iter().filter(|a| losses::behind(a)).collect();
+        restart_these(out, name, Change::Took, behind).await?;
         out.block(Note(sentence!(
             "{} doesn't have {} as a need.",
             &harness,
@@ -701,8 +605,7 @@ pub(crate) async fn deny_need(out: &mut Out, name: &str, given: Given) -> Result
             "take back what you grant an agent",
         ));
     }
-    grants.save(name)?;
-    restart_running(out, name).await?;
+    restart_these(out, name, Change::Took, ours).await?;
     Ok(Done::success(sentence!(
         "The grants of {} no longer include {}.",
         &harness,
@@ -722,20 +625,28 @@ pub(crate) async fn deny_need(out: &mut Out, name: &str, given: Given) -> Result
 
 /// `lnk agent harness reset`: forgets the needs harness `name` asked
 /// for and you answered, so its next start asks again what it needs and
-/// doesn't have. What it has stays.
-pub(crate) fn reset(name: &str) -> Result<Done, Report> {
+/// doesn't have. What it has stays, unless it can't be read: that's
+/// written anew as none, and each agent on it restarts without it.
+pub(crate) async fn reset(out: &mut Out, name: &str) -> Result<Done, Report> {
     let harness = Name::new("harness", name);
-    let mut grants = Grants::load_or_warn(name);
-    let readable = Grants::load(name).is_ok();
-    if grants.answered.is_empty() && grants.asked == Spec::default() && readable {
+    let ours = running_on(name)?;
+    let (forgotten, readable) = Grants::change(name, &ours, |read| {
+        let readable = read.is_ok();
+        let mut grants = Grants::or_warn(name, read);
+        let none = grants.answered.is_empty() && grants.asked == Spec::default() && readable;
+        grants.answered.clear();
+        grants.asked = Spec::default();
+        Ok::<_, Report>(((!none).then_some(grants), (!none, readable)))
+    })?;
+    if !forgotten {
         return Ok(
             Done::success(sentence!("{} has no answers to forget.", &harness))
                 .next(cmd!("lnk agent start"), "its next start asks what it needs"),
         );
     }
-    grants.answered.clear();
-    grants.asked = Spec::default();
-    grants.save(name)?;
+    if !readable {
+        restart_these(out, name, Change::Took, ours).await?;
+    }
     Ok(
         Done::success(sentence!("The answers of {} are forgotten.", &harness)).next(
             cmd!("lnk agent start"),
@@ -744,9 +655,10 @@ pub(crate) fn reset(name: &str) -> Result<Done, Report> {
     )
 }
 
-/// Saves agent `agent`'s settings, and restarts it with them if it runs.
+/// Saves agent `agent`'s settings, and restarts it with them if it runs
+/// or is asleep.
 pub(crate) async fn restart_with(out: &mut Out, agent: &mut Settings) -> Result<(), Report> {
-    let running = service::running(&agent.name);
+    let running = restarting::serves(&agent.name);
     agent.save()?;
     if running {
         let name = agent.harness().to_string();
@@ -801,16 +713,6 @@ mod tests {
         assert!(changed(&before, &given("github.com"), true).is_ok());
     }
 
-    /// A change restarts a running agent only when you say so: `--yes`,
-    /// or yes in a terminal. With no terminal, it isn't restarted.
-    #[test]
-    fn a_change_restarts_a_running_agent_only_when_asked() {
-        let agent = Name::new("agent", "main");
-        let (mut out, _) = Out::capture(false, &["lnk-agent", "tool", "add", "web"]);
-        assert!(!restart_now(&mut out, &agent, false).unwrap());
-        assert!(restart_now(&mut out, &agent, true).unwrap());
-    }
-
     /// A harness holds only what it asked for, and a team's folders are
     /// an agent's grant: `harness allow --teams` is refused.
     #[test]
@@ -823,13 +725,13 @@ mod tests {
         };
         let teams = given("--teams={research={read=[\"sources\"]}}");
         assert!(!teams.is_empty());
-        let Err(refused) = Given::of(None, teams, "allow") else {
+        let Err(refused) = Given::of(None, teams, "add") else {
             panic!("a harness grant took a team's folders");
         };
         assert!(format!("{refused:?}").contains("team"), "{refused:?}");
         // The loosening: another section's flag is a harness's grant.
         assert!(matches!(
-            Given::of(None, given("--network.mode=host"), "allow"),
+            Given::of(None, given("--network.mode=host"), "add"),
             Ok(Given::Spec(_))
         ));
     }

@@ -39,6 +39,33 @@ fn files_folders_that_are_a_way_out_are_refused() {
     }
 }
 
+/// What's in a folder on your PATH, or in `~/bin`, runs as you.
+#[test]
+fn a_files_folder_on_your_path_is_told_apart() {
+    if !own_config() {
+        return;
+    }
+    let home = link_files::home_dir();
+    let mut bad = vec![home.join("bin"), home.join("bin/agent")];
+    let on_path = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .find(|dir| dir.is_absolute() && dir.starts_with("/usr"))
+        .expect("a system folder on PATH");
+    bad.push(on_path.join("agent"));
+    for bad in bad {
+        assert!(
+            link_sandbox_contract::runs_from(&bad).is_some(),
+            "{} passes",
+            bad.display()
+        );
+        assert_eq!(
+            unsafe_files(&bad),
+            None,
+            "a start refuses {}",
+            bad.display()
+        );
+    }
+}
+
 /// Of the agent's folder, only its Home and what's in it: never its
 /// own folder (its scheduler's jobs, its memory's index), nor another
 /// agent's.

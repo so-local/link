@@ -28,16 +28,20 @@ use crate::remote::random_hex;
 use crate::stage::Shipped;
 use crate::values::Given;
 
+use link_env_contract::held;
 pub use link_env_contract::here::*;
 
 mod confining;
+mod copies;
 mod processes;
 mod profile;
 mod services;
 mod stages;
 
 pub use processes::sudo;
-use processes::{kept, lnk_path, pass_fd, pipe, spawn, stop_all, stop_group, untrack, write_spec};
+use processes::{
+    kept, lnk_path, pass_fd, pipe, spawn, stop_all, stop_group, untrack, write_new, write_spec,
+};
 pub use services::serve;
 
 /// A sandbox spec sent to run here: every path in it `~/` or in full,
@@ -110,7 +114,10 @@ pub fn main(shown: &mut link_format::Out) -> anyhow::Result<i32> {
     // closes, nothing this started is left running.
     std::thread::spawn(|| {
         let mut rest = Vec::new();
-        let _ = std::io::Read::read_to_end(&mut std::io::stdin(), &mut rest);
+        link_format::Reported::reported(
+            std::io::Read::read_to_end(&mut std::io::stdin(), &mut rest),
+            "read the rest of the input",
+        );
         stop_all();
         std::process::exit(143);
     });
@@ -122,14 +129,23 @@ pub fn main(shown: &mut link_format::Out) -> anyhow::Result<i32> {
 /// Says how a step went, after the mark.
 fn say(mark: &str, what: &str) {
     let mut err = link_format::streams::protocol_on(link_format::streams::Stream::Err);
-    let _ = writeln!(err, "{mark} {what}");
-    let _ = err.flush();
+    link_format::Reported::reported(
+        writeln!(err, "{mark} {what}"),
+        "say what the environment is doing",
+    );
+    link_format::Reported::reported(err.flush(), "flush a stream");
 }
 
 /// [`main`]'s request, done, with what it was given, opened.
 pub fn run(request: &Request, given: &Given) -> anyhow::Result<i32> {
     file::check_name(&request.name)?;
-    let dir = files_dir(&request.name);
+    request.owner.check()?;
+    let key = key(&request.name, &request.owner);
+    // A run's own copy, in use until it's removed at the run's end.
+    let own = request.run.as_deref().map(copies::own).transpose()?;
+    let dir = own
+        .as_ref()
+        .map_or_else(|| files_dir(&key), |own| own.folder.clone());
     let mut read = match &request.file {
         Some(path) => {
             let read = file::read(&dir.join(path))?;
@@ -204,6 +220,7 @@ pub fn run(request: &Request, given: &Given) -> anyhow::Result<i32> {
         upstream: None,
         protected: None,
         file: &read.file,
+        key: &key,
         dir: &read.dir,
         home: link_files::try_home_dir().within("finding the workload home")?,
         mark: &request.mark,
@@ -216,16 +233,18 @@ pub fn run(request: &Request, given: &Given) -> anyhow::Result<i32> {
             for stage in read.file.stages().iter().filter(|s| s.saved()) {
                 here.stage(stage, Values::Sealed)?;
             }
-            crate::carried::prepared(&read)?;
+            // Skipped by a later `lnk env prepare`, which runs for the
+            // machine itself.
+            if request.owner.is_machine() {
+                crate::carried::prepared(&read)?;
+            }
             Ok(0)
         }
         Action::Start => {
             for stage in read.file.stages().iter().filter(|s| !s.saved()) {
                 here.stage(stage, Values::All)?;
             }
-            for service in read.file.services() {
-                here.start_service(service, named()?)?;
-            }
+            here.start_services(named()?)?;
             Ok(0)
         }
         Action::Run {
@@ -304,6 +323,7 @@ pub fn run(request: &Request, given: &Given) -> anyhow::Result<i32> {
             for stage in read.file.stages().iter().filter(|s| !s.saved()) {
                 here.stage(stage, Values::All)?;
             }
+            here.hold_services()?;
             let mut started = Vec::new();
             for service in read.file.services() {
                 if let Some(child) = here.service_for_job(service)? {
@@ -317,16 +337,17 @@ pub fn run(request: &Request, given: &Given) -> anyhow::Result<i32> {
             for child in started.iter_mut().rev() {
                 stop_group(child.id());
                 untrack(child);
-                let _ = child.wait();
+                link_format::Reported::reported(child.wait(), "wait for a child program");
             }
             code
         }
         Action::Stop => {
-            for service in read.file.services() {
-                let (label, unit) = service_names(&read.file.name, &service.name);
-                link_service::stop(&label, &unit)
-                    .within(format!("stopping service {}", service.name))?;
-            }
+            here.stop_services()?;
+            Ok(0)
+        }
+        Action::Remove => {
+            here.stop_services()?;
+            here.forget()?;
             Ok(0)
         }
         Action::Reset { service } => {
@@ -380,7 +401,7 @@ fn runs<'a>(action: &'a Action, file: &'a Env) -> anyhow::Result<Vec<(String, Op
                     .map(|s| (format!("the run's stage {}", s.name), s.user.as_ref())),
             )
             .collect(),
-        Action::Stop => Vec::new(),
+        Action::Stop | Action::Remove => Vec::new(),
         Action::Reset { service } => {
             let service = file.service(service)?;
             vec![(
@@ -454,6 +475,8 @@ struct Here<'a> {
     /// The stage's protected sandbox, when it has one.
     protected: Option<&'a Path>,
     file: &'a Env,
+    /// What names it here, its owner's ([`key`]).
+    key: &'a str,
     /// The file's folder, its specs' too.
     dir: &'a Path,
     home: PathBuf,

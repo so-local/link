@@ -25,13 +25,7 @@ impl Table {
         self.pinned(agent, &bound)?;
         let id = team.as_ref().map(|t| t.id.as_str());
         let key = key(&bound.owner, agent, id);
-        let one = self
-            .binding
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entry(key.clone())
-            .or_default()
-            .clone();
+        let one = self.binding_of(&key);
         let _binding = one.lock().unwrap_or_else(|e| e.into_inner());
         let reached = Reached::of(agent, &bound, team.as_ref().map(|t| &t.named))?;
         reached.prove()?;
@@ -45,7 +39,10 @@ impl Table {
         if let Some(slot) = self.get(&bound.owner, agent, id) {
             let (same, as_was) = (slot.bound == bound, slot.team == team);
             match (same, as_was) {
-                (true, true) => return Ok(slot),
+                (true, true) => {
+                    self.woken(&idle::Open::Bound(key));
+                    return Ok(slot);
+                }
                 // The team named anew, or its grant changed: this session
                 // alone opened again.
                 (true, false) => self.end_one(&key),
@@ -59,8 +56,19 @@ impl Table {
         self.bound
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(key, opened.clone());
+            .insert(key.clone(), opened.clone());
+        self.woken(&idle::Open::Bound(key));
         Ok(opened)
+    }
+
+    /// What's held while the session at `key` is bound or closed.
+    pub(super) fn binding_of(&self, key: &Key) -> BindLock {
+        self.binding
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(key.clone())
+            .or_default()
+            .clone()
     }
 
     /// An error unless the bridges `bound` names are this machine's own
@@ -129,18 +137,25 @@ impl Table {
         let copy = match &copies {
             None => None,
             Some(copies) => {
-                // The cache, while it's of the copy there now: else the
-                // copy as it is, fetched.
+                // The cache, while it's of the copy there now, or of none
+                // while there's none: else the copy as it is, fetched.
                 let cached = match (file.exists(), std::fs::read_to_string(&noted)) {
-                    (true, Ok(version)) => Some(version.trim().to_string()),
+                    (true, Ok(version)) => {
+                        Some(Some(version.trim().to_string()).filter(|v| !v.is_empty()))
+                    }
                     _ => None,
                 };
                 let now = crate::cache::version(copies.as_ref())?;
                 match cached {
-                    Some(cached) if Some(&cached) == now.as_ref() => now,
+                    Some(cached) if cached == now => now,
                     _ => {
                         remove_index(&file);
-                        let fetched = crate::cache::fetch(copies.as_ref(), &file)?;
+                        let most = named
+                            .as_ref()
+                            .map_or(crate::opinions::Opinions::link().kept_off, |args| {
+                                args.opinions.kept_off
+                            });
+                        let fetched = crate::cache::fetch(copies.as_ref(), &file, most)?;
                         note(&noted, fetched.as_deref())?;
                         fetched
                     }
@@ -205,30 +220,7 @@ impl Table {
                 }
             }
         }
-        // Its notes where it may write them: through its storage bridge
-        // where its memory is kept elsewhere, else the file
-        // `<agents>` names.
-        let most = match (&named, &team) {
-            // A team's memory writes no notes.
-            (_, Some(_)) => None,
-            (Some(named), None) => named.notes.as_ref().map(|_| named.notes_most),
-            (None, None) => bound.notes,
-        };
-        let notes = match (most, &reached.store) {
-            (None, _) => None,
-            (Some(most), Some(store)) if reached.places.elsewhere(Collection::Memory) => Some(
-                Notes::stored(Arc::new(store.duplicate()), reached.whose.clone(), most)?,
-            ),
-            (Some(_), _) => named
-                .as_ref()
-                .and_then(|named| named.notes.as_ref().map(|file| (named, file)))
-                .map(|(named, file)| Notes::new(named.notes_root(), file, named.notes_most))
-                .transpose()?,
-        };
         let tokens = named.as_ref().map_or(mcp::tokens_max(), |n| n.tokens);
-        // Unnamed, its harness is taken to be sent others' messages: only
-        // what's named says otherwise.
-        let from = named.as_ref().is_none_or(|n| n.from);
         let mark = index.stamp()?;
         let readers = Arc::new(RwLock::new(index.common()));
         Ok((
@@ -240,13 +232,11 @@ impl Table {
                 copy,
                 file,
                 written: (Instant::now(), mark),
+                too_large: false,
+                wait: Duration::ZERO,
                 readers,
             },
-            mcp::Options {
-                tokens,
-                notes,
-                from,
-            },
+            mcp::Options { tokens },
         ))
     }
 
@@ -263,35 +253,39 @@ impl Table {
         }
         // At a flush, what's left to index, and a change told of, is
         // indexed at once: the agent is about to sleep.
-        if now && (held.index.due() || held.index.waiting() || held.index.pending()) {
+        let unlisted = held.index.common().journal().unlisted();
+        if now && (unlisted || held.index.due() || held.index.waiting() || held.index.pending()) {
             held.index.refresh()?;
         }
         if now {
             let until = Instant::now() + FLUSH_EMBED;
             while Instant::now() < until && held.index.embed_pending(16)? > 0 {}
         }
+        let sent = std::sync::atomic::AtomicU64::new(0);
         let Some(copies) = held.copies.clone() else {
             // Kept here: nothing to write back.
             held.written.0 = Instant::now();
             return Ok(());
         };
         let mark = held.index.stamp()?;
-        if mark == held.written.1 && held.copy.is_some() {
+        if mark == held.written.1 && (held.copy.is_some() || held.too_large) {
             held.written.0 = Instant::now();
             return Ok(());
         }
         let scratch = held.file.with_extension("snapshot");
-        match held
-            .index
-            .write_back(copies.as_ref(), held.copy.as_ref(), &scratch)
-        {
+        held.too_large = false;
+        match held.index.write_back(
+            &crate::cache::Counted::new(copies.as_ref(), &sent),
+            held.copy.as_ref(),
+            &scratch,
+        ) {
             Ok(crate::cache::Written::Copy(version)) => {
                 note(&noted_of(&held.file), Some(&version))?;
                 held.copy = Some(version);
             }
             // Past the most kept off the machine: kept here alone, searched
             // by words, as its status says.
-            Ok(crate::cache::Written::TooLarge { .. }) => {}
+            Ok(crate::cache::Written::TooLarge { .. }) => held.too_large = true,
             Err(err) if files::is_conflict(&err) => {
                 // Behind another writer: the copy as it is now, and what
                 // this one lacks made again from Home and the conversations.
@@ -303,13 +297,17 @@ impl Table {
                 fresh.index.refresh()?;
                 fresh.index.watch();
                 let copies = fresh.copies.clone().context("its copy went")?;
-                let written =
-                    fresh
-                        .index
-                        .write_back(copies.as_ref(), fresh.copy.as_ref(), &scratch)?;
-                if let crate::cache::Written::Copy(version) = written {
-                    note(&noted_of(&fresh.file), Some(&version))?;
-                    fresh.copy = Some(version);
+                let written = fresh.index.write_back(
+                    &crate::cache::Counted::new(copies.as_ref(), &sent),
+                    fresh.copy.as_ref(),
+                    &scratch,
+                )?;
+                match written {
+                    crate::cache::Written::Copy(version) => {
+                        note(&noted_of(&fresh.file), Some(&version))?;
+                        fresh.copy = Some(version);
+                    }
+                    crate::cache::Written::TooLarge { .. } => fresh.too_large = true,
                 }
                 // Its sessions read the index fetched again from their
                 // next call.
@@ -320,8 +318,18 @@ impl Table {
             Err(err) => return Err(err),
         }
         held.written = (Instant::now(), held.index.stamp()?);
+        held.wait = wait_after(sent.load(Ordering::Relaxed));
         Ok(())
     }
+}
+
+/// How long after a write back that sent `sent` bytes the next one waits:
+/// in proportion to them, so an agent writing notes all day sends
+/// [`crate::limits::Limits::write_back_minute_bytes`] a minute, however
+/// large its index.
+fn wait_after(sent: u64) -> Duration {
+    let minute = crate::limits::limits().write_back_minute_bytes;
+    Duration::from_secs(sent.saturating_mul(60) / minute)
 }
 
 /// Whether `socket` is this machine's storage bridge for `agent`: the one
@@ -377,7 +385,7 @@ impl Reached {
         });
         if let Some(team) = team {
             // A team's folder, through the files bridge alone: never the
-            // agent's conversations or notes.
+            // agent's conversations.
             let client = files.context(
                 "a team's memory is reached through the files bridge, and none was supplied",
             )?;
@@ -473,13 +481,19 @@ fn note(file: &Path, version: Option<&str>) -> Result<()> {
 /// An index file gone, with what's beside it: fetched again.
 fn remove_index(file: &Path) {
     for gone in ["sqlite-wal", "sqlite-shm", "copy"] {
-        let _ = std::fs::remove_file(file.with_extension(gone));
+        link_format::aside_unless_missing(
+            AsRef::<std::path::Path>::as_ref(&file.with_extension(gone)),
+            std::fs::remove_file(file.with_extension(gone)),
+        );
     }
     for gone in ["snapshot", "fetching"] {
-        let _ = std::fs::remove_dir_all(file.with_extension(gone));
+        link_format::aside_unless_missing(
+            AsRef::<std::path::Path>::as_ref(&file.with_extension(gone)),
+            std::fs::remove_dir_all(file.with_extension(gone)),
+        );
     }
     crate::cache::remove_parts(file);
-    let _ = std::fs::remove_file(file);
+    link_format::aside_unless_missing(file, std::fs::remove_file(file));
 }
 
 #[cfg(test)]

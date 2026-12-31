@@ -9,7 +9,7 @@ lead = "scout"
 [member.scout.agent.turns]
 rounds = 12
 [member.writer.agent.model]
-default = "test/model"
+default = "openrouter/test/model"
 [files]
 shared = "~/Link/Teams/research/shared"
 [settings.agent.turns]
@@ -128,7 +128,7 @@ fn a_collision_is_refused_before_publishing_and_partial_apply_reuses_ids() {
     let Some(fixture) = Fixture::new("team-definition-recovery") else {
         return;
     };
-    link_agent_contract::testing::write_agent(&fixture.home, "scout", "harness = 'link'\n");
+    crate::common::write_agent(&fixture.home, "scout", "harness = 'link'\n");
     let original = std::fs::read(fixture.agent("scout")).unwrap();
     assert!(!fixture.apply().status.success());
     assert!(!fixture.kept().exists());
@@ -219,4 +219,162 @@ fn identities(home: &std::path::Path) -> Vec<PathBuf> {
         }
     }
     found
+}
+
+/// Adds `[teams.research]`'s whole folder to agent `name`'s sandbox file,
+/// as `lnk agent team add --write .` grants it.
+fn grant_all(fixture: &Fixture, name: &str) -> PathBuf {
+    let path = fixture
+        .home
+        .join(format!("Link/Safe/Agents/{name}/sandbox.toml"));
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| "schema = 1\n".into());
+    link_files::write_private(
+        &path,
+        format!("{text}\n[teams.research]\nwrite = [\".\"]\n").as_bytes(),
+    )
+    .unwrap();
+    path
+}
+
+/// A member a new file leaves out loses the team's folder though another
+/// agent here can't be read, which is said, never the end of the apply.
+#[test]
+fn an_unreadable_agent_never_keeps_a_member_left_out_granted() {
+    let Some(fixture) = Fixture::new("team-definition-torn") else {
+        return;
+    };
+    success(fixture.apply());
+    let grants = grant_all(&fixture, "writer");
+    crate::common::write_agent(&fixture.home, "aside", "harness = 'link'\n");
+    grant_all(&fixture, "aside");
+    link_files::write_private(&fixture.agent("aside"), b"schema = [\n").unwrap();
+    let identity = fixture.home.join(".lnk/safe/agents/aside/identity.toml");
+    link_files::write_private(&identity, b"schema = [\n").unwrap();
+    let without = DEFINITION.replace(
+        "[member.writer.agent.model]\ndefault = \"openrouter/test/model\"\n",
+        "",
+    );
+    link_files::write_private(&fixture.spec, without.as_bytes()).unwrap();
+    let applied = fixture.apply();
+    let said = String::from_utf8_lossy(&applied.stderr).to_string();
+    assert!(applied.status.success(), "{said}");
+    let grants = std::fs::read_to_string(grants).unwrap();
+    assert!(!grants.contains("[teams.research]"), "{grants}\n{said}");
+    assert!(said.contains("aside"), "{said}");
+}
+
+/// A member a new file leaves out loses the team's folder though a member
+/// it adds can't be set up, which fails the apply.
+#[test]
+fn a_member_that_cannot_be_set_up_never_keeps_one_left_out_granted() {
+    let Some(fixture) = Fixture::new("team-definition-provision") else {
+        return;
+    };
+    success(fixture.apply());
+    let grants = grant_all(&fixture, "writer");
+    let without = DEFINITION.replace(
+        "[member.writer.agent.model]\ndefault = \"openrouter/test/model\"\n",
+        "[member.checker.agent]\nharness = { name = 'unavailable-fixture' }\n",
+    );
+    link_files::write_private(&fixture.spec, without.as_bytes()).unwrap();
+    let applied = fixture.apply();
+    let said = String::from_utf8_lossy(&applied.stderr).to_string();
+    assert!(!applied.status.success(), "{said}");
+    assert!(said.contains("retry this apply"), "{said}");
+    let grants = std::fs::read_to_string(grants).unwrap();
+    assert!(!grants.contains("[teams.research]"), "{grants}\n{said}");
+}
+
+/// A team's shared folder is never where Link keeps what it knows of a
+/// team, nor another team's: its own folder, one holding it, and any in
+/// another team's are refused before anything is made.
+#[test]
+fn a_shared_folder_over_a_teams_own_is_refused() {
+    let Some(fixture) = Fixture::new("team-definition-shared") else {
+        return;
+    };
+    let teams = fixture.home.join("Link/Teams");
+    std::fs::create_dir_all(&teams).unwrap();
+    let around = fixture.home.join("around");
+    std::os::unix::fs::symlink(&teams, &around).unwrap();
+    for shared in [
+        "~/Link/Teams/research",
+        "~/Link/Teams/research/memory",
+        "~/Link/Teams",
+        "~/Link",
+        "~/Link/Teams/finance/shared",
+        "~/around/research",
+    ] {
+        let text = DEFINITION.replace("~/Link/Teams/research/shared", shared);
+        link_files::write_private(&fixture.spec, text.as_bytes()).unwrap();
+        let refused = fixture.apply();
+        let said = String::from_utf8_lossy(&refused.stderr).to_string();
+        assert!(!refused.status.success(), "{shared}: {said}");
+        assert!(said.contains("shared folder"), "{shared}: {said}");
+        assert!(!fixture.kept().exists(), "{shared}");
+    }
+}
+
+/// A folder left under a team's name with no team is put aside when a
+/// definition makes the team, but never one an apply that didn't finish
+/// left, whose IDs the next apply takes.
+#[test]
+fn a_definition_shares_nothing_left_under_its_name() {
+    let Some(fixture) = Fixture::new("team-definition-left") else {
+        return;
+    };
+    let shared = fixture.home.join("Link/Teams/research/shared");
+    std::fs::create_dir_all(&shared).unwrap();
+    std::fs::write(shared.join("old.md"), "old").unwrap();
+    success(fixture.apply());
+    assert_eq!(std::fs::read_dir(&shared).unwrap().count(), 0);
+}
+
+/// A grant left under a team's name, from an earlier team of it, is no
+/// grant of a new one: a member it takes in reaches none of its folder.
+#[test]
+fn a_grant_left_under_a_teams_name_gives_a_new_member_nothing() {
+    let Some(fixture) = Fixture::new("team-definition-leftover") else {
+        return;
+    };
+    success(fixture.apply());
+    let without = DEFINITION.replace(
+        "[member.writer.agent.model]\ndefault = \"openrouter/test/model\"\n",
+        "",
+    );
+    link_files::write_private(&fixture.spec, without.as_bytes()).unwrap();
+    success(fixture.apply());
+    let grants = grant_all(&fixture, "writer");
+    let identity = crate::common::record(&fixture.home, "writer", "identity.toml");
+    let id = identity["id"].as_str().unwrap();
+    let with_id = DEFINITION.replace(
+        "[member.writer.agent.model]",
+        &format!("[member.writer]\nid = \"{id}\"\n[member.writer.agent.model]"),
+    );
+    link_files::write_private(&fixture.spec, with_id.as_bytes()).unwrap();
+    success(fixture.apply());
+    let text = std::fs::read_to_string(&grants).unwrap();
+    assert!(!text.contains("[teams.research]"), "{text}");
+    // Granted once it's a member, it keeps that when the file is applied again.
+    grant_all(&fixture, "writer");
+    success(fixture.apply());
+    let text = std::fs::read_to_string(&grants).unwrap();
+    assert!(text.contains("[teams.research]"), "{text}");
+}
+
+/// A delete that can't finish has taken the folder off its members' grants
+/// first, so none keeps a grant of a team half gone.
+#[test]
+fn a_delete_takes_the_grants_before_anything_that_can_fail() {
+    let Some(fixture) = Fixture::new("team-definition-half-gone") else {
+        return;
+    };
+    success(fixture.apply());
+    let grants = grant_all(&fixture, "writer");
+    let ledger = link_files::layout::Hidden::GroupIds.in_home(&fixture.home);
+    link_files::write_private(&ledger, b"schema = [\n").unwrap();
+    let out = fixture.run(&["delete", "research", "--yes"]);
+    assert!(!out.status.success(), "{out:?}");
+    let text = std::fs::read_to_string(&grants).unwrap();
+    assert!(!text.contains("[teams.research]"), "{text}");
 }

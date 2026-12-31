@@ -10,25 +10,26 @@ use anyhow::anyhow;
 use link_agent::cli::{self};
 use link_agent::{
     adapter::{Adapter, Boxed},
-    bridge, moved, service,
+    bridge, service,
     settings::Settings,
 };
 use link_format::{
-    Done, Exit, Foreign, Name, Note, Out, Path, Report, Sentence, Table, Value, WithinExt, cmd,
-    prose, sentence,
+    Done, Exit, Foreign, Name, Note, Out, Path, Report, Sentence, Value, WithinExt, cmd, prose,
+    sentence,
 };
 
 use crate::memory;
 
 /// What the harness printed, as the command's output: with `--json`, the
-/// document it printed, replied as one; else the bytes, as they are.
+/// document it printed, replied as one; else its lines, cleaned: a model or
+/// a stranger may have written them.
 fn passed_on(out: &mut Out, printed: &[u8]) -> Result<(), Report> {
     match out.is_json() {
         true => out.reply(
             &serde_json::from_slice::<serde_json::Value>(printed)
                 .within("reading what the harness printed")?,
         ),
-        false => out.data(printed),
+        false => out.text(printed),
     }
     Ok(())
 }
@@ -69,22 +70,23 @@ pub(crate) fn instructions(out: &mut Out, settings: &Settings, json: bool) -> Re
     Ok(Done::shown())
 }
 
-/// `lnk agent chat show <thread>`: the conversation as a person reads
-/// it, as its harness prints it from its events, wherever they're kept
+/// `lnk agent chat show <chat>`: the chat, by its ID or title, or a
+/// connection's conversation, as a person reads it, as its harness prints it from its events, wherever they're kept
 /// (`lnk-<harness> conversation <thread>`).
 pub(crate) fn conversation(
     out: &mut Out,
     settings: &Settings,
-    thread: &str,
+    named: &str,
     json: bool,
 ) -> Result<Done, Report> {
+    let thread = &crate::chats::shown(settings, named)?;
     if json {
         return conversation_command(out, settings, &["conversation", thread, "--json"], false);
     }
     let (adapter, boxed) = conversations_harness(settings)?;
-    let drivers = store_drivers(settings)?;
+    let drivers = store_drivers(settings, &boxed)?;
     let printed = adapter.conversations(&boxed, &["conversation", thread], false, &drivers)?;
-    out.data(&printed);
+    out.text(&printed);
     Ok(Done::shown())
 }
 
@@ -101,139 +103,10 @@ pub(crate) fn conversation_command(
     Ok(Done::shown())
 }
 
-/// `lnk agent chat list`: the agent's Link chats, as its harness lists
-/// them (`conversations list --json`), a table to read, or with `--json`
-/// the harness's document.
-pub(crate) fn chat_list(out: &mut Out, settings: &Settings) -> Result<Done, Report> {
-    let printed = harness_conversations(settings, &["conversations", "list", "--json"], false)?;
-    if out.is_json() {
-        passed_on(out, &printed)?;
-        return Ok(Done::shown());
-    }
-    let listed: link_api::types::RemoteConversations =
-        serde_json::from_slice(&printed).within("reading the conversations its harness listed")?;
-    out.block(chats_table(&settings.name, &listed));
-    Ok(match listed.threads.is_empty() {
-        true => Done::shown().next(cmd!("lnk agent chat start"), "start one"),
-        false => Done::shown().next(cmd!("lnk agent chat show <chat>"), "read one"),
-    })
-}
-
-/// The chat `lnk agent chat show` reads when none is named: the chat
-/// with its owner (`main`) if the agent has it, else the one chat it
-/// has; with none or several besides, none (`Err` holds the chats there
-/// are, for the refusal to name).
-pub(crate) fn only_chat<'a>(
-    main: &str,
-    chats: &'a [String],
-) -> Result<Option<&'a str>, &'a [String]> {
-    match chats {
-        [] => Ok(None),
-        [one] => Ok(Some(one)),
-        many => many
-            .iter()
-            .find(|chat| *chat == main)
-            .map(|chat| Some(chat.as_str()))
-            .ok_or(many),
-    }
-}
-
-/// `lnk agent chat show` with no chat named: the agent's chat with its
-/// owner, or the one chat it has, or a refusal saying it has none or
-/// listing them.
-pub(crate) fn default_chat(settings: &Settings) -> Result<String, Report> {
-    let main = link_agent::chat::thread(link_agent::chat::MAIN)?;
-    let printed = harness_conversations(settings, &["conversations", "list", "--json"], false)?;
-    let listed: link_api::types::RemoteConversations =
-        serde_json::from_slice(&printed).within("reading the conversations its harness listed")?;
-    let chats: Vec<String> = listed
-        .threads
-        .iter()
-        .map(|t| t.as_str().to_string())
-        .collect();
-    match only_chat(&main, &chats) {
-        Ok(Some(chat)) => Ok(chat.to_string()),
-        Ok(None) => Err(Report::error(sentence!(
-            "{} has no chats yet.",
-            Name::new("agent", &settings.name)
-        ))
-        .exit(Exit::Usage)
-        .next(cmd!("lnk agent chat start"), "start one")),
-        Err(many) => Err(Report::error(sentence!(
-            "{} has {} chats and none with you: name one.",
-            Name::new("agent", &settings.name),
-            Value::from(many.len().to_string())
-        ))
-        .why(prose!("They are {}.", Value::from(many.join(", "))))
-        .exit(Exit::Usage)
-        .next(cmd!("lnk agent chat list"), "see them")
-        .next(cmd!("lnk agent chat show <chat>"), "read one")),
-    }
-}
-
-/// The table `lnk agent chat list` shows of agent `agent`'s chats.
-fn chats_table(agent: &str, listed: &link_api::types::RemoteConversations) -> Table {
-    let mut table = Table::new(
-        ["Chat"],
-        sentence!("{} has no chats yet.", Name::new("agent", agent)),
-    );
-    for thread in &listed.threads {
-        table.row([Name::new("chat", thread.as_str())]);
-    }
-    table
-}
-
-/// `lnk agent chat fork <chat> --before <seq>`: the chat copied before
-/// the owner's message `before` into a fresh one, as its harness forks it
-/// (`conversations fork`), said, or with `--json` the harness's document.
-pub(crate) fn chat_fork(
-    out: &mut Out,
-    settings: &Settings,
-    chat: &str,
-    before: i64,
-) -> Result<Done, Report> {
-    let source = link_agent::chat::thread(chat)?;
-    let printed = harness_conversations(
-        settings,
-        &[
-            "conversations",
-            "fork",
-            &source,
-            "--before",
-            &before.to_string(),
-        ],
-        true,
-    )?;
-    if out.is_json() {
-        passed_on(out, &printed)?;
-        return Ok(Done::shown());
-    }
-    let forked: link_api::types::RemoteConversation =
-        serde_json::from_slice(&printed).within("reading the chat its harness forked")?;
-    Ok(forked_done(&source, before, &forked))
-}
-
-/// What `lnk agent chat fork` says it did: chat `source` copied before
-/// message `before` into `forked`.
-fn forked_done(source: &str, before: i64, forked: &link_api::types::RemoteConversation) -> Done {
-    let thread = forked.thread.as_str().to_string();
-    Done::success(sentence!(
-        "Copied {} before message {} into {}, {} messages.",
-        Name::new("chat", source),
-        Value::from(before.to_string()),
-        Name::new("chat", &thread),
-        Value::from(forked.messages.len().to_string())
-    ))
-    .next(
-        cmd!("lnk agent chat start --chat {}", Name::new("chat", &thread)),
-        "continue the copy",
-    )
-}
-
 /// What the agent's harness printed for `args` (`conversations list`,
 /// `conversation <thread>`), refused where its contract can't list
 /// history or, for one that writes (`write`), fork it.
-fn harness_conversations(
+pub(crate) fn harness_conversations(
     settings: &Settings,
     args: &[&str],
     write: bool,
@@ -245,14 +118,18 @@ fn harness_conversations(
             "{} can't list typed conversation history.",
             harness
         ))
-        .exit(Exit::Usage));
+        .exit(Exit::Usage)
+        .next(
+            cmd!("lnk agent harness set link"),
+            "Link Harness keeps every chat to list",
+        ));
     }
     if write && !adapter.contract()?.conversation_fork {
         return Err(
             Report::error(sentence!("{} can't fork conversations.", harness)).exit(Exit::Usage),
         );
     }
-    let drivers = store_drivers(settings)?;
+    let drivers = store_drivers(settings, &boxed)?;
     Ok(adapter.conversations(&boxed, args, write, &drivers)?)
 }
 
@@ -280,7 +157,25 @@ pub(crate) async fn chat(
     args: &cli::Chat,
 ) -> Result<Done, Report> {
     use link_agent::chat::Chat;
-    let thread = args.thread()?;
+    let plan = reachable(settings)?;
+    // Named once it can be answered, so a chat refused leaves no new one.
+    let thread = match args.resolved_chat() {
+        Some(thread) => thread.to_string(),
+        None => crate::chats::chat_of(settings, args.chat.as_deref(), args.title.as_deref())?,
+    };
+    talk(
+        out,
+        Chat::new(settings, &plan, thread),
+        &settings.name,
+        args,
+    )
+    .await
+}
+
+/// How agent `settings`'s harness is reached here, as its bridge reaches
+/// it ([`bridge::Plan`]), or why a message can't reach it now: it never
+/// started here, its harness has no endpoint, or it's paused or stopped.
+pub(crate) fn reachable(settings: &Settings) -> Result<bridge::Plan, Report> {
     let agent = Name::new("agent", &settings.name);
     // A harness with no endpoint is refused whether or not it runs: one
     // running has a plan, its endpoint empty.
@@ -308,87 +203,41 @@ pub(crate) async fn chat(
         .exit(Exit::Usage)
         .next(cmd!("lnk agent resume"), "resume it"));
     }
-    if !(service::running_anywhere(&settings.name) || link_agent::idle::asleep(&settings.key())) {
+    if !service::running_anywhere(&settings.name) {
         return Err(Report::error(sentence!("{} is stopped.", agent))
             .exit(Exit::Usage)
             .next(cmd!("lnk agent start"), "start it"));
     }
-    if args.existing {
-        has_conversation(settings, &thread)?;
-    }
-    talk(
-        out,
-        Chat::new(settings, &plan, thread),
-        &settings.name,
-        args,
-    )
-    .await
+    Ok(plan)
 }
 
-/// Refused unless agent `settings` already has conversation `thread`, as
-/// its harness lists them (`lnk agent chat list`). A harness that keeps
-/// no typed history can't list them, so a chat with it isn't refused.
-fn has_conversation(settings: &Settings, thread: &str) -> Result<(), Report> {
-    let Ok((adapter, boxed)) = conversations_harness(settings) else {
-        return Ok(());
-    };
-    if !adapter.contract()?.conversation_history {
-        return Ok(());
-    }
-    let drivers = store_drivers(settings)?;
-    let printed = adapter.conversations(
-        &boxed,
-        &["conversations", "list", "--json"],
-        false,
-        &drivers,
-    )?;
-    let listed: link_api::types::RemoteConversations =
-        serde_json::from_slice(&printed).within("reading the conversations its harness listed")?;
-    if listed
-        .threads
-        .iter()
-        .any(|listed| listed.as_str() == thread)
-    {
-        return Ok(());
-    }
-    Err(Report::error(sentence!(
-        "{} has no chat {}.",
-        Name::new("agent", &settings.name),
-        Name::new("chat", thread)
-    ))
-    .exit(Exit::Usage)
-    .next(cmd!("lnk agent chat list"), "list its chats")
-    .next(
-        cmd!("lnk agent chat send"),
-        "open a chat of that name by sending its first message with --chat",
-    )
-    .next(cmd!("lnk agent chat start"), "start a fresh one"))
-}
-
-/// `lnk agent chat send` of agent `note.name`, hosted by the cloud account its
-/// note names, through that account's adapter (`agent-chat`); or when it
-/// may be sent again, refused for now ([`talk_or_later`]).
+/// `lnk agent chat send` of agent `name`, `id`, hosted by the cloud
+/// account `account`, as a typed call through that account's adapter
+/// (`agent-call`); or when it may be sent again, refused for now
+/// ([`talk_or_later`]).
 pub(crate) async fn hosted_chat(
     out: &mut Out,
-    note: &moved::Note,
+    account: &str,
+    id: String,
+    name: &str,
     args: &cli::Chat,
 ) -> Result<Result<Done, link_agent_place::Later>, Report> {
     use link_agent::chat::Chat;
-    let thread = args.thread()?;
-    let name = &note.name;
-    let place = note.place();
-    let account = link_agent_place::account(&note.to.name).ok_or_else(|| {
+    let account = link_agent_place::account(account).ok_or_else(|| {
         link_format::refused(anyhow!(
-            "{name} runs on {place}, which isn't a cloud account here: lnk cloud list"
+            "{name} runs on your cloud account {account}, which isn't connected here: lnk cloud list"
         ))
     })?;
-    let id = note
-        .id
-        .clone()
-        .within(format!("the note of where {name} went has no ID"))?;
+    let thread = match args.resolved_chat() {
+        Some(thread) => thread.to_string(),
+        None => {
+            link_agent::hosted::chat_of(&account, &id, args.chat.as_deref(), args.title.as_deref())
+                .await?
+        }
+    };
     let agent = link_agent_place::HostedAgent {
         id,
-        name: name.clone(),
+        name: name.to_string(),
         ..link_agent_place::HostedAgent::default()
     };
     talk_or_later(out, Chat::hosted(account, agent, thread), name, args).await
@@ -400,9 +249,32 @@ pub(crate) async fn hosted_chat(
 struct Pieces<'a> {
     out: &'a mut Out,
     stream: bool,
+    /// Whether what's typed is read, so a question is answered here.
+    live: bool,
 }
 
 impl link_agent::chat::Screen for Pieces<'_> {
+    fn ask(&mut self, asked: &link_agent::chat::Asked) -> std::io::Result<()> {
+        match self.live {
+            true => writeln!(self, "\n{}\n", asked.text),
+            // Never in the answer a script reads.
+            false => {
+                link_agent::chat::ask_aside(asked);
+                Ok(())
+            }
+        }
+    }
+
+    fn tell(&mut self, notice: &str) -> std::io::Result<()> {
+        match self.live {
+            true => writeln!(self, "\n{notice}\n"),
+            false => {
+                link_agent::chat::notice_aside(notice);
+                Ok(())
+            }
+        }
+    }
+
     fn answer(&self) -> link_format::streamed::Answer {
         match self.stream {
             true => link_format::streamed::Answer::plain(),
@@ -489,7 +361,7 @@ pub(crate) async fn talk(
 /// for now (it's moving), when it may be sent again: nothing was taken.
 pub(crate) async fn talk_or_later(
     out: &mut Out,
-    chat: link_agent::chat::Chat,
+    mut chat: link_agent::chat::Chat,
     name: &str,
     args: &cli::Chat,
 ) -> Result<Result<Done, link_agent_place::Later>, Report> {
@@ -504,7 +376,7 @@ pub(crate) async fn talk_or_later(
     let (interrupted, mut interrupts) = tokio::sync::mpsc::channel(4);
     // Ctrl-C at an editor's prompt comes as a key, not a signal.
     #[cfg(unix)]
-    let pressed_at_prompt = interrupted.clone();
+    let (pressed_at_prompt, pressed_unread) = (interrupted.clone(), interrupted.clone());
     tokio::spawn(async move {
         loop {
             #[cfg(unix)]
@@ -516,8 +388,21 @@ pub(crate) async fn talk_or_later(
             }
         }
     });
+    // Sent to a box, it hears no Ctrl-C of the tool's: only that nobody
+    // reads it any more.
+    #[cfg(unix)]
+    if link_sandbox_contract::run_by_an_agents_tool() {
+        let interrupted = pressed_unread;
+        std::thread::spawn(move || {
+            if link_secretive::process::unread(true) {
+                match interrupted.blocking_send(()) {
+                    Ok(()) | Err(_) => {} // Unheard: the chat ended first.
+                }
+            }
+        });
+    }
     if args.live {
-        opening(out, name, chat.thread());
+        opening(out, name, chat.thread(), chat.stops());
         // Each line typed, read apart from the answers coming: on a
         // terminal by a line editor, else as it's given.
         let (typed, mut lines) = tokio::sync::mpsc::channel(1);
@@ -546,43 +431,54 @@ pub(crate) async fn talk_or_later(
                 Box::new(chat::Plain)
             }
         };
-        let mut pieces = Pieces { out, stream: false };
+        let mut pieces = Pieces {
+            out,
+            stream: false,
+            live: !link_sandbox_contract::run_by_an_agents_tool(),
+        };
         chat::converse(
-            &chat,
+            &mut chat,
             message,
             &mut lines,
             &mut interrupts,
             prompt.as_mut(),
             &mut pieces,
         )
-        .await?;
+        .await
+        .map_err(|err| match is_unproved(&err) {
+            true => not_its_harness(&err, name),
+            false => err.into(),
+        })?;
         return Ok(Ok(Done::shown()));
     }
     let Some(message) = message else {
         return Err(Report::error(sentence!("Give a message to send.")).exit(Exit::Usage));
     };
-    let stop = async {
-        interrupts.recv().await;
-    };
     let mut pieces = Pieces {
         out,
         stream: args.stream_json,
+        live: false,
     };
     let shown: Option<&mut dyn link_agent::chat::Screen> = match args.json {
         true => None,
         false => Some(&mut pieces),
     };
-    let chatted = match chat::once(&chat, &message, shown, stop).await {
+    let chatted = match chat::once(&chat, &message, shown, &mut interrupts).await {
         Ok(chatted) => chatted,
         Err(err) => {
             return match err.downcast::<link_agent_place::Later>() {
                 Ok(later) => Ok(Err(later)),
-                Err(err) => Err(answered(err, name)),
+                Err(err) => Err(answered(err, name, chat.thread(), args.sent)),
             };
         }
     };
-    let Some(chatted) = chatted else {
-        return Err(Report::error(Sentence::adopt(chat.stopped())).exit(Exit::Interrupted));
+    let (chatted, handed) = match chatted {
+        Ok(chatted) => chatted,
+        Err(told) => {
+            return Err(
+                Report::error(Sentence::adopt(&chat::printable(&told))).exit(Exit::Interrupted)
+            );
+        }
     };
     if chatted.answer.trim().is_empty() {
         return Err(Report::error(sentence!("The agent didn't answer."))
@@ -602,6 +498,7 @@ pub(crate) async fn talk_or_later(
             }
         }
     }
+    chat.shown(handed).await?;
     Ok(Ok(Done::shown()))
 }
 
@@ -609,11 +506,18 @@ pub(crate) async fn talk_or_later(
 /// way back to this conversation as a command of its own, kept whole
 /// as every next command is. The conversation's ID is never in the first
 /// line, where it read as the agent's name.
-fn opening(out: &mut Out, name: &str, thread: &str) {
-    out.block(Note(sentence!(
-        "Talking to {}. Ctrl-C stops an answer; Ctrl-D leaves.",
-        Name::new("agent", name)
-    )));
+fn opening(out: &mut Out, name: &str, thread: &str, stops: bool) {
+    let name = Name::new("agent", name);
+    out.block(Note(match stops {
+        true => sentence!(
+            "Talking to {}. Ctrl-C stops an answer; Ctrl-D leaves.",
+            name
+        ),
+        false => sentence!(
+            "Talking to {}. Ctrl-C stops waiting for an answer, which goes on there; Ctrl-D leaves.",
+            name
+        ),
+    }));
     let mut back = link_format::Next::default();
     back.push(
         cmd!("lnk agent chat --chat {}", thread),
@@ -640,41 +544,100 @@ pub(crate) fn conversations_move(
         .next(cmd!("lnk agent stop"), "stop it first"));
     }
     let (adapter, boxed) = conversations_harness(settings)?;
-    let drivers = store_drivers(settings)?;
-    let printed = adapter.conversations(&boxed, &["conversations", "move", way], true, &drivers)?;
-    out.data(&printed);
-    Ok(Done::shown())
+    // Listing chats is less than keeping them a way Link can move.
+    if !adapter.contract()?.conversations {
+        return Err(link_format::refused(cant_move(settings.harness())).into());
+    }
+    let drivers = store_drivers(settings, &boxed)?;
+    let (printed, failed) = adapter.conversations_moved(&boxed, way, &drivers)?;
+    // What moved, whatever was left.
+    out.text(&printed);
+    if let Some((plan, _)) = &drivers.storage {
+        emptied(settings, plan)?;
+    }
+    match failed {
+        Some(failed) => Err(failed.into()),
+        None => Ok(Done::shown()),
+    }
 }
 
-/// The agent's harness, when it reads and moves its conversations.
+/// Lets go of each place `plan`'s chats were kept at that a move left
+/// empty, so it's asked for none again.
+fn emptied(settings: &Settings, plan: &bridge::StoragePlan) -> anyhow::Result<()> {
+    for place in &plan.chats {
+        match crate::giving_up::held(plan, settings, place) {
+            Ok(held) if held.none => {
+                link_agent::settings::records::forget_chats_at(&settings.name, place)?;
+            }
+            Ok(_) => {}
+            Err(err) => link_format::aside_failed(
+                &format!("ask {place} whether it holds chats still"),
+                &format!("{err:#}"),
+            ),
+        }
+    }
+    Ok(())
+}
+
+/// Why `harness` can't move how its conversations are kept.
+fn cant_move(harness: &str) -> anyhow::Error {
+    link_format::refused(anyhow!(
+        "{harness} can't print or move its conversations; Link Harness can (lnk agent harness set link)"
+    ))
+}
+
+/// The agent's harness, when it reads its conversations: one that moves
+/// them, or lists their typed history.
 pub(crate) fn conversations_harness(settings: &Settings) -> anyhow::Result<(Adapter, Boxed)> {
     let name = settings.harness();
     let adapter = Adapter::find(name)?;
-    if !adapter.contract()?.conversations {
-        return Err(link_format::refused(anyhow!(
-            "{name} can't print or move its conversations; Link Harness can (lnk agent harness set link)"
-        )));
+    let contract = adapter.contract()?;
+    if !contract.conversations && !contract.conversation_history {
+        return Err(link_format::refused(cant_move(name)));
     }
-    let boxed = Boxed::new(settings, name)?;
+    let mut boxed = Boxed::new(settings, name)?;
+    keeping_folders(&mut boxed, &adapter, settings)?;
     Ok((adapter, boxed))
 }
 
-/// The programs of the store drivers the agent's conversations are kept
-/// by or its spec names ([`memory::store_drivers`]): its harness runs
-/// them to read and write them. One not installed is an error.
-pub(crate) fn store_drivers(settings: &Settings) -> anyhow::Result<Vec<PathBuf>> {
-    memory::store_drivers(settings)?
+/// Gives `boxed` the folders its sandbox file has it keep to, as a start
+/// does, where its harness keeps to the agent's folder's layout: only such
+/// a harness is given a storage bridge ([`bridge::StoragePlan::of`]).
+pub(crate) fn keeping_folders(
+    boxed: &mut Boxed,
+    adapter: &Adapter,
+    settings: &Settings,
+) -> anyhow::Result<()> {
+    if adapter.contract()?.folders {
+        boxed.folders = Some(link_agent::sandbox_file::of(&settings.name).folders());
+    }
+    Ok(())
+}
+
+/// What reaches the agent's conversations, wherever they're kept: the
+/// programs of the store drivers that keep them or its spec names
+/// ([`memory::store_drivers`]), which its harness runs, and the storage
+/// bridge for those off this machine, with where they're kept now. A driver not installed is an error.
+pub(crate) fn store_drivers(settings: &Settings, boxed: &Boxed) -> anyhow::Result<bridge::Reach> {
+    // Handed whatever it says: the settings the harness was last started
+    // with may name a place its chats aren't kept at now.
+    let storage = bridge::StoragePlan::of(settings, boxed)?.map(|plan| (plan, settings.identity()));
+    let programs = memory::store_drivers(settings)?
         .iter()
-        .map(|name| {
-            let module = link_store_contract::store::module_for(name);
-            let program = link_core::find_module(module).ok_or_else(|| {
-                link_format::refused(anyhow!(
-                    "the store driver {name} (lnk-{module}) isn't installed: lnk module add {module}"
-                ))
-            })?;
-            Ok(program.canonicalize().unwrap_or(program))
-        })
-        .collect()
+        .map(|name| store_program(name))
+        .collect::<anyhow::Result<_>>()?;
+    Ok(bridge::Reach { programs, storage })
+}
+
+/// The program of store driver `name`, an error where it isn't installed.
+pub(crate) fn store_program(name: &str) -> anyhow::Result<PathBuf> {
+    let module = link_store_contract::store::module_for(name);
+    let program = link_core::find_module(module).ok_or_else(|| {
+        link_format::refused(anyhow!(
+            "the store driver {name} (lnk-{module}) isn't installed: lnk module add {module}"
+        ))
+    })?;
+    Ok(program.canonicalize().unwrap_or(program))
 }
 
 /// `lnk agent skill add <source>`: the skill copied into the agent's
@@ -691,10 +654,11 @@ pub(crate) fn skill_add(
         Ok(adapter) => adapter.contract()?.instructions,
         Err(_) => false,
     };
-    let added = skills::add(
-        &settings.folder().agent,
-        &skills::Source::parse(source)?,
-        replace,
+    let from = skills::Source::parse(source)?;
+    let added = bridge::own_files::by_owner(
+        settings,
+        || skills::add(&settings.folder().agent, &from, replace),
+        |added| (added.skill.name.clone(), added.given.clone()),
     )?;
     if !added.left_out.is_empty() {
         out.block(Report::warning(sentence!(
@@ -740,216 +704,93 @@ pub(crate) fn skill_add(
     })
 }
 
-/// `err` as the owner reads it: what the agent's harness answered in place
-/// of an answer (its model refused, or failed partway) is the agent's
-/// outcome, offered again, never a fault of Link's to report.
-fn answered(err: anyhow::Error, name: &str) -> Report {
+/// Agent `name` isn't running, as `err` found when nothing answered it.
+pub(crate) fn not_running(err: &anyhow::Error, name: &str) -> Report {
+    let agent = Settings::load_without_keys(name)
+        .ok()
+        .and_then(|settings| settings.agent_id().map(str::to_string))
+        .map_or_else(|| name.to_string(), |id| format!("agent:{id}"));
+    Report::error(sentence!(
+        "{} isn't running, so nothing answered.",
+        Name::new("agent", name)
+    ))
+    .why(Sentence::adopt(&format!("{err:#}.")))
+    .next(
+        cmd!("lnk agent start --agent {}", Value::from(agent)),
+        "start it",
+    )
+}
+
+fn is_unproved(err: &anyhow::Error) -> bool {
+    err.chain()
+        .any(|cause| cause.is::<link_connection_contract::Unproved>())
+}
+
+/// What answered on agent `name`'s port wasn't its harness, as `err` says.
+fn not_its_harness(err: &anyhow::Error, name: &str) -> Report {
+    let agent = Name::new("agent", name);
+    Report::error(sentence!(
+        "Another program answered in place of {}, or its harness kept an old key.",
+        &agent
+    ))
+    .why(Sentence::adopt(&format!("{err:#}.")))
+    .next(
+        cmd!("lnk agent start --agent {}", &agent),
+        "start it again, with a new key",
+    )
+}
+
+/// `err`, met in conversation `thread`, as the owner reads it: what the
+/// agent's harness answered in place of an answer (its model refused, or
+/// failed partway) is the agent's outcome, never a fault of Link's to report; offered again where the
+/// owner `sent` it, and not where another command asked for it.
+fn answered(err: anyhow::Error, name: &str, thread: &str, sent: bool) -> Report {
     let unreached = err
         .chain()
         .any(|cause| cause.is::<link_connection_contract::Unreached>());
     if unreached {
-        let agent = Settings::load_without_keys(name)
-            .ok()
-            .and_then(|settings| settings.agent_id().map(str::to_string))
-            .map_or_else(|| name.to_string(), |id| format!("agent:{id}"));
-        return Report::error(sentence!(
-            "{} isn't running, so nothing answered.",
-            Name::new("agent", name)
-        ))
-        .why(Sentence::adopt(&format!("{err:#}.")))
-        .next(
-            cmd!("lnk agent start --agent {}", Value::from(agent)),
-            "start it",
-        );
+        return not_running(&err, name);
     }
+    if is_unproved(&err) {
+        return not_its_harness(&err, name);
+    }
+    let ask = |report: Report| {
+        report.next(
+            cmd!("lnk agent chat --agent {} --chat {}", name, thread),
+            "ask again",
+        )
+    };
+    let log = |report: Report| report.next(cmd!("lnk agent log show"), "see what the agent met");
     match err.downcast_ref::<link_connection_contract::acp::Answered>() {
-        Some(answered) => Report::error(Sentence::adopt(&answered.to_string()))
-            .next(link_format::cmd!("lnk agent chat send"), "ask again")
-            .next(
-                link_format::cmd!("lnk agent log show"),
-                "see what the agent met",
-            ),
+        // Link's own write a full disk refused, never the agent's words:
+        // said as Link's, with what to free, and what the agent said
+        // before it stays shown above.
+        Some(answered) if link_format::disk_full(&err) => {
+            let report = Report::error(Sentence::adopt(
+                "Link couldn't save its record of this chat, because this machine's disk is full.",
+            ))
+            .why(Sentence::adopt(&format!(
+                "{}. Free space on that disk, such as large files you no longer need, then send \
+                 again: what the agent said before is above.",
+                answered.why.trim_end_matches('.')
+            )))
+            .exit(Exit::Usage);
+            if sent { ask(report) } else { log(report) }
+        }
+        // It may have done what was asked, so what it did is read first.
+        Some(answered) if answered.cut && sent => {
+            log(Report::error(Sentence::adopt(&answered.to_string())).next(
+                cmd!("lnk agent chat show {} --agent {}", thread, name),
+                "see what it did before asking again",
+            ))
+        }
+        Some(answered) => {
+            let report = Report::error(Sentence::adopt(&answered.to_string()));
+            log(if sent { ask(report) } else { report })
+        }
         None => err.into(),
     }
 }
 
 #[cfg(test)]
-mod tests {
-
-    /// What the agent's harness answered in place of an answer is offered
-    /// again and never reported as Link's fault; any other failure is.
-    #[test]
-    fn an_answered_failure_is_asked_again_never_reported() {
-        let answered = anyhow::Error::new(link_connection_contract::acp::Answered {
-            why: "the answer was cut short: the model's runtime failed partway: ask again.".into(),
-        });
-        let report = super::answered(answered, "main");
-        assert!(!report.is_bug(), "{report:?}");
-        assert!(
-            format!("{report:?}").contains(r#"Fixed("chat"), Fixed("send")"#),
-            "{report:?}"
-        );
-        let other = super::answered(anyhow::anyhow!("the bridge's socket is gone"), "main");
-        assert!(other.is_bug(), "{other:?}");
-    }
-
-    /// An agent that isn't running, its endpoint refusing the connection,
-    /// is said so, with the one command that starts it, never as Link's
-    /// fault.
-    #[test]
-    fn a_refused_connection_names_the_start() {
-        let refused = std::io::Error::from(std::io::ErrorKind::ConnectionRefused);
-        let err = anyhow::Error::new(link_connection_contract::Unreached(refused))
-            .context("asking the agent");
-        let report = super::answered(err, "main");
-        assert!(!report.is_bug(), "{report:?}");
-        let said = format!("{report:?}");
-        assert!(said.contains("isn't running"), "{said}");
-        assert!(
-            said.contains(r#"Fixed("start"), Fixed("--agent")"#),
-            "{said}"
-        );
-    }
-    use clap::Parser;
-
-    /// With no chat named, `chat show` reads the chat with the owner, or
-    /// the one chat there is, and names the chats when it can't choose.
-    #[test]
-    fn chat_show_without_a_chat_chooses_the_one_it_can() {
-        let chats = |l: &[&str]| l.iter().map(|c| c.to_string()).collect::<Vec<_>>();
-        let team = chats(&["link:team-hc85it9vr8dy"]);
-        assert_eq!(
-            super::only_chat("link:main", &team),
-            Ok(Some("link:team-hc85it9vr8dy"))
-        );
-        let both = chats(&["link:team-x", "link:main"]);
-        assert_eq!(super::only_chat("link:main", &both), Ok(Some("link:main")));
-        assert_eq!(super::only_chat("link:main", &[]), Ok(None));
-        let two = chats(&["link:a", "link:b"]);
-        assert_eq!(super::only_chat("link:main", &two), Err(&two[..]));
-    }
-
-    /// A live chat's first line names the agent alone, and the way back is
-    /// a command on a line of its own. The user read "Talking to
-    /// vibe-coder in link:a9fb..." as the agent's name on Dec 15 2026.
-    #[test]
-    fn a_chat_opens_with_the_agent_then_the_way_back() {
-        let (mut out, said) = link_format::Out::capture(false, &["lnk", "agent", "chat"]);
-        let thread = "link:a9fb7476711111abafc1af58a7a9c81f";
-        super::opening(&mut out, "vibe-coder", thread);
-        out.finish(Ok(link_format::Done::shown()));
-        let shown = said.stdout() + &said.stderr();
-        let lines: Vec<&str> = shown.lines().filter(|l| !l.trim().is_empty()).collect();
-        assert!(lines[0].contains("Talking to vibe-coder."), "{shown}");
-        assert!(!lines[0].contains("link:"), "{shown}");
-        let back = lines
-            .iter()
-            .find(|line| line.contains("--chat"))
-            .expect("the way back");
-        assert!(
-            back.trim()
-                .starts_with(&format!("lnk agent chat --chat {thread}")),
-            "{shown}"
-        );
-    }
-
-    /// `lnk agent chat list` shows its chats as a table a person reads,
-    /// never the harness's JSON.
-    #[test]
-    fn chat_list_reads_as_a_table_not_json() {
-        let listed: link_api::types::RemoteConversations =
-            serde_json::from_str(r#"{"threads": ["link:main", "link:work"], "fork": true}"#)
-                .unwrap();
-        let (mut out, said) = link_format::Out::capture(false, &["lnk", "agent", "chat", "list"]);
-        out_table(&mut out, "main", &listed);
-        assert_eq!(out.finish(Ok(link_format::Done::shown())), 0);
-        let shown = said.stdout() + &said.stderr();
-        assert!(
-            shown.contains("link:main") && shown.contains("link:work"),
-            "{shown}"
-        );
-        assert!(!shown.contains("\"threads\""), "{shown}");
-        let none: link_api::types::RemoteConversations =
-            serde_json::from_str(r#"{"threads": [], "fork": true}"#).unwrap();
-        let (mut out, said) = link_format::Out::capture(false, &["lnk", "agent", "chat", "list"]);
-        out_table(&mut out, "main", &none);
-        out.finish(Ok(link_format::Done::shown()));
-        assert!(
-            said.stdout().contains("has no chats yet"),
-            "{}",
-            said.stdout()
-        );
-    }
-
-    fn out_table(
-        out: &mut link_format::Out,
-        agent: &str,
-        listed: &link_api::types::RemoteConversations,
-    ) {
-        out.block(super::chats_table(agent, listed));
-    }
-
-    /// `lnk agent chat fork` says what it copied, and into which chat.
-    #[test]
-    fn chat_fork_says_its_copy() {
-        let forked: link_api::types::RemoteConversation = serde_json::from_str(
-            r#"{"thread": "link:fork-abc", "messages": [{"seq": 1, "role": "user", "text": "hi", "at": "2026-12-06T00:00:00Z"}], "fork": true}"#,
-        )
-        .unwrap();
-        let (out, said) = link_format::Out::capture(false, &["lnk", "agent", "chat", "fork"]);
-        assert_eq!(
-            out.finish(Ok(super::forked_done("link:main", 3, &forked))),
-            0
-        );
-        let shown = said.stdout() + &said.stderr();
-        assert!(
-            shown.contains("link:fork-abc") && shown.contains("link:main"),
-            "{shown}"
-        );
-        assert!(!shown.contains("\"messages\""), "{shown}");
-    }
-
-    /// Every command sent as a message can fail for its agent not
-    /// answering, which says to read its log: each declares it, or a debug
-    /// build panics on that failure instead of reporting it.
-    #[test]
-    fn each_chat_command_declares_its_log_on_failure() {
-        let actions: toml::Value = crate::navigation::navigation();
-        for (line, typed) in [
-            (&["chat", "send", "-m", "hi"][..], "agent chat send"),
-            (&["chat", "start", "--chat", "work"], "agent chat start"),
-            (&["chat", "show", "work", "--status"], "agent chat show"),
-            (&["chat", "compact"], "agent chat compact"),
-            (&["chat", "export"], "agent chat export"),
-            (&["chat", "stop"], "agent chat stop"),
-            (&["chat", "get", "goal"], "agent chat get"),
-            (&["chat", "set", "goal", "--clear"], "agent chat set"),
-            (
-                &["model", "set", "fast", "--chat", "work"],
-                "agent model set",
-            ),
-        ] {
-            let command = link_agent::cli::Cli::try_parse_from(
-                std::iter::once("lnk-agent").chain(line.iter().copied()),
-            )
-            .unwrap()
-            .command;
-            assert!(
-                link_agent::cli::Chat::of(&command).is_some(),
-                "{line:?} is a chat"
-            );
-            let declared: Vec<String> = actions[typed]["fail"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|value| value.as_str().unwrap().to_owned())
-                .collect();
-            let given = link_format::Command::fill("lnk agent log show", vec![]);
-            let typed_command = link_format::Command::fill(&format!("lnk {typed}"), vec![]);
-            assert!(
-                link_format::nexts::declares(&declared, &given, &typed_command),
-                "{typed} doesn't declare lnk agent log show on failure"
-            );
-        }
-    }
-}
+mod tests;

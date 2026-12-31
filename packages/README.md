@@ -9,28 +9,28 @@ Packages holds the shared libraries that Local Link's programs link. They cover 
 ### Pages
 
 - [Shared Libraries](docs/more/libraries/README.md): Choose the library that supplies the behavior your caller needs
-  - [Files and Secrets](docs/more/libraries/files/README.md): Files supplies filesystem and location primitives
-  - [Questions and Effects](docs/more/libraries/interactions/README.md): Interactions coordinates questions, answers, and their effects through its shared contract
-  - [Runtime and Communication](docs/more/libraries/runtime/README.md): Runtime provides an asynchronous runtime to synchronous entry points
+  - [Files and Secrets](docs/more/libraries/files/README.md): Files reads and writes Local Link's files safely, and says where each one lives
+  - [Questions and Effects](docs/more/libraries/interactions/README.md): Interactions asks a person a question and acts on the answer, through a shared contract
+  - [Runtime and Communication](docs/more/libraries/runtime/README.md): Runtime lets an ordinary function run async code
   - [Types and Boundaries](docs/more/libraries/types/README.md): Build an interface from typed declarations before adding callers
 
 ### Packages
 
 - [Actions](actions/README.md): `link-actions` reads every module's declarations strictly, resolves and checks them, and keeps them as one catalog
 - [API Client](api/README.md): `link-api` is Local Link's typed client for the account service's API, with one function per route, built on `link-fetch`
-- [Approvals](approvals/README.md): Approvals holds the pure rules that bind an approval to one reviewed effect, decide it, and let it be claimed once
+- [Approvals](approvals/README.md): Approvals holds the pure rules that bind an approval to one reviewed effect and decide it
 - [Archive](archive/README.md): `link-archive` carries a thing's state as one `.tar.gz` file
 - [Artifact](artifact/README.md): Artifact downloads pinned files, verifies each one, and keeps them in a shared cache of bounded size
 - [Components](component/README.md): `link-component` describes a component in typed form
-- [Controls](controls/README.md): Controls holds the pure rules that admit input, manage the life of work, and apply selection and delegation holds
 - [Digest](digest/README.md): `link-digest` computes SHA-256 digests, which identify content and verify downloads
 - [Fetch](fetch/README.md): `link-fetch` is an HTTP client with explicit transport policy, bounded responses, and consistent errors
 - [Files](files/README.md): `link-files` keeps the files Local Link stores on this machine
 - [Format](format/README.md): `link-format` renders everything `lnk` prints, as typed blocks that one formatter draws to a terminal, to a pipe, and as JSON
-- [Interactions](interactions/README.md): Interactions coordinates questions, approvals, and work controls, and keeps them in one protected store
+- [Interactions](interactions/README.md): Interactions coordinates questions, approvals, and stops, and keeps each agent's in files of its own
 - [Keychain](keychain/README.md): `link-keychain` gives programs shared access to the macOS Keychain, and it stores secrets in private files on other machines
 - [Machine](machine/README.md): `link-machine` knows this installation, the machine it runs on, and whose it is
 - [Markdown](markdown/README.md): `link-markdown` reads the Markdown an agent writes into typed blocks and spans, once, for every place that shows it
+- [Model Stand-In](model-stand-in/README.md): `link-model-stand-in` answers as a model does, with no model, no key and nothing spent, from a script declared as data
 - [Policy](policy/README.md): `link-policy` decides who may do what
 - [Principal](principal/README.md): `link-principal` names who acts, or may act, as one type, `user:<id>` or `service:<id>`
 - [Runtime](runtime/README.md): Runtime gives synchronous callers one reusable Tokio runtime

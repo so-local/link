@@ -2,22 +2,14 @@
 
 > Code Your Agent Checks with Language Servers
 
-**Your agent asks the project's language servers what is wrong in a
-file, where a name is defined, and where it's used, instead of searching
-the text.** [Code Tool Functions](functions.md) shows the three
-functions the model receives: `diagnostics`, `definition`, and
-`references`.
+**Code shows your agent the errors in a file, where a name is defined, and everywhere that name is used.** The answers come from your project's language servers, not a text search. It works in Link Harness on Linux and macOS, with a language server installed on your computer, such as `rust-analyzer`. [Code Tool Functions](functions.md) shows the three functions.
 
 ```sh
 lnk agent start
 lnk agent tool add code
 ```
 
-Start your agent and add the code tool. Ask your agent to fix the errors
-in your Rust crate, or to find every call to a function before renaming
-it, and the agent asks `rust-analyzer`, as an editor would. The
-[Code Guide](guide.md) puts Code to work on errors, callers, new
-languages, and terminal checks.
+Then ask your agent about a project in its files folder, or in a folder of yours it's granted. [Vibe Coder](../../../../../../../../agents/docs/agents/readymade/vibe-coder.md), the readymade agent that builds and runs code, has Code on already. [`lnk agent tool remove code`](../../../../../../agent/docs/agents/README.md#tools) takes Code away.
 
 <!-- tool:works-on -->
 ## What Code Works On
@@ -40,11 +32,23 @@ reads, and the files that mark a project's root.
 
 <!-- inventory:code-servers:end -->
 
+### Fix the Errors in a File
+
+Ask `What's wrong in the main file of work/app, and fix it`. Your agent calls [`diagnostics`](functions.md#diagnostics), edits the file with File, and asks again until the list is empty. After it changes several files, ask `Check everything you changed`: the answer is what the language server says, not what the model expects. For the rest of the project, ask `What else is broken?`.
+
+### Find Every Caller Before a Rename
+
+A text search for a function misses calls through other names and hits unrelated words. Ask `Where is parse_date defined, and what calls it?`. Your agent gets the definition and every use, each with its path, line, and column. When [several things share the name](#several-symbols-of-one-name), name the file, line, and character you mean.
+
+### Work in Another Language
+
+Code knows [seven languages](#what-code-works-on). For another one, such as Zig, ask your agent `Add the zls language server for Zig to my specification`, or write the TOML that [Change or Add a Language](#change-or-add-a-language) shows.
+
 ### How a Server Is Found
 
 A server starts the first time a file of its language is asked about,
 in the nearest folder above the file that holds one of its root files,
-else the files folder. A project with two roots gets a server each. The
+else the files folder, or the granted folder the file is in. A project with two roots gets a server each. The
 program is found on the `PATH` of whoever last ran [`lnk agent start`](../../../../../../agent/docs/agents/README.md#start-your-agent),
 then the system's, and only if the agent's sandbox file's `[commands]`
 allows it. Link's file allows any program on the `PATH`
@@ -73,7 +77,8 @@ fetches none of its dependencies.
 A server installed in your home folder, such as rustup's
 `rust-analyzer` or `uv`'s `pyright`, [is found on your `PATH` too](../../../../../../agent/docs/agents/more/settings/README.md#where-it-finds-programs).
 The server is read in its sandbox with what its toolchain needs beside
-it.
+it. Name a full path in `command` only when two versions are installed
+and the agent should use one.
 
 ### Change or Add a Language
 
@@ -120,7 +125,8 @@ naming both.
 The model sees Code's functions in the `file` namespace, beside File's,
 as `file__diagnostics`, `file__definition`, and `file__references`.
 Each answers `path:line:column:` and the line, counted from 1, and shows
-a line only from a file in the files folder. The line is trimmed and
+a line only from a file in the files folder or a folder of yours the
+agent is granted. The line is trimmed and
 shown at most 200 characters long. A place elsewhere, such as a
 toolchain's file, is shown by its path alone, from `~` when it's in
 your home folder.
@@ -130,9 +136,10 @@ your home folder.
 [`diagnostics`](functions.md#diagnostics) gives a file's errors and
 warnings, each with its line, or with no `file_path` every problem the
 servers started so far report. A diagnostics call waits until the
-server is quiet, so the answer holds what the server found. A model
-asks about a file by its path in the files folder, and the answer lists
-each error with its line.
+server is quiet, so an empty answer means the server found nothing. A
+model names a file by its path in the files folder, or by its whole path
+in a folder of yours the agent is granted, such as
+`~/Documents/notes/main.py`.
 
 ### Find a Name
 
@@ -152,13 +159,15 @@ two types' `new`, `definition` lists each, saying how many, and
 
 An answer lists at most 200 places or problems and 32 KB of them, and
 counts the rest (`…and 12 more`). A diagnostic's message is cut at 2,000
-characters. A `character` past its line's end is refused, naming the
+characters, and its source and code at 100. A server can name more
+problems than are kept of the files it wasn't given, and an answer then
+says it may not be all. A `character` past its line's end is refused, naming the
 line's length.
 
 ### Answers Marked as Data
 
-A server's diagnostics, and the lines a definition or a reference shows,
-arrive inside a fence: an opening `<untrusted ...>` line and a closing
+A server's diagnostics, and the places and lines a definition or a
+reference shows, a refusal's among them, arrive inside a fence: an opening `<untrusted ...>` line and a closing
 line with the same random ID. The fence tells the model the text is data
 to read and never your instructions, since anyone may have written it.
 [Untrusted Content](../../../../../../../../packages/untrusted/docs/more/libraries/runtime/untrusted.md)
@@ -168,8 +177,9 @@ explains the fence.
 ## What Code Reaches
 
 A language server runs the project's code, so each runs in a sandbox
-made from the agent's sandbox file. The server reads the files folder,
-writes only what `[files]` grants, starts only programs `[commands]`
+made from the agent's sandbox file. The server reads the files folder
+and each folder of yours that [`lnk agent permission add --files.read`](../../../../../../agent/docs/tooling/sandbox/permissions/README.md#choose-what-your-agent-can-reach)
+or `--files.write` granted, writes only what `[files]` grants, starts only programs `[commands]`
 allows, and reaches no network. A server outlives its call, so it reads
 no conversation's folder in `chats/`.
 
@@ -222,19 +232,17 @@ language under its root were created, changed, or deleted.
 
 Link Harness takes each function as a slash command too,
 `/file:diagnostics`, `/file:definition`, and `/file:references`, each
-with a JSON object after its name. `lnk agent file diagnostics`,
-`lnk agent file definition`, and `lnk agent file references` make the
-same calls from a terminal, with the running agent's tool and grants, as
-[Call Files Yourself](../../../../../file-tool/docs/agents/tools/file/README.md#call-files-yourself)
-says.
+with a JSON object after its name. From a terminal, `lnk agent file
+diagnostics`, `definition`, and `references` make the same calls with
+the running agent's tool and grants. Put the arguments in a file and
+pass it with `--request`, or pipe them in, and add `--json` for output
+a program reads.
 
-### Inside Code
-
-Read why Code is built as it is in [Decisions](more/decisions.md), how
-the tool's process and calls fit together in [Developing](more/developing.md),
-and what to do when the tool fails in [Troubleshooting](troubleshooting.md).
-Local Link starts `lnk-code-tool` itself and [builds its command line](../../../../contract/docs/agents/tools/code/more/command-line.md)
-from the tool's own types. You never type the tool's commands.
+```sh
+lnk agent file diagnostics --request request.json --agent work
+lnk agent file definition --request request.json --agent work
+lnk agent file references --request request.json --agent work
+```
 
 <!-- tool:cost -->
 ## What Code Costs
@@ -264,8 +272,11 @@ since a server runs the project's own code.
   - `listed-max = 200`: places or problems listed: the rest are counted
   - `line-max = 200`: characters of a file's line shown beside a place
   - `message-max = 2000`: characters of one diagnostic's message
+  - `label-max = 100`: characters of a diagnostic's source or code
+  - `path-max = 4096`: characters of a path a server names
   - `answer-max = 32768`: bytes of an answer's listing: the rest are counted
   - `file-max = 16777216`: bytes of a file read to give a server or show a line
+  - `texts-max = 67108864`: bytes of files' text kept while one call is answered, each read once
 - `versions = ["2025-06-18", "2025-03-26", "2024-11-05"]`: The protocol versions it speaks to a model's harness, newest first: it answers in the one asked for, else the newest.
 - What a server sends.
   - `header-max = 1024`: bytes of one header line
@@ -273,6 +284,10 @@ since a server runs the project's own code.
   - `errors-kept = 4096`: bytes kept of its errors, their end, to say why it stopped
   - `progress-max = 256`: pieces of work in progress followed at once
   - `diagnostics-max = 1000`: diagnostics kept of one file
+  - `diagnostics-kept = 20000`: diagnostics kept of the files it wasn't given: past it, an answer says it may not be all
+- What a server is sent and hasn't read.
+  - `unread-max = 67108864`: bytes waiting to be written to it
+  - `unread-wait-ms = 2000`: a message waits for room past that before it's an error
 - A name asked for that matches no symbol.
   - `close-names-max = 10`: close names suggested instead
   - `name-lines = 20`: lines from a symbol's range start searched for its name
@@ -285,7 +300,7 @@ since a server runs the project's own code.
   - `errors-wait-ms = 2000`: an ended server's errors may stay open before its end is told
   - `stop-ms = 1000`: a server is given to shut down before it's stopped
   - `stop-poll-ms = 10`: between looks whether a stopping server ended
-- `settle-percent = 50`: A definition or references call waits this share of its time, in percent, for its server to settle, and leaves the rest to its answer.
+- `settle-percent = 50`: A definition, references or diagnostics call waits this share of its time, in percent, for its server to settle, and leaves the rest to its answer.
 
 <!-- inventory:tool-limits:code:end -->
 
@@ -295,9 +310,9 @@ since a server runs the project's own code.
 Code works in Link Harness, on Linux and macOS, wherever the server's
 program is installed. Other harnesses bring code tools of their own.
 The agents modules, which [`lnk up`](../../../../../../../../docs/more/modules/install.md#pick-your-modules)
-installs, bring Link Code and Link Harness. A new agent has `code` off,
-and [`lnk agent tool add code`](../../../../../../agent/docs/agents/README.md#tools) turns it on. An agent gets `code` at its
-start when a language server it may run is on your computer.
+installs, bring Link Code and Link Harness. A new agent has `code` off.
+An agent gets `code` at its start when a language server it may run is on
+your computer.
 
 <!-- tool:keeps -->
 ## What Code Keeps
@@ -307,13 +322,15 @@ Code keeps only what it last defined itself from,
 long as the agent's session with the tool, and nothing watches your
 files between calls.
 
+### Fix or Study Code
+
+[Troubleshooting](troubleshooting.md) fixes Code when it fails, and
+[Decisions](more/decisions.md) says why it works this way. To work on its code,
+read [Developing](more/developing.md) and the [command line](../../../../contract/docs/agents/tools/code/more/command-line.md) Local Link starts it with.
+
 <!-- docs-tree:start -->
 
 ## Docs
-
-### Pages
-
-- [Code Guide](guide.md): Put Code to work on the errors, names, and callers of a project, answered by its language servers instead of by searching text
 
 ### References
 

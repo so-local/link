@@ -15,6 +15,18 @@ pub fn text_optional(path: &Path) -> anyhow::Result<Option<String>> {
     document(path)
 }
 
+/// An error where `text` is longer than a control document is read, so it's
+/// refused before it replaces the one at `path`, never after.
+pub fn check_length(text: &str, path: &Path) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        text.len() as u64 <= MAX_BYTES,
+        "{} would be {} bytes, more than its {MAX_BYTES}, so it's as it was",
+        path.display(),
+        text.len()
+    );
+    Ok(())
+}
+
 /// Read settings without relaxing their ownership, ancestor or symlink checks.
 pub fn read<T: serde::de::DeserializeOwned>(path: &Path) -> anyhow::Result<T> {
     crate::fs::from_toml(&document(path)?.unwrap_or_default(), path)

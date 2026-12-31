@@ -9,8 +9,7 @@ sandbox, and run Hermes Agent.
 
 ### Pages
 
-- [Hermes Agent](docs/agents/harnesses/hermes/README.md): Hermes Agent is Nous Research's agent
-  - [Hermes Agent Guide](docs/agents/harnesses/hermes/guide.md): Run Hermes Agent with a hosted or local model, and carry your conversations and memory between harnesses
+- [Hermes Agent](docs/agents/harnesses/hermes/README.md): Hermes Agent is Nous Research's agent, and takes a model from any local runtime or a hosted one
   - [Runtime](docs/agents/harnesses/hermes/more/runtime.md): The hermes adapter installs, configures, and runs the native harness for Link
 
 ### More

@@ -78,7 +78,7 @@ impl Terms {
     /// keeps them; another agent's only from a teammate on `teams`.
     pub fn firing<S, T>(&self, mut firing: Firing, teams: &[Team<S, T>]) -> anyhow::Result<Firing> {
         self.someones()?;
-        if crate::access::Standing::of(Some(&firing.from)) == crate::access::Standing::Stranger {
+        if crate::access::standing_from(Some(&firing.from)) == crate::access::Standing::Stranger {
             anyhow::ensure!(
                 self.tools,
                 "this agent's harness can't narrow a conversation's tools, so a message from \

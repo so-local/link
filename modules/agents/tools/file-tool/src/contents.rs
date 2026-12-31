@@ -2,6 +2,11 @@
 //! from one on, and a change's diff.
 
 use super::*;
+use std::fs::File;
+use std::io::{BufReader, Seek, SeekFrom};
+
+/// How much of a file past `file_max` is held at once while it's read.
+const CHUNK: usize = 64 << 10;
 
 /// Which of a file's lines a `read` gives: from line `offset` (from 1),
 /// at most `limit` of them (as many as fit, left out), as Read's
@@ -50,30 +55,39 @@ pub(super) fn text_of(dir: &Dir, name: &OsStr, path: &str) -> anyhow::Result<Str
         .with_context(|| format!("{path} isn't text (UTF-8)"))
 }
 
-/// The bytes of file `name` in `dir` (`path` to the model), at most
-/// `file_max` ([`Limits`]), read on the handle it was opened as: never through a
-/// link, and a pipe refused, never waited on.
-fn bytes_of(dir: &Dir, name: &OsStr, path: &str) -> anyhow::Result<Vec<u8>> {
-    let mut opened = match dir.open_file(name, libc::O_RDONLY, 0) {
-        Ok(opened) => opened,
+/// File `name` in `dir` (`path` to the model), opened on its own handle:
+/// never through a link, and a pipe refused, never waited on.
+fn open_in(dir: &Dir, name: &OsStr, path: &str) -> anyhow::Result<File> {
+    match dir.open_file(name, libc::O_RDONLY, 0) {
+        Ok(opened) => Ok(opened),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => bail!("no file {path}"),
         Err(e) if e.kind() == std::io::ErrorKind::InvalidData => bail!("{path} isn't a file"),
-        Err(e) => return Err(e).with_context(|| format!("reading {path}")),
+        Err(e) => Err(e).with_context(|| format!("reading {path}")),
+    }
+}
+
+/// The bytes of file `name` in `dir` (`path` to the model), held whole,
+/// so at most `file_max` ([`Limits`]).
+fn bytes_of(dir: &Dir, name: &OsStr, path: &str) -> anyhow::Result<Vec<u8>> {
+    bytes_in(open_in(dir, name, path)?, path)
+}
+
+/// [`bytes_of`] an opened file.
+fn bytes_in(mut opened: File, path: &str) -> anyhow::Result<Vec<u8>> {
+    let over = || {
+        format!(
+            "{path} is over {} MiB, more than a file changed whole: read its lines with \
+             the read tool, and change it with a command",
+            limits().file_max >> 20
+        )
     };
-    ensure!(
-        opened.metadata()?.len() <= limits().file_max,
-        "{path} is over {} MiB, larger than file reads",
-        limits().file_max >> 20
-    );
+    ensure!(opened.metadata()?.len() <= limits().file_max, over());
     let mut bytes = Vec::new();
     (&mut opened)
         .take(limits().file_max + 1)
         .read_to_end(&mut bytes)
         .with_context(|| format!("reading {path}"))?;
-    ensure!(
-        bytes.len() as u64 <= limits().file_max,
-        "{path} grew past the file read limit"
-    );
+    ensure!(bytes.len() as u64 <= limits().file_max, over());
     Ok(bytes)
 }
 
@@ -101,18 +115,29 @@ pub(super) fn media_of(bytes: &[u8]) -> Option<&'static str> {
 pub(super) fn given(bytes: Vec<u8>, path: &str, span: Span) -> anyhow::Result<Value> {
     use base64::Engine;
     if let Some(media) = media_of(&bytes) {
-        ensure!(
-            bytes.len() as u64 <= limits().media_max,
-            "{path} is {media} of {} bytes, past the {} MiB file reads of an image or a PDF, \
-             which a model's provider may refuse",
-            bytes.len(),
-            limits().media_max >> 20
-        );
+        media_fits(media, bytes.len() as u64, path)?;
         return Ok(json!({"path": path, "media": media, "bytes": bytes.len(),
             "data": base64::engine::general_purpose::STANDARD.encode(&bytes)}));
     }
     let (text, decoded) = text_or_refused(bytes, path)?;
     lines_of(&text, path, span, decoded)
+}
+
+/// An error where an image or a PDF of `bytes` bytes is past `media_max`.
+fn media_fits(media: &str, bytes: u64, path: &str) -> anyhow::Result<()> {
+    ensure!(
+        bytes <= limits().media_max,
+        "{path} is {media} of {bytes} bytes, past the {} MiB file reads of an image or a PDF, \
+         which a model's provider may refuse",
+        limits().media_max >> 20
+    );
+    Ok(())
+}
+
+/// Whether byte `b` is a control no text file holds: NUL and the controls
+/// but tab, the line ends, form feed and escape.
+fn binary(b: u8) -> bool {
+    b < 0x20 && !matches!(b, b'\t' | b'\n' | 0x0b | 0x0c | b'\r' | 0x1b)
 }
 
 /// `bytes` as text: UTF-8 as it is; else, where no byte is a control
@@ -124,9 +149,7 @@ pub(crate) fn decoded(bytes: Vec<u8>) -> Option<(String, bool)> {
         Ok(text) => return Some((text, false)),
         Err(err) => err.into_bytes(),
     };
-    // NUL and the controls but tab, the line ends, form feed and escape.
-    let binary = |b: &u8| *b < 0x20 && !matches!(b, b'\t' | b'\n' | 0x0b | 0x0c | b'\r' | 0x1b);
-    if bytes.iter().any(binary) {
+    if bytes.iter().any(|b| binary(*b)) {
         return None;
     }
     let (text, _, _) = encoding_rs::WINDOWS_1252.decode(&bytes);
@@ -135,11 +158,11 @@ pub(crate) fn decoded(bytes: Vec<u8>) -> Option<(String, bool)> {
 
 /// [`decoded`], or an error that file `path` isn't text.
 pub(super) fn text_or_refused(bytes: Vec<u8>, path: &str) -> anyhow::Result<(String, bool)> {
-    decoded(bytes).with_context(|| {
-        format!(
-            "{path} isn't text: it holds bytes no text file does, neither UTF-8 nor windows-1252"
-        )
-    })
+    decoded(bytes).with_context(|| not_text(path))
+}
+
+fn not_text(path: &str) -> String {
+    format!("{path} isn't text: it holds bytes no text file does, neither UTF-8 nor windows-1252")
 }
 
 /// Writes `content` to file `name` in `dir` whole: beside it first, on
@@ -186,21 +209,74 @@ pub(super) fn put(dir: &Dir, name: &OsStr, content: &str) -> anyhow::Result<()> 
 /// version (`version`, its SHA-256), which `serve` keeps.
 pub(super) fn read(files: &Files, path: &str, span: Span) -> anyhow::Result<Value> {
     let place = inside(files, path)?;
-    let (dir, name) = place.parent(false)?;
-    let bytes = bytes_of(&dir, name, path)?;
-    let version = link_digest::sha256(&bytes);
-    let mut answer = given(bytes, path, span)?;
+    let opened = place.parent(false).and_then(|(dir, name)| {
+        let file = open_in(&dir, name, path)?;
+        Ok((dir, name, file))
+    });
+    let (dir, name, file) = match opened {
+        Ok(opened) => opened,
+        Err(err) => return Err(elsewhere(files, path, err)),
+    };
+    let (mut answer, version) = match file.metadata()?.len() > limits().file_max {
+        true => large(file, path, span)?,
+        false => {
+            let bytes = bytes_in(file, path)?;
+            let version = link_digest::sha256(&bytes);
+            (given(bytes, path, span)?, version)
+        }
+    };
     answer[VERSION] = version.into();
     answer[FILE] = file_of(&dir, name).into();
     Ok(answer)
 }
 
+/// `err`, a read of `path` that found no file, with where one of its name
+/// is, as `read` takes it: in the files folder itself or a folder of it.
+/// A note kept in `work/` and asked for by its name alone is found.
+fn elsewhere(files: &Files, path: &str, err: anyhow::Error) -> anyhow::Error {
+    let Some(name) = Path::new(path).file_name().and_then(OsStr::to_str) else {
+        return err;
+    };
+    // Only a file that isn't there: one refused or not a file says why.
+    let missing = std::fs::symlink_metadata(files.folder.home.join(path))
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    if name.starts_with('.') || !missing {
+        return err;
+    }
+    // Best said, never needed: a folder that can't be read offers none.
+    let Ok(top) = Dir::open_passing(&files.folder.home).and_then(|top| top.readable()) else {
+        return err;
+    };
+    let is_file = |dir: &Dir, name: &str| matches!(dir.kind(OsStr::new(name)), Ok(Kind::File));
+    let mut at = Vec::new();
+    if is_file(&top, name) {
+        at.push(name.to_string());
+    }
+    let mut folders = top.names().unwrap_or_default();
+    folders.sort();
+    for folder in folders.into_iter().take(limits().files_max) {
+        let Some(shown) = folder.to_str().filter(|f| !f.starts_with('.')) else {
+            continue;
+        };
+        if top.folder(&folder).is_ok_and(|inner| is_file(&inner, name)) {
+            at.push(format!("{shown}/{name}"));
+        }
+    }
+    at.retain(|other| other != path);
+    match at.is_empty() {
+        true => err,
+        // Over the error, which stays what it was.
+        false => err.context(format!("A file of that name is at {}", at.join(", "))),
+    }
+}
+
 /// An error unless file `name` in `dir` (`path` to the model) is the
 /// version `expect` names (its SHA-256): changed or removed since.
 pub(super) fn unchanged(dir: &Dir, name: &OsStr, path: &str, expect: &str) -> anyhow::Result<()> {
-    let now = bytes_of(dir, name, path)
-        .ok()
-        .map(|b| link_digest::sha256(&b));
+    // A file that's gone or can't be read isn't the one that was.
+    let now = open_in(dir, name, path)
+        .and_then(|file| Ok(link_digest::sha256_of(file)?))
+        .ok();
     ensure!(
         now.as_deref() == Some(expect),
         "{path} changed since it was read: read it again, then write"
@@ -227,20 +303,46 @@ pub(super) fn lines_of(
     span: Span,
     decoded: bool,
 ) -> anyhow::Result<Value> {
-    let from = span.offset;
     // A last line without its end counts.
     let total =
         newlines(content.as_bytes()) + usize::from(!content.is_empty() && !content.ends_with('\n'));
+    within(path, span, total)?;
+    let start = line_start(content.as_bytes(), span.offset);
+    let window = Window {
+        text: &content[start..],
+        start: start as u64,
+        total,
+        source: link_files::reading::ContentDigest::of(content.as_bytes()),
+    };
+    render(&window, path, span, decoded)
+}
+
+fn within(path: &str, span: Span, total: usize) -> anyhow::Result<()> {
     ensure!(
-        from <= total.max(1),
+        span.offset <= total.max(1),
         "{path} has {total} lines; 'offset' is past them"
     );
-    let start = line_start(content.as_bytes(), from);
+    Ok(())
+}
+
+/// What a `read` answers from: a file's text from line `offset` on (all
+/// of it, or at least more than an answer holds), where that starts, its
+/// lines, and the whole text's digest.
+struct Window<'a> {
+    text: &'a str,
+    start: u64,
+    total: usize,
+    source: link_files::reading::ContentDigest,
+}
+
+fn render(window: &Window, path: &str, span: Span, decoded: bool) -> anyhow::Result<Value> {
+    let (from, total) = (span.offset, window.total);
+    let start = window.start as usize;
     let mut text = String::new();
     let mut end = start;
     let mut to = from - 1;
     let mut clipped = false;
-    for line in content[start..].split_inclusive('\n') {
+    for line in window.text.split_inclusive('\n') {
         if span.limit.is_some_and(|limit| to + 1 - from >= limit) {
             break;
         }
@@ -267,7 +369,7 @@ pub(super) fn lines_of(
     }
     let lines = total;
     let selected = link_files::reading::ContentDigest::of(text.as_bytes());
-    let whole = start == 0 && end == content.len();
+    let whole = start == 0 && end as u64 == window.source.bytes;
     if !whole {
         let clipped = if clipped {
             format!("; line {to} is clipped")
@@ -289,7 +391,7 @@ pub(super) fn lines_of(
     let receipt = link_files::reading::ReadReceipt {
         path: path.into(),
         source: link_files::reading::ReadSnapshot::Whole {
-            content: link_files::reading::ContentDigest::of(content.as_bytes()),
+            content: window.source.clone(),
         },
         span: link_files::reading::ByteSpan {
             start: start as u64,
@@ -304,6 +406,218 @@ pub(super) fn lines_of(
         json!({"path": path, "text": text, "from": from, "to": to, "lines": lines,
         "cut": !whole, "read": receipt}),
     )
+}
+
+/// [`read`] of a file past `file_max`, never held whole: one pass for
+/// what it is, its lines and its version, then only the lines asked for.
+/// Its answer and its version.
+fn large(mut file: File, path: &str, span: Span) -> anyhow::Result<(Value, String)> {
+    let scanned = scanned(&mut file, path)?;
+    let answer = window(&mut file, &scanned, path, span)?;
+    Ok((answer, scanned.version))
+}
+
+/// What the first pass of [`large`] found. A later pass reads no further.
+struct Scanned {
+    /// How many bytes of the file it read.
+    bytes: u64,
+    decoded: bool,
+    total: usize,
+    version: String,
+}
+
+fn scanned(file: &mut File, path: &str) -> anyhow::Result<Scanned> {
+    let reading = || format!("reading {path}");
+    let mut head = Vec::new();
+    (&mut *file).take(12).read_to_end(&mut head)?;
+    if let Some(media) = media_of(&head) {
+        // Past `media_max`, as any file this large is.
+        media_fits(media, file.metadata()?.len(), path)?;
+    }
+    // Only as far as it goes now, so a file written without end finishes.
+    let seen = file.metadata()?.len();
+    file.seek(SeekFrom::Start(0))?;
+    let mut scan = Scan::new((&mut *file).take(seen));
+    let version = link_digest::sha256_of(&mut scan).with_context(reading)?;
+    let (bytes, decoded) = (scan.bytes, !scan.utf8 || !scan.carry.is_empty());
+    ensure!(!(decoded && scan.binary), not_text(path));
+    let total = scan.newlines + usize::from(scan.last.is_some_and(|b| b != b'\n'));
+    Ok(Scanned {
+        bytes,
+        decoded,
+        total,
+        version,
+    })
+}
+
+/// [`large`]'s answer: the lines asked, of the file as it was scanned.
+fn window(file: &mut File, scanned: &Scanned, path: &str, span: Span) -> anyhow::Result<Value> {
+    let reading = || format!("reading {path}");
+    let &Scanned {
+        bytes,
+        decoded,
+        total,
+        ref version,
+    } = scanned;
+    within(path, span, total)?;
+
+    // To line `offset`, counting what the bytes before it are as text.
+    file.seek(SeekFrom::Start(0))?;
+    // Never past what was scanned: a log may have grown since.
+    let mut from = BufReader::with_capacity(CHUNK, (&mut *file).take(bytes));
+    let (mut skip, mut start) = (span.offset - 1, 0u64);
+    while skip > 0 {
+        let chunk = from.fill_buf().with_context(reading)?;
+        if chunk.is_empty() {
+            break;
+        }
+        let ends = newlines(chunk);
+        let used = match ends < skip {
+            true => chunk.len(),
+            false => line_start(chunk, skip + 1),
+        };
+        skip -= ends.min(skip);
+        start += as_text(&chunk[..used], decoded).len() as u64;
+        from.consume(used);
+    }
+    // More than an answer holds, so what's cut off is never given.
+    let mut raw = Vec::new();
+    from.take(2 * limits().read_max as u64 + 4)
+        .read_to_end(&mut raw)
+        .with_context(reading)?;
+    let text = match decoded {
+        true => encoding_rs::WINDOWS_1252.decode(&raw).0,
+        // Cut inside a character at its end, at most.
+        false => match std::str::from_utf8(&raw) {
+            Ok(text) => text.into(),
+            Err(err) => String::from_utf8_lossy(&raw[..err.valid_up_to()]),
+        },
+    };
+    let source = match decoded {
+        false => link_files::reading::ContentDigest {
+            sha256: version.clone(),
+            bytes,
+        },
+        true => {
+            file.seek(SeekFrom::Start(0))?;
+            let mut as_utf8 = Decoding::new((&mut *file).take(bytes));
+            let sha256 = link_digest::sha256_of(&mut as_utf8).with_context(reading)?;
+            link_files::reading::ContentDigest {
+                sha256,
+                bytes: as_utf8.bytes,
+            }
+        }
+    };
+    let window = Window {
+        text: &text,
+        start,
+        total,
+        source,
+    };
+    render(&window, path, span, decoded)
+}
+
+/// `bytes` as the file's text holds them: as they are, or decoded from
+/// windows-1252, which takes each byte by itself.
+fn as_text(bytes: &[u8], decoded: bool) -> std::borrow::Cow<'_, [u8]> {
+    match decoded {
+        false => bytes.into(),
+        true => match encoding_rs::WINDOWS_1252.decode(bytes).0 {
+            std::borrow::Cow::Borrowed(text) => text.as_bytes().into(),
+            std::borrow::Cow::Owned(text) => text.into_bytes().into(),
+        },
+    }
+}
+
+/// A file as it's read through: its length, lines and whether it's text.
+struct Scan<R> {
+    inner: R,
+    bytes: u64,
+    newlines: usize,
+    last: Option<u8>,
+    utf8: bool,
+    /// The start of a character a read ended inside.
+    carry: Vec<u8>,
+    binary: bool,
+}
+
+impl<R> Scan<R> {
+    fn new(inner: R) -> Self {
+        Self {
+            inner,
+            bytes: 0,
+            newlines: 0,
+            last: None,
+            utf8: true,
+            carry: Vec::new(),
+            binary: false,
+        }
+    }
+}
+
+impl<R: Read> Read for Scan<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buffer)?;
+        let read = &buffer[..n];
+        self.bytes += n as u64;
+        self.newlines += newlines(read);
+        self.last = read.last().copied().or(self.last);
+        self.binary = self.binary || read.iter().any(|b| binary(*b));
+        if self.utf8 && n > 0 {
+            let joined;
+            let check = match self.carry.is_empty() {
+                true => read,
+                false => {
+                    joined = [self.carry.as_slice(), read].concat();
+                    &joined
+                }
+            };
+            self.carry = match std::str::from_utf8(check) {
+                Ok(_) => Vec::new(),
+                Err(err) if err.error_len().is_none() => check[err.valid_up_to()..].to_vec(),
+                Err(_) => {
+                    self.utf8 = false;
+                    Vec::new()
+                }
+            };
+        }
+        Ok(n)
+    }
+}
+
+/// A windows-1252 file read as UTF-8, counting what it gives.
+struct Decoding<R> {
+    inner: R,
+    ready: Vec<u8>,
+    given: usize,
+    bytes: u64,
+}
+
+impl<R> Decoding<R> {
+    fn new(inner: R) -> Self {
+        Self {
+            inner,
+            ready: Vec::new(),
+            given: 0,
+            bytes: 0,
+        }
+    }
+}
+
+impl<R: Read> Read for Decoding<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        if self.given == self.ready.len() {
+            let mut raw = [0; 4096];
+            let n = self.inner.read(&mut raw)?;
+            self.ready = as_text(&raw[..n], true).into_owned();
+            self.given = 0;
+        }
+        let n = buffer.len().min(self.ready.len() - self.given);
+        buffer[..n].copy_from_slice(&self.ready[self.given..self.given + n]);
+        self.given += n;
+        self.bytes += n as u64;
+        Ok(n)
+    }
 }
 
 /// Line `number`, `line`, as `read` gives it: its number right-aligned
@@ -368,6 +682,27 @@ pub(super) fn with_change(mut answer: Value, diff: Option<String>, after: &str) 
 mod tests {
     use super::*;
 
+    /// A log written to while it's read answers with the file as it was
+    /// scanned, to its end, UTF-8 or not.
+    #[test]
+    fn a_file_that_grows_while_read_answers_as_it_was() {
+        let dir = link_test_kit::TempDir::new("file-read-grows");
+        for (name, first) in [("utf8", &b"one\ntwo\n"[..]), ("latin", b"caf\xe9\ntwo\n")] {
+            let path = dir.join(name);
+            std::fs::write(&path, first).unwrap();
+            let mut file = File::open(&path).unwrap();
+            let found = scanned(&mut file, name).unwrap();
+            let mut log = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap();
+            std::io::Write::write_all(&mut log, b"three\nfour\n").unwrap();
+            let got = window(&mut file, &found, name, Span::from(2)).unwrap();
+            let text = got["text"].as_str().unwrap();
+            assert!(text.contains("two") && !text.contains("three"), "{text}");
+        }
+    }
+
     /// `read` finds its lines by scanning for their ends, as splitting
     /// the file into every line would give them.
     #[test]
@@ -425,6 +760,59 @@ mod tests {
         assert_eq!(line_start(b"a\nb\nc", 3), 4);
         assert_eq!(line_start(b"a\nb\n", 3), 4);
         assert_eq!(line_start(b"a", 1), 0);
+    }
+
+    /// A file of any size is read by its lines, each answer as one that
+    /// fits memory would be, and written over once read.
+    #[test]
+    fn a_file_past_the_most_is_read_in_part() {
+        let dir = link_test_kit::TempDir::new("file-read-large");
+        std::fs::create_dir_all(dir.join("work")).unwrap();
+        let files = Files {
+            folder: link_agent_contract::folder::Folder::without_data(
+                dir.to_path_buf(),
+                dir.join("agent"),
+            ),
+            write: vec![],
+            teams: vec![],
+            yours: vec![],
+        };
+        let line = format!("{}é\n", "x".repeat(90));
+        let many = limits().file_max as usize / line.len() + 500;
+        let mut utf8: String = line.repeat(many);
+        utf8.push_str("the end");
+        let mut latin = line.replace('é', "e").repeat(many).into_bytes();
+        latin.extend(b"caf\xe9\nthe end\n");
+        for (content, last) in [(utf8.into_bytes(), many + 1), (latin, many + 2)] {
+            std::fs::write(dir.join("work/big.log"), &content).unwrap();
+            let (whole, decoded) = decoded(content.clone()).unwrap();
+            for from in [1, 2, many - 1, last] {
+                let got = read(&files, "work/big.log", Span::from(from)).unwrap();
+                let mut want = lines_of(&whole, "work/big.log", Span::from(from), decoded).unwrap();
+                want[VERSION] = link_digest::sha256(&content).into();
+                want[FILE] = got[FILE].clone();
+                assert_eq!(got, want, "from {from}");
+            }
+            assert!(read(&files, "work/big.log", Span::from(last + 1)).is_err());
+            let (folder, version) = (
+                Dir::open(&dir.join("work")).unwrap(),
+                link_digest::sha256(&content),
+            );
+            unchanged(&folder, OsStr::new("big.log"), "work/big.log", &version).unwrap();
+        }
+        // One line longer than any answer is clipped, never held whole.
+        std::fs::write(
+            dir.join("work/big.log"),
+            "y".repeat(limits().file_max as usize + 1),
+        )
+        .unwrap();
+        let got = read(&files, "work/big.log", Span::from(1)).unwrap();
+        assert!(got["text"].as_str().unwrap().contains("line 1 is clipped"));
+        let mut binary = vec![0xff; limits().file_max as usize + 1];
+        binary[7] = 0;
+        std::fs::write(dir.join("work/big.log"), binary).unwrap();
+        let why = read(&files, "work/big.log", Span::from(1)).unwrap_err();
+        assert!(why.to_string().contains("isn't text"), "{why}");
     }
 
     /// Writers sharing one folder each get their own file whole, and a

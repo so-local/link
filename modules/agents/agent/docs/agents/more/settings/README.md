@@ -55,7 +55,7 @@ take a start of their own.
 
 `keep_moved` controls how long a moved agent's files, and a deleted
 agent's archive, remain here. The default is
-`"30d"`. The setting accepts a number of days ending in `d`, and and accepts
+`"30d"`. The setting accepts a number of days ending in `d`, and
 `"never"` to keep the files until you remove them.
 
 ### `home`, `instructions`, `skills`, `memory`, `conversations`, and `schedule`
@@ -155,8 +155,9 @@ prompt.
 
 ### `agent/memory/` (700)
 
-The `memory` collection's notes, `notes.md`, written by `remember` up to
-`[tool.memory] notes` and read into its prompt. Its memory engine's
+The `memory` collection's notes, `notes.md`, written by Notepad's
+`remember` up to `[tool.notepad] notes` and read into its prompt while
+the agent has Notepad. Its memory engine's
 index and what else it keeps, such as Link Memory's `index.sqlite`, its
 words in `index.sqlite.words` and its vectors in `index.sqlite.codes`
 and `index.sqlite.small`, are machine state, in
@@ -173,8 +174,8 @@ and while a turn runs `turn.json`, are machine state, in
 ### `~/.lnk/data/agents/<name>/chats/events.sqlite` (600)
 
 The collections the agent keeps on `sqlite` (`lnk-sqlite-store`), as
-rows, with their leases: in its data's `chats/`, which its harness
-writes, as a driver run in its sandbox writes it.
+rows, with their leases: in its data's `chats/`. The driver writes it
+from outside the harness's sandbox, behind the agent's store bridge.
 
 ### `~/.lnk/data/agents/<name>/schedule/` (700)
 
@@ -254,7 +255,8 @@ out, the latter.
 
 The services of the install `lnk agent migrate` brought it in from,
 each kept from starting in `~/.lnk/safe/agents/stopped-services`, by its path in your home
-folder: `lnk agent delete` puts each back. Left out, none.
+folder: `lnk agent delete` puts each back, or hands it to another agent
+that came from the same install. Left out, none.
 
 ### `port` and `block`
 
@@ -308,7 +310,7 @@ same way, naming `lnk agent show --permissions`.
 
 No additional folders are granted. Tool setup can propose access to
 `work` with your confirmation. The harness still accesses its own chat
-storage, while memory writes notes through its separate `remember` tool.
+storage, while Notepad writes notes through its separate `remember` tool.
 
 #### Which harness it holds for
 
@@ -340,9 +342,12 @@ what the repository builds.
 
 The dot files at the top of a folder it writes that run outside its
 sandbox, `.git`, `.envrc`, `.vscode` and `.idea`, stay read only to it
-unless `write_dot_files` names that folder, which `write` names too.
-A coding agent needs `write_dot_files = ["."]` to commit in the
-repository it works in, since a commit writes `.git`. The grant holds
+unless `write_dot_files` names that folder, which `write` names too, as
+`write` does: `"."`, a folder in its Home, or one of yours such as
+`"~/x"`.
+A coding agent needs `write_dot_files = ["."]` to commit in a
+repository of yours, since a commit writes `.git`. On Linux it needs none for
+[one it makes itself](../../../../../../security/sandbox/confine/docs/tooling/sandbox/wall/dot-files.md#repositories-at-the-top-of-an-agents-folder). The grant holds
 for its harness and for each call of its `run`, `code` and `file`
 alike, so git run through `run` commits.
 
@@ -366,6 +371,22 @@ you run git there, and take it back with `lnk agent permission remove --agent <n
 file opens. A later sandbox keeps the hooks and settings closed while
 the agent commits.
 
+### `[files]` `keep`
+
+`keep` names folders the agent only reads inside a folder of yours it
+writes, written the same way as in `write`. A project with a folder on your
+`PATH`, such as `.venv/bin`, needs one, since your shell runs what's there
+outside [the sandbox](../../../../../../security/sandbox/docs/config/specs/guides/sandbox.md#folders-kept-read-only).
+
+```sh
+lnk agent permission add --agent work --files.write ~/code/app --files.keep ~/code/app/.venv/bin
+```
+
+#### Take a Kept Folder Back
+
+Removing a kept folder alone is refused, because the agent could then write
+it. Take the folder that holds it from `write` in the same command.
+
 ### `[internet]`
 
 `hosts`, the hosts its proxy lets it reach (`["*"]`, any),
@@ -378,7 +399,7 @@ the agent commits.
 (a database or a service running here); `["*"]` only with `[network]
 mode = "host"`. `[lan] hosts` is machines of your network it reaches
 through its proxy. `[network] mode = "host"` is the network as it is,
-with no proxy.
+its proxy beside it serving only Link's tools.
 
 ### `[tools]` and `[browser]`
 
@@ -398,13 +419,20 @@ and what they make run. Drop it to keep only the toolchains.
 #### `[commands]` without a file
 
 No programs are granted. Adding `run` when none is allowed first asks
-which toolchains it may start: `shell` alone (the default, and what
+which toolchains it may use: `shell` alone (the default, and what
 `--yes` takes), `shell`, `git`, `python` and `node`, or every toolchain
 Link's sandbox template grants. The choices are `run_choices.toml`,
-beside the [tool setup's code](../../../../src/tools/setup.rs). Adding
-`code` proposes installed language servers. Each proposal names the
-programs it lets the agent run and is displayed for confirmation before
-the tool is enabled.
+beside the [tool setup's code](../../../../src/tools/setup.rs).
+
+#### What a Proposal Shows
+
+Adding `code` proposes the installed language servers `[commands]`
+doesn't allow yet, so none under `allow = ["*"]`. Each proposal says
+what the agent may do that it couldn't before, then shows the lines of
+its sandbox file that change, and the tool is enabled only once you say
+yes. A toolchain's first programs are named, and
+[`lnk sandbox permission list`](../../../../../../security/sandbox/docs/tooling/sandbox/security/permission/README.md#list-the-permissions)
+names them all.
 
 ### `[teams.<team>]`
 

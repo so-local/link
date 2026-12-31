@@ -43,7 +43,7 @@
 //!                         credentials for `lnk secret list`
 //! lnk-<name> needs        [`Settings`] as JSON on stdin (no keys or tokens) -> prints
 //!                         [`Needs`] as JSON: what its harness needs beyond Link's
-//!                         defaults (permissions, no sandbox at all, or a risk of its
+//!                         defaults (permissions, or a risk of its
 //!                         own), each with why, which `lnk agent` asks the user for
 //!                         before it runs. Without it (an error exit, or no answer),
 //!                         nothing more
@@ -90,23 +90,39 @@ use serde::{Deserialize, Serialize};
 pub mod authority;
 mod binding;
 pub mod continuation;
+pub mod databases;
 pub mod features;
+pub mod guarding;
+pub mod home_files;
 pub mod identity;
+pub mod images;
+mod installing;
+pub mod key_names;
+mod launching;
+pub mod logins;
 pub mod namespaces;
 pub mod progress;
+mod quoting;
 pub mod schedules;
+pub mod set_aside;
 pub mod switching;
 pub mod teams;
+pub mod tool_limits;
 pub mod traces;
 pub mod transcript;
 
 pub use binding::{BIND_MAX, Bind, BindAgent, Bound, bind};
+mod handed;
 mod needs;
 mod settings;
-pub use needs::{MAX_RISK_NAME, MAX_WHY, Need, Needs, Risk, Why, is_risk_name};
+pub use handed::{HandedStorage, STORAGE_ENV};
+pub use installing::*;
+pub use launching::is_links_service;
+pub use needs::{Library, MAX_RISK_NAME, MAX_WHY, Need, Needs, Risk, is_risk_name};
+pub use quoting::{quoted, sender_line};
 pub use settings::{
     Discord, Environment, FIRST_CONNECTIONS, Model, NOT_CONNECTIONS, Runtime, SealedSecret,
-    Settings, Signal, Slack, TeamPlace, Teammate, Telegram, default_model,
+    Settings, Signal, Slack, TeamPlace, Teammate, Telegram, ToolMark, default_model,
 };
 
 /// The harness protocol, as `harness/protocol.toml` declares it: the
@@ -116,7 +132,8 @@ pub use settings::{
 /// doesn't answer `needs` needs nothing more, one that names no risk is
 /// asked about none, one whose `contract` leaves out `proof` isn't asked
 /// for one, one that leaves out `agent` answers every request as its own
-/// agent's, and one that leaves out `blank` is never started blank.
+/// agent's, one that leaves out `blank` is never started blank, and one
+/// that leaves out `logins` is unknown to keep a login of its own.
 pub static PROTOCOL: std::sync::LazyLock<link_version::Protocol> = std::sync::LazyLock::new(|| {
     link_version::Protocol::shipped(include_str!("harness/protocol.toml"))
 });
@@ -173,6 +190,23 @@ pub struct Contract {
     /// unless the agent says otherwise). No: the harness holds the key.
     #[serde(default)]
     pub proxy: bool,
+    /// The providers whose models it reaches (`anthropic`, `local`), so
+    /// a switch or a model it couldn't reach is refused before anything
+    /// is asked. None named: every provider's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub providers: Vec<String>,
+    /// Whether each of its calls says truly which conversation made it and
+    /// how far who it answers is let in: nothing its model runs is in its
+    /// sandbox, where it could make a call of its own. No, the default: once
+    /// someone but the owner has talked to the agent, its calls are held to
+    /// what Link's side recorded of the turns it answers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub vouches: bool,
+    /// The models it asks for by itself, beside the agent's own, each
+    /// `<provider>/<model>`: a cheaper one for its helpers, titles or
+    /// summaries. A start says which of them the agent's spec leaves out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub small_models: Vec<String>,
     /// Whether its `endpoint` answers Link's challenge before it's handed
     /// the key ([`PROOF_PATH`], [`endpoint_proof`]): then Link's connections
     /// send the key and the message only to a connection that proved it's
@@ -191,6 +225,11 @@ pub struct Contract {
     /// None: [`PORT_BLOCK`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ports: Option<u16>,
+    /// Whether its program is all there is of it, so `install` has nothing
+    /// to do: a start then never asks it, which costs a sandbox of its own.
+    /// No: every start asks.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub installed: bool,
     /// Whether it takes the agent spec's `[instructions]`: an agent spec
     /// that sets them is refused for a harness that doesn't, rather than
     /// ignored.
@@ -222,6 +261,12 @@ pub struct Contract {
     /// has all its parent's, and is never sent a list.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tools: bool,
+    /// Whether every call to a tool names its work's conversation and number
+    /// (`_meta` `link.local/thread` and `link.local/number`). Then a call
+    /// without them is refused. No: it's asked for neither, whatever work the
+    /// agent did on another harness.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub work: bool,
     /// Whether its `endpoint` takes a message's images and documents
     /// ([`crate::connection::Part`]), as OpenAI's content parts, or on
     /// ACP as image blocks and embedded resources: then each
@@ -278,6 +323,12 @@ pub struct Contract {
     /// unbinds it: the process ends when the agent sleeps.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub blank: bool,
+    /// How long its agent goes with nothing to do before its harness
+    /// stops, where the agent's spec leaves that to it (`[run] idle_after`,
+    /// `auto`), as the spec writes it: for a harness that answers within
+    /// about a second of being started. None: it stays awake.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_after: Option<String>,
     /// What its endpoint's agent state exports and imports over ASP
     /// ([`link_agent_state_protocol::AgentState`]), as its `initialize` advertises: what
     /// `lnk agent harness set` carries in and out of it, named before a switch
@@ -320,6 +371,10 @@ pub struct Contract {
     /// copy keeps them until the harness's own configure takes them out.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub forget: bool,
+    /// What stays in its home as its agent leaves Link's sandbox, and what
+    /// goes from the agent's files ([`set_aside`]). Empty: all goes there.
+    #[serde(default, skip_serializing_if = "set_aside::Declared::is_empty")]
+    pub set_aside: set_aside::Declared,
     /// Whether it answers `lnk-<name> secrets <home>`: the variables a
     /// store of its own keeps in an install's home, beside its `secrets`
     /// traces, which Link reads itself ([`traces::Stored`]). Link runs
@@ -328,6 +383,12 @@ pub struct Contract {
     /// no secret outside its `secrets` traces.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stored: bool,
+    /// Whether it answers `lnk-<name> logins <home>`: the providers the
+    /// harness could send prompts to with a login of its own kept in home
+    /// `<home>`, past Link's proxy ([`logins::Logins`]). No, as from an
+    /// adapter before the question: Link can't tell, which is not none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub logins: bool,
     /// Whether it answers `lnk-<name> native <home>`, installing its own
     /// program and service for a home outside Link, which `lnk agent
     /// migrate --to <name>` writes from the agent's home, leaving out
@@ -335,6 +396,10 @@ pub struct Contract {
     /// for its own install.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native: Option<traces::Native>,
+    /// The paths its databases hold as identities, which no migration
+    /// rewrites to where its home lands ([`traces::Identity`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub identities: Vec<traces::Identity>,
     /// Where it works inside its home, when not in the agent's files
     /// folder ([`traces::Workspace`]): a switch away from it brings the
     /// owner's files there into that folder. None: it works in the
@@ -420,8 +485,13 @@ pub fn homes(harness: &str) -> Vec<(String, std::path::PathBuf)> {
 /// for an agent's folder, its harnesses' folder or the home itself: what's
 /// listed is in the agents' folder, never where a link leads.
 fn homes_in(agents: &std::path::Path, harness: &str) -> Vec<(String, std::path::PathBuf)> {
-    let Ok(entries) = std::fs::read_dir(agents) else {
-        return Vec::new();
+    let entries = match std::fs::read_dir(agents) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(err) => {
+            link_format::Reported::reported(Err::<(), _>(err), "list the agents' homes");
+            return Vec::new();
+        }
     };
     let folder = |path: &std::path::Path| {
         std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_dir())
@@ -457,13 +527,33 @@ pub fn saved_added_tools() -> link_files::upgrade::Saved {
 }
 
 /// The tools an adapter added to its harness's MCP servers, as `record`
-/// lists them ([`tools_gone`]): none when it can't be read.
+/// lists them ([`tools_gone`]): none before the first, and none, said,
+/// when it can't be read.
 pub fn tools_added(record: &std::path::Path) -> Vec<String> {
-    std::fs::read(record)
-        .ok()
-        .and_then(|bytes| link_files::saved::parse_json::<AddedTools>(&bytes).ok())
-        .unwrap_or_default()
-        .tools
+    let read = home_files::read(record)
+        .map_err(anyhow::Error::from)
+        .and_then(|bytes| {
+            bytes
+                .map(|bytes| link_files::saved::parse_json::<AddedTools>(&bytes))
+                .transpose()
+        });
+    match read {
+        Ok(added) => added.unwrap_or_default().tools,
+        Err(err) => {
+            link_format::aside(
+                link_format::Report::warning(link_format::sentence!(
+                    "{} can't be read, so a tool Link added before may stay in the harness's \
+                     settings.",
+                    record.display().to_string()
+                ))
+                .why(link_format::sentence!(
+                    "The system said: {}.",
+                    link_format::Foreign::new(&format!("{err:#}"))
+                )),
+            );
+            Vec::new()
+        }
+    }
 }
 
 /// Of the tools an adapter added to its harness's MCP servers before
@@ -471,14 +561,14 @@ pub fn tools_added(record: &std::path::Path) -> Vec<String> {
 /// to remove; `record` then lists `tools`. A server the user added
 /// under another name is never touched.
 pub fn tools_gone(
-    record: &std::path::Path,
+    record: &home_files::Kept,
     tools: &BTreeMap<String, String>,
 ) -> anyhow::Result<Vec<String>> {
-    let before = tools_added(record);
+    let before = tools_added(record.path());
     let now = AddedTools {
         tools: tools.keys().cloned().collect(),
     };
-    link_files::write_private(record, &link_files::saved::print_json(&now)?)?;
+    record.write(&link_files::saved::print_json(&now)?)?;
     Ok(before
         .into_iter()
         .filter(|name| !tools.contains_key(name))
@@ -553,11 +643,12 @@ impl Launch {
 }
 
 /// Sets `KEY=value` lines in a `.env` file, keeping every other line, and
-/// leaves it readable only by this user. A `None` value removes the key.
+/// leaves it readable only by this user. A `None` value removes the key,
+/// every line of its value ([`crate::env_file`]).
 /// A value with a control character (a newline could add a line of its
 /// own) is refused, and the file is left as it was.
 pub fn merge_env_file(
-    path: &std::path::Path,
+    file: &home_files::Kept,
     pairs: &[(&str, Option<&str>)],
 ) -> std::io::Result<()> {
     for (key, value) in pairs {
@@ -568,22 +659,16 @@ pub fn merge_env_file(
             ));
         }
     }
-    let old = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(err) => return Err(err),
+    let old = match file.read()? {
+        Some(bytes) => home_files::text(bytes)?,
+        None => String::new(),
     };
-    let ours = |line: &str| {
-        let key = line.trim_start().trim_start_matches("export ");
-        pairs
-            .iter()
-            .any(|(k, _)| key.split('=').next().is_some_and(|name| name.trim() == *k))
-    };
-    let mut text: String = old
-        .lines()
-        .filter(|line| !ours(line))
-        .map(|line| format!("{line}\n"))
-        .collect();
+    let mut text = crate::env_file::without(&old, |entry| {
+        pairs.iter().any(|(key, _)| entry.name == *key)
+    });
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
     for (key, value) in pairs {
         if let Some(value) = value {
             // Quoted, so a key with `#` or spaces survives dotenv parsers.
@@ -591,7 +676,7 @@ pub fn merge_env_file(
             text += &format!("{key}=\"{value}\"\n");
         }
     }
-    link_files::write_private(path, text.as_bytes())
+    file.write(text.as_bytes())
 }
 
 /// [`crate::random_token`], where adapters found it first.
@@ -630,113 +715,16 @@ pub fn http_ok(port: u16, path: &str) -> bool {
     ) else {
         return false;
     };
-    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+    if let Err(err) = stream.set_read_timeout(Some(std::time::Duration::from_secs(5))) {
+        link_format::aside_failed("bound the wait for a harness's health check", &err);
+        return false;
+    }
     let request = format!("GET {path} HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\n\r\n");
     if stream.write_all(request.as_bytes()).is_err() {
         return false;
     }
     let mut head = [0u8; 12];
     stream.read_exact(&mut head).is_ok() && head.starts_with(b"HTTP/1.") && &head[9..12] == b"200"
-}
-
-/// A harness's official installer script, pinned: fetched from its
-/// project's repository at a fixed commit, and run only if its SHA-256 is
-/// this one.
-pub struct Installer {
-    /// The harness's name, for messages.
-    pub name: &'static str,
-    /// Where the script is, at a fixed commit (never a moving URL).
-    pub url: &'static str,
-    /// The script's SHA-256, hex.
-    pub sha256: &'static str,
-    /// Other pinned files the script sources from its own directory.
-    pub companions: &'static [InstallerFile],
-}
-
-/// Another pinned file an [`Installer`] needs beside its main script.
-pub struct InstallerFile {
-    /// The single path component the installer opens.
-    pub name: &'static str,
-    /// Where the file is, at the same fixed commit as the installer.
-    pub url: &'static str,
-    /// The file's SHA-256, hex.
-    pub sha256: &'static str,
-}
-
-/// Downloads `installer` and its companions into a private directory in
-/// the harness's home, checks them, and runs the main script with `bash`
-/// and `args`. Nothing runs if any download isn't the pinned file.
-pub fn run_installer(installer: &Installer, args: &[&std::ffi::OsStr]) -> anyhow::Result<()> {
-    run_installer_with(installer, args, &[])
-}
-
-/// [`run_installer`], the script also given the variables `env`, each a
-/// name and its value: an adapter's settings for the tools its installer
-/// runs, such as where they install what they download.
-pub fn run_installer_with(
-    installer: &Installer,
-    args: &[&std::ffi::OsStr],
-    env: &[(&str, &std::ffi::OsStr)],
-) -> anyhow::Result<()> {
-    run_installer_in(&link_files::home_dir(), installer, args, env)
-}
-
-/// [`run_installer_with`], its private directory made in `home`: for an
-/// install outside Link, a folder of Link's own rather than the home
-/// folder, which isn't Link's.
-pub fn run_installer_in(
-    home: &std::path::Path,
-    installer: &Installer,
-    args: &[&std::ffi::OsStr],
-    env: &[(&str, &std::ffi::OsStr)],
-) -> anyhow::Result<()> {
-    std::fs::create_dir_all(home)?;
-    let dir = home.join(format!("lnk-installer-{}", std::process::id()));
-    let script = dir.join("install.sh");
-    let _ = std::fs::remove_dir_all(&dir);
-    let result = (|| {
-        std::fs::create_dir(&dir)?;
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
-        let bytes = link_runtime::block_on(link_artifact::Cache::shared()?.bytes(
-            installer.url,
-            installer.sha256,
-            5 * 1024 * 1024,
-        ))?;
-        link_files::write_private(&script, &bytes)?;
-        verify(installer.name, installer.sha256, &std::fs::read(&script)?)?;
-        for companion in installer.companions {
-            let path = companion_path(&dir, companion.name)?;
-            let bytes = link_runtime::block_on(link_artifact::Cache::shared()?.bytes(
-                companion.url,
-                companion.sha256,
-                5 * 1024 * 1024,
-            ))?;
-            link_files::write_private(&path, &bytes)?;
-            verify(companion.name, companion.sha256, &std::fs::read(path)?)?;
-        }
-        run(trusting_machine_cas(
-            link_secretive::process::command("bash")
-                .arg(&script)
-                .args(args)
-                .envs(env.iter().copied()),
-            SYSTEM_CAS,
-        ))
-    })();
-    let _ = std::fs::remove_dir_all(&dir);
-    result
-}
-
-/// A companion remains beside the installer: never an absolute path or
-/// a path that can leave its private directory.
-fn companion_path(dir: &std::path::Path, name: &str) -> anyhow::Result<std::path::PathBuf> {
-    let mut components = std::path::Path::new(name).components();
-    anyhow::ensure!(
-        matches!(components.next(), Some(std::path::Component::Normal(_)))
-            && components.next().is_none(),
-        "the pinned installer companion name {name:?} isn't a file name"
-    );
-    Ok(dir.join(name))
 }
 
 /// Where this machine keeps the CAs it trusts, by distribution: a proxy
@@ -786,11 +774,35 @@ fn verify(name: &str, expected: &str, bytes: &[u8]) -> anyhow::Result<()> {
 /// Runs `command`, failing with its name if it doesn't succeed. Output
 /// goes to the terminal.
 pub fn run(command: &mut std::process::Command) -> anyhow::Result<()> {
-    let status = command
+    let status = with_this_process(command)
         .status()
         .map_err(|err| anyhow::anyhow!("running {}: {err}", named(command)))?;
     anyhow::ensure!(status.success(), "{} failed ({status})", named(command));
     Ok(())
+}
+
+/// `command`, waited for here, ended with this process: an installer left
+/// behind would go on installing for nobody.
+fn with_this_process(command: &mut std::process::Command) -> &mut std::process::Command {
+    link_secretive::process::ends_with_parent(command, libc::SIGTERM)
+}
+
+/// Says what a best-effort program run couldn't do, as a warning with
+/// the failure's cause.
+pub fn note_run_failed(what: &str, result: anyhow::Result<()>) {
+    if let Err(err) = result {
+        link_format::aside(
+            link_format::Report::warning(link_format::sentence!("Couldn't {}.", what.to_string()))
+                .why(link_format::Prose::from(link_format::Sentence::adopt(
+                    &format!("{err:#}"),
+                ))),
+        );
+    }
+}
+
+/// The last few KB of a child's stderr, for the error of its failure.
+pub fn stderr_tail(stderr: &[u8]) -> String {
+    link_format::said_as_written(stderr)
 }
 
 /// `command` as a person reads it in an error: its program and arguments,
@@ -804,36 +816,49 @@ pub fn named(command: &std::process::Command) -> String {
 }
 
 /// Runs `command` without showing its output, unless it fails: then the
-/// output is printed and the error names the command.
+/// output is printed and the error names the command and ends with what
+/// it said on stderr.
 pub fn run_quiet(command: &mut std::process::Command) -> anyhow::Result<()> {
-    let output = command
+    let output = with_this_process(command)
         .output()
         .map_err(|err| anyhow::anyhow!("running {}: {err}", named(command)))?;
     if !output.status.success() {
         use std::io::Write;
         let mut passed = link_format::streams::passed(link_format::streams::Stream::Err);
-        let _ = passed.write_all(&output.stdout);
-        let _ = passed.write_all(&output.stderr);
-        anyhow::bail!("{} failed ({})", named(command), output.status);
+        if let Err(err) = passed
+            .write_all(&output.stdout)
+            .and_then(|()| passed.write_all(&output.stderr))
+        {
+            anyhow::bail!(
+                "{} failed ({}), and its output couldn't be passed on: {err}: {}",
+                named(command),
+                output.status,
+                stderr_tail(&output.stderr)
+            );
+        }
+        // What it said, when it said anything.
+        let said = stderr_tail(&output.stderr);
+        match said.is_empty() {
+            true => anyhow::bail!("{} failed ({})", named(command), output.status),
+            false => anyhow::bail!("{} failed ({}): {said}", named(command), output.status),
+        }
     }
     Ok(())
 }
 
-/// The value of `key` in a `.env` file, if set.
-pub fn read_env_file(path: &std::path::Path, key: &str) -> Option<String> {
-    let text = std::fs::read_to_string(path).ok()?;
-    text.lines().find_map(|line| {
-        let (name, value) = line
-            .trim_start()
-            .trim_start_matches("export ")
-            .split_once('=')?;
-        (name.trim() == key).then(|| value.trim().trim_matches('"').to_string())
-    })
+/// The value of `key` in the `.env` file at `path`, if set: none when
+/// there's no file. One that can't be read ([`home_files::read`]) is an
+/// error naming it.
+pub fn read_env_file(path: &std::path::Path, key: &str) -> anyhow::Result<Option<String>> {
+    use link_format::WithinExt;
+    home_files::read(path)
+        .and_then(|bytes| home_files::value_in(bytes, key))
+        .within(format!("reading {}", path.display()))
 }
 
 /// This program's size and modification time, or nothing when unknown.
 fn adapter_build() -> String {
-    std::env::current_exe()
+    link_secretive::process::program()
         .and_then(std::fs::metadata)
         .map(|m| {
             let modified = m
@@ -848,12 +873,14 @@ fn adapter_build() -> String {
 
 /// What an adapter's last `configure` was given and left, kept as a hash
 /// in its home, so a start that would change nothing skips the harness's
-/// own CLI (a Node or Python start per setting). The hash covers the
-/// settings as given on stdin, the adapter's and its harness's versions,
-/// `LNK_PORT`, the adapter program as built, and the files `configure`
-/// writes as it left them: a harness that edits its own config, a home
+/// own CLI (a Node or Python start per setting). The hash covers what
+/// the adapter says `configure` tells the harness (never the settings as
+/// given: they hold addresses with each start's own secret), the adapter's
+/// and its harness's versions, `LNK_PORT`, the adapter program as built, and
+/// the files `configure` writes as it left them: a harness that edits its own config, a home
 /// that moved without them, or a rebuilt adapter is configured again.
 pub struct Configured {
+    home: PathBuf,
     stamp: PathBuf,
     version: String,
     files: Vec<PathBuf>,
@@ -863,17 +890,14 @@ impl Configured {
     /// For an adapter at `version` (its own and its harness's), writing
     /// `files`: its stamp is `.lnk/data/harnesses/configured` in the home.
     pub fn new(version: &str, files: Vec<PathBuf>) -> Self {
-        Self::at(
-            link_files::state::path(&link_files::home_dir(), link_files::state::Area::Configured),
-            version,
-            files,
-        )
+        Self::in_home(link_files::home_dir(), version, files)
     }
 
-    /// With its stamp at `stamp`.
-    pub fn at(stamp: PathBuf, version: &str, files: Vec<PathBuf>) -> Self {
+    /// [`Configured::new`], in home `home`.
+    pub fn in_home(home: PathBuf, version: &str, files: Vec<PathBuf>) -> Self {
         Self {
-            stamp,
+            stamp: link_files::state::path(&home, link_files::state::Area::Configured),
+            home,
             version: version.to_string(),
             files,
         }
@@ -893,9 +917,11 @@ impl Configured {
         part(input);
         for file in &self.files {
             part(file.as_os_str().as_encoded_bytes());
-            match std::fs::read(file) {
-                Ok(bytes) => part(&bytes),
-                Err(_) => part(b"\0missing"),
+            match home_files::read_in(&self.home, file) {
+                Ok(Some(bytes)) => part(&bytes),
+                // Not as one was left: it's configured again, which says
+                // what it can't read.
+                Ok(None) | Err(_) => part(b"\0missing"),
             }
         }
         link_digest::sha256(&all)
@@ -904,18 +930,22 @@ impl Configured {
     /// Whether `configure` with `input` would find everything as the last
     /// one left it.
     pub fn unchanged(&self, input: &[u8]) -> bool {
-        std::fs::read_to_string(&self.stamp).is_ok_and(|s| s.trim() == self.hash(input))
+        home_files::read_in(&self.home, &self.stamp)
+            .is_ok_and(|s| s.is_some_and(|s| s.trim_ascii() == self.hash(input).as_bytes()))
     }
 
     /// Records a `configure` with `input` that finished.
     pub fn done(&self, input: &[u8]) -> std::io::Result<()> {
-        link_files::write_private(&self.stamp, self.hash(input).as_bytes())
+        home_files::write_in(&self.home, &self.stamp, self.hash(input).as_bytes())
     }
 
     /// Forgets the last `configure`, before one starts (a failed one
     /// leaves nothing to skip) or after an install.
     pub fn forget(&self) {
-        let _ = std::fs::remove_file(&self.stamp);
+        link_format::aside_unless_missing(
+            &self.stamp,
+            home_files::remove_in(&self.home, &self.stamp),
+        );
     }
 }
 

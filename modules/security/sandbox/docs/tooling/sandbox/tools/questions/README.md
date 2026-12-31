@@ -11,7 +11,7 @@ A call that asks you first, such as a tool's or a page to open, shows a
 dialog on this computer's screen. It also asks on the terminal the
 sandbox started from, with a six-character code to type back. For a
 sandbox that a background program started, it asks on your chats too.
-While you wait on an agent's answer, as [`lnk agent chat send`](../../../../../../../agents/agent/docs/agents/chat/README.md#talk-to-it-here) does, its
+While you wait on an agent's answer, as [`lnk agent chat send`](../../../../../../../agents/agent/docs/agents/chat/README.md#send-one-message-from-a-script) does, its
 tool's call waits for you, and [`lnk agent question list`](../../../../../../../agents/agent/docs/agents/more/interface/questions/README.md#list-and-answer-questions) answers it.
 Two minutes without an answer is no, and ten for such a program's. The
 first answer counts. The sandbox's settings and the starting program's
@@ -23,8 +23,20 @@ lnk sandbox answer k7m2pq yes
 lnk sandbox answer k7m2pq no
 ```
 
-`lnk sandbox question list` shows each question in a table of its `ID`,
-the `QUESTION` and the time it has `LEFT`, after which it counts as no.
+`lnk sandbox question list` shows each question's code, the time it has
+left, after which it counts as no, and the question line by line as it's
+written.
+
+### Which Answer Counts
+
+A question that ends elsewhere closes its dialog, and the terminal says how
+it ended and asks the next. `Allowed once.` means that your yes is the
+answer that counts.
+
+### Long Questions on a Terminal
+
+A question longer than a screen ends with its action and its size, just above
+the prompt, `Allow this once?`. Scroll up to read the rest before you type its code.
 
 ## With No One to Ask
 

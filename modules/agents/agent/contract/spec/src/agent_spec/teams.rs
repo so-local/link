@@ -5,6 +5,7 @@ use super::*;
 use anyhow::Context;
 use link_format::WithinExt;
 
+pub mod editing;
 #[cfg(test)]
 mod tests;
 
@@ -133,6 +134,7 @@ pub fn parse_team(text: &str) -> anyhow::Result<Team> {
 /// Validate the desired team before any provisioning or mutation. The
 /// roster defines agents; settings define shared behavior and resources.
 pub fn parse_team_definition(text: &str) -> anyhow::Result<TeamDefinition> {
+    link_model_contract::retiring::follow_in_reads();
     let head = Head::of(&link_spec::parse_spec::<TeamFile>(text)?)?;
     let shared = check_head(&head)?;
     Ok(TeamDefinition {
@@ -261,6 +263,15 @@ fn check_head(head: &Head) -> anyhow::Result<Option<std::path::PathBuf>> {
     Ok(shared)
 }
 
+/// Whether `spec` leaves the labels as Link's specification has them.
+fn own_labels(spec: &Spec) -> bool {
+    let notes = |spec: &Spec| {
+        let labels = spec.instructions.as_ref()?.labels.as_ref()?;
+        labels.notes.clone()
+    };
+    notes(spec).is_none_or(|set| Some(set) == notes(&link()))
+}
+
 /// Shared opinions never grant authority that belongs to an agent's own spec.
 pub(super) fn check_opinions(spec: &Spec) -> anyhow::Result<()> {
     check(spec).within("[settings.agent]")?;
@@ -272,9 +283,11 @@ pub(super) fn check_opinions(spec: &Spec) -> anyhow::Result<()> {
             && spec.isolation.as_ref().is_none_or(|i| i.is_empty())
             && spec.env.is_none()
             && spec.access.is_none()
+            && own_labels(spec)
             && spec.tools.as_ref().is_none_or(|t| t.strangers.is_none()),
         "a team's spec holds opinions only: name, version, extends, harness, isolation, env, \
-         [access] and [tools] strangers are each agent's own"
+         [access], [instructions.labels] and [tools] \
+         strangers are each agent's own"
     );
     Ok(())
 }

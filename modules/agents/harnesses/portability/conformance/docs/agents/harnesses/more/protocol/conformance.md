@@ -95,14 +95,70 @@ it again and never widens it, a message without one keeps it, a call
 says the thread's tools in its `_meta` (`link.local/tools`), and a list
 that isn't one is refused.
 
+## Whether a Turn Reaches Its Model
+
+`Check::new(adapter).reaches_its_model()` runs the harness its maker
+ships, not a stand-in. A harness that doesn't recognize an address can
+leave it for its provider's own without a word. The check configures the
+harness for a model on this machine and for Anthropic, OpenAI and
+OpenRouter, each at the provider's route and at a gateway's. One turn of
+each must be answered by the model listening there, and every request
+must be under the address Link hands it.
+
+### A Home for the Real Harness
+
+Make an empty folder and name it in `LNK_TEST_HARNESS_HOME`, then run the
+adapter's `a_turn_reaches_the_model` test. The first run downloads the
+harness there, and later runs reuse it. Without the variable the test
+skips. Run it at every new release a pin takes, since a harness can
+change which addresses it takes.
+
 ## What it checks of the sandbox's side
 
 The sandbox points the harness at its proxy in `HTTPS_PROXY`, the run's
 secret in the address, and hands it the machine's CAs as they were set.
-The `Launch` that `command` prints sets no proxy variable of its own
-(`HTTPS_PROXY`, `NO_PROXY` or another casing), empties no CA variable
-(`SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`) and, when it sets
+
+### Its launch
+
+The kit holds the `Launch` that `command` prints to what an agent's start
+holds it to. It serves only ports it names, and names only ports from
+`LNK_PORT` on, inside its agent's block. Each folder is a plain absolute
+path, and none it writes is the system's. A service it names is another
+program's, never one of Link's.
+
+### Its variables
+
+The `Launch` that `command` prints sets no variable an agent's start
+refuses: a proxy's (`HTTPS_PROXY`, `NO_PROXY` or another casing), a CA's
+(`SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`), `HOME`, `TMPDIR`, or one named
+`LNK_*`, `XDG_*`, `LD_*`, or `DYLD_*`. When it sets
 `NODE_USE_ENV_PROXY`, sets it to `1`, so Node reads the proxy.
+
+## What it checks of a home its agent wrote
+
+An adapter reads its harness's home on the host, and an agent may leave
+anything there. An adapter's tests call these with the files their harness
+keeps.
+
+### A hostile home
+
+`ends_past_a_hostile_home(adapter, root, files)` puts a pipe, a folder and
+a link out of the home where each file goes, in turn. `state export`,
+`state schedules` and `native --check` each end in time, whether they
+answer or refuse, and print nothing from past the link.
+
+### A Linked Home
+
+`configures_only_its_home(adapter, provider, folders, files)` makes each
+folder and file that `configure` writes a link out of the home, and each
+file a pipe, in turn. `configure` ends in time, writes nothing past the
+link, and copies nothing from there. It may refuse such a home.
+
+### Schedules of one name
+
+`tells_schedules_of_one_name_apart(adapter, file, jobs)` gives a harness's
+file of two schedules with one name. `state schedules` exports both, each
+with an identity of its own.
 
 ## What it checks of agent state
 
@@ -126,6 +182,32 @@ claiming live native-runtime or model evidence.
 OpenClaw and DeepSeek use this mode to exercise their adapter stores and
 the shared portable continuation path. Native codecs separately test
 their pinned formats, including compacted and compressed records.
+
+## Contract Keys
+
+A contract says what its harness does, and Link takes its word. The kit
+proves some of those words by behavior and leaves the others to the
+adapter's own tests.
+
+### Keys the Kit Checks
+
+The kit holds an adapter to `version`, `proof`, `agent`, `from`, `recover`,
+`tools`, and `state`. Each is checked when the contract says
+it, against a stand-in where the harness itself isn't installed. It holds
+every adapter to `set_aside`: a file planted anywhere outside the declared
+data is gone once the agent leaves its sandbox, the data stays, and
+the adapter installs and configures again after. An adapter whose `state`
+names a path in its home declares some data there.
+
+### Keys the Kit Takes on Trust
+
+The kit checks none of these: `proxy`, `ports`, `installed`, `instructions`, `work`,
+`vouches`, `idle_after`, `parts`, `folders`, `prompt`, `shared`, `conversations`,
+`conversation_history`, `conversation_fork`, `blank`, `offline_state`,
+`session_content`,
+`notes`, `native_memory`, `identity`, `forget`, `stored`, `logins`, `native`,
+`workspace`, and `features`. An adapter that sets one proves it in its own
+tests. A contract with `tools` and without `vouches` is refused.
 
 ## Beside the kit
 

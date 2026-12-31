@@ -5,7 +5,6 @@ fn unknown_evidence_versions_and_fields_are_refused() {
     let proposed = Evidence::new(Record::Proposed(Proposal {
         phase: Phase::Turn,
         attempt: "attempt".into(),
-        work: None,
         started_unix_ms: 1,
         calls: vec![],
     }));
@@ -100,12 +99,10 @@ mod continued {
             request: ModelRequest {
                 phase: Phase::Turn,
                 attempt: "attempt".into(),
-                work: None,
                 model: None,
                 provider: "local".into(),
                 system: ContentDigest::of(b"system"),
                 tools: vec![],
-                no_calls: false,
                 projection: Captured::Retained { value: projection },
                 media_delivery: MediaDelivery::CanonicalOnly,
             },

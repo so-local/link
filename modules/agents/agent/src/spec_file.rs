@@ -4,7 +4,7 @@
 
 use anyhow::anyhow;
 use link_agent::cli::Command;
-use link_agent::settings::Settings;
+use link_agent::settings::{Settings, Several};
 use link_format::{Done, Exit, Out, Report, Verbatim, cmd, sentence};
 use link_spec::{FieldFlags, Show};
 
@@ -76,7 +76,7 @@ pub(crate) fn show(
         let shown = link_spec::show::<link_agent_spec::Spec>(show, fields, None)?;
         return printed(out, &shown, show.output.json);
     }
-    let agent = Settings::resolve_without_keys(thing)?;
+    let agent = Several::chosen(out, Settings::resolve_without_keys(thing))?;
     if !agent.path().exists() {
         let said = match thing {
             Some(_) => sentence!("There is no agent here by that name."),

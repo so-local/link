@@ -3,12 +3,9 @@
 # Link's defaults, where every tool is off, is set here.
 schema = 1
 
-# It thinks with Claude Haiku 5.5, Anthropic's current Haiku: running
-# Local Link's commands from its manual needs a quick model, not a large one.
-# lnk agent model set changes it.
+# Recommend low intelligence; the owner chooses the model service.
 [behavior.model]
-default = "anthropic/claude-haiku-5-5"
-
+level = "low"
 
 # It keeps what you ask it to as plain files, and writes the skills it
 # gives the agents it makes. It searches no code and shows no diffs,

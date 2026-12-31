@@ -3,10 +3,12 @@
 //! instructions, skills, tools, memory or settings.
 
 use super::threads;
+use link_connection_contract::acp::Said;
 use link_harness_contract::asp::acp::schema::v1::SessionId;
 use link_harness_contract::asp::forms::{By, Message, Session};
-use link_harness_contract::asp::methods::{Described, Imported};
+use link_harness_contract::asp::methods::{Described, Imported, NotTaken};
 use link_harness_contract::asp::{AgentState, Kind, State};
+use link_harness_contract::harness::{quoted, random_token, sender_line};
 
 /// What it gives and takes: sessions.
 pub(crate) fn kinds() -> AgentState {
@@ -45,11 +47,12 @@ pub(crate) fn export(kinds: &[Kind]) -> anyhow::Result<State> {
                             Some(Message { by, text })
                         })
                         .collect();
-                    Ok(Session::of_messages(
-                        SessionId::new(thread),
-                        None,
-                        &messages,
-                    ))
+                    let tools = threads::tools(&thread)?;
+                    let id = SessionId::new(thread);
+                    Ok(Session {
+                        tools,
+                        ..Session::of_messages(id, None, &messages)
+                    })
                 })
                 .collect::<anyhow::Result<Vec<_>>>()
         })
@@ -61,36 +64,49 @@ pub(crate) fn export(kinds: &[Kind]) -> anyhow::Result<State> {
 }
 
 /// Each session a thread of its own: its name where that's free, else
-/// a new one. Every other kind isn't taken.
+/// a new one no other has, and each message whose it was. Every other kind isn't taken.
 pub(crate) fn import(state: State) -> anyhow::Result<Imported> {
     let mut imported = Imported::default();
     for kind in state.kinds() {
         if kind != Kind::Sessions {
-            imported
-                .not_taken
-                .push(link_harness_contract::asp::methods::NotTaken {
-                    kind,
-                    reason: "the mini harness keeps none".into(),
-                });
+            imported.not_taken.push(NotTaken {
+                kind,
+                reason: "the mini harness keeps none".into(),
+            });
         }
     }
     let Some(sessions) = state.sessions else {
         return Ok(imported);
     };
-    let taken = threads::names();
-    for (n, session) in sessions.iter().enumerate() {
+    // Each message's sender and each list of tools is read before any is
+    // kept: one that can't be leaves nothing half taken.
+    for session in &sessions {
+        link_connection_contract::tools_header(session.tools.as_deref().unwrap_or_default())?;
+    }
+    let read = sessions
+        .iter()
+        .map(said)
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let mut names: std::collections::BTreeSet<String> = threads::names().into_iter().collect();
+    for (session, messages) in sessions.iter().zip(read) {
         let old = session.session_id.0.to_string();
         let clean = threads::check(&old).is_ok();
-        let thread = match clean && !taken.contains(&old) {
-            true => old.clone(),
-            false => format!("imported-{}-{n}", std::process::id()),
+        let thread = match clean && !names.contains(&old) {
+            true => old,
+            false => loop {
+                let fresh = format!("imported-{}", random_token()?);
+                if !names.contains(&fresh) {
+                    break fresh;
+                }
+            },
         };
-        for message in session.messages() {
-            let role = match message.by {
-                By::User => "user",
-                By::Agent => "assistant",
-            };
-            threads::append(&thread, role, &message.text)?;
+        names.insert(thread.clone());
+        // Limited before its first message.
+        if let Some(tools) = &session.tools {
+            threads::narrow(&thread, tools.clone())?;
+        }
+        for (role, text) in messages {
+            threads::append(&thread, role, &text)?;
         }
         imported
             .sessions
@@ -99,3 +115,32 @@ pub(crate) fn import(state: State) -> anyhow::Result<Imported> {
     imported.taken.push(Kind::Sessions);
     Ok(imported)
 }
+
+/// What `session` says since it was last cleared, each message's role and its text as it's kept.
+fn said(session: &Session) -> anyhow::Result<Vec<(&'static str, String)>> {
+    // Only what was said since it was cleared.
+    let current = link_harness_contract::harness::transcript::current(&session.updates);
+    let current = Session {
+        updates: (current.iter())
+            .map(|at| session.updates[*at].clone())
+            .collect(),
+        ..session.clone()
+    };
+    let messages = current.sent().into_iter().map(|(message, meta)| {
+        // Another's words stay theirs, as a prompt from them reads.
+        let (role, said) = match message.by {
+            By::User => ("user", Said::of(meta.as_ref())?),
+            By::Agent => ("assistant", Said::default()),
+        };
+        let text = match sender_line(&said) {
+            Some(line) => format!("{line}\n{}", quoted(&message.text)),
+            None => message.text,
+        };
+        Ok((role, text))
+    });
+    messages.collect()
+}
+
+#[cfg(test)]
+#[path = "../../tests/link/state.rs"]
+mod tests;

@@ -48,8 +48,24 @@ fn config_of(serve: CodeToolServeArgs) -> anyhow::Result<Config> {
                 .with_context(|| format!("--var {given:?} is NAME=VALUE"))
         })
         .collect::<anyhow::Result<_>>()?;
+    // The owner's folders it's granted, made absolute as a spec writes
+    // them: `~/` is the home folder.
+    let home = link_files::home_dir();
+    let yours = serve
+        .your_read
+        .iter()
+        .map(|given| {
+            let path = std::path::Path::new(given);
+            anyhow::ensure!(
+                given.starts_with("~/") || path.is_absolute(),
+                "--your-read {given:?} is ~/<folder> or an absolute path"
+            );
+            link_spec::path(path, &home, &home)
+        })
+        .collect::<anyhow::Result<_>>()?;
     Ok(Config {
         env,
+        yours,
         files: serve.files,
         path: serve.programs_path,
         // A server runs only in a sandbox: its declaration requires one.

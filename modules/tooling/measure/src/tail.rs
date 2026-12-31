@@ -6,16 +6,21 @@
 //! every line is read, to the file's end, the file is emptied, holding
 //! its lock as its writer does to append ([`link_measure_contract::client::append`]):
 //! it holds only what's unread. A harness's file is in its home, which
-//! it writes: each is opened without following a link, read only if it's
-//! a plain file, a bounded amount at a time, and only what the schema
-//! has, and what its writer may say ([`By`]), is kept
+//! it writes: every folder from its home on is opened from the one
+//! before, never through a link, the file is read only if it's a plain
+//! one with no other name, a lock on it is never waited for, a bounded
+//! amount is read at a time, and only what the schema has, and what its
+//! writer may say ([`By`]), is kept
 //! ([`link_measure_contract::client::read_otlp`]).
 
 use std::collections::BTreeMap;
-use std::io::{Read, Seek, SeekFrom};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::ffi::OsStr;
+use std::io::{self, Read, Seek, SeekFrom};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+use link_files::nofollow::Dir;
+use link_files::state::{self, Area};
 use link_measure_contract::client::{By, Kind, LINE_MAX, Point, read_otlp};
 use serde::{Deserialize, Serialize};
 
@@ -61,51 +66,62 @@ impl Offsets {
     /// The points appended to `path` since the last look of the
     /// measures `by` may say: a harness's own (a turn's tokens, its
     /// times), or the harness module's (a start's and a stop's times).
-    pub fn read(&mut self, path: &Path, by: By) -> Vec<Point> {
-        let mut text = Vec::new();
-        let known = self.0.get(path).copied();
+    /// None when there's no file. An error leaves where it read as it
+    /// was, so nothing is lost: `WouldBlock` when another holds the
+    /// file's lock.
+    pub fn read(&mut self, path: &Path, by: By) -> io::Result<Vec<Point>> {
+        let (folder, name) = match folder(path) {
+            Ok(folder) => folder,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(err) => return Err(err),
+        };
         // Written too, to empty it, when it can be; locked meanwhile, so
         // no line is appended between its read and its emptying.
-        let (file, writable) = match open_writable(path) {
-            Some(file) => (file, true),
-            None => match open(path) {
-                Some(file) => (file, false),
-                None => return Vec::new(),
-            },
+        let (mut file, writable) = match folder.open_file(name, libc::O_RDWR, 0) {
+            Ok(file) => (file, true),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
+                ) =>
+            {
+                (read_only(&folder, name)?, false)
+            }
+            Err(err) => return Err(err),
         };
-        if writable && link_measure_contract::client::lock(&file).is_err() {
-            return Vec::new();
+        if writable && !link_files::fs::try_lock(&file)? {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "another program holds its lock",
+            ));
         }
-        let Ok(meta) = file.metadata() else {
-            return Vec::new();
-        };
-        let (mut at, mut skip) = match known {
+        let mut text = Vec::new();
+        let meta = file.metadata()?;
+        let (mut at, mut skip) = match self.0.get(path) {
             Some(o) if o.inode == meta.ino() && o.at <= meta.len() => (o.at, o.skip),
             // Moved aside since: the rest of the old one first.
             Some(o) => {
-                let mut aside = path.as_os_str().to_os_string();
+                let mut aside = name.to_os_string();
                 aside.push(".1");
-                if let Some(old) = open(Path::new(&aside))
-                    && old.metadata().is_ok_and(|m| m.ino() == o.inode)
-                {
-                    rest(old, o.at, &mut { o.skip }, &mut text);
+                match read_only(&folder, &aside) {
+                    Ok(mut old) if old.metadata()?.ino() == o.inode => {
+                        rest(&mut old, o.at, &mut { o.skip }, &mut text)?;
+                    }
+                    Ok(_) => {}
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                    Err(err) => return Err(err),
                 }
                 (0, false)
             }
             // A file never read: from its start.
             None => (0, false),
         };
-        let emptied = file.try_clone().ok();
-        at += rest(file, at, &mut skip, &mut text);
+        at += rest(&mut file, at, &mut skip, &mut text)?;
         // Read to its end, every line whole: emptied, so it holds only
         // what's unread.
-        if writable
-            && !skip
-            && let Some(file) = emptied
-            && file.metadata().is_ok_and(|m| m.len() == at)
-            && at > 0
-            && file.set_len(0).is_ok()
-        {
+        if writable && !skip && at > 0 && file.metadata()?.len() == at {
+            file.set_len(0)?;
             at = 0;
         }
         self.0.insert(
@@ -116,49 +132,78 @@ impl Offsets {
                 skip,
             },
         );
-        points(&text, by)
+        Ok(points(&text, by))
+    }
+
+    /// Forgets each file that's gone and isn't one of `read`, as a
+    /// deleted agent's is.
+    pub fn keep(&mut self, read: &[&Path]) {
+        self.0.retain(|path, _| {
+            let gone = || {
+                std::fs::symlink_metadata(path)
+                    .is_err_and(|err| err.kind() == io::ErrorKind::NotFound)
+            };
+            read.contains(&path.as_path()) || !gone()
+        });
     }
 }
 
-/// `path` opened to read and write, if it's a plain file, never through a
-/// link.
-fn open_writable(path: &Path) -> Option<std::fs::File> {
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .ok()?;
-    file.metadata().ok()?.is_file().then_some(file)
+/// The folder `path` is in and its name there. A harness's file
+/// ([`Area::Measures`] of its home) is reached from its home a folder at a
+/// time, as the harness may swap any of them for a link, which is refused.
+/// Any other file's folder is Link's own to write.
+fn folder(path: &Path) -> io::Result<(Dir, &OsStr)> {
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "it names no file",
+        ));
+    };
+    let below = state::path(Path::new(""), Area::Measures);
+    if !path.ends_with(&below) {
+        return Ok((Dir::open_unlinked(parent)?, name));
+    }
+    let home = path
+        .ancestors()
+        .nth(below.components().count())
+        .unwrap_or(parent);
+    let mut folder = Dir::open(home)?;
+    for part in below.parent().into_iter().flat_map(Path::components) {
+        folder = folder.folder(part.as_os_str())?;
+    }
+    Ok((folder, name))
 }
 
-/// `path` opened to read, if it's a plain file, never through a link.
-fn open(path: &Path) -> Option<std::fs::File> {
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .ok()?;
-    file.metadata().ok()?.is_file().then_some(file)
+/// `name` in `folder`, to read alone: refused with another name too, as a
+/// file opened to write is ([`Dir::open_file`]).
+fn read_only(folder: &Dir, name: &OsStr) -> io::Result<std::fs::File> {
+    let file = folder.open_file(name, libc::O_RDONLY, 0)?;
+    match file.metadata()?.nlink() {
+        1 => Ok(file),
+        _ => Err(io::Error::other(
+            "a file with another name too (a hard link): never read",
+        )),
+    }
 }
 
 /// Appends to `text` the whole lines of `file` from `from`, at most
 /// [`READ_MAX`]; how many bytes it read on past. `skip`: in a line
 /// longer than that, dropped up to its end, however many looks it
 /// takes, so it never holds up the lines after it.
-fn rest(mut file: std::fs::File, from: u64, skip: &mut bool, text: &mut Vec<u8>) -> u64 {
-    if file.seek(SeekFrom::Start(from)).is_err() {
-        return 0;
-    }
+fn rest(
+    file: &mut std::fs::File,
+    from: u64,
+    skip: &mut bool,
+    text: &mut Vec<u8>,
+) -> io::Result<u64> {
+    file.seek(SeekFrom::Start(from))?;
     let mut read = Vec::new();
-    if file.take(READ_MAX).read_to_end(&mut read).is_err() {
-        return 0;
-    }
+    file.take(READ_MAX).read_to_end(&mut read)?;
     let mut start = 0;
     if *skip {
         match read.iter().position(|b| *b == b'\n') {
             Some(i) => (start, *skip) = (i + 1, false),
-            None => return read.len() as u64,
+            None => return Ok(read.len() as u64),
         }
     }
     // Up to the last whole line: the rest is read next time, unless
@@ -167,12 +212,12 @@ fn rest(mut file: std::fs::File, from: u64, skip: &mut bool, text: &mut Vec<u8>)
         Some(i) => start + i + 1,
         None if read.len() as u64 == READ_MAX => {
             *skip = true;
-            return read.len() as u64;
+            return Ok(read.len() as u64);
         }
         None => start,
     };
     text.extend_from_slice(&read[start..whole]);
-    whole as u64
+    Ok(whole as u64)
 }
 
 /// The most a harness may say one point of a measure is, by its unit:
@@ -225,6 +270,19 @@ fn points(text: &[u8], by: By) -> Vec<Point> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A file that can only be read is held to its one name too: a second
+    /// one is a file from elsewhere, which the harness can't write.
+    #[test]
+    fn a_file_only_read_is_refused_with_a_second_name() {
+        let dir = link_test_kit::TempDir::new("measure-second-name");
+        std::fs::write(dir.join("theirs"), "kept").unwrap();
+        let folder = Dir::open(&dir).unwrap();
+        assert!(read_only(&folder, OsStr::new("theirs")).is_ok());
+        std::fs::hard_link(dir.join("theirs"), dir.join("measures.jsonl")).unwrap();
+        let refused = read_only(&folder, OsStr::new("measures.jsonl")).unwrap_err();
+        assert!(refused.to_string().contains("hard link"), "{refused}");
+    }
     use link_measure_contract::client::{Report, Unit, append, otlp};
 
     fn turn(tokens: f64) -> serde_json::Value {
@@ -246,18 +304,19 @@ mod tests {
         let dir = link_test_kit::TempDir::new("measure-tail");
         let path = dir.join("measures.jsonl");
         let mut offsets = Offsets::default();
-        assert!(offsets.read(&path, By::Harness).is_empty());
+        assert!(offsets.read(&path, By::Harness).unwrap().is_empty());
         append(&path, &turn(1.0)).unwrap();
         append(&path, &turn(2.0)).unwrap();
         let read: Vec<f64> = offsets
             .read(&path, By::Harness)
+            .unwrap()
             .iter()
             .map(|p| p.value)
             .collect();
         assert_eq!(read, [1.0, 2.0]);
         // Read to its end: it holds nothing now.
         assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
-        assert!(offsets.read(&path, By::Harness).is_empty());
+        assert!(offsets.read(&path, By::Harness).unwrap().is_empty());
         // One more, then the harness moves the file aside and starts anew.
         append(&path, &turn(3.0)).unwrap();
         std::fs::rename(&path, dir.join("measures.jsonl.1")).unwrap();
@@ -270,6 +329,7 @@ mod tests {
             .unwrap();
         let read: Vec<f64> = offsets
             .read(&path, By::Harness)
+            .unwrap()
             .iter()
             .map(|p| p.value)
             .collect();
@@ -379,7 +439,13 @@ mod tests {
         let mut offsets = Offsets::default();
         let mut read = Vec::new();
         for _ in 0..3 {
-            read.extend(offsets.read(&path, By::Harness).iter().map(|p| p.value));
+            read.extend(
+                offsets
+                    .read(&path, By::Harness)
+                    .unwrap()
+                    .iter()
+                    .map(|p| p.value),
+            );
         }
         assert_eq!(read, [7.0]);
     }
@@ -390,10 +456,9 @@ mod tests {
         let target = dir.join("elsewhere.jsonl");
         append(&target, &turn(1.0)).unwrap();
         std::os::unix::fs::symlink(&target, dir.join("measures.jsonl")).unwrap();
-        assert!(
-            Offsets::default()
-                .read(&dir.join("measures.jsonl"), By::Harness)
-                .is_empty()
-        );
+        Offsets::default()
+            .read(&dir.join("measures.jsonl"), By::Harness)
+            .unwrap_err();
+        assert!(std::fs::metadata(&target).unwrap().len() > 0);
     }
 }

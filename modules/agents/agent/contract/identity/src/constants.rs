@@ -18,8 +18,6 @@ pub const CONNECTION: &str = "connection";
 pub const WEBHOOK: &str = "webhook";
 pub const PREVIOUS: &str = "previous";
 
-/// The keys of a tool call's `_meta` a harness says who the call is for
-/// by: the conversation it's in (its thread's name, `telegram:42`), and
-/// how far the message its turn answers is let in ([`crate::access::Standing`]).
-pub const THREAD_META: &str = "link.local/thread";
-pub const STANDING_META: &str = "link.local/standing";
+/// How the name of a call the owner's own command line makes begins. No
+/// conversation's log holds one.
+pub const OWNER_CALL: &str = "owner-cli:";

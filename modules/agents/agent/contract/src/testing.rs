@@ -252,26 +252,32 @@ pub fn write_agent(home: &Path, name: &str, text: &str) {
     link_files::write_private(&store, toml::to_string(&kept).unwrap().as_bytes()).unwrap();
 }
 
-/// The value your secrets in `home` keep for agent `name`'s `use`, if any:
-/// the entry granted to an agent by that name, for that use, or retained
-/// for it, whether or not its settings are here.
+/// The value your secrets' file in `home` keeps for agent `name`'s `use`, if
+/// any ([`kept_entry`]): none on a Mac, whose Keychain keeps it.
 pub fn kept_key(home: &Path, name: &str, r#use: &link_secret_contract::Use) -> Option<String> {
+    let (_, entry) = kept_entry(home, name, r#use)?;
+    Some(entry.get("value")?.as_str()?.to_string())
+}
+
+/// Your secret in `home` for agent `name`'s `use`, by its ID, if any: the
+/// entry granted to an agent by that name, for that use, or retained for it,
+/// whether or not its settings are here.
+pub fn kept_entry(
+    home: &Path,
+    name: &str,
+    r#use: &link_secret_contract::Use,
+) -> Option<(String, toml::Table)> {
     let store = std::fs::read_to_string(link_files::layout::Hidden::Secrets.in_home(home)).ok()?;
     let kept: toml::Table = store.parse().unwrap();
-    kept.get("entry")?
-        .as_table()?
-        .values()
-        .find(|entry| {
-            ["to", "retained"]
-                .into_iter()
-                .filter_map(|key| entry.get(key).and_then(toml::Value::as_array))
-                .flatten()
-                .filter_map(|g| g.clone().try_into::<link_secret_contract::Grant>().ok())
-                .any(|g| g.name == name && g.r#as == *r#use)
-        })?
-        .get("value")?
-        .as_str()
-        .map(String::from)
+    let (id, entry) = kept.get("entry")?.as_table()?.iter().find(|(_, entry)| {
+        ["to", "retained"]
+            .into_iter()
+            .filter_map(|key| entry.get(key).and_then(toml::Value::as_array))
+            .flatten()
+            .filter_map(|g| g.clone().try_into::<link_secret_contract::Grant>().ok())
+            .any(|g| g.name == name && g.r#as == *r#use)
+    })?;
+    Some((id.clone(), entry.as_table()?.clone()))
 }
 
 /// Your secrets in `home` that are the agent whose ID is `id`'s own for

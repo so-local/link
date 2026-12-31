@@ -7,16 +7,13 @@ use link_agent::settings::Settings;
 use super::{team_tools, tools_for};
 use crate::screens;
 
-/// The tools harness `name` is set up with, behind its proxy: each one's
-/// address on its proxy, by name. Its memory is `memory`
-/// ([`Settings::memory_url`]). None without a proxy, which serves them.
+/// The tools harness `name` is set up with: each one's address on its
+/// proxy, behind it or beside it, by name. Its memory is `memory`
+/// ([`Settings::memory_url`]).
 pub(crate) fn harness_tools(
     settings: &Settings,
     name: &str,
 ) -> std::collections::BTreeMap<String, String> {
-    if settings.proxy_of(name).is_none() {
-        return Default::default();
-    }
     let own: Vec<String> = settings.memory_tool().into_iter().collect();
     let Ok(secret) = settings.url_secret() else {
         return Default::default();
@@ -38,16 +35,22 @@ pub(crate) fn harness_tools(
 
 /// The tools an agent's harness is handed under a name of their own,
 /// each as `(handed, tool)`: a team's memory by the team's name, a screen,
-/// a namespace and Link MCP by theirs (`browser`, not
+/// Notepad, a namespace and Link MCP by theirs (`browser`, not
 /// `browser-<key>`), so the model calls `browser__open` whatever the
 /// agent's key. The sandbox's tool keeps its per-agent name, which keeps
 /// two agents' tools apart on one machine.
 pub(super) fn handed_names(settings: &Settings) -> Vec<(String, String)> {
-    team_tools(settings)
+    team_tools(settings, &link_agent::sandbox_file::of(&settings.name))
         .into_iter()
         .chain(screens::handed(settings))
+        .chain(crate::notepad::handed(settings))
         .chain(crate::namespaces::handed(settings))
-        .chain(crate::mcp_tool::handed(settings))
+        .chain(
+            settings
+                .spec()
+                .ok()
+                .and_then(|spec| crate::mcp_tool::handed(settings, &spec)),
+        )
         .collect()
 }
 

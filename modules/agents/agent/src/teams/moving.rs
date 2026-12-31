@@ -1,5 +1,9 @@
 //! Team moves compose ordinary agent streams; every member is paused
 //! before any switch is sent and the team is activated only when whole.
+mod unfinished;
+
+pub(crate) use unfinished::{finishing, holds, recover_member, saved, switching, unfinished};
+
 use anyhow::ensure;
 use link_agent::{
     cli, hosted, moved,
@@ -20,6 +24,9 @@ use std::{
     path::Path,
 };
 
+use crate::moving::journal::Step;
+use unfinished::Finish;
+
 /// Where a team moves: a cloud account that hosts teams, or here.
 fn to(args: &cli::TeamMoveArgs) -> anyhow::Result<String> {
     let slots = cli::slots(&args.on, &args.cloud, &args.zone, args.here, &args.place);
@@ -37,21 +44,12 @@ pub(super) fn run(out: &mut Out, args: cli::TeamMoveArgs) -> Result<Done, Report
     let target = slots.target().map_err(anyhow::Error::from)?;
     // A move of the team that ended without a word, to or from a box,
     // finished or taken back first, whichever way it was going.
-    if crate::moving::teams::recover_named(out, &args.team)? {
-        return Err(Report::error(link_format::sentence!(
-            "An earlier move of {} ended before it finished, and is finished or taken back now.",
-            link_format::Name::new("team", &args.team)
-        ))
-        .next(
-            link_format::cmd!(
-                "lnk agent team move {} {}",
-                link_format::Name::new("team", &args.team),
-                link_format::Foreign::new(
-                    &target.as_ref().map(ToString::to_string).unwrap_or_default()
-                )
-            ),
-            "move it again",
-        ));
+    if crate::moving::teams::recover_named(out, &args.team, crate::moving::journal::Ending::Move)? {
+        let team = link_format::Name::new("team", &args.team);
+        return Err(crate::moving::teams::ended_now(&team, target.as_ref()));
+    }
+    if let Some(said) = unfinished::recover_named(out, &args.team, target.as_ref())? {
+        return Ok(Done::success(Sentence::adopt(&said)));
     }
     // A team on one of your boxes comes back from it; one kept here goes
     // to a box where the cloud named hosts no teams.
@@ -84,9 +82,6 @@ pub(super) fn run(out: &mut Out, args: cli::TeamMoveArgs) -> Result<Done, Report
         return crate::moving::teams::to_box(out, &args.team, to, args.no_start, args.yes);
     }
     let to = to(&args)?;
-    if let Some(said) = resume_finish(out, &args)? {
-        return Ok(Done::success(Sentence::adopt(&said)));
-    }
     if to == "here" {
         // A team kept here is here already: never asked of the clouds,
         // which hold none of that name.
@@ -155,16 +150,29 @@ fn send(out: &mut Out, args: cli::TeamMoveArgs) -> anyhow::Result<String> {
             Ok(settings)
         })
         .collect::<anyhow::Result<_>>()?;
+    // One move of the team, and of each member, at a time.
+    let _team = crate::lossy(crate::moving::teams::team_lock(&team.id, &team.name))?;
+    let _members = crate::moving::teams::lock_all(
+        agents
+            .iter()
+            .map(|agent| (agent.agent_id().unwrap_or_default(), &*agent.name)),
+    )?;
+    for agent in &agents {
+        crate::lossy(crate::migrate::before_move(out, &agent.name))?;
+    }
     let file = std::fs::read_to_string(settings::team_path(&args.team))?;
+    // Each member with its settings files, so the cloud decides whether
+    // it runs every member before any copy starts.
     let hosted_agents = agents
         .iter()
-        .map(|a| cloud::HostedAgent {
-            id: a.agent_id().map(str::to_string).unwrap_or_default(),
-            name: a.name.clone(),
-            owner: a.owner.clone(),
-            state: None,
+        .map(|a| {
+            Ok(link_agent_place::teams::TeamMemberIn {
+                id: a.agent_id().map(str::to_string).unwrap_or_default(),
+                name: a.name.clone(),
+                settings: settings_files(&a.name)?,
+            })
         })
-        .collect();
+        .collect::<anyhow::Result<_>>()?;
     let group = super::remote::call(
         &account,
         Action::BeginIn(link_agent_place::teams::TeamActionBeginIn {
@@ -176,20 +184,30 @@ fn send(out: &mut Out, args: cli::TeamMoveArgs) -> anyhow::Result<String> {
     .movement
     .within("the cloud named no team move")?;
     let mut have = moving::Have::new();
-    let mut paused = Vec::new();
-    let mut committed = false;
+    let moved = format!("Moved team {} to {}.", team.name, account.name);
+    let mut finish = Finish {
+        account: account.name.clone(),
+        group: group.clone(),
+        incoming: true,
+        no_start: false,
+        step: Step::Paused,
+    };
+    // Whether the move is noted here, as it is before any member pauses.
+    let mut noted = false;
     let done = (|| {
         check(&group)?;
         ensure!(group.file == file, "the cloud returned another team's file");
+        let mut attachments_left = 0;
         for phase in [Phase::Copy, Phase::Switch] {
             if phase == Phase::Switch {
                 ensure!(
                     std::fs::read_to_string(settings::team_path(&args.team))? == file,
                     "the team changed during its move: try again"
                 );
+                finish.save()?;
+                noted = true;
                 for agent in &agents {
-                    crate::moving::sending::pause(agent)?;
-                    paused.push(agent);
+                    crate::moving::sending::pause(out, agent)?;
                 }
             }
             let mut archive = moving::temporary_file()?;
@@ -294,26 +312,47 @@ fn send(out: &mut Out, args: cli::TeamMoveArgs) -> anyhow::Result<String> {
                     reply.answers == Some(true),
                     "the cloud didn't confirm the team's switch"
                 );
-                committed = true;
+                attachments_left = reply.attachments_left.unwrap_or(0);
+                finish.step = Step::Switched;
+                finish.save()?;
             }
         }
-        let finish = Finish {
-            account: account.name.clone(),
-            group: group.clone(),
-            incoming: true,
-        };
-        finish.save()?;
-        finish.complete(out)?;
-        Ok(format!("Moved team {} to {}.", team.name, account.name))
+        // Every member answers there: each copy here goes.
+        finish.settle(out)?;
+        crate::moving::said::attachments_left(
+            out,
+            attachments_left,
+            &link_format::Name::new("team", &args.team),
+            crate::moving::said::messages_alone(&crate::moving::hosted_place(&account.name)),
+        );
+        for agent in &agents {
+            crate::moving::said::connections_left(
+                out,
+                &agent.name,
+                &crate::moving::hosted_place(&account.name),
+                agent.connections.keys(),
+            );
+        }
+        Ok(moved.clone())
     })();
-    if done.is_err() && !committed {
-        let abort = hosted::call(&account, "agent-abort", |r| {
-            r.r#move = Some(group.id.clone())
-        });
-        // Resume only after the cloud confirms it has no active copy.
-        abort.within("the cloud couldn't abort the team move; members remain paused")?;
-        for agent in paused {
-            crate::moving::sending::resume(out, agent);
+    if done.is_err() && !noted {
+        // Nothing paused here, so why it failed is what's said first.
+        if let Err(err) = hosted::undo(&account, &group.id) {
+            out.block(
+                Report::warning(link_format::sentence!(
+                    "The cloud didn't say the move is over. Every member answers here."
+                ))
+                .why(Sentence::adopt(&format!("{err:#}"))),
+            );
+        }
+    } else if done.is_err() && finish.step == Step::Paused {
+        // Resumed only once the cloud says it has no active copy; taken
+        // there, its answer lost, it's finished as one that was heard.
+        match finish.settle(out) {
+            Ok(true) => return Ok(moved),
+            Ok(false) => {}
+            Err(err) if finish.step == Step::Switched => return Err(err),
+            Err(err) => finish.held(out, &team.name, err),
         }
     }
     done
@@ -377,14 +416,17 @@ fn check(group: &Movement) -> anyhow::Result<()> {
 }
 
 fn fetch_here(out: &mut Out, args: cli::TeamMoveArgs) -> anyhow::Result<String> {
-    let (account, listed) = super::remote::find(&args.team)?;
+    let (account, listed) = super::remote::find_moving(&args.team)?;
     ensure!(
         !settings::team_path(&listed.name).exists(),
         "a team of this name is here already"
     );
+    let _team = crate::lossy(crate::moving::teams::team_lock(&listed.id, &listed.name))?;
     let group = super::remote::call(
         &account,
-        Action::BeginOut(link_agent_place::teams::TeamActionBeginOut { team: listed.id }),
+        Action::BeginOut(link_agent_place::teams::TeamActionBeginOut {
+            team: listed.id.clone(),
+        }),
     )?
     .movement
     .within("the cloud named no move")?;
@@ -393,10 +435,24 @@ fn fetch_here(out: &mut Out, args: cli::TeamMoveArgs) -> anyhow::Result<String> 
         .join(&group.id);
     let recipient = link_secretive::Recipient::new();
     let mut have = moving::Have::new();
-    let mut arrived = Vec::new();
-    let mut committed = false;
+    let mut finish = Finish {
+        account: account.name.clone(),
+        group: group.clone(),
+        incoming: false,
+        no_start: args.no_start,
+        step: Step::Paused,
+    };
+    // Whether the move is noted here, as it is before the account pauses
+    // the team.
+    let mut noted = false;
+    let mut _members = None;
     let result = (|| {
         check(&group)?;
+        let team = link_agent_spec::parse_team(&group.file)?;
+        ensure!(
+            team.id == listed.id && team.name == listed.name,
+            "the cloud answered with another team than the one asked for"
+        );
         for member in &group.members {
             ensure!(
                 !Settings::path_of(&member.name).exists(),
@@ -404,14 +460,24 @@ fn fetch_here(out: &mut Out, args: cli::TeamMoveArgs) -> anyhow::Result<String> 
                 member.name
             );
         }
-        link_files::create_private_dir(&root)?;
+        _members = Some(crate::moving::teams::lock_all(
+            group.members.iter().map(|m| (&*m.id, &*m.name)),
+        )?);
+        let _copying = unfinished::copying(&group.id)?;
         for phase in [Phase::Copy, Phase::Switch] {
             let mut req = request(&account, &group, phase);
             req.seal_to = Some(recipient.seal_to().clone());
             req.have = have.clone();
+            if phase == Phase::Switch {
+                finish.save()?;
+                noted = true;
+            }
             let mut child = cloud::spawn(&account.kind, "agent-send", &req)?;
             drop(child.stdin.take());
-            let _ = std::fs::remove_dir_all(root.join("files/members"));
+            link_format::aside_unless_missing(
+                AsRef::<std::path::Path>::as_ref(&root.join("files/members")),
+                std::fs::remove_dir_all(root.join("files/members")),
+            );
             moving::unpack(
                 child.stdout.take().within("no stream from cloud")?,
                 |manifest, head| {
@@ -457,21 +523,33 @@ fn fetch_here(out: &mut Out, args: cli::TeamMoveArgs) -> anyhow::Result<String> 
             }
             // The team here first, its shared folder in place: each member
             // arriving derives its grant of the folder from the team's file.
-            let mut table: toml::Table = toml::from_str(&group.file)?;
-            let team = link_agent_spec::parse_team(&group.file)?;
+            // Asked again, as the copy took a while.
+            ensure!(
+                !settings::team_path(&team.name).exists(),
+                "a team of this name is here already"
+            );
+            let names = group
+                .members
+                .iter()
+                .map(|member| (member.id.clone(), member.name.clone()))
+                .collect();
+            let known = link_agent::transfer::Known::load(&team.id)?.and_then(|known| known.team);
+            let (settled, notes) =
+                link_agent::transfer::settle_team(&group.file, known.as_deref(), &names)?;
+            for note in notes {
+                out.block(link_format::Note(link_format::Sentence::adopt(&note)));
+            }
+            let mut table: toml::Table = toml::from_str(&settled)?;
             // Its ID taken in its ledger here, refused once retired.
             settings::ids::TEAMS.arrive(&team.name, &team.id)?;
+            // A folder left under its name is an earlier team's.
+            super::put_aside(&team.name)?;
             let shared = settings::team_dir(&team.name).join("shared");
             if team.shared.is_some() {
                 link_files::create_private_dir(&settings::team_dir(&team.name))?;
-                if shared.exists() {
-                    let backup =
-                        settings::team_dir(&team.name).join(format!("before-{}", group.id));
-                    std::fs::rename(&shared, backup)?;
-                }
                 let source = root.join("files/shared");
                 if source.exists() {
-                    std::fs::rename(source, &shared)?;
+                    super::aside::place(&source, &shared)?;
                 } else {
                     std::fs::create_dir_all(&shared)?;
                 }
@@ -501,39 +579,30 @@ fn fetch_here(out: &mut Out, args: cli::TeamMoveArgs) -> anyhow::Result<String> 
                     agent.agent_id() == Some(&member.id) && agent.name == member.name,
                     "a member stream names another agent"
                 );
-                arrived.push(agent);
             }
-            let finish = Finish {
-                account: account.name.clone(),
-                group: group.clone(),
-                incoming: false,
-            };
+            finish.step = Step::Switched;
             finish.save()?;
-            committed = true;
-            finish.complete(out)?;
-        }
-        if root.exists() {
-            std::fs::remove_dir_all(&root)?;
+            finish.settle(out)?;
         }
         Ok(format!("Moved team {} here.", listed.name))
     })();
-    if result.is_err() && !committed {
-        for agent in &arrived {
-            let _ = crate::moving::sending::pause(agent);
-            let _ = crate::moving::sending::left(
-                out,
-                agent,
-                Some(moved::Place {
-                    name: account.name.clone(),
-                    cloud: true,
-                    ..Default::default()
-                }),
+    if result.is_err() && !noted {
+        // The team never paused there, and nothing of it came here.
+        link_format::aside_unless_missing(&root, std::fs::remove_dir_all(&root));
+        // Said beside why the move failed, never in its place.
+        if let Err(err) = hosted::undo(&account, &group.id) {
+            out.block(
+                Report::warning(link_format::sentence!(
+                    "The cloud didn't say the move is over. The team answers there."
+                ))
+                .why(Sentence::adopt(&format!("{err:#}"))),
             );
         }
-        let _ = std::fs::remove_file(settings::team_path(&listed.name));
-        hosted::call(&account, "agent-abort", |r| {
-            r.r#move = Some(group.id.clone())
-        })?;
+    } else if result.is_err() && finish.step == Step::Paused {
+        // What came here goes only once the cloud says it has the team.
+        if let Err(err) = finish.settle(out) {
+            finish.held(out, &listed.name, err);
+        }
     }
     result
 }
@@ -559,173 +628,23 @@ fn member_stream(root: &Path, id: &str) -> anyhow::Result<std::fs::File> {
     Ok(file)
 }
 
-/// A confirmed destination is kept until the source's cleanup is
-/// acknowledged. Repeating the command finishes it without a second copy.
-#[derive(serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Finish {
-    account: String,
-    group: Movement,
-    incoming: bool,
-}
-
-link_files::specification!(Finish, include_str!("finish.schema.toml"));
-
-/// Each team move's finish, which an upgrade converts.
-pub(crate) fn saved() -> link_files::upgrade::Saved {
-    link_files::upgrade::Saved::of::<Finish>()
-}
-impl Finish {
-    fn root(&self) -> std::path::PathBuf {
-        link_files::layout::Hidden::TeamMoving
-            .path()
-            .join(&self.group.id)
-    }
-    fn save(&self) -> anyhow::Result<()> {
-        check(&self.group)?;
-        link_files::create_private_dir(&self.root())?;
-        link_files::write_private(
-            &self.root().join("finish.json"),
-            &link_files::saved::print_json(self)?,
-        )?;
-        Ok(())
-    }
-    fn complete(&self, out: &mut Out) -> anyhow::Result<()> {
-        check(&self.group)?;
-        let team = link_agent_spec::parse_team(&self.group.file)?;
-        if self.incoming {
-            for member in &self.group.members {
-                if Settings::path_of(&member.name).exists() {
-                    let agent = Settings::load(&member.name)?;
-                    ensure!(
-                        agent.agent_id() == Some(&member.id),
-                        "another agent has this name here"
-                    );
-                    crate::moving::sending::left(
-                        out,
-                        &agent,
-                        Some(moved::Place {
-                            name: self.account.clone(),
-                            cloud: true,
-                            ..Default::default()
-                        }),
-                    )?;
-                }
+/// The settings files agent `name`'s Safe holds of those that decide
+/// whether a cloud runs it (`settings.toml`, `agent.toml`,
+/// `sandbox.toml`), each by name, as text.
+fn settings_files(name: &str) -> anyhow::Result<std::collections::BTreeMap<String, String>> {
+    let folder = settings::configuration_of(name);
+    let mut files = std::collections::BTreeMap::new();
+    for file in ["settings.toml", settings::SETTINGS_FILE, "sandbox.toml"] {
+        let path = folder.join(file);
+        match std::fs::read_to_string(&path) {
+            Ok(text) => {
+                files.insert(file.to_string(), text);
             }
-            let path = settings::team_path(&team.name);
-            if path.exists() {
-                ensure!(
-                    settings::team(&team.name)?.id == team.id,
-                    "another team has this name here"
-                );
-                std::fs::remove_file(path)?;
-            }
-        } else {
-            let account =
-                cloud::account(&self.account).within("the move's cloud account is missing")?;
-            ensure!(
-                settings::team(&team.name)?.id == team.id,
-                "another team has this name here"
-            );
-            for member in &self.group.members {
-                let agent = Settings::load(&member.name)?;
-                ensure!(
-                    agent.agent_id() == Some(&member.id),
-                    "another agent has this name here"
-                );
-                crate::moving::receiving::settle_and_start(
-                    out,
-                    &member.name,
-                    &account.name,
-                    &None,
-                )?;
-            }
-            let reply = hosted::call(&account, "agent-left", |r| {
-                r.r#move = Some(self.group.id.clone())
-            })?;
-            for member in &self.group.members {
-                if let Some(messages) = reply.team_held.get(&member.id) {
-                    crate::moving::delivering::deliver_at(out, &None, &member.name, messages);
-                }
-                moved::models::release(&member.id)?;
-            }
-        }
-        std::fs::remove_dir_all(self.root())?;
-        Ok(())
-    }
-}
-/// Whether agent `name` is a member of a team move that switched and is
-/// finishing on this machine: leaving it, or landing on it and not yet
-/// answering. Until the move is done nothing here answers for it, so a
-/// message waits for the move rather than reaching a half-gone agent or
-/// a harness still starting.
-pub(crate) fn finishing(name: &str) -> anyhow::Result<bool> {
-    finishing_in(&link_files::layout::Hidden::TeamMoving.path(), name)
-}
-
-/// [`finishing`], of the team moves in `root`.
-fn finishing_in(root: &Path, name: &str) -> anyhow::Result<bool> {
-    let folders = match std::fs::read_dir(root) {
-        Ok(folders) => folders,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(e) => return Err(e.into()),
-    };
-    for folder in folders {
-        // The move's own cleanup removes its folder as it ends.
-        let finish = match std::fs::read(folder?.path().join("finish.json")) {
-            Ok(finish) => finish,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(e.into()),
-        };
-        let finish: Finish = link_files::saved::parse_json(&finish)?;
-        if finish.group.members.iter().any(|m| m.name == name) {
-            return Ok(true);
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err).within(format!("reading {}", path.display())),
         }
     }
-    Ok(false)
-}
-
-fn resume_finish(out: &mut Out, args: &cli::TeamMoveArgs) -> anyhow::Result<Option<String>> {
-    let root = link_files::layout::Hidden::TeamMoving.path();
-    let folders = match std::fs::read_dir(root) {
-        Ok(folders) => folders,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e.into()),
-    };
-    let (name, account) = args
-        .team
-        .rsplit_once('@')
-        .map_or((args.team.as_str(), None), |(n, a)| (n, Some(a)));
-    for folder in folders {
-        let folder = folder?;
-        if !folder.file_type()?.is_dir() {
-            continue;
-        }
-        let path = folder.path().join("finish.json");
-        if !path.exists() {
-            continue;
-        }
-        let finish: Finish = link_files::saved::parse_json(&std::fs::read(path)?)?;
-        check(&finish.group)?;
-        let team = link_agent_spec::parse_team(&finish.group.file)?;
-        if (name == team.name || name == team.id)
-            && account.is_none_or(|a| a == finish.account)
-            && ((finish.incoming && to(args)? == finish.account)
-                || (!finish.incoming && to(args)? == "here"))
-        {
-            finish.complete(out)?;
-            return Ok(Some(format!(
-                "Finished moving team {} {}.",
-                team.name,
-                if finish.incoming {
-                    "to its cloud"
-                } else {
-                    "here"
-                }
-            )));
-        }
-    }
-    Ok(None)
+    Ok(files)
 }
 
 #[cfg(test)]
@@ -752,39 +671,5 @@ mod tests {
         for next in &report.next.0 {
             assert!(link_format::nexts::declares(&fail, &next.command, &typed));
         }
-    }
-
-    /// A member of a switched team move is finishing until the move's
-    /// folder goes; a move not yet switched, with no finish of its own,
-    /// and an agent of no move aren't.
-    #[test]
-    fn a_switched_moves_members_are_finishing_until_its_folder_goes() {
-        let fixture = link_test_kit::TempDir::new("team-finishing");
-        let root = fixture.canonicalize().unwrap();
-        assert!(!finishing_in(&root.join("absent"), "scout").unwrap());
-        std::fs::create_dir_all(root.join("copying")).unwrap();
-        assert!(!finishing_in(&root, "scout").unwrap());
-        let finish: Finish = serde_json::from_value(serde_json::json!({
-            "account": "link",
-            "incoming": false,
-            "group": {
-                "id": "switched",
-                "file": "",
-                "folder": "",
-                "members": [{"id": "a1b2c3d4e5f6", "name": "scout", "movement": "scout-move"}],
-            },
-        }))
-        .unwrap();
-        let switched = root.join("switched");
-        std::fs::create_dir_all(&switched).unwrap();
-        std::fs::write(
-            switched.join("finish.json"),
-            link_files::saved::print_json(&finish).unwrap(),
-        )
-        .unwrap();
-        assert!(finishing_in(&root, "scout").unwrap());
-        assert!(!finishing_in(&root, "writer").unwrap());
-        std::fs::remove_dir_all(&switched).unwrap();
-        assert!(!finishing_in(&root, "scout").unwrap());
     }
 }

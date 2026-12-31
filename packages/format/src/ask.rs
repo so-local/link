@@ -8,8 +8,9 @@ use std::time::{Duration, Instant};
 
 use link_secretive::Secret;
 
+use crate::constants::QUESTION_LOOK;
 use crate::render::{self, Ctx};
-use crate::{Exit, Out, Phrase, Prose, Report, Sentence, Value, look};
+use crate::{Exit, Out, Phrase, Prose, Report, Sentence, Value, Verbatim, look};
 
 /// What a question asks, and how its answer is checked.
 #[derive(Clone, Debug)]
@@ -30,12 +31,20 @@ pub enum Asking {
 pub struct Question<A> {
     prompt: Sentence,
     why: Option<Prose>,
+    /// What it's about, each line as it is, above the prompt.
+    about: Option<Verbatim>,
     asking: Asking,
     flag: Option<&'static str>,
+    /// Column names over a choice's options, as its rows align them.
+    header: Option<String>,
+    /// A line under a choice's options, before the prompt to pick.
+    footer: Option<String>,
     variable: Option<&'static str>,
     /// `--yes` given: a yes or no is answered yes without asking.
     yes: bool,
     unasked: Option<Sentence>,
+    /// Enter alone answers with nothing, and what the prompt calls it.
+    blank: Option<&'static str>,
     _answer: PhantomData<A>,
 }
 
@@ -44,11 +53,15 @@ impl<A> Question<A> {
         Question {
             prompt,
             why: None,
+            about: None,
             asking,
             flag: None,
+            header: None,
+            footer: None,
             variable: None,
             yes: false,
             unasked: None,
+            blank: None,
             _answer: PhantomData,
         }
     }
@@ -59,9 +72,28 @@ impl<A> Question<A> {
         self
     }
 
+    /// What it's about, shown above it as it's written.
+    pub fn about(mut self, about: Verbatim) -> Self {
+        self.about = Some(about);
+        self
+    }
+
     /// The flag that answers it on the command line: `--model`.
     pub fn flag(mut self, flag: &'static str) -> Self {
         self.flag = Some(flag);
+        self
+    }
+
+    /// Names over a choice's options, which the caller has set in columns:
+    /// the line starts where an option's words do.
+    pub fn header(mut self, header: impl Into<String>) -> Self {
+        self.header = Some(header.into());
+        self
+    }
+
+    /// A line under a choice's options, such as where its figures are from.
+    pub fn footer(mut self, footer: impl Into<String>) -> Self {
+        self.footer = Some(footer.into());
         self
     }
 
@@ -90,11 +122,26 @@ impl Question<String> {
         self.asking = Asking::Text(Some(crate::clean(&answer.into())));
         self
     }
+
+    /// Enter alone answers with nothing, `meaning` in the prompt:
+    /// `[Enter for none]`.
+    pub fn blank(mut self, meaning: &'static str) -> Self {
+        self.asking = Asking::Text(Some(String::new()));
+        self.blank = Some(meaning);
+        self
+    }
 }
 
 impl Question<Secret<String>> {
     pub fn hidden(prompt: Sentence) -> Self {
         Question::new(prompt, Asking::Hidden)
+    }
+
+    /// Enter alone answers with an empty secret, `meaning` in the prompt:
+    /// `[Enter for none]`.
+    pub fn blank(mut self, meaning: &'static str) -> Self {
+        self.blank = Some(meaning);
+        self
     }
 }
 
@@ -229,7 +276,10 @@ pub(crate) fn ask<A: Answer>(out: &mut Out, q: Question<A>) -> Result<A, Report>
                     out.say("\n");
                     return taken_unasked(out, &q);
                 }
-                Some(answer) => match answer.and_then(A::secret) {
+                Some(answer) => match answer
+                    .or_else(|| q.blank.map(|_| Secret::new(String::new())))
+                    .and_then(A::secret)
+                {
                     Some(a) => return Ok(a),
                     None => out.say(&format!("{}Type an answer: ", look::MARGIN)),
                 },
@@ -260,17 +310,31 @@ fn taken_unasked<A: Answer>(out: &mut Out, q: &Question<A>) -> Result<A, Report>
     }
 }
 
+impl<A> Question<A> {
+    /// The question as a terminal with no styles shows it.
+    pub fn plain(&self) -> String {
+        shown(self, &Ctx::plain())
+    }
+}
+
 impl<A: Answer> Question<A> {
     /// Asked on `terminal`, from any thread, while a command runs: `None`
     /// when no answer comes within `wait`, which refuses it. This process
     /// is in front of the terminal while it asks, even when a child of
     /// its own was.
+    ///
+    /// The question may be over before anyone answers here: `ended`, looked
+    /// at every [`QUESTION_LOOK`], then says how, and the prompt ends with
+    /// that. Whoever answers is told what `came_of` their answer, never
+    /// that it counts before it does.
     pub fn ask_on_terminal(
         self,
         terminal: &mut crate::streams::Terminal,
         wait: Duration,
+        ended: impl Fn() -> Option<Sentence>,
+        came_of: impl FnOnce(&A) -> Sentence,
     ) -> std::io::Result<Option<A>> {
-        terminal.in_front(|tty| self.ask_on(tty, wait))
+        terminal.in_front(|tty| self.ask_on(tty, wait, ended, came_of))
     }
 
     /// [`Question::ask_on_terminal`], on `tty`: a test's stands in for it.
@@ -278,13 +342,31 @@ impl<A: Answer> Question<A> {
         self,
         tty: &mut (impl Read + Write + AsRawFd),
         wait: Duration,
+        ended: impl Fn() -> Option<Sentence>,
+        came_of: impl FnOnce(&A) -> Sentence,
     ) -> std::io::Result<Option<A>> {
+        // Over before it was its turn: there's nothing to ask.
+        if ended().is_some() {
+            return Ok(None);
+        }
         let ctx = Ctx::terminal(&look::Settings::from_env(), look::WIDTH);
         tty.write_all(format!("\n{}", shown(&self, &ctx)).as_bytes())?;
         tty.flush()?;
         let until = Instant::now() + wait;
         loop {
-            if !readable(tty, until.saturating_duration_since(Instant::now())) {
+            let left = until.saturating_duration_since(Instant::now());
+            if !readable(tty, left.min(QUESTION_LOOK)) {
+                if let Some(how) = ended() {
+                    // What's typed of its answer isn't the next question's.
+                    // SAFETY: only drops what was typed on a descriptor held
+                    // open here. One that's no terminal keeps none.
+                    unsafe { libc::tcflush(tty.as_raw_fd(), libc::TCIFLUSH) };
+                    tty.write_all(format!("\n{}{how}\n", look::MARGIN).as_bytes())?;
+                    return Ok(None);
+                }
+                if !left.is_zero() {
+                    continue;
+                }
                 tty.write_all(format!("\n{}No answer: refused.\n", look::MARGIN).as_bytes())?;
                 return Ok(None);
             }
@@ -294,15 +376,12 @@ impl<A: Answer> Question<A> {
                 return Ok(None);
             }
             let raw = String::from_utf8_lossy(&buf[..n]).trim_end().to_string();
-            if let Asking::Code(code) = &self.asking {
-                let said = match raw.trim().eq_ignore_ascii_case(code) {
-                    true => "Allowed once.",
-                    false => "Refused.",
-                };
-                tty.write_all(format!("{}{said}\n", look::MARGIN).as_bytes())?;
-            }
             match A::take(raw, &self.asking) {
-                Ok(a) => return Ok(Some(a)),
+                Ok(a) => {
+                    let said = came_of(&a);
+                    tty.write_all(format!("{}{said}\n", look::MARGIN).as_bytes())?;
+                    return Ok(Some(a));
+                }
                 Err(right) => tty.write_all(format!("Type {right}: ").as_bytes())?,
             }
         }
@@ -336,6 +415,9 @@ fn shown<A>(q: &Question<A>, ctx: &Ctx) -> String {
             );
         }
     }
+    if let Some(about) = &q.about {
+        out += &format!("{}\n", render::verbatim(about, ctx));
+    }
     out += look::MARGIN;
     let prompt = render::spans(q.prompt.spans(), ctx);
     let bold = match ctx.bold {
@@ -345,6 +427,15 @@ fn shown<A>(q: &Question<A>, ctx: &Ctx) -> String {
     match &q.asking {
         Asking::Choose(options, default) => {
             out += &format!("{bold}\n");
+            let digits = options.len().to_string().len();
+            if let Some(header) = &q.header {
+                out += &format!(
+                    "{}{}{}{header}\n",
+                    look::MARGIN,
+                    look::INDENT,
+                    " ".repeat(digits + 2)
+                );
+            }
             let wide = options
                 .iter()
                 .map(|(v, _)| render::value(v, ctx).chars().count())
@@ -353,13 +444,18 @@ fn shown<A>(q: &Question<A>, ctx: &Ctx) -> String {
             for (i, (v, why)) in options.iter().enumerate() {
                 let v = render::value(v, ctx);
                 let pad = " ".repeat(wide - v.chars().count() + 3);
+                let why = render::spans(why.spans(), ctx);
+                // An option with nothing said of it ends where its words do.
+                let pad = if why.is_empty() { String::new() } else { pad };
                 out += &format!(
-                    "{}{}{}  {v}{pad}{}\n",
+                    "{}{}{:>digits$}  {v}{pad}{why}\n",
                     look::MARGIN,
                     look::INDENT,
-                    i + 1,
-                    render::spans(why.spans(), ctx)
+                    i + 1
                 );
+            }
+            if let Some(footer) = &q.footer {
+                out += &format!("{}{footer}\n", look::MARGIN);
             }
             out += look::MARGIN;
             out += &match default {
@@ -375,6 +471,9 @@ fn shown<A>(q: &Question<A>, ctx: &Ctx) -> String {
                 look::MARGIN,
                 look::INDENT
             )
+        }
+        Asking::Text(_) | Asking::Hidden if q.blank.is_some() => {
+            out += &format!("{bold} [Enter for {}]: ", q.blank.unwrap_or_default())
         }
         Asking::Text(Some(default)) => out += &format!("{bold} [Enter for {default}]: "),
         Asking::Text(None) | Asking::Hidden => out += &format!("{bold} "),
@@ -427,10 +526,15 @@ fn read_line() -> std::io::Result<Option<String>> {
 /// [`Secret`]: `None` at the input's end, `Some(None)` for an empty line.
 fn read_secret() -> std::io::Result<Option<Option<Secret<String>>>> {
     let echo = |on: bool| {
-        let _ = link_secretive::process::command("stty")
+        let set = link_secretive::process::command("stty")
             .arg(if on { "echo" } else { "-echo" })
             .stdin(std::process::Stdio::inherit())
             .status();
+        match set {
+            Ok(status) if status.success() => {}
+            Ok(status) => crate::aside_failed("set the terminal's echo", &status),
+            Err(why) => crate::aside_failed("set the terminal's echo", &why),
+        }
     };
     echo(false);
     let mut stdin = std::io::stdin().lock();
@@ -535,14 +639,54 @@ mod tests {
         let (mut tty, mut person) = UnixStream::pair().unwrap();
         person.write_all(b"4f\n").unwrap();
         let q = Question::code(sentence!("Allow it?"), "4F");
-        let answer = std::thread::spawn(move || q.ask_on(&mut tty, Duration::from_secs(5)));
+        let wait = Duration::from_secs(5);
+        let counts = |yes: &bool| match yes {
+            true => sentence!("It counts."),
+            false => sentence!("It doesn't."),
+        };
+        let answer = std::thread::spawn(move || q.ask_on(&mut tty, wait, || None, counts));
         assert_eq!(answer.join().unwrap().unwrap(), Some(true));
         let mut said = vec![0; 512];
         let n = person.read(&mut said).unwrap();
-        assert!(String::from_utf8_lossy(&said[..n]).contains("Type 4F and Enter"));
+        let said = String::from_utf8_lossy(&said[..n]).into_owned();
+        assert!(said.contains("Type 4F and Enter"), "{said}");
+        assert!(said.ends_with("It counts.\n"), "{said}");
         let (mut tty, _person) = UnixStream::pair().unwrap();
         let q = Question::code(sentence!("Allow it?"), "4F");
-        assert_eq!(q.ask_on(&mut tty, Duration::ZERO).unwrap(), None);
+        let none = q.ask_on(&mut tty, Duration::ZERO, || None, counts);
+        assert_eq!(none.unwrap(), None);
+    }
+
+    /// A question that ends elsewhere ends its prompt, which says how. One
+    /// over before it's asked is never shown.
+    #[test]
+    fn a_question_that_ends_elsewhere_ends_its_prompt() {
+        use std::cell::Cell;
+        use std::os::unix::net::UnixStream;
+        let looks = Cell::new(0);
+        let over_after = |most: usize| {
+            looks.set(0);
+            let looks = &looks;
+            move || {
+                looks.set(looks.get() + 1);
+                (looks.get() > most).then(|| sentence!("It was answered elsewhere."))
+            }
+        };
+        let asked = |most: usize| {
+            let (mut tty, mut person) = UnixStream::pair().unwrap();
+            let q = Question::code(sentence!("Allow it?"), "4F");
+            let wait = Duration::from_secs(10);
+            let answer = q.ask_on(&mut tty, wait, over_after(most), |_| unreachable!());
+            assert_eq!(answer.unwrap(), None);
+            drop(tty);
+            let mut said = String::new();
+            person.read_to_string(&mut said).unwrap();
+            said
+        };
+        let said = asked(1);
+        assert!(said.contains("Type 4F and Enter"), "{said}");
+        assert!(said.ends_with("\nIt was answered elsewhere.\n"), "{said}");
+        assert_eq!(asked(0), "");
     }
 
     const HIDDEN_ANSWER: &str = "LNK_TEST_FORMAT_HIDDEN_ANSWER";
@@ -551,7 +695,7 @@ mod tests {
     fn a_hidden_answers_variable_is_read_as_a_secret() {
         // The variable is the child's own: no test in this process shares it.
         let home = link_test_kit::TempDir::new("hidden-answer");
-        let ran = link_test_kit::env::command(std::env::current_exe().unwrap(), &home)
+        let ran = link_test_kit::env::command(link_secretive::process::program().unwrap(), &home)
             .args([
                 "--exact",
                 "ask::tests::hidden_answer_entry",
@@ -630,5 +774,36 @@ mod tests {
             shown(&q, &Ctx::plain()),
             "Which model?\n  1  qwen3:8b   here, free\n  2  claude     hosted\nPick one, or Enter for 1: "
         );
+    }
+
+    #[test]
+    fn a_choice_with_columns_shows_its_header_and_ends_each_row_where_its_words_do() {
+        let q: Question<usize> = Question::choose(
+            sentence!("Which model would you like to use?"),
+            vec![
+                ("Gemini Helium  Google  $9".into(), "".into()),
+                ("Show every model   2 hidden".into(), "".into()),
+            ],
+        )
+        .header("model          maker   price/M")
+        .default(0);
+        let text = shown(&q, &Ctx::plain());
+        assert_eq!(
+            text,
+            "Which model would you like to use?\n     model          maker   price/M\n  1  Gemini Helium  Google  $9\n  2  Show every model   2 hidden\nPick one, or Enter for 1: "
+        );
+    }
+
+    #[test]
+    fn a_choice_of_ten_or_more_lines_its_numbers_up_under_the_header() {
+        let options: Vec<_> = (1..=10)
+            .map(|n| (format!("model {n}").into(), "".into()))
+            .collect();
+        let q: Question<usize> = Question::choose(sentence!("Which?"), options).header("model");
+        let text = shown(&q, &Ctx::plain());
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[1], "      model");
+        assert_eq!(lines[2], "   1  model 1");
+        assert_eq!(lines[11], "  10  model 10");
     }
 }

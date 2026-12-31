@@ -5,13 +5,29 @@ use super::*;
 
 /// What keeps an agent's conversations, as its callers call it: a driver
 /// run here ([`Driver`]), or one behind the store bridge ([`Bridged`]).
-/// Each call is one [`Request`]; the rest are those calls, typed.
+/// Each call is one [`Request`]; the rest are those calls, typed. A name
+/// it answers (a thread, a file's path) is held to what it may be, since
+/// a caller makes a path of it and a store's file may be one the agent
+/// writes.
 pub trait Store: Sync {
     /// Its name, for what it says: the driver's (`sqlite`).
     fn name(&self) -> &str;
 
     /// One call, its reply: an error when it says one.
     fn call(&self, request: &Request) -> anyhow::Result<Reply>;
+
+    /// The images and documents it keeps beside its conversations: none
+    /// for a place that keeps their events alone.
+    fn attachments(&self) -> Option<&dyn Attachments> {
+        None
+    }
+
+    /// The owner's chats' records, kept beside its conversations: none for
+    /// a place that keeps their events alone, which say all of one but its
+    /// title.
+    fn chat_records(&self) -> Option<&dyn ChatRecords> {
+        None
+    }
 
     /// [`Request::Append`].
     fn append(&self, agent: &Agent, thread: &str, event: &Value) -> anyhow::Result<Appended> {
@@ -62,7 +78,13 @@ pub trait Store: Sync {
         match self.call(&Request::Threads {
             agent: agent.clone(),
         })? {
-            Reply::Threads { threads } => Ok(threads),
+            Reply::Threads { threads } => {
+                for kept in &threads {
+                    check_thread(&kept.thread)
+                        .with_context(|| format!("{} answered", self.name()))?;
+                }
+                Ok(threads)
+            }
             other => unexpected(self.name(), &other),
         }
     }
@@ -299,6 +321,10 @@ pub trait Store: Sync {
                     "{} answered more than {FILES_MAX} paths",
                     self.name()
                 );
+                for path in &files {
+                    check_file_path(path, false)
+                        .with_context(|| format!("{} answered", self.name()))?;
+                }
                 Ok(files)
             }
             other => unexpected(self.name(), &other),
@@ -342,6 +368,128 @@ pub trait Store: Sync {
         }
     }
 
+    /// [`Request::FilesRead`], page after page: every file under
+    /// `folder` (`skills/`), its path, bytes and version, in order, in
+    /// one call a [`super::BATCH_MAX`] of them.
+    fn files_read(
+        &self,
+        agent: &Agent,
+        folder: &str,
+    ) -> anyhow::Result<Vec<(String, Vec<u8>, u64)>> {
+        use base64::Engine as _;
+        check_file_path(folder, true)?;
+        let prefix = match folder.ends_with('/') {
+            true => folder.to_string(),
+            false => format!("{folder}/"),
+        };
+        let mut files: Vec<(String, Vec<u8>, u64)> = Vec::new();
+        loop {
+            let after = files.last().map(|(path, _, _)| path.clone());
+            let (page, more) = match self.call(&Request::FilesRead {
+                agent: agent.clone(),
+                folder: folder.to_string(),
+                after: after.clone(),
+            })? {
+                Reply::Read { files, more } => (files, more),
+                other => return unexpected(self.name(), &other),
+            };
+            anyhow::ensure!(
+                !more || !page.is_empty(),
+                "{} answered no files and more to follow",
+                self.name()
+            );
+            for named in page {
+                check_file_path(&named.path, false)
+                    .with_context(|| format!("{} answered", self.name()))?;
+                // In order, past the last, under the folder, each within
+                // its size: an answer that isn't is refused.
+                anyhow::ensure!(
+                    named.path.starts_with(&prefix)
+                        && files.last().is_none_or(|(last, _, _)| named.path > *last),
+                    "{} answered {} out of order or outside {}",
+                    self.name(),
+                    link_format::clean(&named.path),
+                    link_format::clean(folder)
+                );
+                let data = base64::engine::general_purpose::STANDARD
+                    .decode(&named.data)
+                    .with_context(|| {
+                        format!("{} answered a file that isn't base64", self.name())
+                    })?;
+                anyhow::ensure!(
+                    data.len() as u64 <= file_max(&named.path),
+                    "{} answered a file larger than {} bytes",
+                    self.name(),
+                    file_max(&named.path)
+                );
+                files.push((named.path, data, named.version));
+            }
+            anyhow::ensure!(
+                files.len() <= FILES_MAX,
+                "{} answered more than {FILES_MAX} files",
+                self.name()
+            );
+            if !more {
+                return Ok(files);
+            }
+        }
+    }
+
+    /// [`Request::FilesWrite`]: each of `files` (its path, bytes, and the
+    /// version it's written over, 0 for none) written as
+    /// [`Store::file_write`] writes one, in as few calls as
+    /// [`super::BATCH_MAX`] allows, all of one collection: what each came
+    /// to, in order.
+    fn files_write(
+        &self,
+        agent: &Agent,
+        files: &[(String, Vec<u8>, u64)],
+    ) -> anyhow::Result<Vec<Written>> {
+        use base64::Engine as _;
+        let mut written = Vec::with_capacity(files.len());
+        let mut rest = files;
+        while !rest.is_empty() {
+            let mut bytes = 0u64;
+            let n = rest
+                .iter()
+                .take(FILES_MAX)
+                .take_while(|(_, data, _)| {
+                    bytes += data.len() as u64;
+                    bytes <= super::BATCH_MAX
+                })
+                .count()
+                .max(1);
+            let (batch, after) = rest.split_at(n);
+            rest = after;
+            let puts: Vec<super::Put> = batch
+                .iter()
+                .map(|(path, data, version)| super::Put {
+                    path: path.clone(),
+                    data: base64::engine::general_purpose::STANDARD.encode(data),
+                    version: *version,
+                })
+                .collect();
+            super::check_puts(&puts)?;
+            match self.call(&Request::FilesWrite {
+                agent: agent.clone(),
+                files: puts,
+            })? {
+                Reply::Versions { versions } => {
+                    anyhow::ensure!(
+                        versions.len() == batch.len(),
+                        "{} answered {} of {} files",
+                        self.name(),
+                        versions.len(),
+                        batch.len()
+                    );
+                    written.extend(versions.into_iter().map(Written::from));
+                }
+                other => return unexpected(self.name(), &other),
+            }
+        }
+        Ok(written)
+    }
+
     /// [`Request::FileAppend`]: the file's new version.
     fn file_append(&self, agent: &Agent, path: &str, data: &[u8]) -> anyhow::Result<u64> {
         use base64::Engine as _;
@@ -380,7 +528,8 @@ pub trait Store: Sync {
             agent: agent.clone(),
         })? {
             Reply::Narrowed { narrowed } => {
-                for tools in narrowed.values() {
+                for (thread, tools) in &narrowed {
+                    check_thread(thread).with_context(|| format!("{} answered", self.name()))?;
                     check_tools(tools).with_context(|| format!("{} answered", self.name()))?;
                 }
                 Ok(narrowed)
@@ -408,4 +557,34 @@ pub trait Store: Sync {
             other => unexpected(self.name(), &other),
         }
     }
+}
+
+/// The images and documents of a store's conversations, each a file by
+/// its name in its conversation's [`super::folder::PARTS`], which an
+/// event names.
+pub trait Attachments: Sync {
+    /// The names kept of conversation `thread`'s.
+    fn names(&self, thread: &str) -> anyhow::Result<Vec<String>>;
+
+    /// `name` of conversation `thread`: none when it isn't there, an
+    /// error for one larger than `max`, or that isn't a file.
+    fn read(&self, thread: &str, name: &str, max: u64) -> anyhow::Result<Option<Vec<u8>>>;
+
+    /// Keeps `bytes` as `name` of conversation `thread`, over one there.
+    fn write(&self, thread: &str, name: &str, bytes: &[u8]) -> anyhow::Result<()>;
+
+    /// Removes `name` of conversation `thread`.
+    fn remove(&self, thread: &str, name: &str) -> anyhow::Result<()>;
+}
+
+/// The owner's chats' records, each beside its conversation in the
+/// agent's folder ([`super::folder::CHAT`]), whichever store its events
+/// are in.
+pub trait ChatRecords: Sync {
+    /// Each chat's record, whether or not anything was said in it.
+    /// One that can't be read is said aside, and its events say it again.
+    fn all(&self) -> anyhow::Result<Vec<super::folder::ChatRecord>>;
+
+    /// Keeps `record` as its chat's, over one there.
+    fn keep(&self, record: &super::folder::ChatRecord) -> anyhow::Result<()>;
 }

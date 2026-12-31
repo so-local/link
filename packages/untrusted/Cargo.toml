@@ -13,6 +13,7 @@ owner = "packages/untrusted"
 
 [dependencies]
 link-id.workspace = true
+link-format.workspace = true
 serde.workspace = true
 toml.workspace = true
 

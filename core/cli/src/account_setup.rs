@@ -1,6 +1,6 @@
 //! Successful account sign-in activates only locally declared components.
 
-use link_core::modules::AccountLogin;
+use link_core::owner::AccountAnswer;
 use link_format::{Done, Out, Report};
 
 pub(super) async fn run(out: &mut Out) -> Result<Done, Report> {
@@ -20,9 +20,9 @@ pub(super) async fn run(out: &mut Out) -> Result<Done, Report> {
 
 fn selected<'a>(
     registry: &'a std::collections::BTreeMap<String, link_component::Resolved>,
-    login: &AccountLogin,
+    login: &AccountAnswer,
 ) -> Vec<&'a str> {
-    let Some(service) = login.account_service() else {
+    let Some(service) = login.service() else {
         return vec![];
     };
     registry
@@ -35,6 +35,7 @@ fn selected<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use link_core::owner::{AccountAnswerLoggedIn, AccountAnswerLoggedOut};
 
     #[test]
     fn signed_out_and_unrelated_logins_activate_nothing() {
@@ -42,25 +43,28 @@ mod tests {
         let component = registry.values_mut().next().unwrap();
         component.account_services = vec!["https://accounts.example".into()];
         let id = component.component.id.clone();
-        assert!(selected(&registry, &AccountLogin::default()).is_empty());
-        let mut login = AccountLogin {
-            username: Some("alice".into()),
-            owner: Some("acct-owner".into()),
-            accounts: Some("https://accounts.example".into()),
-            ..Default::default()
+        let out = AccountAnswer::LoggedOut(AccountAnswerLoggedOut {
+            account: "acme".into(),
+            login: "lnk example login".into(),
+        });
+        assert!(selected(&registry, &out).is_empty());
+        let login = |service: &str| {
+            AccountAnswer::LoggedIn(AccountAnswerLoggedIn {
+                owner: "acct-owner".into(),
+                service: service.into(),
+            })
         };
-        assert_eq!(selected(&registry, &login), [id]);
+        assert_eq!(
+            selected(&registry, &login("https://accounts.example")),
+            [id]
+        );
         for origin in [
             "https://another.example",
             "https://accounts.example.evil",
             "https://accounts.example/path",
             "http://accounts.example",
         ] {
-            login.accounts = Some(origin.into());
-            assert!(selected(&registry, &login).is_empty(), "{origin}");
+            assert!(selected(&registry, &login(origin)).is_empty(), "{origin}");
         }
-        login.accounts = Some("https://accounts.example".into());
-        login.owner = None;
-        assert!(selected(&registry, &login).is_empty());
     }
 }

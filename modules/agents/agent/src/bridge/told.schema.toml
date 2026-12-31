@@ -1,0 +1,10 @@
+schema = 1
+# That an agent's owner was told a schedule is held, beside its settings
+# where no harness reaches
+# (`~/.lnk/safe/agents/<agent>/schedules-held/<schedule>`): the schedule's
+# id and the revision it was told for.
+kind = "held schedule note"
+current = 1
+# State that lives inside the agent's held-schedule dir, never placed or
+# upgraded on its own: an old mark reads as absent and is written afresh.
+holds = "inside"

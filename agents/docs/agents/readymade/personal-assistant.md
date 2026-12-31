@@ -1,6 +1,6 @@
 # Personal Assistant
 
-Personal Assistant is a readymade agent, named `personal-assistant`, that learns about you, keeps your lists and reminders, and plans your day. Personal Assistant keeps what it learns in plain files, one for each part of your life, which you read and edit like any other.
+**Personal Assistant is a readymade agent that learns about you, keeps your lists and reminders, and plans your day.** The agent is named `personal-assistant`. Personal Assistant keeps what it learns in plain files, one for each part of your life, which you read and edit like any other.
 
 ## Who Personal Assistant Is For
 
@@ -30,9 +30,10 @@ lnk agent connect --agent personal-assistant signal
 
 Ask for a reminder in your own words, such as
 `Remind me to call Ana on Friday at six`. The agent confirms the time
-and your zone, then creates a schedule. Once it knows your zone, it
-offers a daily morning brief that plans your day from your routines,
-dates, reminders, and open to-dos.
+and your zone, creates a schedule, then checks the scheduler's fresh
+list before recording the reminder in `reminders.md`. Once it knows
+your zone, it offers a daily morning brief that plans your day from
+your routines, dates, reminders, and open to-dos.
 
 ## What Personal Assistant Keeps
 
@@ -58,8 +59,8 @@ files are readable text. Budgets, bills, and due dates are fine.
 
 ## What Personal Assistant Comes With
 
-Personal Assistant runs on Link Harness with `claude-haiku-5-5` on
-Anthropic, the current Haiku, which its settings name. Six skills cover
+Personal Assistant runs on Link Harness and recommends a low intelligence model.
+You choose its model service at the first start. Six skills cover
 the everyday work: `learn-about-you`, `recall`, `remind`, `plan-day`,
 `lists`, and an optional `weekly-review`.
 
@@ -69,8 +70,8 @@ The agent comes with file, scheduler, memory, web, and browser on.
 Scheduler creates reminders without asking first, since you and the
 agent are its only parties. Memory searches the notes in `memory/` and its
 conversations by words, and by meaning once you
-[install its embedding model](../../../../modules/agents/model/docs/agents/models/README.md#install)
-with [`lnk model install qwen3-embedding`](../../../../modules/agents/model/docs/agents/models/README.md#install). Web fetches pages and searches once a key is set. Run,
+[install its embedding model](../../../../modules/agents/model/docs/agents/models/README.md#run-a-model-on-your-computer)
+with [`lnk model install qwen3-embedding`](../../../../modules/agents/model/docs/agents/models/README.md#run-a-model-on-your-computer). Web fetches pages and searches once a key is set. Run,
 code, and Link MCP stay off: a personal agent needs none of the
 developer tools, so it runs no program. The agent reads the date and
 time from the head of each message Link Harness gives it.
@@ -97,7 +98,7 @@ A part of your life the Home doesn't have yet, such as `car.md`, is a
 new file, with a line in the Home's `README.md` saying what it holds. A
 habit you want every day, such as an evening wrap-up, is a schedule the
 agent creates when you ask, and
-[Make an Agent Worth Sharing](../../../../modules/agents/agent/docs/agents/share/worth-sharing.md) covers the
+[Prepare an Agent](../../../../modules/agents/agent/docs/agents/share/worth-sharing.md) covers the
 rest. Tell Personal Assistant what matters to you, then share the
 assistant you made.
 

@@ -1,0 +1,15 @@
+schema = 1
+kind = "upgrade memo"
+current = 2
+
+# State a harness writes in its own home, where its agent writes too.
+[[files]]
+location = "lnk.agent-data"
+path = "*/.mini/memo-*.toml"
+encoding = "toml"
+
+[[steps]]
+from = 1
+rename = { said = "text" }
+since = "0.0.2"
+until = "0.0.4"

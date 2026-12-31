@@ -16,3 +16,107 @@ connection = [
     "connection.connection.sift",
     "connection.connection.receive",
 ]
+
+# Where a cloud hosts the agent, Slack's own actions over the REST API:
+# connecting a workspace through the owner's own app, and what an agent's
+# assignment on a channel lets it do there. The host holding the app's
+# token serves them; this machine's `lnk agent connect` stays the connection protocol's above.
+
+[actions."slack.workspace.connect"]
+description = """
+Connect an agent a cloud hosts to a Slack workspace, through the owner's
+own app installed there, by the secret holding the app's bot token
+
+Makes the workspace and the owner's direct message with the app, gives the
+host that carries its messages the secret's sealed use, and assigns the agent to
+the direct message. It answers a single-use code: send it to the app in a
+direct message, and the app answers you alone.
+"""
+resource = "agent"
+surfaces = ["rest"]
+output = "connected"
+
+[actions."slack.workspace.connect".args]
+agent = { type = "string", format = "link-id", x-link-kind = "agent", description = "The agent, by its ID, agent:<id>", required = true }
+secret = { type = "string", format = "link-id", x-link-kind = "secret", description = "The secret holding the app's bot token (xoxb-…) and signing secret together, as a JSON object of bot_token and signing_secret, by its ID, secret:<id>", required = true }
+
+[actions."slack.app.get"]
+description = """
+The page that makes your agent's own Slack app: Slack's create-app page
+with Link's manifest filled in, its events pushed to the host
+
+Install the app it makes into your workspace, then connect the workspace
+with its bot token and signing secret, kept together in one secret.
+"""
+resource = "agent"
+surfaces = ["rest"]
+output = "app"
+
+[actions."slack.app.get".args]
+agent = { type = "string", format = "link-id", x-link-kind = "agent", description = "The agent, by its ID, agent:<id>", required = true }
+
+[actions."slack.workspace.disconnect"]
+description = """
+Disconnect a workspace from its agent: the agent's assignments on its
+channels and the host's use of the app's token end at once
+
+The Slack app stays yours: delete it at https://api.slack.com/apps.
+"""
+resource = "workspace"
+surfaces = ["rest"]
+output = "disconnected"
+
+[actions."slack.workspace.disconnect".args]
+workspace = { type = "string", format = "link-id", x-link-kind = "slack-workspace", description = "The workspace, by its ID, slack-workspace:<id>", required = true }
+
+[actions."slack.workspace.list"]
+description = """
+List each workspace you connected, the agent it reaches, and the channels the
+agent talks in, or only one agent's
+
+Only what your own assignments reach, never another account's.
+"""
+resource = "agent"
+surfaces = ["rest"]
+output = "workspaces"
+
+[actions."slack.workspace.list".args]
+agent = { type = "string", format = "link-id", x-link-kind = "agent", description = "Only this agent's workspaces, by its ID, agent:<id> [default: every agent's]" }
+
+# What an assignment on a channel lets an agent do there, checked by the
+# host on each message, never offered as a command.
+
+[actions."slack.message.list"]
+description = "Receive every message in a channel, or every direct message from its person"
+resource = "channel"
+surfaces = ["service"]
+
+[actions."slack.message.list".args]
+channel = { type = "string", format = "link-id", x-link-kind = "slack-channel", description = "The channel, by its ID, slack-channel:<id>", required = true }
+
+[actions."slack.mention.list"]
+description = "Receive only the messages in a channel that mention the agent, and reply in their threads"
+resource = "channel"
+surfaces = ["service"]
+
+[actions."slack.mention.list".args]
+channel = { type = "string", format = "link-id", x-link-kind = "slack-channel", description = "The channel, by its ID, slack-channel:<id>", required = true }
+
+[actions."slack.message.create"]
+description = "Post in a channel, or send its person a direct message"
+resource = "channel"
+surfaces = ["service"]
+
+[actions."slack.message.create".args]
+channel = { type = "string", format = "link-id", x-link-kind = "slack-channel", description = "The channel, by its ID, slack-channel:<id>", required = true }
+
+# The roles an agent is given on a channel.
+
+[roles.listener.slack.message]
+list = ["*"]
+
+[roles.responder.slack.mention]
+list = ["*"]
+
+[roles.speaker.slack.message]
+create = ["*"]

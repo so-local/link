@@ -5,9 +5,12 @@
 //
 // - The tabs, one row of pills that sticks to the top as you scroll. On
 //   a wide screen, pointing at a tab, or tabbing to it, drops down its
-//   pages, so any page a level down is one click from anywhere.
+//   pages, so any page a level down is one click from anywhere. A tab
+//   whose pages are tabs too (each titled "tab" in navigation.md) draws
+//   them in a second row under the first while it's lit, each dropping
+//   down its own pages, so a section of sections reads as one.
 // - The whole site's tree, beside every page on a wide screen, the home
-//   page's too, so it stays the same from tab to tab: the page you're on a dark pill, the sections above it in bold, the
+//   page's too, so it stays the same from tab to tab: the page you're on selected, the sections above it in bold, the
 //   other sections folded with their number of pages, and a section's
 //   reference pages (its specs, Decisions, Security) after a line. Under
 //   the page you're on, its headings, so the tree is also "On this page":
@@ -36,8 +39,9 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { Entry, Node } from "./docs";
-import { current as dark, frost, middle, pill, spread } from "./card";
+import { frost, highlightedInCard, middle, pill, pillSelected, selected, spread } from "./card";
 import { treeKey as kept } from "./tree";
+import { HeaderNavigation } from "./header-navigation";
 
 type Language = { lang: string; name: string; home: string };
 
@@ -102,7 +106,7 @@ function Menu({ tab, shown, done }: { tab: Node; shown: boolean; done: () => voi
             <Link
               href={page.href}
               onClick={done}
-              className="block rounded-full px-3 py-1.5 text-zinc-700 hover:bg-zinc-900/5 hover:text-zinc-900"
+              className="block rounded-3xl px-3 py-1.5 text-zinc-700 hover:bg-zinc-900/5 hover:text-zinc-900"
             >
               {page.label}
             </Link>
@@ -120,7 +124,7 @@ function HeadingLinks({ headings, reading, pick }: { headings: Entry[]; reading?
       {headings.map((heading) => (
         <li key={heading.href}>
           <a href={heading.href} onClick={() => pick(heading.href)} aria-current={heading.href === reading ? "location" : undefined}
-            className={`block rounded-full px-3 py-1.5 transition-colors duration-200 hover:bg-zinc-900/5 hover:text-zinc-900 ${heading.href === reading ? "bg-zinc-900/5 text-zinc-900" : "text-zinc-500"}`}>
+            className={`block rounded-3xl px-3 py-1.5 transition-colors duration-200 hover:bg-zinc-900/5 hover:text-zinc-900 ${heading.href === reading ? "bg-zinc-900/5 text-zinc-900" : "text-zinc-500"}`}>
             <span aria-hidden className="mr-1.5 text-zinc-400">#</span>
             {heading.label}
           </a>
@@ -161,7 +165,7 @@ function Branch({
       {nodes.map((node, i) => {
         const on = path[depth] === i;
         const line = node.ref && !nodes[i - 1]?.ref;
-        const row = "block min-w-0 flex-1 rounded-full px-3 py-1.5";
+        const row = "block min-w-0 flex-1 rounded-3xl px-3 py-1.5";
         const group = node.group && (
           <>
             <Separator />
@@ -179,7 +183,7 @@ function Branch({
                   href={node.href}
                   onClick={() => leave(false)}
                   aria-current={lit ? "page" : undefined}
-                  className={`${row} ${lit ? dark : "text-zinc-700 hover:bg-zinc-900/5 hover:text-zinc-900"}`}
+                  className={`${row} ${lit ? selected : `text-zinc-700 ${highlightedInCard}`}`}
                 >
                   {node.label}
                 </Link>
@@ -205,7 +209,7 @@ function Branch({
                   leave(true);
                 }}
                 aria-current={on && path.length === depth + 1 ? "page" : undefined}
-                className={`${row} ${on && path.length === depth + 1 ? dark : `hover:bg-zinc-900/5 hover:text-zinc-900 ${on ? "font-semibold text-zinc-900" : "text-zinc-700"}`}`}
+                className={`${row} ${on && path.length === depth + 1 ? selected : `${highlightedInCard} ${on ? "font-semibold text-zinc-900" : "text-zinc-700"}`}`}
               >
                 {node.label} <span className="font-normal text-zinc-400 tabular-nums">{count(node)}</span>
               </Link>
@@ -319,6 +323,7 @@ export default function Nav({
   // The heading you're reading: the last whose top has passed under the
   // tabs, or the last of all at the page's end. The tree lights it, so
   // it follows you down the page.
+  const tabs = useRef<HTMLElement>(null);
   const [reading, setReading] = useState<string>();
   useEffect(() => {
     const ids = headings.map((h) => h.href.slice(1));
@@ -326,9 +331,10 @@ export default function Nav({
     const look = () => {
       frame = 0;
       let found: string | undefined;
+      const under = (tabs.current?.getBoundingClientRect().bottom ?? 80) + 16;
       for (const id of ids) {
         const el = document.getElementById(id);
-        if (el && el.getBoundingClientRect().top <= 96) found = id;
+        if (el && el.getBoundingClientRect().top <= under) found = id;
       }
       const end = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2;
       if (end && ids.length) found = ids[ids.length - 1];
@@ -377,7 +383,7 @@ export default function Nav({
   };
   useEffect(() => () => clearTimeout(wait.current), []);
 
-  // On a narrow screen the tabs show the dark one, even one far along,
+  // On a narrow screen the tabs show the selected one, even one far along,
   // and stay where they are when it's already in view, so a tab you
   // scrolled to and picked never jumps away. Each page renders its own
   // tabs, so the row's place is carried across the change (rowLeft) and
@@ -386,7 +392,6 @@ export default function Nav({
   // loaded starts there. The tab's place is measured on screen: each tab
   // sits in a positioned item, so its offsetLeft is from that item, not
   // from the row.
-  const tabs = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
     const row = tabs.current;
     if (!row) return;
@@ -439,6 +444,33 @@ export default function Nav({
     if (top < box.scrollTop || top + lit.offsetHeight > box.scrollTop + box.clientHeight) box.scrollTo({ top: top - 8 });
   }, [barOpen, pathname]);
 
+  // A tab's pill, and the menu it drops down on a wide screen.
+  const pillOf = (t: Node, lit: boolean) => (
+    <li
+      key={t.href}
+      className="relative"
+      onPointerEnter={(e) => e.pointerType === "mouse" && show(t.href)}
+      onPointerLeave={(e) => e.pointerType === "mouse" && hide(400)}
+      onFocus={() => show(t.href)}
+      onBlur={(e) => !e.currentTarget.contains(e.relatedTarget) && hide(0)}
+      onKeyDown={(e) => e.key === "Escape" && hide(0)}
+    >
+      {t.href.startsWith("/") ? (
+        <Link href={t.href} aria-current={lit ? "page" : undefined} className={`block px-4 py-2 ${lit ? pillSelected : pill}`}>
+          {t.label}
+        </Link>
+      ) : (
+        <a href={t.href} target="_blank" rel="noopener" data-away className={`block px-4 py-2 ${pill}`}>
+          {t.label}<Away words={foldWords.away} />
+        </a>
+      )}
+      {t.children.length > 0 && <Menu tab={t} shown={menu === t.href} done={() => hide(0)} />}
+    </li>
+  );
+  // The lit tab's own tabs, drawn in a second row under the first.
+  const section = path.length ? tree[path[0]] : undefined;
+  const subtabs = section?.children.filter((n) => n.tab) ?? [];
+
   const current = languages.find((l) => l.lang === lang);
   const others = languages.filter((l) => l.lang !== lang);
   const branch = (shown: Entry[]) => (
@@ -458,6 +490,7 @@ export default function Nav({
   const tree_ = branch(headings);
   return (
     <>
+      <HeaderNavigation>
       <nav
         ref={tabs}
         aria-label={label}
@@ -487,35 +520,7 @@ export default function Nav({
               </button>
             </li>
           )}
-          {tree.map((t, i) => {
-            const lit = i === path[0];
-            return (
-              <li
-                key={t.href}
-                className="relative"
-                onPointerEnter={(e) => e.pointerType === "mouse" && show(t.href)}
-                onPointerLeave={(e) => e.pointerType === "mouse" && hide(400)}
-                onFocus={() => show(t.href)}
-                onBlur={(e) => !e.currentTarget.contains(e.relatedTarget) && hide(0)}
-                onKeyDown={(e) => e.key === "Escape" && hide(0)}
-              >
-                {t.href.startsWith("/") ? (
-                  <Link
-                    href={t.href}
-                    aria-current={lit ? "page" : undefined}
-                    className={`block px-4 py-2 ${lit ? dark : pill}`}
-                  >
-                    {t.label}
-                  </Link>
-                ) : (
-                  <a href={t.href} target="_blank" rel="noopener" data-away className={`block px-4 py-2 ${pill}`}>
-                    {t.label}<Away words={foldWords.away} />
-                  </a>
-                )}
-                {t.children.length > 0 && <Menu tab={t} shown={menu === t.href} done={() => hide(0)} />}
-              </li>
-            );
-          })}
+          {tree.map((t, i) => pillOf(t, i === path[0]))}
           {current && others.length > 0 && (
             <>
               <li>
@@ -539,7 +544,13 @@ export default function Nav({
             </>
           )}
         </ul>
+        {subtabs.length > 0 && (
+          <ul data-subtabs className="flex w-max gap-2 pb-2 text-sm lg:mx-auto">
+            {subtabs.map((t) => pillOf(t, section?.children.indexOf(t) === path[1]))}
+          </ul>
+        )}
       </nav>
+      </HeaderNavigation>
       {tree.length > 0 ? (
         <div
           className={`${spread} ${landing ? "lg:items-stretch" : "lg:items-start"}`}
@@ -565,7 +576,7 @@ export default function Nav({
           <nav
             ref={side}
             aria-label={foldWords.pages}
-            className={`${frost} sticky top-16 hidden max-h-[calc(100vh-5rem)] self-start overflow-y-auto p-2 text-sm ${folded ? "" : "lg:block"} lg:[html[data-tree=open]_&]:block lg:[html[data-tree=folded]_&]:hidden`}
+            className={`${frost} sticky top-[calc(var(--site-header-height,8rem)+1rem)] hidden max-h-[calc(100vh-var(--site-header-height,8rem)-2rem)] self-start overflow-y-auto p-2 text-sm ${folded ? "" : "lg:block"} lg:[html[data-tree=open]_&]:block lg:[html[data-tree=folded]_&]:hidden`}
           >
             {tree_}
           </nav>

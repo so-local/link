@@ -19,9 +19,24 @@ pub const PROXY_PORT: u16 = 40781;
 pub const PROXY_USER: &str = "lnk";
 
 /// A generated loopback proxy address whose port is assigned at startup,
-/// with the run's secret before it or not. Match the whole zero port,
-/// never a longer port written with zeros.
+/// with the run's secret before it or not, in each form [`proxy_env`]
+/// writes one: a URL (`http://127.0.0.1:0`) and Java's port property
+/// (`-Dhttps.proxyPort=0`). Match the whole zero port, never a longer
+/// port written with zeros.
 pub fn bound_port(value: &str, port: u16) -> String {
+    let filled = url_port(value, port);
+    filled
+        .split(' ')
+        .map(|word| match word.strip_suffix("=0") {
+            Some(property) if JVM_PORTS.contains(&property) => format!("{property}={port}"),
+            _ => word.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// [`bound_port`] for a URL's address.
+fn url_port(value: &str, port: u16) -> String {
     const FROM: &str = "127.0.0.1:0";
     let to = format!("127.0.0.1:{port}");
     let mut out = String::new();
@@ -42,16 +57,39 @@ pub fn bound_port(value: &str, port: u16) -> String {
     out
 }
 
+/// The variable every Java program reads its startup options from,
+/// whatever starts it: Gradle's daemon, Maven, `java` itself. Java reads
+/// no proxy variable, only its own properties.
+pub const JVM_OPTIONS: &str = "JAVA_TOOL_OPTIONS";
+
+/// Java's proxy port properties, as [`jvm_options`] writes them.
+const JVM_PORTS: [&str; 2] = ["-Dhttp.proxyPort", "-Dhttps.proxyPort"];
+
+/// [`JVM_OPTIONS`] for a proxy on `port` of this machine's loopback that
+/// takes no secret: its address, for HTTP and HTTPS, and the loopback
+/// reached directly, as `NO_PROXY` says.
+fn jvm_options(port: u16) -> String {
+    format!(
+        "-Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort={port} \
+         -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort={port} \
+         -Dhttp.nonProxyHosts=localhost|127.*|[::1]"
+    )
+}
+
 /// The environment that points a program at its proxy, with the run's
 /// `secret` in its address where the proxy takes none without it. Python
-/// follows `HTTPS_PROXY`; Node needs `NODE_USE_ENV_PROXY` too.
+/// follows `HTTPS_PROXY`; Node needs `NODE_USE_ENV_PROXY` too; Java, and
+/// Gradle and Maven with it, [`JVM_OPTIONS`], given only where the proxy
+/// takes no secret (Linux's, in the sandbox's own network). Java takes a
+/// proxy's password from no property of its own, and prints
+/// `JAVA_TOOL_OPTIONS` on every start, so the secret is never put there.
 pub fn proxy_env(port: u16, secret: Option<&str>) -> BTreeMap<String, String> {
     let proxy = match secret {
         Some(secret) => format!("http://{PROXY_USER}:{secret}@127.0.0.1:{port}"),
         None => format!("http://127.0.0.1:{port}"),
     };
     let local = "localhost,127.0.0.1,::1".to_string();
-    BTreeMap::from([
+    let mut env = BTreeMap::from([
         ("HTTP_PROXY".into(), proxy.clone()),
         ("HTTPS_PROXY".into(), proxy.clone()),
         ("http_proxy".into(), proxy.clone()),
@@ -59,7 +97,11 @@ pub fn proxy_env(port: u16, secret: Option<&str>) -> BTreeMap<String, String> {
         ("NO_PROXY".into(), local.clone()),
         ("no_proxy".into(), local),
         ("NODE_USE_ENV_PROXY".into(), "1".into()),
-    ])
+    ]);
+    if secret.is_none() {
+        env.insert(JVM_OPTIONS.into(), jvm_options(port));
+    }
+    env
 }
 
 /// `GIT_SSH_COMMAND` for a proxied sandbox: ssh through its proxy, with
@@ -120,8 +162,11 @@ pub async fn connect(host: &str, port: u16) -> anyhow::Result<()> {
     stdout.write_all(&rest).await?;
     stdout.flush().await?;
     let up = tokio::spawn(async move {
-        let _ = tokio::io::copy(&mut tokio::io::stdin(), &mut to).await;
-        let _ = to.shutdown().await;
+        link_format::Reported::reported(
+            tokio::io::copy(&mut tokio::io::stdin(), &mut to).await,
+            "pass the sandbox's input on",
+        );
+        link_format::Reported::reported(to.shutdown().await, "shut a stream down");
     });
     tokio::io::copy(&mut from, &mut stdout).await?;
     stdout.flush().await?;
@@ -193,6 +238,46 @@ mod tests {
         );
     }
 
+    /// Java reads its proxy from `JAVA_TOOL_OPTIONS` alone, and the port
+    /// bound at startup reaches it as it reaches every address.
+    #[test]
+    fn java_is_pointed_at_a_proxy_that_takes_no_secret() {
+        let unbound = proxy_env(0, None);
+        let bound: BTreeMap<_, _> = unbound
+            .iter()
+            .map(|(name, value)| (name.as_str(), bound_port(value, 51234)))
+            .collect();
+        let java = &bound[JVM_OPTIONS];
+        for property in [
+            "-Dhttp.proxyHost=127.0.0.1",
+            "-Dhttp.proxyPort=51234",
+            "-Dhttps.proxyHost=127.0.0.1",
+            "-Dhttps.proxyPort=51234",
+        ] {
+            assert!(java.split(' ').any(|w| w == property), "{java}");
+        }
+        assert!(
+            bound
+                .values()
+                .all(|v| !v.contains(":0 ") && !v.ends_with(":0") && !v.contains("Port=0")),
+            "{bound:?}"
+        );
+        assert_eq!(
+            bound_port("-Dhttps.proxyPort=01", 1),
+            "-Dhttps.proxyPort=01"
+        );
+    }
+
+    /// Java would print a secret in `JAVA_TOOL_OPTIONS` on every start, and
+    /// takes a proxy's password from no property: a proxy that needs the
+    /// run's secret points no Java program at it.
+    #[test]
+    fn a_proxys_secret_is_never_given_to_java() {
+        let env = proxy_env(50123, Some("0123456789abcdef"));
+        assert!(!env.contains_key(JVM_OPTIONS), "{env:?}");
+        assert!(proxy_env(40781, None)[JVM_OPTIONS].contains("40781"));
+    }
+
     /// What each program of the toolchains that fetch packages does with
     /// the variables [`proxy_env`] sets: the variables it reads for a
     /// proxy, `None` where it fetches nothing itself. A program of those
@@ -216,11 +301,11 @@ mod tests {
         ("go", "go", &["HTTPS_PROXY", "https_proxy"]),
         ("rust", "cargo", &["HTTPS_PROXY", "https_proxy"]),
         ("rust", "rustup", &["HTTPS_PROXY", "https_proxy"]),
-        // Java reads no variable for a proxy: only its own properties
-        // (`https.proxyHost`), which Gradle and Maven take from their
-        // settings files or `GRADLE_OPTS` and `MAVEN_OPTS`.
-        ("jvm", "gradle", &[]),
-        ("jvm", "mvn", &[]),
+        // Java reads no proxy variable, only its own properties
+        // (`https.proxyHost`), which every Java program takes from
+        // `JAVA_TOOL_OPTIONS`, Gradle's daemon and Maven alike.
+        ("jvm", "gradle", &["JAVA_TOOL_OPTIONS"]),
+        ("jvm", "mvn", &["JAVA_TOOL_OPTIONS"]),
     ];
 
     /// The programs of those toolchains that fetch nothing themselves.
@@ -313,10 +398,9 @@ mod tests {
     }
 
     /// A program a sandbox's owner runs by its toolchain's name must reach
-    /// its packages through the proxy: Gradle and Maven read no variable
-    /// that `proxy_env` sets, so a build in a sandbox has no network.
+    /// its packages through the proxy, or a build in a sandbox has no
+    /// network.
     #[test]
-    #[ignore = "known failure: no JVM proxy setting is given (Gradle and Maven can't fetch behind the proxy)"]
     fn every_package_manager_reads_a_variable_proxy_env_sets() {
         let set = proxy_env(40781, None);
         let blind: Vec<_> = FETCHERS

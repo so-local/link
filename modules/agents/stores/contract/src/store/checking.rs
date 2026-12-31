@@ -400,8 +400,14 @@ pub fn check_files<S: Store + ?Sized>(driver: &S, agent: &Agent) {
     );
     // Nor written or removed as another's: refused, or another agent's
     // own, never this one's.
-    let _ = driver.file_write(&other, notes, b"theirs", appended);
-    let _ = driver.file_append(&other, notes, b"theirs");
+    link_format::Reported::reported(
+        driver.file_write(&other, notes, b"theirs", appended),
+        "write the other writer's file",
+    );
+    link_format::Reported::reported(
+        driver.file_append(&other, notes, b"theirs"),
+        "append to the other writer's file",
+    );
     assert!(!driver.file_remove(&other, notes, appended).unwrap_or(false));
     assert_eq!(
         driver.file_read(agent, notes).unwrap(),

@@ -2,7 +2,7 @@
 
 > Webhooks Let Your Apps Nudge Your Agent
 
-The webhook module checks each post to your agent's webhooks. `lnk-webhook-connection` is the
+**The webhook module checks each post to your agent's webhooks.** `lnk-webhook-connection` is the
 module `lnk agent webhook` needs. Your agent's bridge hands the module [each
 post](../../../../../../agent/docs/agents/connections/connect/webhook/README.md), and only a post the module accepts reaches your agent.
 
@@ -10,25 +10,26 @@ post](../../../../../../agent/docs/agents/connections/connect/webhook/README.md)
 
 ## Add the Webhook Module
 
-Install the module that validates signed posts before they reach your agent. [Webhooks](../../../../../../agent/docs/agents/connections/connect/webhook/README.md) explains the sender and signature requirements.
+Add the module before you make your first webhook. Until you do, your agent
+answers every post with a `503`, which tells the sender to try again later.
+[Webhooks](../../../../../../agent/docs/agents/connections/connect/webhook/README.md) takes you from here to a working one, with GitHub or a
+script of your own.
 
 ```sh
 lnk mod add webhook-connection
 ```
 
-## Read How Posts Are Validated
+## Know What the Module Accepts
 
-The [guide](guide.md) explains which posts the module accepts. The [validator protocol](more/protocol.md) defines the process boundary. [Security](security.md) describes signature checks, replay protection, and secret rotation.
+A post has to be signed with the webhook's secret, hold JSON or text, and be
+at most 1 MiB. A post your agent already took is refused, so nobody can send
+it twice. [Security](security.md) covers signatures
+and changing a secret, and the [validator protocol](more/protocol.md)
+is for people working on the module.
 
 <!-- docs-tree:start -->
 
 ## Docs
-
-### Pages
-
-- [Webhook Module Guide](guide.md): Configure the webhook validator before another application posts events to your agent
-
-### More
 
 - [Validator Protocol](more/protocol.md): The webhook validator receives signed posts from the agent bridge and returns an acceptance verdict
 - [Security](security.md): How a post to one of your agent's webhooks is checked, beyond what every webhook's secret gets, which Link's Credentials page covers

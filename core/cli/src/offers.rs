@@ -24,20 +24,24 @@ pub fn saved() -> link_files::upgrade::Saved {
 }
 
 impl Offered {
-    fn path() -> PathBuf {
-        link_files::layout::Hidden::ModuleOffers.path()
+    fn path() -> anyhow::Result<PathBuf> {
+        link_files::layout::Hidden::ModuleOffers.try_path()
     }
 
-    fn load() -> Offered {
-        std::fs::read_to_string(Self::path())
-            .ok()
-            .and_then(|text| link_files::saved::parse(&text).ok())
-            .unwrap_or_default()
+    /// What's written down, nothing where nothing was yet.
+    fn load() -> anyhow::Result<Offered> {
+        let path = Self::path()?;
+        match std::fs::read_to_string(&path) {
+            Ok(text) => link_files::saved::parse(&text)
+                .with_context(|| format!("reading {}", path.display())),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Offered::default()),
+            Err(err) => Err(err).with_context(|| format!("reading {}", path.display())),
+        }
     }
 
     fn save(&self) -> anyhow::Result<()> {
         link_files::create_private_dir(&link_files::installation_dir())?;
-        link_files::saved::write(&Self::path(), self)?;
+        link_files::saved::write(&Self::path()?, self)?;
         Ok(())
     }
 }
@@ -100,7 +104,15 @@ pub(super) fn offer_goes_with(out: &mut Out, module: &str, args: &[String]) -> R
     if left.is_empty() {
         return Ok(());
     }
-    let mut offered = Offered::load();
+    // Offering nothing where what was refused can't be read: asking again
+    // would write over it.
+    let mut offered = match Offered::load() {
+        Ok(offered) => offered,
+        Err(err) => {
+            link_format::aside_failed("read which modules were offered", &format!("{err:#}"));
+            return Ok(());
+        }
+    };
     match offering(&left, &offered, out.can_ask()) {
         Offering::Ask(names) => {
             out.now(goes_with_section(module, &names));

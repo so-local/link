@@ -31,7 +31,11 @@ pub(crate) async fn harness_command(
     let harness = match &command {
         Command::HarnessList(a) => {
             let _ = &a.harness;
-            return list(out, &Settings::resolve_without_keys(named)?);
+            return list(
+                out,
+                &Settings::resolve_without_keys(named)
+                    .map_err(|err| Several::report(err, out.typed()))?,
+            );
         }
         Command::HarnessPermissionList(a) => a.harness.clone(),
         Command::HarnessPermissionAdd(a) => a.harness.clone(),
@@ -52,14 +56,19 @@ pub(crate) async fn harness_command(
             .exit(Exit::Usage));
         }
         (_, Some(harness)) => harness,
-        (_, None) => Settings::resolve_without_keys(named)?.harness().to_string(),
+        (_, None) => Settings::resolve_without_keys(named)
+            .map_err(|err| Several::report(err, out.typed()))?
+            .harness()
+            .to_string(),
     };
     let name = name.as_str();
     // The agent whose home of it a command acts on.
+    let typed = out.typed();
     let agent = |keys: bool| -> Result<Settings, Report> {
         let agent = match keys {
-            true => Settings::resolve(named)?,
-            false => Settings::resolve_without_keys(named)?,
+            true => Settings::resolve(named).map_err(|err| Several::report(err, typed.clone()))?,
+            false => Settings::resolve_without_keys(named)
+                .map_err(|err| Several::report(err, typed.clone()))?,
         };
         known_harness(name, Some(&agent))?;
         Ok(agent)
@@ -89,7 +98,7 @@ pub(crate) async fn harness_command(
         }
         Command::HarnessReset(_) => {
             known_harness(name, None)?;
-            reset(name)
+            reset(out, name).await
         }
         Command::HarnessCheck(_) => check_sandbox(out, &agent(true)?, name),
         Command::HarnessRun(a) => {

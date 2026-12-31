@@ -12,6 +12,8 @@ fn declaring(commands: &[&str], background: bool) -> Run {
         files: "/tmp".into(),
         path: "/usr/bin".into(),
         commands: commands.iter().map(|c| c.to_string()).collect(),
+        sealed: Vec::new(),
+        no_path: false,
         sandbox: Vec::new(),
         env: Vec::new(),
         timeout: Duration::from_secs(108),
@@ -93,7 +95,7 @@ fn the_declared_tools_are_filled_as_serve_says() {
 /// a call starts ends with it, its ports are its own sandbox's, and a
 /// port its sandbox file names is this machine's, which it can't take.
 /// In the background, a server goes with what reaches it, a browser on
-/// its desktop among them, in one command, and the instructions say so.
+/// its desktop among them, in one command.
 #[test]
 fn a_command_says_a_server_and_what_reaches_it_run_in_one_background_command() {
     let some = offered(&declaring(&["sh"], false)).unwrap();
@@ -102,17 +104,11 @@ fn a_command_says_a_server_and_what_reaches_it_run_in_one_background_command() {
         assert!(said.contains(words), "{words:?} isn't in {said}");
     }
     let kept = offered(&declaring(&["sh"], true)).unwrap();
-    let background = kept[0]["inputSchema"]["properties"]["run_in_background"]["description"]
-        .as_str()
-        .unwrap();
+    let kept = kept[0]["description"].as_str().unwrap();
     assert!(
-        background.contains("a server with what reaches it"),
-        "{background}"
+        kept.contains("outlives it only in the background"),
+        "{kept}"
     );
-    assert!(background.contains("desktop"), "{background}");
-    let told = instructions(&declaring(&["sh"], true));
-    assert!(told.contains("a server"), "{told}");
-    assert!(told.contains("desktop"), "{told}");
 }
 
 #[test]
@@ -173,6 +169,8 @@ fn a_command_runs_in_the_shell_it_may_start() {
     );
     let missing = Run {
         commands: vec!["/no/such/sh".into()],
+        sealed: Vec::new(),
+        no_path: false,
         ..running(&files, &[], 4096)
     };
     let refused = prepare(
@@ -388,7 +386,7 @@ fn a_call_past_the_most_waits_and_gets_its_own_output() {
             running.len() == most && running.values().all(|call| call.group.is_some())
         });
         let past =
-            scope.spawn(|| answer_in(&run, &calls, &call(most, "echo qa-past".into())).unwrap());
+            scope.spawn(|| answer_in(&run, &calls, &call(most, "echo test-past".into())).unwrap());
         link_test_kit::eventually(
             "the call past the most answered or held",
             Duration::from_secs(30),
@@ -404,7 +402,7 @@ fn a_call_past_the_most_waits_and_gets_its_own_output() {
         let text = answered["result"]["content"][0]["text"]
             .as_str()
             .unwrap_or_default();
-        assert!(text.contains("qa-past"), "{answered}");
+        assert!(text.contains("test-past"), "{answered}");
     });
 }
 
@@ -542,8 +540,9 @@ fn a_missing_toolchain_program_names_its_grant() {
         let text = ran.text("cargo test").unwrap();
         assert!(
             text.ends_with(
-                "cargo is the rust toolchain's, which this sandbox doesn't grant: your owner \
-                 grants it with lnk agent permission add --commands.toolchains rust"
+                "What it printed says cargo was refused or not found. Where this sandbox lacks \
+                 the rust toolchain, your owner grants it with lnk agent permission add \
+                 --commands.toolchains rust"
             ),
             "{said}: {text}"
         );
@@ -562,7 +561,7 @@ fn a_missing_toolchain_program_names_its_grant() {
 
 #[test]
 fn a_refused_toolchain_program_names_its_grant() {
-    // What a QA driver box said, where cargo is installed and the sandbox
+    // What a cloud box said, where cargo is installed and the sandbox
     // refuses it: exit 126, and the sandbox's own refusal line.
     let mut stderr = Kept::new(4096);
     stderr.push(
@@ -579,9 +578,154 @@ fn a_refused_toolchain_program_names_its_grant() {
     let text = ran.text("cargo --version").unwrap();
     assert!(
         text.ends_with(
-            "cargo is the rust toolchain's, which this sandbox doesn't grant: your owner \
-             grants it with lnk agent permission add --commands.toolchains rust"
+            "What it printed says cargo was refused or not found. Where this sandbox lacks \
+             the rust toolchain, your owner grants it with lnk agent permission add \
+             --commands.toolchains rust"
         ),
         "{text}"
     );
+}
+
+/// A repository refused at the top of its folder, or put aside after, is
+/// answered with where one stays. Nothing else is.
+#[test]
+fn a_dot_file_that_cant_stay_is_answered_with_where_it_can() {
+    let answered = |said: &str| {
+        let mut stderr = Kept::new(4096);
+        stderr.push(said.as_bytes());
+        let ran = Ran {
+            exit: Some(1),
+            stopped: false,
+            stdout: Kept::new(1024),
+            stderr,
+            took: Duration::from_secs(1),
+        };
+        ran.text("git init").unwrap()
+    };
+    for (said, name) in [
+        ("/Users/me/work/.git: Operation not permitted\n", ".git"),
+        (
+            "mkdir: cannot create directory '.idea': Read-only file system\n",
+            ".idea",
+        ),
+        (
+            "  /home/me/work/.envrc appeared while a sandbox ran here,\n  so it was put aside.\n",
+            ".envrc",
+        ),
+    ] {
+        let text = answered(said);
+        assert!(
+            text.contains(&format!("says {name} couldn't stay")),
+            "{text}"
+        );
+        assert!(text.ends_with("where it's kept."), "{text}");
+    }
+    // Inside one that's there, as a commit in a person's project prints.
+    let text =
+        answered("fatal: Unable to create '/home/me/app/.git/index.lock': Read-only file system\n");
+    assert!(text.contains("--files.write_dot_files"), "{text}");
+    assert!(
+        !text.contains("couldn't stay") && !text.contains("new folder"),
+        "{text}"
+    );
+    let text = answered("rm: cannot remove '.git': Device or resource busy\n");
+    assert!(text.contains("says .git can't be removed"), "{text}");
+    for said in [
+        "/Users/me/work/.github: Operation not permitted\n",
+        "fatal: not a git repository: .git\n",
+        "/etc/hosts: Read-only file system\n",
+    ] {
+        assert!(!answered(said).contains("couldn't stay"), "{said}");
+    }
+}
+
+/// A host the proxy refused is named with its grant, from the command
+/// alone: what a server or a script printed never asks for a host.
+#[test]
+fn a_refused_host_names_its_grant() {
+    let refused = "curl: (56) CONNECT tunnel failed, response 403 https://other.example\n";
+    let said = refused::hosts("curl -sS --max-time 20 https://example.com/a", refused);
+    assert!(
+        said.ends_with("grants it with lnk agent permission add --internet.hosts example.com"),
+        "{said}"
+    );
+    assert!(
+        refused::hosts("curl https://example.com https://example.org:443", refused).ends_with(
+            "--internet.hosts example.com or lnk agent permission add --internet.hosts example.org"
+        )
+    );
+    assert_eq!(refused::hosts("./fetch.sh", refused), "");
+    assert!(
+        refused::hosts("curl 'https://me.x:word@example.com:443/a'", refused)
+            .ends_with("--internet.hosts example.com")
+    );
+    assert_eq!(
+        refused::hosts(
+            "curl https://example.com",
+            "curl: (22) The requested URL returned error: 403"
+        ),
+        ""
+    );
+}
+
+/// A stream held open past its moment, as a background program holds
+/// it, is no failure; a reader gone without a word is one.
+#[test]
+fn a_stream_held_open_by_a_background_program_is_no_failure() {
+    use std::sync::mpsc::RecvTimeoutError;
+    assert_eq!(drain_failed(Ok(())), None);
+    assert_eq!(drain_failed(Err(RecvTimeoutError::Timeout)), None);
+    assert_eq!(
+        drain_failed(Err(RecvTimeoutError::Disconnected)),
+        Some(RecvTimeoutError::Disconnected)
+    );
+}
+
+/// A command says where a file for the owner is, and how each
+/// sealed secret is called, never its value; with none, neither word of
+/// it.
+#[test]
+fn a_command_says_the_folder_and_each_sealed_secret() {
+    let mut run = declaring(&["sh"], false);
+    let said = described(&run);
+    assert!(
+        said.contains(&format!("full path is {}.", run.files.display())),
+        "{said}"
+    );
+    assert!(!said.contains("LNK_SEALED_"), "{said}");
+    run.no_path = true;
+    let without = described(&run);
+    assert!(!without.contains("full path"), "{without}");
+    run.no_path = false;
+    run.sealed = vec![link_harness_contract::harness::SealedSecret {
+        name: "STRIPE_KEY".into(),
+        host: "api.stripe.com".into(),
+        header: "Authorization".into(),
+        value: "Bearer $STRIPE_KEY".into(),
+    }];
+    let said = described(&run);
+    for part in [
+        "STRIPE_KEY for api.stripe.com",
+        "`$LNK_SEALED_STRIPE_KEY_URL/<path>`",
+        "`Authorization: Bearer $STRIPE_KEY`",
+    ] {
+        assert!(said.contains(part), "{part:?} in {said}");
+    }
+    assert!(
+        said.contains("Straight to the host, it goes without"),
+        "{said}"
+    );
+    // Git is told of only with a secret it sends.
+    assert!(!said.contains("Git sends"), "{said}");
+    run.sealed[0].value = "Basic <base64 of x-access-token:$STRIPE_KEY>".into();
+    let said = described(&run);
+    assert!(said.contains("Git sends it by itself"), "{said}");
+}
+
+/// What `run`'s command says of itself.
+fn described(run: &Run) -> String {
+    offered(run).unwrap()[0]["description"]
+        .as_str()
+        .unwrap()
+        .to_string()
 }

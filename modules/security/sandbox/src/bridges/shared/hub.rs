@@ -17,6 +17,10 @@ use serde_json::{Value, json};
 use super::{MAX_LOG, key, socket};
 use crate::bridges::tools::Tool;
 
+mod server;
+mod waiting;
+use server::{Output, start_server};
+
 /// The largest message passed on, each way, as the proxy's.
 const MAX_MESSAGE: u64 = link_sandbox_client::routes::TOOL_MESSAGE_MAX as u64;
 
@@ -46,14 +50,17 @@ fn copy_capped(
         each(&buf[..n]);
         if written < max {
             let keep = n.min((max - written) as usize);
-            let _ = to.write_all(&buf[..keep]);
+            link_format::Reported::reported(to.write_all(&buf[..keep]), "write to a stream");
             written += keep as u64;
             if written >= max {
-                let _ = writeln!(
-                    to,
-                    "\n(the rest of the server's output is left out of this log)"
+                link_format::Reported::reported(
+                    writeln!(
+                        to,
+                        "\n(the rest of the server's output is left out of this log)"
+                    ),
+                    "note in the server's log that its output was cut",
                 );
-                let _ = to.flush();
+                link_format::Reported::reported(to.flush(), "flush a stream");
             }
         }
     }
@@ -99,6 +106,9 @@ impl Kept {
     }
 }
 
+/// The notification that opens a session, naming the agent it's for.
+pub(super) const CALLER: &str = "link/caller";
+
 /// The hub's state: its server's input, the requests it waits on, and
 /// the sessions connected.
 struct Hub {
@@ -117,6 +127,10 @@ struct Hub {
     initialized: Value,
     /// When the last session ended, while none is open.
     idle_since: Mutex<Option<Instant>>,
+    /// Told as that changes.
+    idle_changed: std::sync::Condvar,
+    /// Whose its sessions have been.
+    callers: Mutex<waiting::Callers>,
 }
 
 impl Hub {
@@ -170,7 +184,10 @@ impl Hub {
                     for line in lines {
                         if out.write_all(&line).is_err() {
                             // Gone, or ended: the rest dropped.
-                            let _ = out.shutdown(std::net::Shutdown::Both);
+                            link_format::Reported::reported(
+                                out.shutdown(std::net::Shutdown::Both),
+                                "shut a stream down",
+                            );
                             return;
                         }
                     }
@@ -183,7 +200,10 @@ impl Hub {
         };
         if let Err(std::sync::mpsc::TrySendError::Full(_)) = writer.try_send(line) {
             // It stopped reading: ended, so its session ends too.
-            let _ = stream.shutdown(std::net::Shutdown::Both);
+            link_format::Reported::reported(
+                stream.shutdown(std::net::Shutdown::Both),
+                "shut a stream down",
+            );
         }
     }
 }
@@ -191,12 +211,10 @@ impl Hub {
 /// `lnk sandbox mcp-shared <name> <key>`: tool `name`'s hub, as it's
 /// defined with that key ([`key`]), for as long as a session uses it;
 /// nothing when another hub already runs it. With no session open, it
-/// ends after `idle`, or at once once `keys`, having bound an agent
-/// while it ran, binds no one: the last agent it served stopped.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "polls its lock and idleness, and rests after a failed accept"
-)]
+/// ends after `idle`, or at once once `keys` binds none of the agents it
+/// served (each stopped), or once the tool is removed or defined otherwise:
+/// its next session is another hub's then.
+#[expect(clippy::disallowed_methods, reason = "polls its lock")]
 pub fn serve(
     runtime: &Path,
     dir: &Path,
@@ -243,12 +261,14 @@ pub fn serve(
     }
     let listener = link_sandbox_bridge::socket::listen_private(&socket)?;
     listener.set_nonblocking(true)?;
-    let (stop, stopped) = std::sync::mpsc::channel();
+    let (stop, finished, stopped) = waiting::Stop::pair()?;
     let ended = || {
-        let _ = std::fs::remove_file(&socket);
+        link_format::aside_unless_missing(&socket, std::fs::remove_file(&socket));
         // The lock's inode stays: unlinking a held lock would let the
         // next hub lock another file and overlap this one's shutdown.
     };
+    // What its server leaves is the hub's, never the run's that started it.
+    link_secretive::process::adopt_children()?;
     let started = start_server(&tool);
     let (child, hub, output) = match started {
         Ok(started) => started,
@@ -258,71 +278,48 @@ pub fn serve(
         }
     };
     let hub = Arc::new(hub);
-    let finished = stop.clone();
     // Its server's answers, each to the session that asked.
     let reading = hub.clone();
     std::thread::spawn(move || {
         read_server(&reading, output);
         // The server ended: so does the hub, and every session with it.
-        let _ = finished.send(());
+        finished.stop();
     });
     // Gone idle: stopped, its socket first, so no session reaches a hub
     // that's going.
     let watching = hub.clone();
     let idle_socket = socket.clone();
+    let (dir, name, key) = (dir.to_path_buf(), name.to_string(), defined.to_string());
     std::thread::spawn(move || {
-        let mut served_an_agent = false;
-        loop {
-            std::thread::sleep(Duration::from_millis(200).min(idle));
-            let since = watching.idle_since.lock().ok().and_then(|s| *s);
-            let bound = keys.as_ref().map(|keys| !keys.binds_no_one());
-            served_an_agent |= bound == Some(true);
-            let unbound = served_an_agent && bound == Some(false);
-            if since.is_some_and(|since| unbound || since.elapsed() >= idle) {
-                let _ = std::fs::remove_file(&idle_socket);
-                let _ = stop.send(());
-                return;
-            }
-        }
+        watching.unused(
+            idle,
+            link_sandbox_binding::LOOK_EVERY,
+            |callers| keys.as_ref().map(|keys| callers.bound(keys)),
+            || !is_still(&dir, &name, &key),
+        );
+        link_format::aside_unless_missing(&idle_socket, std::fs::remove_file(&idle_socket));
+        stop.stop();
     });
-    for stream in listener.incoming() {
-        if stopped.try_recv().is_ok() {
-            break;
-        }
-        let Ok(stream) = stream else {
-            std::thread::sleep(Duration::from_millis(20));
-            continue;
-        };
-        if stream.set_nonblocking(false).is_err() {
-            continue;
-        }
+    while let Some(stream) = waiting::session(&listener, &stopped) {
         let Ok(answers) = stream.try_clone() else {
             continue;
         };
         let id = hub.next.fetch_add(1, Ordering::Relaxed);
         if let Ok(mut sessions) = hub.sessions.lock() {
             sessions.insert(id, answers);
-        }
-        if let Ok(mut since) = hub.idle_since.lock() {
-            *since = None;
+            hub.idle_from(None);
         }
         let hub = hub.clone();
         std::thread::spawn(move || {
             read_session(&hub, id, BufReader::new(stream));
-            let open = match hub.sessions.lock() {
-                Ok(mut sessions) => {
-                    sessions.remove(&id);
-                    sessions.len()
+            if let Ok(mut sessions) = hub.sessions.lock() {
+                sessions.remove(&id);
+                if sessions.is_empty() {
+                    hub.idle_from(Some(Instant::now()));
                 }
-                Err(_) => 0,
-            };
+            }
             if let Ok(mut pending) = hub.pending.lock() {
                 pending.retain(|_, (session, _)| *session != id);
-            }
-            if open == 0
-                && let Ok(mut since) = hub.idle_since.lock()
-            {
-                *since = Some(Instant::now());
             }
         });
     }
@@ -333,141 +330,41 @@ pub fn serve(
     Ok(())
 }
 
-/// The server owns a process group. Every exit path, including a failed
-/// initialization, ends its group ([`crate::bridges::stop`]) and reaps
-/// the direct child while the hub still exists. Cleanup never depends on
-/// the host's init reaper.
-struct Server(std::process::Child);
-impl std::ops::Deref for Server {
-    type Target = std::process::Child;
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-impl std::ops::DerefMut for Server {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0
-    }
-}
-impl Drop for Server {
-    fn drop(&mut self) {
-        // Its input, where it's still held here, closed first.
-        drop(self.0.stdin.take());
-        crate::bridges::stop::server(self.0.id(), crate::settings::get().tool_stop);
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-/// What reads the server's output.
-type Output = BufReader<std::process::ChildStdout>;
-
-/// `tool`'s server, started and initialized once.
-fn start_server(tool: &Tool) -> anyhow::Result<(Server, Hub, Output)> {
-    // The owner's network the proxy that started it was handed, carried.
-    let mut command = crate::bridges::tools::server(
-        tool,
-        &link_sandbox_contract::owner_network::OwnerNetwork::here(),
-    );
-    link_secretive::process::ends_with_parent(&mut command, libc::SIGKILL);
-    let mut child = Server(
-        command
-            .process_group(0)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .within(format!(
-                "starting tool {}: {}",
-                tool.name,
-                tool.argv.join(" ")
-            ))?,
-    );
-    // Its errors, to the hub's log, at most MAX_LOG of it, and their end
-    // kept, to say why it ended if it ends before it starts.
-    let kept = Arc::new(Kept::default());
-    if let Some(errors) = child.stderr.take() {
-        let kept = kept.clone();
-        std::thread::spawn(move || {
-            copy_capped(
-                errors,
-                link_format::streams::passed(link_format::streams::Stream::Err),
-                MAX_LOG,
-                |bytes| kept.keep(bytes),
-            );
-            kept.close();
-        });
-    }
-    let mut input = child.stdin.take().within("the server's input")?;
-    let output = child.stdout.take().within("the server's output")?;
-    let mut output = BufReader::new(output);
-    let ask = json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
-        "protocolVersion": VERSION,
-        "capabilities": {},
-        "clientInfo": {"name": "link-sandbox", "version": env!("CARGO_PKG_VERSION")}}});
-    writeln!(input, "{ask}")?;
-    input.flush()?;
-    let initialized = loop {
-        let Some(line) = read_line(&mut output)? else {
-            match kept.end() {
-                said if said.is_empty() => bail!("tool {} ended before it started", tool.name),
-                said => bail!(
-                    "tool {} ended before it started; it said:\n{said}",
-                    tool.name
-                ),
-            }
-        };
-        let Ok(message) = serde_json::from_slice::<Value>(&line) else {
-            continue;
-        };
-        match (message.get("id"), message.get("method")) {
-            (Some(id), None) if *id == json!(0) => {
-                break message
-                    .get("result")
-                    .cloned()
-                    .within(format!("tool {} refused to start: {message}", tool.name))?;
-            }
-            // Its requests of the client, refused as ever.
-            (Some(id), Some(_)) => writeln!(
-                input,
-                "{}",
-                json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601,
-                    "message": "Link's sandbox doesn't pass a tool's requests to the client"}})
-            )?,
-            _ => {}
-        }
+/// Whether tool `name` in `dir` is still defined as its hub of `key` runs
+/// it. One that can't be read may be: the next call to it says why it can't.
+fn is_still(dir: &Path, name: &str, defined: &str) -> bool {
+    let now = match crate::bridges::tools::defined(dir, name) {
+        Ok(Some(tool)) => key(dir, &tool),
+        Ok(None) => return false,
+        Err(why) => Err(why),
     };
-    writeln!(
-        input,
-        "{}",
-        json!({"jsonrpc": "2.0", "method": "notifications/initialized"})
-    )?;
-    input.flush()?;
-    Ok((
-        child,
-        Hub {
-            input: Mutex::new(Some(input)),
-            pending: Default::default(),
-            sessions: Default::default(),
-            writers: Default::default(),
-            next: AtomicU64::new(1),
-            initialized,
-            // Idle from its start: a hub no session reaches stops too.
-            idle_since: Mutex::new(Some(Instant::now())),
-        },
-        output,
-    ))
+    match now {
+        Ok(now) => now == defined,
+        Err(why) => {
+            link_format::daemon::warn!("couldn't tell whether tool {name} changed: {why:#}");
+            true
+        }
+    }
 }
 
-/// One session's messages, until it ends: `initialize` answered with the
+/// One session's messages, until it ends: whose it is, first; `initialize` answered with the
 /// server's own, once; requests passed on with ids of the hub's; of its
 /// notifications, a cancel, its request's id made the hub's. The rest
 /// the server already had once.
 fn read_session(hub: &Hub, session: u64, mut input: BufReader<UnixStream>) {
+    let mut first = true;
     while let Ok(Some(line)) = read_line(&mut input) {
         let Ok(mut message) = serde_json::from_slice::<Value>(&line) else {
             continue;
         };
+        // Its first line alone, which the proxy or bridge that opened it
+        // writes: what a sandbox sends comes after.
+        if std::mem::take(&mut first) {
+            let caller = (message["method"] == CALLER)
+                .then(|| message["params"]["id"].as_str())
+                .flatten();
+            hub.serves(caller);
+        }
         let method = message
             .get("method")
             .and_then(Value::as_str)
@@ -504,7 +401,10 @@ fn read_session(hub: &Hub, session: u64, mut input: BufReader<UnixStream>) {
                 });
                 if let Some(ours) = ours {
                     message["params"]["requestId"] = json!(ours);
-                    let _ = hub.write(&message);
+                    link_format::Reported::reported(
+                        hub.write(&message),
+                        "pass a session's message to the shared server",
+                    );
                 }
             }
             _ => {}
@@ -523,7 +423,10 @@ fn read_server(hub: &Hub, mut output: Output) {
         let (to_server, said) = std::sync::mpsc::channel::<Value>();
         scope.spawn(move || {
             for message in said {
-                let _ = hub.write(&message);
+                link_format::Reported::reported(
+                    hub.write(&message),
+                    "pass the shared server's reply on",
+                );
             }
         });
         read_server_lines(hub, &mut output, &to_server);
@@ -548,7 +451,9 @@ fn read_server_lines(hub: &Hub, output: &mut Output, to_server: &std::sync::mpsc
                         "message": "Link's sandbox doesn't pass a tool's requests to the client"
                     }}),
                 };
-                let _ = to_server.send(answer);
+                if to_server.send(answer).is_err() {
+                    link_format::aside_failed("send to a listener", &"nothing is listening");
+                }
             }
             (Some(id), None) => {
                 let asked = id
@@ -605,7 +510,7 @@ mod tests {
 
     /// A hub for a server running `script` (`sh -c`), initialized, with
     /// what reads the server.
-    fn hub(script: &str) -> (Server, Arc<Hub>, Output) {
+    fn hub(script: &str) -> (server::Server, Arc<Hub>, Output) {
         let argv = ["sh", "-c", script].map(String::from).to_vec();
         let tool = Tool::here("fake", argv, &[], Default::default(), vec![]).unwrap();
         let (child, hub, output) = start_server(&tool).unwrap();
@@ -614,8 +519,8 @@ mod tests {
 
     /// A server that ends before it answers `initialize` is reported with
     /// the end of what it wrote on its errors, which its hub's log alone
-    /// held before. QA: `macos-sign-in`, "tool browser ended before it
-    /// started", and nothing more.
+    /// held before. On a Mac, a sign-in once said only "tool browser
+    /// ended before it started".
     #[test]
     fn a_server_that_ends_before_it_starts_says_why() {
         let script = "read -r l; echo 'no profile folder here' >&2; exit 3";
@@ -678,19 +583,31 @@ mod tests {
     #[test]
     fn a_server_pinging_with_its_input_full_is_still_read() {
         let script = format!(
-            r#"{STARTED} i=0; while [ $i -lt 5000 ]; do printf '{{"jsonrpc":"2.0","id":"p%s","method":"ping"}}\n' $i; i=$((i+1)); done; printf '{{"jsonrpc":"2.0","id":7,"result":"done"}}\n'; cat >/dev/null"#
+            r#"{STARTED} i=0; while [ $i -lt 5000 ]; do printf '{{"jsonrpc":"2.0","id":"p%s","method":"ping"}}\n' $i; i=$((i+1)); done; printf '{{"jsonrpc":"2.0","id":7,"result":"done"}}\n'; i=0; while [ $i -lt 5000 ]; do read -r reply || exit 2; i=$((i+1)); done; printf '{{"jsonrpc":"2.0","id":8,"result":"drained"}}\n'"#
         );
-        let (mut child, hub, output) = hub(&script);
+        let (child, hub, output) = hub(&script);
         let asking = session(&hub, 1);
         hub.pending.lock().unwrap().insert(7, (1, json!(41)));
+        hub.pending.lock().unwrap().insert(8, (1, json!(42)));
         let reading = hub.clone();
-        std::thread::spawn(move || read_server(&reading, output));
-        let answered = line(&asking);
+        let reader = std::thread::spawn(move || read_server(&reading, output));
+        let mut answers = BufReader::new(&asking);
+        let mut answered = String::new();
+        answers.read_line(&mut answered).unwrap();
         assert!(
             answered.contains(r#""id":41"#) && answered.contains("done"),
             "{answered}"
         );
-        let _ = child.kill();
-        let _ = child.wait();
+        // The server reads every queued reply before ending. Its reader
+        // and scoped writer finish before libtest reports this test, so
+        // no detached writer logs through the completion line.
+        let mut drained = String::new();
+        answers.read_line(&mut drained).unwrap();
+        assert!(
+            drained.contains(r#""id":42"#) && drained.contains("drained"),
+            "{drained}"
+        );
+        reader.join().unwrap();
+        drop(child);
     }
 }

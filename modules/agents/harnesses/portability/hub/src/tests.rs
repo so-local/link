@@ -1,32 +1,47 @@
 //! The hub against a fake harness: an ACP agent on in-process pipes that
 //! echoes each prompt, and keeps what it was asked.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::schema::v1::{
-    AgentCapabilities, ContentBlock, ContentChunk, InitializeRequest, InitializeResponse,
+    AgentCapabilities, CloseSessionRequest, CloseSessionResponse, ContentBlock, ContentChunk,
+    DeleteSessionRequest, DeleteSessionResponse, InitializeRequest, InitializeResponse,
     ListSessionsRequest, ListSessionsResponse, LoadSessionRequest, LoadSessionResponse,
     McpCapabilities, McpServer, NewSessionRequest, NewSessionResponse, PromptRequest,
-    PromptResponse, ResumeSessionRequest, ResumeSessionResponse, SessionCapabilities, SessionId,
-    SessionInfo, SessionListCapabilities, SessionNotification, SessionResumeCapabilities,
-    SessionUpdate, StopReason, TextContent,
+    PromptResponse, RequestPermissionOutcome, RequestPermissionRequest, ResumeSessionRequest,
+    ResumeSessionResponse, SessionCapabilities, SessionCloseCapabilities,
+    SessionDeleteCapabilities, SessionId, SessionInfo, SessionListCapabilities,
+    SessionNotification, SessionResumeCapabilities, SessionUpdate, StopReason, TextContent,
 };
 use agent_client_protocol::{self as sdk, ConnectionTo, Lines};
 use futures_util::{SinkExt, StreamExt};
-use link_connection_contract::acp::{Meta, Said, Taken};
+use link_connection_contract::acp::{Meta, NotStarted, Said, Taken};
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
 
 use super::*;
 use link_harness_contract::asp;
 
+mod backfilling;
+mod calls;
+mod chats;
 mod continuity;
+mod cut_off;
+mod deliveries;
+mod given;
+mod going_on;
 mod lifecycle;
+mod long;
+mod messages;
 #[cfg(target_os = "linux")]
 mod native_lifetime;
 mod recovery;
+mod refused;
+mod rest;
+mod state;
+mod stops;
 
 const KEY: &str = "the-endpoint-key";
 const AGENT: &str = "hub-agent";
@@ -49,7 +64,15 @@ fn fake_delayed(
     http: bool,
     commands: Option<Arc<tokio::sync::Notify>>,
 ) -> Pipes {
-    fake_options(asked, first, http, commands, false)
+    fake_options(
+        asked,
+        first,
+        http,
+        commands,
+        false,
+        false,
+        &["clear", "compact"],
+    )
 }
 
 fn fake_options(
@@ -58,14 +81,52 @@ fn fake_options(
     http: bool,
     commands: Option<Arc<tokio::sync::Notify>>,
     refuse_load: bool,
+    deletes: bool,
+    offers: &'static [&'static str],
+) -> Pipes {
+    let refuses = (refuse_load, deletes);
+    fake_closing(asked, first, http, commands, refuses, false, offers)
+}
+
+thread_local! {
+    /// Whether this test's harness fails the next close it's asked for.
+    static CLOSE_FAILS: AtomicBool = const { AtomicBool::new(false) };
+}
+
+/// [`fake_options`], whose harness `closes` its sessions: one closed is
+/// taken up with the tools it's then given.
+fn fake_closing(
+    asked: Asked,
+    first: usize,
+    http: bool,
+    commands: Option<Arc<tokio::sync::Notify>>,
+    (refuse_load, deletes): (bool, bool),
+    closes: bool,
+    offers: &'static [&'static str],
 ) -> Pipes {
     let (hub_end, fake_end) = tokio::io::duplex(1 << 16);
     let (read, write) = tokio::io::split(fake_end);
     let made = Arc::new(AtomicUsize::new(first));
-    let listed = made.clone();
+    let (listed, had) = (made.clone(), made.clone());
     let transport = harness::lines::<sdk::Agent>(Box::new(read), Box::new(write), None);
     let keep = move |what: String| asked.lock().unwrap().push(what);
-    let (k1, k2, k3, cancelled) = (keep.clone(), keep.clone(), keep.clone(), keep);
+    let permissions = keep.clone();
+    let (k1, k2, k3, k4) = (keep.clone(), keep.clone(), keep.clone(), keep.clone());
+    let (cancelled, deleted, closed) = (keep.clone(), keep.clone(), keep);
+    // A prompt saying "hold" is answered once it's cancelled.
+    let held = Arc::new(tokio::sync::Notify::new());
+    let release = held.clone();
+    // One saying "stuck" is never answered, cancelled or not.
+    let stuck = Arc::new(Mutex::new(Vec::new()));
+    let mut sessions = SessionCapabilities::new()
+        .resume(SessionResumeCapabilities::new())
+        .list(SessionListCapabilities::new());
+    if deletes {
+        sessions = sessions.delete(SessionDeleteCapabilities::new());
+    }
+    if closes {
+        sessions = sessions.close(SessionCloseCapabilities::new());
+    }
     tokio::spawn(async move {
         let _ = sdk::Agent
             .builder()
@@ -76,11 +137,7 @@ fn fake_options(
                             AgentCapabilities::new()
                                 .load_session(true)
                                 .mcp_capabilities(McpCapabilities::new().http(http))
-                                .session_capabilities(
-                                    SessionCapabilities::new()
-                                        .resume(SessionResumeCapabilities::new())
-                                        .list(SessionListCapabilities::new()),
-                                ),
+                                .session_capabilities(sessions.clone()),
                         ),
                     )
                 },
@@ -88,11 +145,13 @@ fn fake_options(
             )
             .on_receive_request(
                 async move |asked: NewSessionRequest, responder, cx: ConnectionTo<sdk::Client>| {
-                    k1(format!("new{}", given(&asked.mcp_servers)));
+                    let carried = carried(asked.meta.as_ref());
+                    k1(format!("new{}{carried}", given(&asked.mcp_servers)));
                     let n = made.fetch_add(1, Ordering::SeqCst);
-                    // Its commands, as Claude Code's adapter names one.
+                    // Its commands, as Claude Code's adapter names two.
+                    let named = |name| serde_json::json!({"name": name, "description": name});
                     let offered = serde_json::from_value(serde_json::json!({
-                        "availableCommands": [{"name": "clear", "description": "Clear it"}]
+                        "availableCommands": offers.iter().map(named).collect::<Vec<_>>()
                     }))
                     .expect("an available_commands_update");
                     responder.respond(NewSessionResponse::new(SessionId::new(format!("s{n}"))))?;
@@ -113,8 +172,32 @@ fn fake_options(
             .on_receive_request(
                 async move |asked: ResumeSessionRequest, responder, _cx| {
                     let servers = given(&asked.mcp_servers);
-                    k2(format!("resume {}{servers}", asked.session_id.0));
+                    let carried = carried(asked.meta.as_ref());
+                    k2(format!("resume {}{servers}{carried}", asked.session_id.0));
                     responder.respond(ResumeSessionResponse::new())
+                },
+                sdk::on_receive_request!(),
+            )
+            .on_receive_request(
+                async move |asked: CloseSessionRequest, responder, _cx| {
+                    closed(format!("close {}", asked.session_id.0));
+                    if CLOSE_FAILS.with(|fails| fails.swap(false, Ordering::SeqCst)) {
+                        return responder.respond_with_result(Err(sdk::Error::internal_error()));
+                    }
+                    responder.respond(CloseSessionResponse::new())
+                },
+                sdk::on_receive_request!(),
+            )
+            .on_receive_request(
+                async move |asked: DeleteSessionRequest, responder, _cx| {
+                    let session = asked.session_id.0.to_string();
+                    deleted(format!("delete {session}"));
+                    let had = first..had.load(Ordering::SeqCst);
+                    if !had.into_iter().any(|n| session == format!("s{n}")) {
+                        let unknown = sdk::Error::internal_error().data("no such session");
+                        return responder.respond_with_result(Err(unknown));
+                    }
+                    responder.respond(DeleteSessionResponse::new())
                 },
                 sdk::on_receive_request!(),
             )
@@ -134,6 +217,11 @@ fn fake_options(
                             sdk::Error::invalid_params().data("load refused")
                         ));
                     }
+                    let servers = given(&asked.mcp_servers);
+                    let carried = carried(asked.meta.as_ref());
+                    if !servers.is_empty() || !carried.is_empty() {
+                        k4(format!("load {}{servers}{carried}", asked.session_id.0));
+                    }
                     let chunk = ContentChunk::new(ContentBlock::Text(TextContent::new(format!(
                         "replayed {}",
                         asked.session_id.0
@@ -150,6 +238,107 @@ fn fake_options(
                 async move |asked: PromptRequest, responder, cx: ConnectionTo<sdk::Client>| {
                     let text = text_of(&asked.prompt);
                     k3(format!("{}: {text}", asked.session_id.0));
+                    // One that says so makes a call first.
+                    if text.contains("call the tool") {
+                        let tool = serde_json::json!({
+                            "sessionUpdate": "tool_call", "toolCallId": "t0", "title": "Look"
+                        });
+                        cx.send_notification(SessionNotification::new(
+                            asked.session_id.clone(),
+                            serde_json::from_value::<SessionUpdate>(tool).expect("a tool call"),
+                        ))?;
+                    }
+                    if text == "fail" || text.ends_with(".)\n\nfail") {
+                        return responder.respond_with_result(Err(sdk::Error::internal_error()
+                            .data("turn failed: 402: visit https://pay.example")));
+                    }
+                    // It says it makes calls a moment later, then waits.
+                    if let Some(call) = text.strip_prefix("calls ") {
+                        let calls = serde_json::from_str::<Vec<SessionUpdate>>(call).expect("calls");
+                        tokio::spawn(says_soon(cx.clone(), asked.session_id.clone(), calls));
+                    }
+                    if text == "hold" || text.ends_with("\n> hold") || text.starts_with("calls ") {
+                        let held = held.clone();
+                        tokio::spawn(async move {
+                            held.notified().await;
+                            responder.respond(PromptResponse::new(StopReason::Cancelled))
+                        });
+                        return Ok(());
+                    }
+                    if text == "stuck" {
+                        stuck.lock().unwrap().push(responder);
+                        return Ok(());
+                    }
+                    // It streams as many pieces as it's asked for.
+                    if let Some(count) = text.strip_prefix("stream ") {
+                        for n in 0..count.parse::<usize>().unwrap() {
+                            let piece = ContentBlock::Text(TextContent::new(format!("{n} ")));
+                            cx.send_notification(SessionNotification::new(
+                                asked.session_id.clone(),
+                                SessionUpdate::AgentMessageChunk(ContentChunk::new(piece)),
+                            ))?;
+                        }
+                        return responder.respond(PromptResponse::new(StopReason::EndTurn));
+                    }
+                    // The hub's logs can't be written from here on.
+                    if let Some((_, logs)) = text.split_once("block ") {
+                        continuity::block(std::path::Path::new(logs.trim_end()));
+                    }
+                    if text.contains("permit ") {
+                        let tool = serde_json::json!({
+                            "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Look"
+                        });
+                        if !text.contains("unannounced") {
+                            cx.send_notification(SessionNotification::new(
+                                asked.session_id.clone(),
+                                serde_json::from_value::<SessionUpdate>(tool).expect("a tool call"),
+                            ))?;
+                        }
+                        let permission = serde_json::from_value::<RequestPermissionRequest>(
+                            serde_json::json!({
+                                "sessionId": asked.session_id, "toolCall": {"toolCallId": "t1"},
+                                "options": [{"optionId": "yes", "name": "Yes", "kind": "allow_once"}]
+                            }),
+                        )
+                        .expect("a permission request");
+                        let answers = permissions.clone();
+                        tokio::spawn(async move {
+                            let answer = cx.send_request(permission).block_task().await;
+                            let given = answer.is_ok_and(|answer| {
+                                matches!(answer.outcome, RequestPermissionOutcome::Selected(_))
+                            });
+                            answers(format!("permission given: {given}"));
+                            responder.respond(PromptResponse::new(StopReason::EndTurn))
+                        });
+                        return Ok(());
+                    }
+                    // It says each text, and makes each call, in turn.
+                    if let Some(says) = text.strip_prefix("saying ") {
+                        for said in serde_json::from_str::<Vec<serde_json::Value>>(says).unwrap() {
+                            let update = match said.as_str() {
+                                Some(text) => SessionUpdate::AgentMessageChunk(ContentChunk::new(
+                                    ContentBlock::Text(TextContent::new(text)),
+                                )),
+                                None => serde_json::from_value(said).expect("a call"),
+                            };
+                            let session = asked.session_id.clone();
+                            cx.send_notification(SessionNotification::new(session, update))?;
+                        }
+                        return responder.respond(PromptResponse::new(StopReason::EndTurn));
+                    }
+                    // It says something, makes the call, and says more.
+                    if let Some(call) = text.strip_prefix("calling ") {
+                        let said = |text: &str| {
+                            let text = ContentBlock::Text(TextContent::new(text));
+                            SessionUpdate::AgentMessageChunk(ContentChunk::new(text))
+                        };
+                        let call = serde_json::from_str(call).expect("a call");
+                        for update in [said("Before. "), call, said("Told after a call")] {
+                            let session = asked.session_id.clone();
+                            cx.send_notification(SessionNotification::new(session, update))?;
+                        }
+                        return responder.respond(PromptResponse::new(StopReason::EndTurn));
+                    }
                     let chunk = ContentChunk::new(ContentBlock::Text(TextContent::new(format!(
                         "echo: {text}"
                     ))));
@@ -164,6 +353,7 @@ fn fake_options(
             .on_receive_notification(
                 async move |asked: agent_client_protocol::schema::v1::CancelNotification, _cx| {
                     cancelled(format!("cancel {}", asked.session_id.0));
+                    release.notify_one();
                     Ok(())
                 },
                 sdk::on_receive_notification!(),
@@ -194,6 +384,26 @@ fn given(servers: &[McpServer]) -> String {
     }
 }
 
+/// ` carrying <key>: <value>, ...` for what a request's `_meta` holds
+/// beside Link's own, else nothing.
+fn carried(meta: Option<&Meta>) -> String {
+    let link = Said {
+        thread: Some("t".into()),
+        ..Said::default()
+    }
+    .into_meta(Meta::new());
+    let each: Vec<String> = meta
+        .into_iter()
+        .flatten()
+        .filter(|(key, _)| !link.contains_key(*key))
+        .map(|(key, value)| format!("{key}: {value}"))
+        .collect();
+    match each.is_empty() {
+        true => String::new(),
+        false => format!(" carrying {}", each.join(", ")),
+    }
+}
+
 fn text_of(blocks: &[ContentBlock]) -> String {
     blocks
         .iter()
@@ -202,6 +412,23 @@ fn text_of(blocks: &[ContentBlock]) -> String {
             _ => None,
         })
         .collect()
+}
+
+/// Says `calls` on `session` a moment from now.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a harness says it makes a call a moment after it made it, which the hub waits for"
+)]
+async fn says_soon(
+    cx: ConnectionTo<sdk::Client>,
+    session: SessionId,
+    calls: Vec<SessionUpdate>,
+) -> sdk::Result<()> {
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    for call in calls {
+        cx.send_notification(SessionNotification::new(session.clone(), call))?;
+    }
+    Ok(())
 }
 
 /// A hub on a fake harness, its sessions kept in `dir`, counting starts.
@@ -217,12 +444,22 @@ fn hub_with(
     tools: Tools,
     http: bool,
 ) -> (Arc<Hub>, Arc<AtomicUsize>) {
+    let asked = asked.clone();
+    hub_on(dir, tools, move || fake(asked.clone(), first, http))
+}
+
+/// A hub giving `tools` to the fake harness each `start` starts.
+fn hub_on(
+    dir: &std::path::Path,
+    tools: Tools,
+    start: impl Fn() -> Pipes + Send + Sync + 'static,
+) -> (Arc<Hub>, Arc<AtomicUsize>) {
     let starts = Arc::new(AtomicUsize::new(0));
-    let (asked, counted) = (asked.clone(), starts.clone());
+    let counted = starts.clone();
     let hub = Hub::new(Config {
         start: Box::new(move || {
             counted.fetch_add(1, Ordering::SeqCst);
-            Ok(fake(asked.clone(), first, http))
+            Ok(start())
         }),
         cwd: "/agent".into(),
         key: Some(link_secretive::Secret::from(KEY.to_string())),
@@ -237,6 +474,7 @@ fn hub_with(
 async fn served(hub: Arc<Hub>) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let at = listener.local_addr().unwrap();
+    hub.calls.at(at.port());
     tokio::spawn(async move { axum::serve(listener, hub.router()).await });
     format!("127.0.0.1:{}", at.port())
 }
@@ -248,11 +486,24 @@ struct Heard {
     taken: bool,
     pieces: Vec<String>,
     sessions: Vec<String>,
+    /// Why the prompt's answer says it started no turn.
+    not_started: Option<NotStarted>,
 }
 
 /// Says `text` on `thread` as a bridge does, as `said`: its own
 /// connection, `initialize`, `session/resume`, then the prompt.
 async fn say(at: &str, thread: &str, text: &str, said: Said) -> (Heard, sdk::Result<()>) {
+    say_after(at, thread, text, said, || ()).await
+}
+
+/// [`say`], with `before` run once the session is open, before the prompt.
+async fn say_after(
+    at: &str,
+    thread: &str,
+    text: &str,
+    said: Said,
+    before: impl FnOnce(),
+) -> (Heard, sdk::Result<()>) {
     let mut request = format!("ws://{at}/acp").into_client_request().unwrap();
     let headers = request.headers_mut();
     headers.insert("authorization", format!("Bearer {KEY}").parse().unwrap());
@@ -273,7 +524,7 @@ async fn say(at: &str, thread: &str, text: &str, said: Said) -> (Heard, sdk::Res
         }
     });
     let heard = Arc::new(Mutex::new(Heard::default()));
-    let (h1, h2) = (heard.clone(), heard.clone());
+    let (h1, h2, h3) = (heard.clone(), heard.clone(), heard.clone());
     let session = SessionId::new(thread);
     let prompt = PromptRequest::new(
         session.clone(),
@@ -311,7 +562,11 @@ async fn say(at: &str, thread: &str, text: &str, said: Said) -> (Heard, sdk::Res
                 cx.send_request(ResumeSessionRequest::new(session, "/"))
                     .block_task()
                     .await?;
-                cx.send_request(prompt).block_task().await.map(drop)
+                before();
+                let answer = cx.send_request(prompt).block_task().await?;
+                let said = Said::of(answer.meta.as_ref()).expect("Link's words");
+                h3.lock().unwrap().not_started = said.not_started;
+                Ok(())
             },
         )
         .await;
@@ -372,50 +627,6 @@ fn link_tools() -> Tools {
     Tools::of(&settings)
 }
 
-/// Link's tools go with each session the harness makes or takes up, and
-/// what `configure` kept is what `serve` gives.
-#[tokio::test]
-async fn each_session_is_given_link_s_tools_as_its_mcp_servers() {
-    let dir = temp("hub-tools");
-    let kept = dir.join("tools.json");
-    link_tools().keep(&kept).unwrap();
-    let tools = Tools::kept(&kept).unwrap();
-    assert_eq!(tools, link_tools());
-    let asked = Asked::default();
-    let at = served(hub_with(&dir, &asked, 1, tools.clone(), true).0).await;
-    say(&at, "telegram:42", "Hello", Said::default())
-        .await
-        .1
-        .unwrap();
-    let with = " with kit at http://127.0.0.1:9/mcp/kit, memory at http://127.0.0.1:9/mcp/memory";
-    assert_eq!(asked.lock().unwrap()[0], format!("new{with}"));
-
-    asked.lock().unwrap().clear();
-    let at = served(hub_with(&dir, &asked, 10, tools, true).0).await;
-    say(&at, "telegram:42", "Back", Said::default())
-        .await
-        .1
-        .unwrap();
-    assert_eq!(asked.lock().unwrap()[0], format!("resume s1{with}"));
-    assert_eq!(
-        Tools::kept(&dir.join("none.json")).unwrap(),
-        Tools::default()
-    );
-}
-
-/// A harness that takes no MCP server over HTTP is given none.
-#[tokio::test]
-async fn a_harness_without_http_mcp_is_given_no_servers() {
-    let dir = temp("hub-no-tools");
-    let asked = Asked::default();
-    let at = served(hub_with(&dir, &asked, 1, link_tools(), false).0).await;
-    say(&at, "telegram:42", "Hello", Said::default())
-        .await
-        .1
-        .unwrap();
-    assert_eq!(*asked.lock().unwrap(), ["new", "s1: Hello"]);
-}
-
 #[tokio::test]
 async fn a_sender_who_isn_t_the_owner_is_written_into_the_text() {
     let dir = temp("hub-from");
@@ -443,7 +654,7 @@ async fn a_command_goes_to_the_harness_by_the_name_it_offers() {
     let dir = temp("hub-crossing");
     let asked = Asked::default();
     let at = served(hub(&dir, &asked, 1).0).await;
-    for typed in ["/chat:create", "/new"] {
+    for typed in ["/chat:reset", "/new"] {
         say(&at, "slack:C1", typed, Said::default())
             .await
             .1
@@ -660,7 +871,7 @@ fn threads_kept_at_once_are_all_kept() {
         .iter()
         .map(|thread| {
             let (sessions, thread) = (sessions.clone(), thread.clone());
-            std::thread::spawn(move || sessions.keep(&thread, &format!("s-{thread}")))
+            std::thread::spawn(move || sessions.begin(&thread, &format!("s-{thread}"), None))
         })
         .collect();
     for keeping in kept {
@@ -668,39 +879,6 @@ fn threads_kept_at_once_are_all_kept() {
     }
     let file = hub_sessions(&dir);
     assert_eq!(file.keys().cloned().collect::<Vec<_>>(), threads);
-}
-
-/// A harness's own store, in memory: its sessions by the harness's ids,
-/// each import's sessions made `n1`, `n2`...
-#[derive(Default)]
-struct Kept(Mutex<Vec<asp::forms::Session>>);
-
-impl Store for Kept {
-    fn kinds(&self) -> asp::AgentState {
-        asp::AgentState {
-            export: vec![asp::Kind::Sessions],
-            import: vec![asp::Kind::Sessions],
-        }
-    }
-
-    fn export(&self, _kinds: &[asp::Kind]) -> anyhow::Result<asp::State> {
-        Ok(asp::State {
-            sessions: Some(self.0.lock().unwrap().clone()),
-            ..asp::State::default()
-        })
-    }
-
-    fn import(&self, state: asp::State) -> anyhow::Result<asp::methods::Imported> {
-        let mut kept = self.0.lock().unwrap();
-        let mut imported = asp::methods::Imported::default();
-        for mut session in state.sessions.unwrap_or_default() {
-            let old = session.session_id.clone();
-            session.session_id = SessionId::new(format!("n{}", kept.len() + 1));
-            imported.sessions.insert(old, session.session_id.clone());
-            kept.push(session);
-        }
-        Ok(imported)
-    }
 }
 
 /// Runs `asking` on a bridge's connection to the hub at `at`.
@@ -728,80 +906,25 @@ async fn asking<T: Send + 'static>(
         .await
 }
 
-#[tokio::test]
-async fn agent_state_names_each_session_by_its_thread_both_ways() {
-    use asp::forms::{By, Message as Said_, Session};
-    let dir = temp("hub-state");
-    let asked = Asked::default();
-    let said = |by, text: &str| Said_ {
-        by,
-        text: text.into(),
+/// What `hub` gives of `kinds`, every page of it.
+async fn exported_whole(
+    hub: &Hub,
+    kinds: Vec<asp::Kind>,
+) -> anyhow::Result<asp::methods::Exported> {
+    let mut held = None;
+    let mut asked = asp::methods::Export {
+        kinds,
+        cursor: None,
     };
-    let conversation = [said(By::User, "Hi"), said(By::Agent, "Hello")];
-    let kept = Arc::new(Kept::default());
-    let (hub, _) = hub(&dir, &asked, 1);
-    let mut hub = Arc::into_inner(hub).unwrap();
-    hub.state = Some(kept.clone());
-    let at = served(Arc::new(hub)).await;
-    // `s1` is telegram:42's; `cli-7` was made in the harness's own way.
-    say(&at, "telegram:42", "Hi", Said::default())
-        .await
-        .1
-        .unwrap();
-    for id in ["s1", "cli-7"] {
-        let session = Session::of_messages(SessionId::new(id), None, &conversation);
-        kept.0.lock().unwrap().push(session);
+    let mut whole = hub.export(asked.clone(), &mut held).await?;
+    while let Some(cursor) = whole.next_cursor.take() {
+        asked.cursor = Some(cursor);
+        let page = hub.export(asked.clone(), &mut held).await?;
+        whole.state.go_on(page.state);
+        whole.next_cursor = page.next_cursor;
     }
-
-    let (advertised, exported) = asking(&at, async |cx| {
-        let up = cx
-            .send_request(InitializeRequest::new(ProtocolVersion::V1))
-            .block_task()
-            .await?;
-        let asked = asp::methods::Export {
-            kinds: vec![asp::Kind::Sessions],
-        };
-        let exported = cx.send_request(asked).block_task().await?;
-        Ok((asp::AgentState::of(&up.agent_capabilities), exported))
-    })
-    .await
-    .unwrap();
-    assert_eq!(advertised, Some(kept.kinds()));
-    let sessions = exported.state.sessions.unwrap();
-    let names: Vec<&str> = sessions.iter().map(|s| &*s.session_id.0).collect();
-    assert_eq!(names, ["telegram:42", "cli-7"]);
-    assert_eq!(sessions[0].messages(), conversation);
-
-    // In again: each kept as its thread, telegram:42's chat following
-    // the import over the session it had.
-    let (imported, listed) = asking(&at, async |cx| {
-        let asked = asp::methods::Import {
-            state: asp::State {
-                sessions: Some(sessions),
-                ..asp::State::default()
-            },
-        };
-        let imported = cx.send_request(asked).block_task().await?;
-        let listed = cx
-            .send_request(agent_client_protocol::schema::v1::ListSessionsRequest::new())
-            .block_task()
-            .await?;
-        Ok((imported, listed))
-    })
-    .await
-    .unwrap();
-    let cli = &imported.sessions[&SessionId::new("cli-7")];
-    assert_eq!(cli.0.as_ref(), "cli-7");
-    let again = &imported.sessions[&SessionId::new("telegram:42")];
-    assert_eq!(again.0.as_ref(), "telegram:42", "{imported:?}");
-    let listed: Vec<String> = listed
-        .sessions
-        .iter()
-        .map(|s| s.session_id.0.to_string())
-        .collect();
-    assert!(listed.contains(&"cli-7".to_string()), "{listed:?}");
-    assert_eq!(hub_sessions(&dir)["cli-7"], "n4");
-    assert_eq!(hub_sessions(&dir)[again.0.as_ref()], "n3");
+    assert!(held.is_none(), "the harness goes on");
+    Ok(whole)
 }
 
 /// The thread-to-session map a hub kept in `dir`.
@@ -811,47 +934,6 @@ fn hub_sessions(dir: &std::path::Path) -> std::collections::BTreeMap<String, Str
     )
     .unwrap()
     .threads
-}
-
-#[tokio::test]
-async fn a_harness_that_lists_and_loads_its_sessions_has_them_exported() {
-    let dir = temp("hub-replayed");
-    let asked = Asked::default();
-    let (hub, _) = hub(&dir, &asked, 1);
-    let at = served(hub).await;
-    say(&at, "telegram:42", "Hi", Said::default())
-        .await
-        .1
-        .unwrap();
-    let (advertised, exported, imported) = asking(&at, async |cx| {
-        let up = cx
-            .send_request(InitializeRequest::new(ProtocolVersion::V1))
-            .block_task()
-            .await?;
-        let asked = asp::methods::Export {
-            kinds: vec![asp::Kind::Sessions],
-        };
-        let exported = cx.send_request(asked).block_task().await?;
-        let asked = asp::methods::Import {
-            state: exported.state.clone(),
-        };
-        let imported = cx.send_request(asked).block_task().await?;
-        Ok((
-            asp::AgentState::of(&up.agent_capabilities),
-            exported,
-            imported,
-        ))
-    })
-    .await
-    .unwrap();
-    let advertised = advertised.unwrap();
-    assert_eq!(advertised.export, [asp::Kind::Sessions]);
-    assert!(advertised.import.is_empty());
-    let sessions = exported.state.sessions.unwrap();
-    assert_eq!(&*sessions[0].session_id.0, "telegram:42");
-    assert_eq!(sessions[0].messages()[0].text, "replayed s1");
-    assert_eq!(imported.not_taken[0].kind, asp::Kind::Sessions);
-    assert!(imported.sessions.is_empty());
 }
 
 /// The list can follow session/new's response. The first command waits
@@ -878,7 +960,7 @@ async fn a_first_command_waits_for_its_own_delayed_list() {
     let at = served(hub.clone()).await;
     let up = hub.up().await.unwrap();
     let pending =
-        tokio::spawn(async move { say(&at, "telegram:42", "/chat:create", Said::default()).await });
+        tokio::spawn(async move { say(&at, "telegram:42", "/chat:reset", Said::default()).await });
     link_test_kit::wait::eventually_async(
         "first command waiting for discovery",
         Duration::from_secs(5),
@@ -894,74 +976,4 @@ async fn a_first_command_waits_for_its_own_delayed_list() {
     release.notify_one();
     pending.await.unwrap().1.unwrap();
     assert_eq!(*asked.lock().unwrap(), ["new", "s1: /clear"]);
-}
-
-#[tokio::test]
-async fn namespace_commands_do_not_reach_the_native_harness_or_run_for_other_senders() {
-    let calls = Arc::new(AtomicUsize::new(0));
-    let counted = calls.clone();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let root = format!("http://{}", listener.local_addr().unwrap());
-    let app=axum::Router::new().route("/agent/show",axum::routing::get(move||{counted.fetch_add(1,Ordering::SeqCst);async{axum::Json(serde_json::json!({"name":"agent","harness":"fake","model":"qwen3:8b","window":8192,"answer":512}))}}));
-    let server = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-    let settings = contract::Settings {
-        actions: link_harness_contract::sandbox::namespace::Endpoints {
-            urls: std::collections::BTreeMap::from([("agent".into(), format!("{root}/agent"))]),
-            actions: vec!["agent show".into()],
-        },
-        ..Default::default()
-    };
-    let dir = temp("hub-actions");
-    let asked = Asked::default();
-    let (hub, _) = hub_with(&dir, &asked, 1, Tools::of(&settings), true);
-    let at = served(hub).await;
-    let (heard, ended) = say(&at, "telegram:42", "/whoami", Said::default()).await;
-    ended.unwrap();
-    assert!(heard.taken);
-    assert!(heard.pieces.concat().contains("qwen3:8b"));
-    assert_eq!(*asked.lock().unwrap(), ["new"]);
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
-    let (_, ended) = say(
-        &at,
-        "telegram:42",
-        "/web:fetch {\"url\":\"https://example.com\"}",
-        Said::default(),
-    )
-    .await;
-    assert!(ended.is_err());
-    assert_eq!(*asked.lock().unwrap(), ["new"]);
-    let (_, ended) = say(
-        &at,
-        "telegram:42",
-        "/whoami",
-        Said {
-            from: Some("schedule:a1b2c3d4e5f6".into()),
-            ..Default::default()
-        },
-    )
-    .await;
-    ended.unwrap();
-    assert!(
-        asked
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|line| line.contains("not your owner"))
-    );
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
-    server.abort();
-}
-
-/// State waits for a running turn to end, rather than being refused.
-#[tokio::test]
-async fn state_waits_for_the_turn_running() {
-    let dir = temp("hub-idle");
-    let (hub, _) = hub(&dir, &Asked::default(), 1);
-    let operation = hub.activity.enter("telegram:42").await;
-    let mut capture = Box::pin(hub.activity.capture());
-    assert!(futures_util::poll!(capture.as_mut()).is_pending());
-    drop(operation);
-    capture.await.unwrap();
 }

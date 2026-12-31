@@ -6,12 +6,15 @@
 
 use crate::common;
 
+mod calls;
 mod ending;
 mod kept;
+mod placed;
+mod standing;
 
 use std::io::Write;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use axum::{Json, Router, extract::State, http::HeaderMap, response::IntoResponse, routing::post};
 use link_harness::{
@@ -21,46 +24,33 @@ use link_harness::{
     server::{self, Server},
     store::{Files, Lease, Store, TURN, Took},
     tools,
-    turn::{Asked, Harness, NOT_MADE_AGAIN},
+    turn::{Asked, Harness, NOT_MADE_AGAIN, ROUNDS_SPENT},
 };
 use link_harness_contract::harness::Model;
 use link_secretive::Duplicate;
 use link_test_kit::TempDir;
 use serde_json::{Value, json};
 
-/// A model that answers "Answer <n>": "Answer " at once, then `<n>` as
-/// `hold` says, streamed; it keeps what it was asked. Asked with tools and a
-/// message of the owner's last, it calls `slow__wait` twice in one step.
-async fn fake_model(hold: common::Hold) -> (String, common::Asked) {
-    let (port, asked) = common::fake_model_with(Router::new(), hold, |body, n| {
-        let calls = body["tools"].is_array()
-            && body["messages"].as_array().unwrap().last().unwrap()["role"] == "user";
-        match calls {
-            true => vec![json!({"id": "g", "choices": [{"delta": {"tool_calls": [
-                {"index": 0, "id": "c1", "type": "function",
-                 "function": {"name": "slow__wait", "arguments": "{}"}},
-                {"index": 1, "id": "c2", "type": "function",
-                 "function": {"name": "slow__wait", "arguments": "{}"}}]}}]})],
-            false => vec![
-                json!({"id": "g", "model": "fake", "choices": [{"delta": {"content": "Answer "}}]}),
-                json!({"id": "g", "choices": [{"delta": {"content": n.to_string()}}]}),
-            ],
-        }
-    })
-    .await;
-    (format!("http://127.0.0.1:{port}"), asked)
+/// The model its script says (`busy/model.toml`), its rest as `hold`
+/// says; it keeps what it was asked.
+fn fake_model(hold: common::Hold) -> common::Model {
+    common::model_holding(common::scripted(include_str!("busy/model.toml")), hold)
+}
+
+/// What ends a slow tool's sessions at once.
+fn ended() -> tokio::sync::watch::Receiver<bool> {
+    tokio::sync::watch::channel(true).1
 }
 
 /// An MCP server whose one tool, `wait`, only reads (its `readOnlyHint`,
 /// so a step's two run at once) and answers after `call`, and whose
-/// sessions end as `end` holds them; the calls it was asked, and those
+/// sessions end once `end` says so; the calls it was asked, and those
 /// cancelled.
 #[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
 async fn slow_tool(
     call: Duration,
-    end: impl Into<common::Hold>,
+    end: tokio::sync::watch::Receiver<bool>,
 ) -> (String, Arc<Mutex<(usize, usize)>>) {
-    let end = end.into();
     let seen = Arc::new(Mutex::new((0, 0)));
     let app = Router::new()
         .route(
@@ -97,9 +87,14 @@ async fn slow_tool(
                     }
                 },
             )
-            .delete(move || async move {
-                end.wait(1).await;
-                axum::http::StatusCode::OK
+            .delete(move || {
+                let mut end = end.clone();
+                async move {
+                    if let Err(gone) = end.wait_for(|end| *end).await {
+                        eprintln!("the test holding the tool's end is gone: {gone}");
+                    }
+                    axum::http::StatusCode::OK
+                }
             }),
         )
         .with_state(seen.clone());
@@ -113,7 +108,7 @@ struct World {
     thread: Thread,
     harness: Arc<Harness>,
     store: Arc<Files>,
-    asked: Arc<Mutex<Vec<Value>>>,
+    asked: common::Model,
     agents: Agents,
     /// Where its turns' measures go.
     measures: std::path::PathBuf,
@@ -123,7 +118,8 @@ struct World {
 /// holding each answer as `hold` says, with `tool` as a tool if given.
 async fn world(name: &str, own: &str, hold: impl Into<common::Hold>, tool: Option<&str>) -> World {
     let root = TempDir::new(&format!("busy-{name}"));
-    let (model_url, asked) = fake_model(hold.into()).await;
+    let asked = fake_model(hold.into());
+    let model_url = asked.url();
     let (home, files) = (root.join("home"), root.join("files"));
     std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(&files).unwrap();
@@ -276,12 +272,11 @@ impl World {
     /// Once the model has been asked `n` times: its `n`th answer, held,
     /// is being written.
     async fn asked_times(&self, n: usize) {
-        let asked = self.asked.clone();
         link_test_kit::wait::eventually_async(
             &format!("the model asked {n} times"),
             Duration::from_secs(10),
             || {
-                let times = asked.lock().unwrap().len();
+                let times = self.asked.asked().len();
                 (times >= n).then_some(()).ok_or(times)
             },
         )
@@ -289,17 +284,46 @@ impl World {
     }
 }
 
+/// A running agent is exported once each message has its answer, one
+/// waiting its turn too, and refused past the limit, its turn going on.
+#[tokio::test]
+async fn a_live_export_waits_for_the_turns_it_runs() {
+    let spec = "[turns]\nbusy = \"queue\"\n";
+    let world = world("export", spec, common::Hold::Until, None).await;
+    let first = world.ask("One.");
+    world.asked_times(1).await;
+    let second = world.ask("Two.");
+    link_test_kit::wait::eventually_async("both kept", Duration::from_secs(5), || {
+        world.conversation_events().len() == 2
+    })
+    .await;
+    let kinds = [link_agent_state_protocol::Kind::Sessions];
+    let export = |limit| {
+        let read = || world.harness.exported_state(&world.agent, &kinds);
+        (world.harness).between_turns(&world.agent, Duration::from_secs(limit), read)
+    };
+    let refused = export(0).await.unwrap_err().to_string();
+    assert!(refused.contains("a turn is running"), "{refused}");
+    let (state, ()) = tokio::join!(export(20), async { world.asked.stand_in.let_go() });
+    let said = serde_json::to_string(&state.unwrap()).unwrap();
+    for answer in ["Answer 1", "Answer 2"] {
+        assert!(said.contains(answer), "{answer}: {said}");
+    }
+    first.await.unwrap().unwrap();
+    second.await.unwrap().unwrap();
+    world.each_answered_once();
+}
+
 #[tokio::test]
 async fn a_message_steers_the_answer_it_comes_during() {
-    let (let_go, hold) = common::LetGo::new();
-    let world = world("steer", "", hold, None).await;
+    let world = world("steer", "", common::Hold::Until, None).await;
     let first = world.ask("Plan my day.");
     // Sent while the first answer is held, never after a pause: on a
     // loaded machine the first's task can start after the second's.
     world.asked_times(1).await;
     let (steered, _) = world.ask("And book lunch.").await.unwrap().unwrap();
     assert_eq!(steered, Asked::Steered);
-    let_go.all();
+    world.asked.stand_in.let_go();
     let (answered, shown) = first.await.unwrap().unwrap();
     let Asked::Answered(answer) = answered else {
         panic!("the first message's turn answered nothing");
@@ -308,7 +332,7 @@ async fn a_message_steers_the_answer_it_comes_during() {
     // the first message's reply.
     assert_eq!(shown, "Answer 1\n\nAnswer 2");
     assert_eq!(answer.text, "Answer 2");
-    let asked = world.asked.lock().unwrap().clone();
+    let asked = world.asked.asked();
     assert_eq!(asked.len(), 2);
     assert!(asked[1]["messages"].to_string().contains("And book lunch."));
     let roles: Vec<String> = world
@@ -333,11 +357,10 @@ async fn a_queued_message_gets_a_turn_of_its_own() {
     let first = world.ask("One.");
     // Sent once the first's turn has asked the model, never by a pause: on
     // a loaded machine the first's task can start after the second's.
-    let asked = world.asked.clone();
     link_test_kit::wait::eventually_async(
         "the first message's turn",
         Duration::from_secs(5),
-        || !asked.lock().unwrap().is_empty(),
+        || !world.asked.asked().is_empty(),
     )
     .await;
     let second = world.ask("Two.");
@@ -363,11 +386,10 @@ async fn a_queue_command_has_the_next_message_wait() {
     for (command, next) in [("/chat:queue", "Two."), ("/queue Two.", "")] {
         let world = world("queue-command", "", Duration::from_millis(400), None).await;
         let first = world.ask("One.");
-        let asked = world.asked.clone();
         link_test_kit::wait::eventually_async(
             "the first message's turn",
             Duration::from_secs(5),
-            || !asked.lock().unwrap().is_empty(),
+            || !world.asked.asked().is_empty(),
         )
         .await;
         let ran = world.ask(command).await.unwrap().unwrap();
@@ -378,9 +400,17 @@ async fn a_queue_command_has_the_next_message_wait() {
                 world.ask(next).await.unwrap().unwrap()
             }
         };
-        let (one, _) = first.await.unwrap().unwrap();
+        let (one, shown) = first.await.unwrap().unwrap();
         assert!(matches!(one, Asked::Answered(_)), "{command}");
-        assert_eq!(second.1, "Answer 2", "{command}");
+        // Shown once: as its own, or as the first's when that read it.
+        match &second.0 {
+            Asked::Along(answer) => {
+                assert_eq!(answer.text, "Answer 2", "{command}");
+                assert_eq!(second.1, "", "{command}");
+                assert!(shown.contains("Answer 2"), "{command}: {shown}");
+            }
+            _ => assert_eq!(second.1, "Answer 2", "{command}"),
+        }
         let events = world.events();
         let said: Vec<&str> = events
             .iter()
@@ -394,8 +424,13 @@ async fn a_queue_command_has_the_next_message_wait() {
 
 #[tokio::test]
 async fn an_interrupting_message_ends_the_answer() {
-    let (let_go, hold) = common::LetGo::new();
-    let world = world("interrupt", "[turns]\nbusy = \"interrupt\"\n", hold, None).await;
+    let world = world(
+        "interrupt",
+        "[turns]\nbusy = \"interrupt\"\n",
+        common::Hold::Until,
+        None,
+    )
+    .await;
     let (first, written) = world.ask_observed("Write me an essay.");
     link_test_kit::eventually_async(
         "the interrupted answer's first fragment is displayed",
@@ -416,16 +451,16 @@ async fn an_interrupting_message_ends_the_answer() {
         panic!("no answer");
     };
     assert!(cut.interrupted);
-    assert_eq!(shown, "Answer ");
+    assert_eq!(shown, "Answ", "its first piece of two");
     second.abort();
     let _ = second.await;
-    let_go.all();
+    world.asked.stand_in.let_go();
     let events = world.events();
     let cut = events
         .iter()
         .find(|e| e.interrupted)
         .expect("the cut answer is kept");
-    assert_eq!(cut.text, "Answer ");
+    assert_eq!(cut.text, "Answ");
 }
 
 impl World {
@@ -463,7 +498,7 @@ impl World {
 /// let go: nothing more is asked or sent.
 #[tokio::test]
 async fn a_crashed_turn_is_finished_and_nothing_runs_twice() {
-    let (url, seen) = slow_tool(Duration::from_secs(1), Duration::ZERO).await;
+    let (url, seen) = slow_tool(Duration::from_secs(1), ended()).await;
     let world = world("recover", "", Duration::ZERO, Some(&url)).await;
     let folder = world.crashed(
         &world.thread,
@@ -516,7 +551,7 @@ async fn a_crashed_turn_is_finished_and_nothing_runs_twice() {
     assert!(events[2].failed);
     assert_eq!(events[3].role, event::ASSISTANT);
     assert_eq!(events.len(), 4, "{events:#?}");
-    assert_eq!(world.asked.lock().unwrap().len(), 1);
+    assert_eq!(world.asked.asked().len(), 1);
     assert_eq!(seen.lock().unwrap().0, 0);
     assert!(!folder.join(TURN).exists());
     // The one that had answered: as it was, its lease gone.
@@ -567,7 +602,7 @@ async fn a_recovered_answer_is_kept_until_its_sent() {
             .unwrap()
             .is_empty()
     );
-    assert_eq!(world.asked.lock().unwrap().len(), 1);
+    assert_eq!(world.asked.asked().len(), 1);
 }
 
 /// An answer whose caller went before it was told it (its bridge
@@ -576,9 +611,8 @@ async fn a_recovered_answer_is_kept_until_its_sent() {
 #[tokio::test]
 #[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
 async fn an_answer_whose_caller_went_is_handed_over() {
-    let (let_go, hold) = common::LetGo::new();
-    let world = world("untaken", "", hold, None).await;
-    let_go.up_to(1);
+    let world = world("untaken", "", common::Hold::Until, None).await;
+    world.asked.stand_in.let_go_up_to(1);
     let server = Arc::new(Server::new(
         Harness::new(world.agents.clone(), world.store.clone()).unwrap(),
         world.agent.clone(),
@@ -616,7 +650,7 @@ async fn an_answer_whose_caller_went_is_handed_over() {
         },
     )
     .await;
-    let_go.all();
+    world.asked.stand_in.let_go();
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     let answers = loop {
         let answers = link_connection_contract::recovered(&bridge).await.unwrap();
@@ -639,7 +673,7 @@ async fn an_answer_whose_caller_went_is_handed_over() {
             .unwrap()
             .is_empty()
     );
-    assert_eq!(world.asked.lock().unwrap().len(), 3);
+    assert_eq!(world.asked.asked().len(), 3);
 }
 
 /// In queue mode, a message that comes after the turn's last answer,
@@ -647,8 +681,8 @@ async fn an_answer_whose_caller_went_is_handed_over() {
 #[tokio::test]
 async fn a_message_after_the_last_answer_is_answered_once() {
     // Its tool's session ends once the test lets it go.
-    let (let_go, hold) = common::LetGo::new();
-    let (url, _) = slow_tool(Duration::ZERO, hold).await;
+    let (let_go, end) = tokio::sync::watch::channel(false);
+    let (url, _) = slow_tool(Duration::ZERO, end).await;
     let world = world(
         "after",
         "[turns]\nbusy = \"queue\"\n",
@@ -680,14 +714,14 @@ async fn a_message_after_the_last_answer_is_answered_once() {
         },
     )
     .await;
-    let_go.all();
+    let_go.send_replace(true);
     let (one, shown_one) = first.await.unwrap().unwrap();
     let (two, shown_two) = second.await.unwrap().unwrap();
     assert!(matches!(one, Asked::Answered(_)));
     assert!(matches!(two, Asked::Answered(_)));
     assert_eq!(shown_one, "Answer 2");
     assert_eq!(shown_two, "Answer 4");
-    assert_eq!(world.asked.lock().unwrap().len(), 4);
+    assert_eq!(world.asked.asked().len(), 4);
     world.each_answered_once();
 }
 
@@ -695,24 +729,29 @@ async fn a_message_after_the_last_answer_is_answered_once() {
 /// by the same turn, measured as one.
 #[tokio::test]
 async fn a_message_steered_into_the_last_round_is_answered() {
-    let (let_go, hold) = common::LetGo::new();
-    let world = world("last-round", "[turns]\nrounds = 1\n", hold, None).await;
+    let world = world(
+        "last-round",
+        "[turns]\nrounds = 1\n",
+        common::Hold::Until,
+        None,
+    )
+    .await;
     let first = world.ask("Plan my day.");
     world.asked_times(1).await;
     let (steered, _) = world.ask("And book lunch.").await.unwrap().unwrap();
     assert_eq!(steered, Asked::Steered);
     // Into the second answer, the last round, while it's held.
-    let_go.up_to(1);
+    world.asked.stand_in.let_go_up_to(1);
     world.asked_times(2).await;
     let (steered, _) = world.ask("And dinner.").await.unwrap().unwrap();
     assert_eq!(steered, Asked::Steered);
-    let_go.all();
+    world.asked.stand_in.let_go();
     let (answered, _) = first.await.unwrap().unwrap();
     let Asked::Answered(answer) = answered else {
         panic!("the first message's turn answered nothing");
     };
     assert_eq!(answer.text, "Answer 3");
-    let asked = world.asked.lock().unwrap().clone();
+    let asked = world.asked.asked();
     assert_eq!(asked.len(), 3);
     assert!(asked[2]["messages"].to_string().contains("And dinner."));
     world.each_answered_once();
@@ -736,7 +775,7 @@ async fn a_failed_turn_is_measured() {
     )
     .unwrap();
     assert!(world.ask("Hi.").await.unwrap().is_err());
-    assert!(world.asked.lock().unwrap().is_empty());
+    assert!(world.asked.asked().is_empty());
     let measured = world.measured(1).await;
     assert_eq!(measured.len(), 1, "{measured:?}");
     let points = &measured[0].1;
@@ -870,110 +909,12 @@ async fn a_dropped_turn_lets_its_lease_lapse() {
     assert_eq!(world.store.lapsed_turns(&world.agent).len(), 1);
 }
 
-/// A call takes as long as its spec lets it, then is cancelled, and the
-/// model told so.
-#[tokio::test]
-async fn a_call_takes_as_long_as_its_spec_says() {
-    let (url, seen) = slow_tool(Duration::from_secs(30), Duration::ZERO).await;
-    let world = world(
-        "timeout",
-        "[tool.slow]\ntimeout = \"1s\"\n\n[connections]\nask_wait = \"1s\"\n",
-        Duration::ZERO,
-        Some(&url),
-    )
-    .await;
-    let started = Instant::now();
-    let (asked, _) = world.ask("Wait twice.").await.unwrap().unwrap();
-    assert!(matches!(asked, Asked::Answered(_)));
-    assert!(
-        started.elapsed() < Duration::from_secs(5),
-        "{:?}",
-        started.elapsed()
-    );
-    assert_eq!(*seen.lock().unwrap(), (2, 2));
-    let events = world.events();
-    let answers: Vec<&Event> = events.iter().filter(|e| e.role == event::TOOL).collect();
-    assert_eq!(answers.len(), 2);
-    for answer in answers {
-        assert!(answer.failed);
-        // Its own second and the second it may wait to be allowed.
-        assert_eq!(answer.text, "It took longer than 2s, and was cancelled.");
-    }
-}
-
-/// A call cancelled names its own request, even when its server ended
-/// the session it was first sent in and it was sent again in a new one.
-#[tokio::test]
-#[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
-async fn a_cancel_names_the_call_it_cancels() {
-    // The calls that waited, by id, and the ids cancelled.
-    type Seen = Arc<Mutex<(Vec<Value>, Vec<Value>, bool)>>;
-    let seen: Seen = Arc::default();
-    let app = Router::new()
-        .route(
-            "/mcp",
-            post(
-                |State(seen): State<Seen>, Json(message): Json<Value>| async move {
-                    let id = message["id"].clone();
-                    match message["method"].as_str().unwrap_or_default() {
-                        "initialize" => {
-                            let answer = json!({"jsonrpc": "2.0", "id": id,
-                                "result": {"protocolVersion": "2025-06-18",
-                                "capabilities": {"tools": {}},
-                                "serverInfo": {"name": "slow", "version": "1"}}});
-                            ([("mcp-session-id", "s1")], Json(answer)).into_response()
-                        }
-                        "tools/list" => Json(json!({"jsonrpc": "2.0", "id": id,
-                            "result": {"tools": [{"name": "wait", "description": "Waits.",
-                            "inputSchema": {"type": "object"}}]}}))
-                        .into_response(),
-                        "tools/call" => {
-                            // The first call finds its session gone.
-                            let gone = !std::mem::replace(&mut seen.lock().unwrap().2, true);
-                            if gone {
-                                return axum::http::StatusCode::NOT_FOUND.into_response();
-                            }
-                            seen.lock().unwrap().0.push(id);
-                            tokio::time::sleep(Duration::from_secs(30)).await;
-                            axum::http::StatusCode::ACCEPTED.into_response()
-                        }
-                        "notifications/cancelled" => {
-                            let cancelled = message["params"]["requestId"].clone();
-                            seen.lock().unwrap().1.push(cancelled);
-                            axum::http::StatusCode::ACCEPTED.into_response()
-                        }
-                        _ => axum::http::StatusCode::ACCEPTED.into_response(),
-                    }
-                },
-            )
-            .delete(|| async { axum::http::StatusCode::OK }),
-        )
-        .with_state(seen.clone());
-    let url = format!("http://127.0.0.1:{}/mcp", common::serve(app).await);
-    let world = world(
-        "cancel-ids",
-        "[tool.slow]\ntimeout = \"1s\"\n\n[connections]\nask_wait = \"1s\"\n",
-        Duration::ZERO,
-        Some(&url),
-    )
-    .await;
-    let (asked, _) = world.ask("Wait twice.").await.unwrap().unwrap();
-    assert!(matches!(asked, Asked::Answered(_)));
-    let (mut waited, mut cancelled, _) = seen.lock().unwrap().clone();
-    let key = |v: &Value| v.as_u64();
-    waited.sort_by_key(key);
-    cancelled.sort_by_key(key);
-    assert_eq!(waited.len(), 2, "{waited:?}");
-    assert_eq!(cancelled, waited);
-}
-
 /// A harness stopping lets go of the lease of a turn still running: the
 /// next process takes the conversation at once, never waiting out the
 /// lapse of a turn the stop cut off.
 #[tokio::test]
 async fn a_stop_lets_go_of_a_turn_it_cuts_off() {
-    let (let_go, hold) = common::LetGo::new();
-    let world = world("let-go", "", hold, None).await;
+    let world = world("let-go", "", common::Hold::Until, None).await;
     let first = world.ask("Plan my day.");
     world.asked_times(1).await;
     assert!(world.store.turn_running(&world.agent, &world.thread));
@@ -993,6 +934,6 @@ async fn a_stop_lets_go_of_a_turn_it_cuts_off() {
         Took::Held,
         "the conversation stayed held after the stop let it go"
     );
-    let_go.all();
+    world.asked.stand_in.let_go();
     let _ = first.await;
 }

@@ -7,13 +7,13 @@
 //! its agent ([`Hello`]), written by Link outside every sandbox; the
 //! rest is MCP, as over stdio. The agent is never read from what comes
 //! after: a session is one agent's from its first line to its end, and
-//! answered from that agent's index and notes alone, opened from what
+//! answered from that agent's index alone, opened from what
 //! `<agents>` says of it ([`served`]) at its first session.
 //!
 //! A [`Hello`] may hand it the agent's bridges ([`Bound`]): then the
 //! agent is served as its bridges reach it, by its owner and ID
 //! ([`Table::bind`]). Its conversations kept elsewhere are read through
-//! the storage bridge, its notes written there (`remember`), and its
+//! the storage bridge, and its
 //! index is a cache of the copy kept with its `memory` collection where
 //! that's elsewhere, or beside its Home where Home is kept in a bucket
 //! (through the files bridge): fetched when there's no cache, written
@@ -29,8 +29,8 @@
 //! ([`taken_from`]): its socket is in Link's settings, which no sandbox
 //! reaches, and those processes are all that's left.
 //!
-//! It ends once no session has been open for [`IDLE`], its socket
-//! removed first, so an idle owner runs nothing of it, and a session
+//! It ends once no session has been open for [`IDLE`] and nothing it
+//! began is left to index or embed, its socket removed first, so an idle owner runs nothing of it, and a session
 //! arriving as it ends finds no socket and starts another; with
 //! `--stay`, never.
 
@@ -52,12 +52,12 @@ use link_secretive::Duplicate;
 use link_store_contract::files::{self, Version};
 use link_store_contract::storage::Collection;
 
-use crate::notes::{self, Notes};
 use crate::semantic::Source;
 use crate::serve::{Answers, Pool, Served, Writer, Writes};
 use crate::{Common, Index, mcp, tree};
 
 mod bridges;
+mod idle;
 mod one;
 mod users;
 
@@ -70,6 +70,11 @@ use users::{peer_user, shared_group, taken_from};
 /// opening a session as another ends finds it, short enough that an idle
 /// owner's machine holds nothing of it for long.
 pub const IDLE: Duration = Duration::from_secs(5);
+
+/// How long an index with no session and nothing left to index stays
+/// open: long enough for a person's next message to find it, short enough
+/// that agents used in turn don't hold memory together.
+pub const CLOSE_AFTER: Duration = Duration::from_secs(60);
 
 /// How often a bound agent's changed index is written back to its copy.
 pub const WRITE_EVERY: Duration = Duration::from_secs(60);
@@ -102,20 +107,8 @@ struct Args {
     model: Option<String>,
     url: Option<String>,
     tokens: usize,
-    notes: Option<PathBuf>,
-    notes_most: u64,
-    /// Whether the agent's harness is sent others' messages
-    /// ([`mcp::Options::from`]).
-    from: bool,
     /// What its memory may spend.
     opinions: crate::opinions::Opinions,
-}
-
-impl Args {
-    /// The folder its notes are in: the agent's own.
-    fn notes_root(&self) -> &Path {
-        &self.folder.agent
-    }
 }
 
 fn args(serve: &crate::cli::MemoryToolServeArgs) -> Result<Args> {
@@ -133,9 +126,6 @@ fn args(serve: &crate::cli::MemoryToolServeArgs) -> Result<Args> {
         model: serve.embed.clone(),
         url: serve.embed_url.clone(),
         tokens: serve.tokens.map_or(mcp::tokens_max(), usize::from),
-        notes: serve.notes.clone(),
-        notes_most: serve.notes_most.unwrap_or(notes::MOST),
-        from: serve.from_others,
         opinions,
     })
 }
@@ -148,11 +138,6 @@ pub fn served(
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<(Index, mcp::Options)> {
     let parsed = args(serve)?;
-    let notes = parsed
-        .notes
-        .as_ref()
-        .map(|file| Notes::new(parsed.notes_root(), file, parsed.notes_most))
-        .transpose()?;
     let mut index = Index::open_with(&parsed.folder, parsed.index.as_deref())?;
     index.spend(parsed.opinions.clone())?;
     // Its agent, as Link Harness names it to a store driver.
@@ -171,8 +156,6 @@ pub fn served(
         index,
         mcp::Options {
             tokens: parsed.tokens,
-            notes,
-            from: parsed.from,
         },
     ))
 }
@@ -221,6 +204,12 @@ pub struct Config {
     pub bridges: Option<PathBuf>,
     /// How often a bound agent's changed index is written back.
     pub write_every: Duration,
+    /// How long an index no session uses stays open ([`CLOSE_AFTER`]);
+    /// none, as long as the service.
+    pub close_after: Option<Duration>,
+    /// Whether it ends once its input is closed, sessions open or not: the
+    /// program that started it is gone, killed too, on any system.
+    pub until_input_ends: bool,
 }
 
 /// What a bound agent's writer holds, or its session of a team's
@@ -239,9 +228,29 @@ struct Held {
     file: PathBuf,
     /// When it was last written back, and the index's mark then.
     written: (Instant, (i64, u64)),
+    /// Whether it was past the most kept off the machine then: not gone
+    /// through again until it changes.
+    too_large: bool,
+    /// How long the next waits at least, for what the last one sent.
+    wait: Duration,
     /// The index its sessions read, told anew when it's replaced (its
     /// copy fetched again).
     readers: Arc<RwLock<Arc<Common>>>,
+}
+
+impl Held {
+    /// Whether it changed since it was last written back, where it is.
+    fn unwritten(&self) -> bool {
+        let written = self.copies.is_some() && self.team.as_ref().is_none_or(|team| team.writes);
+        written
+            && self.index.stamp().map_or_else(
+                |err| {
+                    crate::warn(sentence!("Whether the index changed isn't read."), &err);
+                    true
+                },
+                |mark| mark != self.written.1,
+            )
+    }
 }
 
 impl Writes for Held {
@@ -320,8 +329,37 @@ struct Table {
     /// Held while an agent (or its team's memory) is bound, by its key:
     /// two first sessions of one at once bind it once.
     binding: Mutex<HashMap<Key, BindLock>>,
+    /// Since when each open index has had no session ([`Table::rest`]).
+    quiet: Mutex<HashMap<idle::Open, Instant>>,
+    /// The bound indexes closed since, for want of a session.
+    rested: Mutex<std::collections::HashSet<Key>>,
     /// The turns its indexes' writers take at once.
     pool: Arc<Pool>,
+    /// The sessions open now of each agent, by its owner (none for one
+    /// `<agents>` names) and ID.
+    sessions: Mutex<HashMap<(String, String), usize>>,
+}
+
+/// A place among its agent's sessions, given back when dropped.
+struct Place<'a> {
+    table: &'a Table,
+    of: (String, String),
+}
+
+impl Drop for Place<'_> {
+    fn drop(&mut self) {
+        let mut sessions = self
+            .table
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(open) = sessions.get_mut(&self.of) {
+            *open -= 1;
+            if *open == 0 {
+                sessions.remove(&self.of);
+            }
+        }
+    }
 }
 
 /// The values of `map`, taken out from under its lock.
@@ -376,20 +414,56 @@ fn check_agent(agent: &str) -> Result<()> {
 }
 
 impl Table {
+    /// A table serving `agents` as `config` says, no index open.
+    fn new(agents: Agents, config: Config) -> Table {
+        Table {
+            agents,
+            config,
+            opened: Mutex::default(),
+            bound: Mutex::default(),
+            binding: Mutex::default(),
+            quiet: Mutex::default(),
+            rested: Mutex::default(),
+            pool: Pool::new(),
+            sessions: Mutex::default(),
+        }
+    }
+
+    /// A place for one more session of `owner`'s `agent`. Past its share
+    /// (`sessions-share`), an agent is refused once no more than another's
+    /// share is free, so none takes every place from the rest.
+    fn place(&self, owner: &str, agent: &str) -> Result<Place<'_>> {
+        let limits = crate::limits::limits();
+        let of = (owner.to_string(), agent.to_string());
+        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let free = limits
+            .sessions_max
+            .saturating_sub(sessions.values().sum::<usize>());
+        let own = sessions.get(&of).copied().unwrap_or(0);
+        ensure!(
+            own < limits.sessions_share || free > limits.sessions_share,
+            "agent {agent:?} has {own} memory sessions open, and the places left are kept for other agents: try again once one of its sessions ends"
+        );
+        *sessions.entry(of.clone()).or_default() += 1;
+        Ok(Place { table: self, of })
+    }
+
     /// Whether any index it holds has indexing left, is extracting
-    /// documents' text, or is held by work under way: the service waits
-    /// for it before it ends, so what it began is finished, not begun again.
-    fn extracting(&self) -> bool {
+    /// documents' text, embeds passages with `embeds`, or is held by work
+    /// under way: the service waits for it before it ends, so what it
+    /// began is finished, not begun again.
+    fn working(&self, embeds: bool) -> bool {
+        let works = |index: &Index| index.busy() || (embeds && index.embeds());
         let opened: Vec<Slot> = busy_list(&self.opened);
         let bound: Vec<BoundSlot> = busy_list(&self.bound);
         opened.iter().any(|slot| match slot.try_lock() {
             Ok(held) => held
                 .as_ref()
-                .is_some_and(|served| served.writer().busy(Index::busy)),
+                .is_some_and(|served| served.writer().busy(works)),
             Err(_) => true,
         }) || bound
             .iter()
-            .any(|slot| slot.writer.busy(|held| held.index.busy()))
+            .any(|slot| slot.writer.busy(|held| works(&held.index)))
     }
 
     /// Agent `id`'s index, opened at its first session: an agent the
@@ -405,8 +479,10 @@ impl Table {
             .clone();
         // The table's lock let go: other agents open meanwhile.
         let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(open) = &*slot {
-            return Ok(open.clone());
+        if let Some(open) = slot.clone() {
+            drop(slot);
+            self.woken(&idle::Open::Named(id.to_string()));
+            return Ok(open);
         }
         let agent = &self.agents.0[id];
         let env = |key: &str| agent.env.get(key).cloned();
@@ -414,6 +490,8 @@ impl Table {
             served(&args, &env).with_context(|| format!("serving agent {id:?}"))?;
         let open = Arc::new(Served::start_in(index, options, self.pool.clone()));
         *slot = Some(open.clone());
+        drop(slot);
+        self.woken(&idle::Open::Named(id.to_string()));
         Ok(open)
     }
 
@@ -504,7 +582,10 @@ impl Table {
             Control::Flush { owner, agent } => {
                 checked(&owner, &agent)?;
                 let slots = self.all_of(&owner, &agent);
-                ensure!(!slots.is_empty(), "agent {agent} isn't bound here");
+                ensure!(
+                    !slots.is_empty() || self.rested(&owner, &agent),
+                    "agent {agent} isn't bound here"
+                );
                 // Each written back, its teams' too: the first failure
                 // said once all were tried.
                 let mut failed = Ok(());
@@ -554,7 +635,7 @@ impl Table {
             let Some(mut held) = slot.writer.try_lock() else {
                 continue;
             };
-            if held.written.0.elapsed() >= self.config.write_every
+            if held.written.0.elapsed() >= self.config.write_every.max(held.wait)
                 && let Err(err) = self.write_back(&agent, &mut held, false)
             {
                 crate::warn(
@@ -578,6 +659,7 @@ pub fn serve(socket: &Path, agents: Agents) -> Result<()> {
         Config {
             idle: Some(IDLE),
             write_every: WRITE_EVERY,
+            close_after: Some(CLOSE_AFTER),
             ..Config::default()
         },
     )
@@ -591,6 +673,7 @@ pub fn serve_for(socket: &Path, agents: Agents, idle: Duration) -> Result<()> {
         Config {
             idle: Some(idle),
             write_every: WRITE_EVERY,
+            close_after: Some(CLOSE_AFTER),
             ..Config::default()
         },
     )
@@ -614,20 +697,16 @@ pub fn serve_with(socket: &Path, agents: Agents, config: Config) -> Result<()> {
     let listener = link_sandbox_bridge::socket::listen_given(socket, given)?;
     listener.set_nonblocking(true)?;
     let idle = config.idle;
-    let table = Arc::new(Table {
-        agents,
-        config,
-        opened: Mutex::default(),
-        bound: Mutex::default(),
-        binding: Mutex::default(),
-        pool: crate::serve::Pool::new(),
-    });
+    let table = Arc::new(Table::new(agents, config));
     ticking(&table);
     // Sessions open now, and when the last one ended.
     let open = Arc::new(Mutex::new((0usize, Instant::now())));
+    // Whether it's said that no session can be taken.
+    let mut short = false;
     loop {
         match listener.accept() {
             Ok((mut stream, _)) => {
+                short = false;
                 stream.set_nonblocking(false)?;
                 {
                     let mut open = open.lock().unwrap_or_else(|e| e.into_inner());
@@ -640,7 +719,10 @@ pub fn serve_with(socket: &Path, agents: Agents, config: Config) -> Result<()> {
                                 "the service serves {most} sessions at once: try again"
                             )),
                         };
-                        let _ = writeln!(stream, "{}", serde_json::to_string(&refused)?);
+                        link_format::Reported::reported(
+                            writeln!(stream, "{}", serde_json::to_string(&refused)?),
+                            "tell the client its request was refused",
+                        );
                         continue;
                     }
                     open.0 += 1;
@@ -656,10 +738,17 @@ pub fn serve_with(socket: &Path, agents: Agents, config: Config) -> Result<()> {
             }
             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                 let (sessions, since) = *open.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(idle) = idle
-                    && sessions == 0
-                    && since.elapsed() >= idle
-                    && !table.extracting()
+                let closed = table.config.until_input_ends && input_ended();
+                if closed {
+                    // What it writes back can't hold it here for long.
+                    std::thread::spawn(gone_by_now);
+                }
+                if closed
+                    || idle.is_some_and(|idle| {
+                        sessions == 0
+                            && since.elapsed() >= idle
+                            && !table.working(!idle::replaced(socket))
+                    })
                 {
                     // Every bound agent's index written back first.
                     let ended: std::collections::BTreeSet<(String, String)> = table
@@ -670,17 +759,54 @@ pub fn serve_with(socket: &Path, agents: Agents, config: Config) -> Result<()> {
                         .map(|(owner, agent, _)| (owner.clone(), agent.clone()))
                         .collect();
                     for (owner, agent) in ended {
-                        let _ = table.control(Control::End { owner, agent });
+                        link_format::Reported::reported(
+                            table.control(Control::End { owner, agent }),
+                            "end the owner's memory session",
+                        );
                     }
                     // Gone first: a session starting now starts another.
-                    let _ = std::fs::remove_file(socket);
+                    link_format::aside_unless_missing(socket, std::fs::remove_file(socket));
                     return Ok(());
                 }
-                waiting(&listener, Duration::from_secs(1));
+                let input = table.config.until_input_ends;
+                waiting(&listener, input, Duration::from_secs(1));
+            }
+            // Another session, or a file of any agent's let go, frees what
+            // it lacks: said once, and tried again.
+            Err(err) if passing(&err) => {
+                if !std::mem::replace(&mut short, true) {
+                    crate::warn(sentence!("Sessions wait to be taken."), &err.into());
+                }
+                accept_again();
             }
             Err(err) => return Err(err).context("taking a session"),
         }
     }
+}
+
+/// How long the service waits to take a session again, short of what one
+/// takes: the session waits in the socket's queue meanwhile.
+const ACCEPT_AGAIN: Duration = Duration::from_millis(100);
+
+#[expect(clippy::disallowed_methods, reason = "nothing says a file is free")]
+fn accept_again() {
+    std::thread::sleep(ACCEPT_AGAIN);
+}
+
+/// Whether taking a session failed only for now: out of files or memory,
+/// or its client gone first.
+fn passing(err: &std::io::Error) -> bool {
+    matches!(
+        err.raw_os_error(),
+        Some(
+            libc::EMFILE
+                | libc::ENFILE
+                | libc::ENOBUFS
+                | libc::ENOMEM
+                | libc::ECONNABORTED
+                | libc::EINTR
+        )
+    )
 }
 
 /// Each second while `table` is held, what's due written back
@@ -692,24 +818,68 @@ fn ticking(table: &Arc<Table>) {
         loop {
             std::thread::sleep(Duration::from_secs(1));
             match ticking.upgrade() {
-                Some(table) => table.tick(),
+                Some(table) => {
+                    table.tick();
+                    if let Some(after) = table.config.close_after {
+                        table.rest(after);
+                    }
+                    table.share();
+                }
                 None => return,
             }
         }
     });
 }
 
-/// Waits until `listener` has a session to take, or `most`: taken as it
-/// comes, not at the next of a timer's ticks.
-fn waiting(listener: &UnixListener, most: Duration) {
+/// Waits until `listener` has a session to take, its input has something
+/// to say when `input`, or `most`: taken as it comes, not at the next of
+/// a timer's ticks.
+fn waiting(listener: &UnixListener, input: bool, most: Duration) {
     use std::os::fd::AsRawFd;
-    let mut fd = libc::pollfd {
-        fd: listener.as_raw_fd(),
+    let wanted = |fd| libc::pollfd {
+        fd,
         events: libc::POLLIN,
         revents: 0,
     };
-    // SAFETY: one pollfd of a listener this process holds open.
-    unsafe { libc::poll(&mut fd, 1, most.as_millis() as libc::c_int) };
+    // One below 0 is passed over.
+    let input = if input { libc::STDIN_FILENO } else { -1 };
+    let mut fds = [wanted(listener.as_raw_fd()), wanted(input)];
+    // SAFETY: two pollfds, of a listener and an input this process holds
+    // open.
+    unsafe { libc::poll(fds.as_mut_ptr(), 2, most.as_millis() as libc::c_int) };
+}
+
+/// Whether this process's input is closed at its other end. What's
+/// written there is read and dropped.
+fn input_ended() -> bool {
+    let mut fd = libc::pollfd {
+        fd: libc::STDIN_FILENO,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one pollfd of this process's own input.
+    if unsafe { libc::poll(&mut fd, 1, 0) } <= 0 {
+        return false;
+    }
+    let mut dropped = [0u8; 1024];
+    // Said ready above, so this doesn't wait; an input that can't be read
+    // tells of no one there either.
+    !matches!(std::io::stdin().read(&mut dropped), Ok(1..))
+}
+
+/// How long the service takes to end once its input closed.
+const ENDING: Duration = Duration::from_secs(10);
+
+/// Ends this process if it hasn't by [`ENDING`]: a bridge gone with the
+/// program that started it may never answer.
+#[expect(clippy::disallowed_methods, reason = "a deadline, not a wait")]
+fn gone_by_now() {
+    std::thread::sleep(ENDING);
+    crate::warn(
+        sentence!("Memory's service ended before its indexes were written back."),
+        &anyhow::anyhow!("its input closed {}s ago", ENDING.as_secs()),
+    );
+    std::process::exit(1);
 }
 
 /// What a session is answered from: an agent `<agents>` names, or one
@@ -749,7 +919,10 @@ fn session(table: &Table, mut stream: UnixStream) -> Result<()> {
             ok: false,
             error: Some(refused.into()),
         };
-        let _ = writeln!(stream, "{}", serde_json::to_string(&said)?);
+        link_format::Reported::reported(
+            writeln!(stream, "{}", serde_json::to_string(&said)?),
+            "answer the memory client",
+        );
         anyhow::bail!(refused);
     }
     stream.set_read_timeout(Some(HELLO_TIMEOUT))?;
@@ -770,6 +943,8 @@ fn session(table: &Table, mut stream: UnixStream) -> Result<()> {
             },
         }
     }
+    // Its agent's place, held until the session ends.
+    let mut place = None;
     let opened = match first {
         Ok(First::Control(control)) => {
             let done = table.control(control);
@@ -777,6 +952,13 @@ fn session(table: &Table, mut stream: UnixStream) -> Result<()> {
             return done;
         }
         Ok(First::Hello(hello)) => match (hello.bound, hello.team) {
+            (bound, _)
+                if let Err(err) = table
+                    .place(bound.as_ref().map_or("", |b| &b.owner), &hello.agent)
+                    .map(|taken| place = Some(taken)) =>
+            {
+                Err(err)
+            }
             (Some(bound), team) => table.bind(&hello.agent, bound, team).map(Answering::Bound),
             (None, None) => table.open(&hello.agent).map(Answering::Named),
             (None, Some(_)) => Err(anyhow::anyhow!(

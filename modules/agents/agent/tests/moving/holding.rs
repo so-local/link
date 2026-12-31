@@ -33,7 +33,7 @@ fn a_start_waits_for_a_move() {
     let refused = world.lnk_agent(&["start"]);
     assert!(!refused.status.success());
     assert!(
-        said(&refused).contains("main is being moved by another lnk agent move"),
+        said(&refused).contains("main is being moved by another lnk"),
         "{}",
         said(&refused)
     );
@@ -52,6 +52,37 @@ fn a_start_waits_for_a_move() {
     assert!(!said(&own).contains("being moved"), "{}", said(&own));
     held.unlock().unwrap();
     drop(held);
+}
+
+/// A store's driver goes on with a call after its agent was stopped: the
+/// pause before a switch ends only once it's done.
+#[test]
+fn a_pause_waits_for_a_store_at_work() {
+    let world = World::new("pause-waits");
+    an_agent_with_files(&world);
+    let chats = world.here.join(".lnk/data/agents/main/chats");
+    let working = std::fs::File::open(&chats).unwrap();
+    working.lock_shared().unwrap();
+    let pausing = link_test_kit::process::ChildGroup::spawn(
+        &mut world.lnk_agent_command(&["pause", "--move", MINE]),
+    )
+    .unwrap();
+    // The move holds the agent, so only the store is left to wait for.
+    let claim = world
+        .here
+        .join(format!(".lnk/safe/agents/transfers/moving/{ID}.claim"));
+    link_test_kit::wait::appears("its claim", &claim, std::time::Duration::from_secs(20));
+    let early = link_test_kit::wait::within("it ending", std::time::Duration::from_secs(1), || {
+        pausing.try_status().unwrap()
+    });
+    assert!(early.is_err(), "{early:?}");
+    drop(working);
+    let ended = link_test_kit::wait::eventually(
+        "the pause's end",
+        std::time::Duration::from_secs(20),
+        || pausing.try_status().unwrap(),
+    );
+    assert!(ended.success());
 }
 
 /// Another computer's move holds the agent on its box: this computer's

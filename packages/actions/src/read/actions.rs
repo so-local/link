@@ -305,6 +305,10 @@ pub struct Written {
     /// Whether it reads or writes a control file, which steers Local Link:
     /// never offered to a run, a model's tool, or a role a module ships.
     pub control: bool,
+    /// Whether it may take from what the module runs something that may
+    /// not run on with it, as a grant or a tool of an agent's; none, its
+    /// module doesn't say.
+    pub takes: Option<bool>,
     /// How the agent's bridge offers it.
     pub route: Option<Route>,
     /// How it's named and annotated as an MCP call, offered on `tool`.
@@ -315,6 +319,44 @@ pub struct Written {
     pub diagnoses: Option<String>,
 }
 
+/// `[kinds.<kind>]`: what's true of every resource of this kind.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Kind {
+    /// What may hold one, as a folder holds a file, so what's given or refused
+    /// on the holder covers what it holds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub holders: Vec<String>,
+    /// Whether what holds one follows facts kept elsewhere, such as who is in
+    /// another company's channel.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mirrored: bool,
+    /// What one is made of, where it can act, as an agent does. None for a
+    /// kind that never acts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub substrate: Option<Substrate>,
+}
+
+/// What something that acts is made of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Substrate {
+    /// One human acts through it.
+    Human,
+    /// Anything else.
+    Digital,
+}
+
+impl Substrate {
+    /// The word it's declared by.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Human => "human",
+            Self::Digital => "digital",
+        }
+    }
+}
+
 /// `actions.toml` alone.
 pub struct File {
     pub verbs: BTreeMap<String, Verb>,
@@ -322,8 +364,10 @@ pub struct File {
     pub args: BTreeMap<String, Arg>,
     pub program: Option<Program>,
     pub actions: BTreeMap<ActionId, Written>,
-    /// Reserved for IAM: read and kept, acted on by nothing yet.
+    /// The built-in role declarations.
     pub roles: toml::Table,
+    /// What it says of its kinds of resource, for a kind there's more to say of.
+    pub kinds: BTreeMap<String, Kind>,
     /// The actions of each contract it implements, by the contract's ID.
     pub implements: BTreeMap<String, Vec<ActionId>>,
     /// Its argument groups, by name.
@@ -362,6 +406,12 @@ pub(crate) fn read(text: &str, module: &str) -> anyhow::Result<File> {
         Some(_) => bail!("[roles] is a table"),
         None => toml::Table::new(),
     };
+    let kinds: BTreeMap<String, Kind> = keys
+        .take("kinds")
+        .map(|v| v.clone().try_into())
+        .transpose()
+        .context("[kinds] gives each kind its holders, whether it's mirrored, and its substrate, human or digital")?
+        .unwrap_or_default();
     let implements: BTreeMap<String, Vec<ActionId>> = keys
         .take("implements")
         .map(|v| v.clone().try_into())
@@ -499,6 +549,7 @@ pub(crate) fn read(text: &str, module: &str) -> anyhow::Result<File> {
         program,
         actions,
         roles,
+        kinds,
         implements,
         groups,
         tools,
@@ -593,6 +644,11 @@ fn action(
             Some(toml::Value::Boolean(on)) => *on,
             Some(_) => bail!("control is true or false"),
             None => false,
+        },
+        takes: match keys.take("takes") {
+            Some(toml::Value::Boolean(takes)) => Some(*takes),
+            Some(_) => bail!("takes is true or false"),
+            None => None,
         },
         rest_args: keys
             .take("rest-args")

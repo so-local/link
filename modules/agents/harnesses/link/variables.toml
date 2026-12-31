@@ -36,6 +36,11 @@ access = ["read"]
 context = "runtime"
 
 [[uses]]
+name = "LNK_STORAGE"
+access = ["read"]
+context = "runtime"
+
+[[uses]]
 name = "LNK_MEMORY"
 access = ["read"]
 context = "runtime"
@@ -94,3 +99,6 @@ context = "test"
 name = "LNK_MEASURES"
 access = ["read"]
 context = "runtime"
+
+[readers]
+"blank::bound" = "The way to the agent's approvals: their folder, or its proxy's route."

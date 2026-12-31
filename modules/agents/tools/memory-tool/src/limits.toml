@@ -18,7 +18,11 @@ message-max-bytes = 1048576
 # it is refused, so a burst of them takes no more of the machine.
 sessions-max = 256
 
-# The largest skill's file, or notes, a call reads, in bytes, and the
+# The sessions an agent may always open while there's room, and the places
+# kept free for the others once it has more.
+sessions-share = 64
+
+# The largest skill's file a call reads, in bytes, and the
 # most lines a read asks for.
 file-max-bytes = 1048576
 
@@ -31,7 +35,7 @@ links-max = 200
 # How long the document converter may take over a document, from its
 # start, in seconds: then it's killed. Its processor time is held to it
 # too.
-extract-deadline-secs = 30
+extract-deadline-secs = 300
 
 # The most memory the document converter may map, in bytes: a long
 # report's parse, with room.
@@ -55,9 +59,21 @@ wal-max-bytes = 268435456
 # miss what changed while memory wasn't running, or on a network folder.
 walk-every-secs = 600
 
-# How often a folder no watch reaches whole is walked, in seconds: the
-# machine's watch limit reached, or no watch on this system.
+# How soon a folder no watch reaches whole is walked again, in seconds:
+# the machine's watch limit reached, or no watch on this system. Each walk
+# that finds nothing doubles the wait, up to walk-every-secs, and a call
+# made this long after the last walk asks one first.
 walk-unwatched-secs = 60
+
+# How long a call waits for the walk it asked for, in milliseconds: past
+# it, the call answers from what's indexed and says a walk is under way.
+walk-wait-millis = 2000
+
+# About how many bytes of a changed index the service sends to its copy a
+# minute while its agent has a session: after a write back of ten times
+# this, the next waits ten minutes. The index is written back a minute
+# after its last session ends whatever it sent.
+write-back-minute-bytes = 4194304
 
 # How many times the writer tries a document again whose parser didn't
 # start, before it waits for the next walk.
@@ -68,9 +84,26 @@ extract-tries = 5
 # read or written for it.
 full-retry-secs = 60
 
+# The largest ID a copy fetched may name, of a passage, a document or a
+# slot: what's kept for each ID up to the largest takes memory every
+# agent shares, so a copy naming one past it is made again.
+copy-id-max = 268435456
+
 # The most removed documents one indexing batch drops before it commits:
 # a folder deleted whole is dropped in small transactions too.
 removed-batch = 1000
+
+# The most files and folders that couldn't be read remembered of a walk,
+# so what was indexed in them stays: past it, a walk drops nothing.
+passed-max = 10000
+
+# The most characters of a path a call's notice names, its middle left
+# out past them.
+notice-path-characters = 120
+
+# How long before a file that couldn't be read is tried again, in seconds:
+# twice as long after each try that fails, up to walk-every-secs.
+reread-secs = 2
 
 # The most noted paths one writer's turn takes from the journal.
 journal-batch = 1000
@@ -90,6 +123,19 @@ rank-title = 1.0
 # it has rarer ones.
 rank-common = 0.1
 
-# How many passages a search by meaning rescores with their small
-# vectors: those whose binary codes differ least from the query's.
-rescore = 400
+# The most passages a search by meaning rescores with their small vectors:
+# the original nearest-slot pool plus a separate distinct-code pool.
+rescore = 800
+
+# Slots reserved for distinct binary codes. The remaining rescore slots
+# keep raw nearest passages, so diversity never removes those candidates.
+rescore-diverse = 400
+
+# The most whitespace separated words in a matching excerpt.
+snippet-words = 16
+
+# The most source characters in an excerpt with no matching words.
+excerpt-characters = 200
+
+# The existing marker showing that source text continues beyond an excerpt.
+snippet-ellipsis = "\u2026"

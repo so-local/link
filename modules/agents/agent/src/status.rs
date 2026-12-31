@@ -1,5 +1,5 @@
-//! `lnk agent show`, `use` and `log show`: the agent's state, and
-//! whether its harness and model answer.
+//! `lnk agent show` and `use`: the agent's state, and whether its
+//! harness and model answer.
 
 use std::time::Duration;
 
@@ -9,13 +9,13 @@ use link_agent::{
     settings::{self, Settings},
 };
 use link_format::{
-    Address, Count, Done, Elapsed, Fields, Foreign, Name, Out, Path, Product, Report, Table, Text,
-    Value, WithinExt, cmd, prose, sentence, states,
+    Address, Count, Detail, Done, Elapsed, Fields, Foreign, Name, Out, Path, Product, Report,
+    Sentence, Table, Text, Value, cmd, prose, sentence, states,
 };
 
 use crate::confine::team_tools;
 use crate::model::{provider_name, small_model};
-use crate::permissions::{beyond_defaults, granted};
+use crate::permissions::beyond_defaults;
 use crate::{run_file, scheduler, screens};
 
 states! {
@@ -29,7 +29,7 @@ states! {
     }
 }
 
-/// The agent's state, one block: what `lnk agent show` shows.
+/// The agent's state, one block: what a start ends on.
 pub(crate) fn fields(
     out: &mut Out,
     settings: &Settings,
@@ -47,19 +47,21 @@ pub(crate) fn fields(
         .row("Kept in", Path::new(settings.box_of(settings.harness())))
         .row("Files", Path::new(settings.files()));
     fields = machine_row(fields, machine);
-    Ok(sandbox_rows(fields, settings, machine, |fields| {
-        fields
-            .row(
-                "Sandbox file",
-                Path::new(link_agent::sandbox_file::path(&settings.name)),
-            )
-            .row(
-                "Saved grants",
-                Foreign::new(&link_agent::sandbox_file::summary(
-                    &link_agent::sandbox_file::of(&settings.name),
-                )),
-            )
-    }))
+    // What it runs with beyond Link's defaults is said as it starts, and
+    // every grant is `lnk agent show`'s.
+    fields = fields.row("Sandbox", sandbox_state(settings)).row(
+        "Sandbox file",
+        Path::new(link_agent::sandbox_file::path(&settings.name)),
+    );
+    Ok(network_row(fields, settings, machine))
+}
+
+/// Whether the agent runs in its sandbox.
+fn sandbox_state(settings: &Settings) -> SandboxState {
+    match settings.sandbox {
+        true => SandboxState::On,
+        false => SandboxState::Off,
+    }
 }
 
 /// What the agent's service says of it: its state, how long it's been
@@ -79,15 +81,13 @@ pub(crate) fn seen(settings: &Settings) -> Result<Seen, Report> {
     let service = service::status(&settings.name);
     let terminal = !service.running && service::foreground_running(&settings.name);
     let running = service.running || terminal;
-    let answering = running && answers(settings, settings.harness());
-    let asleep = link_agent::idle::asleep(&settings.key());
-    let state = match (running, answering) {
-        (false, _) if asleep => AgentState::Asleep,
-        (false, _) => AgentState::Stopped,
-        (true, true) if terminal => AgentState::RunningInTerminal,
-        (true, true) => AgentState::Running,
-        (true, false) => AgentState::NotAnswering,
-    };
+    // Asleep, it isn't asked: that would wake it. Its mark alone may be
+    // one its end left.
+    let asleep =
+        link_agent::idle::asleep(&settings.key()) && (terminal || service::running(&settings.name));
+    let state = state_of(service.running, terminal, asleep, || {
+        answers(settings, settings.harness())
+    });
     let up = match state {
         AgentState::Running => service.pid.and_then(service::uptime),
         _ => None,
@@ -103,8 +103,28 @@ pub(crate) fn seen(settings: &Settings) -> Result<Seen, Report> {
     })
 }
 
-/// What follows the agent's fields: why it's asleep, a small model, and
-/// the report its state would give, with what to do next.
+/// An agent's state, run as a `service` or in a `terminal`, `asleep` by its
+/// mark. Whether it `answers` is asked of one awake alone: the bridge
+/// listens on an agent's port while it sleeps, and asking there wakes it.
+/// A terminal's start runs on while its agent sleeps.
+fn state_of(
+    service: bool,
+    terminal: bool,
+    asleep: bool,
+    answers: impl FnOnce() -> bool,
+) -> AgentState {
+    match (service, terminal) {
+        _ if asleep => AgentState::Asleep,
+        (false, false) => AgentState::Stopped,
+        _ if !answers() => AgentState::NotAnswering,
+        (true, _) => AgentState::Running,
+        (false, true) => AgentState::RunningInTerminal,
+    }
+}
+
+/// What follows the agent's fields: why it's asleep, why its last start
+/// failed, a small model, an answer it waits for, and the report its state
+/// would give, with what to do next.
 pub(crate) fn said(
     out: &mut Out,
     settings: &Settings,
@@ -116,8 +136,26 @@ pub(crate) fn said(
             "It stopped for being idle, and its next message starts it."
         )));
     }
+    if matches!(state, AgentState::Asleep | AgentState::Stopped) {
+        match link_agent::unstarted::why(&settings.name) {
+            Ok(Some(why)) => out.block(
+                Report::warning(sentence!("The last start failed."))
+                    .why(Sentence::adopt(&why))
+                    .next(cmd!("lnk agent start --agent {}", &agent), "try again"),
+            ),
+            Ok(None) => {}
+            Err(err) => link_format::aside_failed("read why its last start failed", &err),
+        }
+    }
     if let Some(small) = small_model_warning(settings) {
         out.block(small);
+    }
+    match crate::model::keyless(settings) {
+        Ok(keyless) => keyless.into_iter().for_each(|said| out.block(said)),
+        Err(why) => out.block(why),
+    }
+    if let Some(waits) = crate::waiting::said(settings) {
+        out.block(waits);
     }
     let mut report = match state {
         AgentState::Asleep | AgentState::Running | AgentState::RunningInTerminal => None,
@@ -165,7 +203,7 @@ pub(crate) fn machine_row(fields: Fields, machine: Option<&str>) -> Fields {
     fields.row(
         "Machine",
         match machine {
-            Some(machine) => Value::from(machine),
+            Some(machine) => Value::from(Detail::new("machine", machine)),
             None => Value::from("this computer"),
         },
     )
@@ -220,35 +258,63 @@ pub(crate) fn model_rows(
         }
         Some(m) => {
             fields = fields.row("Model", model(m));
-            fields = fields.row("From", Product::new(provider_name(&m.provider)));
+            fields = fields.row("From", served_by(m));
         }
     }
     // Its fallback, under its model.
     if let Some(fallback) = &settings.fallback {
         fields = fields.row(
             "Fallback",
-            Value::List(vec![
-                model(fallback),
-                Product::new(provider_name(&fallback.provider)).into(),
-            ]),
+            Value::List(
+                std::iter::once(model(fallback))
+                    .chain(serving(fallback))
+                    .collect(),
+            ),
         );
     }
     Ok(fields)
 }
 
-/// The tools it has.
+/// Who serves hosted `model`: its provider, and the address of its own it's
+/// saved with, when it has one, where its key and its messages go.
+fn serving(model: &link_harness_contract::harness::Model) -> Vec<Value> {
+    let declared = link_model_contract::providers::declared(&model.provider).is_some();
+    let own = settings::address_of(model).filter(|_| !declared);
+    std::iter::once(Value::from(Product::new(provider_name(&model.provider))))
+        .chain(own.map(|address| Address::new(address).into()))
+        .chain(settings::named_secret(model).map(|name| Name::new("secret", name).into()))
+        .collect()
+}
+
+/// [`serving`], as a row of its own says it.
+fn served_by(model: &link_harness_contract::harness::Model) -> Value {
+    let mut serving = serving(model);
+    match serving.len() {
+        1 => serving.remove(0),
+        _ => Value::List(serving),
+    }
+}
+
+/// The tools it has, and what Link MCP among them may do: it acts outside
+/// the sandbox the readout says is on.
 pub(crate) fn tools_row(fields: Fields, settings: &Settings) -> Fields {
-    let tools: Vec<Value> = tool_names(settings, settings.harness())
+    let names = tool_names(settings, settings.harness());
+    let has_mcp = names.iter().any(|name| name == crate::mcp_tool::MODULE);
+    let tools: Vec<Value> = names
         .into_iter()
-        .map(Value::from)
+        .map(|tool| Name::new("tool", tool).into())
         .collect();
-    fields.row(
+    let fields = fields.row(
         "Tools",
         match tools.is_empty() {
             true => Value::from("none yet"),
             false => Value::List(tools),
         },
-    )
+    );
+    match has_mcp {
+        true => fields.row("Its mcp tool", crate::tools::MCP_ABOUT),
+        false => fields,
+    }
 }
 
 /// Its connections its harness speaks, and those kept while it doesn't.
@@ -277,7 +343,7 @@ pub(crate) fn phone_rows(mut fields: Fields, settings: &Settings) -> Fields {
         Value::List(
             connections
                 .iter()
-                .map(|c| Value::from(settings.title(c)))
+                .map(|c| Name::new("connection", settings.title(c)).into())
                 .collect(),
         )
     };
@@ -305,15 +371,8 @@ pub(crate) fn sandbox_rows(
     grants: impl FnOnce(Fields) -> Fields,
 ) -> Fields {
     let name = settings.harness();
-    let granted = granted(settings, name);
     let beyond = beyond_defaults(settings, name);
-    fields = fields.row(
-        "Sandbox",
-        match settings.sandbox {
-            true => SandboxState::On,
-            false => SandboxState::Off,
-        },
-    );
+    fields = fields.row("Sandbox", sandbox_state(settings));
     fields = grants(fields);
     if settings.sandbox && !beyond.is_empty() {
         fields = fields.row(
@@ -321,6 +380,12 @@ pub(crate) fn sandbox_rows(
             Value::List(beyond.into_iter().map(Value::from).collect()),
         );
     }
+    network_row(fields, settings, machine)
+}
+
+/// How the agent reaches the network, as [`sandbox_rows`] says it.
+fn network_row(mut fields: Fields, settings: &Settings, machine: Option<&str>) -> Fields {
+    let name = settings.harness();
     // Sandboxed with no `[internet]`: behind its proxy all the same, which
     // reaches no host.
     let offline = settings.sandbox
@@ -329,34 +394,30 @@ pub(crate) fn sandbox_rows(
             .internet
             .is_none();
     let hosts = settings.hosts_of(name);
-    let only = match hosts.is_empty() {
-        true => String::new(),
-        false => format!(", to {} only", hosts.join(", ")),
-    };
-    let route = match settings.proxy_of(name) {
-        Some(_) if offline => "none (no --internet.hosts)".to_string(),
-        Some(_) if !settings.sandbox => {
+    let route = match (settings.sandbox, settings.behind_proxy(name)) {
+        (false, _) => {
             "this machine's, all of it: its proxy beside it is advice no sandbox holds it to"
                 .to_string()
         }
-        Some(upstream) if upstream == "direct" => {
-            let from = machine.unwrap_or("this machine");
-            format!("through its proxy, from {from}{only}")
-        }
-        Some(upstream) => {
-            format!("only through its proxy, to {upstream}{only}")
-        }
-        None if !settings.sandbox => "this machine's, all of it".to_string(),
-        None if granted.iter().any(|g| g == "--network.mode host") => {
-            "this machine's as it is, its local network too (--network.mode host)".to_string()
-        }
-        None => "none (no --internet.hosts)".to_string(),
+        (true, false) => "this machine's as it is, its local network too (--network.mode host): \
+                          its proxy beside it serves only Link's tools"
+            .to_string(),
+        (true, true) if offline => "none (no --internet.hosts)".to_string(),
+        (true, true) => match settings.proxy_upstream() {
+            upstream if upstream == "direct" => {
+                let from = machine.unwrap_or("this machine");
+                format!("through its proxy, from {from}")
+            }
+            upstream => format!("only through its proxy, to {upstream}"),
+        },
     };
     fields = fields.row("Network", route);
+    if settings.behind_proxy(name) && !hosts.is_empty() {
+        let hosts = hosts.into_iter().map(|host| Address::new(host).into());
+        fields = fields.row("Reaches only", Value::List(hosts.collect()));
+    }
     // Where no notification can say so (a box): its wire closed.
-    if settings.proxy_of(name).is_some()
-        && let Some(why) =
-            link_sandbox_client::wires().and_then(|w| w.closed(&settings.profile(name)))
+    if let Some(why) = link_sandbox_client::wires().and_then(|w| w.closed(&settings.profile(name)))
     {
         fields = fields.row("Wire closed", Foreign::new(&why));
     }
@@ -390,15 +451,22 @@ pub(crate) fn small_model_warning(settings: &Settings) -> Option<Report> {
                 "It may not call its tools, or not use what it's told."
             ))
             .next(
-                cmd!("lnk agent start --model.default claude-sonnet-5-5"),
+                cmd!(
+                    "lnk agent start --model.default {}",
+                    Name::new(
+                        "model",
+                        link_model_contract::roles::role(link_model_contract::roles::DEFAULT)
+                            .unwrap_or(link_model_contract::roles::DEFAULT)
+                    )
+                ),
                 "use a hosted one, which thinks better",
             ),
     )
 }
 
 /// The tools agent `settings` has on harness `name`, as `lnk agent tool`
-/// names them: Link's own (memory, scheduler, run, file, code), each tool its
-/// sandbox file lets it call, and its teams' memories.
+/// names them: Link's own (memory, scheduler, run, file, code, notepad,
+/// mcp), each tool its sandbox file lets it call, and its teams' memories.
 pub(crate) fn tool_names(settings: &Settings, name: &str) -> Vec<String> {
     let mut names: Vec<String> = [
         settings.memory_tool().map(|_| "memory"),
@@ -406,6 +474,8 @@ pub(crate) fn tool_names(settings: &Settings, name: &str) -> Vec<String> {
         run_file::tool(settings, "run").map(|_| "run"),
         run_file::tool(settings, "file").map(|_| "file"),
         run_file::tool(settings, "code").map(|_| "code"),
+        run_file::tool(settings, "notepad").map(|_| "notepad"),
+        crate::tools::has(settings, "mcp").then_some(crate::mcp_tool::MODULE),
     ]
     .into_iter()
     .flatten()
@@ -421,7 +491,11 @@ pub(crate) fn tool_names(settings: &Settings, name: &str) -> Vec<String> {
             .into_iter()
             .map(|(handed, _)| handed),
     );
-    names.extend(team_tools(settings).into_iter().map(|(handed, _)| handed));
+    names.extend(
+        team_tools(settings, &link_agent::sandbox_file::of(&settings.name))
+            .into_iter()
+            .map(|(handed, _)| handed),
+    );
     names
 }
 
@@ -496,8 +570,14 @@ pub(crate) fn reply(port: u16, most: usize) -> Vec<u8> {
     ) else {
         return Vec::new();
     };
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(300)));
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(300)));
+    link_format::Reported::reported(
+        stream.set_read_timeout(Some(Duration::from_millis(300))),
+        "set a read timeout",
+    );
+    link_format::Reported::reported(
+        stream.set_write_timeout(Some(Duration::from_millis(300))),
+        "set a write timeout",
+    );
     let request = format!("GET / HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\n\r\n");
     if stream.write_all(request.as_bytes()).is_err() {
         return Vec::new();
@@ -571,113 +651,12 @@ fn harness_choice_navigation() -> Done {
 /// The state of agent `agent`'s harness in `lnk agent harness set`'s list, as
 /// `show` says it: its service's, or the terminal it runs in.
 fn harness_state(agent: &str) -> AgentState {
-    match service::running(agent) {
-        true => AgentState::Running,
-        false if service::foreground_running(agent) => AgentState::RunningInTerminal,
+    let running = service::running(agent);
+    match running || service::foreground_running(agent) {
+        true if link_agent::idle::asleep(&settings::key_of(agent)) => AgentState::Asleep,
+        true if running => AgentState::Running,
+        true => AgentState::RunningInTerminal,
         false => AgentState::Stopped,
-    }
-}
-
-/// `lnk agent log show`: every line of the log, every run's, each with
-/// its local time, its level's mark and its IDs, the same line in a row
-/// shown once with how many times; with `--json`, each record. A person
-/// cuts it with `tail`.
-#[expect(clippy::disallowed_methods, reason = "follows a log as it grows")]
-pub(crate) fn logs(out: &mut Out, settings: &Settings, follow: bool) -> Result<Done, Report> {
-    use link_format::log::{Entry, Split};
-    use std::io::{Read, Seek, SeekFrom};
-
-    let path = settings.log_path(settings.harness());
-    let Ok(mut file) = std::fs::File::open(&path) else {
-        return Err(Report::error(sentence!("There is no log yet."))
-            .next(cmd!("lnk agent start"), "start your agent"));
-    };
-    let own = settings.agent_id();
-    let len = file.metadata().within("reading its log")?.len();
-    let shown = whole(out, (&mut file).take(len), own).within("reading its log")?;
-    // Nothing written yet: said, not an empty screen.
-    if shown == 0 {
-        out.block(Text(prose!(
-            "Nothing in its log yet, in {}.",
-            Path::new(&path)
-        )));
-    }
-    if !follow {
-        return Ok(Done::shown());
-    }
-    // New lines as they come; a partial line waits for its end. Each
-    // read takes at most 4 MiB, and a burst is read on without waiting.
-    let mut pos = len;
-    let mut split = Split::default();
-    let mut behind = false;
-    loop {
-        if !behind {
-            std::thread::sleep(Duration::from_millis(500));
-        }
-        let now = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        if now < pos {
-            pos = 0; // started again, or cleared
-            split = Split::default();
-        }
-        behind = false;
-        if now == pos {
-            continue;
-        }
-        let mut file = std::fs::File::open(&path).within("reading its log")?;
-        file.seek(SeekFrom::Start(pos)).within("reading its log")?;
-        let mut bytes = Vec::new();
-        let read = (&mut file)
-            .take((now - pos).min(4 << 20))
-            .read_to_end(&mut bytes)
-            .within("reading its log")?;
-        pos += read as u64;
-        behind = read > 0 && pos < now;
-        let entries = split
-            .push(&bytes)
-            .iter()
-            .map(|line| Entry::read(line))
-            .collect();
-        show(out, entries, own);
-    }
-}
-
-/// Every line `log` holds shown, read 4 MiB at a time so a long log
-/// never sits whole in memory; how many lines it held.
-fn whole(out: &mut Out, mut log: impl std::io::Read, own: Option<&str>) -> std::io::Result<usize> {
-    use link_format::log::{Entry, Split};
-    let mut split = Split::default();
-    let mut chunk = vec![0; 4 << 20];
-    let mut count = 0;
-    loop {
-        let read = log.read(&mut chunk)?;
-        let lines = match read {
-            0 => split.rest().into_iter().collect(),
-            read => split.push(&chunk[..read]),
-        };
-        count += lines.len();
-        show(
-            out,
-            lines.iter().map(|line| Entry::read(line)).collect(),
-            own,
-        );
-        if read == 0 {
-            return Ok(count);
-        }
-    }
-}
-
-/// `entries` of agent `own`'s log shown: each run of the same line once,
-/// with how many times, for a person; every one with `--json`.
-fn show(out: &mut Out, entries: Vec<link_format::log::Entry>, own: Option<&str>) {
-    let shown = match out.is_json() {
-        true => entries
-            .into_iter()
-            .map(|entry| link_format::log::Shown { entry, times: 1 })
-            .collect(),
-        false => link_format::log::collapse(entries),
-    };
-    for line in &shown {
-        out.live().log(line, own);
     }
 }
 
@@ -685,30 +664,94 @@ fn show(out: &mut Out, entries: Vec<link_format::log::Entry>, own: Option<&str>)
 mod tests {
     use super::*;
 
-    /// `lnk agent log show` shows every line, every run's: past 200 and
-    /// before its last start, so why a run before ended is there to read,
-    /// a crash's among them.
+    /// Looking at an agent asleep never wakes it, in a terminal as run by a
+    /// service: its port, which the bridge listens on meanwhile, is asked
+    /// nothing.
     #[test]
-    fn a_log_shows_every_line_of_every_run() {
-        let mut log = String::new();
-        for run in 0..3 {
-            log += &format!("{{\"text\":\"Link Harness answering on run {run}\"}}\n");
-            for line in 0..150 {
-                log += &format!("{{\"text\":\"run {run} line {line}\"}}\n");
-            }
+    fn an_agent_asleep_is_seen_so_without_asking_its_port() {
+        for terminal in [false, true] {
+            let state = state_of(false, terminal, true, || panic!("asked an agent asleep"));
+            assert!(matches!(state, AgentState::Asleep));
         }
-        let (mut out, said) = Out::capture(false, &["lnk", "agent", "log", "show"]);
-        let shown = whole(&mut out, log.as_bytes(), None).unwrap();
-        out.finish(Ok(Done::shown()));
-        assert_eq!(shown, 453);
-        let printed = said.stdout();
-        assert!(printed.contains("answering on run 0"), "{printed}");
-        assert!(printed.contains("run 0 line 0"), "{printed}");
-        assert!(printed.contains("run 2 line 149"), "{printed}");
-        assert_eq!(
-            printed.lines().filter(|l| l.contains(" line ")).count(),
-            450
+        let state = |service, terminal, answers| state_of(service, terminal, false, || answers);
+        assert!(matches!(state(true, false, true), AgentState::Running));
+        assert!(matches!(
+            state(false, true, true),
+            AgentState::RunningInTerminal
+        ));
+        assert!(matches!(
+            state(false, true, false),
+            AgentState::NotAnswering
+        ));
+        assert!(matches!(state(false, false, true), AgentState::Stopped));
+    }
+
+    /// The hosts an agent is kept to are addresses, which a bug report
+    /// stands in for whatever they're called.
+    #[test]
+    fn the_hosts_it_is_kept_to_are_addresses() {
+        const FIXTURE: &str = "LNK_TEST_KEPT_TO_HOSTS";
+        // In a home of its own, since it saves a sandbox file.
+        if std::env::var_os(FIXTURE).is_none() {
+            let home = link_test_kit::TempDir::new("kept-to-hosts");
+            let (thread, log) = (std::thread::current(), home.join("fixture.log"));
+            let ran = link_test_kit::process::rerun(thread.name().unwrap(), &home, &log)
+                .unwrap()
+                .env(FIXTURE, "1")
+                .status()
+                .unwrap();
+            let said = link_test_kit::process::rerun_said(&log);
+            return assert!(ran.success(), "{said}");
+        }
+        let agent = Settings::new("main");
+        let sandbox = link_agent::sandbox_file::Sandbox::parse(
+            "schema = 1\n[internet]\nhosts = [\"intranet.example\", \"*.docs.example\"]\n",
+        )
+        .unwrap();
+        link_agent::sandbox_file::replace(&agent.name, &sandbox).unwrap();
+        let fields = sandbox_rows(Fields::new(), &agent, None, |fields| fields);
+        let kept = Value::List(vec![
+            Address::new("intranet.example").into(),
+            Address::new("*.docs.example").into(),
+        ]);
+        assert!(
+            fields.rows.iter().any(|row| row.value == kept),
+            "{fields:?}"
         );
+    }
+
+    /// A start says what an agent runs with beyond Link's defaults in a
+    /// sentence that takes it back, so the block it ends on has no row
+    /// of it again. `lnk agent show`, which says no such sentence, has one.
+    #[test]
+    fn a_start_never_says_a_grant_again_in_its_block() {
+        const FIXTURE: &str = "LNK_TEST_GRANT_SAID_ONCE";
+        // In a home of its own, since it saves a sandbox file.
+        if std::env::var_os(FIXTURE).is_none() {
+            let home = link_test_kit::TempDir::new("grant-said-once");
+            let (thread, log) = (std::thread::current(), home.join("fixture.log"));
+            let ran = link_test_kit::process::rerun(thread.name().unwrap(), &home, &log)
+                .unwrap()
+                .env(FIXTURE, "1")
+                .status()
+                .unwrap();
+            let said = link_test_kit::process::rerun_said(&log);
+            return assert!(ran.success(), "{said}");
+        }
+        let agent = Settings::new("main");
+        let sandbox =
+            link_agent::sandbox_file::Sandbox::parse("schema = 1\n[network]\nmode = \"host\"\n")
+                .unwrap();
+        link_agent::sandbox_file::replace(&agent.name, &sandbox).unwrap();
+        let (mut out, _) = Out::capture(false, &["lnk", "agent", "start"]);
+        let started = fields(&mut out, &agent, None, AgentState::Running).unwrap();
+        let shown = |fields: Fields| {
+            link_format::render::block(&fields.into(), &link_format::render::Ctx::plain())
+        };
+        let started = shown(started);
+        assert!(!started.contains("--network.mode host\n"), "{started}");
+        let show = shown(sandbox_rows(Fields::new(), &agent, None, |fields| fields));
+        assert!(show.contains("Beyond defaults"), "{show}");
     }
 
     #[test]
@@ -720,12 +763,12 @@ mod tests {
             "this fixture uses only its in-memory behavior"
         );
         agent.behavior = Some(link_agent_spec::parse(
-            "schema = 1\n[model]\ndefault = 'openai/gpt-6.1-sol'\n[model.anthropic]\ndefault = 'claude-sonnet-5-5'\n"
+            "schema = 1\n[model]\ndefault = 'openai/gpt-6.2-sol'\n[model.anthropic]\ndefault = 'claude-sonnet-5-6'\n"
         ).unwrap());
         agent.wire_keys = Some(false);
         for (saved, expected) in [
-            (Some("claude-opus-5-5"), "claude-opus-5-5"),
-            (None, "claude-sonnet-5-5"),
+            (Some("claude-opus-5-6"), "claude-opus-5-6"),
+            (None, "claude-sonnet-5-6"),
         ] {
             agent.model = Some(link_harness_contract::harness::Model {
                 provider: "anthropic".into(),
@@ -754,7 +797,7 @@ mod tests {
             assert_eq!(agent.model.as_ref().unwrap().name.as_deref(), saved);
         }
         // Explicit IDs remain inspectable without resolving unrelated defaults.
-        agent.model.as_mut().unwrap().name = Some("claude-opus-5-5".into());
+        agent.model.as_mut().unwrap().name = Some("claude-opus-5-6".into());
         agent.behavior = Some(link_agent_spec::parse("schema = 1\nextends = 'none'\n").unwrap());
         assert!(
             agent.spec().is_err(),
@@ -763,12 +806,52 @@ mod tests {
         let (mut out, _) = Out::capture(false, &["lnk", "agent", "show"]);
         assert_eq!(
             model_rows(&mut out, Fields::new(), &agent).unwrap().rows[0].value,
-            Value::from("claude-opus-5-5")
+            Value::from("claude-opus-5-6")
         );
         assert_eq!(
             agent.for_needs().unwrap().model.name.as_deref(),
-            Some("claude-opus-5-5")
+            Some("claude-opus-5-6")
         );
+    }
+
+    /// A hosted model at an address of its own says the address, since
+    /// that's where its key and its messages go, not only whose model it
+    /// is. So does its fallback.
+    #[test]
+    fn a_hosted_models_own_address_is_shown() {
+        let _config = crate::tests::own_config();
+        let mut agent = Settings::new("own-address-status");
+        let at = |url: Option<&str>| {
+            Some(link_harness_contract::harness::Model {
+                provider: "openai".into(),
+                name: Some("gpt-6-luna".into()),
+                base_url: url.map(str::to_owned),
+                ..Default::default()
+            })
+        };
+        let shown = |agent: &Settings| {
+            let (mut out, said) = Out::capture(false, &["lnk", "agent", "show"]);
+            let fields = model_rows(&mut out, Fields::new(), agent).unwrap();
+            out.block(fields);
+            out.finish(Ok(Done::shown()));
+            said.stdout()
+        };
+        agent.model = at(Some("https://models.gw.example/v1"));
+        agent.fallback = at(Some("https://fallback.gw.example/v1"));
+        let printed = shown(&agent);
+        assert!(printed.contains("OpenAI"), "{printed}");
+        assert!(
+            printed.contains("https://models.gw.example/v1"),
+            "{printed}"
+        );
+        assert!(
+            printed.contains("https://fallback.gw.example/v1"),
+            "{printed}"
+        );
+        // At its provider's, the provider says it all.
+        agent.model = at(None);
+        agent.fallback = at(None);
+        assert!(!shown(&agent).contains("https://"));
     }
 
     #[test]

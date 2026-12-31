@@ -1,11 +1,16 @@
 //! A session kept on its owner's current service ([`relay`]): a change
 //! to the agents served starts another service beside the one a session
-//! is on, and each session moves to it at its next message, so the old
-//! one ends after the last moves on.
+//! is on, and each session moves to it at its next message, or within
+//! [`LOOKS`] if it says nothing, so the old one ends soon after.
 
 use std::io::{BufRead, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
+
+/// How often a session with nothing to say looks at which service is
+/// current.
+const LOOKS: Duration = Duration::from_secs(5);
 
 /// A session's connection to one service, welcomed: where its messages
 /// go, and its answers.
@@ -23,7 +28,8 @@ enum Event {
 }
 
 /// Each message of `input`, a line, written to the service of the
-/// generation `now` says is current when it's sent, and every answer of
+/// generation `now` says is current when it's sent, or was when it last
+/// looked with nothing to send, and every answer of
 /// every service it went to written to `output`, until the service
 /// messages go to ends. `first` is the leg to generation `generation`;
 /// `open` welcomes the session on another's. A generation `open` can't
@@ -70,7 +76,7 @@ pub(super) fn relay(
 
 /// [`relay`]'s messages, each to the current generation's service.
 fn messages<O: Write + Send + 'static>(
-    mut input: impl BufRead,
+    input: impl BufRead + Send + 'static,
     mut generation: String,
     mut to: UnixStream,
     mut now: impl FnMut() -> anyhow::Result<String>,
@@ -79,11 +85,13 @@ fn messages<O: Write + Send + 'static>(
     said: mpsc::Sender<Event>,
 ) {
     let (mut legs, mut tried) = (0, None::<String>);
+    let lines = lines(input);
     loop {
-        let mut message = Vec::new();
-        if !matches!(input.read_until(b'\n', &mut message), Ok(n) if n > 0) {
-            break;
-        }
+        let message = match lines.recv_timeout(LOOKS) {
+            Ok(message) => Some(message),
+            Err(mpsc::RecvTimeoutError::Timeout) => None,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
         if let Ok(current) = now()
             && current != generation
             && tried.as_ref() != Some(&current)
@@ -92,20 +100,47 @@ fn messages<O: Write + Send + 'static>(
                 Ok(leg) => {
                     legs += 1;
                     // Said before its answers can end it.
-                    let _ = said.send(Event::Moved(legs));
+                    link_format::Reported::reported(
+                        said.send(Event::Moved(legs)),
+                        "say memory's session moved",
+                    );
                     answers(legs, leg.from, output.clone(), said.clone());
                     let left = std::mem::replace(&mut to, leg.to);
-                    let _ = left.shutdown(std::net::Shutdown::Write);
+                    link_format::Reported::reported(
+                        left.shutdown(std::net::Shutdown::Write),
+                        "close the session it left",
+                    );
                     generation = current;
                 }
                 Err(_) => tried = Some(current),
             }
         }
-        if to.write_all(&message).and_then(|()| to.flush()).is_err() {
+        if let Some(message) = message
+            && to.write_all(&message).and_then(|()| to.flush()).is_err()
+        {
             break;
         }
     }
-    let _ = to.shutdown(std::net::Shutdown::Write);
+    link_format::Reported::reported(
+        to.shutdown(std::net::Shutdown::Write),
+        "close memory's session",
+    );
+}
+
+/// Each line of `input`, one read ahead, until it ends.
+fn lines(mut input: impl BufRead + Send + 'static) -> mpsc::Receiver<Vec<u8>> {
+    let (read, lines) = mpsc::sync_channel(0);
+    std::thread::spawn(move || {
+        loop {
+            let mut line = Vec::new();
+            if !matches!(input.read_until(b'\n', &mut line), Ok(n) if n > 0)
+                || read.send(line).is_err()
+            {
+                break;
+            }
+        }
+    });
+    lines
 }
 
 /// Leg `leg`'s answers, each a line, written to `output` whole, so no
@@ -133,7 +168,7 @@ fn answers<O: Write + Send + 'static>(
                 break;
             }
         }
-        let _ = said.send(Event::Ended(leg));
+        link_format::Reported::reported(said.send(Event::Ended(leg)), "say memory's session ended");
     });
 }
 
@@ -141,6 +176,9 @@ fn answers<O: Write + Send + 'static>(
 mod tests {
     use super::*;
     use std::io::{BufReader, Read};
+
+    /// How long a quiet session may take to leave a service.
+    const LEFT: Duration = Duration::from_secs(20);
 
     /// A stand-in service of `generation`: each message it reads is
     /// answered `<generation> <message>`, until its session says no more
@@ -217,6 +255,40 @@ mod tests {
         let mut said: Vec<&str> = said.lines().collect();
         said.sort_unstable();
         assert_eq!(said, ["g1 one", "g2 three", "g2 two"]);
+    }
+
+    /// A session that says nothing more moves too, and once: the service it
+    /// left ends without waiting for its next message.
+    #[test]
+    fn a_quiet_session_moves_to_the_service_of_the_agents_served_now() {
+        let (first, g1) = service("g1");
+        let (next, g2) = service("g2");
+        let mut next = Some(next);
+        let (input, mut typed) = std::io::pipe().unwrap();
+        let kept = Kept::default();
+        let mut generations = ["g1"].into_iter();
+        let session = {
+            let kept = kept.clone();
+            std::thread::spawn(move || {
+                relay(
+                    BufReader::new(input),
+                    kept,
+                    "g1".into(),
+                    first,
+                    move || Ok(generations.next().unwrap_or("g2").to_string()),
+                    move |_: &str| next.take().ok_or_else(|| anyhow::anyhow!("opened twice")),
+                )
+            })
+        };
+        typed.write_all(b"one\n").unwrap();
+        link_test_kit::eventually("the first service to be left", LEFT, || g1.is_finished());
+        assert_eq!(g1.join().unwrap(), 1);
+        typed.write_all(b"two\n").unwrap();
+        drop(typed);
+        session.join().unwrap().unwrap();
+        assert_eq!(g2.join().unwrap(), 1);
+        let said = String::from_utf8(kept.0.lock().unwrap().clone()).unwrap();
+        assert_eq!(said, "g1 one\ng2 two\n");
     }
 
     /// A generation whose service can't be reached keeps the session on

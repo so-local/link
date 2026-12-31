@@ -6,7 +6,7 @@
 
 ## Docs
 
-- [Archive Package](docs/tooling/archive/package.md): `link-archive` reads and writes archives for every kind, knowing keys, owners and tables, never what an agent is
+- [Archive Package](docs/tooling/archive/package.md): The archive package, `link-archive`, reads and writes archives for every kind
 
 <!-- docs-tree:end -->
 

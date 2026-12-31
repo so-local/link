@@ -10,6 +10,46 @@ pub fn root() -> bool {
     unsafe { libc::geteuid() == 0 }
 }
 
+/// `run` as an ordinary user on this thread, and those it starts, when
+/// the test runs as root: `folder` and all in it is that user's first. A
+/// test of what a folder's mode refuses, which root reads past, proves it
+/// so. As it is for an ordinary user.
+#[cfg(target_os = "linux")]
+pub fn as_ordinary<T>(folder: &std::path::Path, run: impl FnOnce() -> T) -> T {
+    /// The user no file is any other's of.
+    const NOBODY: u32 = 65534;
+    /// Who this thread acts as: the system call, since the library's sets
+    /// every thread's, and other tests run beside this one.
+    fn act_as(uid: u32) {
+        let same = u32::MAX;
+        // SAFETY: numbers alone, for this thread; the real user stays root,
+        // so it may come back.
+        let done = unsafe { libc::syscall(libc::SYS_setresuid, same, uid, same) };
+        assert_eq!(done, 0, "acting as user {uid}");
+    }
+    struct Back;
+    impl Drop for Back {
+        fn drop(&mut self) {
+            act_as(0);
+        }
+    }
+    fn give(at: &std::path::Path) {
+        std::os::unix::fs::lchown(at, Some(NOBODY), None).expect("giving a test's file");
+        if at.is_dir() && !at.is_symlink() {
+            for entry in std::fs::read_dir(at).expect("reading a test's folder") {
+                give(&entry.expect("reading a test's folder").path());
+            }
+        }
+    }
+    if !root() {
+        return run();
+    }
+    give(folder);
+    act_as(NOBODY);
+    let _back = Back;
+    run()
+}
+
 /// The name of the user the test runs as, by its user ID, never `USER`,
 /// which can name another or none. Fails the test where no entry names it.
 #[cfg(unix)]

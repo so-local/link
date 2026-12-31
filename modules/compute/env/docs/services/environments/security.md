@@ -18,14 +18,15 @@ Unknown keys are refused. Named sandbox specifications and inputs must
 stay inside the environment bundle. File paths resolve from the source
 folder; field flags resolve from the invocation folder. Absolute paths
 inside the bundle are rebased to child-relative names before validation.
-`..` and symbolic links in a file or its parent folders are refused. [`lnk box copy`](../../../../box/docs/services/boxes/ssh.md#copy-files-to-a-box) follows no links either, except
+`..` and symbolic links in a file or its parent folders are refused; name
+the file itself, or put a copy of it in the folder. [`lnk box copy`](../../../../box/docs/services/boxes/ssh.md#copy-files-to-a-box) follows no links either, except
 system-owned links outside home that only root can create, such as
 `/tmp` on a Mac.
 
 ### Sandbox specifications
 
 Named sandbox specifications have the same checks as
-[`lnk sandbox run --spec`](../../../../../security/sandbox/docs/tooling/sandbox/guide.md#sandbox-guide): they cannot write Link's settings, the home
+[`lnk sandbox run --spec`](../../../../../security/sandbox/docs/tooling/sandbox/README.md#sandbox): they cannot write Link's settings, the home
 folder itself or a dot folder in it. Copied specifications live in
 Link's settings on the box, inaccessible to sandboxes, so one stage
 cannot change a later stage's sandbox.
@@ -33,9 +34,18 @@ cannot change a later stage's sandbox.
 ### Root stages and services
 
 A stage or service with `user = "root"` runs through `sudo`, outside a
-sandbox. Root stages run only during image builds on a dedicated box
-removed afterward, never during startup. Root services require their
-own new box and are refused on an existing box.
+sandbox. Root stages run while an image is built, on a dedicated box
+removed afterward, and when you set up a box you already have, never
+during startup. Root services require their own new box and are refused
+on an existing box.
+
+### Root on a box you already have
+
+A box you already have may hold other agents, whose files root can
+reach. So [`lnk env setup`](README.md#what-setup-asks) asks before a root
+stage runs there, naming the box and each such stage, every time. With
+no terminal to ask in, it's refused unless you pass `--yes`. It starts no
+service, so no root service runs.
 
 ### Other box users
 
@@ -53,7 +63,7 @@ the environment's root service.
 
 ### Image credentials
 
-Image builder boxes use [`lnk box create --lnk.login=false`](../../../../box/docs/services/boxes/guide.md#create-a-box). They never sign in
+Image builder boxes use [`lnk box create --lnk.login=false`](../../../../box/docs/services/boxes/README.md#create-a-box). They never sign in
 to your account, so the commands that build an image hold no account
 token of yours.
 
@@ -67,7 +77,7 @@ whether its image hash matches.
 
 The [environment transfer interface](more/protocol.md#captured-work-directories)
 carries the environment file and named inputs, limited
-to 1024 text files and 8 MiB. Import stages them privately, refuses
+to 8 MiB of text files. Import stages them privately, refuses
 absolute paths and `..`, checks the environment and hash, and rejects
 extra files before installing any. A computer requires an exact match
 to its reviewed copy, including start stages, services and every input;
@@ -120,7 +130,8 @@ On a box, `lnk env image create here` permits root image stages and
 the target runner permits root runs, including services and jobs on their
 own boxes. On a computer, that runner refuses image builds and any
 request with root work before execution, and checks again before each
-root run. Root work uses `sudo -n` with privileges the box user already
+root run. A box made here or an agent with a root stage or service is
+refused before it's made. Root work uses `sudo -n` with privileges the box user already
 has; the computer's sudo is never requested.
 
 ### Test substitutes

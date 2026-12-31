@@ -5,7 +5,12 @@
 
 use crate::common;
 
-use std::path::Path;
+mod after_a_move;
+mod at_once;
+mod changed;
+mod left_afar;
+
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use link_agent_spec::{Spec, Storage};
@@ -131,11 +136,11 @@ fn stopped_state_export_preserves_native_evidence_on_every_conversation_store() 
         );
         let store = Files::new(agents);
         keep(&store, &agent, way);
-        let thread = Thread::new("link:main").unwrap();
+        let thread = Thread::new("chat:mainmainmain").unwrap();
         let call = event::Call {
             id: "provider".into(),
-            name: "memory__remember".into(),
-            arguments: serde_json::json!({"path":"notes.md","text":"fixture note"}),
+            name: "notepad__remember".into(),
+            arguments: serde_json::json!({"note":"fixture note"}),
         };
         let requested = Event {
             seq: 1,
@@ -145,7 +150,6 @@ fn stopped_state_export_preserves_native_evidence_on_every_conversation_store() 
                     request: ModelRequest {
                         phase: Phase::Summary,
                         attempt: "fixture-attempt".into(),
-                        work: None,
                         model: Some("fixture-model".into()),
                         provider: "fixture".into(),
                         system: ContentDigest::of(b"fixture summary system"),
@@ -153,7 +157,6 @@ fn stopped_state_export_preserves_native_evidence_on_every_conversation_store() 
                             name: call.name.clone(),
                             declaration: ContentDigest::of(b"fixture declaration"),
                         }],
-                        no_calls: false,
                         projection: Captured::Retained {
                             value: RequestProjection::Whole(Projected::default()),
                         },
@@ -173,7 +176,6 @@ fn stopped_state_export_preserves_native_evidence_on_every_conversation_store() 
                 Evidence::new(Record::Proposed(Proposal {
                     phase: Phase::Summary,
                     attempt: "fixture-attempt".into(),
-                    work: None,
                     started_unix_ms: 7,
                     calls: vec![ProposedCall {
                         provider_id: "provider".into(),
@@ -288,7 +290,7 @@ fn forks_keep_the_exact_prefix_and_never_widen_tools() {
     for way in ["log", "compact", "sqlite"] {
         let (_root, agent, store) = world(&format!("fork-{way}"));
         keep(&store, &agent, way);
-        let thread = Thread::new("link:main").unwrap();
+        let thread = Thread::new("chat:mainmainmain").unwrap();
         let mut events = vec![
             said(1, "Find it"),
             Event {
@@ -326,6 +328,9 @@ fn forks_keep_the_exact_prefix_and_never_widen_tools() {
             said(6, "Original question"),
             answer(7, "Original answer"),
         ];
+        for event in &mut events {
+            event.name_message().unwrap();
+        }
         events[0].now = Some("original time and thread".into());
         events[4].response_id = Some("provider-response".into());
         events[4].window = Some(link_harness::window::Mark::at(&events[0], 1000));
@@ -335,11 +340,28 @@ fn forks_keep_the_exact_prefix_and_never_widen_tools() {
         store
             .narrow_tools(&agent, &thread, &["memory__search".into()])
             .unwrap();
-        let forked = store.fork_conversation(&agent, &thread, 6).unwrap();
-        let branch = Thread::new(&forked.thread.to_string()).unwrap();
+        let message = |event: &Event| event.id.clone().unwrap();
+        let forked = store
+            .fork_conversation(&agent, &thread, &message(&events[5]))
+            .unwrap();
+        let branch = Thread::new(&forked.id.to_string()).unwrap();
         assert_ne!(branch, thread);
         let copied = store.read(&agent, &branch).unwrap();
-        assert_eq!(copied, events[..5], "{way}");
+        // Each copy is a message of its own, the same but its ID.
+        let unnamed = |events: &[Event]| {
+            events
+                .iter()
+                .map(|event| Event {
+                    id: None,
+                    ..event.clone()
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(unnamed(&copied), unnamed(&events[..5]), "{way}");
+        for (copy, event) in copied.iter().zip(&events) {
+            assert_eq!(copy.id.is_some(), event.id.is_some(), "{way}");
+            assert!(copy.id.is_none() || copy.id != event.id, "{way}");
+        }
         assert_eq!(
             store.read(&agent, &thread).unwrap(),
             events,
@@ -350,23 +372,34 @@ fn forks_keep_the_exact_prefix_and_never_widen_tools() {
             Some(vec!["memory__search".into()])
         );
         assert_eq!(
-            link_harness::model::messages(&copied, true, &|_| anyhow::bail!("not read")),
-            link_harness::model::messages(&events[..5], true, &|_| anyhow::bail!("not read"))
+            link_harness::model::messages(&unnamed(&copied), true, &|_| anyhow::bail!("not read")),
+            link_harness::model::messages(&unnamed(&events[..5]), true, &|_| anyhow::bail!(
+                "not read"
+            ))
         );
         assert_eq!(forked.messages.len(), 2, "hidden events exposed: {way}");
         assert!(
-            store.fork_conversation(&agent, &thread, 2).is_err(),
+            store
+                .fork_conversation(&agent, &thread, &message(&events[4]))
+                .is_err(),
             "assistant event accepted"
         );
-        assert!(store.fork_conversation(&agent, &thread, 999).is_err());
-        let empty = store.fork_conversation(&agent, &thread, 1).unwrap();
+        assert!(
+            store
+                .fork_conversation(&agent, &thread, "message:zzzzzzzzzzzz")
+                .is_err()
+        );
+        let empty = store
+            .fork_conversation(&agent, &thread, &message(&events[0]))
+            .unwrap();
         assert!(empty.messages.is_empty());
         assert!(
             store
                 .list_conversations(&agent)
                 .unwrap()
-                .threads
-                .contains(&empty.thread),
+                .chats
+                .iter()
+                .any(|chat| chat.id == empty.id),
             "empty fork was lost: {way}"
         );
     }
@@ -414,7 +447,7 @@ fn each_conversation_is_kept_as_it_started_until_moved() {
 
     // Moved: the compact one is the log now, its events and tools kept.
     let moved = store.move_conversations(&agent, &Way::Log).unwrap();
-    assert_eq!(moved, [(small.clone(), Way::Compact)]);
+    assert_eq!(moved.moved, [(small.clone(), Way::Compact)]);
     assert_eq!(
         names(&folder),
         ["conversation.md", "events.jsonl", "tools.json"]
@@ -428,7 +461,7 @@ fn each_conversation_is_kept_as_it_started_until_moved() {
     assert!(md.contains("Answer 70"), "{md}");
     // And back: nothing left over from either.
     let moved = store.move_conversations(&agent, &Way::Compact).unwrap();
-    assert_eq!(moved.len(), 2);
+    assert_eq!(moved.moved.len(), 2);
     assert_eq!(names(&folder), ["events.jsonl", "events.zst", "tools.json"]);
     assert_eq!(
         texts(&store.read(&agent, &small).unwrap())[70],
@@ -485,17 +518,45 @@ fn a_driver_keeps_events_and_the_lease() {
 
     // Moved out of the driver, and its rows with it.
     let moved = store.move_conversations(&agent, &Way::Log).unwrap();
-    assert_eq!(moved, [(thread.clone(), Way::Driver("sqlite".into()))]);
+    assert_eq!(
+        moved.moved,
+        [(thread.clone(), Way::Driver("sqlite".into()))]
+    );
     assert_eq!(names(&folder), ["conversation.md", "events.jsonl"]);
     assert_eq!(store.read(&agent, &thread).unwrap().len(), 6);
     let (driver, whose) = store.driver(&agent, "sqlite").unwrap();
     assert!(driver.threads(&whose).unwrap().is_empty());
+    // Stopped once the driver had let its rows go, its old folder there:
+    // finished by the next.
+    let old = root.join("files/chats/.moved-telegram-42");
+    std::fs::create_dir(&old).unwrap();
+    std::fs::write(old.join("store.sqlite"), "").unwrap();
+    let done = store.move_conversations(&agent, &Way::Log).unwrap();
+    assert!(done.failed.is_empty(), "{:?}", done.failed);
+    assert!(!old.exists());
+    assert_eq!(names(&folder), ["conversation.md", "events.jsonl"]);
+    assert!(
+        std::fs::read_to_string(folder.join("conversation.md"))
+            .unwrap()
+            .starts_with("# telegram:42\n")
+    );
     // And into it again.
     store
         .move_conversations(&agent, &Way::Driver("sqlite".into()))
         .unwrap();
     assert_eq!(names(&folder), ["store.sqlite"]);
     assert_eq!(store.read(&agent, &thread).unwrap().len(), 6);
+
+    // One its driver has nothing of stays as it is, and the rest move.
+    let empty = root.join("files/chats/slack-D1");
+    std::fs::create_dir(&empty).unwrap();
+    std::fs::write(empty.join("store.sqlite"), "").unwrap();
+    let moves = store.move_conversations(&agent, &Way::Log).unwrap();
+    assert_eq!(moves.moved, [(thread, Way::Driver("sqlite".into()))]);
+    let left = Thread::new("slack-D1").unwrap();
+    assert_eq!(moves.left, [(left, Way::Driver("sqlite".into()))]);
+    assert_eq!(names(&empty), ["store.sqlite"]);
+    assert_eq!(names(&folder), ["conversation.md", "events.jsonl"]);
 }
 
 /// Behind the store bridge, as Link runs it outside the sandbox: each of
@@ -617,6 +678,7 @@ fn a_collection_kept_elsewhere_goes_through_the_storage_bridge() {
             std::sync::Arc::new(
                 move |_: &link_sandbox_binding::Identity,
                       collection,
+                      _: Option<&str>,
                       _: &link_store_contract::store::Request| {
                     Ok(match routed.of(collection) {
                         "sqlite" => sqlite.clone(),
@@ -631,6 +693,7 @@ fn a_collection_kept_elsewhere_goes_through_the_storage_bridge() {
         spec: Some(link_agent_spec::link()),
         endpoint_key: Some(link_store_contract::testing::TEST_KEY.to_string().into()),
         storage: Some(link_store_contract::storage::StorageAt {
+            chats: Vec::new(),
             places,
             socket: Some(socket.clone()),
         }),
@@ -758,13 +821,14 @@ fn compact_against_the_log() {
                 _ => answer(seq, &words(120)),
             };
             if event.role == event::ASSISTANT {
-                event.model = Some("claude-sonnet-5-5".into());
+                event.model = Some("claude-sonnet-5-6".into());
                 event.provider = Some("anthropic".into());
                 event.response_id = Some(format!("msg_{seq:024}"));
                 event.tokens = Some(event::Tokens {
-                    input: 1_000 + seq,
-                    output: 200,
-                    cached: 900,
+                    uncached: Some(100 + seq),
+                    cache_read: Some(900),
+                    output: Some(200),
+                    ..Default::default()
                 });
                 event.latency_ms = Some(1_500);
                 event.seen = seq - 1;
@@ -888,18 +952,23 @@ fn a_conversation_narrowed_before_its_first_event_keeps_its_name() {
     );
 }
 
-/// A copy kept beside a thread, named for the harness it came from, is
-/// listed with the owner's Link threads; another channel's isn't.
+/// Only the owner's chats are listed: neither a copy kept beside one,
+/// named for the harness it came from, nor another channel's
+/// conversation.
 #[test]
-fn a_copy_beside_a_link_thread_is_listed() {
+fn only_the_owners_chats_are_listed() {
     let (_root, agent, store) = world("copy-listed");
     keep(&store, &agent, "log");
-    for name in ["link:main", "link:main~hermes", "telegram:42"] {
+    for name in [
+        "chat:mainmainmain",
+        "chat:mainmainmain~hermes",
+        "telegram:42",
+    ] {
         talk(&store, &agent, &Thread::new(name).unwrap(), 2);
     }
-    let listed = store.list_conversations(&agent).unwrap().threads;
-    let names: Vec<&str> = listed.iter().map(|thread| thread.as_str()).collect();
-    assert_eq!(names, ["link:main", "link:main~hermes"]);
+    let listed = store.list_conversations(&agent).unwrap().chats;
+    let names: Vec<&str> = listed.iter().map(|chat| chat.id.as_str()).collect();
+    assert_eq!(names, ["chat:mainmainmain"]);
 }
 
 /// A conversation kept before its machine kept them off it is read
@@ -909,13 +978,14 @@ fn a_copy_beside_a_link_thread_is_listed() {
 fn a_conversation_kept_before_is_read_where_it_is() {
     let (_root, agent, store) = world("kept-before");
     keep(&store, &agent, "log");
-    let thread = Thread::new("link:main").unwrap();
+    let thread = Thread::new("chat:mainmainmain").unwrap();
     talk(&store, &agent, &thread, 2);
     let machine: link_store_contract::storage::Supported =
         serde_json::from_str(r#"{"conversations": ["sqlite"]}"#).unwrap();
     let config = Config {
         spec: Some(link_agent_spec::link()),
         storage: Some(link_store_contract::storage::StorageAt {
+            chats: Vec::new(),
             places: machine.resolve(&Storage::default()),
             socket: None,
         }),

@@ -1,6 +1,7 @@
 //! An agent's network, for real, on Linux: `lnk agent start` runs the
 //! harness in the sandbox module's proxied sandbox, with an exit or not,
-//! and with `lan` in the network as it is, and its install behind a proxy
+//! and with `lan` in the network as it is, its proxy beside it serving its
+//! tools, and its install behind a proxy
 //! of its own, to its adapter's hosts (the proxy itself is tested in the
 //! sandbox module's `tests/proxy.rs`).
 
@@ -85,6 +86,23 @@ for host in ["example.com", "nowhere.invalid"]:
         out.append(host + ":" + s.recv(64).decode().split("\r\n")[0])
     except Exception as e:
         out.append(host + ":error " + str(e))
+tool = os.environ.get("LNK_TOOL_AGENT", "")
+try:
+    at = tool.split("/", 3)
+    s = socket.create_connection(("127.0.0.1", int(at[2].rsplit(":", 1)[1])), timeout=5)
+    body = b'{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2025-06-18","capabilities":{{}},"clientInfo":{{"name":"try","version":"1"}}}}}}'
+    s.sendall(("POST /" + at[3] + " HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: " + str(len(body)) + "\r\nConnection: close\r\n\r\n").encode() + body)
+    got = b""
+    while True:
+        chunk = s.recv(4096)
+        if not chunk:
+            break
+        got += chunk
+    got = got.decode()
+    out.append("tool:" + got.split("\r\n")[0])
+    out.append("tool server:" + got.split('"serverInfo":{{"name":"')[1].split('"')[0])
+except Exception as e:
+    out.append("tool:error " + str(e))
 where = os.environ["LNK_FILES"] if sys.argv[1] == "command" else os.environ["HOME"]
 open(where + "/results", "w").write("\n".join(out))
 "#
@@ -115,6 +133,9 @@ open(where + "/results", "w").write("\n".join(out))
         .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
         .env("LNK_EXE", &core)
         .env("LNK_FILES", &files)
+        // Lowercase: the harness's own HTTPS_PROXY is what's asserted.
+        .env("https_proxy", crate::common::UNREACHED)
+        .env("NO_PROXY", "")
         .envs(resolve.map(|names| ("LNK_TEST_RESOLVE", names)))
         .output()
         .unwrap();
@@ -183,12 +204,20 @@ fn a_harness_reaches_any_host_unless_its_list_says_otherwise() {
     }
 }
 
+/// On the network as it is, the harness reaches the network itself,
+/// pointed at no proxy, and its Link tools all the same, on its proxy
+/// beside its sandbox.
 #[test]
 fn with_lan_the_harness_has_the_network_as_it_is() {
+    if !crate::common::host_network() {
+        return;
+    }
     let lan = "[network]\nmode = \"host\"\n[internet]\nhosts = [\"*\"]\n";
     if let Some(results) = try_from_inside("lan", "", lan, "command", None) {
         assert!(results.contains("direct:reached"), "{results}");
         assert!(results.contains("env:\n"), "{results}");
+        assert!(results.contains("tool:HTTP/1.1 200 OK"), "{results}");
+        assert!(results.contains("tool server:agent"), "{results}");
     }
 }
 
@@ -263,6 +292,9 @@ for _ in range(300):
         .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
         .env("LNK_EXE", &core)
         .env("LNK_FILES", &files)
+        // Lowercase: the harness's own HTTPS_PROXY is what's asserted.
+        .env("https_proxy", crate::common::UNREACHED)
+        .env("NO_PROXY", "")
         .stdout(std::process::Stdio::null())
         .stderr(std::fs::File::create(&log).unwrap())
         .spawn()

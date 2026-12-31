@@ -2,8 +2,8 @@
 
 > Developing Link, from Build to Test to Ship
 
-Build a usable development installation, check a change and prepare a
-bundle. Learn the runtime relationships in [Architecture](../architecture/README.md),
+**Build a usable development installation, check a change and prepare a
+bundle.** Learn the runtime relationships in [Architecture](../architecture/README.md),
 find where code belongs in [Repository Organization](../architecture/organization.md),
 and look up terms in the [Developer Glossary](../architecture/glossary.md).
 
@@ -67,7 +67,7 @@ installations conflict or commands cannot find the expected programs.
 ### Select Checks
 
 Select tests, format code, and run Clippy as the
-[Developing Guide](guide.md#test) says, then run the
+[Build and Test](guide.md#test) says, then run the
 [before-push checks](guide.md#before-you-push). Capability requirements are in
 [Test Environments](../../../packages/test-kit/docs/more/developing/testing/test-environments.md).
 The [Testing Kit](../../../packages/test-kit/docs/more/developing/testing/testing-kit.md)
@@ -92,12 +92,17 @@ repository's checks in its configured environments. Bundle's
 [Build in CI](../../../modules/tooling/bundle/docs/tooling/bundle/README.md#build-in-ci)
 explains building and sealing release parts. Publication is in
 [Branches and Releases](../../../scripts/docs/more/developing/releases.md).
+Maintainers try each version first as a staging release, and
+[Staging Releases](../../../scripts/docs/more/developing/staging.md) says how
+to install one, tell it from production, and cut the next.
 
 ## Add to an Existing Interface
 
-Add a harness, memory engine, connection, or cloud through its owning
-interface, as [Write a Module](modules.md) explains. Find the owning API
-references, grouped by types, files, runtime behavior, and interactions, in
+Connect another service with [Interoperability](interoperability.md),
+or follow [Write a Module](modules.md) for implementation details. The
+[Specification Flags](modules/specs.md) page says how a
+specification file and its flags stay one typed definition. Find
+the owning API references, grouped by types, files, runtime behavior, and interactions, in
 [Shared Libraries](../../../packages/docs/more/libraries/README.md). Follow those references
 when extending an existing caller instead of adding another implementation.
 
@@ -116,12 +121,13 @@ guide covers the TypeScript applications and their builds.
 
 ### Pages
 
-- [Developing Guide](guide.md): Build `lnk` from source, test it, and ship a change to `main`
-- [Write a Module](modules.md): Add a module, a harness, a memory engine, a connection or a cloud to Link, with its code in the module it belongs to
-  - [Specifications and Command Lines](modules/specs.md): Specifications and command-line flags are two inputs to the same typed configuration
+- [Build and Test](guide.md): Build `lnk` from source, test your build, and ship a change to `main`
+- [Write a Module](modules.md): Add a module, a harness, a memory engine, a connection, or a cloud to Link
+  - [Specification Flags](modules/specs.md): Specifications and command-line flags are two inputs to the same typed configuration
 - [Maintain Documentation](documentation/README.md): Begin with the reader's task and verify each claim against the owning implementation
-- [Set Up Development](setup/README.md): Prepare a checkout and its tools
+- [Set Up Development](setup/README.md): Prepare a checkout and its tools so you can build and test Local Link
 - [Testing](testing/README.md): Local Link is tested by plain Cargo on your own machine, with no paid CI
+- [Interoperability](interoperability.md): Interoperability means independently built systems can work together
 
 ### More
 

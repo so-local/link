@@ -17,6 +17,7 @@ fail = ["bundle.bundle.create"]
 [actions."bundle.bundle.create".args]
 name = { type = "string", description = "A built-in bundle by name (`lnk bundle list`), its paths the folder it's run in", x-link-cli = { position = 1 } }
 signing-secret = { type = "string", x-link-path = true, description = "The signer's secret file, read only once every program is built [default: the named signer's, in `~/.lnk/safe/bundles/signers/<name>/secret`]" }
+signing-secret-variable = { type = "string", description = "The variable holding the signer's secret, an OpenSSH key whose line breaks may be lost: written in OpenSSH's form to a file only you read while it signs, and removed after. A signer of your own that isn't kept here is that secret's", x-link-cli = { conflicts = ["signing-secret"] } }
 ml-dsa-secret = { type = "string", x-link-path = true, description = "The signer's ML-DSA-65 secret file, which signs SHA256SUMS a second time, post-quantum [default: the named signer's, in `~/.lnk/safe/bundles/signers/<name>/ml-dsa-secret`]" }
 
 [actions."bundle.bundle.list"]

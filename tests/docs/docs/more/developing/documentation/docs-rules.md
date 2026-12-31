@@ -89,7 +89,7 @@ first: openings, sections, lists, tables, code and links.
   task section introduced by `<!-- quickstart -->`, of the commands that
   get it working. It ends at the first thing that works.
 - A quickstart assumes only `lnk` installed and [`lnk up`](../../../../../../docs/more/modules/install.md#pick-your-modules) run, so
-  everything else it needs comes first, in order, such as [`lnk agent start`](../../../../../../modules/agents/agent/docs/agents/README.md#start-your-agent) before [`lnk agent connect slack`](../../../../../../modules/agents/agent/docs/agents/connections/connect/README.md#choose-an-app), and a command installs its own
+  everything else it needs comes first, in order, such as [`lnk agent start`](../../../../../../modules/agents/agent/docs/agents/README.md#start-your-agent) before [`lnk agent connect slack`](../../../../../../modules/agents/connections/docs/agents/connections/README.md#connect-an-app), and a command installs its own
   module. One only Link runs says `quickstart = false` in its
   `module.toml`'s `[documentation]`.
 - A quickstart sets no environment variable (`quickstart-env`): each
@@ -99,8 +99,10 @@ first: openings, sections, lists, tables, code and links.
   alone, one a line (`terminal-blocks`), such as `lnk`, `cargo` and
   `git`: no other program, comment, pipe, redirect, heredoc or continued
   line. A script is never a terminal block. The one
-  pipe is the install line, `curl -fsSL https://local.link/install.sh | sh`.
-  Another program's command goes in prose, as inline code.
+  pipe is in an install line, such as `curl -fsSL https://local.link/install.sh | sh`.
+- A terminal line may end in `&&` (`terminal-blocks`), so the next one
+  runs only if it worked. Another program's command goes in prose, as
+  inline code.
 - A choice of values is one command per value, each on its own line
   (`terminal-blocks`), never values joined by a pipe such as `aws|gcp`.
   A shell reads a pipe as another program, and nobody can copy the line.
@@ -142,15 +144,11 @@ first: openings, sections, lists, tables, code and links.
   and uses only the abbreviation after. Headings may spell it out. The
   checked abbreviations are `tests/docs/abbreviations.toml`'s.
 - One word per meaning (`words`): a phrase `tests/docs/words.toml`
-  lists, from `AGENTS.md`'s Words, such as `signing key` for a signer,
+  lists, such as `signing key` for a signer,
   is never in a page's prose. Among them, "ships" never says what Link
   offers (`Link ships`, `ships with`, `the shipped`): Link comes with
   harnesses, includes its model facts and provides readymade agents,
   while a release still ships.
-- IAM's pages never say a retired word (`retired-words`): in the folders
-  `tests/docs/iam-pages.toml` lists, no phrase of `words.toml`'s
-  `[[retired]]`, such as `sign in` for log in, each in its retired sense
-  alone, so "public key" and "assign" still read.
 - A page's title names its subject, never a pronoun (`title-pronouns`):
   `words.toml` lists "it", "they" and their forms, since a title stands
   alone in a tab, a search result or another page's index.
@@ -163,21 +161,20 @@ first: openings, sections, lists, tables, code and links.
   holds 12, each tool a first-class page. No other section has an exception.
 - A page with pages under it holds at least 3 (`group-pages`): fold one
   or two into it, or move them beside it, so no level opens for a page or two.
+  A guide, decisions, security or troubleshooting page under it already
+  opens the level, and none of those kinds counts toward how many pages a
+  page may hold.
 - A page's children are read by their kind, `tests/docs/kinds.toml`'s
   order: the guide, the section's own pages, developer pages (More,
   contracts, interfaces, developing, command line and adapters), generated
   references, then decisions, security and troubleshooting. The tree
   writer orders them so, keeping the curated order within a kind, and the
   `navigation` rule holds the outline to it.
-- A guide, decisions, security or troubleshooting page holds no pages
-  (`kind-leaves`): what it holds is one page's subject.
-- A guide puts a thing to work: its main page explains what the thing is,
-  why, how it works and its limits, and the guide holds use cases that
-  link back, so the two share almost no content and a reader can start
-  from either. The rule holds for every guide.
-- A module with commands of its own, so a generated command reference,
-  has a `guide.md` and a `troubleshooting.md` in its `docs/`
-  (`module-pages`): where a reader starts, and where they go when it breaks.
+- A page of any kind, a guide, decisions, security or troubleshooting
+  among them, is one page or a page with pages under it.
+- A guide teaches a task its main page doesn't, with the steps, commands
+  and results on the page itself. Write one, or a troubleshooting page, when
+  a reader needs it: no check asks for either.
 - Website prose stays in docs (`website-words`): no Markdown in its
   `src/` or `web/packages/site/src/`. Each app's `docs/navigation.md`
   holds structure and order; shared locale catalogs hold interface text.
@@ -186,10 +183,10 @@ first: openings, sections, lists, tables, code and links.
   and its first line names that English and the hash it
   was made from. While the English is unchanged, it keeps the English's
   headings and code blocks: edit the English, never a translation.
-- A page is introduced in a paragraph of the page at its address's
-  parent (`introduced`), the nearest that's a page: a sentence there
-  says why it exists and links to it. A list, a table or a generated
-  index is no introduction, so the links in prose alone reach every page.
+- A page is introduced on the page at its address's parent (`introduced`),
+  the nearest that's a page, in a sentence, a list item or a table row
+  with a few words on why someone would open it. A generated index alone
+  is no introduction.
 - A paragraph is on one page only (`duplicates`, from 120 characters):
   keep it where its subject is owned and link there.
 - A heading is one level below the heading it's under
@@ -322,6 +319,9 @@ Markdown and Rust lengths, layers, and what a `docs/` folder holds.
   saying what its code is and does, but a test's fixture. One listed in
   `large-files.toml`'s `undocumented` was written before this: none
   joins, and one leaves once it has a page.
+- A folder with no manifest that keeps its parts in `packages/` and their
+  pages in its own `docs/` is one whole: each part's README links its page
+  there, and `docs-ratio` measures them together.
 - A non-root README outside `docs/` is a map (`hub-words`): at most 120 words,
   a sentence on what the folder holds, its pages under `## Docs`, then
   entry points under `## Code`. How it works is a page in `docs/`.
@@ -332,6 +332,10 @@ Markdown and Rust lengths, layers, and what a `docs/` folder holds.
   ignoring backticks, and says anything more before the link, as
   "Agents:". Prose keeps its own words, as do links to a heading, code,
   a navigation outline, and a generated inventory's entries.
+- A page of the website's first three levels opens with a sentence read
+  alone (`opening-sentence`): bold when more follows, 40 to 120
+  characters, with no colon, format name or "it", "they", "them" or
+  "these", and no sentence or title another page uses (`opening.toml`).
 - A heading is a link whole or not at all (`heading-links`): no heading
   links only part of itself, none holds a symbol (a non-ASCII character that is no letter, number or basic punctuation, such as a chevron, an arrow or an emoji), and a Docs list opens
   only nested pages, never a heading of its own page.
@@ -387,10 +391,10 @@ Markdown and Rust lengths, layers, and what a `docs/` folder holds.
   `.json`, `.svg`, `.png`). A program, its inputs and its
   output go beside the code that runs them. A `docs` folder that is a
   package of its own is code, but its own `docs/` is docs again.
-- A package's docs lines are within its Rust's prediction
-  (`docs-ratio`, 3.5 times either way), its `src/` lines to the 0.7:
-  docs grow with code, more slowly. Test-only packages use maintained
-  test code. `limits.toml` holds the curve; `lnk-docs-survey` reports
+- A package's docs have a minimum and no maximum. They hold
+  at least its `src/` lines to the 0.7, divided by 3.5 (`docs-ratio`),
+  and any number of lines more. Test-only packages use maintained test
+  code. `limits.toml` holds the curve; `lnk-docs-survey` reports
   production, test, generated, and documentation counts separately.
 - At most 1,000 lines in a Rust file (`rust-lines`): split it where a
   responsibility ends before it grows past them.
@@ -403,6 +407,14 @@ Markdown and Rust lengths, layers, and what a `docs/` folder holds.
   whole path, so `/dev/tty` is a site and `/dev/ttys000`, another
   device, isn't. A file in `large-files.toml`'s `[output]`,
   with its print sites, may shrink, never grow, and none joins it.
+- No error is thrown away (`thrown-away`): Rust outside tests never
+  drops a result or a child's stderr, and no shell sends stderr to
+  `/dev/null`, with a list that only shrinks, as
+  [Thrown Away](error-rules.md#thrown-away) says.
+- No error's causes are dropped (`chain-dropped`): Rust outside tests
+  never says an `anyhow::Error` by its top line alone, nor a refusal's
+  name without its message, with a list that only shrinks, as
+  [Chain Dropped](error-rules.md#chain-dropped) says.
 - Each group folder is a layer (`layers`): its `layer.toml` lists every
   group folder it is built on, with no cycle, and a crate depends on,
   runs (`lnk <group>`, or through `ensure`) and answers the questions

@@ -109,7 +109,10 @@ fn install(out: &mut Out) -> anyhow::Result<PathBuf> {
 }
 
 /// The install, as a shell script, for `os` and `arch` (Rust's names),
-/// into `dir`: `dir/google-cloud-sdk/bin/gcloud` after.
+/// into `dir`: `dir/google-cloud-sdk/bin/gcloud` after. It's unpacked in a
+/// folder of its own there and renamed into place, so one cut off on the
+/// way is never taken for an installed one. What a kill left of such a
+/// folder goes first: its caller holds the install's lock.
 fn script(os: &str, arch: &str, dir: &Path) -> anyhow::Result<String> {
     let archive = match (os, arch) {
         ("linux", "x86_64") => "linux-x86_64",
@@ -129,12 +132,13 @@ fn script(os: &str, arch: &str, dir: &Path) -> anyhow::Result<String> {
     let dir = quote(&dir.display().to_string());
     Ok(format!(
         "set -e\n\
-         tmp=$(mktemp -d)\n\
+         rm -rf {dir}/.google-cloud-sdk.*\n\
+         tmp=$(mktemp -d {dir}/.google-cloud-sdk.XXXXXX)\n\
          trap 'rm -rf \"$tmp\"' EXIT\n\
          curl -fsSL --proto '=https' -o \"$tmp/gcloud.tar.gz\" {url}\n\
          {verify}\
          tar -xzf \"$tmp/gcloud.tar.gz\" -C \"$tmp\"\n\
-         rm -rf {dir}/google-cloud-sdk\n\
+         if [ -e {dir}/google-cloud-sdk ]; then mv {dir}/google-cloud-sdk \"$tmp/before\"; fi\n\
          mv \"$tmp/google-cloud-sdk\" {dir}/google-cloud-sdk\n\
          {dir}/google-cloud-sdk/install.sh --quiet --usage-reporting false \
          --path-update false --command-completion false\n",
@@ -227,6 +231,70 @@ mod tests {
         let wrong = run(&"0".repeat(64));
         assert!(!wrong.status.success());
         assert!(String::from_utf8_lossy(&wrong.stderr).contains("isn't the one Link pins"));
+    }
+
+    /// The new gcloud is unpacked beside its place and renamed into it, so
+    /// one cut off on the way (a full disk, a kill) is never taken for an
+    /// installed one, and the one there works until then. A stand-in `mv`
+    /// between folders copies, and is cut off as one from another disk is.
+    #[test]
+    fn an_install_cut_off_leaves_no_half_of_gcloud() {
+        let root = link_test_kit::TempDir::new("gcloud-cut-off");
+        let (dir, bin, temp) = (root.join("gcp"), root.join("bin"), root.join("tmp"));
+        let gcloud = dir.join("google-cloud-sdk/bin/gcloud");
+        for folder in [gcloud.parent().unwrap(), &bin, &temp] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        link_test_kit::write_program(&gcloud, "#!/bin/sh\necho old\n").unwrap();
+        for (name, body) in [
+            ("curl", "exit 0"),
+            ("sha256sum", "cat >/dev/null"),
+            (
+                "tar",
+                r#"[ ! -e "$HOME/full" ] || { mkdir -p "$4/google-cloud-sdk/bin"; exit 1; }
+sdk="$4/google-cloud-sdk"
+mkdir -p "$sdk/bin"
+for program in bin/gcloud install.sh; do
+  printf '#!/bin/sh\necho new\n' > "$sdk/$program"
+  chmod +x "$sdk/$program"
+done"#,
+            ),
+            (
+                "mv",
+                r#"case "$1" in "$HOME/gcp"/*) exec /bin/mv "$@" ;; esac
+mkdir -p "$2/bin"
+: > "$2/bin/gcloud"
+echo 'mv: No space left on device' >&2
+exit 1"#,
+            ),
+        ] {
+            link_test_kit::write_program(&bin.join(name), format!("#!/bin/sh\n{body}\n")).unwrap();
+        }
+        let text = script("linux", "x86_64", &dir).unwrap();
+        let run = || {
+            let out = link_test_kit::env::command("/bin/sh", &root)
+                .args(["-c", &text])
+                .env("HOME", root.path())
+                .env("TMPDIR", &temp)
+                .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+                .output()
+                .unwrap();
+            let names: Vec<_> = std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            assert_eq!(names, ["google-cloud-sdk"], "{out:?}");
+            (
+                out.status.success(),
+                std::fs::read_to_string(&gcloud).unwrap(),
+            )
+        };
+        std::fs::write(root.join("full"), "").unwrap();
+        assert_eq!(run(), (false, "#!/bin/sh\necho old\n".to_string()));
+        std::fs::remove_file(root.join("full")).unwrap();
+        // What a kill left of an install before.
+        std::fs::create_dir_all(dir.join(".google-cloud-sdk.killed/half")).unwrap();
+        assert_eq!(run(), (true, "#!/bin/sh\necho new\n".to_string()));
     }
 
     #[test]

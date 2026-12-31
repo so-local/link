@@ -1,17 +1,15 @@
-# Choose What the Sandbox Can Reach
+# Sandbox Access
 
-The programs [a sandboxed program](README.md) runs, the hosts, machines and models it
-reaches, the tools it calls and the pages it opens, each a flag of `lnk
-sandbox run` and a key of a specification.
+**Choose what a sandboxed program can run, reach, and call.** The choices are the programs a [sandboxed program](README.md) runs, the hosts, machines and models the program reaches, the tools the program calls, and the pages the program opens. Each choice is a flag of `lnk sandbox run` and a field of a specification.
 
 ## Choose the programs it may run
 
 Nothing runs that `[commands]` does not name, whether the grants come
 from a file or field flags. The program given to `run` must be named,
-or the run is refused before it starts. `allow = ["*"]`, alone in
-`allow`, lets any program run, one the sandbox wrote in a folder it
-writes too. Every other grant runs nothing from a folder it writes but
-a build folder.
+or the run is refused before it starts. `"*"` in `allow` lets any
+program run, one the sandbox wrote in a folder it writes too, and a
+program named beside it is one of any. Every other grant runs nothing from a folder it writes but
+a build folder, or [what a compiler makes](#compiled-programs).
 
 ```sh
 lnk sandbox learn --spec app.toml -- npm test
@@ -85,14 +83,30 @@ yourself wins over the toolchain's.
 #### Build folders
 
 A toolchain also runs what its builds make, in each folder the sandbox
-writes that is a project of its kind. Rust's build scripts and tests run
-from `target/` beside `Cargo.toml`, a package's commands from
+writes that is a project of its kind. A package's commands run from
 `node_modules/` beside `package.json`, a virtual environment's from
 `.venv/` beside `pyproject.toml` or `requirements.txt`, and a C or C++
 program from `build/` beside `CMakeLists.txt` or a `Makefile`. A folder of
 another kind gets no build folder. A build folder is made as the sandbox
 starts, since a folder that isn't there can't be granted, and never
 through a link.
+
+##### Compiled Programs
+
+The `c`, `go` and `rust` toolchains run what's compiled anywhere in the
+folders the sandbox writes, so `cc hello.c -o hello` and then `./hello`
+work, as `cargo build` and `go build` do. Nothing runs from `/tmp`, or from
+a run's own folder for temporary files on a Mac.
+[What that lets in](security.md#compiled-programs) says why.
+
+##### Scripts
+
+On Linux, a script in a folder the sandbox writes runs by its own name
+where the interpreter it names may run, so `venv/bin/pip`,
+`node_modules/.bin/tsc` and `./build.sh` work with `python`, `node` or
+`shell` granted. A line such as `#!/usr/bin/env node` needs `env` too, from
+`shell`. A compiled program beside them doesn't run. On a Mac, outside a
+build folder, start one by its interpreter: `venv/bin/python -m pip`.
 
 ##### Go's Scratch Folder
 
@@ -171,7 +185,8 @@ They change where its traffic leaves from and how many calls it may
 make. The upstream is `direct`, a SOCKS5 proxy
 (`socks5://127.0.0.1:<port>`, or `socks5://<a socket's absolute
 path>`), or an HTTP proxy on this machine's loopback
-(`http://127.0.0.1:<port>`).
+(`http://127.0.0.1:<port>`) or on a socket of this machine
+(`http://<a socket's absolute path>`).
 
 ### An HTTP proxy upstream
 
@@ -215,7 +230,13 @@ through yours.
 ### A program that ignores `HTTPS_PROXY`
 
 It has no network. Python follows it, and Node gets
-`NODE_USE_ENV_PROXY=1`. Git over SSH works once its endpoint is named
+`NODE_USE_ENV_PROXY=1`. Java reads only its own properties, so on Linux
+the sandbox also sets `JAVA_TOOL_OPTIONS` to its proxy's host and port,
+and Java programs such as Gradle fetch through it. On a box, the worker
+launcher's sudo rule keeps the variable, which sudo otherwise deletes.
+A proxy on a Mac takes the run's
+secret, which Java can't be given without printing it, so Java there
+has no network. Git over SSH works once its endpoint is named
 with `--internet.tcp`, using the sandbox's own key in its `~/.ssh`.
 
 ### Names on Linux
@@ -247,8 +268,9 @@ lnk sandbox run --commands.allow ./sync --lan.hosts 192.168.1.0/24 --internet.ho
 
 `--localhost.models <port>` makes a local model runtime such as Ollama, LM Studio
 or llama.cpp reachable for inference only. That means chat, generation,
-embeddings and the models' list, and pulling, creating or deleting a
-model gets a 403. On Linux the program keeps the runtime's address. On
+embeddings and the models' list, with none of the tools a runtime would
+run itself in what Codex and Claude Code ask. Pulling, creating or
+deleting a model gets a 403. On Linux the program keeps the runtime's address. On
 macOS it reaches the runtime at `$LNK_LOCAL_MODEL_<port>`, on its proxy.
 
 ```sh
@@ -300,7 +322,54 @@ lnk sandbox tool remove gh
 ### Asked first
 
 Every call asks you first, except those you `--add` by name, and
-`--ask none` asks for none. Removing a tool ends its sessions.
+`--ask none` asks for none.
+
+### Removing a Tool
+
+`lnk sandbox tool remove` takes the tool's grant from every agent and
+harness on this computer, says from which, and ends the tool's sessions.
+A grant that couldn't be taken back is said, and running it again tries
+again. A specification file you wrote yourself still names the tool.
+
+#### Its Server
+
+The tool's server was started with the keys you gave it, so it ends
+within moments, though the sandboxes that used it run on.
+
+#### Another Tool by That Name
+
+Another tool you add under the name later isn't granted to who had the
+removed one. A sandbox that was running keeps to the tool it started
+with, and is refused the new one until it's started again. A grant the
+removal couldn't take back is taken as the new one is added, which says
+whose it was.
+
+#### Adding over a Tool
+
+Adding a tool over one that's still there replaces it, and keeps its
+grants. Over one whose definition can't be read, it's another tool, and
+the grants are taken back.
+
+#### A Grant for a Tool Not Here Yet
+
+An agent you import may name a tool this computer doesn't have. That
+grant stays, and is for the tool you add by the name.
+
+### Asked for Others
+
+`--ask others` asks for none while only you talk to the agent that has
+the tool, and for every call once someone else has, or writes where it's
+answering. A sandbox with no agent never asks. `--ask owners` asks then
+for your own turns' calls alone, for a tool that refuses everyone else's
+itself.
+
+### Whose Turn It Is
+
+A question says when its call names a turn you started. A job an earlier
+turn left running could name it too, so the question says that, unless
+the harness runs nothing of its model's beside itself. A call for someone
+other than who's being answered is asked about as theirs, with the sender
+it names.
 
 ### Asked by an Argument
 
@@ -329,7 +398,30 @@ lnk sandbox tool add scheduler --add schedule --ask-if schedule.recurring --ask-
 A tool with `--shared` runs one server for every session, where any
 other starts one each, and stops once none has been open for the
 sandbox's `shared_idle`, or at once once the last agent it served
-stops: a team's memory is one.
+stops or the tool is defined otherwise: a team's memory is one.
+
+### What It May Run
+
+A tool's server runs as you, outside every sandbox. Where its program, a
+script its arguments name or a folder it loads modules from is one an
+agent writes, `tool add` asks at your terminal before it adds it, once.
+
+#### A Script an Agent Wrote
+
+For one script an argument names, `tool add` offers to keep a copy of that
+file where no agent writes, and runs the copy. Later changes to the
+original don't reach the tool until you add it again.
+
+#### After It's Added
+
+A tool you added always starts. If an agent can since write what it runs,
+its start logs one line naming the command that removes it.
+
+#### Only You Say Yes
+
+An agent's tool can't answer a question for you, add a tool or a module
+from outside Link, start an agent without its sandbox, or ask a run for
+more than a file may. It's told the command for your own terminal.
 
 ### `--env`
 
@@ -354,12 +446,35 @@ then name it.
 lnk sandbox tool add github --env GITHUB_TOKEN -- github-mcp-server stdio
 ```
 
+#### A Stored Secret
+
+A name your shell doesn't have is your secret of that name, kept without
+`--internet-host`, since a local server has no host to seal it for. Link
+asks before it gives the value, or takes `--yes`. The tool keeps its own
+copy until you remove it, and no agent is given the value.
+
+```sh
+lnk secret create NOTES_TOKEN
+lnk sandbox tool add notes --env NOTES_TOKEN -- python3 /path/to/notes-mcp.py
+lnk agent permission add --tools.names notes --agent main
+```
+
+#### A Secret Renewed
+
+Add the tool again with the secret's new value to replace it. The rest
+you gave the same program with `--env` is kept, such as its server's
+address, except other secrets, and what's kept is said. For a secret the
+tool never had, Link asks before it goes to an address the tool has: with
+no one to ask, it's refused until you give `--env NAME=<address>`, or
+remove the tool first to leave the address out. Added again without a
+secret, a tool is replaced whole.
+
 ## Open a page in your browser
 
 With `--browser.hosts`, a program can open an `https://` page in your
 browser, such as a login, on the hosts given (`*` for any). Every page
 asks you first and shows its whole URL, because it opens with your
-cookies and logins. `$BROWSER` in the sandbox does it, so Python's
+cookies and logins. A URL holds at most 8,192 characters. `$BROWSER` in the sandbox does it, so Python's
 `webbrowser`, `gh` and `xdg-open` work as they are.
 
 ```sh
@@ -370,5 +485,12 @@ lnk sandbox run --commands.toolchains python --browser.hosts github.com -- pytho
 
 A login that answers on `localhost` (its `redirect_uri`) gets that port
 until the answer arrives, or for five minutes at most. With no desktop,
-such as on a box, nothing opens, and the program's own fallback, a URL
-to copy or a code to type, still works.
+such as on a box, nothing opens, and the refusal gives the address to
+open yourself.
+
+### A page on your computer
+
+A program can open `http://localhost:3000` or `http://127.0.0.1:3000` in
+your browser only where its sandbox is granted that port, with
+`--localhost.ports 3000`. The page asks you first like any other. Without
+the grant, the refusal names it.

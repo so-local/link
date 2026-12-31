@@ -11,15 +11,17 @@ pub(super) const STORE: (&str, &str) = (
             return Path(override).resolve()
     root = Path(project_root).resolve()
     payload = _payload_manifest(root)
-    store = payload[0].get("store") if payload else None
-    if store:
-        return _payload_path(payload[1], store, "store")
+    if payload:
+        store = payload[0].get("store")
+        if store:
+            return _payload_path(payload[1], store, "store")
 "#,
     r#"    root = Path(project_root).resolve()
     payload = _payload_manifest(root)
-    store = payload[0].get("store") if payload else None
-    if store:
-        return _payload_path(payload[1], store, "store")
+    if payload:
+        store = payload[0].get("store")
+        if store:
+            return _payload_path(payload[1], store, "store")
     if honor_runtime_override:
         override = os.environ.get("HERMES_RUNTIME_DIR")
         if override:

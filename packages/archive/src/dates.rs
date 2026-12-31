@@ -48,8 +48,14 @@ pub fn expired(dir: &Path, keep_days: u64, today: &str) -> Vec<PathBuf> {
     let Some(today) = day_number(today) else {
         return Vec::new();
     };
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        // No folder, no archives to sweep.
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(why) => {
+            link_format::aside_failed(&format!("list the archives in {}", dir.display()), &why);
+            return Vec::new();
+        }
     };
     let mut gone: Vec<PathBuf> = entries
         .flatten()
@@ -57,8 +63,15 @@ pub fn expired(dir: &Path, keep_days: u64, today: &str) -> Vec<PathBuf> {
         .map(|e| e.path())
         .filter(|path| path.to_string_lossy().ends_with(".tar.gz"))
         .filter(|path| {
-            let Some(manifest) = crate::read_manifest(path).ok() else {
-                return false;
+            let manifest = match crate::read_manifest(path) {
+                Ok(manifest) => manifest,
+                Err(why) => {
+                    link_format::aside_failed(
+                        &format!("read {}", path.display()),
+                        &format!("{why:#}"),
+                    );
+                    return false;
+                }
             };
             let Some(deleted) = manifest.deleted.as_deref() else {
                 return false;

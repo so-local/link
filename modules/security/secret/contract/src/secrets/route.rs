@@ -7,11 +7,13 @@
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
-use link_sandbox_route::{Bridge, Placeholders, Route};
+use link_sandbox_route::{Bridge, MadeFor, Placeholders, Route};
 use link_secretive::Duplicate;
 
 mod address;
+mod git;
 pub use address::Address;
+pub use git::{ForGit, git_variables};
 
 /// Where the secret route is on a proxy.
 pub const PREFIX: &str = "/_link/secret/";
@@ -37,17 +39,19 @@ pub struct Given {
 }
 
 impl Given {
-    /// The secret named in `target` (a path on the proxy) with its value:
+    /// The secret named in `target` (a path on the proxy) with its value,
+    /// for the call of `agent`, its caller's ID, which a refusal names:
     /// one handed as it is, one granted read from `granted`, what the
     /// store grants the route's caller of `which` kind, and the caller's
     /// own token made by `token` for a host and grants ([`Kept::Token`]).
     /// None when the target names none; an error when the caller isn't
-    /// granted it, or it holds no value its placeholder was made for.
+    /// granted it, or what it's granted isn't what its route was made for.
     pub fn find(
         &self,
+        agent: &str,
         target: &str,
         granted: impl Fn(super::Which) -> anyhow::Result<Vec<super::ForService>>,
-        token: impl Fn(&str, &str, Option<&Assertion>) -> anyhow::Result<link_secretive::Secret>,
+        token: impl Fn(&str, &str) -> anyhow::Result<link_secretive::Secret>,
     ) -> anyhow::Result<Option<Sealed>> {
         let Some((name, _)) = target.strip_prefix(PREFIX).and_then(|t| t.split_once('/')) else {
             return Ok(None);
@@ -58,7 +62,17 @@ impl Given {
         let Some(named) = self.granted.iter().find(|s| s.name == name) else {
             return Ok(None);
         };
-        named.resolved(granted, token).map(Some)
+        named.resolved(agent, granted, token).map(Some)
+    }
+
+    /// Which of the store's secrets the call to `target` uses by name:
+    /// none for one handed with its value, the caller's own token, or a
+    /// target that names none. A call that stays open asks whether its
+    /// caller is still granted it ([`super::Which::granted`]).
+    pub fn which(&self, target: &str) -> anyhow::Result<Option<super::Which>> {
+        let name = target.strip_prefix(PREFIX).and_then(|t| t.split_once('/'));
+        let named = name.and_then(|(name, _)| self.granted.iter().find(|s| s.name == name));
+        named.map_or(Ok(None), Named::which)
     }
 }
 
@@ -71,27 +85,17 @@ pub struct Named {
     /// Its name on the route ([`check_secret_name`]).
     pub name: String,
     pub kept: Kept,
-    /// A caller-specific assertion held by the proxy, when its machine
-    /// cannot sign for it: for a token alone. Never passed to the runtime.
-    #[duplicate]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub assertion: Option<Assertion>,
     #[serde(with = "link_secretive::bare")]
     #[duplicate]
     pub placeholder: link_secretive::Secret,
+    /// Which value an agent's own secret ([`Kept::Own`]) was when the
+    /// route was made: the store doesn't say where one goes, so another in
+    /// its place is never sent to this rule's host. None for a variable,
+    /// whose host the store holds itself, or a token, made for the host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made_for: Option<MadeFor>,
     #[serde(flatten)]
     pub rule: SecretRule,
-}
-
-/// A trusted token issuer and the binding-specific proof it accepts.
-/// The issuer rechecks authority at every trade; the bridge follows no redirect.
-#[derive(Duplicate, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Assertion {
-    pub url: String,
-    #[duplicate]
-    #[serde(with = "link_secretive::bare")]
-    pub proof: link_secretive::Secret,
 }
 
 /// Which secret the route adds: one of the store's granted to the route's
@@ -103,10 +107,10 @@ pub enum Kept {
     Own(super::Use),
     Variable(String),
     /// None of the store's: the caller's own access token for the rule's
-    /// host, as its own workload, granted `grants` there, made for each
-    /// call outside the sandbox by the bridge's token maker, so the caller
-    /// reaches a service across a network as itself and never holds the
-    /// token.
+    /// host, as its own workload, granted `grants` there, made outside the
+    /// sandbox by the bridge's token maker, which keeps it until a minute
+    /// before it ends, so the caller reaches a service across a network as
+    /// itself and never holds the token.
     Token {
         grants: String,
     },
@@ -149,7 +153,8 @@ impl Default for Kept {
 
 impl Named {
     /// `name`'s secret granted as `kept`, its placeholder made for `value`
-    /// (read only for that) among `placeholders`, sent by `rule`.
+    /// (read only for that and [`Named::made_for`]) among `placeholders`,
+    /// sent by `rule`.
     pub fn new(
         placeholders: &Placeholders,
         name: &str,
@@ -157,18 +162,19 @@ impl Named {
         value: &link_secretive::Secret,
         rule: SecretRule,
     ) -> Self {
+        let placeholder = placeholder(placeholders, name, value, rule.public.as_deref());
         Named {
             name: name.to_string(),
-            placeholder: placeholder(placeholders, name, value, rule.public.as_deref()),
+            made_for: matches!(kept, Kept::Own(_)).then(|| MadeFor::new(&placeholder, value)),
+            placeholder,
             kept,
-            assertion: None,
             rule,
         }
     }
 
     /// The caller's own token for `rule`'s host as `name`, granted
     /// `grants` there ([`Kept::Token`]), its placeholder among
-    /// `placeholders`: a token is made at each call, so none of it is
+    /// `placeholders`: a token is made as the caller calls, so none of it is
     /// public (`rule.public`).
     pub fn token(
         placeholders: &Placeholders,
@@ -192,37 +198,28 @@ impl Named {
         ))
     }
 
-    /// It with its value, of those `granted` gives of its kind: refused
-    /// when the store grants the caller none, or holds one its
-    /// placeholder wasn't made for. A variable goes only by the sealing
-    /// the store holds for it now: one created again for another host,
-    /// header or format is refused until the route is made again, never
-    /// sent by the rule its route was made with.
+    /// It with its value, the one secret `granted` is asked for: refused
+    /// when the store grants the caller, `agent` by its ID, none. An agent's own secret goes
+    /// only while it's the value the route was made for
+    /// ([`Named::made_for`]), and a variable only by the sealing the store holds
+    /// for it now: one created again for another host, header or format is
+    /// refused until the route is made again, never sent by the rule its
+    /// route was made with.
     pub fn resolved(
         &self,
+        agent: &str,
         granted: impl Fn(super::Which) -> anyhow::Result<Vec<super::ForService>>,
-        token: impl Fn(&str, &str, Option<&Assertion>) -> anyhow::Result<link_secretive::Secret>,
+        token: impl Fn(&str, &str) -> anyhow::Result<link_secretive::Secret>,
     ) -> anyhow::Result<Sealed> {
-        use super::{Use, Which};
-        let which = match &self.kept {
-            Kept::Own(Use::Variable) => anyhow::bail!("a variable is kept by its name"),
-            Kept::Own(_) => Which::Own,
-            Kept::Variable(_) => Which::Variables,
-            Kept::Token { grants } => {
-                let value = token(&self.rule.host, grants, self.assertion.as_ref())
-                    .with_context(|| format!("{}: this proxy's caller's token", self.name))?;
-                return self.sealed(value);
-            }
-        };
-        let value = granted(which)?
+        if let Kept::Token { grants } = &self.kept {
+            let value = token(&self.rule.host, grants)
+                .with_context(|| format!("{}: this proxy's caller's token", self.name))?;
+            return self.sealed(value);
+        }
+        let which = self.which()?.context("a token isn't the store's")?;
+        let value = granted(which.clone())?
             .into_iter()
-            .find(|g| match &self.kept {
-                Kept::Own(own) => g.r#as == *own,
-                Kept::Variable(name) => {
-                    !g.r#as.is_own() && g.name.as_deref() == Some(name.as_str())
-                }
-                Kept::Token { .. } => false,
-            })
+            .find(|g| which.takes(g.name.as_deref(), &g.r#as))
             .with_context(|| format!("{} isn't granted to this proxy's caller", self.name))?;
         if let Kept::Variable(_) = &self.kept {
             anyhow::ensure!(
@@ -232,7 +229,30 @@ impl Named {
                 self.name
             );
         }
+        if let Kept::Own(_) = &self.kept {
+            let what = format!("{}'s secret", self.name);
+            self.made_for
+                .as_ref()
+                .with_context(|| {
+                    format!(
+                        "{what}: its route doesn't say which it was made for: {}",
+                        link_sandbox_route::made_again(agent)
+                    )
+                })?
+                .check(&self.placeholder, &value.value, &what)?;
+        }
         self.sealed(value.value)
+    }
+
+    /// Which of the store's secrets it is: none for a token.
+    fn which(&self) -> anyhow::Result<Option<super::Which>> {
+        use super::{Use, Which};
+        Ok(match &self.kept {
+            Kept::Own(Use::Variable) => anyhow::bail!("a variable is kept by its name"),
+            Kept::Own(own) => Some(Which::OwnFor(own.clone())),
+            Kept::Variable(name) => Some(Which::Variable(name.clone())),
+            Kept::Token { .. } => None,
+        })
     }
 
     /// It with `value`, its placeholder checked as made for it.
@@ -256,12 +276,6 @@ pub fn route(bridge: Bridge, secrets: Vec<Sealed>, granted: Vec<Named>) -> anyho
     for secret in &secrets {
         secret.check_placeholder()?;
     }
-    for named in &granted {
-        anyhow::ensure!(
-            named.assertion.is_none() || matches!(named.kept, Kept::Token { .. }),
-            "an assertion belongs only to a token"
-        );
-    }
     let all = secrets
         .iter()
         .map(|s| (&s.name, &s.rule))
@@ -271,7 +285,7 @@ pub fn route(bridge: Bridge, secrets: Vec<Sealed>, granted: Vec<Named>) -> anyho
         rule.check()?;
         anyhow::ensure!(named.insert(name), "two secrets named {name}");
     }
-    let handed = !secrets.is_empty() || granted.iter().any(|named| named.assertion.is_some());
+    let handed = !secrets.is_empty();
     let given = serde_json::to_string(&Given { secrets, granted })?;
     Ok(Route {
         name: "secret".into(),
@@ -312,7 +326,8 @@ pub struct Sealed {
 /// enforces, knowing nothing of the service.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SecretRule {
-    /// The one host it goes to, over HTTPS (`api.example.com`).
+    /// The one host it goes to, over HTTPS (`api.example.com`), with its
+    /// port where that isn't HTTPS's own (`api.example.com:8443`).
     pub host: String,
     /// The paths a call may take, after the proxy's
     /// `/_link/secret/<name>/`; none, none may.
@@ -423,11 +438,12 @@ impl SecretHeader {
     }
 }
 
-/// An error unless `name` can name a secret on the proxy: 1 to 40
-/// lowercase letters, digits and `-`, not starting with `-`.
+/// An error unless `name` can name a secret on the proxy: 1 to 64
+/// lowercase letters, digits and `-`, not starting with `-`, so every
+/// variable's name has one.
 pub fn check_secret_name(name: &str) -> anyhow::Result<()> {
     let plain = !name.is_empty()
-        && name.len() <= 40
+        && name.len() <= 64
         && !name.starts_with('-')
         && name
             .bytes()
@@ -443,12 +459,7 @@ impl SecretRule {
     /// An error unless the proxy can hold to it: a host, and `{secret}`
     /// once in each path's prefix, or in the header's value.
     pub fn check(&self) -> anyhow::Result<()> {
-        crate::net::check_host(&self.host)?;
-        anyhow::ensure!(
-            !self.host.starts_with("*.") && self.host.parse::<std::net::IpAddr>().is_err(),
-            "{} isn't one host's name",
-            self.host
-        );
+        crate::net::https_host(&self.host)?;
         anyhow::ensure!(!self.paths.is_empty(), "a secret's rule with no paths");
         let once = |text: &str| text.matches("{secret}").count() == 1;
         for path in &self.paths {
@@ -613,6 +624,19 @@ pub fn secret_prefix(value: &link_secretive::Secret, public: Option<&str>) -> St
 mod tests {
     use super::*;
 
+    /// Every name a variable can have makes a name its proxy takes, so no
+    /// secret kept is refused when it is granted.
+    #[test]
+    fn a_variables_longest_name_has_a_name_on_the_proxy() {
+        let longest = "A_".repeat(32);
+        link_spec::check_variable(&longest).unwrap();
+        check_secret_name(&crate::secrets::proxy_name(&longest)).unwrap();
+        check_secret_name(&"a".repeat(65)).unwrap_err();
+    }
+
+    /// Whose calls these are, by its ID.
+    const AGENT: &str = "hc85it9vr8dy";
+
     #[test]
     fn a_placeholder_keeps_what_isnt_secret_alone() {
         let made = Placeholders::new().unwrap();
@@ -731,16 +755,16 @@ mod tests {
             value: value.to_string().into(),
             sealed: None,
         };
-        // Granted: its value, asked only of the caller's own.
+        // Granted: its value, asked of the caller's own for its use alone.
         let granted = |which| {
-            assert_eq!(which, Which::Own);
+            assert_eq!(which, Which::OwnFor(own.clone()));
             Ok(vec![
                 grant(Use::own("model").unwrap(), "sk-x"),
                 grant(own.clone(), "42:the-token"),
             ])
         };
         let found = given
-            .find(target, granted, |_, _, _| panic!("no token"))
+            .find(AGENT, target, granted, |_, _| panic!("no token"))
             .unwrap()
             .unwrap();
         assert_eq!(found.value, token);
@@ -751,17 +775,19 @@ mod tests {
             vec![grant(own.clone(), "43:another-token")],
         ] {
             let refused = given.find(
+                AGENT,
                 target,
                 |_| Ok(others.iter().map(dup).collect()),
-                |_, _, _| panic!("no token"),
+                |_, _| panic!("no token"),
             );
             assert!(refused.is_err(), "{others:?}");
         }
         // A target naming none is no secret, and nothing is read.
         let none = given.find(
+            AGENT,
             "/_link/secret/other/getMe",
             |_| panic!("read"),
-            |_, _, _| panic!("made"),
+            |_, _| panic!("made"),
         );
         assert!(none.unwrap().is_none());
     }
@@ -790,8 +816,9 @@ mod tests {
         };
         let resolve = |sealed: Option<Sealing>| {
             named.resolved(
+                AGENT,
                 |_| Ok(vec![grant(sealed.clone())]),
-                |_, _, _| panic!("no token"),
+                |_, _| panic!("no token"),
             )
         };
         let sent = resolve(Some(first.clone())).unwrap();
@@ -827,21 +854,21 @@ mod tests {
             ..Given::default()
         };
         let target = "/_link/secret/dispatch/v1/pages";
-        let token = |host: &str, grants: &str, assertion: Option<&Assertion>| {
-            assert!(assertion.is_none());
+        let token = |host: &str, grants: &str| {
             assert_eq!((host, grants), ("dispatch.example.com", "reader@docs:r7"));
             Ok("eyJ.the.token".to_string().into())
         };
         let found = given
-            .find(target, |_| panic!("the store read"), token)
+            .find(AGENT, target, |_| panic!("the store read"), token)
             .unwrap()
             .unwrap();
         assert_eq!(found.value.expose(), "eyJ.the.token");
         // No token made, no call.
         let none = given.find(
+            AGENT,
             target,
             |_| panic!("read"),
-            |_, _, _| anyhow::bail!("signed out"),
+            |_, _| anyhow::bail!("signed out"),
         );
         assert!(none.is_err());
         // A token keeps none of it public.
@@ -876,5 +903,80 @@ mod tests {
             secret.placeholder = wrong.clone().into();
             assert!(secret.check_placeholder().is_err(), "{wrong}");
         }
+    }
+
+    /// An agent's own secret is added only while it's the one its route
+    /// was made for: another in its place, alike in all a placeholder
+    /// keeps, is refused with what helps. A variable's host is the store's
+    /// to say, so one replaced for the same host is still added.
+    #[test]
+    fn an_own_secret_is_the_one_its_route_was_made_for() {
+        use crate::secrets::{ForService, Sealing, Use};
+        let made = Placeholders::new().unwrap();
+        let first: link_secretive::Secret = "42:the-first".to_string().into();
+        let own = Use::own("connection:telegram:bot_token").unwrap();
+        let rule = SecretRule {
+            host: "api.telegram.org".into(),
+            public: Some(":".into()),
+            ..SecretRule::default()
+        };
+        let named = Named::new(&made, "telegram", Kept::Own(own.clone()), &first, rule);
+        let resolve = |named: &Named, name: Option<&str>, r#as: &Use, value: &str, sealed| {
+            named.resolved(
+                AGENT,
+                |_| {
+                    Ok(vec![ForService {
+                        name: name.map(String::from),
+                        r#as: r#as.clone(),
+                        value: value.to_string().into(),
+                        sealed: Option::<Sealing>::clone(&sealed),
+                    }])
+                },
+                |_, _| panic!("no token"),
+            )
+        };
+        assert_eq!(
+            resolve(&named, None, &own, "42:the-first", None)
+                .unwrap()
+                .value,
+            first
+        );
+        let refused = resolve(&named, None, &own, "42:the-second", None).unwrap_err();
+        let said = format!("{refused:#}");
+        assert!(said.contains("telegram"), "{said}");
+        assert!(said.contains("start the agent again"), "{said}");
+        assert!(
+            !said.contains("the-first") && !said.contains("the-second"),
+            "{said}"
+        );
+
+        // One that doesn't say, as one made before an upgrade doesn't: what
+        // makes it again, for the agent whose call it is.
+        let unsaid = Named {
+            made_for: None,
+            ..named.duplicate()
+        };
+        let refused = resolve(&unsaid, None, &own, "42:the-first", None).unwrap_err();
+        let said = format!("{refused:#}");
+        let next = format!("lnk agent restart --agent agent:{AGENT} ");
+        assert!(said.contains(&next), "{said}");
+        assert!(!said.contains("the-first"), "{said}");
+
+        let sealing = Sealing::new("api.example.com", None, None, None).unwrap();
+        let variable = Named::new(
+            &made,
+            "svc",
+            Kept::Variable("SVC".into()),
+            &"the-first".to_string().into(),
+            sealing.rule(),
+        );
+        let replaced = resolve(
+            &variable,
+            Some("SVC"),
+            &Use::Variable,
+            "the-second",
+            Some(sealing),
+        );
+        assert_eq!(replaced.unwrap().value.expose(), "the-second");
     }
 }

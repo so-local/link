@@ -48,6 +48,10 @@ description = "What `lnk box` runs (tests)."
 type = "string"
 description = "Debug builds only: read the disposable-box ending policy from this file instead of `/etc/lnk/end.json`."
 
+[defines.LNK_TEST_BOX_LISTED]
+type = "string"
+description = "Debug builds only: how many milliseconds a cloud may take to list a machine it made, instead of a minute."
+
 [[uses]]
 name = "LNK_HAND_UP"
 access = ["set"]
@@ -81,6 +85,11 @@ context = "runtime"
 [[uses]]
 name = "HOME"
 access = ["set"]
+context = "runtime"
+
+[[uses]]
+name = "LNK_SANDBOX_CALLER_ID"
+access = ["read"]
 context = "runtime"
 
 [namespaces]

@@ -10,7 +10,7 @@ The wall comes from the operating system, `Wall` in
 `link-browser-tool-contract`. On Linux it starts Chromium as `<sandbox>
 --files.read <its folder> --files.write <profile> --internet.hosts
 <host>... -- /bin/sh -c 'exec chromium ...'`, the sandbox being what
-follows `--` in `serve`, so [`lnk sandbox run`](../../../../../../../../security/sandbox/docs/tooling/sandbox/guide.md#sandbox-guide).
+follows `--` in `serve`, so [`lnk sandbox run`](../../../../../../../../security/sandbox/docs/tooling/sandbox/README.md#sandbox).
 
 ### Hosts and program
 
@@ -18,7 +18,7 @@ The hosts are those `--internet-host` names, the agent's `[internet]
 hosts`, and none gives no internet. The program is the one `--chromium`
 gives, which the agent module passes from the specification's `[tool.browser]
 program` after checking it (`link-browser-tool-contract`'s `program`),
-else the one found on `PATH`. It's Chromium's own, links resolved, and
+else the one found on `PATH`, neither from a folder `--agent-write` names. It's Chromium's own, links resolved, and
 its folder alone is read, never the folder a link to it sits in. It refuses a Chromium older than `minimum_major` in
 `src/browser.toml`, read from DevTools' `Browser.getVersion`.
 
@@ -51,6 +51,11 @@ sandbox needs a user namespace Link's sandbox refuses. It runs with
 proxy pauses its whole network after 30 refused calls in a minute. The
 flags in `proxied` keep pages from WebRTC's UDP and from QUIC.
 
+## How each conversation keeps its own
+
+One Chromium serves every conversation, so the tool keeps apart what
+Chromium shares: pages, sign-ins and the clipboard.
+
 ### Pages by conversation
 
 Each call's `_meta` names its conversation (`link.local/thread`) and its
@@ -64,11 +69,59 @@ downloads as the default one does.
 ### Closing and refusing
 
 `close` closes the tab and disposes of its context, and the browser
-quits with the last tab. A call whose `_meta` names no conversation is refused (`Who::of`). Before each call,
-pages unused for `idle_ms` close, and past `pages_max` the least recently
-used closes (`evicted` in `src/lib.rs`, both in `src/browser.toml`).
+quits with the last tab. In the profile's context, which stays, it also
+closes each page no conversation has (`close_strays` in `src/leaving.rs`),
+again until none is left, but the browser's own first page and one
+another conversation's page opened, which that one's next call takes. A call whose `_meta` names no conversation is refused (`Who::of`). Past `pages_max` the least recently used closes
+before a call (`evicted` in `src/resting.rs`).
 
-### Events and dialogs
+### Resting
+
+The server reads its input on a thread of its own, so the one that
+answers also wakes when a page has been unused for `--idle-ms`
+(`Browser::rest` in `src/resting.rs`), and quits the browser with the
+last. A page's address, a context's cookies, and the profile's session
+cookies, which a closing Chromium forgets, stay in the server's memory,
+never on disk, for the next call to restore.
+
+### Pages Kept Longer
+
+`Tab::touched` picks between
+`idle_ms` and `touched_idle_ms`: input sets it, and a load after the input
+clears it, unless DevTools' history says a form was sent. `Tab::reached`
+keeps an address from being opened by itself. A page a person is asked about, since its call was described, stays for
+`asked_idle_ms`, or `--asked-idle-ms` where that's longer.
+
+### One clipboard
+
+Chromium's contexts share one clipboard, which any page may write to, so
+the tool never reads it or pastes from it (`src/clipboard.rs`), and
+refuses pages reading it. Each click and key is watched for a copy
+(`src/copying.js`), in the page's own world, as a copy button calls the
+page's own `navigator.clipboard`. The functions it replaces are put back
+before the answer, or after `watched_ms`. The text is kept in the
+conversation's `Tab`, up to `copied_chars`.
+
+### Copies that leave the page
+
+As a click may copy and leave
+the page at once, each copy is also told as it's made, up to `told_chars`,
+by a DevTools binding. Another site's frame can find the binding, so what
+it's told counts only after a word the watch alone was given.
+
+### Pastes from a tool
+
+`Control+v` is never pressed. The page is sent a paste event with the text
+kept (`src/paste.js`), which an editor takes in its own way, and where
+none takes it the text is typed with `Input.insertText` in the field with
+the focus, or in another site's frame, whose fields the tool can't see.
+
+## How it works a page
+
+The tool reads a page and acts in it over the DevTools pipe, and answers
+what the page asks while it does.
+
+### Events
 
 A thread reads the DevTools pipe (`src/cdp.rs`). It keeps only the
 events the tool reads (`events` in `src/browser.toml`), and only those of
@@ -82,7 +135,17 @@ events, and drops an event larger than that.
 The thread answers a page's dialog as it opens, since a dialog holds the page and a click's
 own call until answered. An alert gets OK, and any other dialog gets
 what the conversation's last `dialog` call said, once, or is dismissed.
-The paused-wire check reads the sandbox's pause list for `run-<pid>`,
+
+### Whose question an OK answers
+
+The answer holds for the site whose question the model was last shown,
+until it's shown a page of another site (`shows` in `src/tab.rs`), a
+frame's maybe, or the page's own with none shown yet, and another site's
+question drops it.
+
+### Paused ways out
+
+The paused-wire check reads the sandbox's pause list for `run-<pid>-<word>`,
 the name `lnk sandbox run` gives itself, or on macOS for the proxy's own
 name.
 
@@ -93,15 +156,102 @@ one made with `Page.createIsolatedWorld`, which shares the page's
 document but none of its scripts' variables. The script numbers each
 part that can be clicked or typed into and keeps the parts by number in
 that world (`__linkParts`), so the page can neither see nor forge them,
-and parts in shadow roots and same-site frames are found too.
+and parts in shadow roots and same-site frames are found too. A form's
+fields hide its own properties (`<input name=childNodes>`), so every
+script reads the page through `__linkOf`, which asks the platform's.
 
-### Clicks and typing
+### What a page may send
 
-A click
-is the mouse's own events at the part's middle, scrolled into view and
-offset through its frames (`src/place.js`), after `elementFromPoint`
-shows nothing else on top there. Typing is the browser's text input, so
-a page sees what a person's would send.
+A read collects at most `page_chars` characters and says when it stopped, since
+a DevTools message past `message_bytes` is passed over, and the call it
+answers fails (`TooLong` in `src/cdp.rs`). A choice's options
+(`src/choose.js`) are cut in the page too.
+
+### What a question says
+
+`describing.rs` answers the sandbox's
+`link.local/describe` for `click`, `type` and `select` from the part as
+it is on the page then, by `described.js`. The site comes first, whole. The page's name for the part is cleaned, cut
+to `asked_name_chars` (`browser.toml`), escaped, quoted and said to be the
+page's.
+`asked` holds those words and an ID that only that element of that page
+load has. A call carrying it is made only if describing it again gives
+the same, so an element put in its place under the same name isn't
+clicked.
+
+## How it clicks
+
+A click is looked for, checked and pressed only on the part it names.
+
+### Where a click lands
+
+A click is the mouse's own events, and typing is a click, then text input.
+`clicking.rs` asks Chromium where the part's boxes are
+(`DOM.getContentQuads`) and what's on top at points of each
+(`DOM.getNodeForLocation`), so lines, frames' transforms and closed shadow
+roots are Chromium's to work out, and `place.js` whether that's the
+part's. It goes on to press only if, with the pointer there, the point
+still is, the part matches `:hover` and describing it gives what it did as
+the click began. It scrolls to the middle only when no point is found.
+
+### Key presses
+
+The page's scripts run between any look and the press, so `guard` in
+`place.js` listens in the tool's world, first on each window the part is
+in, and stops a press, its end or its click that isn't the part's. No
+window here hears a press in another site's frame, so frames are given
+`pointer-events: none` until the click ends. The node at the point is
+asked for once more as the last call before `mousePressed`.
+
+### What's inside a part
+
+`place.js` walks up from the hit as the page is drawn, through slots, and
+gives another control on the way its own number. `clicking.rs` then asks
+Chromium for the click listeners of each node on the way
+(`DOMDebugger.getEventListeners`, in the page's own world, since a world
+is told only of its own) and for a slot of a closed shadow root. A
+listener on the document can't be told from any other, so it isn't looked
+for.
+
+### Another site's frame under a click
+
+Chromium names the frame's element where the site has a process of its
+own, and otherwise a node the tool's world can't hold. Both count as the
+frame, and neither is clicked.
+
+### Dialogs of Chromium's own
+
+Chromium drops every pointer and key sent to a page while it shows a
+dialog of its own over it, such as one asking whether to open another
+program. No screenshot shows the dialog, DevTools can't close it, and it
+stays until the tab leaves the host. `unheard.rs` tells such a page by a
+pointer moved over it that no listener hears.
+
+### Pages that hear nothing
+
+A click is made from inside such a page (`press` in `place.js`), which
+looks at the part's name and what's on top in the same turn as each event,
+so one covered or renamed is refused as ever. Enter is done there too
+(`enter.js`), and any other key is refused. `open` passes through a blank
+page, which closes the dialog.
+
+### Keys that can't be followed
+
+A key in another site's frame, or in a frame of a closed component, can't
+be heard from the tool's world, so it counts as heard. Enter sent twice
+would be worse than one lost.
+
+### Chrome's stolen-password warning
+
+Chrome asks Google whether a password sent with a form is known to be
+stolen, and warns in such a dialog. `preferences.rs` turns that off in the
+profile before each start, as `src/browser.toml` lists.
+
+### Which browsers show one
+
+Chrome shows these dialogs and Chromium's headless shell shows none, so
+`tests/browser/unheard.rs` runs on Playwright's whole Chromium where it's
+installed.
 
 ## Beside Chromium's Own Sandbox
 
@@ -139,6 +289,8 @@ kept.
 The browser is stopped by its process group, asked first with SIGTERM
 and killed past `end_ms`. The proxy on macOS starts Chromium in a group
 of its own, so asking first lets the proxy stop Chromium before it ends.
+On Linux a browser whose server is killed outright is asked to stop by the
+kernel, and `lnk sandbox run` kills one that hangs 35 seconds later.
 
 ## Build and test
 
@@ -149,9 +301,9 @@ cargo build -p link-browser-tool
 cargo test -p link-browser-tool --test browser
 ```
 
-### `tests/browser.rs`
+### `tests/browser/`
 
-`tests/browser.rs` drives it against a site served on this machine,
+`tests/browser/` drives it against a site served on this machine,
 named with `--private-host localhost:<port>`, in `lnk sandbox run`: a
 form, conversations' pages and sign-ins, and a page of dialogs, frames,
 shadow roots, a covered part and hidden text. It

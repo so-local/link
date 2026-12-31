@@ -34,7 +34,7 @@ pub(crate) use contents::span_of;
 use contents::{given, lines, media_of, put, read, text_of, unchanged, with_change};
 pub use places::Caller;
 use places::{Place, inside, parts, writable};
-pub(crate) use places::{home_writable, writable_said};
+pub(crate) use places::{home_writable, refuse_repository, writable_said};
 
 pub use bridged::{Bridges, Seen, bridged, serve_bridged};
 use find::{Query, find};
@@ -50,13 +50,16 @@ const VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 struct Limits {
     /// The largest image or PDF `read` gives whole, in bytes.
     media_max: u64,
+    /// The longest a `write` or `edit` waits for its folder's lock, in
+    /// milliseconds.
+    lock_wait_ms: u64,
     /// The longest `glob` or `grep` looks, in milliseconds.
     find_time_max_ms: u64,
     /// The largest `.gitignore` `glob` and `grep` keep to, in bytes.
     ignore_file_max: u64,
     /// The most bytes JSON escapes one byte of a string to.
     escaped_max: u64,
-    /// The largest file it reads or writes, in bytes.
+    /// The largest file held whole, in bytes.
     file_max: u64,
     /// The most of a file one `read` gives, in bytes, whole lines.
     read_max: usize,
@@ -66,8 +69,14 @@ struct Limits {
     line_max: usize,
     /// The most files and folders `glob` or `grep` looks at.
     files_max: usize,
-    /// The largest file `grep` reads, in bytes.
+    /// The largest file `grep` reads through the bridge, in bytes.
     searched_max: u64,
+    /// The most of one line `grep` holds, in bytes.
+    line_held_max: u64,
+    /// The most files `grep` reads through the bridge at once.
+    reads_max: usize,
+    /// The most bytes of them it holds.
+    held_max: u64,
     /// The most a `glob` or `grep` pattern compiles to, in bytes.
     pattern_max: usize,
     /// The longest diff a `write` or `edit` answers with, in bytes.
@@ -83,6 +92,11 @@ impl Limits {
     /// and says it stopped.
     fn find_time_max(&self) -> std::time::Duration {
         std::time::Duration::from_millis(self.find_time_max_ms)
+    }
+
+    /// The longest a `write` or `edit` waits for its folder's lock.
+    fn lock_wait(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.lock_wait_ms)
     }
 
     /// The most a call and its answer take, in bytes, between the server
@@ -102,6 +116,7 @@ fn limits() -> &'static Limits {
         assert!(limits.media_max <= limits.file_max && limits.escaped_max >= 1);
         assert!(limits.read_max as u64 <= limits.file_max && limits.line_max <= limits.read_max);
         assert!(limits.searched_max <= limits.file_max && limits.found_max > 0);
+        assert!(limits.reads_max > 0 && limits.held_max >= limits.searched_max);
         limits
     });
     &LIMITS
@@ -201,7 +216,9 @@ pub fn serve(
 ) -> anyhow::Result<()> {
     let sandboxed = Sandboxed::new(apply);
     let versions = Versions::default();
-    let run = |name: &str, arguments: &Value| versions.call(&sandboxed, name, arguments);
+    let run = |caller: &Caller, name: &str, arguments: &Value| {
+        versions.call(&sandboxed, caller, name, arguments)
+    };
     serve_with(&run, offer, input, output)
 }
 
@@ -224,26 +241,30 @@ pub fn serve_teamed(
         store: None,
     };
     let versions = Versions::default();
-    let run = |name: &str, arguments: &Value| match teams.reaches(arguments) {
-        true => bridged(&bridges, &[], &seen, name, arguments),
-        false => versions.call(&sandboxed, name, arguments),
+    let run = |caller: &Caller, name: &str, arguments: &Value| match teams.reaches(arguments) {
+        true => bridged(&bridges, &[], &seen, caller, name, arguments),
+        false => versions.call(&sandboxed, caller, name, arguments),
     };
     serve_with(&run, offer, input, output)
 }
 
-/// What a session saw of each file on this machine: the SHA-256 of what
-/// it last read or wrote, which its next `write` or `edit` of the file expects, so
-/// a file changed meanwhile (by a person, or another of the agent's
+/// What each conversation of a session saw of each file on this machine:
+/// the SHA-256 of what it last read or wrote, which its next `write` or
+/// `edit` of the file expects, so a file changed meanwhile (by a person, or another of the agent's
 /// conversations) is refused and read again, never overwritten unseen, as
 /// the files bridge refuses one. A `write` of a file it
 /// never read replaces what's there, and an `edit` changes it.
+///
+/// Kept by conversation, since one session serves all of an agent's: the
+/// one its harness names ([`Caller::thread`]), and one for the calls that
+/// name none.
 ///
 /// Kept by the path's parts as spelled, and by the file itself (its
 /// device and number, [`FILE`]): a path spelled another way that reaches
 /// the same file, as `plan.md` does `Plan.md` where names ignore case,
 /// expects the version seen of it too.
 #[derive(Debug, Default)]
-struct Versions(std::cell::RefCell<SeenHere>);
+struct Versions(std::cell::RefCell<std::collections::BTreeMap<Option<String>, SeenHere>>);
 
 #[derive(Debug, Default)]
 struct SeenHere {
@@ -254,35 +275,45 @@ struct SeenHere {
 }
 
 impl Versions {
-    /// Call `name` in `sandboxed`, a `write` or an `edit` expecting the version last
-    /// seen; the version its answer names kept, and taken out of it.
-    fn call(&self, sandboxed: &Sandboxed, name: &str, arguments: &Value) -> anyhow::Result<Value> {
+    /// Call `name` in `sandboxed`, a `write` or an `edit` expecting the version
+    /// `caller`'s conversation last saw; the version its answer names kept for
+    /// it, and taken out of it.
+    fn call(
+        &self,
+        sandboxed: &Sandboxed,
+        caller: &Caller,
+        name: &str,
+        arguments: &Value,
+    ) -> anyhow::Result<Value> {
         let key = arguments
             .get(FILE_PATH)
             .and_then(Value::as_str)
             .and_then(|path| parts(path).ok())
             .map(|parts| parts.join("/"));
         let expect = match (name, &key) {
-            ("write" | "edit", Some(key)) => {
-                let seen = self.0.borrow();
-                let version = seen.by_path.get(key).map(|(version, _)| version.clone());
-                // Each file seen only when its path as spelled wasn't.
-                let by_file = match version {
-                    Some(_) => Default::default(),
-                    None => seen.by_file.clone(),
-                };
-                Expect { version, by_file }
-            }
+            ("write" | "edit", Some(key)) => match self.0.borrow().get(&caller.thread) {
+                Some(seen) => {
+                    let version = seen.by_path.get(key).map(|(version, _)| version.clone());
+                    // Each file seen only when its path as spelled wasn't.
+                    let by_file = match version {
+                        Some(_) => Default::default(),
+                        None => seen.by_file.clone(),
+                    };
+                    Expect { version, by_file }
+                }
+                None => Expect::default(),
+            },
             _ => Expect::default(),
         };
         let answered = sandboxed.call_expecting(name, arguments, &expect);
-        // A read that fails leaves the session nothing seen, so a file
+        let mut every = self.0.borrow_mut();
+        let seen = every.entry(caller.thread.clone()).or_default();
+        // A read that fails leaves its conversation nothing seen, so a file
         // removed since is written anew, never refused for good.
-        if let (Err(_), "read", Some(key)) = (&answered, name, &key) {
-            let mut seen = self.0.borrow_mut();
-            if let Some((_, Some(file))) = seen.by_path.remove(key) {
-                seen.by_file.remove(&file);
-            }
+        if let (Err(_), "read", Some(key)) = (&answered, name, &key)
+            && let Some((_, Some(file))) = seen.by_path.remove(key)
+        {
+            seen.by_file.remove(&file);
         }
         let mut answer = answered?;
         let (version, file) = match answer.as_object_mut() {
@@ -291,7 +322,6 @@ impl Versions {
         };
         if let (Some(key), Some(Value::String(version))) = (key, version) {
             let file = file.and_then(|f| f.as_str().map(str::to_string));
-            let mut seen = self.0.borrow_mut();
             if let Some(file) = &file {
                 seen.by_file.insert(file.clone(), version.clone().into());
             }
@@ -362,8 +392,9 @@ impl BridgedTeams {
     }
 }
 
-/// How a call is run: its name and arguments, to its answer.
-pub type Run<'a> = dyn Fn(&str, &Value) -> anyhow::Result<Value> + 'a;
+/// How a call is run: who it's made for, its name and its arguments, to
+/// its answer.
+pub type Run<'a> = dyn Fn(&Caller, &str, &Value) -> anyhow::Result<Value> + 'a;
 
 fn serve_with(
     run: &Run,
@@ -387,7 +418,7 @@ fn serve_with(
 /// The reply to message `line`: none for a notification.
 pub fn answer(apply: &[String], line: &str) -> Option<Value> {
     let sandboxed = Sandboxed::new(apply);
-    let run = |name: &str, arguments: &Value| sandboxed.call(name, arguments);
+    let run = |_: &Caller, name: &str, arguments: &Value| sandboxed.call(name, arguments);
     answer_with(&run, &Offer::default(), line)
 }
 
@@ -413,7 +444,6 @@ pub fn answer_with(run: &Run, offer: &Offer, line: &str) -> Option<Value> {
                     "protocolVersion": version,
                     "capabilities": {"tools": {}},
                     "serverInfo": {"name": "link-file", "version": env!("CARGO_PKG_VERSION")},
-                    "instructions": offer.instructions(),
                 }),
             )
         }
@@ -457,7 +487,7 @@ pub fn answer_with(run: &Run, offer: &Offer, line: &str) -> Option<Value> {
                     json!({"content": [{"type": "text", "text": format!("{refused:#}")}], "isError": true}),
                 ));
             }
-            let answered = run(name, &arguments)
+            let answered = run(&caller, name, &arguments)
                 .map(|mut answer| {
                     // A file's version is the tool's own, never the model's.
                     if let Some(answer) = answer.as_object_mut() {
@@ -639,11 +669,12 @@ pub fn apply_expecting(
             let path = text(FILE_PATH)?;
             let content = text("content")?;
             let file = writable(files, path)?;
+            refuse_repository(path, content)?;
             let (dir, name) = file.parent(true)?;
-            let _locked = dir
-                .lock(libc::LOCK_EX)
-                .with_context(|| format!("locking {path}'s folder"))?;
-            let created = dir.kind(name).is_err();
+            let _locked = locked(&dir, path)?;
+            // The size of the file it takes the place of, if one is there.
+            let replaced = dir.stat(name).ok().map(|stat| stat.size);
+            let created = replaced.is_none();
             if let Some(expect) = expect.of(file_of(&dir, name).as_deref()) {
                 unchanged(&dir, name, path, expect)?;
             }
@@ -653,9 +684,13 @@ pub fn apply_expecting(
                 false => text_of(&dir, name, path).ok().map(Some),
             };
             put(&dir, name, content)?;
+            let mut answer = json!({"wrote": path, "bytes": content.len(), "created": created,
+                    VERSION: link_digest::sha256(content.as_bytes()), FILE: file_of(&dir, name)});
+            if let Some(size) = replaced {
+                answer["replaced_bytes"] = size.into();
+            }
             Ok(with_change(
-                json!({"wrote": path, "bytes": content.len(), "created": created,
-                    VERSION: link_digest::sha256(content.as_bytes()), FILE: file_of(&dir, name)}),
+                answer,
                 before.map(|before| crate::diff::unified(path, before.as_deref(), Some(content))),
                 content,
             ))
@@ -673,9 +708,7 @@ pub fn apply_expecting(
                 .unwrap_or(false);
             let file = writable(files, path)?;
             let (dir, name) = file.parent(false)?;
-            let _locked = dir
-                .lock(libc::LOCK_EX)
-                .with_context(|| format!("locking {path}'s folder"))?;
+            let _locked = locked(&dir, path)?;
             // Changed since the session read or wrote it: refused, as a
             // `write` is, so the edit never lands on text it didn't see.
             if let Some(expect) = expect.of(file_of(&dir, name).as_deref()) {
@@ -702,6 +735,7 @@ pub fn apply_expecting(
                 limits().file_max >> 20
             );
             let after = content.replace(old, new);
+            refuse_repository(path, &after)?;
             // Changed while it was replaced in: refused, never lost.
             unchanged(&dir, name, path, &link_digest::sha256(content.as_bytes()))?;
             put(&dir, name, &after)?;
@@ -728,6 +762,31 @@ pub fn apply_expecting(
         other => bail!("no call {other:?}"),
     }
 }
+
+/// `dir`, the folder of file `path`, locked for a change, waited for at
+/// most `lock_wait_ms` ([`Limits`]): any program that reads the folder can
+/// hold its lock, and one that keeps it would stop every later call.
+#[expect(clippy::disallowed_methods, reason = "polls a lock with no wake-up")]
+fn locked(dir: &Dir, path: &str) -> anyhow::Result<link_files::nofollow::Locked> {
+    let until = std::time::Instant::now() + limits().lock_wait();
+    loop {
+        match dir.lock(libc::LOCK_EX | libc::LOCK_NB) {
+            Ok(locked) => return Ok(locked),
+            Err(err) if err.kind() != std::io::ErrorKind::WouldBlock => {
+                return Err(err).with_context(|| format!("locking {path}'s folder"));
+            }
+            Err(_) if std::time::Instant::now() >= until => bail!(
+                "another program is using {path}'s folder and holds its lock, so nothing was \
+                 changed: try again once it's done, or stop a background command that locks it"
+            ),
+            // Held: asked for again in a moment.
+            Err(_) => std::thread::sleep(LOCK_ASKED_AGAIN),
+        }
+    }
+}
+
+/// How long a held lock is left before it's asked for again.
+const LOCK_ASKED_AGAIN: std::time::Duration = std::time::Duration::from_millis(20);
 
 fn result(id: Value, result: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "result": result})
@@ -760,5 +819,6 @@ mod limits_tests {
         assert!(limits.find_time_max() >= std::time::Duration::from_secs(1));
         assert!(limits.message_max() > 2 * limits.file_max);
         assert!(limits.ignore_file_max > 0);
+        assert!(!limits.lock_wait().is_zero() && limits.lock_wait() < limits.find_time_max());
     }
 }

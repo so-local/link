@@ -15,8 +15,10 @@ pub use agent_client_protocol as acp;
 pub mod declared {
     include!(concat!(env!("OUT_DIR"), "/declared.rs"));
 }
+pub mod constants;
 pub mod forms;
 pub mod methods;
+pub mod parts;
 pub mod schedules;
 pub mod steering;
 

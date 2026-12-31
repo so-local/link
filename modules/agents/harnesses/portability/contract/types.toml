@@ -10,10 +10,13 @@ properties.proxy = { type = "boolean", description = "Whether its harness reache
 properties.proof = { type = "boolean", description = "Whether its endpoint answers Link's challenge before it's handed the key" }
 properties.agent = { type = "boolean", description = "Whether its endpoint reads which agent a request is for" }
 properties.ports = { type = "integer", minimum = 0, maximum = 65535, description = "How many ports its harness takes at and after its agent's base port" }
+properties.installed = { type = "boolean", description = "Whether its program is all there is of it, so it's never asked to install" }
 properties.instructions = { type = "boolean", description = "Whether it takes the agent specification's [instructions]" }
 properties.from = { type = "boolean", description = "Whether its endpoint reads who a message is from and passes its hops on" }
 properties.recover = { type = "boolean", description = "Whether its endpoint answers the turns it finished after a crash" }
 properties.tools = { type = "boolean", description = "Whether its endpoint keeps a conversation's tools" }
+properties.vouches = { type = "boolean", description = "Whether each tool call says truly whose turn made it: nothing its model runs is in its sandbox, where it could make one" }
+properties.work = { type = "boolean", description = "Whether it sends each tool call with the binding of the work it's for, without which the call is refused" }
 properties.parts = { type = "boolean", description = "Whether its endpoint takes a message's images and documents" }
 properties.folders = { type = "boolean", description = "Whether it keeps to the agent's folder's layout" }
 properties.prompt = { type = "boolean", description = "Whether it answers instructions" }
@@ -22,6 +25,7 @@ properties.conversations = { type = "boolean", description = "Whether it answers
 properties.conversation_history = { type = "boolean", description = "Whether conversations list and conversation answer typed threads and messages with --json" }
 properties.conversation_fork = { type = "boolean", description = "Whether it answers conversations fork" }
 properties.blank = { type = "boolean", description = "Whether it can start blank and be bound to one agent later" }
+properties.idle_after = { type = "string", description = "How long its agent goes with nothing to do before its harness stops, unless the agent says; left out, it stays awake" }
 properties.state = { x-link-any = true, description = "What its endpoint's agent state exports and imports over ASP (the Agent State Protocol)" }
 properties.offline_state = { type = "boolean", description = "Whether state export reads portable state without a running endpoint" }
 properties.session_content = { type = "array", items = { enum = ["tools", "thinking", "images", "audio", "resources", "other"] }, description = "Non-text session content it can use after import" }
@@ -29,7 +33,9 @@ properties.notes = { type = "boolean", description = "Whether it reads the agent
 properties.native_memory = { type = "boolean", description = "Whether it keeps memory files of its own, which no other harness reads" }
 properties.identity = { type = "boolean", description = "Whether it carries who the agent is both ways" }
 properties.forget = { type = "boolean", description = "Whether it takes handed secrets out of a home's own files" }
+properties.set_aside = { type = "object", additionalProperties = false, properties.data = { type = "array", items = { type = "string" }, description = "What of its home is data, by path from ~/, * in a name any text: conversations, memory, instructions and skills" }, properties.files = { type = "array", items = { type = "object", required = ["what", "paths"], additionalProperties = false, properties.what = { type = "string", description = "What they are" }, properties.paths = { type = "array", items = { type = "string" }, description = "Where each is, by path from ./" } }, description = "What it reads from the agent's files folder that can run a program or loosen its own sandbox" }, description = "What stays in its home as its agent leaves Link's sandbox, all else there set aside, and what goes from the agent's files folder" }
 properties.stored = { type = "boolean", description = "Whether it names the variables a store of its own keeps in an install's home (`secrets`)" }
+properties.logins = { type = "boolean", description = "Whether it names the providers its harness keeps a login of its own for (`logins`); left out, Link can't tell" }
 properties.native = { type = "object", additionalProperties = false, required = ["leave"], properties.leave = { type = "array", items = { type = "string" }, description = "The files and folders of its home that are Link's own, relative to it, left out of an install outside Link" }, description = "Whether it installs its own program and service for a home outside Link (`native`), and what of its home stays Link's" }
 properties.workspace = { type = "object", additionalProperties = false, required = ["folder", "own"], properties.folder = { type = "string", description = "The folder it works in, relative to its home" }, properties.own = { type = "array", items = { type = "string" }, description = "What in that folder is the harness's own, carried over ASP or made again, by name" }, description = "Where it works inside its home, when not in the agent's files folder as other harnesses do: a switch away from it brings the owner's files there into the agent's files folder" }
 properties.features = { x-link-any = true, description = "The features it honors, each how" }
@@ -88,6 +94,13 @@ required = ["variables"]
 additionalProperties = false
 properties.variables = { type = "array", items = { type = "object", required = ["name", "value"], additionalProperties = false, properties.name = { type = "string", description = "Its name, as the harness's settings refer to it" }, properties.value = { type = "string", description = "Its value" } }, description = "Each variable of the store" }
 
+[logins]
+type = "object"
+description = "The providers the harness could send prompts to with a login of its own in a home, never one Link handed it: names alone, no token or account"
+required = ["providers"]
+additionalProperties = false
+properties.providers = { type = "array", items = { type = "string", pattern = "^[a-z0-9._-]{1,64}$" }, description = "Each provider once, by the name Link knows it by, or the harness's own" }
+
 [native-install]
 type = "object"
 description = "The harness's own program and service for a home outside Link, as `native` installed them or, with --check, would"
@@ -116,14 +129,23 @@ properties.name = { type = "string", description = "Its name, lowercase letters,
 properties.why = { type = "string", description = "Why it takes it" }
 properties.without = { type = "string", description = "What the harness does without it, for a risk it runs without" }
 
+[library]
+type = "object"
+description = "A shared library of a Linux machine's own that the harness's programs load"
+required = ["name", "packages", "why"]
+additionalProperties = false
+properties.name = { type = "string", description = "Its name as the loader looks for it" }
+properties.packages = { type = "object", additionalProperties = { type = "string" }, description = "The package that holds it, by the package manager that installs it" }
+properties.why = { type = "string", description = "What loads it" }
+
 [needs]
 type = "object"
 description = "What the harness needs beyond Link's defaults"
 additionalProperties = false
 properties.needs = { type = "array", items = "need", description = "What it needs" }
-properties.unsandboxed = { type = "object", required = ["why"], additionalProperties = false, properties.why = { type = "string", description = "Why" }, description = "Only for a harness that can't run in any sandbox: why" }
 properties.risks = { type = "array", items = "risk", description = "What running it risks that no specification names" }
 properties.install_runs_downloads = { type = "boolean", description = "Whether its install runs the programs it downloads into its own folder while it installs, a runtime it unpacks there" }
+properties.libraries = { type = "array", items = "library", description = "The shared libraries its programs load that its install can't bring" }
 
 [state]
 type = "object"

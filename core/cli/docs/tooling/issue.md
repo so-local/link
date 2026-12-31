@@ -1,7 +1,6 @@
 # Issues
 
-`lnk issue create` turns the last command that failed into a bug report,
-scrubbed of what's private, so you can report it in a minute. It's part
+**Issues turn the last command that failed into a bug report, scrubbed of what's private.** Run `lnk issue create` and report the problem in a minute. It's part
 of `lnk` itself, so it works with no module installed.
 
 ## Report a Bug
@@ -24,10 +23,13 @@ lnk issue create --open
 
 ## What a Report Holds
 
-A report holds which `lnk` ran, the platform, the command as you typed
-it, when it failed, and what went wrong. Names you chose become their
-kind and a number, such as `<agent 1>`. Paths, addresses, your username,
-and anything shaped like a secret are replaced or left out, as
+A report holds which `lnk` ran, the platform, the command and its flags,
+when it failed, what went wrong, and the state of what it was about.
+Names you chose become their kind and a number, such as `<agent 1>`, and
+so does anything else you typed after the command, as `<argument 1>`.
+A harness, tool or connection of Link's own keeps its name.
+Paths, addresses, your username, and anything shaped like a secret are
+replaced or left out, as
 [Into an Issue](../../../../packages/format/docs/more/libraries/runtime/format.md#into-an-issue)
 describes.
 

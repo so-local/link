@@ -2,7 +2,11 @@ schema = 1
 
 [defines.LNK_INTERACTIONS]
 type = "string"
-description = "The machine's interaction store, an absolute folder, for a harness whose HOME is its own: lnk-agent names it where the harness reaches Link's settings, and the harness's tool calls then carry their work's binding."
+description = "The machine's approvals folder, an absolute path, for a harness whose HOME is its own: lnk-agent names it where the harness reaches Link's settings, and the harness reads there what its owner stopped."
+
+[defines.LNK_WORK_URL]
+type = "string"
+description = "The approvals route on a sandboxed agent's proxy, behind its URL secret: lnk-agent names it where a harness or scheduler can't reach the machine's approvals folder. It answers as the agent its proxy proved, and gives no answer to a question and lifts no stop."
 
 [[uses]]
 name = "PATH"

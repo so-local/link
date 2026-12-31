@@ -8,6 +8,21 @@ compile_error!(
 #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
 compile_error!("link-test-kit: no implementation of process::ChildGroup::try_status for this Unix");
 
+/// The words of a `/bin/sh` fixture that run the command after them in a
+/// session of its own, as `setsid` does, which a Mac doesn't have.
+#[cfg(unix)]
+pub const APART: &str = if cfg!(target_os = "macos") {
+    PYTHONS_SETSID
+} else {
+    "setsid"
+};
+
+/// `setsid` by the Python of Apple's command line tools, which building
+/// Link on a Mac needs.
+#[cfg(unix)]
+const PYTHONS_SETSID: &str = "/usr/bin/python3 -c \
+    'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])'";
+
 /// A background child and its process group, stopped when their owner drops.
 ///
 /// The leader stays unreaped while the guard owns it, so its process-group
@@ -204,6 +219,23 @@ pub fn interrupt(child: &std::process::Child) {
     }
 }
 
+/// Sends the group `child` leads what Ctrl-C at its terminal sends
+/// (SIGINT): every process in the foreground gets it, not `child` alone.
+#[cfg(unix)]
+pub fn interrupt_group(child: &std::process::Child) {
+    signal_group(child, libc::SIGINT);
+}
+
+/// Sends the group `child` leads `signal`, as its terminal does.
+#[cfg(unix)]
+pub fn signal_group(child: &std::process::Child, signal: libc::c_int) {
+    let id = child.id() as libc::pid_t;
+    if id > 1 {
+        // SAFETY: a plain signal to the group `child` leads.
+        unsafe { libc::kill(-id, signal) };
+    }
+}
+
 /// Every process still running that names `folder`, a test's own, in its
 /// command line or its environment, but this one: each as `<pid> <its
 /// command line>`. A stop or remove that leaves one behind left a process
@@ -282,7 +314,7 @@ pub fn rerun(
 ) -> std::io::Result<std::process::Command> {
     let out = std::fs::File::create(log)?;
     let err = out.try_clone()?;
-    let mut command = crate::env::command(std::env::current_exe()?, home);
+    let mut command = crate::env::command(link_secretive::process::program()?, home);
     command
         .args(["--exact", test, "--nocapture"])
         .env(crate::program::ONE, test)
@@ -396,6 +428,37 @@ impl Drop for Subreaper {
 mod tests {
     use super::*;
 
+    /// A Mac's words are run on Linux too, where its Python is.
+    #[test]
+    fn a_shells_command_runs_in_a_session_of_its_own() {
+        use std::io::{BufRead, BufReader};
+        use std::process::Stdio;
+        let home = crate::TempDir::new("apart");
+        for words in [APART, PYTHONS_SETSID] {
+            if words == PYTHONS_SETSID && !crate::gate::program("/usr/bin/python3", &["--version"])
+            {
+                continue;
+            }
+            // Ended by its input, which a session of its own still has.
+            let script = format!("{words} sh -c 'echo $$; read -r done' && echo ended");
+            let mut child = ChildGroup::spawn(
+                crate::env::command("sh", &home)
+                    .args(["-c", &script])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped()),
+            )
+            .unwrap();
+            let mut said = BufReader::new(child.take_stdout().unwrap()).lines();
+            let id: libc::pid_t = said.next().unwrap().unwrap().parse().unwrap();
+            assert_ne!(id, child.id() as libc::pid_t);
+            // SAFETY: getsid only reads the session of the shell started above.
+            assert_eq!(unsafe { libc::getsid(id) }, id, "{words}");
+            use std::io::Write;
+            child.take_stdin().unwrap().write_all(b"done\n").unwrap();
+            assert_eq!(said.next().unwrap().unwrap(), "ended", "{words}");
+        }
+    }
+
     #[test]
     fn a_detached_session_owns_only_its_own_group() {
         use std::io::{BufRead, BufReader};
@@ -479,7 +542,7 @@ mod tests {
         let _other = ChildGroup::spawn(
             crate::env::command("/bin/sleep", &sibling)
                 .arg("30")
-                .env("QA_FOLDER", &sibling),
+                .env("TEST_FOLDER", &sibling),
         )
         .unwrap();
         assert!(left_under(&folder).is_empty());
@@ -487,7 +550,7 @@ mod tests {
         let mut child = ChildGroup::spawn(
             crate::env::command("/bin/sleep", &folder)
                 .arg("30")
-                .env("QA_FOLDER", folder.as_os_str()),
+                .env("TEST_FOLDER", folder.as_os_str()),
         )
         .unwrap();
         let left = left_under(&folder);
@@ -510,7 +573,7 @@ mod tests {
         let mut child = ChildGroup::spawn(
             crate::env::command("/bin/sleep", &folder)
                 .arg("30")
-                .env("QA_FOLDER", folder.as_os_str()),
+                .env("TEST_FOLDER", folder.as_os_str()),
         )
         .unwrap();
         let ended = end_under(&folder);

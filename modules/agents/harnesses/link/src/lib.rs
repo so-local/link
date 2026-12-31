@@ -37,6 +37,7 @@ pub mod server;
 pub mod store;
 pub mod tools;
 pub mod turn;
+pub mod waiting;
 pub mod window;
 
 #[cfg(test)]

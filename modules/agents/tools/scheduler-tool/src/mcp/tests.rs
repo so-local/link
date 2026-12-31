@@ -1,5 +1,6 @@
 use super::*;
 
+mod listing;
 mod standing;
 mod subagents;
 mod team;
@@ -382,6 +383,31 @@ fn the_declared_tools_are_filled_as_serve_says() {
     assert_eq!(send["_meta"]["link.local/summary"], json!(["to"]));
 }
 
+/// A send to a team counts each of its members against the day's cap: one
+/// past it is refused whole, nothing of it queued, and one within it goes.
+#[test]
+fn a_send_to_a_team_counts_each_member_against_the_day() {
+    let (_dir, tool) = on_a_team(Caps { per_day: 2, ..CAPS });
+    tool.store.count(now()).unwrap();
+    let refused = ask(
+        &tool,
+        "send",
+        json!({"to": "research", "message": "Hello."}),
+        0,
+    );
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert!(refused.to_string().contains("per_day"), "{refused}");
+    assert!(tool.store.jobs().is_empty());
+    let sent = ask(
+        &tool,
+        "send",
+        json!({"to": "checker", "message": "Hello."}),
+        0,
+    );
+    assert_ne!(sent["isError"], true, "{sent}");
+    assert_eq!(tool.store.jobs().len(), 1);
+}
+
 fn on_a_team(caps: Caps) -> (link_test_kit::TempDir, Tool) {
     let (dir, mut tool) = tool("team", caps);
     tool.teams = Teams {
@@ -423,6 +449,23 @@ fn a_chain_stops_at_its_cap() {
     assert!(tool.store.jobs().is_empty());
 }
 
+/// A call from no conversation being answered is refused as that, not as a
+/// chain of so many messages.
+#[test]
+fn a_call_from_no_turn_is_refused_as_one() {
+    let (_dir, tool) = tool("no-turn", CAPS);
+    let none = link_connection_contract::access::NO_TURN_HOPS;
+    let once = json!({"prompt": "Again.", "cron": "0 0 1 1 *", "recurring": false});
+    let refused = ask(&tool, "schedule", once, none);
+    assert_eq!(refused["isError"], true);
+    let said = refused.to_string();
+    assert!(said.contains("no conversation you're answering"), "{said}");
+    let next = link_connection_contract::access::NO_TURN_NEXT;
+    assert!(said.contains(next), "{said}");
+    assert!(!said.contains(&none.to_string()), "{said}");
+    assert!(tool.store.jobs().is_empty());
+}
+
 #[test]
 fn nonsense_is_refused() {
     let (_dir, tool) = tool("bad", CAPS);
@@ -460,41 +503,14 @@ fn nonsense_is_refused() {
 }
 
 /// A schedule call that names no conversation, from a harness that
-/// can't, is made in the agent's main chat: it fires there, answers
-/// there, and is listed and deleted there.
+/// can't, is refused: an agent has no chat of its own to fall back on.
 #[test]
-fn a_schedule_naming_no_conversation_is_the_main_chats() {
-    let (_dir, tool) = tool("main-chat", CAPS);
-    let unnamed = |name: &str, arguments: Value| {
-        let line = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
-            "name": name, "arguments": arguments}});
-        answer(&tool, &line.to_string()).unwrap()["result"].clone()
-    };
-    let made = unnamed(
-        "schedule",
-        json!({"prompt": "Stretch.", "cron": "0 9 * * *"}),
-    );
-    assert_ne!(made["isError"], true, "{made}");
-    assert_eq!(made["structuredContent"]["thread"], "link:main");
-    let id = made["structuredContent"]["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let job = tool.store.get(&id).unwrap();
-    assert_eq!(job.thread, "link:main");
-    assert_eq!(job.answer, AnswerTo::Chat);
-    // The main chat's own calls see it, as do calls naming none.
-    let listed = ask_in(&tool, "link:main", "schedules", json!({}), 0);
-    assert_eq!(listed["structuredContent"]["jobs"][0]["id"], id.as_str());
-    let listed = unnamed("schedules", json!({}));
-    assert_eq!(listed["structuredContent"]["jobs"][0]["id"], id.as_str());
-    let deleted = unnamed("unschedule", json!({"id": id}));
-    assert_eq!(
-        deleted["structuredContent"]["deleted"],
-        id.as_str(),
-        "{deleted}"
-    );
-    assert!(tool.store.get(&id).is_none());
+fn a_schedule_naming_no_conversation_is_refused() {
+    let (_dir, tool) = tool("no-chat", CAPS);
+    let line = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+        "name": "schedule", "arguments": {"prompt": "Stretch.", "cron": "0 9 * * *"}}});
+    let made = answer(&tool, &line.to_string()).unwrap()["result"].clone();
+    assert_eq!(made["isError"], true, "{made}");
 }
 
 /// A schedule's answer goes somewhere it can be delivered: here, in a
@@ -759,10 +775,10 @@ fn a_schedule_fires_and_reads_in_its_own_zone() {
     let daily = make("Europe/Lisbon", "0 8 * * *");
     let mut job = tool.store.get(daily["id"].as_str().unwrap()).unwrap();
     job.zone = Some("America/New_York".into());
-    let moved = job.moved_on(at("2027-03-13T14:00:00Z")).unwrap();
+    let moved = job.moved_on(at("2027-03-13T14:00:00Z")).unwrap().unwrap();
     assert_eq!(moved.zone.as_deref(), Some("America/New_York"));
     assert_eq!(moved.due, at("2027-03-14T12:00:00Z"));
-    let moved = moved.moved_on(moved.due).unwrap();
+    let moved = moved.moved_on(moved.due).unwrap().unwrap();
     assert_eq!(moved.due, at("2027-03-15T12:00:00Z"));
 
     // A zone nobody has is refused by name, and nothing is made.
@@ -781,4 +797,11 @@ fn a_schedule_fires_and_reads_in_its_own_zone() {
         );
     }
     assert_eq!(tool.store.jobs().len(), before);
+}
+
+/// What it says to a model keeps to `tool-texts.toml`.
+#[test]
+fn it_says_only_how_its_calls_are_used() {
+    let (_dir, tool) = tool("said", CAPS);
+    link_test_kit::tool_texts::check("scheduler-tool", |line| answer(&tool, line));
 }

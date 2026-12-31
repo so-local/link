@@ -30,6 +30,10 @@ start-poll-ms = 50
 # it's asked whether it ended, in milliseconds.
 stop-ms = 3000
 stop-poll-ms = 20
+# The file, beside the display's cookie, that says this tool started a
+# display before: kept when the tool ends, so the next process that
+# starts one says its programs are gone.
+started-marker = "started"
 # The folder every X server's socket is in, which X clients look in.
 sockets = "/tmp/.X11-unix"
 # The display's lock, as X servers name theirs; `{display}` is its

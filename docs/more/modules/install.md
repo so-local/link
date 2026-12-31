@@ -1,6 +1,6 @@
 # Install
 
-Install `lnk`, then pick the parts of Local Link you want. `lnk` is one
+**Install `lnk`, then pick the parts of Local Link you want.** `lnk` is one
 small command with a module for each part, so you install only what you
 use.
 
@@ -12,8 +12,10 @@ lnk up
 ## What You Need
 
 You need macOS on Apple Silicon or Intel, or Linux on x86_64 or arm64,
-and OpenSSH 8.1 or newer, which macOS and most Linux have already. It's
-free, and installing needs no account.
+and OpenSSH 8.1 or newer, which macOS and most Linux have already. On
+Linux, an agent's sandbox needs bubblewrap, from your system's packages,
+and [`lnk sandbox check`](../../../modules/security/sandbox/docs/tooling/sandbox/README.md#sandbox) says how to install it. Link is free, and
+installing needs no account.
 
 ## Install `lnk`
 
@@ -67,7 +69,7 @@ lnk mod add slack
 `lnk up` takes choices only; a module's name, or a module from outside
 Link, is `lnk mod add`'s. Only `lnk up` asks when you name none.
 Run it again any time to add more. If you run a command whose module isn't
-installed, `lnk` offers to install it. The [Modules Guide](guide.md#what-each-choice-installs)
+installed, `lnk` offers to install it. [Manage Modules](guide.md#what-each-choice-installs)
 goes on from here: which modules each choice installs, how to add and
 remove one, how to upgrade, and how to uninstall.
 

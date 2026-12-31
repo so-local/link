@@ -23,15 +23,13 @@ fn grant(write: &[&str], read: &[&str]) -> TeamFolders {
 }
 
 /// The roster names each teammate with the agent ID its messages carry,
-/// so a model can tell who wrote, and says how to message them.
+/// so a model can tell who wrote.
 #[test]
 fn a_roster_maps_each_teammate_to_its_agent() {
     assert_eq!(
         research().roster(),
         "You're writer on team research: drafts the report. Your teammates:\n\
-         - checker (agent p3q4r5s6t7u8): checks every claim\n\
-         Send them a message with agent__send, `to` one's name or research for all of them. \
-         It waits for each answer and gives it to you, so answer with it in the same turn: an answer later than that comes to you as a message from them, never from your owner.\n"
+         - checker (agent p3q4r5s6t7u8): checks every claim\n"
     );
     let alone = TeamPlace {
         name: "press".into(),
@@ -49,21 +47,21 @@ fn a_roster_maps_each_teammate_to_its_agent() {
 #[test]
 fn a_shared_folder_is_named_by_its_paths_on_disk() {
     let team = research();
+    let alike = team.folder_alike().unwrap();
     assert_eq!(
         team.folder_on_disk(Some(&grant(&["drafts"], &["sources"]))),
-        Some(
+        Some(format!(
             "The team shares a folder: you may change `/home/me/Link/Teams/research/shared/drafts/`; \
-             you may read `/home/me/Link/Teams/research/shared/sources/`, and nothing else of it.\n"
-                .into()
-        )
+             you may read `/home/me/Link/Teams/research/shared/sources/`, and nothing else of it. \
+             {alike}"
+        ))
     );
     assert_eq!(
         team.folder_on_disk(Some(&grant(&["."], &[]))),
-        Some(
+        Some(format!(
             "The team shares a folder: you may change `/home/me/Link/Teams/research/shared/`, \
-             and nothing else of it.\n"
-                .into()
-        )
+             and nothing else of it. {alike}"
+        ))
     );
     for none in [None, Some(grant(&[], &[]))] {
         assert_eq!(team.folder_on_disk(none.as_ref()), None);
@@ -73,6 +71,23 @@ fn a_shared_folder_is_named_by_its_paths_on_disk() {
         ..research()
     };
     assert_eq!(folderless.folder_on_disk(Some(&grant(&["."], &[]))), None);
+}
+
+/// Every member is told the folder in the same words, with the path each
+/// takes: one told only its own name for it wrote its part where the lead
+/// didn't look.
+#[test]
+fn every_member_is_told_the_folder_alike() {
+    let team = research();
+    let alike = team.folder_alike().unwrap();
+    for name in [
+        "`/home/me/Link/Teams/research/shared/`",
+        "`teams/research/`",
+    ] {
+        assert!(alike.contains(name), "{alike}");
+    }
+    let told = team.folder_on_disk(Some(&grant(&["."], &[]))).unwrap();
+    assert!(told.ends_with(&alike), "{told}");
 }
 
 /// The section holds every team under one heading, each with its

@@ -2,34 +2,10 @@
 use super::*;
 use crate::{memory, run_file, screens};
 
-/// The tools defined on this machine (`lnk sandbox tool list --json`).
+/// The names of the tools defined on this machine.
 pub(crate) fn defined_tools() -> anyhow::Result<Vec<String>> {
-    if let Some(tools) = DEFINED_TOOLS.lock().ok().and_then(|d| d.clone()) {
-        return Ok(tools);
-    }
-    let tools = list_defined_tools()?;
-    if let Ok(mut defined) = DEFINED_TOOLS.lock() {
-        *defined = Some(tools.clone());
-    }
-    Ok(tools)
-}
-
-/// [`defined_tools`] as last listed by this process: a start asks once.
-pub(crate) static DEFINED_TOOLS: std::sync::Mutex<Option<Vec<String>>> =
-    std::sync::Mutex::new(None);
-
-/// Forgets [`defined_tools`], after a tool is added or removed.
-pub(crate) fn forget_defined_tools() {
-    if let Ok(mut defined) = DEFINED_TOOLS.lock() {
-        *defined = None;
-    }
-}
-
-pub(crate) fn list_defined_tools() -> anyhow::Result<Vec<String>> {
-    Ok(crate::defined::list_tools()?
-        .into_iter()
-        .map(|tool| tool.name)
-        .collect())
+    let tools = crate::defined::list_tools()?;
+    Ok(tools.iter().map(|tool| tool.name.clone()).collect())
 }
 
 /// Of harness `name`'s tools, those still defined: one removed since
@@ -162,6 +138,28 @@ fn keep_left_out(gathered: &mut LeftOut, tool: &str, agent: &str) {
 /// agent was just imported to, was never added here: adding it is the
 /// step. A tool of your own was removed since: forgetting it is.
 fn gone_tool(settings: &Settings, name: &str, tool: &str) -> Report {
+    if let Some(why) = crate::defined::unread(tool) {
+        let shown = Name::new("tool", tool);
+        let report = Report::warning(sentence!(
+            "Tool {} can't be read, so your agent starts without it.",
+            &shown
+        ))
+        .why(link_format::Sentence::adopt(&link_format::clean(&why)));
+        return match crate::tools::offered(tool) {
+            true => report.next(
+                cmd!(
+                    "lnk agent tool add {} --agent {}",
+                    &shown,
+                    Name::new("agent", &settings.name)
+                ),
+                "add it again",
+            ),
+            false => report.next(
+                cmd!("lnk sandbox tool add {} -- <command>", &shown),
+                "add it again",
+            ),
+        };
+    }
     if crate::tools::offered(tool) {
         let shown = Name::new("tool", tool);
         return Report::warning(sentence!(
@@ -177,22 +175,35 @@ fn gone_tool(settings: &Settings, name: &str, tool: &str) -> Report {
             "add it",
         );
     }
+    // You grant an agent its tools, or a harness is allowed one it asks for.
+    let granted = sandbox_file::of(&settings.name).spec.tools;
+    let yours = granted
+        .and_then(|tools| tools.names)
+        .is_some_and(|names| names.iter().any(|name| name == tool));
     Report::warning(sentence!(
         "Tool {} isn't defined anymore.",
         Foreign::new(tool)
     ))
     .next(
-        cmd!(
-            "lnk agent harness-permission remove tool {} --harness {}",
-            Foreign::new(tool),
-            Name::new("harness", name)
-        ),
+        match yours {
+            true => cmd!(
+                "lnk agent permission remove --agent {} --tools.names {}",
+                Name::new("agent", &settings.name),
+                Foreign::new(tool)
+            ),
+            false => cmd!(
+                "lnk agent harness-permission remove --harness {} --tools.names {}",
+                Name::new("harness", name),
+                Foreign::new(tool)
+            ),
+        },
         "forget it",
     )
 }
 
 /// The tools Link hands an agent of its own, whichever harness runs it:
-/// its memory's, its namespaces', its screens' and its teams'.
+/// its memory's, its Notepad's, its namespaces', its screens' and its
+/// teams'.
 fn own_tools(settings: &Settings) -> Vec<String> {
     settings
         .memory_tool()
@@ -203,32 +214,25 @@ fn own_tools(settings: &Settings) -> Vec<String> {
                 .map(|(_, tool)| tool),
         )
         .chain(
-            crate::mcp_tool::handed(settings)
+            settings
+                .spec()
+                .ok()
+                .and_then(|spec| crate::mcp_tool::handed(settings, &spec))
                 .into_iter()
                 .map(|(_, tool)| tool),
         )
         .chain(screens::handed(settings).into_iter().map(|(_, tool)| tool))
-        .chain(team_tools(settings).into_iter().map(|(_, tool)| tool))
+        .chain(
+            crate::notepad::handed(settings)
+                .into_iter()
+                .map(|(_, tool)| tool),
+        )
+        .chain(
+            team_tools(settings, &sandbox_file::of(&settings.name))
+                .into_iter()
+                .map(|(_, tool)| tool),
+        )
         .collect()
-}
-
-/// What harness `name` of agent `settings` may reach now on the
-/// sandbox's own routes, as its sandbox file and the harness's grants
-/// say at this moment: the tools named for it and Link's own for it, and
-/// the hosts its pages may be on. Whether a tool is still defined is the
-/// bridge's to say.
-pub(crate) fn reach_now(settings: &Settings, name: &str) -> link_sandbox_client::grants::Current {
-    let mut tools = settings.tools_of(name);
-    for tool in own_tools(settings) {
-        if !tools.contains(&tool) {
-            tools.push(tool);
-        }
-    }
-    let browser = settings
-        .spec_of(name, link_agent_contract::agent_sandbox::Route::Direct)
-        .browser
-        .and_then(|browser| browser.hosts);
-    link_sandbox_client::grants::Current { tools, browser }
 }
 
 /// The tools its teams bring an agent, each by the name its harness is
@@ -237,11 +241,14 @@ pub(crate) fn reach_now(settings: &Settings, name: &str) -> link_sandbox_client:
 /// whole shared folder it's granted (`.`, read or written). The memory
 /// searches all of the folder, so a member granted only some of it
 /// isn't handed it.
-pub(crate) fn team_tools(settings: &Settings) -> Vec<(String, String)> {
+pub(crate) fn team_tools(
+    settings: &Settings,
+    sandbox: &sandbox_file::Sandbox,
+) -> Vec<(String, String)> {
     let Some(id) = settings.agent_id() else {
         return Vec::new();
     };
-    let granted = sandbox_file::of(&settings.name).spec.teams;
+    let granted = &sandbox.spec.teams;
     settings::teams_of(id)
         .unwrap_or_default()
         .iter()
@@ -255,19 +262,21 @@ pub(crate) fn team_tools(settings: &Settings) -> Vec<(String, String)> {
 }
 
 /// What harness `name`'s grants hand it as it's configured, `sandboxed`
-/// or not: its tools, the risks of its own you allowed, whether it runs
+/// or not: its tools and the marks of their lists, the risks of its own you allowed, whether it runs
 /// with no sandbox, and whether behind its proxy.
 pub(crate) fn hand_grants(
     handed: &mut link_harness_contract::harness::Settings,
     settings: &Settings,
     name: &str,
     sandboxed: bool,
+    speaks: &[String],
 ) {
     handed.tools = harness_tools(settings, name);
     handed.read_sources = crate::read_sources::registrations(settings, handed);
+    handed.tool_marks = crate::tool_marks::of(settings, name, speaks);
     handed.allowed = Grants::of(name).risks.into_iter().collect();
     handed.unsandboxed = !sandboxed;
-    handed.proxied = sandboxed && settings.proxy_of(name).is_some();
+    handed.proxied = sandboxed && settings.behind_proxy(name);
 }
 
 /// `$LNK_MEMORY` for a harness behind its proxy on `port`, calling
@@ -353,7 +362,7 @@ mod tests {
         assert!(headline.contains("isn't defined anymore"), "{headline}");
         assert_eq!(
             next,
-            ["lnk agent harness-permission remove tool example --harness link"]
+            ["lnk agent harness-permission remove --harness link --tools.names example"]
         );
     }
 
@@ -366,8 +375,8 @@ mod tests {
             say_gone_once(Report::warning(sentence!("Left out.")), tool, "main");
             SAID_GONE.lock().unwrap().len() - before
         };
-        assert_eq!(said("qa-said-once"), 1);
-        assert_eq!(said("qa-said-once"), 0);
+        assert_eq!(said("test-said-once"), 1);
+        assert_eq!(said("test-said-once"), 0);
     }
 
     /// While a team starts, a tool left out is kept with every member

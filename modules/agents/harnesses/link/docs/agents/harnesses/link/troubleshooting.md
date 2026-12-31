@@ -29,7 +29,7 @@ lnk agent log show --follow
 
 ### "Signal isn't linked"
 
-[Connect Signal](../../../../../../agent/docs/agents/connections/connect/README.md#choose-an-app) in a terminal, and scan the code from
+[Connect Signal](../../../../../../connections/docs/agents/connections/README.md#connect-an-app) in a terminal, and scan the code from
 the agent's phone (Settings > Linked Devices > Link New Device).
 
 ```sh
@@ -41,10 +41,17 @@ lnk agent connect signal
 Model errors can come from a missing selection or the provider's credential.
 Inspect the returned error before changing the model's configuration.
 
-### "Your agent couldn't answer", and its log says "the model answered 401"
+### "Your agent couldn't answer: its provider refused the agent's key"
 
-Start it again with the right key: `ANTHROPIC_API_KEY=... lnk agent
-start` (or your provider's variable).
+Run the command the message names, [`lnk agent model set`](../../../../../../agent/docs/agents/models/agent/README.md#switch-in-one-command) with your agent's
+model, at a terminal. The command asks for the right key, or takes it from
+the variable the message names, such as `ANTHROPIC_API_KEY`.
+
+### "this conversation is from an older version of Link"
+
+Link Harness can't read what an earlier build kept of that chat, and
+leaves its file as it was. [`lnk agent chat start`](../../../../../../agent/docs/agents/chat/README.md#chats-and-messages) begins a new
+conversation, with the agent's memory and files as they were.
 
 ### "no model named for ..."
 
@@ -68,7 +75,7 @@ small for a long answer (`ollama ps` shows its context).
 #### Use a larger model
 
 Use a larger model, or a hosted one: `lnk agent start --model.default
-claude-sonnet-5-5`, which asks for the key unless `ANTHROPIC_API_KEY`
+claude-sonnet-5-6`, which asks for the key unless `ANTHROPIC_API_KEY`
 is set or one is kept. `start` and `status` mark such a model ⚠️.
 
 ## Window and Memory
@@ -82,11 +89,14 @@ max` in its specification (`lnk agent spec show`) helps, at a higher price per
 message, up to the model's own. [`lnk agent memory start`](../../../../../../tools/memory-tool/docs/agents/tools/memory/README.md#start-and-stop-memory) lets it search
 the conversation's files, which keep everything.
 
-### "the model refused the prompt as longer than its window"
+### "this message is more than the model takes at once"
 
-The window you set is more than the model takes. Set a smaller
-`[window] max`, or correct the model's window in
-`~/.lnk/safe/models/facts.toml`, which [`lnk model show <model>`](../../../../../../model/docs/agents/models/guide.md#where-things-live) prints.
+Link left out the older half of the conversation and asked again, and
+the model still refused. A long chat is halved at each try, so send the
+message again. If it's still refused, send it in parts, or as a file the agent
+can read. Where short messages are refused too, the agent's log says the
+window it sent: set a smaller `[window] max`, or correct the model's window in
+`~/.lnk/safe/models/facts.toml`, which [`lnk model show <model>`](../../../../../../model/docs/agents/models/README.md#where-things-live) prints.
 
 ### "the window ... is too small for the agent's instructions and tools"
 
@@ -127,7 +137,9 @@ distinguish a missing tool from one that was offered and returned an error.
 #### A tool runs but fails
 
 `lnk agent log show --follow` includes failed tool calls as well as startup
-messages. Each notice names the tool and the returned error, without
-printing the call's arguments, and is followed by the IDs of its chat and
-call. An idle agent may show only its startup
+messages. Each notice names the tool, how the call failed and the size of
+its answer, and is followed by the IDs of its chat and call. It holds
+neither the call's arguments nor its answer, which may be private: ask
+the agent in that chat what the tool answered, or find the call's ID in
+the chat's `events.jsonl`. An idle agent may show only its startup
 lines. Reproduce the failure while following the log to capture its cause.

@@ -21,15 +21,38 @@ fn entry() {
 
 #[test]
 fn native_service_queries_find_the_user_bus_without_a_login_environment() {
-    query(None);
+    query(None, &own());
 }
 
 #[test]
 fn native_service_queries_preserve_an_explicit_user_bus_location() {
-    query(Some("/owned-runtime"));
+    let named = link_test_kit::TempDir::new("named-runtime");
+    std::fs::create_dir(named.join("systemd")).unwrap();
+    std::fs::write(named.join("systemd/private"), "").unwrap();
+    query(named.to_str(), named.to_str().unwrap());
 }
 
-fn query(runtime: Option<&str>) {
+/// `su` keeps the first user's runtime folder, whose systemd isn't this
+/// user's to ask.
+#[test]
+fn native_service_queries_never_ask_another_users_bus() {
+    // SAFETY: geteuid has no preconditions.
+    if unsafe { libc::geteuid() } != 0 {
+        return query(Some("/usr"), &own());
+    }
+    let another = link_test_kit::TempDir::new("another-users-runtime");
+    std::os::unix::fs::chown(&*another, Some(65534), None).unwrap();
+    query(another.to_str(), &own());
+}
+
+/// Where this user's own systemd listens.
+fn own() -> String {
+    // SAFETY: geteuid has no preconditions.
+    format!("/run/user/{}", unsafe { libc::geteuid() })
+}
+
+/// Asks with `XDG_RUNTIME_DIR` as `runtime`, requiring `asked`.
+fn query(runtime: Option<&str>, asked: &str) {
     let home = link_test_kit::TempDir::new("native-service-query");
     let bin = home.join("bin");
     std::fs::create_dir(&bin).unwrap();
@@ -58,9 +81,8 @@ esac
 "#,
     )
     .unwrap();
-    // SAFETY: geteuid has no preconditions.
-    let default = format!("/run/user/{}", unsafe { libc::geteuid() });
-    let mut command = link_test_kit::env::command(std::env::current_exe().unwrap(), &home);
+    let mut command =
+        link_test_kit::env::command(link_secretive::process::program().unwrap(), &home);
     command
         .args([
             "--exact",
@@ -70,7 +92,9 @@ esac
         ])
         .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
         .env("LNK_SERVICES", "1")
-        .env("LNK_TEST_EXPECTED_RUNTIME", runtime.unwrap_or(&default))
+        // It asks for the folder systemd makes, so it finds that by itself.
+        .env_remove("LNK_TEST_USER_RUNTIME")
+        .env("LNK_TEST_EXPECTED_RUNTIME", asked)
         .env_remove("DBUS_SESSION_BUS_ADDRESS")
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());

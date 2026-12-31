@@ -7,7 +7,6 @@ edition.workspace = true
 license.workspace = true
 [dependencies]
 link-actions.workspace = true
-link-interactions.workspace = true
 anyhow.workspace = true
 
 serde.workspace = true

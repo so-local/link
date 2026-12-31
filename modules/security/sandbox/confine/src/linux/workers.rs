@@ -112,7 +112,7 @@ pub fn wrapping(
             controller,
             roots,
             empty_home: (!rules.common.read_home).then(|| rules.common.home.clone()),
-            program: std::env::current_exe()?.canonicalize()?,
+            program: link_secretive::process::program()?.canonicalize()?,
         })?,
     )?;
     let mut outer = vec![box_workers::program().display().to_string()];
@@ -174,13 +174,16 @@ pub fn run(plan: &Path, parents: &[i32], argv: &[String]) -> anyhow::Result<i32>
                 Ok(())
             });
         }
+        link_secretive::process::adopt_children()
+            .context("adopting the worker launcher's descendants")?;
         let mut child = command.spawn()?;
         link_secretive::process::stand_in_front(
             child.id(),
             link_secretive::process::Terminal::Reaches,
         );
         let status = child.wait()?;
-        link_secretive::process::end_left(link_sandbox_contract::constants::BUBBLEWRAP);
+        link_secretive::process::end_left(link_sandbox_contract::constants::BUBBLEWRAP)
+            .context("ending the worker launcher's adopted sandbox processes")?;
         return Ok(status.code().unwrap_or(1));
     }
     root()?;
@@ -209,6 +212,7 @@ pub fn run(plan: &Path, parents: &[i32], argv: &[String]) -> anyhow::Result<i32>
     let trust = link_files::fs::Trust {
         owners: &[0, controller.uid],
         deny_mode: 0o022,
+        group: None,
         ancestors: true,
         no_link: true,
     };
@@ -224,12 +228,9 @@ pub fn run(plan: &Path, parents: &[i32], argv: &[String]) -> anyhow::Result<i32>
         reap_in(&records)?;
         Account::create(&controller)?
     };
+    link_secretive::process::adopt_children().context("adopting worker descendants")?;
     // SAFETY: a single-threaded launcher; mounts must never propagate outside it.
     unsafe {
-        ensure!(
-            libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == 0,
-            "adopting worker descendants"
-        );
         ensure!(
             libc::unshare(libc::CLONE_NEWNS) == 0,
             "the worker needs a private mount namespace"
@@ -397,14 +398,16 @@ pub fn run(plan: &Path, parents: &[i32], argv: &[String]) -> anyhow::Result<i32>
     for name in dropped(std::env::vars_os().map(|(name, _)| name)) {
         command.env_remove(name);
     }
+    // Where this stage leaves why it failed, never the worker's.
+    command.env_remove(link_format::INNER);
     pins.pass_to(&mut command);
     asked.pass_to(&mut command);
     // Cover the interval before bwrap installs its own parent-death guard.
     link_secretive::process::ends_with_parent(&mut command, libc::SIGKILL);
     let mut child = command.spawn()?;
-    let child_lifetime = pidfd(child.id())?;
+    let child_lifetime = pidfd(child.id()).context("pinning the worker sandbox's lifetime")?;
     link_secretive::process::stand_in_front(child.id(), link_secretive::process::Terminal::Reaches);
-    asked.started(child.id());
+    let covering = asked.started(child.id());
     loop {
         if exited(&child_lifetime, 0)? {
             break;
@@ -412,7 +415,7 @@ pub fn run(plan: &Path, parents: &[i32], argv: &[String]) -> anyhow::Result<i32>
         if exited(&lifetimes[0], 50)? || exited(&lifetimes[1], 50)? {
             // Our child cannot be reused before wait. Its namespace init
             // dies too; cleanup below also checks every worker UID field.
-            let _ = child.kill();
+            link_format::Reported::reported(child.kill(), "stop a child program");
             break;
         }
     }
@@ -420,10 +423,26 @@ pub fn run(plan: &Path, parents: &[i32], argv: &[String]) -> anyhow::Result<i32>
     // PID is still reserved. Cleanup cannot signal an unrelated reused PID.
     link_secretive::process::stand_aside();
     let status = child.wait()?;
-    link_secretive::process::end_left(link_sandbox_contract::constants::BUBBLEWRAP);
-    views.clean()?;
-    account.clean()?;
-    account.cleanup = false;
+    let ended = link_secretive::process::end_left(link_sandbox_contract::constants::BUBBLEWRAP)
+        .context("ending the worker's adopted sandbox processes");
+    covering.ended();
+    // Preserve the existing view/account cleanup even when discovery
+    // failed. Its failure keeps both causes, rather than hiding either.
+    let cleaned = (|| -> anyhow::Result<()> {
+        views.clean()?;
+        account.clean()?;
+        account.cleanup = false;
+        Ok(())
+    })();
+    if let Err(error) = cleaned {
+        return match ended {
+            Ok(()) => Err(error),
+            Err(ending) => {
+                Err(error.context(format!("ending adopted processes also failed: {ending:#}")))
+            }
+        };
+    }
+    ended?;
     Ok(status.code().unwrap_or(1))
 }
 

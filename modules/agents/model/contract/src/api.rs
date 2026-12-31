@@ -48,6 +48,11 @@ pub struct Usage {
     pub requests: u64,
     pub unmetered: u64,
     pub tokens: Tokens,
+    /// What the agent's costs took of its owner's credits this period, by
+    /// cost class (`models`, `storage`), in millionths of a credit, from
+    /// a provider that charges credits; none from one that doesn't.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub credits: std::collections::BTreeMap<String, u64>,
 }
 /// Which chat's calls to report: the latest without one.
 #[derive(Debug, Default, Serialize, Deserialize)]

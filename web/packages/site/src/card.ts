@@ -4,14 +4,15 @@
 // once in the root layout, so the tabs never move when you switch them:
 // centred on any screen, with the site's tree beside the page once it's
 // wide.
-export const column =
-  "mx-auto flex w-full max-w-3xl flex-1 flex-col gap-4 px-4 pt-4 pb-6 sm:px-10 sm:pt-8 sm:pb-10 lg:max-w-[94rem] lg:px-6 lg:pt-16";
+export const frame = "mx-auto w-full max-w-3xl px-4 sm:px-10 lg:max-w-[94rem] lg:px-6";
+export const column = `${frame} flex flex-1 flex-col gap-4 pt-4 pb-6 sm:pt-8 sm:pb-10 lg:pt-16`;
 
 // On a wide screen the column is three: the tree, the cards and a space
 // as wide as the tree, so the cards keep one width and one center on every
 // page and in every app, with a tree beside them or not. A page's cards
 // go in the middle one.
-export const spread = "flex flex-1 flex-col gap-4 lg:grid lg:grid-cols-[clamp(10rem,18vw,16rem)_minmax(0,48rem)_clamp(10rem,18vw,16rem)] lg:justify-center lg:gap-6";
+export const columns = "lg:grid lg:grid-cols-[clamp(10rem,18vw,16rem)_minmax(0,48rem)_clamp(10rem,18vw,16rem)] lg:justify-center lg:gap-6";
+export const spread = `flex flex-1 flex-col gap-4 ${columns}`;
 export const middle = "flex min-w-0 flex-col gap-4 lg:col-start-2 lg:row-start-1";
 
 // The home page's cards, as wide as any page's.
@@ -38,32 +39,31 @@ export const headline = `${card} prose prose-zinc max-w-none sm:p-8 prose-h1:mb-
 // heads, and a table reads at the size of the text around it.
 export const section = `${card} prose prose-zinc max-w-none sm:p-8 [&>:first-child]:mt-0 prose-headings:tracking-tight prose-h1:mb-4 prose-h1:font-semibold prose-h2:mt-8 prose-h2:mb-2 prose-h3:mb-2 [&_:is(h2,h3)+*]:mt-0 prose-a:underline-offset-2 prose-code:before:content-none prose-code:after:content-none prose-table:text-base`;
 
-// White pills: the tabs and the waitlist button. They fade to solid white
-// on hover.
+// White pills: tabs and buttons, with bounded corners when their text wraps.
+// They fade to solid white on hover.
 export const pill =
-  "rounded-full bg-white/80 text-zinc-700 shadow-md shadow-black/15 ring-1 ring-black/5 backdrop-blur-md transition-colors duration-200 ease-out hover:bg-white hover:text-zinc-900 contrast-more:bg-white";
+  "rounded-3xl bg-white/80 text-zinc-700 shadow-md shadow-black/15 ring-1 ring-black/5 backdrop-blur-md transition-colors duration-200 ease-out hover:bg-white hover:text-zinc-900 contrast-more:bg-white";
 
 // What you press (look.ts's `shape`): a button or a tab, a raised pill
 // at the copy's size, its words in its middle.
 export const shape = "inline-flex w-fit max-w-full items-center gap-2 px-5 py-2.5 text-base font-medium";
 const centred = "justify-center text-center";
 
-// Every action uses the same pill, including standalone links.
-export const action = `not-prose ${shape} ${centred} ${pill}`;
+// The tab you're on, in a website's own navigation as in an app: the white
+// pill, selected with the dark ring, never the dark main button.
+export const pillSelected = "rounded-3xl bg-white text-zinc-900 shadow-md shadow-black/15 ring-2 ring-zinc-900 backdrop-blur-md";
 
-// A page of a section, in its row or its list: the current one dark, as
-// its tab is.
-export const current = "rounded-full bg-zinc-900 text-white shadow-md shadow-black/15 ring-1 ring-zinc-900";
+// A dark pill that does something: a form's main button, and nothing else.
+export const dark = "rounded-3xl bg-zinc-900 text-white shadow-md shadow-black/15 ring-1 ring-zinc-900 transition-colors hover:bg-zinc-700";
 
-// A dark pill that does something: a form's main button.
-export const dark = `${current} transition-colors hover:bg-zinc-700`;
+// Calls to action contrast with their card, including standalone links.
+export const action = `not-prose site-action ${shape} ${centred} ${dark}`;
 
-// A button: a white pill, or the dark one for a form's main action, the
-// same size as every action.
-export const button = `${shape} ${centred} ${pill}`;
-export const primary = `${shape} ${centred} ${dark}`;
+// Buttons and form actions use the same contrasting surface and size.
+export const button = `site-action ${shape} ${centred} ${dark}`;
+export const primary = `site-action ${shape} ${centred} ${dark}`;
 
-// A tab: the same shape, a white pill or the dark one for the page
+// A tab: the same shape, a white pill, or the selected pill for the page
 // you're on.
 export const tab = `${shape} ${centred}`;
 
@@ -79,10 +79,11 @@ export const tones = {
   bad: "bg-red-50 text-red-800 ring-red-200",
 } as const;
 
-// What you read (look.ts's `tag`): a flat, see-through pill in a tone
-// with no shadow, so it never looks pressable; what's on sale and what
-// a form answered alike.
-export const tag = "inline-flex w-fit max-w-full items-center gap-2 rounded-full px-3 py-1 text-base font-medium ring-1";
+// Short labels (look.ts's `tag`) stay flat, with bounded corners when wrapped.
+export const tag = "inline-flex w-fit max-w-full items-center gap-2 rounded-2xl px-3 py-1 text-base font-medium ring-1";
+
+// Messages (look.ts's `notice`) are full-width panels, never button-shaped.
+export const notice = "w-full rounded-xl px-4 py-4 text-base font-normal ring-1 [overflow-wrap:anywhere]";
 
 // A card's words (look.ts's `words`): its heading, a heading inside it,
 // its copy, a quieter line, and a term over its value.
@@ -93,14 +94,20 @@ export const quiet = "text-base text-zinc-600";
 export const term = "text-base text-zinc-500";
 export const label = "text-base text-zinc-900";
 
-// A box inside a card, an item in its list or a pick among several, its
-// ring dark when picked; and a control while it can't be used.
-export const inset = "rounded-xl bg-white/70 p-4 text-zinc-900 ring-1 ring-zinc-900/10";
-export const insetPicked = "rounded-xl bg-white/70 p-4 text-zinc-900 ring-1 ring-zinc-900";
+// A thing's two states (look.ts's): highlighted under the pointer or
+// focused, solid white with no ring, or faint gray for a row in a card;
+// selected, the tab you're on or the pick made, a dark two-pixel ring.
+export const highlighted = "hover:bg-white hover:text-zinc-900 focus-visible:bg-white focus-visible:text-zinc-900";
+export const highlightedInCard = "hover:bg-zinc-100 hover:text-zinc-900 focus-visible:bg-zinc-100 focus-visible:text-zinc-900";
+export const selected = "bg-white text-zinc-900 ring-2 ring-zinc-900";
+
+// An item of a card's list, or a pick among several: flat at rest, so
+// no box sits inside the card. And a control while it can't be used.
+export const row = `rounded-xl px-3 py-2 text-zinc-900 ${highlightedInCard}`;
 export const disabled = "disabled:opacity-60";
 
 // A field to type in: a white pill, a rounded box when it takes lines.
-export const field = "w-full rounded-full bg-white px-4 py-2.5 text-base text-zinc-900 ring-1 ring-zinc-900/15 focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-900";
+export const field = "w-full rounded-3xl bg-white px-4 py-2.5 text-base text-zinc-900 ring-1 ring-zinc-900/15 focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-900";
 
 // A terminal: the quiet box a command or a block of code sits in, wherever
 // it's drawn.

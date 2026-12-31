@@ -86,6 +86,7 @@ mod tests {
             socket_group: Some("link".into()),
             stay: true,
             storage_bridge: Some(PathBuf::from("/run/storage.sock")),
+            until_input_ends: true,
         };
         let line = built.argv();
         assert_eq!(line[..3], ["serve-many", "memory.sock", "/run/agents.json"]);
@@ -116,7 +117,6 @@ mod tests {
             cache: PathBuf::from("/run/tools/agent0000001/memory/index"),
             keyring: Some(PathBuf::from("/run/keys")),
             kept: vec!["conversations=postgres".into(), "memory=postgres".into()],
-            notes_most: Some(4096),
             once: true,
             socket: PathBuf::from("/run/files.sock"),
             store: Some(PathBuf::from("/run/store.sock")),

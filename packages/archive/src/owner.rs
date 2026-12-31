@@ -82,7 +82,8 @@ pub enum Setup {
 /// file or folder it leaves out.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Replaced {
-    /// The thing's file or folder, inside one of its folders.
+    /// The thing's file or folder, inside one of its folders, or the
+    /// path of a file it has none at.
     pub file: PathBuf,
     /// What goes in its place, inside the staging folder: none to leave
     /// it out.
@@ -97,6 +98,10 @@ pub struct Replaced {
 pub struct Carried {
     pub replaced: Vec<Replaced>,
     pub with: std::collections::BTreeMap<String, crate::Selection>,
+    /// What to say of what it carries.
+    pub notes: Vec<String>,
+    /// Whether it has something here it doesn't carry, as `notes` says.
+    pub missing: bool,
 }
 
 /// A kind's owner, answering from files alone.
@@ -109,8 +114,7 @@ pub trait Owner {
     /// file's order: import asks of them, and lists them, in it, and a
     /// label not here comes after, in its own order. Asked of a checked
     /// thing that brings any; none, by default.
-    fn order(&self, thing: &ThingFolders) -> anyhow::Result<Vec<String>> {
-        let _ = thing;
+    fn order(&self, _thing: &ThingFolders) -> anyhow::Result<Vec<String>> {
         Ok(Vec::new())
     }
     /// Whether it's running here, so export refuses it.

@@ -7,7 +7,14 @@
 //! removed around the run ([`mounts`]).
 
 pub mod bwrap;
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod caller;
 pub mod caps;
+#[cfg(target_os = "linux")]
+pub mod covers;
 #[cfg(target_os = "linux")]
 pub mod enter;
 pub mod etc;
@@ -27,7 +34,7 @@ pub mod landlock;
 pub mod learn;
 pub mod mounts;
 #[cfg(target_os = "linux")]
-mod pins;
+pub mod pins;
 #[cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
@@ -35,6 +42,7 @@ mod pins;
 pub mod seccomp;
 #[cfg(target_os = "linux")]
 pub mod session;
+pub mod setup;
 #[cfg(target_os = "linux")]
 pub mod workers;
 
@@ -55,37 +63,26 @@ impl Backend for Linux {
     }
 
     fn wrap(&self, rules: &Rules, kept: &Path, argv: &[String]) -> anyhow::Result<Vec<String>> {
-        link_files::layout::prepare()?;
         anyhow::ensure!(
             rules.linux.confine.is_some(),
             "the sandbox's first program is missing; target not started"
         );
-        crate::dotfiles::refuse_links(&rules.common.outside)?;
-        // Every closed folder in Link's own roots exists, so a mount
-        // covers it however late what's in it is made.
-        let roots = [
-            link_files::layout::Root::Home.try_path()?,
-            link_files::layout::Root::Hidden.try_path()?,
-        ]
-        .map(|root| crate::resolve(&root));
-        bwrap::make_closed(&rules.common.closed, &roots)?;
-        let args = bwrap::args(bwrap::bwrap()?, &rules.common, &rules.linux, argv);
+        link_files::layout::prepare()?;
+        let dir = link_files::layout::Hidden::Sandboxes.try_path()?;
+        // Each start looks again: what's refused now needn't be saved.
+        crate::dotfiles::refuse_unkept(&rules.common.outside, |entry| mounts::left(&dir, entry))?;
+        crate::dotfiles::say_given(&rules.common.given);
+        crate::layers::refuse_untold(&rules.common, &rules.common.found)?;
+        let args = bwrap::framed(bwrap::bwrap()?, &rules.common, &rules.linux, argv);
         #[cfg(target_os = "linux")]
         let args = workers::wrapping(rules, kept, args)?;
         #[cfg(not(target_os = "linux"))]
         let _ = kept;
-        // A mount covers only what's there: what isn't is made empty for
-        // the run, by this program in front of bubblewrap, and removed
-        // after.
-        let wanted = crate::dotfiles::wanted(&rules.common.outside);
-        // In Link's data folders nothing is made: what a program made
-        // there is removed by the same stage when the command ends.
-        let swept = crate::dotfiles::swept(&rules.common.outside);
-        // The launch stage also pins mount sources, including commands
-        // saved before an attacker changed a path to a symbolic link.
-        let exe = std::env::current_exe()?.canonicalize()?;
-        let dir = link_files::layout::Hidden::Sandboxes.try_path()?;
-        Ok(mounts::wrapping(&exe, &dir, &wanted, &swept, args))
+        // This program in front of bubblewrap says what to mount as each run
+        // starts, makes empty what a mount needs and isn't there, and takes
+        // away after what neither you nor Link put there.
+        let exe = link_secretive::process::program()?.canonicalize()?;
+        mounts::wrapping(&exe, &dir, &mounts::Paths::of(rules)?, args)
     }
 
     fn enter(
@@ -107,18 +104,19 @@ impl Backend for Linux {
         &self,
         argv: &[String],
         env: &[(String, String)],
+        from: Option<&Path>,
     ) -> anyhow::Result<(ExitStatus, String)> {
         #[cfg(all(
             target_os = "linux",
             any(target_arch = "x86_64", target_arch = "aarch64")
         ))]
-        return learn::learn(argv, env);
+        return learn::learn(argv, env, from);
         #[allow(
             unreachable_code,
             reason = "unreachable on Linux on x86_64 and arm64, where the call above returns"
         )]
         {
-            let _ = (argv, env);
+            let _ = (argv, env, from);
             Err(link_format::refused(anyhow::anyhow!(
                 "lnk sandbox learn runs on macOS, and Linux on x86_64 and arm64"
             )))

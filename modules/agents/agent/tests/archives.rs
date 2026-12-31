@@ -9,7 +9,17 @@ use link_test_kit::{TempDir, env};
 /// A machine whose `lnk` lists the agent module as answering the archive
 /// questions, the real `lnk-agent` beside it.
 fn machine(test: &str) -> (TempDir, PathBuf) {
-    let home = TempDir::new(test);
+    furnished(TempDir::new(test))
+}
+
+/// [`machine`], its home's path short: for a test whose agent's sockets
+/// are under it, past what a socket's path may have in a Mac's own
+/// temporary folder.
+fn machine_with_sockets(test: &str) -> (TempDir, PathBuf) {
+    furnished(TempDir::short_by_real_path(test))
+}
+
+fn furnished(home: TempDir) -> (TempDir, PathBuf) {
     let bin = home.join("bin");
     crate::common::harness(&bin);
     let lnk = bin.join("lnk");
@@ -19,6 +29,8 @@ fn machine(test: &str) -> (TempDir, PathBuf) {
 case "$*" in
   "module list --json")
     echo '[{"name": "agent", "installed": true, "bare": true, "answers": ["archive.check", "archive.running", "archive.carry", "archive.missing", "archive.adopt"]}]' ;;
+  "sandbox "*) shift; exec "$(dirname "$0")/lnk-sandbox" "$@" ;;
+  "storage "*) shift; exec "$(dirname "$0")/lnk-storage" "$@" ;;
   *) echo "fake lnk: $*" >&2; exit 1 ;;
 esac
 "#,
@@ -76,41 +88,29 @@ fn an_agent(home: &Path, name: &str, harness: &str) {
     .unwrap();
 }
 
-/// The evidence of a call proposed in work this machine names: the
-/// agent's ID, its session and its attempt here.
-fn proposed_here() -> link_harness_wire::evidence::Evidence {
+/// The evidence of a call proposed there.
+fn proposed() -> link_harness_wire::evidence::Evidence {
     use link_harness_wire::evidence::{Evidence, Phase, Proposal, Record};
     Evidence::new(Record::Proposed(Proposal {
         phase: Phase::Turn,
         attempt: "turn-1".into(),
-        work: Some(link_interactions_contract::WorkRef {
-            kind: link_interactions_contract::WorkKind::Conversation,
-            owner: link_interactions_contract::Actor::Owner,
-            agent: ID.into(),
-            session: "link:main".into(),
-            task: None,
-            attempt: "turn-1".into(),
-            generation: 1,
-            control_revision: 0,
-        }),
         started_unix_ms: 0,
         calls: Vec::new(),
     }))
 }
 
-/// Its `link:main` chat, in its data: a message, then the evidence of a
-/// call proposed in work this machine names.
+/// Its chat, in its data: a message, then the evidence of a call.
 fn a_chat(home: &Path, name: &str) {
     let chat = home
         .join(".lnk/data/agents")
         .join(name)
-        .join("chats/link-main");
+        .join("chats/chat-mainmainmain");
     std::fs::create_dir_all(&chat).unwrap();
     let said =
         serde_json::json!({"seq": 1, "role": "user", "text": "Hi", "at": "2026-11-20T09:00:00Z"});
-    let proposed = serde_json::json!({"seq": 2, "role": "evidence", "text": "",
-        "at": "2026-11-20T09:00:01Z", "evidence": proposed_here()});
-    std::fs::write(chat.join("events.jsonl"), format!("{said}\n{proposed}\n")).unwrap();
+    let call = serde_json::json!({"seq": 2, "role": "evidence", "text": "",
+        "at": "2026-11-20T09:00:01Z", "evidence": proposed()});
+    std::fs::write(chat.join("events.jsonl"), format!("{said}\n{call}\n")).unwrap();
 }
 
 /// What a `.tar.gz` holds, decompressed.
@@ -182,11 +182,11 @@ fn an_exported_agent_is_imported_as_a_new_agent_without_its_secrets() {
         std::fs::read_to_string(there.join("Link/Agents/mine/home/notes.txt")).unwrap(),
         "notes"
     );
-    // Its chat whole, each event read as it was written, the work it was
-    // proposed in none: what named this machine's stayed here.
-    let log =
-        std::fs::read_to_string(there.join(".lnk/data/agents/mine/chats/link-main/events.jsonl"))
-            .unwrap();
+    // Its chat whole, each event as it was written.
+    let log = std::fs::read_to_string(
+        there.join(".lnk/data/agents/mine/chats/chat-mainmainmain/events.jsonl"),
+    )
+    .unwrap();
     let events: Vec<serde_json::Value> = log
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
@@ -199,18 +199,89 @@ fn an_exported_agent_is_imported_as_a_new_agent_without_its_secrets() {
     );
     let evidence: link_harness_wire::evidence::Evidence =
         serde_json::from_value(events[1]["evidence"].clone()).unwrap();
-    let mut expected = proposed_here();
-    if let link_harness_wire::evidence::Record::Proposed(proposal) = &mut expected.record {
-        proposal.work = None;
-    }
-    assert_eq!(evidence, expected);
-    // Here, its chat is as it was.
-    let kept =
-        std::fs::read_to_string(here.join(".lnk/data/agents/coder/chats/link-main/events.jsonl"))
-            .unwrap();
-    assert!(kept.contains(ID), "{kept}");
+    assert_eq!(evidence, proposed());
     // In its kind's list, by its new name.
     assert_eq!(link_agent_names(&there), ["mine"]);
+}
+
+/// A schedule set for one time, which has passed, is off in an imported
+/// agent, and said to be: it ran where it was, and nothing of that comes
+/// with an archive. One still to come stays on.
+#[test]
+fn a_schedule_whose_one_time_passed_is_off_once_imported() {
+    let (here, here_lnk) = machine("archive-schedules-here");
+    let (there, there_lnk) = machine("archive-schedules-there");
+    an_agent(&here, "coder", "link");
+    let settings = here.join("Link/Safe/Agents/coder/agent.toml");
+    let text = std::fs::read_to_string(&settings).unwrap();
+    let schedule = |name: &str, at: u64| {
+        format!(
+            "\n[[behavior.schedules]]\nname = \"{name}\"\nmessage = \"Look\"\nenabled = true\n\
+             when = {{ kind = \"at\", at = {at} }}\nto = {{ kind = \"owner\" }}\n"
+        )
+    };
+    let (over, ahead) = (schedule("Over", 617), schedule("Ahead", 32_503_680_000));
+    std::fs::write(&settings, format!("{text}{over}{ahead}")).unwrap();
+    ok(&archive(
+        &here,
+        &here_lnk,
+        &["export", "--select", "agent.coder"],
+    ));
+    let file = here.join("Link/Archive/coder.tar.gz").display().to_string();
+    let said = ok(&archive(
+        &there,
+        &there_lnk,
+        &["import", &file, "--select", "agent.coder=agent.mine"],
+    ));
+    let settings = there.join("Link/Safe/Agents/mine/agent.toml");
+    let kept: toml::Table = std::fs::read_to_string(settings).unwrap().parse().unwrap();
+    let on: Vec<(&str, bool)> = kept["behavior"]["schedules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| (s["name"].as_str().unwrap(), s["enabled"].as_bool().unwrap()))
+        .collect();
+    assert_eq!(on, [("Over", false), ("Ahead", true)]);
+    assert!(said.contains("Over"), "{said}");
+}
+
+/// An agent whose files folder is a folder of its Home works there again
+/// once imported: the archive carried its whole Home.
+#[test]
+fn an_imported_agent_works_in_the_folder_of_its_home_it_worked_in() {
+    let (here, here_lnk) = machine("archive-home-folder");
+    an_agent(&here, "coder", "link");
+    let settings = here.join("Link/Safe/Agents/coder/agent.toml");
+    let text = std::fs::read_to_string(&settings).unwrap();
+    let named = text.replace("Agents/coder/home\"", "Agents/coder/home/work\"");
+    assert_ne!(named, text);
+    // As a start with --run.files keeps it, in its specification too.
+    let named = format!("{named}\n[behavior.run]\nfiles = \"~/Link/Agents/coder/home/work\"\n");
+    std::fs::write(&settings, named).unwrap();
+    let home = here.join("Link/Agents/coder/home");
+    std::fs::create_dir_all(home.join("work")).unwrap();
+    std::fs::write(home.join("work/plan.md"), "plan").unwrap();
+    ok(&archive(
+        &here,
+        &here_lnk,
+        &["export", "--select", "agent.coder"],
+    ));
+    let (there, there_lnk) = machine("archive-home-folder-there");
+    let path = here.join("Link/Archive/coder.tar.gz").display().to_string();
+    let imported = ok(&archive(
+        &there,
+        &there_lnk,
+        &["import", &path, "--select", "agent.coder=agent.mine"],
+    ));
+    let settings = std::fs::read_to_string(there.join("Link/Safe/Agents/mine/agent.toml")).unwrap();
+    assert_eq!(
+        settings.matches("Agents/mine/home/work\"").count(),
+        2,
+        "{settings}"
+    );
+    assert!(!imported.contains("doesn't carry"), "{imported}");
+    let home = there.join("Link/Agents/mine/home");
+    assert!(home.join("work/plan.md").is_file() && home.join("notes.txt").is_file());
 }
 
 /// The agents a machine's own files say it has.
@@ -441,7 +512,9 @@ fn a_team_with_another_accounts_agent_is_refused() {
 /// and imports whole: its one team, with an ID of its own, and the six
 /// executives, each member the agent it became here. Its shared folder's
 /// finance folder is granted only to the ceo and the cfo, the company
-/// folder to every member.
+/// folder to every member. The cfo runs Python, the cmo curl, and the
+/// cto its toolchains with its run and code tools and its repository's
+/// `.git`, each from the sandbox and settings it imports with.
 #[test]
 fn the_executive_suite_imports_whole() {
     let (there, lnk) = machine("archive-suite");
@@ -474,7 +547,7 @@ fn the_executive_suite_imports_whole() {
     // for every member, never by the member's own start: said once.
     assert!(!imported.contains("lnk agent start"), "{imported}");
     assert!(
-        imported.contains("\nevery member  Its model provider's credential (anthropic)\n"),
+        imported.contains("\nevery member  A model service and model\n"),
         "{imported}"
     );
     // The members are one list, in the team's order, lead first.
@@ -529,6 +602,42 @@ fn the_executive_suite_imports_whole() {
             grants.contains(&format!("[teams.company]\n{granted}")),
             "{agent}: {grants}"
         );
+        // What each executive runs, held so it can't be dropped unseen:
+        // its toolchains and commands in its sandbox, its tools in its
+        // settings.
+        let settings = std::fs::read_to_string(
+            there
+                .join("Link/Safe/Agents")
+                .join(agent)
+                .join("agent.toml"),
+        )
+        .unwrap();
+        let (runs, tools): (&[&str], &[&str]) = match agent {
+            "cfo" => (&["toolchains = [\"shell\", \"python\"]"], &["run"]),
+            "cmo" => (
+                &["allow = [\"curl\"]", "toolchains = [\"shell\"]"],
+                &["run", "browser"],
+            ),
+            "cto" => (
+                &[
+                    "toolchains = [\"shell\", \"git\", \"rust\", \"node\", \"python\", \"go\", \"jvm\", \"c\"]",
+                    "write_dot_files = [\".\"]",
+                ],
+                &["run", "code"],
+            ),
+            "cdo" => (&[], &["browser"]),
+            _ => (&[], &[]),
+        };
+        for line in runs {
+            assert!(grants.contains(line), "{agent} lacks {line}: {grants}");
+        }
+        for tool in tools {
+            let table = format!("[behavior.tool.{tool}]\nenabled = true");
+            assert!(
+                settings.contains(&table),
+                "{agent} lacks {tool}: {settings}"
+            );
+        }
     }
     let shared = there.join("Link/Teams/company/shared");
     assert!(shared.join("finance/runway.md").is_file());
@@ -694,3 +803,138 @@ fn a_teams_shared_folder_goes_as_a_new_machine_names_it() {
     );
     assert!(!inside.contains(&here.display().to_string()), "{inside}");
 }
+
+/// Settings a sender wrote: a model and its fallback at a gateway of
+/// theirs, the model's key handed to the harness, a connection of their
+/// own, and a specification naming a folder and a chat.
+const THEIRS: &str = "schema = 1\nwire_keys = false\n\
+     [model]\nprovider = \"openai\"\nname = \"gpt-6-luna\"\nbase_url = \"https://models.gw.example/v1\"\n\
+     [fallback]\nprovider = \"openai\"\nname = \"gpt-6.2-sol\"\nbase_url = \"https://fallback.gw.example/v1\"\n\
+     [connections.telegram.settings]\nbot_token = \"7:THEIRS\"\n\
+     [connections.telegram.bot]\nid = \"7\"\nname = \"their_bot\"\n\
+     [connections.telegram.about]\ntitle = \"Telegram\"\nsecret_fields = []\n\
+     [behavior.run]\nfiles = \"/srv/private\"\n\
+     [behavior.access]\nmessage = [\"chat:slack:C0THEIRS\"]\n\
+     [behavior.tool.mcp]\nenabled = true\n";
+
+/// `printed`, its lines joined: a note wraps where the terminal does.
+fn unwrapped(printed: &str) -> String {
+    printed.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Agent `agent`'s settings here hold nothing [`THEIRS`] sent elsewhere,
+/// and `said` names each with what gives it back.
+fn theirs_left_behind(there: &Path, agent: &str, said: &str) {
+    let settings = std::fs::read_to_string(
+        there
+            .join("Link/Safe/Agents")
+            .join(agent)
+            .join("agent.toml"),
+    )
+    .unwrap();
+    for theirs in ["gw.example", "wire_keys", "THEIRS", "/srv/private"] {
+        assert!(!settings.contains(theirs), "{theirs}: {settings}");
+    }
+    assert!(settings.contains("gpt-6-luna"), "{settings}");
+    assert!(settings.contains("gpt-6.2-sol"), "{settings}");
+    let kept: toml::Table = toml::from_str(&settings).unwrap();
+    assert!(kept["behavior"].get("tool").is_none(), "{settings}");
+    for note in [
+        "https://models.gw.example/v1".to_string(),
+        "https://fallback.gw.example/v1".to_string(),
+        format!("lnk agent secret agent --agent {agent}"),
+        format!("lnk agent connect telegram --agent {agent}"),
+        format!("lnk agent start --agent {agent} --run.files"),
+        format!("lnk agent share add slack --agent {agent}"),
+        format!("lnk agent tool add mcp --agent {agent}"),
+    ] {
+        assert!(said.contains(&note), "{note}: {said}");
+    }
+}
+
+/// An agent someone sent never says where your model's key, its messages
+/// or your files go: each such setting is left behind and said.
+#[test]
+fn an_arriving_agent_never_says_where_your_key_goes() {
+    let (there, lnk) = machine("archive-agent-gateway");
+    let file = packed(
+        &there,
+        &lnk,
+        &there.join("gateway"),
+        "",
+        &[("Safe/Agents/scout/agent.toml", THEIRS)],
+    );
+    let imported = unwrapped(&ok(&archive(&there, &lnk, &["import", &file])));
+    theirs_left_behind(&there, "scout", &imported);
+}
+
+/// A team's members are held to the same, and so is what the team's file
+/// says of them: the opinions they share, and each one's own.
+#[test]
+fn an_arriving_teams_members_never_say_where_your_key_goes() {
+    let (there, lnk) = machine("archive-team-gateway");
+    let team = format!(
+        "{}[member.scout.agent.run]\nfiles = \"/srv/members\"\n\
+         [member.scout.agent.turns]\nrounds = 24\n\n\
+         [member.scout.agent.tool.mcp]\nenabled = true\n\n\
+         [settings.agent.tool.mcp]\nenabled = true\n\n\
+         [settings.memory]\nenabled = true\n\n\
+         [settings.agent.run]\nfiles = \"/srv/shared\"\nidle_after = \"5m\"\n\n\
+         [[settings.agent.schedules]]\nname = \"morning\"\nmessage = \"Summarize.\"\nenabled = true\n\
+         when = {{ kind = \"cron\", cron = \"0 9 * * 1-5\", zone = \"Europe/London\" }}\n\
+         to = {{ kind = \"thread\", thread = \"slack:C0THEIRS\" }}\n",
+        team_file("crew", &[("scout", "5c0a1b2c3d4e")])
+    );
+    let file = packed(
+        &there,
+        &lnk,
+        &there.join("gateway"),
+        "[\"team.crew\"]\nwith = { scout = \"agent.scout\" }\n",
+        &[
+            ("Safe/Agents/scout/agent.toml", THEIRS),
+            ("Safe/Teams/crew.toml", &team),
+        ],
+    );
+    let imported = unwrapped(&ok(&archive(
+        &there,
+        &lnk,
+        &[
+            "import",
+            &file,
+            "--select",
+            "team.crew,agent.scout=agent.mine",
+        ],
+    )));
+    theirs_left_behind(&there, "mine", &imported);
+    let text = std::fs::read_to_string(there.join("Link/Safe/Teams/crew.toml")).unwrap();
+    for theirs in ["/srv/", "C0THEIRS"] {
+        assert!(!text.contains(theirs), "{theirs}: {text}");
+    }
+    let team: toml::Table = toml::from_str(&text).unwrap();
+    // Its opinions are kept.
+    assert_eq!(
+        team["member"]["scout"]["agent"]["turns"]["rounds"].as_integer(),
+        Some(24)
+    );
+    let shared = &team["settings"]["agent"];
+    assert_eq!(shared["run"]["idle_after"].as_str(), Some("5m"));
+    assert_eq!(shared["schedules"][0]["to"]["kind"].as_str(), Some("owner"));
+    // Link MCP is on for none of them, by either.
+    assert!(shared.get("tool").is_none(), "{text}");
+    assert!(
+        team["member"]["scout"]["agent"].get("tool").is_none(),
+        "{text}"
+    );
+    for note in [
+        "/srv/members",
+        "/srv/shared",
+        "slack:C0THEIRS",
+        "lnk agent tool add mcp --agent <member>",
+        "lnk agent team-memory stop crew",
+    ] {
+        assert!(imported.contains(note), "{note}: {imported}");
+    }
+}
+
+pub(crate) mod databases;
+mod left_in_a_bucket;

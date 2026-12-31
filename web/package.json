@@ -10,18 +10,18 @@
   ],
   "packageManager": "npm@10.9.4",
   "scripts": {
-    "dev": "turbo run dev",
-    "lint": "turbo run lint",
-    "test": "turbo run test",
-    "build": "turbo run build"
+    "dev": "TURBO_TELEMETRY_DISABLED=1 turbo run dev",
+    "lint": "TURBO_TELEMETRY_DISABLED=1 turbo run lint",
+    "test": "TURBO_TELEMETRY_DISABLED=1 turbo run test",
+    "build": "TURBO_TELEMETRY_DISABLED=1 turbo run build"
   },
   "engines": {
-    "node": ">=20.9"
+    "node": "^20.19.0 || ^22.13.0 || >=24.0.0"
   },
   "devDependencies": {
-    "turbo": "2.11.13"
+    "turbo": "2.11.15"
   },
   "overrides": {
-    "postcss-selector-parser": "7.1.6"
+    "postcss-selector-parser": "7.1.8"
   }
 }

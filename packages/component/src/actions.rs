@@ -184,6 +184,18 @@ pub fn read_module(
     declared::view(&text, &said)
 }
 
+/// What the module in `directory` declares that access is given over, with
+/// the actions of each contract it implements.
+pub fn access(directory: &std::path::Path) -> anyhow::Result<link_actions::ModuleAccess> {
+    let path = directory.join("actions.toml");
+    let text =
+        std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    let implements = link_actions::read_actions(&text)?.implements;
+    let contracts = implements::contracts(directory, &implements)?;
+    let contracts: Vec<_> = contracts.into_values().collect();
+    link_actions::ModuleAccess::load(directory, &contracts)
+}
+
 /// A version 1 `actions.toml`'s actions, read through `link-actions`.
 pub fn parse(text: &str) -> anyhow::Result<Actions> {
     declared::view(text, &declared::Said::default())
@@ -386,9 +398,13 @@ impl Default for Action {
 }
 
 impl Action {
-    /// What it does, in a line: its help's first.
-    pub fn what(&self) -> &str {
-        self.help.lines().next().unwrap_or_default()
+    /// What it does, in a line: its help's first paragraph, unwrapped.
+    pub fn what(&self) -> String {
+        self.help
+            .lines()
+            .take_while(|line| !line.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 
     /// Whether it's plumbing: run by Link, never offered.
@@ -796,5 +812,21 @@ spec = "box"
                 .to_string()
                 .contains("lowercase words, joined by dashes")
         );
+    }
+}
+
+#[cfg(test)]
+mod what_tests {
+    #[test]
+    fn what_it_does_is_its_whole_first_sentence_on_one_line() {
+        let toml = "schema = 1\n[actions.\"a.b.c\"]\nrole = \"secondary\"\ndocs = \"/x#y\"\ndescription = \"\"\"\nWhat it knows: how it thinks,\nand its price\n\nMore.\n\"\"\"\n";
+        let actions = super::parse(toml).unwrap();
+        let what = actions
+            .iter()
+            .find(|(path, _)| path.ends_with('c'))
+            .unwrap()
+            .1
+            .what();
+        assert_eq!(what, "What it knows: how it thinks, and its price");
     }
 }

@@ -111,19 +111,22 @@ pub fn install_in(home: &Path, account: &str) -> anyhow::Result<PathBuf> {
             "Installing signal-cli {VERSION} (first time only)"
         ));
         let staging = dir().join(format!("{VERSION}.{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&staging);
+        link_format::aside_unless_missing(&staging, std::fs::remove_dir_all(&staging));
         std::fs::create_dir_all(&staging)?;
         let unpacked = unpack(if native { &NATIVE } else { &JAVA_BUILD }, &staging);
         let unpacked = unpacked.and_then(|()| match java {
             Some(java) => {
-                let _ = std::fs::remove_dir_all(dir().join("java"));
+                link_format::aside_unless_missing(
+                    AsRef::<std::path::Path>::as_ref(&dir().join("java")),
+                    std::fs::remove_dir_all(dir().join("java")),
+                );
                 std::fs::create_dir_all(dir().join("java"))?;
                 unpack(java, &dir().join("java"))
             }
             None => Ok(()),
         });
         if let Err(err) = unpacked {
-            let _ = std::fs::remove_dir_all(&staging);
+            link_format::aside_unless_missing(&staging, std::fs::remove_dir_all(&staging));
             return Err(err);
         }
         std::fs::rename(&staging, &release)?;
@@ -151,7 +154,7 @@ fn unpack(pinned: &Pinned, into: &std::path::Path) -> anyhow::Result<()> {
             .arg("-C")
             .arg(into),
     );
-    let _ = std::fs::remove_file(&archive);
+    link_format::aside_unless_missing(&archive, std::fs::remove_file(&archive));
     unpacked
 }
 
@@ -233,7 +236,7 @@ pub fn link_in(
         )));
     };
     if number != expected {
-        let _ = std::fs::remove_dir_all(&data);
+        link_format::aside_unless_missing(&data, std::fs::remove_dir_all(&data));
         bail!(
             "that phone's Signal is {number}, not {expected}: scan the code from the agent's \
              phone, or connect Signal again with its number"

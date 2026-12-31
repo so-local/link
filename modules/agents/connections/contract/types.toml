@@ -34,6 +34,32 @@ properties.held = { type = "boolean", description = "Whether its messages come o
 properties.hosts = { type = "array", items = { type = "string" }, description = "The hosts a harness speaking it reaches" }
 properties.disconnect_hint = { type = "string", description = "What stays the user's when the agent is disconnected, and where to remove it" }
 properties.share = { type = "boolean", description = "Whether a chat of it can be shared with the agent (share)" }
+properties.identity = "identity"
+properties.app = "app"
+
+[identity]
+type = "object"
+description = "How a cloud that holds the bot's token learns which bot it names: one HTTPS call with the token where the call says, and where its answer holds the bot's ID and name, none of it secret"
+required = ["url", "method", "id", "name"]
+additionalProperties = false
+properties.url = { type = "string", description = "The call's address, over HTTPS, {secret} where the token goes when it goes in the path" }
+properties.method = { enum = ["GET", "POST"], description = "The call's method" }
+properties.header = "rule-header"
+properties.id = { type = "string", description = "Where the answer holds the bot's ID on the connection, a JSON pointer" }
+properties.name = { type = "string", description = "Where the answer holds the bot's name, a JSON pointer" }
+properties.team = { type = "string", description = "Where the answer holds the bot's workspace, a JSON pointer, where the connection has them" }
+
+[app]
+type = "object"
+description = "The connection's own app a cloud has its owner make, its messages pushed to the cloud: the page that makes an app from a manifest the connection declares, and the secret fields the owner enters from it, kept together in one secret as a JSON object of them"
+required = ["page", "query", "fields", "manifest"]
+additionalProperties = false
+properties.page = { type = "string", description = "The page that makes an app, over HTTPS, with whatever its query always holds" }
+properties.query = { type = "string", description = "The query parameter of the page the manifest goes in, as JSON" }
+properties.fields = { type = "array", items = { type = "string" }, description = "The secret fields the owner enters from the app, in order, the first the bot's token" }
+properties.signs = { type = "string", description = "The one of the fields its platform signs each push with, which checks a push in place of a secret the cloud makes" }
+properties.unconnected = { x-link-any = true, description = "What sift is handed, with no secret, for a push at the app's address before its owner connects it: it answers the platform's check of the address alone" }
+properties.manifest = { x-link-any = true, description = "The app's manifest, {name} where the agent's name goes and {url} where the address its messages are pushed to goes, in its strings" }
 
 [rule]
 type = "object"
@@ -79,6 +105,13 @@ required = ["messages"]
 additionalProperties = false
 properties.messages = { type = "array", items = { type = "string" }, description = "The ID of each message posted" }
 
+[sent-parts]
+type = "object"
+description = "How much of a long message is in its chat while the rest is still sent"
+required = ["parts"]
+additionalProperties = false
+properties.parts = { type = "integer", minimum = 1, description = "How many of its messages are there, from the first" }
+
 [owners]
 type = "array"
 items = { type = "string" }
@@ -106,9 +139,9 @@ description = "A verdict for each push read on standard input, one a line, in or
 items = "verdict"
 
 [verdict]
-description = "What sift makes of one push: dropped, answered in the push's response and nothing woken, or taken as a message for the agent, each told apart by the one key it holds"
-oneOf = ["verdict-drop", "verdict-answer", "verdict-take"]
-x-link-markers = ["drop", "answer", "take"]
+description = "What sift makes of one push: dropped, answered in the push's response and nothing woken, taken as a message for the agent, or a chat paired or unpaired with a bot every owner shares, each told apart by the one key it holds"
+oneOf = ["verdict-drop", "verdict-answer", "verdict-take", "verdict-pair", "verdict-unpair"]
+x-link-markers = ["drop", "answer", "take", "pair", "unpair"]
 
 [verdict-drop]
 type = "object"
@@ -156,6 +189,35 @@ properties.thread = { type = "string", description = "The conversation it's in, 
 properties.chat = { type = "string", description = "Its chat, as the thread names it after the connection" }
 properties.dedupe = { type = "string", description = "The connection's ID for the push, the same on every retry" }
 properties.from = { type = "string", pattern = "^member:", description = "Who it's from in a chat the agent is shared with, member:<connection>:<user id>; left out for the owner" }
+
+[verdict-pair]
+type = "object"
+description = "A direct message asking to pair with a bot every owner shares, by the single-use code its owner was given"
+required = ["pair"]
+additionalProperties = false
+properties.pair = "pair-asked"
+
+[pair-asked]
+type = "object"
+description = "The chat that asked to pair, and the code it brought"
+required = ["chat", "code"]
+additionalProperties = false
+properties.chat = { type = "string", description = "The direct message, as the thread names it after the connection" }
+properties.code = { type = "string", description = "The single-use code the owner was given" }
+
+[verdict-unpair]
+type = "object"
+description = "A direct message ending its pairing with a bot every owner shares: asked in the chat, or the bot blocked"
+required = ["unpair"]
+additionalProperties = false
+properties.unpair = "unpair-asked"
+
+[unpair-asked]
+type = "object"
+description = "The chat whose pairing ends"
+required = ["chat"]
+additionalProperties = false
+properties.chat = { type = "string", description = "The direct message, as the thread names it after the connection" }
 
 [held]
 type = "array"

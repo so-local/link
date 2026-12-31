@@ -22,8 +22,6 @@ pub(crate) struct Record {
     pub(super) programs: Vec<PathBuf>,
     /// The engine's state for it, written.
     pub(super) state: PathBuf,
-    /// The folder its notes are in, written when it may write them.
-    pub(super) notes: Option<PathBuf>,
     /// Whether it reaches this machine's models.
     pub(super) network: bool,
     /// Its embedding model, served for it outside.
@@ -143,7 +141,10 @@ pub(super) fn current_generation(dir: &Path, stamps: Stamps) -> anyhow::Result<S
             generation: generation.clone(),
             stamps,
         };
-        let _ = link_files::write_private(&kept, &link_files::saved::print_json(&seen)?);
+        link_format::Reported::reported(
+            link_files::write_private(&kept, &link_files::saved::print_json(&seen)?),
+            "save what memory generation was seen",
+        );
     }
     Ok(generation)
 }
@@ -201,7 +202,6 @@ mod tests {
             reads: Vec::new(),
             programs: Vec::new(),
             state: "/s".into(),
-            notes: None,
             network: false,
             model: None,
             argv: Vec::new(),
@@ -234,7 +234,6 @@ mod tests {
             reads: Vec::new(),
             programs: Vec::new(),
             state: "/s".into(),
-            notes: None,
             network: false,
             model: None,
             argv: Vec::new(),

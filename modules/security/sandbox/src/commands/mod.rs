@@ -12,9 +12,11 @@ pub(crate) mod permissions;
 pub(crate) mod proxy;
 pub(crate) mod ready;
 pub(crate) mod run;
+pub(crate) mod scratch;
 pub(crate) mod spec;
 pub(crate) mod stop;
 pub(crate) mod tool;
+mod users;
 #[cfg(target_os = "linux")]
 pub(crate) mod workers;
 

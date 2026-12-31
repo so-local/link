@@ -6,6 +6,7 @@
 //! ([`crate::export`]). One runs at a time.
 
 use std::collections::HashMap;
+use std::io::{Read, Seek, Write};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -48,6 +49,8 @@ pub struct Watcher {
     /// look counted (a proxy's tokens) starts.
     last: Option<u64>,
     sender: Option<Sender>,
+    /// The harness files not read and why, each logged once.
+    skipped: std::collections::HashSet<(PathBuf, std::io::ErrorKind)>,
 }
 
 impl Watcher {
@@ -73,6 +76,7 @@ impl Watcher {
             peaks: HashMap::new(),
             last: None,
             sender: None,
+            skipped: Default::default(),
         }
     }
 
@@ -162,11 +166,18 @@ impl Watcher {
         let before = self.offsets.clone();
         for agent in &self.agents {
             let mut points = Vec::new();
-            if let Some(path) = &agent.measures {
-                points.extend(self.offsets.read(path, By::Harness));
-            }
-            if let Some(path) = &agent.times {
-                points.extend(self.offsets.read(path, By::Module));
+            for (path, by) in [(&agent.measures, By::Harness), (&agent.times, By::Module)] {
+                let Some(path) = path else { continue };
+                match self.offsets.read(path, by) {
+                    Ok(read) => points.extend(read),
+                    Err(err) => {
+                        if self.skipped.insert((path.clone(), err.kind())) {
+                            let doing =
+                                format!("reading {}, skipped until it can be", path.display());
+                            crate::problem(&doing, &err);
+                        }
+                    }
+                }
             }
             let Some(unit) = units.iter_mut().find(|u| u.unit.id == agent.id) else {
                 continue;
@@ -193,6 +204,16 @@ impl Watcher {
                 points,
             });
         }
+        let read: Vec<&std::path::Path> = self
+            .agents
+            .iter()
+            .flat_map(|agent| [&agent.measures, &agent.times])
+            .flatten()
+            .map(PathBuf::as_path)
+            .collect();
+        self.offsets.keep(&read);
+        self.skipped
+            .retain(|(path, _)| read.contains(&path.as_path()));
         if self.offsets != before
             && let Err(err) = self.offsets.save(&self.offsets_path)
         {
@@ -253,37 +274,141 @@ impl Watcher {
     }
 }
 
+/// How long a watcher told to stop may take to, a look among it.
+const ENDS_WITHIN: Duration = Duration::from_secs(10);
+
+/// How long one asking whether a watcher runs may hold its lock.
+const LOOKED_WITHIN: Duration = Duration::from_secs(1);
+
+/// The watcher's lock, which one running holds, opened: made for a
+/// watcher that `starts`, else none where no watcher ever ran.
+fn lock(starts: bool) -> anyhow::Result<Option<std::fs::File>> {
+    let path = link_files::lock_path(&settings::data_dir()?.join(view::WATCH_LOCK))?;
+    match std::fs::OpenOptions::new()
+        .create(starts)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&path)
+    {
+        Err(err) if !starts && err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        opened => Ok(Some(opened.within(format!("opening {}", path.display()))?)),
+    }
+}
+
+/// Notes in the watcher's `lock`, held, which process holds it: its number
+/// and when it started, so no other given its number is taken for it.
+fn hold(lock: &mut std::fs::File) -> anyhow::Result<()> {
+    let pid = std::process::id();
+    let started = link_service::started(pid).within("reading when this process started")?;
+    lock.set_len(0)?;
+    lock.write_all(format!("{pid} {started}").as_bytes())?;
+    Ok(())
+}
+
+/// The process the watcher's `lock` says holds it, and when it started.
+fn holder(lock: &mut std::fs::File) -> anyhow::Result<Option<(u32, u64)>> {
+    let mut said = String::new();
+    lock.rewind()?;
+    lock.read_to_string(&mut said)?;
+    let Some((pid, started)) = said.split_once(' ') else {
+        return Ok(None);
+    };
+    Ok(Some((pid.parse()?, started.parse()?)))
+}
+
+/// Ends a watcher no service runs, as one started in a terminal, and
+/// waits until it has: it would go on writing its folder.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "polls a process another program started until it ends"
+)]
+pub fn end() -> anyhow::Result<()> {
+    let Some(mut lock) = lock(false)? else {
+        return Ok(());
+    };
+    let asked = Instant::now();
+    let mut told = false;
+    while lock.try_lock().is_err() {
+        // One that just took the lock says who it is a moment later.
+        if !told
+            && let Some((pid, started)) = holder(&mut lock)?
+            && link_service::live(pid, started)?
+        {
+            let number = libc::pid_t::try_from(pid).within("a process number")?;
+            // SAFETY: a signal to one process, told by its start time too.
+            unsafe { libc::kill(number, libc::SIGTERM) };
+            told = true;
+        }
+        anyhow::ensure!(
+            asked.elapsed() < ENDS_WITHIN,
+            "a watcher still runs that this lnk didn't start: stop the one you ran with lnk \
+             measure watch, then try again"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
+}
+
+/// Takes the watcher's `lock`, unless another watcher holds it. One asking
+/// whether a watcher runs holds it for a moment too, which is waited out.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "polls a lock another program lets go of in a moment"
+)]
+fn taken(lock: &mut std::fs::File) -> anyhow::Result<bool> {
+    let asked = Instant::now();
+    while lock.try_lock().is_err() {
+        let watched = match holder(lock)? {
+            Some((pid, started)) => link_service::live(pid, started)?,
+            None => false,
+        };
+        if watched || asked.elapsed() > LOOKED_WITHIN {
+            return Ok(false);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Ok(true)
+}
+
 /// Watches until stopped, one look every `every` of the settings, read
-/// again at each look. Returns at once when another watcher runs.
+/// again at each look. Returns at once when another watcher runs. Once an
+/// upgrade replaced its program, it goes on as the new one.
 #[expect(clippy::disallowed_methods, reason = "the watch's own period")]
 pub fn watch(out: &mut Out) -> Result<Done, Failed> {
+    let program = link_core::anew::Program::here().within("finding this program")?;
     let dir = settings::data_dir()?;
     link_files::create_private_dir(&dir).within("making its folder")?;
-    let lock = link_files::lock_path(&dir.join(crate::view::WATCH_LOCK))
-        .and_then(|lock| {
-            link_files::create_private_dir(lock.parent().expect("a lock has a folder"))?;
-            Ok(std::fs::OpenOptions::new()
-                .create(true)
-                .truncate(false)
-                .write(true)
-                .open(lock)?)
-        })
-        .within("opening the watcher's lock")?;
-    if lock.try_lock().is_err() {
+    let mut lock = lock(true)?.within("the watcher's lock was just made")?;
+    if !taken(&mut lock)? {
         out.block(Note(sentence!("Another watcher runs here already.")));
         return Ok(Done::shown());
     }
+    hold(&mut lock).within("noting which process the watcher is")?;
     link_format::daemon::logs();
     let mut watcher = Watcher::new(dir);
     let mut settings = settings::load()?;
+    // What was wrong with them at the last look, logged once.
+    let mut wrong = None;
     loop {
         let started = Instant::now();
         match settings::load() {
-            Ok(now) => settings = now,
-            Err(err) => crate::problem("reading your settings, which are kept as they were", &err),
+            Ok(now) => (settings, wrong) = (now, None),
+            Err(err) => {
+                let now = Some(format!("{err:#}"));
+                if wrong != now {
+                    crate::problem("reading your settings, which are kept as they were", &err);
+                }
+                wrong = now;
+            }
         }
         if let Err(err) = watcher.tick(&settings) {
             crate::problem("taking a look", &err);
+        }
+        match program.replaced() {
+            Ok(false) => {}
+            Ok(true) => crate::problem("going on as its new program", &program.start()),
+            Err(err) => crate::problem("looking whether an upgrade replaced it", &err),
         }
         std::thread::sleep(settings.every.saturating_sub(started.elapsed()));
     }
@@ -356,6 +481,130 @@ mod tests {
                 .any(|p| p.measure.name.starts_with("link.tokens."));
             assert_eq!(sent_tokens, !metered);
         }
+    }
+
+    /// A turn's cost, as a harness appends it.
+    fn turn(cost: f64) -> serde_json::Value {
+        otlp(
+            &[Report {
+                unit: Unit::default(),
+                points: vec![Point::new("link.cost.sum", cost, 1)],
+            }],
+            "test",
+        )
+    }
+
+    /// An agent named `id`, its home in `dir`, and its harness's file.
+    fn at_home(dir: &std::path::Path, id: &str) -> (Agent, PathBuf) {
+        let file = link_files::state::path(&dir.join(id), link_files::state::Area::Measures);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let agent = Agent {
+            id: id.into(),
+            name: id.into(),
+            measures: Some(file.clone()),
+            ..Agent::default()
+        };
+        (agent, file)
+    }
+
+    /// Each agent's cost, as one look takes it.
+    fn costs(watcher: &mut Watcher) -> Vec<f64> {
+        let unit = |agent: &Agent| Measured {
+            unit: Unit {
+                id: agent.id.clone(),
+                kind: "agent".into(),
+                ..Unit::default()
+            },
+            ..Measured::default()
+        };
+        let mut units: Vec<Measured> = watcher.agents.iter().map(unit).collect();
+        watcher.harnesses(&mut units);
+        let cost = |unit: &Measured| unit.values.get("link.cost.sum").copied();
+        units.iter().map(|u| cost(u).unwrap_or_default()).collect()
+    }
+
+    /// A harness that keeps its file's lock holds up only itself: the
+    /// others are read, and its own lines once it lets go.
+    #[test]
+    fn a_harness_holding_its_lock_holds_up_no_other() {
+        let dir = link_test_kit::TempDir::new("measure-held");
+        let (held, held_file) = at_home(&dir, "held");
+        let (other, other_file) = at_home(&dir, "other");
+        append(&held_file, &turn(1.0)).unwrap();
+        append(&other_file, &turn(2.0)).unwrap();
+        let holder = std::fs::File::open(&held_file).unwrap();
+        holder.lock().unwrap();
+        let mut watcher = Watcher::new(dir.join("store"));
+        link_files::create_private_dir(&dir.join("store")).unwrap();
+        watcher.agents = vec![held, other];
+        let (send, looked) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let first = costs(&mut watcher);
+            send.send((first, watcher)).unwrap();
+        });
+        let (first, mut watcher) = looked
+            .recv_timeout(link_test_kit::wait::scaled(Duration::from_secs(5)))
+            .expect("a look that waits for no harness");
+        assert_eq!(first, [0.0, 2.0]);
+        // Logged once, not at every look.
+        assert_eq!(watcher.skipped.len(), 1);
+        assert_eq!(costs(&mut watcher), [0.0, 0.0]);
+        assert_eq!(watcher.skipped.len(), 1);
+        drop(holder);
+        assert_eq!(costs(&mut watcher), [1.0, 0.0]);
+    }
+
+    /// A harness writes its home, so any folder of it may be a link to
+    /// another's or to yours: nothing there is read, and nothing emptied.
+    #[test]
+    fn a_harnesses_folder_swapped_for_a_link_reaches_no_other_file() {
+        let dir = link_test_kit::TempDir::new("measure-swapped");
+        let (_, theirs) = at_home(&dir, "theirs");
+        append(&theirs, &turn(9.0)).unwrap();
+        let before = std::fs::read(&theirs).unwrap();
+        let mut watcher = Watcher::new(dir.join("store"));
+        link_files::create_private_dir(&dir.join("store")).unwrap();
+        // Each folder between its home and the file.
+        for (n, up) in ["measures", "data", ".lnk"].iter().enumerate() {
+            let (agent, file) = at_home(&dir, &format!("liar{n}"));
+            let folder = file.ancestors().find(|p| p.ends_with(up)).unwrap();
+            let target = theirs.ancestors().find(|p| p.ends_with(up)).unwrap();
+            std::fs::remove_dir_all(folder).unwrap();
+            std::os::unix::fs::symlink(target, folder).unwrap();
+            watcher.agents.push(agent);
+        }
+        // Looked at while the file has its one name, so only the links on
+        // the way to it are what's refused.
+        assert_eq!(costs(&mut watcher), [0.0; 3]);
+        assert_eq!(std::fs::read(&theirs).unwrap(), before);
+        assert_eq!(watcher.skipped.len(), 3);
+        // And a second name of the file itself.
+        let (agent, file) = at_home(&dir, "linked");
+        std::fs::hard_link(&theirs, &file).unwrap();
+        watcher.agents.push(agent);
+        assert_eq!(costs(&mut watcher), [0.0; 4]);
+        assert_eq!(std::fs::read(&theirs).unwrap(), before);
+        assert_eq!(watcher.skipped.len(), 4);
+    }
+
+    /// Where a file was read is forgotten with the agent it was of.
+    #[test]
+    fn a_gone_agents_place_is_forgotten() {
+        let dir = link_test_kit::TempDir::new("measure-gone");
+        let (agent, file) = at_home(&dir, "brief");
+        append(&file, &turn(1.0)).unwrap();
+        let mut watcher = Watcher::new(dir.join("store"));
+        link_files::create_private_dir(&dir.join("store")).unwrap();
+        watcher.agents = vec![agent];
+        assert_eq!(costs(&mut watcher), [1.0]);
+        // Not listed, its file there still: where it was read is kept.
+        watcher.agents.clear();
+        costs(&mut watcher);
+        assert_eq!(watcher.offsets.0.len(), 1);
+        std::fs::remove_dir_all(dir.join("brief")).unwrap();
+        costs(&mut watcher);
+        assert!(watcher.offsets.0.is_empty());
+        assert_eq!(Offsets::load(&watcher.offsets_path), watcher.offsets);
     }
 
     /// What the harness module timed of an agent's starts and stops goes

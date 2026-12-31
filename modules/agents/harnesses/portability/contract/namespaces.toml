@@ -45,12 +45,6 @@ targets = [{ kind = "schedule", native = "task" }]
 [task.send]
 targets = [{ kind = "schedule", native = "message" }]
 
-[task.plan]
-targets = [{ kind = "context", native = "task_held" }]
-
-[task.reconcile]
-targets = [{ kind = "context", native = "task_revalidate" }]
-
 # Schedules, as CronCreate, CronDelete and CronList: the scheduler's
 # schedule-only calls, never its whole view of subagents and messages,
 # which `task` keeps.
@@ -110,8 +104,3 @@ otherwise = [{ kind = "schedule", native = "send" }]
 [question.create]
 targets = [{ kind = "context", native = "question_create" }]
 
-[question.read]
-targets = [{ kind = "context", native = "question_read" }]
-
-[question.stop]
-targets = [{ kind = "context", native = "question_cancel" }]

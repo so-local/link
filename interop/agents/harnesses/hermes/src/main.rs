@@ -14,7 +14,9 @@
 use link_hermes::cli::Command as Given;
 use std::{io::Read, path::PathBuf, process::Command};
 
-use link_format::{Done, Exit, Note, Out, Path, Report, WithinExt, cmd, sentence};
+use link_format::{Done, Note, Out, Path, Report, WithinExt, cmd, sentence};
+use link_harness_contract::harness::home_files::Kept;
+use link_harness_contract::harness::set_aside;
 use link_harness_contract::harness::traces::{self, Kind, Trace};
 use link_harness_contract::harness::{self, Launch, Settings};
 
@@ -23,9 +25,11 @@ mod features;
 mod gateway;
 mod identity;
 mod installing;
+mod logins;
 mod native;
 mod schedules;
 mod state;
+mod telemetry;
 mod workarounds;
 use configuring::configure;
 use installing::{bin, configured, hermes, hermes_home, install, not_installed, uninstall};
@@ -37,6 +41,10 @@ use installing::{bin, configured, hermes, hermes_home, install, not_installed, u
 // (`git show <commit>:scripts/install.sh | sha256sum`).
 include!(concat!(env!("OUT_DIR"), "/external-pins.rs"));
 const VERSION: &str = HERMES_VERSION;
+
+/// The commands Hermes's ACP offers that control it, besides those Link has an
+/// action for (`_COMMANDS` in its `acp_adapter/commands.py`).
+const CONTROLS: &[&str] = &["help", "compress", "version"];
 const COMMIT: &str = HERMES_COMMIT;
 
 /// Hermes's installer (what `hermes-agent.nousresearch.com/install.sh`
@@ -64,10 +72,20 @@ fn main() -> std::process::ExitCode {
         harness::identity::memory::saved,
         link_harness_hub::SAVED[0],
         link_harness_hub::SAVED[1],
+        link_harness_hub::SAVED[2],
         state::saved_imports,
     ]);
     link_core::describe_component!();
     link_settings::output::run(try_main)
+}
+
+/// `conversations list`, `conversations create` and `conversation`: the
+/// chats its hub keeps.
+fn chats(out: &mut Out, asked: link_harness_hub::Asked<'_>) -> Result<Done, Report> {
+    let chats = link_harness_hub::Chats::here("hermes", hermes_home().join("link-threads.json"))
+        .within("reading its chats")?;
+    chats.print(out, asked)?;
+    Ok(Done::shown())
 }
 
 /// `value` as one line of JSON on stdout: what `lnk-agent` reads.
@@ -93,12 +111,19 @@ fn dispatch(out: &mut Out, command: Given) -> Result<Done, Report> {
         // (`Model.base_url`), so the proxy can hold the key.
         Given::HermesContract(_) => {
             let mut contract = harness::Contract::new(true);
+            // Its `config.yaml` may keep the model's key, which Link names
+            // as it brings an install in.
+            contract.stored = true;
+            contract.set_aside = SET_ASIDE.clone();
             contract.features = Some(features::honors());
+            // Its images; the hub fits the rest to what it reads.
+            contract.parts = true;
             // What its hub's agent state gives and takes, which `lnk agent
             // harness set` carries; its own memory files (MEMORY.md and USER.md)
             // among them, exported into Link's folder at a switch away.
             contract.state = state::kinds();
             contract.offline_state = true;
+            contract.conversation_history = true;
             contract.session_content = state::content();
             contract.native_memory = true;
             // Who the agent is, written into SOUL.md and read back out.
@@ -115,9 +140,17 @@ fn dispatch(out: &mut Out, command: Given) -> Result<Done, Report> {
             // It runs a home outside Link too, as its own install.
             contract.native = Some(traces::Native {
                 leave: native::LEAVE.iter().map(|l| l.to_string()).collect(),
+                reserved: native::RESERVED.iter().map(|r| r.to_string()).collect(),
             });
+            contract.logins = true;
+            contract.identities = native::IDENTITIES.to_vec();
             answer(out, &contract)
         }
+        // The providers it could reach with a login it keeps itself.
+        Given::HermesLogins(given) => answer(
+            out,
+            &logins::logins(&PathBuf::from(given.home).join(".hermes"))?,
+        ),
         Given::HermesInstall(_) => install(out),
         Given::HermesNative(given) => native::native(
             out,
@@ -137,6 +170,9 @@ fn dispatch(out: &mut Out, command: Given) -> Result<Done, Report> {
                 "hermes",
                 &settings,
             )?;
+            if settings.leaving {
+                configuring::set_aside_unread(&link_files::home_dir())?;
+            }
             identity::configure(&link_files::home_dir(), &settings)?;
             if let Some(notes) = &settings.remembered {
                 let from = identity::remember(&link_files::home_dir(), notes)?;
@@ -149,7 +185,7 @@ fn dispatch(out: &mut Out, command: Given) -> Result<Done, Report> {
             }
             // Nothing changed since the last one: Hermes is as it left it.
             let configured = configured();
-            let read = configuring::read_by_configure(&input)?;
+            let read = configuring::told(&settings)?;
             let unchanged = configured.unchanged(&read);
             configuring::configure_environment(&settings)?;
             if unchanged {
@@ -181,9 +217,15 @@ fn dispatch(out: &mut Out, command: Given) -> Result<Done, Report> {
             answer(out, &written(&home))
         }
         Given::HermesTraces(_) => answer(out, TRACES),
+        // The key its settings keep in an install's home.
+        Given::HermesSecrets(given) => {
+            let said = native::stored(&PathBuf::from(given.home))?;
+            out.data(said.as_bytes());
+            Ok(Done::shown())
+        }
         // `state schedules`: its own scheduled jobs, and their revision.
         Given::StateSchedules(given) => {
-            let schedules = schedules::export_root(&PathBuf::from(given.root))?;
+            let schedules = schedules::export_or_named(&PathBuf::from(given.root));
             answer(out, &schedules)
         }
         Given::StateClearSchedules(given) => {
@@ -210,6 +252,17 @@ fn dispatch(out: &mut Out, command: Given) -> Result<Done, Report> {
                 state,
             )?;
             answer(out, &state)
+        }
+        Given::HermesConversation(given) => {
+            let asked = link_harness_hub::Asked::Conversation {
+                thread: &given.thread,
+                json: out.is_json(),
+            };
+            chats(out, asked)
+        }
+        Given::ConversationsList(_) => chats(out, link_harness_hub::Asked::List),
+        Given::ConversationsCreate(given) => {
+            chats(out, link_harness_hub::Asked::Create(given.title.as_deref()))
         }
         Given::StateShow(_) => answer(out, &state()),
         Given::HermesServe(_) => {
@@ -238,10 +291,11 @@ fn dispatch(out: &mut Out, command: Given) -> Result<Done, Report> {
             let needs = harness::Needs {
                 needs: vec![harness::Need::runs(
                     &installing::programs_root(),
-                    "it runs the Python it installed in its home, and the commands its tools run",
+                    "Hermes runs its own programs, and the commands your agent asks for",
                 )],
                 // Its installer fetches uv, then runs it.
                 install_runs_downloads: true,
+                libraries: crate::workarounds::CONFIG.libraries.clone(),
                 ..Default::default()
             };
             answer(out, &needs)
@@ -251,15 +305,29 @@ fn dispatch(out: &mut Out, command: Given) -> Result<Done, Report> {
     }
 }
 
-/// Its localhost ports: its endpoint's.
-fn ports() -> Vec<u16> {
-    vec![port()]
+/// The port its gateway listens on for its ACP: the one after its
+/// endpoint's, as a Mac's sandbox lets it listen only on a port it serves.
+fn gateway_port() -> u16 {
+    port() + 1
 }
 
-/// Of its ports, those served outside its sandbox: its endpoint, where
-/// Link's bridge reaches it.
-fn served() -> Vec<u16> {
-    vec![port()]
+/// Its localhost ports: its endpoint's and its gateway's.
+fn ports() -> Vec<u16> {
+    vec![port(), gateway_port()]
+}
+
+/// Of its [`ports`], those served on this machine's loopback, on macOS
+/// (`macos`) or not: its endpoint, where Link's bridge reaches it. On Linux
+/// that's all: the gateway listens in the sandbox's own network. On a Mac
+/// there's none, and a sandboxed program listens only on the ports it
+/// serves, so its gateway's is served too: with no ticket, which Hermes
+/// gives on a socket only this user opens, it says its state and model,
+/// never a conversation, and does nothing.
+fn served(macos: bool) -> Vec<u16> {
+    match macos {
+        true => vec![port(), gateway_port()],
+        false => vec![port()],
+    }
 }
 
 /// What of `~/.hermes` is the agent (its config, memories, sessions,
@@ -306,21 +374,34 @@ const HOSTS: &[&str] = &[
     // Node, which builds its terminal and web apps.
     "nodejs.org",
     "unofficial-builds.nodejs.org",
+    // Its ffmpeg on a Mac; on Linux that comes from GitHub.
+    "ffmpeg.martin-riedl.de",
 ];
 
 /// The settings version that wrote the install whose home is `home`
 /// (`_config_version` in its `config.yaml`), whatever it is: Link
 /// migrates any Hermes's settings.
 fn written(home: &std::path::Path) -> traces::Written {
-    let text = std::fs::read_to_string(home.join("config.yaml")).unwrap_or_default();
+    let text = harness::home_files::version_text(&home.join("config.yaml")).unwrap_or_default();
     let config: serde_norway::Value = serde_norway::from_str(&text).unwrap_or_default();
     let version = match config.get("_config_version") {
         Some(serde_norway::Value::Number(n)) => Some(n.to_string()),
         Some(serde_norway::Value::String(s)) => Some(s.clone()),
         _ => None,
     };
-    traces::Written { version }
+    traces::Written {
+        version,
+        left: Vec::new(),
+        // Settings that can't be read keep no profile from its gateway.
+        alone: native::standalone(&config),
+    }
 }
+
+/// What stays in its home as its agent leaves Link's sandbox
+/// (`set_aside.toml`): the rest goes aside.
+static SET_ASIDE: std::sync::LazyLock<set_aside::Declared> = std::sync::LazyLock::new(|| {
+    set_aside::Declared::read(include_str!("set_aside.toml")).expect("the adapter's set_aside.toml")
+});
 
 /// Where Hermes writes when it isn't boxed: its folder, with its settings,
 /// secrets and its own login, its launcher, its own gateway service. Not
@@ -332,8 +413,25 @@ const TRACES: &[Trace] = &[
     Trace::new(Kind::Config, "~/.hermes/config.yaml"),
     Trace::new(Kind::Secrets, "~/.hermes/.env"),
     Trace::new(Kind::Login, "~/.hermes/auth.json"),
+    // Written for as long as its gateway runs.
+    Trace::new(Kind::Log, "~/.hermes/logs"),
     Trace::new(Kind::Profile, "~/.hermes/profiles/{agent}"),
+    // Its gateway's lock and state, of the gateway running now.
+    Trace::new(Kind::Lock, "~/.hermes/gateway.lock"),
+    Trace::new(Kind::Lock, "~/.hermes/gateway_state.json"),
+    // Its heartbeats and what it's doing now, rewritten while it runs: a
+    // copy of them is stale at once, and stops the move that checks it.
+    Trace::new(Kind::Lock, "~/.hermes/state"),
+    Trace::new(Kind::Lock, "~/.hermes/runtime"),
+    Trace::new(Kind::Lock, "~/.hermes/channel_directory.json"),
     Trace::new(Kind::Program, "~/.local/bin/hermes"),
+    // What the launcher runs, for every profile: its code, the tools and
+    // environments its package manager keeps, and that manager.
+    Trace::new(Kind::Package, "~/.hermes/hermes-agent"),
+    Trace::new(Kind::Package, "~/.hermes/tools"),
+    Trace::new(Kind::Package, "~/.hermes/installs"),
+    Trace::new(Kind::Package, "~/.hermes/bin"),
+    Trace::new(Kind::Package, "~/.hermes/pm-runtime"),
     Trace::new(
         Kind::Service,
         "~/Library/LaunchAgents/ai.hermes.gateway.plist",
@@ -341,6 +439,15 @@ const TRACES: &[Trace] = &[
     Trace::new(
         Kind::Service,
         "~/.config/systemd/user/hermes-gateway.service",
+    ),
+    // Each profile's own.
+    Trace::new(
+        Kind::Service,
+        "~/Library/LaunchAgents/ai.hermes.gateway-{agent}.plist",
+    ),
+    Trace::new(
+        Kind::Service,
+        "~/.config/systemd/user/hermes-gateway-{agent}.service",
     ),
 ];
 
@@ -371,7 +478,7 @@ fn launch() -> Result<Launch, Report> {
         write: vec![],
         read: vec![],
         ports: ports(),
-        serve: Some(served()),
+        serve: Some(served(cfg!(target_os = "macos"))),
         services: vec!["ai.hermes.gateway".into(), "hermes-gateway.service".into()],
         // The 180 s every harness had before an adapter could say.
         wait_secs: Some(180),
@@ -387,13 +494,8 @@ fn installed() -> PathBuf {
 /// The endpoint: the hub on its port until stopped, `hermes-acp` behind
 /// it in the agent's files.
 fn serve() -> Result<Done, Report> {
-    let files = std::env::var("LNK_FILES").map_err(|_| {
-        Report::error(sentence!("The variable LNK_FILES isn't set."))
-            .why(sentence!("The program lnk agent start runs this command."))
-            .next(cmd!("lnk agent start"), "start the agent")
-            .exit(Exit::Usage)
-    })?;
-    let key = harness::read_env_file(&configuring::link_env(), configuring::ENDPOINT_KEY)
+    let files = harness::guarding::served_files()?;
+    let key = harness::read_env_file(&configuring::link_env(), configuring::ENDPOINT_KEY)?
         .filter(|k| !k.is_empty());
     let payload = workarounds::payload(&installing::programs_root())?;
     let gateway = std::sync::Arc::new(gateway::Gateway::new(
@@ -435,11 +537,22 @@ fn serve() -> Result<Done, Report> {
             programs: installing::programs_root(),
             cwd: files,
         })),
-        // Not yet shown to take MCP servers over ACP: Link's tools are in
-        // its `config.yaml`.
-        tools: link_harness_hub::Tools::default(),
+        // In its `config.yaml`, one set for all its chats.
+        tools: link_harness_hub::Tools::kept(&configuring::served_tools(&hermes_home()))?.shared(),
     })
+    .with_gone(r#""details":"not_found""#)
     .with_continuity(&link_files::home_dir())?
+    .with_controls(CONTROLS)
+    .with_gateway(
+        {
+            let gateway = gateway.clone();
+            move || gateway.running()
+        },
+        {
+            let gateway = gateway.clone();
+            move || gateway.opened()
+        },
+    )
     .serve(port());
     let stopped = gateway.stop();
     served?;
@@ -450,6 +563,37 @@ fn serve() -> Result<Done, Report> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What the agent made in its home goes with it, and what Hermes would run
+    /// there by itself, or sign in with, doesn't.
+    #[test]
+    fn what_the_agent_made_is_its_data() {
+        let home = link_test_kit::TempDir::new("hermes-made");
+        let write = |path: &&str| {
+            let path = home.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "made").unwrap();
+        };
+        [
+            ".hermes/workspace/project/x.rs",
+            ".hermes/memory_store.db",
+            ".hermes/images/photo.png",
+            ".hermes/kanban/workspaces/task/notes.md",
+        ]
+        .iter()
+        .for_each(write);
+        let left = [
+            ".hermes/auth.json",
+            ".hermes/kanban.db",
+            ".hermes/plugins",
+            ".hermes/scripts",
+            ".hermes/workspace/.git",
+        ];
+        left.iter().for_each(write);
+        let found = SET_ASIDE.undeclared(&home, &[]).unwrap();
+        let found: Vec<_> = found.iter().map(|f| f.path.to_str().unwrap()).collect();
+        assert_eq!(found, left);
+    }
 
     #[test]
     fn an_unadvertised_native_connection_is_refused_by_the_real_handler() {
@@ -473,8 +617,24 @@ mod tests {
             let (mut out, captured) = Out::capture(false, &argv);
             let report =
                 dispatch(&mut out, parsed.command).expect_err("unsupported native link succeeded");
-            assert_eq!(report.exit, Exit::Usage);
+            assert_eq!(report.exit, link_format::Exit::Usage);
             assert!(captured.stdout().is_empty());
+        }
+    }
+
+    /// The code a copy leaves behind is what every profile's launcher runs,
+    /// so cleaning an install knows it by these.
+    #[test]
+    fn the_code_of_an_install_is_traced() {
+        for code in ["/hermes-agent", "/tools", "/installs", "/bin"] {
+            let at = format!("~/.hermes{code}");
+            assert!(state().exclude.contains(&at), "{at}");
+            assert!(
+                TRACES
+                    .iter()
+                    .any(|t| t.kind == Kind::Package && t.path == at),
+                "{at}"
+            );
         }
     }
 
@@ -499,9 +659,10 @@ _config_version: {version}
     }
 
     #[test]
-    fn only_its_api_is_served() {
-        assert_eq!(ports(), [port()]);
-        assert_eq!(served(), [port()]);
+    fn on_a_mac_its_gateway_s_port_is_served_too() {
+        assert_eq!(ports(), [port(), gateway_port()]);
+        assert_eq!(served(true), [port(), gateway_port()]);
+        assert_eq!(served(false), [port()]);
     }
 }
 
@@ -510,3 +671,27 @@ mod pin_tests;
 
 #[cfg(test)]
 link_test_kit::program!(unit);
+
+#[cfg(test)]
+mod trace_tests {
+    use super::*;
+
+    #[test]
+    fn what_its_gateway_rewrites_while_it_runs_is_left_out_of_a_copy() {
+        for rewritten in [
+            ".hermes/state/gateway.heartbeat",
+            ".hermes/runtime/active_sessions.json",
+            ".hermes/gateway_state.json",
+            ".hermes/channel_directory.json",
+        ] {
+            let home = std::path::Path::new("/home/me");
+            assert!(
+                TRACES
+                    .iter()
+                    .filter(|t| t.kind == Kind::Lock)
+                    .any(|t| home.join(rewritten).starts_with(t.at(home, "501"))),
+                "{rewritten}"
+            );
+        }
+    }
+}

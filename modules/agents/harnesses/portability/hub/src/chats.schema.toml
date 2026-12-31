@@ -1,0 +1,10 @@
+schema = 1
+# A chat made on a harness before its first message, kept by the harness
+# hub in the agent's conversation data.
+kind = "harness hub chats"
+current = 1
+
+[[files]]
+location = "lnk.agent-data"
+path = "*/conversations/.created/*.json"
+encoding = "json"

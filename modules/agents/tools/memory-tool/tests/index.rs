@@ -4,18 +4,18 @@
 
 use std::path::Path;
 
-use link_memory_tool::{Filter, Index, Kind, Refreshed, parse_since};
+use link_memory_tool::{Filter, Index, Kind, Refreshed, parse_time};
 use link_test_kit::TempDir;
 
 /// A largest file a test's spec chooses, small enough to write past.
 const SMALL: u64 = 1 << 20;
 
 /// A fresh folder for test `name`.
-fn folder(name: &str) -> TempDir {
+pub(super) fn folder(name: &str) -> TempDir {
     TempDir::new(&format!("index-{name}"))
 }
 
-fn write(root: &Path, path: &str, text: &str) {
+pub(super) fn write(root: &Path, path: &str, text: &str) {
     let path = root.join(path);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, text).unwrap();
@@ -23,7 +23,7 @@ fn write(root: &Path, path: &str, text: &str) {
 
 /// A folder with notes you dropped in and a conversation, laid out as
 /// Link's harness writes it: its events, and its markdown copy.
-fn memory(name: &str) -> TempDir {
+pub(super) fn memory(name: &str) -> TempDir {
     let root = folder(name);
     write(
         &root,
@@ -184,6 +184,7 @@ fn read_and_list_give_what_is_indexed() {
             kind,
             under: under.map(str::to_string),
             since: None,
+            until: None,
         };
         let listing = index.list(&filter, limit).unwrap();
         assert!(listing.removed.is_none());
@@ -284,6 +285,7 @@ fn a_skill_is_memory_only_in_memory() {
             kind: None,
             under: Some(under.into()),
             since: None,
+            until: None,
         };
         let listing = index.list(&filter, 50).unwrap();
         listing.documents.into_iter().map(|d| d.title).collect()
@@ -444,7 +446,7 @@ fn a_link_swapped_in_meanwhile_is_never_followed() {
 
 /// Sets `path`'s modification time, as a copy that keeps it would.
 fn touch(root: &Path, path: &str, date: &str) {
-    let secs = parse_since(date).unwrap() as u64;
+    let secs = parse_time(date).unwrap() as u64;
     let file = std::fs::File::options()
         .write(true)
         .open(root.join(path))
@@ -456,7 +458,7 @@ fn touch(root: &Path, path: &str, date: &str) {
 /// A filter of what changed after `date`.
 fn since(date: &str) -> Filter {
     Filter {
-        since: Some(parse_since(date).unwrap()),
+        since: Some(parse_time(date).unwrap()),
         ..Filter::default()
     }
 }
@@ -518,11 +520,31 @@ fn search_and_list_take_a_folder_and_a_time() {
         3
     );
     assert_eq!(index.list(&since("2026-01-01"), 50).unwrap().total, 1);
+    // Changed before a time, and within a span: only what's older, and
+    // only what's in it; each result says when it changed.
+    let until = |date: &str| Filter {
+        until: Some(parse_time(date).unwrap()),
+        ..Filter::default()
+    };
+    assert_eq!(
+        paths(index.search("tomatoes", until("2026-01-01"), 10).unwrap()).len(),
+        2
+    );
+    let may = Filter {
+        until: Some(parse_time("2026-05-10").unwrap()),
+        ..since("2026-04-26")
+    };
+    let found = index.search("tomatoes", may.clone(), 10).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].modified, parse_time("2026-05-03").unwrap());
+    assert_eq!(index.list(&may, 50).unwrap().total, 1);
+    assert_eq!(index.list(&until("2020-01-01"), 50).unwrap().total, 0);
     // Both, and a kind: what all three let through.
     let all = Filter {
         kind: Some(Kind::Conversation),
         under: Some("chats".into()),
-        since: Some(parse_since("2019-12-31").unwrap()),
+        since: Some(parse_time("2019-12-31").unwrap()),
+        until: None,
     };
     assert_eq!(
         paths(index.search("tomatoes", all, 10).unwrap()),

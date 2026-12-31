@@ -94,7 +94,8 @@ mod tests {
     #[test]
     fn a_context_crosses_only_the_selected_childs_pipe() {
         let home = link_test_kit::TempDir::new("run-handoff-child");
-        let mut command = link_test_kit::env::command(std::env::current_exe().unwrap(), &home);
+        let mut command =
+            link_test_kit::env::command(link_secretive::process::program().unwrap(), &home);
         command
             .args([
                 "--exact",
@@ -117,14 +118,15 @@ mod tests {
         // Other libtest threads may fork while a pipe is open. Their children
         // briefly inherit its reader until exec, even with close-on-exec set.
         // Create this pipe inside a process whose only child is its recipient.
-        let output = link_test_kit::env::command(std::env::current_exe().unwrap(), &home)
-            .args([
-                "--exact",
-                "handoff::tests::the_exited_child_cannot_read_its_private_context",
-            ])
-            .env("LNK_TEST_EXITED_HANDOFF", "1")
-            .output()
-            .unwrap();
+        let output =
+            link_test_kit::env::command(link_secretive::process::program().unwrap(), &home)
+                .args([
+                    "--exact",
+                    "handoff::tests::the_exited_child_cannot_read_its_private_context",
+                ])
+                .env("LNK_TEST_EXITED_HANDOFF", "1")
+                .output()
+                .unwrap();
         assert!(output.status.success(), "{output:?}");
     }
 

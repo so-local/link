@@ -14,12 +14,13 @@
 [[kind]]
 id = "guide"
 files = ["guide.md"]
-# A guide, decisions, security or troubleshooting page has no pages
-# under it: what it holds is one page's subject. A guide puts its
-# thing to work with use cases that link to the main page, which
-# explains what the thing is, why, how it works and its limits; the
-# two share almost no content, and a reader can start from either.
-leaf = true
+counts = false
+# A page of any kind is one page or a page with pages under it. A guide,
+# decisions, security or troubleshooting page repeats in every section,
+# so it counts toward no limit on how many pages a page holds, and a
+# page holding one needs no others (`counts = false`). A guide teaches
+# a task its main page doesn't, and is written when a reader needs it:
+# no check asks for one.
 
 [[kind]]
 id = "page"
@@ -48,7 +49,7 @@ index = "References"
 [[kind]]
 id = "decisions"
 files = ["decisions.md"]
-leaf = true
+counts = false
 # It may name Rust source, which only a maintainer needs: no other kind does.
 names_rust = true
 index = "More"
@@ -56,13 +57,13 @@ index = "More"
 [[kind]]
 id = "security"
 files = ["security.md"]
-leaf = true
+counts = false
 names_rust = true
 index = "More"
 
 [[kind]]
 id = "troubleshooting"
 files = ["troubleshooting.md"]
-leaf = true
+counts = false
 names_rust = true
 index = "More"

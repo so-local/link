@@ -9,12 +9,12 @@ use anyhow::{anyhow, ensure};
 use link_agent::adapter::Adapter;
 use link_agent::bridge;
 use link_agent::grants::Grants;
-use link_agent::hosted;
-use link_agent::moved;
 use link_agent::sandbox_file::{self};
 use link_agent::service;
 use link_agent::settings::{self, Settings};
 use link_agent::transfer::{self, Have, Phase};
+use link_agent::{hosted, moved};
+use link_agent_place::Ended;
 use link_format::{Foreign, Name, Note, Out, Report, Sentence, cmd, prose, sentence};
 use link_harness_contract::harness::{Model, State};
 use link_secretive::Duplicate;
@@ -22,6 +22,7 @@ use serde::Deserialize;
 
 use super::buckets::adopt_buckets;
 use super::machines::box_machine;
+use super::said::folder_size;
 use super::sending::{abort, have_at, receiver, said};
 use super::{Found, Header, hosted_place, lnk_at, place, state_of};
 
@@ -78,8 +79,10 @@ impl Target {
             .seal_to
             .within("the hosting account supplied no per-move receiver: upgrade its adapter")?;
         if let Err(error) = link_agent_contract::moving::check_have(&have) {
-            abort(&account, &move_id);
-            return Err(error);
+            return Err(match hosted::abort(&account, &move_id) {
+                Ok(_) => error,
+                Err(unended) => error.context(format!("the move didn't end either: {unended:#}")),
+            });
         }
         Ok(Self::Hosted {
             managed_models,
@@ -144,22 +147,22 @@ impl Target {
             }
         }
     }
-    /// For an account, its move ended (`agent-abort`), told once: what to
-    /// say when it doesn't say so, as a machine's always does.
-    fn try_abort(&self) -> Option<Report> {
+    /// For an account, its move ended (`agent-abort`): how, or none, said,
+    /// when that can't be told. A machine is told nothing: what's there is
+    /// read, and taken back ([`super::journal::undo_there`]).
+    pub(crate) fn abort(&self, out: &mut Out) -> Option<Ended> {
         match self {
             Self::Hosted {
                 account,
                 move_id,
                 finished,
                 ..
-            } if !finished.replace(true) => abort(account, move_id),
-            _ => None,
+            } => {
+                finished.set(true);
+                said(out, abort(account, move_id))
+            }
+            Self::Machine(_) => None,
         }
-    }
-    /// [`Self::try_abort`], said: whether it did.
-    pub(crate) fn abort(&self, out: &mut Out) -> bool {
-        said(out, self.try_abort())
     }
     pub(crate) fn complete(&self) {
         if let Self::Hosted { finished, .. } = self {
@@ -170,33 +173,17 @@ impl Target {
 
 impl Drop for Target {
     fn drop(&mut self) {
-        // Cleaning up: nobody to tell, as the move ended another way.
-        let _ = self.try_abort();
-    }
-}
-
-/// The bytes of the files under `path`, never following a link: each
-/// name read from its folder's handle, and no deeper than
-/// [`link_files::nofollow::DEEPEST`].
-pub(crate) fn folder_size(path: &std::path::Path) -> u64 {
-    use link_files::nofollow::{DEEPEST, Dir, Kind};
-    fn under(dir: &Dir, depth: usize) -> u64 {
-        dir.names()
-            .unwrap_or_default()
-            .iter()
-            .map(|name| match dir.stat(name) {
-                Ok(stat) if stat.kind == Kind::File => stat.size,
-                Ok(stat) if stat.kind == Kind::Folder && depth < DEEPEST => dir
-                    .folder(name)
-                    .map_or(0, |inside| under(&inside, depth + 1)),
-                _ => 0,
-            })
-            .sum()
-    }
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_file() => meta.len(),
-        Ok(meta) if meta.is_dir() => Dir::open_unlinked(path).map_or(0, |dir| under(&dir, 1)),
-        _ => 0,
+        if let Self::Hosted {
+            account,
+            move_id,
+            finished,
+            ..
+        } = self
+            && !finished.get()
+        {
+            // Cleaning up: nobody to tell, as the move ended another way.
+            let _ = abort(account, move_id);
+        }
     }
 }
 
@@ -239,21 +226,9 @@ impl Pending {
 /// What agent `name` needs there (`lnk agent needs` where it came,
 /// `to`), asked in this process, which has the terminal, and granted
 /// there; then it starts there. An error, changing nothing more, when
-/// what it needs isn't allowed or it doesn't start.
-pub(crate) fn settle_and_start(
-    out: &mut Out,
-    name: &str,
-    from: &str,
-    to: &Option<String>,
-) -> anyhow::Result<()> {
-    let warned = settle_and_start_during(out, name, from, to, None)?;
-    super::said::warn_once(out, &warned);
-    Ok(())
-}
-
-/// [`settle_and_start`], its start a part of move `move_id` (`lnk agent
-/// start --during-move`), so the move holding the agent there lets it
-/// through. What the start there says is kept but for its warnings,
+/// what it needs isn't allowed or it doesn't start. Its start is a part
+/// of move `move_id` (`lnk agent start --during-move`), so the move
+/// holding the agent there lets it through. What the start there says is kept but for its warnings,
 /// which it returns for the move to say once.
 pub(crate) fn settle_and_start_during(
     out: &mut Out,
@@ -406,6 +381,7 @@ pub(crate) fn admit(named: Option<&str>, agent: &transfer::Agent) -> anyhow::Res
             agent.name
         );
     }
+    service_of(agent)?;
     if service::running_anywhere(&agent.name) {
         return Err(link_format::refused(anyhow!(
             "{} runs here already: lnk agent stop it first",
@@ -413,6 +389,34 @@ pub(crate) fn admit(named: Option<&str>, agent: &transfer::Agent) -> anyhow::Res
         )));
     }
     Ok(())
+}
+
+/// The service `agent` acts as here, which its secrets are given to: the
+/// one this machine noted when it left, whatever the stream says; else the
+/// one the stream names, refused where a note says it's another agent's,
+/// away from here.
+fn service_of(agent: &transfer::Agent) -> anyhow::Result<Option<String>> {
+    let notes = moved::notes()?;
+    if let Some(service) = notes
+        .iter()
+        .find(|note| note.id.as_deref() == Some(agent.id()))
+        .and_then(|note| note.service.clone())
+    {
+        return Ok(Some(service));
+    }
+    if let Some(service) = &agent.service
+        && let Some(note) = notes
+            .iter()
+            .find(|note| note.service.as_ref() == Some(service))
+    {
+        return Err(link_format::refused(anyhow!(
+            "{} acts as the service of {}, which is on {}: not taken",
+            agent.name,
+            note.name,
+            note.place()
+        )));
+    }
+    Ok(agent.service.clone())
 }
 
 /// `lnk agent receive`: phase `phase` of a move, on stdin after the line
@@ -461,6 +465,21 @@ pub fn receive(
         header,
         expected.map(Expected::Agent),
     )
+}
+
+/// `lnk agent receive --over`: move `move_id` of agent `id` is over, so
+/// nothing it still brings is put in place here. Once this is done, what
+/// it was putting in place is, and nothing is kept for one that's gone.
+pub(crate) fn over(id: &str, move_id: &str) -> anyhow::Result<()> {
+    link_agent_contract::moving::check_move_id(move_id)?;
+    let _landing = super::claim::landing(id)?;
+    transfer::over(id, move_id)?;
+    // Told all the same: nothing lands, whatever it left.
+    link_format::Reported::reported(
+        super::journal::gone_with(id, move_id),
+        "forget what the move left here",
+    );
+    Ok(())
 }
 
 /// What a stream must be of, as the machine running the move chose it.
@@ -524,14 +543,22 @@ pub(crate) fn receive_stream(
         );
         admit(named, &manifest.agent)
     })?;
-    let incoming = match received {
+    let mut incoming = match received {
         transfer::Received::Copied { have, .. } => {
             out.data(format!("{}\n", serde_json::to_string(&have)?).as_bytes());
             return Ok(None);
         }
         transfer::Received::Switched(incoming) => incoming,
     };
+    incoming.manifest.agent.service = match service_of(&incoming.manifest.agent) {
+        Ok(service) => service,
+        Err(err) => {
+            incoming.discard();
+            return Err(err);
+        }
+    };
     let agent = incoming.manifest.agent.clone();
+    crate::naming::nexts_name(out, &agent.name, header.on.as_deref());
     // The move it arrives by: its generation here, the only one what was
     // held for it while it was paused is given to.
     let generation = incoming.manifest.move_id.clone();
@@ -598,8 +625,8 @@ pub(crate) fn receive_stream(
     if header.yes {
         crate::permissions::YES.store(true, std::sync::atomic::Ordering::Relaxed);
     }
-    // From here until it's put in place, a failure discards what came:
-    // a linked device's keys never wait in staging for a prune.
+    // From here until it's put in place, a failure discards what came but
+    // its files: a linked device's keys never wait in staging for a prune.
     macro_rules! or_discard {
         ($result:expr) => {
             match $result {
@@ -613,35 +640,26 @@ pub(crate) fn receive_stream(
     }
     // What you granted the agent: what the machine running the move gave,
     // else what it has here, else what came, less what opens this machine.
+    // With no settings of it here, a sandbox file is what another left.
     let here_sandbox = or_discard!(
-        sandbox_file::path(&agent.name)
-            .exists()
+        (settings.path().exists() && sandbox_file::path(&agent.name).exists())
             .then(|| sandbox_file::load(&agent.name))
             .transpose()
     );
-    // The teams a cloud keeps that it's on, as the machine running the move
-    // read them from that cloud, kept here first: their files are what
-    // its grants of them are derived from, as every team's.
-    let namesakes = or_discard!(link_agent::hosted_teams::keep(agent.id(), &header.teams));
-    for team in namesakes {
-        out.block(Report::warning(sentence!(
-            "Team {} here is another team: the one a cloud keeps that {} is on isn't kept here.",
-            Name::new("team", &team),
-            Name::new("agent", &agent.name)
-        )));
-    }
     // Its teams' folders derived again here from their files, the teams'
     // homes: never taken from the stream. Coming back, what this machine
     // granted it of a team's folder when it left is vouched for again.
     // Coming back, what this machine granted it when it left is vouched
     // for again, as the machine running the move vouches for an agent
     // leaving it.
-    let note = or_discard!(moved::of_id(agent.id()));
+    let note = or_discard!(moved::any_of(agent.id()));
     let granted_here = note
         .as_ref()
         .map(|note| note.teams.clone())
         .unwrap_or_default();
-    let vouched = note.and_then(|note| note.sandbox);
+    let (vouched, left_from) = note
+        .map(|note| (note.sandbox, note.files))
+        .unwrap_or_default();
     let (sandbox, left_out) = transfer::settle_sandbox(
         header.sandbox.as_ref().or(vouched.as_ref()),
         here_sandbox.as_ref(),
@@ -658,10 +676,42 @@ pub(crate) fn receive_stream(
                 .within(format!("in what {} may do", agent.name))
         );
     }
+    // The folder its files land in, settled and checked before anything of
+    // it is written: a stream alone never picks one of yours.
+    let unplaced =
+        or_discard!(incoming.settle_workspace(&mut settings, header.sandbox.is_some(), left_from,));
+    if let Some(note) = or_discard!(settings.check_files()) {
+        out.block(Note(Sentence::adopt(&note)));
+    }
+    // Its specification and connections: whole from the machine running
+    // the move, else held to what this machine last knew of the agent.
+    let settled = match header.sandbox.is_some() {
+        true => Vec::new(),
+        false => {
+            let known = or_discard!(transfer::Known::held_to(agent.id()));
+            or_discard!(incoming.settle_home(known.as_ref()))
+        }
+    };
+    // Nothing else is done with it here while it's put in place, by a move
+    // that isn't over, and until all of it is here it isn't whole.
+    let id = agent.id();
+    let _held = or_discard!(super::claim::lock(id, &agent.name, Some(&generation)));
+    let _landing = or_discard!(super::claim::landing(id));
+    or_discard!(incoming.check_current());
+    or_discard!(link_agent::settings::ids::arrive(&agent.name, id));
+    or_discard!(super::journal::note_arrival(id, Some(&generation)));
+    or_discard!(settings::records::arriving(
+        &agent.name,
+        id,
+        agent.service.as_deref(),
+        agent.owner.as_deref(),
+    ));
+    or_discard!(moved::replaced(&settings));
+    or_discard!(link_agent::adapter::set_aside::arrives(&agent.name));
     // Each connection is what its module here says of it, and its link what
     // that module names: added first if it's missing, as `lnk agent
     // connect` does.
-    let left_out_connections = incoming.apply(
+    let applied = incoming.apply(
         &mut settings,
         &state,
         |connection| {
@@ -673,7 +723,18 @@ pub(crate) fn receive_stream(
             crate::connections::describe(connection).ok()
         },
     )?;
-    for connection in left_out_connections {
+    if let Some(unkept) = applied.unkept {
+        super::said::attachments_left(
+            out,
+            unkept.attachments,
+            &Name::new("agent", &agent.name),
+            prose!(
+                "Its conversations are kept at {} here, which keeps their messages alone.",
+                Foreign::new(&unkept.store)
+            ),
+        );
+    }
+    for connection in applied.left_out {
         out.block(
             Report::warning(sentence!(
                 "{} came with connection {}, which no module here describes: left out.",
@@ -683,8 +744,41 @@ pub(crate) fn receive_stream(
             .next(cmd!("lnk agent connect <connection>"), "connect it again"),
         );
     }
+    for note in settled {
+        out.block(Note(Sentence::adopt(&note)));
+    }
+    if let Some(folder) = unplaced {
+        out.block(
+            Report::warning(sentence!(
+                "{} came to work in {}, which isn't a plain folder in its Home: not taken from \
+                 the machine it came from.",
+                Name::new("agent", &agent.name),
+                Foreign::new(&folder.display().to_string())
+            ))
+            .why(prose!(
+                "Its files are in {}, where it works here.",
+                link_format::Path::new(settings.files())
+            ))
+            .next(
+                cmd!(
+                    "lnk agent start --agent {} --run.files <folder>",
+                    Name::new("agent", &agent.name)
+                ),
+                "have it work in another folder",
+            ),
+        );
+    }
     if let Some(sandbox) = sandbox {
-        sandbox_file::save(&agent.name, &sandbox)?;
+        // Given none, what it's granted here stands, as it is by now: never
+        // what another left.
+        let given = header.sandbox.is_some() || vouched.is_some();
+        let settled = |now: anyhow::Result<sandbox_file::Sandbox>| {
+            if !given && here_sandbox.is_some() && sandbox_file::path(&agent.name).exists() {
+                return now.map(|_| (None, ()));
+            }
+            Ok((Some(sandbox), ()))
+        };
+        sandbox_file::change(&agent.name, settled, |_, _| Ok(()))?;
     }
     for left_out in left_out {
         // A program `run` may start: its sandbox file's, not a grant of
@@ -718,6 +812,16 @@ pub(crate) fn receive_stream(
             },
         );
     }
+    // The address either was at stays behind, and so does its secret.
+    for (model, role) in std::iter::once((&model, transfer::Role::Model))
+        .chain((incoming_fallback.as_ref()).map(|model| (model, transfer::Role::Fallback)))
+    {
+        if let Some(again) = transfer::address_again(&agent.name, model, role) {
+            out.block(Note(Sentence::adopt(&format!(
+                "An address set for its model stays where it came from: {again} sets it here."
+            ))));
+        }
+    }
     settings.model = transfer::arrived(model, transfer::Role::Model);
     settings.fallback = incoming_fallback.and_then(|fallback| {
         let arrived = transfer::arrived(fallback, transfer::Role::Fallback);
@@ -746,19 +850,11 @@ pub(crate) fn receive_stream(
     // gave, only what the harness asks for here (`needs`, given the agent
     // as it lands), added to its own grants here; else the harness's own
     // here, which a stream never changes, and asks at its start.
-    let here = Grants::load(&harness)?;
-    let mut grants = here.clone();
     if let Some(given) = &header.grants {
         let needs = Adapter::find(&harness)
             .and_then(|adapter| adapter.needs(&settings))
             .unwrap_or_default();
-        grants.union(&given.only_asked(&needs));
-    }
-    if grants != here {
-        grants.save(&harness)?;
-    }
-    if let Some(note) = settings.check_files()? {
-        out.block(Note(Sentence::adopt(&note)));
+        Grants::add(&harness, &given.only_asked(&needs))?;
     }
     settings.take_ports_here()?;
     if let Some(id) = settings.agent_id() {
@@ -767,7 +863,26 @@ pub(crate) fn receive_stream(
     if let Some(service) = &settings.service {
         link_agent::settings::ids::SERVICES.arrive(&settings.name, service)?;
     }
-    settings.save()?;
+    // It's back: no note says it's elsewhere, once it's here whole.
+    match moved::any_of(agent.id())? {
+        Some(mut note) => note.back(&mut settings)?,
+        None => settings.save()?,
+    }
+    // Only now is it whole here again.
+    for kept in moved::arrived(&agent.name)? {
+        out.block(
+            Report::warning(sentence!(
+                "An earlier copy of {} was here, stopped, and the one that came took its place.",
+                Name::new("agent", &agent.name)
+            ))
+            .why(prose!(
+                "The earlier one's files are in {}, kept {}.",
+                link_format::Path::new(moved::files_dir().join(&kept)),
+                Foreign::new(&moved::kept_for())
+            )),
+        );
+    }
+    super::journal::note_arrival(agent.id(), None)?;
     bridge::set_generation(&agent.name, &generation)?;
     if matches!(expected, Some(Expected::Member(_))) && source_models.is_some() {
         // A team can still roll back while another member is prepared.
@@ -783,12 +898,59 @@ pub(crate) fn receive_stream(
         incoming_bucket.as_ref(),
         header.bucket_credentials.as_ref(),
     );
-    // It's back: no note says it's elsewhere.
-    if let Some(note) = moved::of_id(agent.id())? {
-        note.remove();
-    }
+    rest_of_home(out, &settings)?;
+    transfer::Known::forget(agent.id())?;
     moved::prune();
     Ok(Some((settings, harness)))
+}
+
+/// Puts back what of agent `settings`' Home waited here while it was
+/// elsewhere ([`moved::home_back`]), saying each that stays, if it's back
+/// ([`moved::Note::returned`]) and that isn't done yet. It's here either
+/// way: what couldn't go back is where it's said to be, and one that
+/// failed is tried again at its next start, move or delete here.
+pub(crate) fn rest_of_home(out: &mut Out, settings: &Settings) -> anyhow::Result<()> {
+    let Some(mut note) = settings
+        .agent_id()
+        .map(moved::any_of)
+        .transpose()?
+        .flatten()
+        .filter(|note| note.returned)
+    else {
+        return Ok(());
+    };
+    let agent = Name::new("agent", &settings.name);
+    match moved::home_back(&mut note, settings) {
+        Ok(back) => {
+            for (path, why) in back.stayed {
+                out.block(
+                    Report::warning(sentence!(
+                        "{} isn't back in {}'s Home: {}.",
+                        link_format::Path::new(&path),
+                        &agent,
+                        Foreign::new(&format!("{why:#}"))
+                    ))
+                    .why(prose!(
+                        "Copy what you need of it into {}.",
+                        link_format::Path::new(settings.home())
+                    )),
+                );
+            }
+            note.remove();
+        }
+        Err(err) => out.block(
+            Report::warning(sentence!(
+                "What {} left in its Home isn't back there: {}.",
+                &agent,
+                Foreign::new(&format!("{err:#}"))
+            ))
+            .why(prose!(
+                "It's kept until it is: {} or another move of it tries again.",
+                cmd!("lnk agent start --agent {}", &agent)
+            )),
+        ),
+    }
+    Ok(())
 }
 
 #[cfg(test)]

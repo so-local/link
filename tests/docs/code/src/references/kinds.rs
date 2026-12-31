@@ -29,6 +29,9 @@ pub fn kinds() -> Vec<KindPage> {
     vec![
         page::<link_bundle::cli::Bundle>("modules/tooling/bundle/docs/config/specs/bundle.md"),
         page::<link_agent_spec::Spec>("modules/agents/agent/docs/config/specs/agent.md"),
+        page::<link_model_contract::policy::Policy>(
+            "modules/agents/model/docs/config/specs/recommendations.md",
+        ),
         page::<link_box::spec::BoxSpec>("modules/compute/box/docs/config/specs/box.md"),
         page::<link_env_contract::file::Env>("modules/compute/env/docs/config/specs/env.md"),
         page::<link_policy::Policy>("packages/policy/docs/config/specs/policy.md"),

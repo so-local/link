@@ -32,8 +32,11 @@ pub fn call<A: Serialize>(
     // A call refused, or closed busy for a newer one, is answered before
     // the rest is read, and the connection closed: its answer, read next,
     // says why.
-    let _ = write_line(stream, &binding.prove(&challenge.challenge));
-    let _ = write_line(stream, action);
+    link_format::Reported::reported(
+        write_line(stream, &binding.prove(&challenge.challenge)),
+        "prove the call's binding",
+    );
+    link_format::Reported::reported(write_line(stream, action), "send the bridge call");
     Ok(())
 }
 
@@ -59,10 +62,15 @@ pub fn call_at<A: Serialize, R: DeserializeOwned>(
 /// little longer apart each time: about 5 seconds in all.
 pub const BUSY_TRIES: u32 = 20;
 
+/// How long a caller waits before its try after `tries` answered busy.
+pub fn busy_wait(tries: u32) -> std::time::Duration {
+    std::time::Duration::from_millis(25 * u64::from(tries))
+}
+
 /// `call`, made again while the bridge answers it busy ([`Why::Busy`]:
 /// nothing was done), [`BUSY_TRIES`] times at most: a bridge is busy for
 /// as long as the calls it holds take, and a caller's own calls made at
-/// once, past its peer's places for proving, close its oldest busy.
+/// once, past the places for proving, close its oldest busy.
 #[expect(
     clippy::disallowed_methods,
     reason = "backs off while the bridge is busy"
@@ -78,7 +86,7 @@ pub fn retrying<R>(mut call: impl FnMut() -> anyhow::Result<R>) -> anyhow::Resul
                         .is_some_and(|failure| failure.why == Why::Busy) =>
             {
                 tries += 1;
-                std::thread::sleep(std::time::Duration::from_millis(25 * u64::from(tries)));
+                std::thread::sleep(busy_wait(tries));
             }
             done => return done,
         }
@@ -127,8 +135,14 @@ pub async fn call_async<A: Serialize>(
             .context("reading the bridge's challenge")?;
     crate::PROTOCOL.accept("the bridge", challenge.protocol)?;
     // As in [`call`]: a refusal is read next.
-    let _ = crate::take::write_async(stream, &binding.prove(&challenge.challenge)).await;
-    let _ = crate::take::write_async(stream, action).await;
+    link_format::Reported::reported(
+        crate::take::write_async(stream, &binding.prove(&challenge.challenge)).await,
+        "prove the call's binding",
+    );
+    link_format::Reported::reported(
+        crate::take::write_async(stream, action).await,
+        "send the bridge call",
+    );
     Ok(())
 }
 

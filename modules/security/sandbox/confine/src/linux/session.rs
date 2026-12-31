@@ -24,12 +24,17 @@
 //! bubblewrap, and the stage ends the process 1 it leaves
 //! ([`link_secretive::process::end_left`]).
 
+use std::convert::Infallible;
 use std::io::Write;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt;
+use std::sync::mpsc;
 
 use anyhow::{Context, ensure};
 use serde::Deserialize;
+
+use super::covers::Covers;
+use crate::constants::HELPER_ENDS;
 
 /// `session.toml`, as read.
 #[derive(Debug, Deserialize)]
@@ -57,12 +62,18 @@ pub struct Asked {
     /// bubblewrap then has a process group of its own too, which no stop
     /// sent to the stages in front of it reaches.
     session: bool,
+    /// What's covered again when it's replaced ([`Covers`]).
+    covers: Covers,
+    /// What the first program inside waits on for that ([`Covers::waited`]).
+    waits: Option<OwnedFd>,
 }
 
 /// Asks bubblewrap, `argv[0]` with its options and command, for its
 /// report on a pipe of this process. A report it was already asked for
 /// (`--info-fd`) is taken over, that descriptor handed what it says.
 pub fn ask(argv: &mut Vec<String>) -> anyhow::Result<Asked> {
+    let mut covers = Covers::of(argv)?;
+    let waits = covers.waited(argv)?;
     let options = super::pins::options(argv)?;
     let (read, write) = pipe()?;
     let session = options.iter().any(|&at| argv[at] == "--new-session");
@@ -85,20 +96,26 @@ pub fn ask(argv: &mut Vec<String>) -> anyhow::Result<Asked> {
         write,
         theirs,
         session,
+        covers,
+        waits,
     })
 }
 
 impl Asked {
-    /// Bubblewrap's `command` gets the pipe's write end, and a process
+    /// Bubblewrap's `command` gets the pipe's write end, what the first
+    /// program inside waits on, and a process
     /// group of its own where its sandbox has a session of its own.
     pub fn pass_to(&self, command: &mut std::process::Command) {
         let fd = self.write.as_raw_fd();
+        let waits = self.waits.as_ref().map(AsRawFd::as_raw_fd);
         // SAFETY: fcntl is async-signal-safe, on a descriptor this
         // `Asked` keeps open until spawn returns.
         unsafe {
             command.pre_exec(move || {
-                if libc::fcntl(fd, libc::F_SETFD, 0) == -1 {
-                    return Err(std::io::Error::last_os_error());
+                for fd in [Some(fd), waits].into_iter().flatten() {
+                    if libc::fcntl(fd, libc::F_SETFD, 0) == -1 {
+                        return Err(std::io::Error::last_os_error());
+                    }
                 }
                 Ok(())
             });
@@ -111,30 +128,60 @@ impl Asked {
     /// Bubblewrap, started as `bwrap`: its report read on a thread of
     /// its own, handed on to its caller's descriptor, and each stop
     /// passed from then to the group of the process it names, once that
-    /// is proved bubblewrap's child ([`leader`]).
-    pub fn started(self, bwrap: u32) {
+    /// is proved bubblewrap's child ([`leader`]). What it covers is covered
+    /// again from there until it ends: [`Covering::ended`] waits for that.
+    #[must_use]
+    pub fn started(self, bwrap: u32) -> Covering {
         let Self {
             read,
             write,
             theirs,
+            covers,
             ..
         } = self;
         drop(write);
+        let (covering, ends) = mpsc::channel();
         std::thread::spawn(move || {
+            // Dropped as this ends, however it does.
+            let _covering: mpsc::Sender<Infallible> = covering;
             let text = link_sandbox_contract::bubblewrap::read_info(std::fs::File::from(read))
                 .unwrap_or_default();
             // Handed on first: bubblewrap may wait (`--block-fd`) for
             // what its caller does with it.
             if let Some(theirs) = theirs {
-                let _ = std::fs::File::from(theirs).write_all(text.as_bytes());
+                link_format::Reported::reported(
+                    std::fs::File::from(theirs).write_all(text.as_bytes()),
+                    "write to a stream",
+                );
             }
             if let Some((pid, leader)) = link_sandbox_contract::bubblewrap::child_pid(&text)
                 .and_then(|pid| Some((pid, leader(pid, bwrap).ok()?)))
                 && inhabited(pid, &leader)
             {
+                let held = leader.try_clone();
                 link_secretive::process::pass_to_group_led_by(leader);
+                match held {
+                    Ok(leader) => covers.hold(pid, &leader),
+                    Err(err) => link_format::aside_failed("watch the sandbox's folders", &err),
+                }
             }
         });
+        Covering(ends)
+    }
+}
+
+/// A sandbox's paths being covered again.
+pub struct Covering(mpsc::Receiver<Infallible>);
+
+impl Covering {
+    /// Waits for what's found as the sandbox ends to be said, once it has.
+    pub fn ended(self) {
+        if let Err(mpsc::RecvTimeoutError::Timeout) = self.0.recv_timeout(HELPER_ENDS) {
+            link_format::aside_failed(
+                "look for second names of the files you replaced while the sandbox ran",
+                &"it took too long",
+            );
+        }
     }
 }
 
@@ -212,7 +259,7 @@ pub(super) fn exited(fd: &OwnedFd, timeout: i32) -> std::io::Result<bool> {
 }
 
 /// A pipe, both ends closed on exec.
-fn pipe() -> anyhow::Result<(OwnedFd, OwnedFd)> {
+pub(super) fn pipe() -> anyhow::Result<(OwnedFd, OwnedFd)> {
     let mut fds = [0; 2];
     // SAFETY: pipe2 fills two descriptors, which are owned from here.
     ensure!(

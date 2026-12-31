@@ -8,6 +8,7 @@ use link_format::WithinExt;
 use serde::{Deserialize, Serialize};
 
 use crate::file::Read;
+use crate::held;
 
 /// The environment hand-off, as `environment/protocol.toml` declares it:
 /// what an environment carried to another machine states it's written in.
@@ -42,7 +43,7 @@ pub fn pack(read: &Read, hash: &str) -> anyhow::Result<Packed> {
     let mut files = BTreeMap::from([(file.clone(), read.text.clone())]);
     let origin = link_files::nofollow::Dir::open_unlinked(&read.dir)?;
     for path in read.file.named_files() {
-        let text = input(&origin, &path).within(format!("reading {}", path.display()))?;
+        let (text, _) = input(&origin, &path).within(format!("reading {}", path.display()))?;
         let Ok(text) = String::from_utf8(text) else {
             bail!(
                 "{} isn't text: an environment carried to another machine brings its files as \
@@ -75,20 +76,27 @@ pub fn unpack(bytes: &[u8]) -> anyhow::Result<Packed> {
     serde_json::from_value(value).within("reading the environment's files")
 }
 
-/// Capture declared files through held directories, with the same no-link boundary as copies.
-fn input(origin: &link_files::nofollow::Dir, path: &std::path::Path) -> anyhow::Result<Vec<u8>> {
-    use std::io::Read as _;
-    let mut file = opened_input(origin, path)?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
-    Ok(bytes)
-}
-
-fn opened_input(
+/// Capture a declared file through held directories, with the same no-link
+/// boundary as copies: its bytes, read once, and how it may be used, both
+/// from the file as it was opened.
+pub(crate) fn input(
     origin: &link_files::nofollow::Dir,
     path: &std::path::Path,
-) -> anyhow::Result<std::fs::File> {
-    use std::{os::unix::fs::MetadataExt, path::Component};
+) -> anyhow::Result<(Vec<u8>, std::fs::Permissions)> {
+    use std::io::Read as _;
+    let (mut file, mode) = opened_input(origin, path)?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok((bytes, mode))
+}
+
+/// [`input`]'s file, open to be read, and how it may be used.
+pub(crate) fn opened_input(
+    origin: &link_files::nofollow::Dir,
+    path: &std::path::Path,
+) -> anyhow::Result<(std::fs::File, std::fs::Permissions)> {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::path::Component;
     let mut parts = path
         .components()
         .map(|part| match part {
@@ -99,15 +107,24 @@ fn opened_input(
     let name = parts.pop().within("the input's filename")?;
     let mut folder = origin.try_clone()?;
     for part in parts {
-        folder = folder.folder(&part)?;
+        folder = folder.folder(&part).map_err(unlinked)?;
     }
-    let file = folder.open_entry(&name)?;
-    let metadata = file.metadata()?;
+    let file = folder.open_entry(&name).map_err(unlinked)?;
+    let meta = file.metadata()?;
     anyhow::ensure!(
-        metadata.is_file() && metadata.nlink() == 1,
-        "environment inputs must be regular files with one name, never links or special files"
+        meta.is_file(),
+        "an environment's input is a file, never a folder, a pipe or a device"
     );
-    Ok(file)
+    let mode = std::fs::Permissions::from_mode(meta.permissions().mode() & 0o777);
+    Ok((file, mode))
+}
+
+/// `err`, saying what to do where a link was in the way.
+fn unlinked(err: std::io::Error) -> anyhow::Error {
+    match link_files::nofollow::is_link(&err) {
+        true => anyhow::anyhow!("it goes through a link: {}", crate::file::NO_LINKS),
+        false => err.into(),
+    }
 }
 
 /// `lnk env prepare` and `import`'s answer: paths on the machine that
@@ -129,7 +146,7 @@ pub fn staged(
         input.provenance.digest == link_digest::content_digest(&input.files)?,
         "environment content differs from its captured identity"
     );
-    let staged = Staged(link_files::private_temp_dir("guest-environment")?);
+    let staged = Staged::new("guest-environment")?;
     for (relative, text) in &input.files {
         let path = Path::new(relative);
         ensure!(
@@ -147,16 +164,173 @@ pub fn staged(
     Ok((staged, read))
 }
 
-/// The private folder [`staged`] wrote, removed when dropped.
-pub struct Staged(std::path::PathBuf);
+/// `read`'s file and every file it names, copied to a private folder and
+/// read from there from now on, so what's said, agreed to and run is one
+/// copy, whatever changes where they were. It keeps the path it was read
+/// at, which its secrets' grants name. The folder goes when the returned
+/// guard does.
+pub fn captured(read: &Read) -> anyhow::Result<(Staged, Read)> {
+    let staged = Staged::new("env-asked")?;
+    let origin = link_files::nofollow::Dir::open_unlinked(&read.dir)?;
+    for path in read.file.named_files() {
+        let to = staged.0.join(&path);
+        link_files::create_private_dir(to.parent().context("environment file folder")?)?;
+        let (bytes, mode) =
+            input(&origin, &path).within(format!("reading {}", read.dir.join(&path).display()))?;
+        std::fs::write(&to, bytes)
+            .and_then(|()| std::fs::set_permissions(&to, mode))
+            .within(format!("writing {}", to.display()))?;
+    }
+    let read = Read {
+        dir: staged.0.clone(),
+        ..read.clone()
+    };
+    Ok((staged, read))
+}
+
+/// The box file at `path`, copied as [`captured`] copies an environment's:
+/// what's agreed to is what the box is made from. A path in it is written
+/// in full, since it's read from where the file was.
+pub fn captured_box(path: &Path) -> anyhow::Result<(Staged, PathBuf)> {
+    let reading = || format!("reading {}", path.display());
+    let mut text = std::fs::read_to_string(path).within(reading())?;
+    let mut table: toml::Table = text.parse().within(reading())?;
+    let (dir, home) = (std::path::absolute(path)?, link_files::try_home_dir()?);
+    let dir = dir.parent().within("the box file's folder")?;
+    let mut moved = false;
+    let mut in_full = |table: &mut toml::Table, keys: &[&str]| -> anyhow::Result<()> {
+        for key in keys {
+            if let Some(toml::Value::String(named)) = table.get_mut(*key) {
+                let full = link_spec::path(Path::new(named), dir, &home).within(reading())?;
+                *named = full.display().to_string();
+                moved = true;
+            }
+        }
+        Ok(())
+    };
+    in_full(&mut table, &["env"])?;
+    if let Some(toml::Value::Table(isolation)) = table.get_mut("isolation") {
+        in_full(isolation, &["vm", "sandbox"])?;
+    }
+    if moved {
+        text = toml::to_string(&table)?;
+    }
+    let staged = Staged::new("box-asked")?;
+    let copy = staged
+        .0
+        .join(path.file_name().within("the box file's name")?);
+    link_files::write_private(&copy, text.as_bytes())?;
+    Ok((staged, copy))
+}
+
+/// The private folder [`staged`], [`captured`] or [`captured_box`] wrote,
+/// removed when dropped. It's locked until then, so one a run stopped at
+/// its question left is removed by the next.
+pub struct Staged(
+    std::path::PathBuf,
+    #[expect(dead_code, reason = "held until it's dropped")] std::fs::File,
+);
+
+/// How new a folder may be that its run hasn't locked yet.
+const UNLOCKED: std::time::Duration = std::time::Duration::from_secs(60);
+
+impl Staged {
+    fn new(name: &str) -> anyhow::Result<Self> {
+        let folder = link_files::private_temp_dir(name)?;
+        let held = held::hold(&folder).within(format!("holding {}", folder.display()))?;
+        let staged = Self(folder, held);
+        let ours = format!("lnk-{name}-");
+        held::sweep(
+            &std::env::temp_dir(),
+            UNLOCKED,
+            |left| {
+                let named = left.file_name().unwrap_or_default().to_string_lossy();
+                named.starts_with(&ours)
+            },
+            held::remove,
+        );
+        Ok(staged)
+    }
+}
+
 impl Drop for Staged {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        held::remove(&self.0);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    /// A script named as an input is still one that runs, in the copy.
+    #[test]
+    fn a_captured_input_keeps_its_mode() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = link_test_kit::TempDir::new("env-mode");
+        link_test_kit::write_program(&dir.join("setup.sh"), "#!/bin/sh\n").unwrap();
+        let (_staged, captured) = super::captured(&read(&dir, "setup.sh")).unwrap();
+        let mode = |dir: &std::path::Path| {
+            let file = std::fs::metadata(dir.join("setup.sh")).unwrap();
+            file.permissions().mode() & 0o777
+        };
+        assert_eq!(mode(&captured.dir), mode(&dir));
+        assert_ne!(mode(&captured.dir) & 0o100, 0);
+    }
+
+    /// A path in a box file leads where it did, read from its copy.
+    #[test]
+    fn a_captured_box_files_paths_lead_where_they_did() {
+        let dir = link_test_kit::TempDir::new("box-paths");
+        let file = dir.join("box.toml");
+        let text = "schema = 1\nenv = \"env.toml\"\n[isolation]\nsandbox = \"s.toml\"\n";
+        std::fs::write(&file, text).unwrap();
+        let (_staged, copy) = super::captured_box(&file).unwrap();
+        let table: toml::Table = std::fs::read_to_string(&copy).unwrap().parse().unwrap();
+        let named = |value: &toml::Value| std::path::PathBuf::from(value.as_str().unwrap());
+        assert_eq!(named(&table["env"]), dir.join("env.toml"));
+        assert_eq!(named(&table["isolation"]["sandbox"]), dir.join("s.toml"));
+        assert_eq!(table["schema"].as_integer(), Some(1));
+    }
+
+    /// A file with a second name, as a package store gives it, is read
+    /// once and copied like any other.
+    #[test]
+    fn an_input_with_a_second_name_is_captured_and_packed() {
+        let dir = link_test_kit::TempDir::new("env-second-name");
+        std::fs::write(dir.join("stored.txt"), "its own").unwrap();
+        std::fs::hard_link(dir.join("stored.txt"), dir.join("asset.txt")).unwrap();
+        let read = read(&dir, "asset.txt");
+        let (_staged, captured) = super::captured(&read).unwrap();
+        let kept = std::fs::read_to_string(captured.dir.join("asset.txt")).unwrap();
+        assert_eq!(kept, "its own");
+        assert_eq!(
+            super::pack(&read, "").unwrap().files["asset.txt"],
+            "its own"
+        );
+    }
+
+    /// What's copied to be agreed to is each named file itself: a link
+    /// may show one from elsewhere, and the refusal says what to do.
+    #[test]
+    fn only_files_of_their_own_are_captured() {
+        let dir = link_test_kit::TempDir::new("env-captured");
+        let elsewhere = dir.join("elsewhere");
+        std::fs::write(&elsewhere, "private").unwrap();
+        let project = dir.join("project");
+        std::fs::create_dir(&project).unwrap();
+        let mut read = read(&dir, "asset.txt");
+        read.dir = project.clone();
+        let asset = project.join("asset.txt");
+        std::os::unix::fs::symlink(&elsewhere, &asset).unwrap();
+        let refused = format!("{:#}", super::captured(&read).err().unwrap());
+        assert!(refused.contains("asset.txt"), "{refused}");
+        assert!(refused.contains("name the file itself"), "{refused}");
+        std::fs::remove_file(&asset).unwrap();
+        std::fs::write(&asset, "its own").unwrap();
+        let (_staged, captured) = super::captured(&read).unwrap();
+        let kept = std::fs::read_to_string(captured.dir.join("asset.txt")).unwrap();
+        assert_eq!(kept, "its own");
+    }
+
     fn read(dir: &link_test_kit::TempDir, input: &str) -> crate::file::Read {
         let text = format!(
             "schema = 1\nname = \"input\"\nversion = 1\n[[stage]]\nname = \"prepare\"\nrun = \"true\"\nuser = \"root\"\ninputs = [\"{input}\"]\n"
@@ -198,7 +372,7 @@ mod tests {
     }
 
     #[test]
-    fn captured_environment_inputs_refuse_symbolic_and_hard_links() {
+    fn captured_environment_inputs_refuse_symbolic_links() {
         let dir = link_test_kit::TempDir::new("captured-environment-links");
         let read = read(&dir, "asset.txt");
         std::fs::write(dir.join("asset.txt"), "captured").unwrap();
@@ -209,9 +383,6 @@ mod tests {
         std::fs::remove_file(dir.join("asset.txt")).unwrap();
         std::fs::write(dir.join("private.txt"), "never copied").unwrap();
         std::os::unix::fs::symlink(dir.join("private.txt"), dir.join("asset.txt")).unwrap();
-        assert!(super::pack(&read, "").is_err());
-        std::fs::remove_file(dir.join("asset.txt")).unwrap();
-        std::fs::hard_link(dir.join("private.txt"), dir.join("asset.txt")).unwrap();
         assert!(super::pack(&read, "").is_err());
         assert_eq!(
             std::fs::read_to_string(dir.join("private.txt")).unwrap(),
@@ -242,7 +413,8 @@ mod tests {
         std::fs::write(dir.join("origin/asset.txt"), "declared").unwrap();
         std::fs::write(dir.join("private/asset.txt"), "never captured").unwrap();
         let origin = link_files::nofollow::Dir::open_unlinked(&dir.join("origin")).unwrap();
-        let mut opened = super::opened_input(&origin, std::path::Path::new("asset.txt")).unwrap();
+        let (mut opened, _) =
+            super::opened_input(&origin, std::path::Path::new("asset.txt")).unwrap();
         std::fs::rename(dir.join("origin/asset.txt"), dir.join("origin/kept.txt")).unwrap();
         std::os::unix::fs::symlink(dir.join("private/asset.txt"), dir.join("origin/asset.txt"))
             .unwrap();
@@ -253,7 +425,9 @@ mod tests {
         std::fs::rename(dir.join("origin"), dir.join("kept-origin")).unwrap();
         std::os::unix::fs::symlink(dir.join("private"), dir.join("origin")).unwrap();
         assert_eq!(
-            super::input(&origin, std::path::Path::new("kept.txt")).unwrap(),
+            super::input(&origin, std::path::Path::new("kept.txt"))
+                .unwrap()
+                .0,
             b"declared"
         );
         assert_eq!(

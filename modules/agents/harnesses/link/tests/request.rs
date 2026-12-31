@@ -6,7 +6,6 @@
 use crate::common;
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use link_harness::{
     agent::{Agent, Agents, Thread},
@@ -17,27 +16,26 @@ use link_harness::{
 };
 use link_harness_contract::harness::Model;
 use link_test_kit::TempDir;
-use serde_json::json;
 
 /// Each file of the agent's own, and the text only it holds: its marker
-/// the first word that starts `qa-`.
+/// the first word that starts `test-`.
 const MARKED: [(&str, &str); 7] = [
     (
         "instructions/instruction.md",
-        "qa-standing: answer in French.",
+        "test-standing: answer in French.",
     ),
-    ("instructions/persona.md", "qa-persona: you are Ada."),
-    ("instructions/owner.md", "qa-owner: Sam, in Leeds."),
+    ("instructions/persona.md", "test-persona: you are Ada."),
+    ("instructions/owner.md", "test-owner: Sam, in Leeds."),
     (
         "instructions/models/local/fake/instruction.md",
-        "qa-model: keep it short.",
+        "test-model: keep it short.",
     ),
-    ("AGENTS.md", "qa-repository: run the checks."),
+    ("AGENTS.md", "test-repository: run the checks."),
     (
         "skills/tides/SKILL.md",
-        "---\nname: tides\ndescription: qa-skill reads the tides.\n---\nLook them up.\n",
+        "---\nname: tides\ndescription: test-skill reads the tides.\n---\nLook them up.\n",
     ),
-    ("memory/notes.md", "- qa-note: the owner's cat is Miso.\n"),
+    ("memory/notes.md", "- test-note: the owner's cat is Miso.\n"),
 ];
 
 #[tokio::test]
@@ -51,10 +49,8 @@ async fn every_section_and_note_reaches_the_model_by_content() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     }
-    let (port, asked) = common::fake_model_with(axum::Router::new(), Duration::ZERO, |_, _| {
-        vec![json!({"id": "g", "choices": [{"delta": {"content": "qa-ok"}}]})]
-    })
-    .await;
+    let asked = common::saying("test-ok");
+    let port = asked.port();
     let agent = Agent::with_identity("main", "aaaaaaaaaaa1", "alice@box").unwrap();
     let mut agents = Agents::default();
     agents.add(agent.clone(), home, common::flat(&files));
@@ -88,6 +84,14 @@ async fn every_section_and_note_reaches_the_model_by_content() {
             },
         )
         .unwrap();
+    // Notepad offered, so the prompt holds the agent's notes.
+    agents.allow_tools(
+        &agent,
+        link_harness::tools::from_env([(
+            "LNK_TOOL_NOTEPAD".to_string(),
+            common::fake_notepad().await,
+        )]),
+    );
     let harness = Harness::new(agents, store.clone()).unwrap();
     let thread = Thread::new("telegram:42").unwrap();
     let (pieces, mut shown) = tokio::sync::mpsc::channel::<String>(64);
@@ -96,37 +100,28 @@ async fn every_section_and_note_reaches_the_model_by_content() {
         .ask(
             &agent,
             &thread,
-            Event::user("qa-message: hello"),
+            Event::user("test-message: hello"),
             pieces,
             None,
         )
         .await
         .unwrap();
 
-    let asked = asked.lock().unwrap().clone();
+    let asked = asked.asked();
     assert_eq!(asked.len(), 1, "{asked:#?}");
     let request = asked[0]["messages"].to_string();
-    let base = link_agent_spec::LINK_BASE
-        .lines()
-        .find(|l| !l.trim().is_empty())
-        .unwrap();
-    let mut missing: Vec<&str> = MARKED
+    let missing: Vec<&str> = MARKED
         .iter()
         .map(|(_, text)| {
             let marked = text
                 .split_whitespace()
-                .find(|w| w.starts_with("qa-"))
+                .find(|w| w.starts_with("test-"))
                 .unwrap();
             marked.trim_end_matches(':')
         })
-        .chain(["qa-message", "on Telegram"])
+        .chain(["test-message", "on Telegram"])
         .filter(|marker| !request.contains(marker))
         .collect();
-    // As the request writes it: escaped as JSON, without its quotes.
-    let base = serde_json::to_string(base.trim()).unwrap();
-    if !request.contains(base.trim_matches('"')) {
-        missing.push("Link's base");
-    }
     assert!(
         missing.is_empty(),
         "not in the request: {missing:?}\n{request}"

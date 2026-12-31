@@ -1,8 +1,6 @@
 # Agent Credentials
 
-What proves a call comes from an agent, and what keeps another
-program from acting as it: its key, its memory's embedding proof and
-its sandbox proxy's secret. Inspect the agent that holds these credentials.
+**Agent credentials prove a call comes from an agent, and keep another program from acting as the agent.** The credentials are the agent's key, its memory's embedding proof, and its sandbox proxy's secret. Inspect the agent that holds these credentials.
 
 ```sh
 lnk agent show
@@ -22,7 +20,7 @@ proves the agent's calls to its bridges without ever being sent.
   sandbox hides.
 - **Travels:** never. A proof is of one challenge, so it gives the key
   to no one, and is of no use on another connection.
-- **Lasts:** until the agent stops: [`lnk agent stop`](../../../../agents/agent/docs/agents/harnesses/use/README.md#one-running-in-a-terminal) and `remove`
+- **Lasts:** until the agent stops: [`lnk agent stop`](../../../../agents/agent/docs/agents/harnesses/use/how-it-works.md#one-running-in-a-terminal) and `remove`
   unbind it. On a machine that runs agents only while they answer, a
   key is made for each binding and dropped when it ends. OpenClaw's
   gateway token is the one kept across starts, in the agent's folder.

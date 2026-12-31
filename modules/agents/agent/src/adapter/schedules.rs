@@ -40,7 +40,7 @@ impl Adapter {
         if let Some(context) = context {
             arguments.push(context);
         }
-        self.of_files(boxed, &arguments, false, &[])?;
+        self.of_files(boxed, &arguments, false, &Default::default())?;
         Ok(())
     }
 }

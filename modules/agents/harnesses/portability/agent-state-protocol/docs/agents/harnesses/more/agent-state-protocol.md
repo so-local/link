@@ -107,6 +107,10 @@ from another harness also names that harness in `harness`. A
 destination that keeps it beside a different version of its own names
 the copy `<thread>~<harness>`.
 
+#### Limits on Tools
+
+A conversation limited to some of the agent's tools names them in `tools`. Left out, it has every tool the agent has, and an empty list means none. A destination that keeps such a limit applies it before the conversation's first message and never widens one it already has. A destination that keeps none names the conversation in `notTaken`.
+
 #### Local Execution Evidence
 
 A local exporter can attach the optional, versioned `evidence` manifest defined by the [shared execution vocabulary](../../../../../contract/wire/docs/agents/harnesses/more/vocabulary/wire.md#exported-sessions). Its native records sit outside imported updates, which may contain arbitrary metadata. Import never promotes an incoming manifest into local execution. `Session::native_evidence` validates the manifest's sequences, ranges, version, and conversation before a consumer uses it. Absence remains unverified.
@@ -161,11 +165,28 @@ Asked `{"kinds": [...]}`, with no turn running, it gives those kinds,
 `{"state": {...}}`, each kind it gives under its name. A kind left out
 is one not given, never one given empty.
 
+#### An Export in Pages
+
+An answer with a `nextCursor` has more to come. Asking again on the same
+connection with that value as `cursor` gives the next page, until one names
+none. A conversation too long for one page goes on as the first of the next,
+under the same id, as it was when its first page went. What's said in it since
+is for the next export. An agent whose turns wait on an export lets them run
+once the last page is given, or once the connection ends.
+
 ### `_asp/state/import`
 
 Handed `{"state": {...}}`, it says what it took, what it couldn't and
 why, in words for the owner, and each session's new id by its old, so a
 client that keeps a session per chat follows it.
+
+#### An Import in Parts
+
+A state goes over as several imports on one connection, each about 8 MiB at
+most. One with `"more": true` has a last conversation that goes on as the
+first of the next. The agent takes a conversation in once the whole of it is
+there, and answers for it then. A client that was cut off opens a new
+connection and sends the conversations it has no answer for.
 
 <!-- json: link_agent_state_protocol::methods::Imported -->
 ```json
@@ -188,7 +209,8 @@ Its methods and forms are the `link-agent-state-protocol` crate's, typed and tes
 The `schedules` state kind carries definitions independently of the
 harness running an agent. Each definition has a stable `id`, display
 `name`, `when`, `message`, `to`, `enabled`, `revision` and optional native
-`origin` identifying the adapter and source job.
+`origin` identifying the adapter and source job. A `revision` goes from 1
+to 4294967295.
 
 ### Cadence and Destination
 

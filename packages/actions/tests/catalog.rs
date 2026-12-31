@@ -155,6 +155,27 @@ fn edited(edits: &[(&str, &str, &str)]) -> anyhow::Result<Catalog> {
 const PUSH: &str =
     "description = \"Send files, passing a copier's own flags on\"\noutput = \"probed\"";
 
+/// A module that says of one action whether it takes something away says
+/// it of each that changes something, and of no find.
+#[test]
+fn whether_an_action_takes_is_said_of_each_or_of_none() {
+    let some = refused(
+        "actions.toml",
+        "output = \"created\"\n",
+        "output = \"created\"\ntakes = false\n",
+    );
+    assert!(
+        some.contains("says whether it takes something away"),
+        "{some}"
+    );
+    let find = refused(
+        "actions.toml",
+        "[actions.\"env.approval.show\"]\n",
+        "[actions.\"env.approval.show\"]\ntakes = true\n",
+    );
+    assert!(find.contains("never of a find"), "{find}");
+}
+
 /// A control action is known by its declaration's `control` key, and an
 /// action the catalog doesn't declare is none.
 #[test]
@@ -441,6 +462,30 @@ fn each_rule_refuses_naming_why() {
             "format = \"duration\",",
             "format = \"duration\", default = \"soon\",",
             "its default \"soon\"",
+        ),
+        (
+            "types.toml",
+            "format = \"duration\",",
+            "format = \"link-id\", default = \"agent:Otter!\",",
+            "its default \"agent:Otter!\"",
+        ),
+        (
+            "types.toml",
+            "format = \"duration\",",
+            "format = \"regex\", default = \"(\",",
+            "its default \"(\"",
+        ),
+        (
+            "types.toml",
+            "format = \"duration\",",
+            "format = \"date-time\", default = \"soon\",",
+            "its default \"soon\"",
+        ),
+        (
+            "types.toml",
+            "format = \"duration\",",
+            "format = \"uri\", default = \"2026\",",
+            "its default \"2026\"",
         ),
         (
             "types.toml",

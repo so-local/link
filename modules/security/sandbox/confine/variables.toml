@@ -12,9 +12,32 @@ description = "Libraries the system's dynamic loader hands every symbol a progra
 type = "string"
 description = "Folders the system's dynamic loader searches for a program's libraries before its own: never inherited by a confined program."
 
+[defines.GIT_CONFIG_SYSTEM]
+type = "string"
+description = "The file git reads as the machine's settings: a sandbox keeps what it names read only."
+
+[defines.GIT_CONFIG_GLOBAL]
+type = "string"
+description = "The file git reads as your own settings: a sandbox keeps what it names read only."
+
+[[uses]]
+name = "GIT_CONFIG_SYSTEM"
+access = ["read"]
+context = "runtime"
+
+[[uses]]
+name = "GIT_CONFIG_GLOBAL"
+access = ["read"]
+context = "runtime"
+
 [[uses]]
 name = "HOME"
 access = ["read"]
+context = "runtime"
+
+[[uses]]
+name = "LNK_INNER"
+access = ["unset"]
 context = "runtime"
 
 [[uses]]

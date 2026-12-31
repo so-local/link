@@ -101,3 +101,6 @@ workspace = true
 [build-dependencies]
 anyhow.workspace = true
 link-actions-build.workspace = true
+
+[dependencies.jiff]
+workspace = true

@@ -188,9 +188,13 @@ pub(super) async fn run(mode: Mode) -> Run {
         "file"
     };
     let called = format!("{name}__read");
-    let (port, asked) = common::fake_model(move |_, n| vec![common::delta(if n == 1 {
-        json!({"tool_calls":[{"index":0,"id":"read_fixture","type":"function","function":{"name":called,"arguments":json!({"path":mode.path()}).to_string()}}]})
-    } else { json!({"content":"Read result observed."}) })]).await;
+    // It reads the skill first, then says it read it.
+    let model = common::model(
+        serde_json::from_value(json!({"otherwise": "Read result observed.",
+            "answers": [{"calls": [{"name": called, "id": "read_fixture",
+                "arguments": {"path": mode.path()}}]}]}))
+        .unwrap(),
+    );
     let agent = Agent::with_identity("main", "abcdef123456", "owner").unwrap();
     let mut agents = Agents::default();
     agents.add(agent.clone(), root.join("home"), common::flat(&files));
@@ -215,7 +219,7 @@ pub(super) async fn run(mode: Mode) -> Run {
                 model: Model {
                     provider: "openrouter".into(),
                     name: Some("fake".into()),
-                    base_url: Some(format!("http://127.0.0.1:{port}/v1")),
+                    base_url: Some(format!("{}/v1", model.url())),
                     ..Model::default()
                 },
                 spec: Some(spec.spec),
@@ -248,7 +252,7 @@ pub(super) async fn run(mode: Mode) -> Run {
     harness
         .ask(
             &agent,
-            &Thread::new("link:main").unwrap(),
+            &Thread::new("chat:mainmainmain").unwrap(),
             Event::user("Read the example skill normally."),
             pieces,
             None,
@@ -263,7 +267,7 @@ pub(super) async fn run(mode: Mode) -> Run {
     let session = sessions.pop().unwrap();
     let state = session.evidence.unwrap();
     state.validate(session.updates.len()).unwrap();
-    let asked = asked.lock().unwrap().clone();
+    let asked = model.asked();
     let calls = tool.calls.lock().unwrap().clone();
     Run {
         state,

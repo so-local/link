@@ -331,6 +331,7 @@ fn cargo_artifact_selection(words: &[String]) -> bool {
 }
 
 fn parsed_line(text: &str, complete: bool, reject: bool) -> Result<ParsedLine, String> {
+    let text = crate::terminals::unguarded(text);
     if complete && link_substitution(text) {
         return Err("Link-bearing shell substitution needs a reviewed interpretation".into());
     }
@@ -464,6 +465,23 @@ pub fn read(text: &str) -> Result<Vec<Example>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_guarded_uninstall_is_read_as_the_uninstall() {
+        let source = "```sh\nif command -v lnk > /dev/null; then lnk uninstall --yes; fi &&\nlnk up agents\n```\n";
+        let argv: Vec<_> = read(source)
+            .unwrap()
+            .into_iter()
+            .map(|example| example.argv)
+            .collect();
+        assert_eq!(
+            argv,
+            [
+                vec!["lnk", "uninstall", "--yes"],
+                vec!["lnk", "up", "agents"]
+            ]
+        );
+    }
 
     #[test]
     fn redirections_are_shell_syntax_and_quoted_operators_are_arguments() {

@@ -1,0 +1,26 @@
+# Codex's telemetry, read in the release codex-acp 2.17.0 resolves at
+# install (@openai/codex 0.179.0, rust-v0.179.0), and what turns each off.
+# No key turns off what its model requests say of the person's repository
+# and this installation: Link's proxy takes that out.
+
+# Hosts only its telemetry reaches: its metrics (Statsig's OTLP endpoint),
+# its feedback uploads (Sentry) and its analytics events (ChatGPT's
+# backend, which Link never reaches for a model). The adapter grants none
+# of them (the test in telemetry.rs).
+hosts = [
+    "ab.chatgpt.com",
+    "o33249.ingest.us.sentry.io",
+    "chatgpt.com",
+]
+
+# Keys of its config.toml, each replaced whole over the owner's.
+[config]
+# Its update checks: Link pins its release.
+check_for_update_on_startup = false
+# Its analytics events and the metrics it sends to Statsig by default.
+analytics = { enabled = false }
+# `/feedback`, which uploads its logs to Sentry.
+feedback = { enabled = false }
+# Its OpenTelemetry export: logs and traces off by default, metrics
+# Statsig's; each kept off.
+otel = { exporter = "none", trace_exporter = "none", metrics_exporter = "none" }

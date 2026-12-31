@@ -1,6 +1,6 @@
 # Approvals
 
-Approvals holds the pure rules that bind an approval to one reviewed effect, decide it, and let it be claimed once.
+Approvals holds the pure rules that bind an approval to one reviewed effect and decide it.
 
 <!-- docs-tree:start -->
 
@@ -12,4 +12,4 @@ Approvals holds the pure rules that bind an approval to one reviewed effect, dec
 
 ## Code
 
-- [`lib.rs`](src/lib.rs): review, decision, claim and outcome rules
+- [`lib.rs`](src/lib.rs): review and decision rules

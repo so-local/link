@@ -112,7 +112,7 @@ impl Files {
             match read(&full)? {
                 None => out.push(Problem::Absent(path.clone())),
                 Some(old) if !generated(&full, &old) => out.push(Problem::Authored(path.clone())),
-                Some(old) if &old != text => out.push(Problem::Stale(path.clone())),
+                Some(old) if without_tree(&old) != *text => out.push(Problem::Stale(path.clone())),
                 Some(_) => {}
             }
         }
@@ -141,8 +141,11 @@ impl Files {
                         std::fs::create_dir_all(parent)
                             .with_context(|| parent.display().to_string())?;
                     }
-                    std::fs::write(&full, &self.files[path])
-                        .with_context(|| full.display().to_string())?;
+                    let mut text = self.files[path].clone();
+                    if let Some(tree) = read(&full)?.as_deref().and_then(tree_block) {
+                        text = format!("{}\n\n{tree}\n", text.trim_end());
+                    }
+                    std::fs::write(&full, text).with_context(|| full.display().to_string())?;
                 }
                 Problem::Orphan(path) => {
                     let full = root.join(path);
@@ -182,6 +185,29 @@ impl Files {
             }
         }
         Ok(out)
+    }
+}
+
+/// The block the docs writer keeps in a page's README index, which a
+/// generator never writes and never removes.
+fn tree_block(text: &str) -> Option<&str> {
+    let start = text.find(TREE_START)?;
+    let end = text.find(TREE_END)? + TREE_END.len();
+    text.get(start..end)
+}
+
+const TREE_START: &str = "<!-- docs-tree:start -->";
+const TREE_END: &str = "<!-- docs-tree:end -->";
+
+/// `text` without the docs writer's block, as a generator wrote it.
+fn without_tree(text: &str) -> String {
+    match tree_block(text) {
+        Some(tree) => {
+            let before = text.split(tree).next().unwrap_or_default();
+            let after = text.rsplit(tree).next().unwrap_or_default();
+            format!("{}{}", before.trim_end_matches('\n'), after)
+        }
+        None => text.to_string(),
     }
 }
 
@@ -268,6 +294,36 @@ mod tests {
             root.join("pages/notes.md").exists(),
             "only generated files are removed"
         );
+    }
+
+    #[test]
+    fn the_docs_writers_index_block_is_kept_and_never_stale() {
+        let root = TempDir::new("surfaces-tree");
+        let mut files = Files::new();
+        let page = format!("<!-- {} -->\n# Hub\n", crate::marker());
+        files.insert("hub.md", page.clone()).unwrap();
+        let tree = "<!-- docs-tree:start -->\n\n## Docs\n\n- x\n\n<!-- docs-tree:end -->";
+        std::fs::write(root.join("hub.md"), format!("{page}\n{tree}\n")).unwrap();
+        assert_eq!(
+            files.problems(&root).unwrap(),
+            vec![],
+            "the block isn't a change"
+        );
+        let mut changed = Files::new();
+        changed
+            .insert("hub.md", format!("<!-- {} -->\n# Hub 2\n", crate::marker()))
+            .unwrap();
+        assert_eq!(
+            changed.problems(&root).unwrap(),
+            vec![Problem::Stale(PathBuf::from("hub.md"))]
+        );
+        changed.write(&root).unwrap();
+        let written = std::fs::read_to_string(root.join("hub.md")).unwrap();
+        assert!(
+            written.contains("# Hub 2") && written.ends_with(&format!("{tree}\n")),
+            "{written}"
+        );
+        assert_eq!(changed.problems(&root).unwrap(), vec![]);
     }
 
     #[test]

@@ -2,56 +2,107 @@
 
 > Link Harness Is Small and Mighty
 
-Link Harness is Local Link's own agent runner. You edit its instructions
-and skills as files, inspect the prompt it sends, and keep your
-conversations in an event log you control.
-Choose Link Harness when you want a native harness
-whose behavior follows your agent's specification and whose saved state you can
-inspect without a separate harness runtime.
-The [controlled benchmarks](benchmarks.md) compare startup and idle
-memory, with their measurement conditions and scope stated explicitly.
+**Link Harness runs your agent from plain files you can read and change.**
+It comes with Local Link, and new agents run on it unless you choose
+another harness.
 
 <!-- quickstart -->
 
-## Start an Agent on Link Harness
-
-Create or start your agent and choose its model. The [Link Harness guide](guide.md) explains its instructions, tools and saved conversations.
-
-```sh
-lnk agent start
-```
-
 ## Switch to Link Harness
 
-Local Link keeps your model, files, and connections when you switch. The complete workflow is in [Switch to it, and back](guide.md#switch-to-it-and-back).
+If your agent runs on another harness, switch it over. The agent keeps its
+model, files, and connections, and you can switch back the same way.
+[Switch Harnesses](../../../../../../agent/docs/agents/harnesses/use/README.md)
+says what happens to its conversations.
 
 ```sh
 lnk agent harness set link
 ```
 
-## Send a Message to Your Agent
+## Edit the Instructions and Skills
 
-Send one message to the running agent and print its answer. The [terminal chat guide](../../../../../../agent/docs/agents/chat/README.md#talk-to-it-here) also covers interactive conversations.
+Your agent's instructions and skills are plain files. Link Harness reads
+them again at every message, so a change works at once, with no restart. To
+get shorter answers, add a line to `instruction.md`.
 
-```sh
-lnk agent chat send --message "Hello"
+```markdown
+Answer in one or two sentences unless I ask for more.
 ```
 
-## Show the Agent's Instructions
+### Find the Files
 
-The agent owns its editable instruction and skill files. Link Harness reads them to build each turn's prompt. The complete workflow is in [Make it yours](guide.md#make-it-yours).
+Each agent has a folder with its own name. Your first agent, Link Up, looks
+like this. Put documents you want searched in `home/memory/`, since
+`agent/memory/` holds the agent's own notes.
 
-```sh
-lnk agent show --instructions --json
+```text
+~/Link/Agents/link-up/
+  home/                 your files the agent works in
+  agent/
+    instructions/
+      instruction.md    your standing instructions
+      persona.md        who your agent is
+      owner.md          who you are
+    skills/<name>/SKILL.md
+    memory/             the agent's own notes and index
+    chats/              each conversation, a log you can read
+    schedule/           scheduled jobs
+~/Link/Safe/Agents/link-up/
+  agent.toml            your agent's specification
+  sandbox.toml          what your agent may reach
 ```
 
-## Conversations and Clients
+### Ask Your Agent to Edit the Files
 
-Storage, context limits, and recovery are in [Conversations](conversations.md). Session and prompt behavior are in [Agent Client Protocol](more/acp/README.md), owner commands are in [Commands](commands/README.md), and images, documents, and voice notes are in [Media](media/README.md).
+Your agent can change its own instructions and skills when you ask. To keep
+them yours alone, take `instructions` and `skills` out of what it may
+[write](../../../../../../agent/docs/tooling/sandbox/permissions/README.md).
+[Customize Link Harness](customize.md) covers every file and setting.
 
-## Inspect the Harness
+## See the Prompt Your Agent Gets
 
-The [guide](guide.md) explains instructions and tools, and [Decisions](decisions.md) explains their design. To find the implementation and its tests, read [Developing](more/developing.md). When answers go missing, [Troubleshooting](troubleshooting.md) helps you diagnose them. [Harness Benchmarks](benchmarks.md) records the measured scope and conditions.
+Link Harness shows the prompt it builds from your agent's files, tools, and
+skills, so nothing your agent reads is hidden from you.
+
+```sh
+lnk agent show --instructions
+```
+
+## Command Your Agent From Any Chat
+
+Slash messages such as `/model` and `/skills` work in the terminal and in
+every messaging app. [Commands](commands/README.md) lists every
+command and its familiar spellings.
+
+## Send Images, Documents, and Voice Notes
+
+Link Harness reads the images, documents, and voice notes a message holds, and
+keeps each as a file in the conversation's folder.
+[Files and Voice Notes](media/README.md) says what
+each kind needs.
+
+## Keep Conversations Your Way
+
+Link Harness keeps every conversation in your agent's files, as a log you can
+read, a smaller file, or a database.
+[Conversations](conversations.md) shows how to choose and how
+much of each conversation the model sees. If a chat you kept in a bucket or
+database seems lost, [Chat Places](chat-place/README.md) finds it.
+
+## Compare Link Harness
+
+Link Harness is small and fast.
+[Harness Benchmarks](benchmarks.md) compares it with Claude Code,
+Codex, DeepSeek, OpenClaw, and Hermes run on their own, with every
+measurement and the conditions of the run.
+
+## Go Further
+
+[Customize Link Harness](customize.md) covers every setting, from one-file
+prompts to a backup model. When answers go missing, see
+[Troubleshooting](troubleshooting.md). To connect an editor or read the
+code, start with the [Agent Client Protocol](more/acp/README.md),
+[Decisions](decisions.md), and [Developing](more/developing.md).
 
 <!-- docs-tree:start -->
 
@@ -59,12 +110,13 @@ The [guide](guide.md) explains instructions and tools, and [Decisions](decisions
 
 ### Pages
 
-- [Link Harness Guide](guide.md): Configure Link Harness’s instructions, skills, tools, and model fallback, then inspect the prompt and conversation it keeps
+- [Customize Link Harness](customize.md): Change who your agent is, what it's told, and how long it may work
 - [Agent Client Protocol](more/acp/README.md): Link Harness speaks ACP, so an ACP client can open a session on one of its conversations, prompt it, and receive the answer as it's written, with the tool calls beside it
 - [Commands](commands/README.md): A command is an owner's slash message that Link Harness handles
-- [Images, Documents and Voice Notes](media/README.md): Link Harness reads the images, documents and voice notes a message holds, from the Agent Client Protocol (ACP), or from any of Local Link's connections, and keeps each as a file in the conversation's folder
+- [Files and Voice Notes](media/README.md): Link Harness reads the images, documents and voice notes a message holds, from the Agent Client Protocol (ACP), or from any of Local Link's connections, and keeps each as a file in the conversation's folder
 - [Conversations](conversations.md): Link Harness retains conversations in your agent’s files or through its storage driver
-- [Harness Benchmarks](benchmarks.md): A controlled snapshot compares Link Harness's startup and idle memory with Hermes and OpenClaw
+- [Chat Places](chat-place/README.md): Link Harness finds the chats your agent kept in a bucket or database, and goes on without a place that no longer answers
+- [Harness Benchmarks](benchmarks.md): Link Harness uses less memory and processor time per message than Claude Code, Codex, DeepSeek, OpenClaw, and Hermes run on their own
 
 ### More
 

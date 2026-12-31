@@ -49,8 +49,12 @@ impl Heartbeat {
 impl Drop for Heartbeat {
     fn drop(&mut self) {
         drop(self.stop.take());
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+        if let Some(thread) = self.thread.take()
+            && thread.join().is_err()
+        {
+            link_format::aside(link_format::Report::warning(link_format::sentence!(
+                "The progress notes stopped early."
+            )));
         }
     }
 }

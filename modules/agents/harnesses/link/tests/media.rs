@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use link_agent_state_protocol::acp::schema::v1::{
     AudioContent, BlobResourceContents, ContentBlock, EmbeddedResource, EmbeddedResourceResource,
-    ImageContent, ResourceLink, TextContent,
+    ImageContent, TextContent,
 };
 use link_harness::{
     agent::{Agent, Agents},
@@ -19,7 +19,6 @@ use link_harness::{
 };
 use link_harness_contract::harness::Model;
 use link_test_kit::TempDir;
-use serde_json::json;
 
 /// A 1×1 PNG, in base64.
 const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
@@ -27,45 +26,79 @@ const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkY
 /// The start of a PDF, in base64 (`%PDF-1.4`).
 const PDF: &str = "JVBERi0xLjQK";
 
+mod large;
+mod refused;
+
 struct World {
     root: TempDir,
     endpoint: String,
-    asked: common::Asked,
+    asked: common::Model,
 }
 
 /// An agent on `provider`'s fake model, which answers "Seen".
 async fn world(name: &str, provider: &str) -> World {
-    world_with(name, provider, axum::Router::new(), None).await
+    world_with(name, provider, "", None).await
 }
 
-/// [`world`], its provider serving `routes` too, its agent run by `spec`
-/// in place of Link's.
+/// [`world`], its provider hearing `heard` in audio it's sent, its agent
+/// run by `spec` in place of Link's.
 async fn world_with(
     name: &str,
     provider: &str,
-    routes: axum::Router,
+    heard: &str,
     spec: Option<link_agent_spec::Spec>,
 ) -> World {
-    let root = TempDir::new(&format!("media-{name}"));
-    let (port, asked) = common::fake_model_with(routes, std::time::Duration::ZERO, |_, _| {
-        vec![
-            common::delta(json!({"content": "Seen"})),
-            json!({"id": "gen-1", "choices": [], "usage": {"prompt_tokens": 3,
-                "completion_tokens": 1}}),
-        ]
-    })
-    .await;
+    let asked = common::model(common::Script {
+        otherwise: "Seen".into(),
+        heard: heard.into(),
+        usage: common::Usage {
+            input: Some(3),
+            output: Some(1),
+            ..common::Usage::default()
+        },
+        ..common::Script::default()
+    });
+    let port = asked.port();
     // A hosted provider's base holds its `/v1`, a runtime's doesn't.
     let base_url = match provider {
         "local" => format!("http://127.0.0.1:{port}"),
         _ => format!("http://127.0.0.1:{port}/v1"),
     };
+    let (root, endpoint) = served(name, provider, base_url, spec).await;
+    World {
+        root,
+        endpoint,
+        asked,
+    }
+}
+
+/// An agent run by `spec`, on `provider`'s model at `base_url`: where it
+/// lives, and its endpoint.
+async fn served(
+    name: &str,
+    provider: &str,
+    base_url: String,
+    spec: Option<link_agent_spec::Spec>,
+) -> (TempDir, String) {
+    offered(name, provider, base_url, spec, Vec::new()).await
+}
+
+/// [`served`], its agent offered `tools`, each by its variable and URL.
+async fn offered(
+    name: &str,
+    provider: &str,
+    base_url: String,
+    spec: Option<link_agent_spec::Spec>,
+    tools: Vec<(String, String)>,
+) -> (TempDir, String) {
+    let root = TempDir::new(&format!("media-{name}"));
     let (home, files) = (root.join("home"), root.join("files"));
     std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(&files).unwrap();
     let agent = Agent::new("main").unwrap();
     let mut agents = Agents::default();
     agents.add(agent.clone(), home, common::flat(&files));
+    agents.allow_tools(&agent, link_harness::tools::from_env(tools));
     let store = Files::new(agents.clone());
     link_harness::store::Store::set_config(
         &store,
@@ -88,11 +121,7 @@ async fn world_with(
         agent,
     ));
     let port = common::serve(server::router(server)).await;
-    World {
-        root,
-        endpoint: common::acp(port),
-        asked,
-    }
+    (root, common::acp(port))
 }
 
 /// Sends `blocks` as the owner's message on `telegram:42`: its answer,
@@ -158,8 +187,8 @@ async fn an_image_and_a_document_reach_the_model() {
 
     // Sent as OpenAI takes them, before the text: a text document as its
     // text.
-    let asked = world.asked.lock().unwrap().clone();
-    let content = asked[0]["messages"][1]["content"]
+    let asked = world.asked.asked();
+    let content = asked[0]["messages"][0]["content"]
         .as_array()
         .unwrap()
         .clone();
@@ -179,7 +208,7 @@ async fn an_image_and_a_document_reach_the_model() {
 
     // A photo needs no caption, and the next turn sends both messages'.
     assert_eq!(send(&world, vec![image(PNG)]).await.unwrap(), "Seen");
-    let asked = world.asked.lock().unwrap().clone();
+    let asked = world.asked.asked();
     let images = asked[1]["messages"]
         .as_array()
         .unwrap()
@@ -196,8 +225,8 @@ async fn a_model_that_takes_none_is_told_what_was_left_out() {
     let world = world("left", "local").await;
     let answer = send(&world, vec![image(PNG), text("Hi")]).await;
     assert_eq!(answer.unwrap(), "Seen");
-    let asked = world.asked.lock().unwrap().clone();
-    let content = asked[0]["messages"][1]["content"].as_str().unwrap();
+    let asked = world.asked.asked();
+    let content = asked[0]["messages"][0]["content"].as_str().unwrap();
     assert!(
         content.starts_with("[image] was left out: this model takes no images through Link yet"),
         "{content}"
@@ -209,13 +238,6 @@ async fn a_model_that_takes_none_is_told_what_was_left_out() {
 async fn what_isnt_taken_is_refused_and_says_why() {
     let world = world("refused", "openrouter").await;
     for (blocks, why) in [
-        (
-            vec![ContentBlock::ResourceLink(ResourceLink::new(
-                "a.png",
-                "https://example.com/a.png",
-            ))],
-            "embedded, not as a link",
-        ),
         (vec![image("aGVsbG8=")], "isn't what it says"),
         (
             vec![document("a.exe", "application/octet-stream", "aGVsbG8=")],
@@ -233,7 +255,7 @@ async fn what_isnt_taken_is_refused_and_says_why() {
         let said = send(&world, blocks).await.unwrap_err();
         assert!(said.contains(why), "{said}");
     }
-    assert!(world.asked.lock().unwrap().is_empty());
+    assert!(world.asked.asked().is_empty());
     assert!(!folder(&world).join("parts").exists());
 }
 
@@ -272,7 +294,7 @@ async fn a_connections_photo_reaches_the_model() {
     let events = common::events(&folder(&world));
     assert_eq!(events[0]["parts"][0]["kind"], "image");
     assert_eq!(events[0]["text"], "What's this?");
-    let sent = world.asked.lock().unwrap()[0].to_string();
+    let sent = world.asked.asked()[0].to_string();
     assert!(
         sent.contains(&format!("data:image/png;base64,{PNG}")),
         "{sent}"
@@ -294,32 +316,30 @@ fn hears_voice() -> link_agent_spec::Spec {
 }
 
 /// A voice note is heard by its provider's transcription before its
-/// turn: its words are the message's text, its audio a part kept and
-/// never sent to the model.
+/// turn: its words follow the message's text, each line quoted, since a
+/// forwarded note's are another's, and its audio is a part kept and never
+/// sent to the model.
 #[tokio::test]
 async fn a_voice_note_is_heard_and_its_words_reach_the_model() {
-    use axum::routing::post;
-    let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-    let routes = axum::Router::new().route(
-        "/v1/audio/transcriptions",
-        post({
-            let heard = heard.clone();
-            move |body: axum::body::Bytes| async move {
-                heard
-                    .lock()
-                    .unwrap()
-                    .push(String::from_utf8_lossy(&body).into_owned());
-                axum::Json(json!({"text": "buy milk on the way home"}))
-            }
-        }),
-    );
-    let world = world_with("voice", "openai", routes, Some(hears_voice())).await;
+    let world = world_with(
+        "voice",
+        "openai",
+        "buy milk on the way home",
+        Some(hears_voice()),
+    )
+    .await;
     let voice = ContentBlock::Audio(AudioContent::new(OGG, "audio/ogg"));
     assert_eq!(
-        send(&world, vec![text("and eggs"), voice]).await.unwrap(),
+        send(&world, vec![text("Forwarded:"), voice]).await.unwrap(),
         "Seen"
     );
-    let form = heard.lock().unwrap()[0].clone();
+    let form = (world.asked.stand_in.asked().into_iter())
+        .find(|asked| asked.path.ends_with("/audio/transcriptions"))
+        .expect("the voice note heard")
+        .body
+        .as_str()
+        .unwrap()
+        .to_string();
     assert!(
         form.contains("\r\n\r\ngpt-4o-mini-transcribe\r\n"),
         "{form}"
@@ -332,9 +352,9 @@ async fn a_voice_note_is_heard_and_its_words_reach_the_model() {
     assert_eq!(events[0]["parts"][0]["kind"], "voice");
     assert_eq!(
         events[0]["text"],
-        "[voice note] buy milk on the way home\n\nand eggs"
+        "Forwarded:\n\n> [voice note] buy milk on the way home"
     );
-    let sent = world.asked.lock().unwrap()[0].to_string();
+    let sent = world.asked.asked()[0].to_string();
     assert!(sent.contains("buy milk on the way home"), "{sent}");
     assert!(!sent.contains(OGG), "{sent}");
 }
@@ -343,7 +363,7 @@ async fn a_voice_note_is_heard_and_its_words_reach_the_model() {
 /// left out, and the model told so.
 #[tokio::test]
 async fn a_voice_note_nothing_hears_is_left_out() {
-    let world = world_with("unheard", "local", axum::Router::new(), Some(hears_voice())).await;
+    let world = world_with("unheard", "local", "", Some(hears_voice())).await;
     let voice = ContentBlock::Audio(AudioContent::new(OGG, "audio/ogg"));
     assert_eq!(send(&world, vec![voice]).await.unwrap(), "Seen");
     let events = common::events(&folder(&world));

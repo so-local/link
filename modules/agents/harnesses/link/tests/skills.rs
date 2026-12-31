@@ -4,10 +4,11 @@
 //! <files>`) by Link Harness in a proxied sandbox, reaching it at
 //! `$LNK_MEMORY` as `lnk agent start` gives it.
 //!
-//! The model is a fake on this machine that knows no skill: it picks one
-//! from the prompt's list by the words of what it's asked, reads its
-//! `SKILL.md` and answers with the step it read. So an answer holding
-//! the step found the skill in the prompt and read it through memory.
+//! The model is the stand-in on this machine, which knows no skill: it
+//! picks one from the prompt's list by the words of what it's asked,
+//! reads its `SKILL.md` and answers with what it read. So an answer
+//! holding the step found the skill in the prompt and read it through
+//! memory.
 //!
 //! It runs `lnk-sandbox` and `lnk-memory-tool`, built in `link-core` and
 //! `link-tools` beside this folder (`tests/common`).
@@ -17,57 +18,17 @@ use crate::common;
 use std::path::Path;
 use std::process::Stdio;
 
-use serde_json::{Value, json};
+use serde_json::json;
 
 mod evidence;
 
-/// What the model does next: read the skill the prompt lists whose
-/// description shares a word with the question, then answer with the
-/// step it read.
-fn next(body: &Value) -> Value {
-    let messages = body["messages"].as_array().unwrap();
-    let system = messages[0]["content"].as_str().unwrap_or_default();
-    let asked = messages.iter().rposition(|m| m["role"] == "user").unwrap();
-    let question = messages[asked]["content"].as_str().unwrap_or_default();
-    let words: Vec<String> = question
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| w.len() > 3)
-        .map(str::to_lowercase)
-        .collect();
-    let Some(last) = messages[asked + 1..].last() else {
-        // The skills the prompt lists, as `- <name>: <description>`.
-        let skill = system
-            .split_once("# Skills\n")
-            .map(|(_, list)| list)
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|line| line.strip_prefix("- ")?.split_once(": "))
-            .find(|(_, about)| words.iter().any(|w| about.to_lowercase().contains(w)));
-        return match skill {
-            Some((name, _)) => json!({"tool_calls": [{"index": 0, "id": "call_1",
-                "type": "function", "function": {"name": "memory__read",
-                "arguments": json!({"path": format!("skills/{name}/SKILL.md")}).to_string()}}]}),
-            None => json!({"content": "No skill for that."}),
-        };
-    };
-    // A tool's answer is fenced as third-party text: read what it holds.
-    let answer: Value = serde_json::from_str(&link_untrusted::unfenced(
-        last["content"].as_str().unwrap_or_default(),
+/// The model: it reads the skill the prompt lists whose description
+/// shares a word with the question, then answers with what it read. It
+/// keeps every request.
+fn fake_model() -> common::Model {
+    common::model(common::scripted(
+        "[skills]\ntool = \"memory__read\"\nsay = \"From {result}\"\n",
     ))
-    .unwrap_or_else(|_| panic!("a tool's answer isn't JSON: {last}"));
-    let step = answer["text"]
-        .as_str()
-        .unwrap_or_default()
-        .lines()
-        .find(|line| line.starts_with("1. "))
-        .unwrap_or("no step");
-    json!({"content": format!("From {}: {step}", answer["path"].as_str().unwrap_or_default())})
-}
-
-/// The model, speaking OpenAI's chat completions, streamed; it keeps
-/// every request.
-async fn fake_model() -> (u16, common::Asked) {
-    common::fake_model(|body, _| vec![common::delta(next(body))]).await
 }
 
 /// In the sandbox: Link Harness as `lnk agent start` runs it, and each
@@ -119,7 +80,8 @@ async fn a_skill_is_listed_and_read_when_asked() {
     }
     std::fs::create_dir_all(files.join("skills/drafts")).unwrap();
 
-    let (port, asked) = fake_model().await;
+    let model = fake_model();
+    let port = model.port();
     std::fs::write(
         harness_home.join("config.json"),
         json!({"schema": 1, "endpoint_key": "test-key", "model": {"provider": "local", "name": "fake",
@@ -172,19 +134,34 @@ async fn a_skill_is_listed_and_read_when_asked() {
     let text = String::from_utf8_lossy(&output.stdout).to_string()
         + &String::from_utf8_lossy(&output.stderr);
     let log = std::fs::read_to_string(harness_home.join("harness.log")).unwrap_or_default();
-    let answer = text
-        .lines()
-        .find_map(|l| l.strip_prefix("ANSWER "))
+    // Its answer, whole: every line after ANSWER, what memory read.
+    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+    let said = stdout
+        .split_once("ANSWER ")
+        .map(|(_, answer)| answer.trim_end())
         .unwrap_or_else(|| panic!("{text}\n{log}"));
-    let said = answer;
+    assert!(said.starts_with("From "), "{said}\n{log}");
+    for read in [
+        "skills/sourdough/SKILL.md",
+        "1. Feed the starter at 8 pm, 1:5:5.",
+    ] {
+        assert!(said.contains(read), "{said}\n{log}");
+    }
+    // Read through memory, the skill the question's words picked.
+    let asked = model.asked();
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    let read = (asked[1]["messages"].as_array().unwrap().iter())
+        .find_map(|message| message["tool_calls"].get(0))
+        .unwrap_or_else(|| panic!("no call: {}", asked[1]))["function"]
+        .clone();
+    assert_eq!(read["name"], "memory__read", "{read}");
     assert_eq!(
-        said, "From skills/sourdough/SKILL.md: 1. Feed the starter at 8 pm, 1:5:5.",
-        "{text}\n{log}"
+        read["arguments"],
+        json!({"path": "skills/sourdough/SKILL.md"}).to_string()
     );
 
     // The prompt listed both skills, by name, and only the skills: the
     // folder without a SKILL.md is none.
-    let asked = asked.lock().unwrap().clone();
     let system = asked[0]["messages"][0]["content"].as_str().unwrap();
     assert!(
         system.contains(

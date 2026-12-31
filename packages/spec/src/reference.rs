@@ -1,8 +1,8 @@
 //! The parts of a spec kind's reference page that come from its shape,
 //! which `link-actions-surfaces` writes in its one layout: Every Option
 //! as a checked example ([`every_option_of`]), then an H2 per top-level
-//! key and an H3 per field ([`key_sections`]), each opening with a quoted
-//! line of its type, values, default and flag, and its description below.
+//! key and an H3 per field ([`key_sections`]), each saying what it does,
+//! then what to write for it and the flag that sets it.
 
 use serde_json::Value;
 
@@ -68,8 +68,8 @@ pub fn title(kind: &str) -> String {
 }
 
 /// Each top-level key of a kind's shape, by its key, with its section's
-/// body in the page's one layout: the key's quoted line of type, values,
-/// default and flag, its description, then each field below it under an
+/// body in the page's one layout: the key's description, what to write
+/// and its flag, then each field below it under an
 /// H3, deeper fields deeper. The key's own heading, an H2, is the
 /// caller's, so a generator splitting a page by key writes it.
 pub fn key_sections(schema: &Value, composed: &[Composed<'_>]) -> Vec<(String, String)> {
@@ -117,10 +117,10 @@ fn section(at: &At<'_>, path: &mut Vec<String>, composed: &[Composed<'_>], out: 
         _ => path.join("."),
     };
     out.push_str(&format!("\n{} {TICK}{shown}{TICK}\n\n", "#".repeat(level)));
-    out.push_str(&format!("> {}\n", line(at, path)));
     if let Some(doc) = at.own_doc().or(at.doc()) {
-        out.push_str(&format!("\n{}\n", plain(doc.trim())));
+        out.push_str(&format!("{}\n\n", plain(doc.trim())));
     }
+    out.push_str(&format!("{}\n", guide(at, path)));
     // Each of its words with what it means, where its schema says.
     let meanings = at.meanings();
     if !meanings.is_empty() {
@@ -199,24 +199,62 @@ fn plain(doc: &str) -> String {
     out
 }
 
-/// A field's quoted line: its type, its default where it has one, and its
-/// flag.
-fn line(at: &At<'_>, path: &[String]) -> String {
-    let mut parts = vec![format!("**Type** {}", at.described())];
-    if let Some(default) = at.default_value() {
-        parts.push(format!("**Default** {TICK}{}{TICK}", toml_of(default)));
-    }
+/// What a person writes for a field, in words: a table's own header, or
+/// the value, an example of it, what leaving it out means, and the flag
+/// that sets it. A list's item has no flag of its own: its list's takes
+/// the items whole.
+fn guide(at: &At<'_>, path: &[String]) -> String {
+    let mut said = Vec::new();
     if let Some(why) = at.unavailable() {
-        parts.push(format!("**Unavailable** {why}"));
+        said.push(format!("This isn't available: {why}."));
     }
-    match path.iter().position(|k| k == ELEMENT) {
-        Some(list) => parts.push(format!(
-            "**Flag** in {TICK}--{}{TICK}, whole elements",
+    let table = path
+        .iter()
+        .filter(|key| *key != ELEMENT)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(".");
+    let tables = at.types().is_some_and(|t| t.iter().eq(["object"].iter()));
+    let listed = at.element().is_some_and(|e| e.is_table());
+    if tables {
+        said.push(match at.free_at() {
+            Some(free) if at.keys().is_empty() && free.is_table() => {
+                format!("Each one is a table of its own, {TICK}[{table}.<name>]{TICK}.")
+            }
+            Some(free) if at.keys().is_empty() => format!(
+                "Under {TICK}[{table}]{TICK}, give each name {}.",
+                free.described()
+            ),
+            _ => format!("These settings go under {TICK}[{table}]{TICK}."),
+        });
+        return said.join(" ");
+    }
+    if listed {
+        said.push(format!(
+            "Write a {TICK}[[{table}]]{TICK} table for each one."
+        ));
+    } else {
+        let example = at
+            .example_value()
+            .filter(|_| at.meanings().is_empty() && !at.switch())
+            .map(toml_of)
+            .filter(|example| example.len() <= crate::constants::EXAMPLE_LENGTH)
+            .filter(|example| !example.contains('\n') && !example.contains(TICK))
+            .map(|example| format!(", such as {TICK}{example}{TICK}"))
+            .unwrap_or_default();
+        said.push(format!("Write {}{example}.", at.described()));
+    }
+    if let Some(default) = at.default_value() {
+        said.push(format!("The default is {TICK}{}{TICK}.", toml_of(default)));
+    }
+    said.push(match path.iter().position(|k| k == ELEMENT) {
+        Some(list) => format!(
+            "The {TICK}--{}{TICK} flag takes the whole list.",
             flag_of(&path[..list])
-        )),
-        None => parts.push(format!("**Flag** {TICK}--{}{TICK}", flag_of(path))),
-    }
-    parts.join(" · ")
+        ),
+        None => format!("The flag is {TICK}--{}{TICK}.", flag_of(path)),
+    });
+    said.join(" ")
 }
 
 /// A JSON default as TOML writes it.

@@ -2,9 +2,11 @@ use super::*;
 use ports::coprime;
 use providers::{key_for_provider_in, key_in, keys_in};
 mod addresses;
+mod arriving;
 mod handing;
 mod keys;
 mod places;
+mod unread_map;
 
 /// A provider a module adds, declared for this test process as a fixture
 /// under the name only a module provides (`link`), the module's answer
@@ -19,6 +21,7 @@ pub(crate) fn example_models() -> &'static link_model_contract::providers::Decla
                 base_url: "https://models.gw.example/v1".into(),
                 speaks: "openai".into(),
                 key_prefix: "ex_key_".into(),
+                account_url: None,
             },
         )]),
     });
@@ -40,7 +43,7 @@ pub(crate) fn own_config() -> bool {
     if std::env::var_os(FIXTURE).is_some() {
         return true;
     }
-    let home = link_test_kit::TempDir::short_out_of_tmp("agent-settings");
+    let home = link_test_kit::TempDir::short_out_of_tmp("settings");
     if !link_test_kit::gate::settings(&home.join("Safe/Agents/main/agent.toml")) {
         return false;
     }
@@ -151,4 +154,124 @@ fn several_agents_and_none_named_is_no_bug() {
     assert!(!report.is_bug(), "{}", report.headline);
     assert_eq!(report.exit, link_format::Exit::Usage);
     assert!(report.headline.to_string().contains("--agent <name>"));
+
+    // Its Next is the command typed, with the flag that names one.
+    let typed = link_format::Command::typed(["lnk", "agent", "stop"].map(str::to_string));
+    let report = super::Several::report(Settings::here().unwrap_err(), typed);
+    assert_eq!(report.exit, link_format::Exit::Usage);
+    let shown = link_format::render::block(
+        &link_format::Block::from(report),
+        &link_format::render::Ctx::plain(),
+    );
+    assert!(shown.contains("cdo and ceo"), "{shown}");
+    assert!(shown.contains("lnk agent stop --agent <name> "), "{shown}");
+}
+
+/// An agent none of whose files can be read is still stopped, by its name.
+#[test]
+fn an_agent_with_torn_records_is_stopped_by_its_name() {
+    if !own_config() {
+        return;
+    }
+    let agent = blank("main");
+    configuration::write_behavior(&agent, "schema = 1\n").unwrap();
+    for torn in [
+        Settings::path_of("main"),
+        records::identity_path("main"),
+        records::here_path("main"),
+    ] {
+        link_files::write_private(&torn, b"[[[torn").unwrap();
+        assert_eq!(Settings::load_to_stop("main").name, "main");
+    }
+}
+
+/// An agent left with an identity but no service, as a move that failed
+/// before its first save left one, is still resolved for its delete:
+/// with no service it was given no secrets, so none is read, and
+/// `lnk agent delete` removes what's left of it.
+#[test]
+fn an_agent_with_no_service_is_resolved_for_its_removal() {
+    if !own_config() {
+        return;
+    }
+    let agent = blank("main");
+    configuration::write_behavior(&agent, "schema = 1\n").unwrap();
+    assert!(agent.service.is_none());
+    let removed = Settings::resolve_for_removal("main").unwrap();
+    assert_eq!(removed.id, agent.id);
+}
+
+/// Settings loaded before a disconnect are never saved over it, though
+/// the save begins before the disconnect is written: a save waits for a
+/// change that holds the agent, then looks for what it took.
+#[test]
+fn a_save_waits_for_what_is_being_taken() {
+    if !own_config() {
+        return;
+    }
+    let mut agent = blank("main");
+    agent.save().unwrap();
+    let mut older = Settings::load("main").unwrap();
+    let mut changing = crate::losses::Changing::of("main").unwrap();
+    let (saved, ended) = std::sync::mpsc::channel();
+    let saving = std::thread::spawn(move || {
+        older.awake = false;
+        saved.send(older.save()).unwrap();
+    });
+    // Long enough for a save that waits for nothing to end.
+    let early = ended.recv_timeout(std::time::Duration::from_millis(300));
+    assert!(early.is_err(), "saved while the agent was held");
+    changing.takes(&mut agent).unwrap();
+    agent.save_held().unwrap();
+    changing.saved(&mut agent);
+    let refused = ended.recv().unwrap().unwrap_err().to_string();
+    assert!(refused.contains("something was taken"), "{refused}");
+    saving.join().unwrap();
+    assert!(Settings::load("main").unwrap().awake);
+    // Loaded again, it's saved.
+    let mut newer = Settings::load("main").unwrap();
+    newer.awake = false;
+    newer.save().unwrap();
+    assert!(!Settings::load("main").unwrap().awake);
+}
+
+/// Where its chats were kept is this machine's to remember, whatever is
+/// saved of the agent since, and never another agent's of its name.
+#[test]
+fn a_save_keeps_where_the_chats_were_kept() {
+    if !own_config() {
+        return;
+    }
+    let mut agent = blank("main");
+    agent.save().unwrap();
+    for place in ["file", "sqlite", "bucket", "bucket"] {
+        records::note_chats_at("main", place).unwrap();
+    }
+    agent.awake = false;
+    agent.save().unwrap();
+    assert_eq!(records::chats_at("main").unwrap(), ["bucket"]);
+    let mut another = blank("main");
+    another.id = Some(ids::workload("b1b2c3d4e5f6").unwrap());
+    records::keep(&another).unwrap();
+    assert!(records::chats_at("main").unwrap().is_empty());
+}
+
+/// Commands that note a place at once each keep the others' too.
+#[test]
+fn places_noted_at_once_are_all_kept() {
+    if !own_config() {
+        return;
+    }
+    blank("main").save().unwrap();
+    std::thread::scope(|threads| {
+        for n in 0..16 {
+            threads.spawn(move || records::note_chats_at("main", &format!("place{n}")).unwrap());
+        }
+    });
+    assert_eq!(records::chats_at("main").unwrap().len(), 16);
+    records::note_chats_known("main", "place3", 2).unwrap();
+    assert_eq!(records::chats_known("main", "place3").unwrap(), Some(2));
+    records::forget_chats_at("main", "place3").unwrap();
+    assert_eq!(records::chats_at("main").unwrap().len(), 15);
+    assert_eq!(records::chats_known("main", "place3").unwrap(), None);
 }

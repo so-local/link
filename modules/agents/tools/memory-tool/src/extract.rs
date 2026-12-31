@@ -184,7 +184,7 @@ impl Extractor {
             .args(link_document_converter_contract::text_argv(format))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
         limit(&mut command);
         link_secretive::process::ends_with_parent(&mut command, libc::SIGKILL);
         let mut child = match command.spawn() {
@@ -196,6 +196,7 @@ impl Extractor {
                 return Err(Failed::Sandbox(why));
             }
         };
+        let said = keep_stderr(&mut child);
         let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             return Err(document(anyhow::anyhow!(
                 "its parser has no stdin or stdout"
@@ -205,12 +206,17 @@ impl Extractor {
         let answer = std::thread::scope(|scope| {
             // A child that stops reading, or ends, ends the write.
             scope.spawn(move || {
-                let _ = stdin.write_all(bytes);
+                link_format::Reported::reported(stdin.write_all(bytes), "write to a stream");
             });
             scope.spawn(move || {
                 let mut answer = Vec::new();
-                let _ = stdout.take(answer_max() + 1).read_to_end(&mut answer);
-                let _ = told.send(answer);
+                link_format::Reported::reported(
+                    stdout.take(answer_max() + 1).read_to_end(&mut answer),
+                    "read what its parser printed",
+                );
+                if told.send(answer).is_err() {
+                    link_format::aside_failed("send to a listener", &"nothing is listening");
+                }
             });
             let answer = heard.recv_timeout(self.deadline).ok();
             // Past its deadline, or answering more than it may: ended,
@@ -219,7 +225,7 @@ impl Extractor {
                 .as_ref()
                 .is_none_or(|answer| answer.len() as u64 > answer_max())
             {
-                let _ = child.kill();
+                link_format::Reported::reported(child.kill(), "stop a child program");
             }
             answer
         });
@@ -247,10 +253,28 @@ impl Extractor {
                 anyhow::anyhow!("its sandbox didn't start ({status})"),
             )),
             _ => Err(document(anyhow::anyhow!(
-                "its parser failed on it ({status})"
+                "its parser failed on it ({status}): {}",
+                said_so_far(&said)
             ))),
         }
     }
+}
+
+/// Reads `child`'s stderr as it comes, so the child never blocks on a
+/// full pipe, keeping its last bytes.
+pub(crate) fn keep_stderr(
+    child: &mut std::process::Child,
+) -> std::sync::Arc<std::sync::Mutex<Vec<u8>>> {
+    match child.stderr.take() {
+        Some(stderr) => link_format::keep_stderr(stderr),
+        None => std::sync::Arc::default(),
+    }
+}
+
+/// What [`keep_stderr`] has kept so far, as text.
+pub(crate) fn said_so_far(kept: &std::sync::Mutex<Vec<u8>>) -> String {
+    let kept = kept.lock().unwrap_or_else(|e| e.into_inner());
+    link_format::said_as_written(&kept)
 }
 
 /// What became of a document given to [`Extractor::extract`].

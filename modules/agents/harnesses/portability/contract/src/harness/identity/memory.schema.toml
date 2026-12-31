@@ -13,5 +13,5 @@ encoding = "json"
 
 [[files]]
 location = "lnk.shared-harnesses"
-path = "*/.lnk/data/agents/context/memory-*.json"
+path = "*/home/.lnk/data/agents/context/memory-*.json"
 encoding = "json"

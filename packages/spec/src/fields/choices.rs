@@ -24,6 +24,13 @@ pub(super) fn plain(node: &Value) -> bool {
 }
 
 impl At<'_> {
+    /// The words a value here is one of, where it's nothing else.
+    pub(crate) fn words(&self) -> Option<Vec<&str>> {
+        let closed: Option<Vec<_>> = self.nodes.iter().map(|node| closed(node)).collect();
+        let words: Option<Vec<&str>> = closed?.into_iter().flatten().map(Value::as_str).collect();
+        words.filter(|words| !words.is_empty())
+    }
+
     /// Only one unconstrained scalar domain, not a union of alternatives or
     /// finite candidates with additional validation still to be reviewed.
     pub(crate) fn scalar_choices(&self) -> Option<Vec<Value>> {

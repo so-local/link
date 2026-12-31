@@ -1,4 +1,4 @@
-# fmt, clippy, tests and shellcheck, on every pull request into main and
+# fmt, clippy, tests and shellcheck, on every pull request into staging or main and
 # every push to it. A pull request from a fork gets a read-only token and
 # no secrets (`pull_request`, never `pull_request_target`), and no job
 # here needs one.
@@ -10,7 +10,7 @@ name: checks
 on:
   workflow_call:
   pull_request:
-    branches: [main]
+    branches: [staging, main]
   push:
     branches: [main]
 
@@ -32,7 +32,7 @@ env:
 jobs:
   test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

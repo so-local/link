@@ -11,11 +11,9 @@ files by their paths.
 
 ### Pages
 
-- [Memory](docs/agents/tools/memory/README.md): Your agent's memory is a search over the agent's own documents and past conversations, by their words and by their meaning, and notes the agent reads at every message
-  - [Memory Guide](docs/agents/tools/memory/guide.md): Put Memory to work finding what you and your agent already wrote, recalling past conversations, and keeping facts across chats
-  - [Memory's Index](docs/agents/tools/memory/more/index.md): How Link Memory keeps each agent's index, writes it in the background, and keeps it whole through a crash, a schema change or a full disk
-  - [How Memory Stays Current](docs/agents/tools/memory/more/freshness.md): How Link Memory learns that a file changed without walking the agent's folder to answer a call
-  - [What Is Embedded, and When](docs/agents/tools/memory/more/embedding.md): How Link Memory chooses which passages to embed next, how one thread embeds for every agent a service serves, and how the vectors are kept
+- [Memory](docs/agents/tools/memory/README.md): Memory lets your agent search its documents and past conversations, by words and by meaning
+  - [Memory Search](docs/agents/tools/memory/search.md): Memory search turns a question into ranked source excerpts from your files and conversations
+  - [Memory Benchmarks](docs/agents/tools/memory/benchmarks.md): Link Memory beats published word search on both chat and document retrieval
 
 ### References
 
@@ -31,14 +29,15 @@ files by their paths.
 
 ### More
 
-- [Developing](docs/agents/tools/memory/more/developing.md): `lnk-memory-tool` is Link Memory, the memory engine a Link agent uses by default: an MCP server over stdio that searches, reads and lists the agent's files and past conversations, keyless and local
-- [Decisions](docs/agents/tools/memory/more/decisions.md): Why Link Memory is named, writes, indexes, is sandboxed and searches as it does
+- [Inside Memory](docs/agents/tools/memory/more/README.md): Inside Memory explains the indexes, background work, and service contract behind search
 - [Troubleshooting](docs/agents/tools/memory/troubleshooting.md): What to do when your agent's memory isn't served, doesn't find a file or searches by words only
 
 <!-- docs-tree:end -->
 
 ## Code
 
-- [`main.rs`](src/main.rs): the program
-- [`mcp.rs`](src/mcp.rs): its MCP tools
+- [`algorithm.rs`](src/algorithm.rs): rank fusion and passage selection
+- [`context.rs`](src/context.rs): bounded contiguous source context
+- [`evidence.rs`](src/evidence.rs): retained source identities and byte validation
+- [`searching.rs`](src/searching.rs): engine candidates and query evidence through copies
 - [`semantic.rs`](src/semantic.rs): search by meaning

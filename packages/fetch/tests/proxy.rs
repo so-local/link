@@ -83,6 +83,24 @@ async fn plain_http_goes_through_no_proxy() {
         .answer::<Account>()
         .await
         .unwrap_err();
+    // A name reached at an address connects there, never through the
+    // proxy, which would look the name up itself.
+    let reached = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    reached.set_nonblocking(true).unwrap();
+    let at = reached.local_addr().unwrap();
+    let client = Client::builder()
+        .reaching("shared.name.invalid", at)
+        .build()
+        .unwrap();
+    let url = format!("https://shared.name.invalid:{}/account", at.port());
+    let call = tokio::spawn(async move { client.get(&url).answer::<Account>().await });
+    link_test_kit::wait::eventually_async(
+        "the reached address to be connected to",
+        std::time::Duration::from_secs(10),
+        || reached.accept().is_ok(),
+    )
+    .await;
+    call.abort();
     let seen = seen.lock().unwrap();
     assert_eq!(
         seen.as_slice(),

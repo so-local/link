@@ -55,7 +55,7 @@ already carry them, so the introduction starts near the top of the card.
 
 ### What it runs on
 
-It uses Next.js 16 with the App Router, React 19, TypeScript, Tailwind CSS 4 and ESLint, and needs Node 20.9 or newer.
+It uses Next.js 16 with the App Router, React 19, TypeScript, Tailwind CSS 4 and ESLint, and needs Node 20.19 or later in the 20 series, 22.13 or later in the 22 series, or Node 24 or later for its checks.
 
 ### Styles
 
@@ -230,7 +230,8 @@ Quickstarts and all other article content come before Docs. Continue and Next St
 ### The order and the words of its lines
 
 The outline owns sibling order. Labels follow page titles; a top-level
-link titled "tab" keeps its authored short label. Generated README
+link titled "tab" keeps its authored short label. One level down, a
+link titled "tab" is a pill in a second row, shown while its tab is lit. Generated README
 indexes don't follow it: they are alphabetical by title, so a reader
 finds a child in a folder's map without knowing the website's order.
 
@@ -274,7 +275,7 @@ No heading has more than ten headings under it, so group a longer list under hea
 
 ## How a page is laid out
 
-The tabs are pills across the top, and on a wide screen each drops down its pages. The content column is centred in the screen, with equal space on either side and the navigation tree in the left space. Folding the tree keeps the content's position and width. Its hamburger opens the tree without moving the content. There is no footer because every page is in the tabs.
+The tabs are pills across the top, and on a wide screen each drops down its pages. A tab whose pages are tabs too draws them in a second row under the first while it is lit. The content column is centred in the screen, with equal space on either side and the navigation tree in the left space. Folding the tree keeps the content's position and width. Its hamburger opens the tree without moving the content. There is no footer because every page is in the tabs.
 
 ### The tree
 
@@ -413,11 +414,15 @@ Every page shows the animated sunflower field from the
 [Flowers package](../../../../packages/flowers/docs/more/developing/website/flowers/README.md),
 which the shared layout mounts unless a site passes another background.
 
+#### View the Scene Alone
+
+Appearance includes Hide Interface. Page content and navigation fade away while the background, wordmark, and Appearance button stay visible. Toggle Hide Interface off or press Escape to restore the page and return keyboard focus to Appearance. The hidden choice persists across reloads. The shared layout keeps content and navigation in `BackgroundInterface` from `@link-flowers/browser/preferences`. The artwork and brand row sit outside those wrappers.
+
 ### Share Card
 
 A link to a site, posted on X, in Messages or anywhere else that reads
 Open Graph, shows the site's share card. The card is the header's
-wordmark, large, on white: "local.link" in the header's type (`brand` in
+wordmark, large, on sky blue: "local.link" in the header's type (`brand` in
 `look.ts`), the tagline "Own Your Intelligence" under it at exactly its
 width, and the sunflower beside both lines. The tagline is the catalog's
 `Tagline`, translated with the other labels. Nothing else is on the card,
@@ -426,8 +431,8 @@ font without Geist.
 
 #### Share Titles
 
-The home page is shared as the site's name and its headline, and every
-other page as its own title. A page with a [primary image](markdown.md#primary-images)
+The home page is shared as the site's name alone. Its browser tab keeps
+the headline. Every other page is shared as its own title. A page with a [primary image](markdown.md#primary-images)
 is shared with that image instead. `@link-web/site/share` makes each
 website's card, and `@link-web/site/share-card` draws it for any app.
 
@@ -470,30 +475,3 @@ The Turbo cache includes the documentation index, component pages,
 shared website pages and the repository's documentation guides. A page
 edited in any of those roots invalidates the websites' builds, even
 when an app's source is unchanged.
-
-## Rendering Extensions
-
-The page renderer accepts optional header, breadcrumb, pagination and card-rendering slots through `rendering`.
-Markdown component overrides let another website render its own content while sharing the documentation layout and standard links.
-
-### Markdown Collections
-
-The shared formatter supports page metadata and `:::cards` collections on every
-website. [Markdown Pages](markdown.md) explains their syntax, primary images,
-responsive layout and validation, including an example rendered by the docs site.
-
-### Background Slot
-
-The shared root layout accepts an optional `background` React node, with the flower field (`@link-flowers/browser`) as its default. A host supplies its own background at that layout boundary, beside the changing page content, so client navigation preserves the mounted artwork and its animation. The shared package owns the slot and has no dependency on the host's renderer.
-
-### Site Header Slot
-
-The shared root layout accepts an optional `header` React node before the main content and its page navigation. A host supplies semantic branding or other site-wide content once at this boundary. It persists during navigation independently of each page's heading, while sites that omit the slot keep their existing layout.
-
-### Visit Counts
-
-Plausible Analytics counts a site's visits without cookies or personal data, in production alone. Each site has a Plausible script of its own and the hostnames it's served at in production, and the shared root layout accepts them as an optional `analytics` React node. The docs site passes its script and `docs.local.link` from `apps/docs/src/constants.ts`, and a site that omits the slot counts nothing.
-
-#### Production Hostnames
-
-The package's `Analytics` component (`@link-web/site/analytics`) writes one inline script. On a production hostname that script loads Plausible without blocking the page and starts its queue. On any other hostname, such as a preview or a machine running the site, it does nothing.

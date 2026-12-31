@@ -1,7 +1,7 @@
 schema = 1
-# One record of a harness's portable archive, synced before it's
-# forwarded or acknowledged: `.lnk/data/agents/context/handoffs/<n>.json`
-# in a harness home.
+# One line of a conversation in a harness's portable archive, synced before
+# what it holds is forwarded or acknowledged:
+# `.lnk/data/agents/context/conversations/<digest>.jsonl` in a harness home.
 kind = "portable archive record"
 current = 1
 # What happened, never rewritten by an upgrade: each record is read as

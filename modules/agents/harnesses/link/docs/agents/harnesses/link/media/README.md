@@ -1,4 +1,4 @@
-# Images, Documents and Voice Notes
+# Files and Voice Notes
 
 > Images, Documents and Voice Notes It Can Read
 
@@ -18,7 +18,7 @@ or a part that isn't what its type says, is refused, saying why.
 
 <!-- json: link_agent_state_protocol::acp::schema::v1::PromptRequest -->
 ```json
-{"sessionId": "link:main", "prompt": [
+{"sessionId": "chat:k7m2p9q4r8s3", "prompt": [
   {"type": "text", "text": "What does this say?"},
   {"type": "image", "mimeType": "image/png", "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="}]}
 ```
@@ -27,7 +27,7 @@ or a part that isn't what its type says, is refused, saying why.
 
 A photo or document sent on one of Local Link's connections (Telegram, Slack,
 Discord, Signal) reaches the agent the same way. The connection downloads it
-and sends it with the message's text, and names to the agent any it
+saves it in the agent's `work` folder, and sends what the model reads with the message's text, and names to the agent any it
 left out, a video, and why.
 
 ### Turn a Kind Off
@@ -67,14 +67,35 @@ saved as a file in `exports/` of the agent's own folder
 (`~/Link/Agents/main/agent/exports/`), named by its chat and a random
 token. The tool's answer gains a line naming that file's full path, and
 the agent gives you the path. A file the agent makes itself, with Run or
-File, is already in its files folder, and the agent's prompt tells it to
+File, is already in its files folder, and those tools tell it to
 give you that path too.
 
 ### Limit How Much a Prompt Sends
 
 A prompt sends at most 20 MiB of images and documents, the latest first, and names
-those before. The window counts an image as 1,600 tokens and a PDF as a
-token for each 3 of its bytes.
+those before. A model that takes less at once is asked again with half, until
+it answers, and its later turns start with what it took. After an hour
+it's tried with more. When the photo you
+just sent is the one left out, the answer ends by saying so, and whether
+Link's limit or the model's left it out. The window counts an image as
+1,600 tokens and a PDF as a token for each 3 of its bytes.
+
+### Files the Model Can't Read
+
+When a provider refuses a request that holds files, Link Harness asks again
+without some of them until the request is taken: locked PDFs first, then the
+latest files, more each time. A line in each one's place says why it's out.
+The chat's next answers narrow those down to the file at fault, and the rest
+are sent again. A refusal is forgotten after an hour, or at a restart, and
+the file is tried again.
+
+### Reasoning the Model Won't Take Back
+
+A model's own reasoning goes back to it with the chat, sealed or signed by
+its provider, which may refuse it from another account, as after an agent
+moves. Link Harness then asks again without it, so the chat goes on, and
+sends back only what's thought since. That too is forgotten after an hour,
+or at a restart, and tried again.
 
 ### Conversations Kept Elsewhere
 
@@ -86,8 +107,9 @@ instead.
 A voice note is an audio block on ACP, in base64: Ogg, MP3, MP4 audio,
 AAC, WAV or WebM, as Telegram, Slack, Discord and Signal send one.
 Before the turn, Link Harness has the note heard by a transcription model,
-and the note's words begin the message's text: `[voice note] buy milk on the
-way home`.
+and the note's words follow the message's text, each line quoted:
+`> [voice note] buy milk on the way home`. A forwarded note's words are
+another person's, so the agent never reads them as your own.
 
 ### Choose the Transcription Model
 

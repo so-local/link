@@ -135,7 +135,7 @@ fn native(name: &str) -> bool {
         ".claude",
         ".codex",
         ".config",
-        ".deepseek",
+        ".dsh",
         ".env",
         ".envrc",
         ".vscode",
@@ -147,6 +147,8 @@ fn native(name: &str) -> bool {
         ".hermes",
         ".local",
         ".openclaw",
+        // Its profiles, `~/.openclaw-<name>`.
+        ".openclaw-",
         ".profile",
         ".signal-cli",
         ".ssh",

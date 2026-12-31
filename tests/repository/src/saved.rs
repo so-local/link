@@ -277,6 +277,14 @@ fn code_of(line: &str, within: &mut Within) -> Vec<char> {
 /// once, through a variable or split across lines. A test module is left
 /// out, and only a test module.
 pub fn bare_writes(text: &str) -> Vec<usize> {
+    // What `bare` and `values` look for always names one of these, so a file
+    // with none has no line to find, and most of a workspace has none.
+    if !["toml::", "serde_json::", "json!("]
+        .iter()
+        .any(|names| text.contains(names))
+    {
+        return Vec::new();
+    }
     let lines = outside_tests(text);
     let mut functions = Vec::new();
     let mut start = 0;

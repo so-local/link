@@ -8,27 +8,54 @@
 #   `handed_as`, never a variable of the harness's.
 # becomes = "secret": given to the agent sealed as `sealed` says (a
 #   secret's host, header and format, as `lnk secret add` takes them).
-# becomes = "setting": no secret, kept in the copy as it is.
+# becomes = "setting": an address, kept in the copy as it is, unless it
+#   holds a login, a query or a path not in `paths`, any of which may be a
+#   key: then it's left in the original, as any secret.
 #
 # `unless` names variables that, set beside it, send it somewhere its name
 # doesn't say (a proxy, another provider's API): it's then left in the
-# original, and the plan names the variable and where it sends it.
+# original, and the plan names the variable and the host it sends it to.
+
+# The paths a provider's address usually has, less any / at its end.
+paths = [
+    "/anthropic",
+    "/anthropic/v1",
+    "/api",
+    "/api/anthropic",
+    "/api/openai/v1",
+    "/api/v1",
+    "/api/v2",
+    "/api/v3",
+    "/compatible-mode/v1",
+    "/inference/v1",
+    "/openai",
+    "/openai/v1",
+    "/v1",
+    "/v1/openai",
+    "/v1beta",
+    "/v1beta/openai",
+    "/v2",
+    "/v3",
+]
 
 # Hosted models' keys.
 
 [variable.ANTHROPIC_API_KEY]
 becomes = "model"
 provider = "anthropic"
+hosts = ["api.anthropic.com"]
 unless = ["ANTHROPIC_BASE_URL"]
 
 [variable.OPENAI_API_KEY]
 becomes = "model"
 provider = "openai"
+hosts = ["api.openai.com"]
 unless = ["OPENAI_BASE_URL", "OPENAI_API_BASE"]
 
 [variable.OPENROUTER_API_KEY]
 becomes = "model"
 provider = "openrouter"
+hosts = ["openrouter.ai"]
 unless = ["OPENROUTER_BASE_URL"]
 
 # Where a model's requests go instead of its provider's API.
@@ -73,6 +100,10 @@ handed_as = "LNK_SLACK_APP_TOKEN"
 becomes = "secret"
 unless = ["GITHUB_API_URL"]
 sealed = { host = "api.github.com" }
+
+[variable.DEEPSEEK_API_KEY]
+becomes = "secret"
+sealed = { host = "api.deepseek.com" }
 
 [variable.TAVILY_API_KEY]
 becomes = "secret"

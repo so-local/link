@@ -1,8 +1,6 @@
-# Architecture Guide
+# System Overview
 
-**`lnk` is a small core that runs a module for each part of Local Link,
-and every agent runs in Link's sandbox, which lets it touch only what you
-allow.** This page is how the code is laid out and where new code goes,
+**Local Link is a small core that runs a module for each part.** Every agent runs in Link's sandbox, which lets the agent touch only what you allow. This page is how the code is laid out and where new code goes,
 and [Decisions](../developing/decisions.md) say why it's built this way.
 
 ## The core and its modules

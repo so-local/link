@@ -1,0 +1,3 @@
+# The makers whose every model that Link offers sees images. A model of any
+# other is sent none, and the person is told.
+makers = ["anthropic", "google", "openai"]

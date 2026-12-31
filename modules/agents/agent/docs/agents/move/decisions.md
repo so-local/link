@@ -138,6 +138,14 @@ still removed once the box answers. An end on a cloud that hosts agents
 counts as over only when its `agent-abort` says so: one that fails
 keeps the entry, rather than lose track of a copy there.
 
+##### An answer lost
+
+A cloud may take the switch, or take the move back, and its answer not
+arrive. `agent-abort` says how a move ended however often it's asked, so
+`lnk` finishes a move that had switched, or takes one back that hadn't.
+Only a cloud that can't say leaves the agent stopped here, since it may
+answer there.
+
 #### How does one move hold an agent at a time?
 
 Two moves of one agent at once would each switch it and leave it
@@ -163,6 +171,14 @@ it's there. A second computer's move fails at its pause, and its
 take-back leaves the first move's pause alone. `resume` and `left` of
 the holding move let go of it, and so does any start of the agent
 there, which ends the pause.
+
+##### What holds it, asked once
+
+A start, a restart, a deletion and the wake of a sleeping agent ask one
+question under the agent's lock: what holds it? The answer covers its own
+move's journal, its team's, another computer's hold and a pause. Only a
+start ends a pause or another computer's hold. A move that's still copying
+holds the lock and lets the agent answer, so that lock alone stops no wake.
 
 ##### By its ID
 
@@ -229,12 +245,22 @@ there. One arriving any other way gets the stream's, but for these,
 which the receive names as the `lnk agent permission add` flags that
 give them here:
 
-- `--files.read '~'`, `--network.mode host` and `--lan.hosts`.
+- A folder of yours, from `~` or by its absolute path (`--files.read`,
+  `--files.write`, `--files.write_dot_files` and `--files.keep`).
+- `--network.mode host` and `--lan.hosts`.
 - `--localhost.ports` and `--browser.hosts`.
 - Its endpoints (`--internet.tcp`) and its outside tools (`--tools.names`).
 - A program of its `[commands]` named by a path or `*`
   (`--commands.allow`). A program named alone is found on this
   machine's `PATH`, so it stays.
+
+##### The folder it works in
+
+A folder of yours the agent works in is a grant too, since its files land
+there and it writes there. The stream's word is taken only when the
+stream is from the computer running the move. An agent coming back works
+in the folder it left, which this computer noted, and any other agent
+works in its Home, or in a folder of it.
 
 ##### The harness's grants
 
@@ -271,7 +297,7 @@ Why a move starts a box, and how an agent's traffic leaves one.
 
 `lnk agent move aws` says where the agent should run, and a box
 is how it runs there. A box is billed, so the move hands over to
-[`lnk box create`](../../../../../compute/box/docs/services/boxes/guide.md#create-a-box), which shows what it costs and asks before making it,
+[`lnk box create`](../../../../../compute/box/docs/services/boxes/README.md#create-a-box), which shows what it costs and asks before making it,
 and `--yes` to the move answers it. With one box there that this
 computer made, that's the box. With several, `move` can't know which,
 so it lists them and asks for a name.
@@ -300,7 +326,7 @@ lands on a box ready for its work.
 A box found in a cloud is yours by its `lnk-owner` tag, which anyone who
 can tag machines in a shared account can set. The agent carries its
 keys, tokens and a new bucket key, so `lnk agent move aws` takes its one
-box unasked only when this computer made it, which [`lnk box list --json`](../../../../../compute/box/docs/services/boxes/guide.md#list-your-boxes)
+box unasked only when this computer made it, which [`lnk box list --json`](../../../../../compute/box/docs/services/boxes/README.md#list-your-boxes)
 tells by its `created` time. A box found by its tags is asked about on a
 terminal, and without one the move stops and names it: typing a box's
 name is the choice the tag alone can't make. Having reached a box once

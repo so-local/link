@@ -45,8 +45,12 @@ fn question_asked_behind_a_child_in_front() {
     let group = sleeper.id() as libc::pid_t;
     in_front(group);
     let mut tty = Terminal::open().expect("the session's terminal");
-    let answer = Question::code(sentence!("Allow it?"), CODE)
-        .ask_on_terminal(&mut tty, Duration::from_secs(60));
+    let answer = Question::code(sentence!("Allow it?"), CODE).ask_on_terminal(
+        &mut tty,
+        Duration::from_secs(60),
+        || None,
+        |_| sentence!("Answered."),
+    );
     // SAFETY: reads the terminal's owner.
     let front = unsafe { libc::tcgetpgrp(0) };
     let _ = sleeper.kill();
@@ -83,7 +87,7 @@ fn a_question_asked_behind_a_child_in_front_reads_its_answer() {
     let home = TempDir::new("front");
     let observed = home.join("observed");
     let (master, slave) = pseudo_terminal();
-    let mut command = env::command(std::env::current_exe().unwrap(), home.path());
+    let mut command = env::command(link_secretive::process::program().unwrap(), home.path());
     command
         .args([
             "--ignored",

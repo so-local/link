@@ -1,7 +1,6 @@
 # Amazon Web Services
 
-`lnk-aws` is the AWS adapter: accounts, buckets, boxes and images on
-Amazon Web Services, through the `aws` CLI. `lnk cloud`, `lnk box` and
+**Run your boxes and keep your storage in your own AWS account.** The AWS adapter, `lnk-aws`, works with accounts, buckets, boxes and images, through the `aws` CLI. `lnk cloud`, `lnk box` and
 `lnk storage` run it by [the cloud contract](../../../../../../modules/cloud/cloud/contract/docs/services/cloud/more/adapters.md);
 nobody types it. Connect the AWS account you want Link to use.
 
@@ -25,7 +24,7 @@ stderr, since stdout is the account, as JSON.
 
 ### Its flags
 
-[`lnk cloud connect aws`](../../../../../../modules/cloud/cloud/docs/services/cloud/guide.md#connect-a-cloud-account) passes its flags on: one type, read from flags
+[`lnk cloud connect aws`](../../../../../../modules/cloud/cloud/docs/services/cloud/README.md#connect-a-cloud-account) passes its flags on: one type, read from flags
 or a specification file alike.
 
 ### Its CLI
@@ -64,7 +63,31 @@ Systems Manager, whose agent calls out over HTTPS. Each is made the
 first time a box needs it and deleted with the last box.
 Boxes made at once may each find no group and make it. AWS refuses all
 but the first as duplicates, and each of those boxes then uses the group
-the first one made.
+the first one made. A box whose group goes with another computer's last
+box before it's in it gets another.
+
+### A security group of yours
+
+A group you made under either name is used while it lets in no more than
+Link's own does, and stays when the last box goes. Link knows its own
+by their tag, `lnk-shared=boxes`, so one an older Link made without it is
+never deleted.
+
+### A security group you open
+
+Open another port on a group, 80 and 443 to serve a site from a box,
+say, and Link leaves it as it is. The next box goes in a clean group
+beside it, `lnk-box-2` or `lnk-box-tunnel-2`, which [`lnk box create`](../../../../../../modules/compute/box/docs/services/boxes/README.md#create-a-box) says
+and later boxes share. Every group Link made in a region goes with the last
+box there, the one you opened too.
+
+### A security group you close
+
+Take the SSH rule off Link's `lnk-box` and it stays off. The next box is
+still made in it, and [`lnk box create`](../../../../../../modules/compute/box/docs/services/boxes/README.md#create-a-box) says the `aws ec2` command that
+lets in your own address. Link tells a rule you took off from one a
+launch cut short never added by a tag, `lnk-ssh=opened`, which it puts on
+the group once SSH is let in.
 
 ### Its Tunnel
 
@@ -109,11 +132,30 @@ alone, so any policy the user is given reaches no more than its bucket.
 `lnk-aws` makes it in the account the first time. It refuses to make a
 key under one of that name whose document isn't Link's.
 
+### A New Key Works at Once
+
+IAM takes seconds to honor an access key it just made, and S3 refuses
+the key until then. `lnk-aws` lists the bucket with the new key, once a
+second for up to two minutes, and hands the key over only once S3
+accepts it. A restore on another computer pulls with that key right
+away.
+
 ### Users from before
 
 An older `lnk-aws` named the user `lnk-<bucket>`, with no boundary.
 Making the bucket's key again, or revoking it, deletes that user, its
-keys and its policy.
+keys and its policy, when `lnk-storage` is the only policy it has.
+
+### A user of yours
+
+Link changes and deletes only a user it made, under `/lnk/`. When a user
+of yours has a bucket's name, its keys stay as they are. `lnk-aws` then
+refuses to make the bucket a key of its own.
+
+## Reading an Object
+
+`object-read` asks S3 for the bytes up to one past the contract's limit,
+so a larger object is refused by name.
 
 ## Prices
 

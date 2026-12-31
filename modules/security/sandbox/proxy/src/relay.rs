@@ -186,7 +186,10 @@ async fn relay_out(listener: TcpListener, out: PathBuf) {
         let out = out.clone();
         async move {
             if let Ok(mut upstream) = UnixStream::connect(&out).await {
-                let _ = pipe(&mut client, &mut upstream).await;
+                link_format::Reported::reported(
+                    pipe(&mut client, &mut upstream).await,
+                    "relay the sandbox's outbound connection",
+                );
             }
         }
     })
@@ -221,7 +224,10 @@ async fn connect_through(mut client: TcpStream, out: &Path, target: &str) {
     if !established || client.write_all(&rest).await.is_err() {
         return;
     }
-    let _ = pipe(&mut client, &mut upstream).await;
+    link_format::Reported::reported(
+        pipe(&mut client, &mut upstream).await,
+        "relay a tunneled connection",
+    );
 }
 
 /// Inside: each connection to one of this machine's ports, to
@@ -233,7 +239,10 @@ async fn relay_local(listener: TcpListener, local: PathBuf, port: u16) {
             if let Ok(mut link) = UnixStream::connect(&local).await
                 && link.write_u16(port).await.is_ok()
             {
-                let _ = pipe(&mut client, &mut link).await;
+                link_format::Reported::reported(
+                    pipe(&mut client, &mut link).await,
+                    "relay a local connection",
+                );
             }
         }
     })
@@ -321,7 +330,10 @@ async fn relay_in(listener: UnixListener) {
             return;
         };
         if let Ok(mut harness) = connect_tcp(("127.0.0.1", port)).await {
-            let _ = pipe(&mut link, &mut harness).await;
+            link_format::Reported::reported(
+                pipe(&mut link, &mut harness).await,
+                "relay an inbound connection",
+            );
         }
     })
     .await
@@ -354,7 +366,10 @@ pub async fn serve_inbound(listener: TcpListener, inbound: Inbound, port: u16) {
             if let Ok(mut link) = inbound.connect().await
                 && link.write_u16(port).await.is_ok()
             {
-                let _ = pipe(&mut client, &mut link).await;
+                link_format::Reported::reported(
+                    pipe(&mut client, &mut link).await,
+                    "relay an inbound connection",
+                );
             }
         }
     })

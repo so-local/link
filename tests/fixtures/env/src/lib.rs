@@ -94,9 +94,13 @@ impl World {
         stand_in_box(&dir.join("box"));
         let root = dir.display().to_string();
         let lnk_env = programs.join("lnk-env").display().to_string();
+        let lnk_sandbox = programs.join("lnk-sandbox").display().to_string();
         // This computer's lnk: boxes are folders in boxes.d, each with a
         // home; an image is a copy of a box's home, by its hash.
-        program(&bin.join("lnk"), &standins::controller(&root, &lnk_env));
+        program(
+            &bin.join("lnk"),
+            &standins::controller(&root, &lnk_env, &lnk_sandbox),
+        );
         // A box's lnk: `sandbox run` runs the command with what
         // `--with-fd` gives (a stand-in for the sandbox, which its own
         // tests cover), keeping what it was given beside the box's home,
@@ -373,6 +377,8 @@ impl ResultServer {
                     std::thread::sleep(std::time::Duration::from_millis(10));
                     continue;
                 };
+                // A Mac's accepted socket doesn't block where its listener doesn't.
+                stream.set_nonblocking(false).unwrap();
                 stream
                     .set_read_timeout(Some(std::time::Duration::from_secs(10)))
                     .unwrap();

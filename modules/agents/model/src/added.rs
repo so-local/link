@@ -26,6 +26,10 @@ pub struct Added {
 struct File {
     #[serde(default)]
     runtime: Vec<Added>,
+    /// What answers each hosted provider's models, where a person set it
+    /// (`lnk model provider set`, [`set_provider`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    provider: Vec<link_model_contract::stand_in::Provider>,
 }
 
 /// Where the added addresses are kept.
@@ -46,14 +50,18 @@ pub fn saved() -> link_files::upgrade::Saved {
     link_files::upgrade::Saved::of::<File>()
 }
 
-fn load_from(path: &Path) -> anyhow::Result<Vec<Added>> {
+/// The file at `path` as it is: empty when it's missing.
+fn read_file(path: &Path) -> anyhow::Result<File> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(File::default()),
         Err(err) => return Err(err).within(format!("reading {}", path.display())),
     };
-    let file: File =
-        link_files::saved::parse(&text).within(format!("reading {}", path.display()))?;
+    link_files::saved::parse(&text).within(format!("reading {}", path.display()))
+}
+
+fn load_from(path: &Path) -> anyhow::Result<Vec<Added>> {
+    let file = read_file(path)?;
     // Only what `add` would have written.
     Ok(file
         .runtime
@@ -66,8 +74,45 @@ fn load_from(path: &Path) -> anyhow::Result<Vec<Added>> {
 }
 
 fn save_to(path: &Path, runtimes: Vec<Added>) -> anyhow::Result<()> {
-    let text = link_files::saved::print(&File { runtime: runtimes })?;
+    let provider = read_file(path)?.provider;
+    write(
+        path,
+        &File {
+            runtime: runtimes,
+            provider,
+        },
+    )
+}
+
+fn write(path: &Path, file: &File) -> anyhow::Result<()> {
+    let text = link_files::saved::print(file)?;
     link_files::write_private(path, text.as_bytes()).within(format!("writing {}", path.display()))
+}
+
+/// Sets what answers `provider`'s models (`lnk model provider set`):
+/// `hosted`, the provider, is kept as no line at all.
+pub fn set_provider(
+    provider: link_model_contract::stand_in::HostedProvider,
+    kind: link_model_contract::stand_in::ProviderKind,
+) -> anyhow::Result<()> {
+    set_provider_at(&path(), provider, kind)
+}
+
+fn set_provider_at(
+    path: &Path,
+    provider: link_model_contract::stand_in::HostedProvider,
+    kind: link_model_contract::stand_in::ProviderKind,
+) -> anyhow::Result<()> {
+    use link_model_contract::stand_in::{Provider, ProviderKind};
+    let mut file = read_file(path)?;
+    file.provider.retain(|p| p.name != provider);
+    if kind != ProviderKind::Hosted {
+        file.provider.push(Provider {
+            name: provider,
+            kind,
+        });
+    }
+    write(path, &file)
 }
 
 /// The base URL of a runtime on this machine, from what the user typed:
@@ -88,10 +133,13 @@ pub fn base_url(given: &str) -> anyhow::Result<String> {
     }
     let host = url.host_str().unwrap_or_default();
     if !matches!(host, "localhost" | "127.0.0.1" | "[::1]") {
-        bail!(
-            "{given:?} isn't on this machine: Link adds only a runtime at localhost, \
-             127.0.0.1 or [::1]"
-        );
+        let address = with_scheme.trim_end_matches('/').trim_end_matches("/v1");
+        return Err(link_format::refused(anyhow::anyhow!(
+            "{given:?} isn't on this machine, and a runtime added here is at localhost, \
+             127.0.0.1 or [::1]. An agent uses one on another computer by its address: \
+             lnk agent model set openai/<model> --base-url {address}/v1, and for one on \
+             your network, lnk agent permission add --lan.hosts {host}"
+        )));
     }
     if !url.username().is_empty() || url.password().is_some() {
         bail!("{given:?} holds a user or password; give the address alone");
@@ -213,6 +261,24 @@ mod tests {
     }
 
     #[test]
+    fn a_provider_set_to_the_stand_in_is_kept_beside_the_runtimes() {
+        use link_model_contract::stand_in::{HostedProvider, ProviderKind, stood_in_at};
+        let dir = scratch("provider-set");
+        let path = dir.join("models.toml");
+        add_to(&path, "localhost:5000", "Mine").unwrap();
+        set_provider_at(&path, HostedProvider::Anthropic, ProviderKind::StandIn).unwrap();
+        assert!(stood_in_at(&path, "anthropic"));
+        assert!(!stood_in_at(&path, "openai"));
+        // Adding a runtime keeps it, and setting it hosted takes it away.
+        add_to(&path, "localhost:5001", "Other").unwrap();
+        assert!(stood_in_at(&path, "anthropic"));
+        assert_eq!(load_from(&path).unwrap().len(), 2);
+        set_provider_at(&path, HostedProvider::Anthropic, ProviderKind::Hosted).unwrap();
+        assert!(!stood_in_at(&path, "anthropic"));
+        assert_eq!(load_from(&path).unwrap().len(), 2);
+    }
+
+    #[test]
     fn addresses_are_this_machines_and_bare() {
         for (given, want) in [
             ("localhost:5000", "http://localhost:5000"),
@@ -238,6 +304,22 @@ mod tests {
             "not an address",
         ] {
             assert!(base_url(bad).is_err(), "{bad}");
+        }
+        // One on another computer is used all the same: by its address,
+        // once the agent is let reach that machine.
+        for typed in [
+            "http://192.168.1.2:5000",
+            "http://192.168.1.2:5000/",
+            "http://192.168.1.2:5000/v1",
+            "http://192.168.1.2:5000/v1/",
+        ] {
+            let why = base_url(typed).unwrap_err().to_string();
+            for command in [
+                "lnk agent model set openai/<model> --base-url http://192.168.1.2:5000/v1,",
+                "lnk agent permission add --lan.hosts 192.168.1.2",
+            ] {
+                assert!(why.contains(command), "{typed}: {why}");
+            }
         }
     }
 

@@ -14,24 +14,40 @@ each rclone run is handed the one it needs.
 ### `rclone.conf`
 
 Keys are in `~/.lnk/safe/storage/rclone.conf`: mode 600, in a 700 folder.
-Link's own edits are atomic and made under a lock. rclone rewrites the
-file itself when a sign-in token refreshes.
+Link's edits are atomic, and each holds one lock, so two commands at once
+lose neither's. A sign-in token rclone refreshed is saved only while its
+cloud is still connected. rclone's own setup works on a private copy,
+whose changes are saved once it ends, so no command waits on a browser
+sign-in.
 
 ### Secrets at a prompt
 
 Secrets are typed at a prompt with echo off. `connect <type> key=value`
 refuses any setting rclone marks secret or sensitive, such as passwords,
-keys, account ids and hosts; rclone then asks for them.
+keys, account ids and hosts. `lnk storage` asks for those itself, and for
+what a type's sign-in needs pasted, with echo off, and hands each to
+rclone in its environment, never on a command line. rclone prints none of
+the settings it wrote. Link also counts as secret a few settings rclone
+doesn't mark, such as a WebDAV storage's `headers`.
+
+### Signing in on another computer
+
+Answer no to the web browser, and `lnk storage` shows the `rclone
+authorize` command to run on a computer that has one. rclone's own
+version of that command holds every setting you gave, a `client_secret`
+among them, encoded but not encrypted. Link's holds none of them. It
+names the variables to give yours in on the other computer, such as
+`RCLONE_DROPBOX_CLIENT_SECRET`.
 
 ### AWS and Google Cloud
 
 On AWS and Google Cloud, a bucket signs in as its [`lnk cloud`](../../../../../cloud/cloud/docs/services/cloud/README.md#platforms) [account
 and nothing else](../../../../../compute/box/docs/services/boxes/security.md#keys).
 `rclone.conf` holds none of that sign-in. Each rclone run on the bucket
-gets the account's from `lnk cloud`: its aws profile's name or its
-access key, or its Google credential file, as
-`RCLONE_CONFIG_<SECTION>_<KEY>` variables, or as
-`GOOGLE_APPLICATION_CREDENTIALS` for a person's Google login.
+gets the account's from `lnk cloud`: its settings in [the run's own
+settings file](#a-runs-own-settings-file), and the variables its cloud
+reads a login from, such as `GOOGLE_APPLICATION_CREDENTIALS` for a
+person's Google login, in that run's environment.
 
 #### The shell's own keys
 
@@ -54,8 +70,8 @@ and `rclone-keychain.toml` beside `rclone.conf` lists which.
 #### How a run gets them
 
 Each `lnk storage` command reads them from the Keychain once, holds them
-in memory while it runs, and passes them to rclone in its environment
-(`RCLONE_CONFIG_<SECTION>_<KEY>`) for each run. A sign-in rclone saves
+in memory while it runs, and writes those a run needs in [the run's own
+settings file](#a-runs-own-settings-file). A sign-in rclone saves
 itself, such as a Google Drive token, stays in the file.
 
 ### Other storage
@@ -71,8 +87,9 @@ For every command, and for another module's objects kept in an owner's
 bucket through `lnk storage`'s engine, rclone is handed, for each run, a settings file of its own (mode 600, `~/.lnk/safe/storage/runs/`) holding
 only the sections that run reaches, its secrets from the Keychain too,
 never any of them in its environment. It's read back and removed once
-the run is done; one a killed run left is removed at the next start,
-once its process is gone (and any after a day).
+the run is done; one a killed run left is removed at the next start
+(and any after a day). Each engine holds a lock while it runs, which says
+whether what's there is still in use.
 
 ## Files Link keeps
 
@@ -81,16 +98,91 @@ All in `~/.lnk/safe/storage/`, each named in
 
 - `clouds.toml`: which clouds are connected, and which bucket is which
   folder's.
+- `keys-made.toml`: which keys Link made for owners' buckets may still
+  work, never a key.
 - `rclone.conf`: cloud keys and encryption passwords (see above).
 - `manifest-<personal or kind-id>.json`: what went where, each file's
-  size and modification time, and when each copy was last checked.
+  size and modification time, when each copy was last checked, and
+  which version it was then.
 - `engine`: the pinned rclone.
+
+### Files a killed run leaves
+
+The engine starts anew for each `lnk storage` command and each call to an
+agent's bucket. Each start removes what a killed run left. A file the run
+was still writing goes at the first start a minute later.
 
 ### Temporary files and folders
 
-Each rclone run gets its file list in a temporary file, mode 600 and
-created new, deleted afterwards. A drive cloud's backup folder is
-created 700.
+Each rclone run gets its file list in a file in
+`~/.lnk/safe/storage/runs/`, mode 600 and created new, deleted
+afterwards. One a killed run left is removed at the engine's next start. The
+files a push of [an owner's folder](#links-stay-inside-the-folders)
+sends are copied to a folder there, mode 700, removed as the push ends,
+or at the engine's next start after a power cut. The files a pull gets
+[arrive in one](#pulled-files-arrive-apart) the same way. Many objects a bucket keeps for an agent, read at
+once, pass through such a folder too, decrypted, removed once read or at the
+engine's next start.
+
+### Files on a drive
+
+A drive cloud's backup folder is created 700. Beside it,
+`local-link/.lnk/drive` holds the drive's ID, a random name and no
+secret, which stays when the cloud is deleted. Only a plain file there
+is read, and anything else in its place is no ID.
+
+#### On a drive others write to
+
+Someone else who writes on the drive could put a link where Link keeps
+a folder, leading to one of yours on this computer. So every command
+looks at `local-link` and each folder down to the bucket, and refuses
+one that is a link. A file whose own folder in the bucket is a link is
+neither sent, brought back nor taken for a copy.
+
+#### A link put there later
+
+What's on the drive can change right after Link looks, so nothing that
+writes or deletes there depends on the look alone. Link opens the
+drive's folder once, reads its ID there, and works in that same folder,
+whatever takes its place meanwhile. It makes and deletes a bucket's folder itself, each folder opened from the one above
+it and never through a link: a link inside goes, and what it leads to
+stays.
+
+##### How rclone is held
+
+rclone sends and deletes files while the system lets it write only in
+the bucket's own folder, which Link opened: with Landlock on Linux and
+Seatbelt on macOS. A write that a link leads out of it is refused.
+So an rclone flag that writes elsewhere on this computer, such as
+`--log-file`, doesn't work when sending to a drive.
+
+##### Copies are read by Link
+
+A pull from a drive that isn't encrypted is copied by Link, not rclone:
+each file opened from the drive's own folder, following no link. So no
+file of this computer's comes as if it were a copy, for the next push to
+send. From an encrypted drive rclone reads, and what isn't encrypted
+with its password doesn't open.
+
+#### What that leaves
+
+A few things aren't covered:
+
+- Linux before 5.13, or with Landlock off, can't hold rclone so. Link
+  still looks before and after, and says that a link put there in
+  between could lead rclone outside the drive.
+- Landlock doesn't judge a change of a file's time or permissions, so
+  on Linux such a link could have a file's time changed, never what it
+  holds. Seatbelt refuses that too.
+- Landlock before Linux 6.2 doesn't judge emptying a file. rclone opens
+  a file to write before it empties it, and that is refused.
+- A check isn't held as it reads. A link put there between the look and
+  the read can have a file of yours compared as if it were the copy. It
+  gives whoever writes on the drive nothing new: they can delete a good
+  copy right after `clean` proved it. Where others may, keep one in
+  another cloud too.
+- [`lnk storage rclone`](#lnk-storage-rclone-is-unguarded) isn't held to
+  anything.
 
 ## The engine
 
@@ -182,8 +274,8 @@ reported as written while it was checked, and nothing is deleted.
 
 #### Links and overlapping folders
 
-A "copy" in a drive cloud that is the file itself is refused: the
-backup folder being a link back into Link's folders, or a hard link.
+A "copy" in a drive cloud that is the file itself, by a hard link, is
+refused, and so is one [reached through a link](#on-a-drive-others-write-to).
 Every command refuses a drive cloud whose backup folder has come to
 overlap Link's folders. A file changed or replaced after the check, or
 now reached through a link, is kept.
@@ -194,7 +286,8 @@ Reading back costs what a download does, and takes as long, once per
 copy: a dry run then a `clean` reads it once. rclone sends a file over
 200 MiB in parts, with its MD5 in that metadata, so those are the copies
 read back. An archived copy can't be read until it's restored, so
-`clean` keeps such a file here.
+`clean` keeps such a file here. `push` and `pull` read back only copies
+with no checksum at all.
 
 ### What `push` takes
 
@@ -236,15 +329,20 @@ being taken for another.
 
 `push` refuses to replace a copy that differs unless `--replace`, so
 files corrupted or encrypted by ransomware here are reported instead of
-sent. Files never pushed are only as safe as this machine.
+sent. Where a bucket won't say whether it has a copy, as with a key that
+may list and write but not read, `push` lists the folder and sees it
+there. With `--replace`, a copy that one of rclone's flags keeps, such as
+`--update`, stays and is reported. Files never pushed are only as safe as
+this machine.
 
 #### `push` trusts size and modification time
 
 A file with the same size and modification time, to the nanosecond
 where the file system keeps them, as when its copy was checked is
-skipped unread. A file changed without either changing, or a copy
-damaged in the cloud since, goes unnoticed by `push`; `push --recheck` and
-`clean` check every file.
+skipped unread, once its cloud still lists that copy as it was. A file
+changed without either changing, a copy damaged where it lies, or [one the
+listing can't tell](decisions.md#what-the-listing-can-miss) goes unnoticed by
+`push`; `push --recheck` and `clean` check every file.
 
 #### Names clouds store differently are skipped
 
@@ -252,11 +350,100 @@ A file whose name has control characters, or the look-alike characters
 rclone uses for them, is never pushed or cleaned, so two such files
 can't be taken for one another.
 
+#### A name can't draw on your terminal
+
+Anyone who can write to a bucket names its files, so every name `lnk
+storage` prints, `lnk storage list --tree` among them, has its control
+characters and those that turn text around left out. The exception is
+[`lnk storage rclone`](#lnk-storage-rclone-is-unguarded), which hands
+rclone your terminal: what it prints is rclone's.
+
 #### Links stay inside the folders
 
 `push` and `clean` skip symlinks. `pull` refuses any file whose way from
 the folder goes through a link, which could lead outside it, for
 example into `~/Library/LaunchAgents`.
+
+#### An owner may run while its folder is pushed
+
+An agent can swap a folder for a link after `push` looked. So `push`
+first copies the changed files of an owner's folder to one only Link
+writes to, following no link on the way, and rclone sends and checks
+those. A stopped owner's are copied too, since something may start it
+meanwhile. A file that can't be reached so is left out with a warning.
+Your own files are sent from where they are.
+
+##### What the copies take of the disk
+
+A copy is a clone, which takes no room, where the disk makes one, as
+APFS and Btrfs do. Elsewhere up to 1 GiB is copied, sent and removed at a
+time, or one larger file alone, never past the length it had when Link
+looked. Copies leave 256 MiB free. A file that doesn't fit is left out,
+saying how much room is missing, and the others are sent.
+
+#### Pulled files arrive apart
+
+An owner may start again as `pull` runs, or leave a program behind that
+writes on, and an agent you gave a folder of yours may write there. Any
+of them can swap a folder for a link. So rclone writes what it gets to a
+folder only Link writes to. Link then moves each file into place,
+following no link on the way, and names one it couldn't. Without
+`--replace`, a file written there meanwhile is kept. A file here that
+matches its copy isn't downloaded again.
+
+##### What a pull takes of the disk
+
+Up to 1 GiB arrives at a time, or one larger file alone, never more
+than is free beside `~/.lnk`, and is in its place before the next. A
+file larger than what's free there is left out, saying how much is
+missing, and the others come. Moving takes no room, unless the folder is
+on another disk. A pull cut off, killed outright too, keeps every part
+put in place and removes the rest.
+
+##### rclone's flags for a pull
+
+rclone sees that empty folder, not yours, so Link does what the flags
+about files already here say, as it puts each in place:
+
+- `--update` keeps one newer than its copy, and `--ignore-existing` and
+  `--immutable` keep every one.
+- `--existing` brings only files that are here.
+- `--backup-dir` and `--suffix`, with `--suffix-keep-extension`, keep
+  the one replaced, once the new one is here whole.
+- `--dry-run` says what would come, and asks nothing of a cloud.
+
+Those Link can't do are refused before anything is brought:
+`--size-only`, `--compare-dest`, `--copy-dest`, `--refresh-times`,
+`--interactive`, and any that picks files, such as `--exclude` or
+`--max-age`: name the files to pull instead. From a drive that isn't
+encrypted, those that would stop it early, such as `--max-transfer`, are
+refused too, and no other flag but `--dry-run` does anything, which the
+pull says.
+
+##### Flags refused both ways
+
+A push and a pull refuse `--config`, and any flag for one kind of
+storage, such as `--s3-endpoint` or `--crypt-remote`, but those for how
+files move or what they're stored as, such as `--s3-chunk-size` or
+`--gcs-storage-class`: a cloud's settings alone say where files go, and
+that they're encrypted. A push refuses `--files-from` and its kind, and
+without `--replace` also `--immutable=false` and `--no-traverse`: it
+sends what its paths name, and replaces a copy only when you say so.
+
+#### Cleaned files are deleted in place
+
+`clean` opens each file's folder without following a link, looks at the
+file there, and deletes that name through the same open folder. A file
+changed, gone, or behind a link by then is kept and named. A program
+that swaps two files of one folder in the moment between can have the
+other one deleted, and never one outside the folder.
+
+#### What comes can run on its own
+
+Whoever can write to a cloud that isn't encrypted chooses what a pull
+brings, and some files run without being asked to: a `.envrc`, Git's
+hooks and settings, an editor's tasks. `pull` brings them, since they
+may be yours, and warns, naming one.
 
 #### The folders are kept apart
 
@@ -268,8 +455,9 @@ with a warning](#when-a-module-doesnt-answer).
 
 ### Deleting from clouds
 
-`remove` counts a copy in another cloud as kept only if a listing of
-that cloud, made now, has it at its recorded size.
+`remove` counts a copy in another cloud as kept only if a check proved
+it the same version as the one removed, and a listing of that cloud, made
+now, has it as it was then.
 
 ## Who can read the files
 
@@ -295,11 +483,10 @@ An owner's bucket, in a cloud from `lnk cloud`, is labelled
 name) and `lnk-owner` (your account's owner ID, `acct-<id>`). Anyone who
 can list the account's buckets can read them, as with a box's tags.
 
-#### `lnk-layout`
+#### Who can change the labels
 
-A backup adds the `lnk-layout` label through the
-[storage interface](more/protocol.md#lnk-storage-label---owner-kindid-namevalue), which a restore reads
-to know how the backup is laid out: only your account sets it, since
+Only your account changes them, through the
+[storage interface](more/protocol.md#lnk-storage-label---owner-kindid-namevalue):
 the key a box gets for an owner's bucket reaches its objects alone
 (aws's `s3:GetObject`, `PutObject` and the like, gcp's
 `roles/storage.objectAdmin`), never its labels.
@@ -406,7 +593,8 @@ of the bucket is.
 
 It runs the pinned rclone with Link's settings file, so it can do anything the
 connected keys allow, including `sync` and `purge`, which delete. Link's
-refusals apply only to its own commands.
+refusals apply only to its own commands. It has your terminal to itself,
+so Link doesn't clean the names it prints.
 
 ## Gaps
 

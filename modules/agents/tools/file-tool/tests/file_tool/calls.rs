@@ -882,6 +882,7 @@ fn a_large_change_answers_its_sha256() {
     );
     assert_eq!(over["structuredContent"]["diff_cut"], true, "{over}");
     assert_eq!(over["structuredContent"]["created"], false, "{over}");
+    assert_eq!(over["structuredContent"]["replaced_bytes"], 2, "{over}");
 }
 
 /// `edit` with `replace_all` that would make a file over the most written
@@ -907,4 +908,66 @@ fn a_huge_replace_and_a_pipe_are_refused() {
         let read = call(&apply, "read", json!({"file_path": "work/pipe"}));
         assert!(refused(&read).contains("isn't a file"), "{read}");
     }
+}
+
+/// A `grep` on this machine reads a file of any size by its lines, and
+/// looks past ten thousand files; stopped early, it says how to look in
+/// less.
+#[test]
+fn a_search_reaches_large_files_and_large_projects() {
+    let files = files("reach");
+    let apply = apply(&files, &["work"]);
+    let mut log = "x".repeat(99) + "\n";
+    log = log.repeat(100_000);
+    log.push_str("needle in a large file\n");
+    std::fs::write(files.join("work/big.log"), log).unwrap();
+    std::fs::create_dir_all(files.join("work/many")).unwrap();
+    for n in 0..10_100 {
+        std::fs::write(files.join(&format!("work/many/{n:05}")), "").unwrap();
+    }
+    std::fs::write(files.join("work/many/99999"), "needle at the end\n").unwrap();
+    let found = call(
+        &apply,
+        "grep",
+        json!({"pattern": "needle", "output_mode": "content"}),
+    );
+    let found = said(&found);
+    assert!(
+        found.contains("work/big.log:100001:needle in a large file"),
+        "{found}"
+    );
+    assert!(
+        found.contains("work/many/99999:1:needle at the end"),
+        "{found}"
+    );
+    assert!(!found.contains("passed over"), "{found}");
+    // Stopped at the most it gives.
+    let all = call(&apply, "glob", json!({"pattern": "work/many/*"}));
+    assert!(said(&all).contains("'path'"), "{}", said(&all));
+}
+
+/// What it says to a model keeps to `tool-texts.toml`.
+#[test]
+fn it_says_only_how_its_calls_are_used() {
+    let files = files("said");
+    let apply = apply(&files, &["work"]);
+    // The folder's path, whose length is the machine's, as a person's is.
+    let home = files.home().display().to_string();
+    link_test_kit::tool_texts::check("file-tool", |line| {
+        let said = answer(&apply, line)?.to_string();
+        serde_json::from_str(&said.replace(&home, "/home/me/Link/files")).ok()
+    });
+}
+
+/// A file read by its name alone, or from the wrong folder, is refused
+/// naming where a file of that name is, as `read` takes it.
+#[test]
+fn a_missing_file_is_refused_naming_where_one_of_its_name_is() {
+    let files = files("elsewhere");
+    let apply = apply(&files, &["work"]);
+    std::fs::write(files.join("work/notes.md"), "marker\n").unwrap();
+    let why = refused(&call(&apply, "read", json!({"file_path": "notes.md"})));
+    assert!(why.contains("work/notes.md"), "{why}");
+    let why = refused(&call(&apply, "read", json!({"file_path": "work/gone.md"})));
+    assert!(!why.contains("is at"), "{why}");
 }

@@ -12,7 +12,7 @@ A command takes at most one slot, and `--here` is the default where a command ha
 
 ### `--cloud`
 
-`--cloud <cloud>` is a cloud account from [`lnk cloud list`](../../../../../../modules/cloud/cloud/docs/services/cloud/guide.md#connect-a-cloud-account), such as `aws` or `gcp`. It parses to `Target::Cloud`, with its zone when `--zone` is given.
+`--cloud <cloud>` is a cloud account from [`lnk cloud list`](../../../../../../modules/cloud/cloud/docs/services/cloud/README.md#list-your-cloud-accounts), such as `aws` or `gcp`. It parses to `Target::Cloud`, with its zone when `--zone` is given.
 
 ### `--zone`
 
@@ -24,7 +24,7 @@ A command takes at most one slot, and `--here` is the default where a command ha
 
 ### The place positional
 
-[`lnk box create aws`](../../../../../../modules/compute/box/docs/services/boxes/guide.md#create-a-box) is short for `lnk box create --cloud aws`, and `lnk box create here` for `lnk box create --here`. The positional follows the command's own, as in [`lnk agent create work aws`](../../../../../../modules/agents/agent/docs/agents/start/create.md#create-on-a-hosting-account), and parses to the same `Target` as its strict form, so nothing past `Slots::target` knows which was typed. It counts as a slot: `aws --here` is two.
+[`lnk box create aws`](../../../../../../modules/compute/box/docs/services/boxes/README.md#create-a-box) is short for `lnk box create --cloud aws`, and `lnk box create here` for `lnk box create --here`. The positional follows the command's own, as in [`lnk agent create work aws`](../../../../../../modules/agents/agent/docs/agents/start/create.md#name-your-agent), and parses to the same `Target` as its strict form, so nothing past `Slots::target` knows which was typed. It counts as a slot: `aws --here` is two.
 
 #### Declared once
 

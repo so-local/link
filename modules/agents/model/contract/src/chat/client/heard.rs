@@ -22,6 +22,7 @@ pub async fn heard(
         model.provider != "anthropic",
         "Anthropic hears no voice notes"
     );
+    data_rule(model, None)?;
     let (boundary, body) = form(transcriber, voice);
     let request = client
         .post(format!("{}/audio/transcriptions", openai_base(model)?))
@@ -31,12 +32,25 @@ pub async fn heard(
         )
         .body(body)
         .timeout(HEARING);
-    let mut response = authorized(request, model)
+    let mut response = authorized(request, model, None)
         .send()
         .await
-        .map_err(|err| anyhow::anyhow!(with_causes(&err.without_url())))?;
+        .map_err(|err| {
+            let unreached = err.is_connect();
+            let why = with_causes(&err.without_url());
+            match unreached {
+                true => anyhow::Error::new(Unreached(why)),
+                false => anyhow::anyhow!(why),
+            }
+        })?;
     let status = response.status();
-    anyhow::ensure!(status.is_success(), "it answered {status}");
+    if !status.is_success() {
+        return Err(Declined {
+            why: format!("it answered {status}"),
+            cause: Some(status.as_u16().to_string()),
+        }
+        .into());
+    }
     let heard: Value =
         serde_json::from_slice(&bounded(&mut response).await?).within("its answer isn't JSON")?;
     let words = heard["text"].as_str().within("its answer has no text")?;

@@ -120,6 +120,7 @@ async fn ollama_is_answered_in_links_shape() {
             trained: Some(131072),
             capabilities: vec![Capability::Completion, Capability::Tools],
             endpoint: None,
+            fields_left_out: Vec::new(),
         }
     );
 }

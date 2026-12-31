@@ -51,9 +51,13 @@ pub async fn model(
     let (send, mut pieces) = tokio::sync::mpsc::channel(4);
     tokio::spawn(async move {
         let (first, rest) = answer.split_at(6);
-        let _ = send.send(chunk(first)).await;
+        if send.send(chunk(first)).await.is_err() {
+            link_format::aside_failed("send to a listener", &"nothing is listening");
+        }
         tokio::time::sleep(pause).await;
-        let _ = send.send(chunk(rest)).await;
+        if send.send(chunk(rest)).await.is_err() {
+            link_format::aside_failed("send to a listener", &"nothing is listening");
+        }
         // Its usage last, as OpenRouter always gives it.
         let (input, output, cached) = USAGE;
         let usage = json!({"id": "gen-1", "choices": [], "usage": {"prompt_tokens": input,
@@ -263,8 +267,8 @@ pub struct Running(pub Child, pub PathBuf);
 impl Drop for Running {
     #[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        link_format::Reported::reported(self.0.kill(), "stop a child program");
+        link_format::Reported::reported(self.0.wait(), "wait for a child program");
         // The folder whole, not as the start of another test's: one
         // test's `agent-measure` is the start of another's
         // `agent-measure-tokens`.

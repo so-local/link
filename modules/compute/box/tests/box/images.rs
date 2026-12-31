@@ -11,6 +11,9 @@ use link_test_kit::TempDir;
 
 use link_test_kit::release;
 
+mod deadlines;
+mod leftovers;
+
 fn script(path: &Path, body: &str) {
     link_test_kit::write_program(path, format!("#!/bin/sh\n{body}\n")).unwrap();
 }
@@ -48,7 +51,7 @@ esac"#,
         script(
             &bin.join("lnk-login"),
             r#"case "$*" in
-  "--link-answer lnk.account") cat > /dev/null; echo '{"protocol": 1, "answer": {"username": "me", "relay": "https://relay.example", "owner": "github-7"}}' ;;
+  "--link-answer lnk.account") cat > /dev/null; echo '{"protocol": 1, "answer": {"kind": "logged-in", "owner": "github-7", "service": "https://accounts.example"}}' ;;
   *) echo "lnk-login: no $*" >&2; exit 1 ;;
 esac"#,
         );
@@ -57,12 +60,14 @@ esac"#,
         // A hash in the tags is said back, by an adapter that knows hashes.
         let says_key = r#"[ -n "$key" ] && saved=$(printf '%s' "$saved" | sed "s/\"created\"/\"hash\": \"$key\", \"created\"/")"#;
         let images = format!(
-            r#"image-list) cat {images} 2>/dev/null || echo '{{}}' ;;
+            r#"image-list) case "$request" in *'"leftovers":true'*) cat {leftovers} 2>/dev/null || echo '{{}}'; exit 0 ;; esac
+  cat {images} 2>/dev/null || echo '{{}}' ;;
   image-save) key=$(printf '%s' "$request" | sed -n 's/.*"lnk-hash":"\([a-z0-9-]*\)".*/\1/p'); saved='{SAVED}'
 {says_key}
 echo "$saved" > {images}; echo "$saved" ;;
   image-remove) rm -f {images}; echo '{{}}' ;;"#,
             images = at("images.json"),
+            leftovers = at("leftovers.json"),
         );
         script(
             &bin.join("lnk-fake"),
@@ -72,8 +77,10 @@ case "$request" in *'"id":"m-2"'*) n=2 ;; *) n=1 ;; esac
 case "$1" in
   defaults) echo '{{"place": "moon-1", "size": "tiny"}}' ;;
   launch) n=$(ls {dir} | grep -c '^launched-'); n=$((n + 1)); touch {dir}/launched-$n; echo '{{"id": "m-'$n'"}}' ;;
-  wait|start) echo '{{"ip": "192.0.2.1'$n'"}}' ;;
-  state) echo '{{"state": "running"}}' ;;
+  stop) [ -f {dir}/stop-fails ] && {{ echo 'Error: not now' >&2; exit 1; }}; echo '{{}}' ;;
+  start) [ -f {dir}/start-fails ] && {{ echo 'Error: no room' >&2; exit 1; }}; echo '{{"ip": "192.0.2.1'$n'"}}' ;;
+  wait) echo '{{"ip": "192.0.2.1'$n'"}}' ;;
+  state) cat {dir}/state.json 2>/dev/null || echo '{{"state": "running"}}' ;;
   hostkeys) if [ $n = 2 ]; then echo '{{"host_keys": ["ssh-ed25519 {KEY2}"]}}'; else echo '{{"host_keys": ["ssh-ed25519 {KEY}"]}}'; fi ;;
   describe) echo '{{"boxes": [{{"id": "m-1", "name": "web-1", "place": "moon-1", "state": "running", "disk_gb": 20}}]}}' ;;
   {images}
@@ -86,7 +93,10 @@ esac"#,
         // ssh: logs what it's given; the box's lnk answers whoami (signed
         // in until logged out), with agents.json lists its agents, says
         // what its modules keep (kept.json, else nothing; none with
-        // old-lnk), and the check of those prints held.
+        // old-lnk), and the check of those prints held. With keeper, the
+        // box has a keeper of secrets, whose store the check finds held
+        // as the box's user would (another user's, unread); with
+        // keeper-keeps, it keeps secrets and refuses to go (exit 3).
         script(
             &bin.join("ssh"),
             &format!(
@@ -95,8 +105,12 @@ echo "$*" >> {ssh}
 case "$*" in *"-O check"*) exit 255 ;; *"-O "*|*ControlMaster=yes*) exit 0 ;; esac
 if [ ! -t 0 ]; then input=$(cat); printf '%s\n' "$input" >> {ssh}
   case "$input" in
+    *"secret keeper delete"*) if [ ! -f {dir}/keeper ]; then echo none; elif [ -f {dir}/keeper-keeps ]; then echo 'had 3'; else rm {dir}/keeper; echo 'had 0'; fi ;;
+    *"secret keeper create --yes"*) touch {dir}/keeper ;;
     *"uninstall --parts --json"*) if [ -f {dir}/old-lnk ]; then echo "error: unexpected argument '--parts'" >&2; exit 2; fi; cat {dir}/kept.json 2>/dev/null || echo '{{"parts": []}}' ;;
-    *"held()"*) cat {dir}/held 2>/dev/null ;;
+    *"held()"*) cat {dir}/held 2>/dev/null; [ -f {dir}/keeper ] && printf '/var/lib/lnk/secret\tsecrets\n' ;;
+    *"swapoff /lnk-swapfile"*) if [ -f {dir}/swap-stuck ]; then echo 'swapoff: Cannot allocate memory' >&2; exit 255; fi ;;
+    *OnCalendar*) [ -f {dir}/timer-fails ] && exit 1 ;;
     *"&& echo timed"*) [ -f {dir}/timed ] && echo timed ;;
     *"auth logout"*) [ -f {dir}/stays-signed-in ] || touch {dir}/signed-out; echo 'Logged out me.' ;;
     *"auth show"*) if [ -f {dir}/whoami-broken ]; then echo 'error: no'; exit 1; elif [ -f {dir}/signed-out ]; then echo '{{"username": null}}'; else echo '{{"username": "me", "owner": "github-7"}}'; fi ;;
@@ -224,6 +238,23 @@ fn a_box_is_saved_and_a_box_made_from_it_is_its_own() {
     );
     let ssh = world.read("ssh.log");
     assert!(!ssh.contains("auth logout"), "{ssh}");
+    // Its swap, which could hold what was in memory, is off and deleted
+    // before the disk is saved.
+    // Overwritten as it's deleted, and before the trim drops its blocks.
+    let off = ssh.find("swapoff /lnk-swapfile").expect(&ssh);
+    let shred = ssh.find("shred -n 0 -z -u /lnk-swapfile").expect(&ssh);
+    assert!(
+        off < shred && shred < ssh.find("fstrim").expect(&ssh),
+        "{ssh}"
+    );
+    // Its line in fstab goes with it, and comes back with it.
+    assert!(
+        ssh.contains("sed -i '\\|^/lnk-swapfile|d' /etc/fstab"),
+        "{ssh}"
+    );
+    assert!(ssh.contains(">>/etc/fstab"), "{ssh}");
+    // And the box saved gets it back.
+    assert!(ssh.contains("swapon /lnk-swapfile"), "{ssh}");
     // A deadline's timer stays out of the image: its boxes never end at it.
     assert!(
         ssh.contains("rm -f /etc/systemd/system/lnk-deadline.service"),
@@ -347,45 +378,6 @@ fn a_box_is_saved_and_a_box_made_from_it_is_its_own() {
     );
 }
 
-/// A box made with a deadline keeps it through a save: its timer stays
-/// out of the image and is put back, at the same time, once it runs again.
-#[test]
-fn a_saved_box_keeps_its_deadline() {
-    let Some(world) = World::new("deadline") else {
-        return;
-    };
-    world.ok(&[
-        "box",
-        "create",
-        "--cloud",
-        "acct",
-        "--name",
-        "web-1",
-        "--deadline",
-        "4h",
-        "--yes",
-        "--lnk.login=false",
-    ]);
-    let listed: serde_json::Value =
-        serde_json::from_str(&world.ok(&["box", "list", "--here", "--json"])).unwrap();
-    let until = listed[0]["deadline"].as_u64().unwrap();
-    std::fs::write(world.dir.join("timed"), "").unwrap();
-    std::fs::remove_file(world.dir.join("ssh.log")).unwrap();
-    world.ok(&["box", "image", "create", "web-1", "web-ready", "--yes"]);
-    let ssh = world.read("ssh.log");
-    let removed = ssh
-        .find("rm -f /etc/systemd/system/lnk-deadline.service")
-        .unwrap_or_else(|| panic!("{ssh}"));
-    let back = ssh
-        .find(&format!("'OnCalendar=@{until}'"))
-        .unwrap_or_else(|| panic!("{ssh}"));
-    assert!(removed < back, "{ssh}");
-    assert!(
-        ssh[back..].contains("systemctl enable --now lnk-deadline.timer"),
-        "{ssh}"
-    );
-}
-
 #[test]
 fn a_box_from_an_image_fits_it_or_is_refused() {
     let Some(world) = World::new("fit") else {
@@ -499,6 +491,89 @@ fn a_box_with_account_credentials_is_not_saved() {
     assert!(
         !commands.contains(&"image-save".to_string()),
         "{commands:?}"
+    );
+}
+
+/// A box whose swap holds more than its memory takes isn't saved, and is
+/// told what empties it.
+#[test]
+fn a_swap_that_wont_turn_off_says_what_to_do() {
+    let Some(world) = World::new("swap-stuck") else {
+        return;
+    };
+    world.ok(&[
+        "box", "create", "--cloud", "acct", "--name", "web-1", "--yes",
+    ]);
+    std::fs::write(world.dir.join("swap-stuck"), "").unwrap();
+    let refused = world.fails(&["box", "image", "create", "web-1", "web-ready", "--yes"]);
+    assert!(
+        refused.contains("lnk box stop web-1") && refused.contains("lnk box start web-1"),
+        "{refused}"
+    );
+    assert!(!world.commands().contains(&"image-save".to_string()));
+}
+
+/// Every Link box has a keeper of secrets, whose store an image would
+/// carry and the box's user can't read. One that keeps secrets refuses
+/// the box, naming how to remove it; one that keeps nothing is removed
+/// before the box is saved and made again after, also when the box is
+/// refused for other secrets.
+#[test]
+fn a_box_s_keeper_goes_before_it_s_saved_only_when_it_keeps_nothing() {
+    let Some(world) = World::new("keeper") else {
+        return;
+    };
+    world.ok(&[
+        "box", "create", "--cloud", "acct", "--name", "web-1", "--yes",
+    ]);
+    let keeper = world.dir.join("keeper");
+    std::fs::write(&keeper, "").unwrap();
+    let saving = ["box", "image", "create", "web-1", "web-ready", "--yes"];
+
+    // Keeping secrets: refused, the keeper left as it is.
+    std::fs::write(world.dir.join("keeper-keeps"), "").unwrap();
+    let refused = world.fails(&saving);
+    assert!(
+        refused.contains("whose keeper of secrets still keeps some")
+            && refused.contains("lnk box run web-1 -- secret keeper delete"),
+        "{refused}"
+    );
+    assert!(keeper.exists());
+    let saved = |world: &World| world.commands().contains(&"image-save".to_string());
+    assert!(!saved(&world), "{:?}", world.commands());
+    std::fs::remove_file(world.dir.join("keeper-keeps")).unwrap();
+
+    // Keeping nothing, but other secrets on the box: refused for those,
+    // and the keeper made again.
+    std::fs::write(
+        world.dir.join("held"),
+        "/home/ubuntu/.lnk/safe/accounts/accounts.toml\trelay\n",
+    )
+    .unwrap();
+    let refused = world.fails(&saving);
+    assert!(
+        refused.contains("holds secrets") && !refused.contains("lnk's secrets"),
+        "{refused}"
+    );
+    assert!(keeper.exists());
+    assert!(!saved(&world), "{:?}", world.commands());
+    std::fs::remove_file(world.dir.join("held")).unwrap();
+
+    // Keeping nothing: removed, the box saved, the keeper made again.
+    std::fs::remove_file(world.dir.join("ssh.log")).unwrap();
+    let said = world.said(&saving);
+    assert!(said.contains("The image web-ready is saved"), "{said}");
+    assert!(saved(&world), "{:?}", world.commands());
+    assert!(keeper.exists());
+    let ssh = world.read("ssh.log");
+    let at = |what: &str| {
+        ssh.find(what)
+            .unwrap_or_else(|| panic!("no {what} in {ssh}"))
+    };
+    assert!(
+        at("secret keeper delete") < at("held()")
+            && at("held()") < at("secret keeper create --yes"),
+        "{ssh}"
     );
 }
 
@@ -823,4 +898,25 @@ fn checked_attachments_are_said_in_words_and_json_only_with_json() {
         json,
         serde_json::json!({"kind": "attachments", "attachments": "present"})
     );
+}
+
+/// A size named to a command that names the cloud is that cloud's.
+#[test]
+fn a_size_given_to_a_named_cloud_is_its_size() {
+    let Some(world) = World::new("cloud-size") else {
+        return;
+    };
+    world.ok(&[
+        "box",
+        "create",
+        "--cloud",
+        "acct",
+        "--name",
+        "web-1",
+        "--machine.size",
+        "t3.large",
+        "--yes",
+    ]);
+    let asked = world.request("launch");
+    assert!(asked.to_string().contains("t3.large"), "{asked}");
 }

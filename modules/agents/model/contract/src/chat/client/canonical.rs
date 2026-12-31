@@ -19,6 +19,14 @@ pub struct Target<'a> {
     pub name: Option<&'a str>,
 }
 
+/// What the model namespace is asked: the prompt, and the model by name.
+#[derive(Serialize)]
+pub(crate) struct Named<'a> {
+    #[serde(flatten)]
+    pub(crate) prompt: &'a Prompt<'a>,
+    pub(crate) name: Option<&'a str>,
+}
+
 pub async fn answer(
     client: &link_fetch::Client,
     target: Target<'_>,
@@ -28,8 +36,11 @@ pub async fn answer(
     mut cancelled: watch::Receiver<bool>,
     first: Option<std::time::Duration>,
 ) -> anyhow::Result<Answered> {
-    let mut body = serde_json::to_value(prompt)?;
-    body["name"] = json!(target.name);
+    // The prompt and the model's name, written straight from the prompt.
+    let body = Named {
+        prompt,
+        name: target.name,
+    };
     let target = link_secretive::Secret::from(format!("{}/chat", target.url));
     let start = Instant::now();
     let mut tries = 0;
@@ -38,13 +49,19 @@ pub async fn answer(
             .secret_url(link_fetch::Method::POST, &target, "model/chat")
             .json(&body)
             .limit(LIMIT as u64);
-        let sent = match first {
-            Some(first) => {
-                tokio::time::timeout(first.saturating_sub(start.elapsed()), request.stream())
-                    .await
-                    .map_err(|_| Unreached("no answer in time".into()))?
-            }
-            None => request.stream().await,
+        let sending = async {
+            Ok::<_, Unreached>(match first {
+                Some(first) => {
+                    tokio::time::timeout(first.saturating_sub(start.elapsed()), request.stream())
+                        .await
+                        .map_err(|_| Unreached("no answer in time".into()))?
+                }
+                None => request.stream().await,
+            })
+        };
+        let sent = tokio::select! {
+            sent = sending => sent?,
+            _ = asked_to_end(&mut cancelled) => return Ok(Answered::ended()),
         };
         match sent {
             Err(error) if bridge_busy(&error) && tries < busy().tries => {
@@ -96,34 +113,35 @@ pub async fn answer(
                     } else {
                         piece
                     };
-                    let _ = pieces.send(piece).await;
+                    // not an error: whoever asked may be gone, and the answer is kept
+                    drop(pieces.send(piece).await);
                 }
-                super::super::Stream::Answer { answer } => return Ok(answer),
+                super::super::Stream::Answer { answer } => return Ok(*answer),
                 // After its text went out, a failure is the answer cut
                 // short, never one to ask again and repeat what was said.
-                super::super::Stream::Error { kind, message, .. } if !text.is_empty() => {
-                    return Err(CutShort { kind, why: message }.into());
+                super::super::Stream::Error {
+                    kind,
+                    message,
+                    tokens,
+                    ..
+                } if !text.is_empty() => {
+                    return Err(CutShort {
+                        kind,
+                        why: message,
+                        tokens,
+                    }
+                    .into());
                 }
                 super::super::Stream::Error {
                     kind,
                     message,
                     said,
+                    limited,
+                    tokens,
                 } => {
-                    return Err(match kind {
-                        Failure::Unreached => Unreached(message).into(),
-                        Failure::TooLong => TooLong(message).into(),
-                        Failure::RateLimited | Failure::Overloaded | Failure::Failing => {
-                            Overloaded {
-                                why: Unavailable::of(kind).expect("an unavailable kind"),
-                                message,
-                                said,
-                            }
-                            .into()
-                        }
-                        Failure::NoCredit => NoCredit { message, said }.into(),
-                        Failure::Unauthorized => Unauthorized(message).into(),
-                        Failure::Refused => anyhow::anyhow!(message),
-                    });
+                    let limited = limited.unwrap_or_default();
+                    let error = refused(kind, message, said, limited);
+                    return Err(spent(error, tokens.unwrap_or_default()));
                 }
             }
         }
@@ -166,21 +184,22 @@ fn request_error(error: link_fetch::Error) -> anyhow::Error {
         link_fetch::Error::Later(_) => Overloaded::said(Unavailable::Busy, said).into(),
         link_fetch::Error::Failed(refusal) => match failure(refusal.status) {
             Failure::Overloaded => Overloaded::said(Unavailable::Busy, said).into(),
+            Failure::TooLarge => TooLarge(said).into(),
             // The sandbox couldn't reach or start the model module's bridge.
-            Failure::Unreached => Unreached(format!(
-                "{said}; lnk module list shows the modules lnk finds"
-            ))
-            .into(),
+            Failure::Unreached => {
+                Unreached(format!("{said}; lnk mod list shows the modules lnk finds")).into()
+            }
             _ => error.into(),
         },
         _ => error.into(),
     }
 }
 
-/// The contract's kind of a 5xx from the model service: busy, a gateway
-/// that couldn't reach it, or a refusal.
+/// The contract's kind of what the model service answers: busy, a gateway
+/// that couldn't reach it, a request larger than it takes, or a refusal.
 fn failure(status: u16) -> Failure {
     match status {
+        413 => Failure::TooLarge,
         503 => Failure::Overloaded,
         502 | 504 => Failure::Unreached,
         _ => Failure::Refused,
@@ -213,10 +232,69 @@ pub async fn post<T: serde::de::DeserializeOwned>(
         .await?)
 }
 
+impl Answered {
+    /// What a model asked to end before it said anything answered.
+    pub(super) fn ended() -> Self {
+        Self {
+            interrupted: true,
+            ..Self::default()
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A refusal the model's bridge gives no reason of its own for is told
+    /// as one, so a request is asked again without its files.
+    #[test]
+    fn a_bridges_refusal_is_a_declined() {
+        let error = refused(Failure::Refused, "no".into(), None, Limited::default());
+        assert!(error.is::<Declined>());
+    }
+
     use tokio::io::AsyncWriteExt;
+
+    /// The namespace is asked the prompt's every field and the model's
+    /// name, written straight from the prompt: the tree its prompt makes,
+    /// with the name beside it, named or not.
+    #[test]
+    fn the_namespace_is_asked_the_prompt_and_the_name() {
+        let messages = [Message {
+            role: "user".into(),
+            text: "hi".into(),
+            ..Message::default()
+        }];
+        let prompt = Prompt {
+            offers: &[],
+            system: "s",
+            messages: &messages,
+            tools: &[],
+            answer: 10,
+            window: 100,
+            price: None,
+            above: &[],
+            thinking: Think::default(),
+            fast: false,
+            chat: Some("c"),
+            spans: &[],
+            parent: None,
+            data: Some(crate::policy::Data::ZeroRetention),
+            cache: Cache::Lasts("1h"),
+        };
+        for name in [Some("claude-haiku-5-5"), None] {
+            let mut tree = serde_json::to_value(prompt).unwrap();
+            tree["name"] = json!(name);
+            let written = serde_json::to_vec(&Named {
+                prompt: &prompt,
+                name,
+            })
+            .unwrap();
+            let read: Value = serde_json::from_slice(&written).unwrap();
+            assert_eq!(read, tree);
+        }
+    }
 
     #[tokio::test]
     async fn proved_reads_refuse_unknown_fields_and_redirects_without_disclosing_the_url() {
@@ -334,7 +412,7 @@ mod tests {
         assert!(errors[2].is::<Unreached>(), "{}", errors[2]);
         assert!(errors[2].to_string().contains(bridge), "{}", errors[2]);
         assert!(
-            errors[2].to_string().contains("lnk module list"),
+            errors[2].to_string().contains("lnk mod list"),
             "{}",
             errors[2]
         );

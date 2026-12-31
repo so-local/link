@@ -1,4 +1,4 @@
-# Read PDFs and Word Documents
+# PDFs and Word Files
 
 > Documents Become Searchable Text
 
@@ -11,7 +11,7 @@ lnk mod add document-converter
 ```
 
 With it, memory finds a PDF (`.pdf`) or a Word document (`.docx`) in
-`memory/` by the text inside it, up to 32 MiB and the first 2 MiB of
+`memory/` by the text inside it, up to 128 MiB and the first 16 MiB of
 its text. Without it, memory finds one by its name alone, and a
 search's reply, or a read of the document, names the module that reads
 it and the restart that follows. Once you add it, your agent's next start reads every document

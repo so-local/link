@@ -136,7 +136,7 @@ fn minus<T: Clone + PartialEq>(a: &Option<Vec<T>>, b: &Option<Vec<T>>) -> Option
 
 grants!(
     Files,
-    [write, read, write_dot_files, hide],
+    [write, read, write_dot_files, keep, hide],
     [],
     [write, read]
 );
@@ -265,7 +265,7 @@ impl Spec {
     /// Whether this spec opens on `os` everything `need` opens there: each
     /// folder, host, endpoint, port, tool and program it names (a `"*"`
     /// covering any host, port or program), `[network] mode = "host"` and
-    /// the developer tools. What only narrows (`hide`, `per_minute`) asks
+    /// the developer tools. What only narrows (`keep`, `hide`, `per_minute`) asks
     /// for nothing. Paths are compared as written: both absolute.
     pub fn covers(&self, need: &Spec, os: Os) -> anyhow::Result<bool> {
         let (have, need) = (self.on(os)?, need.on(os)?);
@@ -371,7 +371,7 @@ impl Spec {
                 }
             };
         }
-        each!(files, Files, [write, read, write_dot_files, hide], []);
+        each!(files, Files, [write, read, write_dot_files, keep, hide], []);
         each!(network, Network, [], [mode]);
         each!(internet, Internet, [hosts, tcp], [per_minute]);
         each!(lan, Lan, [hosts], []);
@@ -410,7 +410,7 @@ impl Spec {
 impl Spec {
     /// Why taking `less` from this spec ([`Spec::without`]) would widen
     /// it on either OS, if it would: a limit of calls lifted, a folder no
-    /// longer hidden, one host, port or program taken from a list that
+    /// longer hidden or kept read only, one host, port or program taken from a list that
     /// holds `"*"`, which leaves any, or an OS's table left without a key
     /// it gave, which falls back to the section's own. A `deny` is
     /// refused for it, never done.
@@ -446,6 +446,22 @@ impl Spec {
             return Ok(Some(
                 "taking a folder from hide would show what it hides".into(),
             ));
+        }
+        let files = |s: &Spec| s.files.clone().unwrap_or_default();
+        let (kept, left) = (files(&have).keep, files(&after));
+        let written = |folder: &String| {
+            let mut write = left.write.iter().flatten();
+            write.any(|write| write == "." || Path::new(folder).starts_with(write))
+        };
+        if let Some(folder) = kept
+            .iter()
+            .flatten()
+            .find(|k| !left.keep.iter().flatten().any(|a| a == *k) && written(k))
+        {
+            return Ok(Some(format!(
+                "taking {folder} from keep would let it be written: take the folder it's in from \
+                 write too"
+            )));
         }
         fn from_any<T: PartialEq>(have: &Option<Vec<T>>, less: &Option<Vec<T>>, any: &T) -> bool {
             have.as_ref().is_some_and(|h| h.contains(any))

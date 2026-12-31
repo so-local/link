@@ -74,6 +74,7 @@ impl Launch {
             link_files::fs::Trust {
                 owners: &owners,
                 deny_mode: 0o022,
+                group: None,
                 ancestors: true,
                 no_link: true,
             },
@@ -168,7 +169,7 @@ pub struct Prepared {
 impl Drop for Prepared {
     fn drop(&mut self) {
         if let Some(path) = &self.kept {
-            let _ = std::fs::remove_file(path);
+            link_format::aside_unless_missing(path, std::fs::remove_file(path));
         }
     }
 }

@@ -51,7 +51,7 @@ fn guarded(tree: &Tree, never: &BTreeSet<PathBuf>, shown: &str) -> bool {
 
 /// The crate `path` is in: the nearest folder above it with a
 /// `Cargo.toml`.
-fn crate_dir(tree: &Tree, path: &Path) -> Option<PathBuf> {
+pub(crate) fn crate_dir(tree: &Tree, path: &Path) -> Option<PathBuf> {
     path.ancestors()
         .skip(1)
         .map(|dir| tree.root.join(dir))
@@ -67,7 +67,7 @@ fn module(tree: &Tree, path: &Path) -> bool {
 /// build scripts link, as the testing kit and `link-component-build`
 /// are: a library, never a program, whose every crate linking it does so
 /// among its dev- or build-dependencies, or is a test's or is one itself.
-fn never_run(tree: &Tree) -> BTreeSet<PathBuf> {
+pub(crate) fn never_run(tree: &Tree) -> BTreeSet<PathBuf> {
     let manifests: Vec<(PathBuf, toml::Table)> = tree
         .files
         .iter()
@@ -117,10 +117,7 @@ fn never_run(tree: &Tree) -> BTreeSet<PathBuf> {
         let has = |file: &str| tree.files.contains_key(&dir.join(file));
         has("module.toml")
             || has("src/main.rs")
-            || tree
-                .files
-                .keys()
-                .any(|f| f.starts_with(dir.join("src/bin")))
+            || tree.below(&dir.join("src/bin")).next().is_some()
             || manifests
                 .iter()
                 .any(|(d, m)| d == dir && m.contains_key("bin"))
@@ -190,6 +187,39 @@ const LOGGING: &[&str] = &["tracing_subscriber", "env_logger", "\"RUST_LOG\""];
 /// count for nothing.
 pub fn sites(text: &str) -> usize {
     let mut n = 0;
+    code_lines(text, |line| {
+        let code = &line.code;
+        n += line.backticks;
+        n += ["print!(", "println!(", "dbg!("]
+            .iter()
+            .map(|m| code.matches(m).count())
+            .sum::<usize>();
+        n += streams(code);
+        n += by_file(code);
+        n += LOGGING
+            .iter()
+            .map(|m| code.matches(m).count())
+            .sum::<usize>();
+        n += ESCAPES
+            .iter()
+            .map(|e| code.matches(e).count())
+            .sum::<usize>();
+    });
+    n
+}
+
+/// One line of Rust outside its tests and comments: its code and
+/// strings with its comment left out, its raw strings' contents apart,
+/// and how many strings holding a backtick it closed.
+pub(crate) struct Line {
+    pub code: String,
+    pub raw: String,
+    pub backticks: usize,
+}
+
+/// Calls `each` with every line of `text` outside its comments and its
+/// `#[cfg(test)]` items, so every rule reading Rust skips tests alike.
+pub(crate) fn code_lines(text: &str, mut each: impl FnMut(Line)) {
     let mut state = State::Code;
     // The depth of a `#[cfg(test)]` item being skipped, once it opens.
     let mut skipping: Option<i64> = None;
@@ -220,24 +250,13 @@ pub fn sites(text: &str) -> usize {
                 continue;
             }
         }
-        let (code, backticks) = scan(line, &mut state);
-        n += backticks;
-        n += ["print!(", "println!(", "dbg!("]
-            .iter()
-            .map(|m| code.matches(m).count())
-            .sum::<usize>();
-        n += streams(&code);
-        n += by_file(&code);
-        n += LOGGING
-            .iter()
-            .map(|m| code.matches(m).count())
-            .sum::<usize>();
-        n += ESCAPES
-            .iter()
-            .map(|e| code.matches(e).count())
-            .sum::<usize>();
+        let (code, raw, backticks) = scan(line, &mut state);
+        each(Line {
+            code,
+            raw,
+            backticks,
+        });
     }
-    n
 }
 
 /// How many times `code` takes stdout or stderr: `io::stdout()` and its
@@ -281,11 +300,12 @@ enum State {
     Raw(usize),
 }
 
-/// `line`'s code and strings, its comment and raw strings' contents left
-/// out, and how many strings holding a backtick it closed.
-fn scan(line: &str, state: &mut State) -> (String, usize) {
+/// `line`'s code and strings, its comment left out, its raw strings'
+/// contents apart, and how many strings holding a backtick it closed.
+fn scan(line: &str, state: &mut State) -> (String, String, usize) {
     let chars: Vec<char> = line.chars().collect();
     let mut code = String::new();
+    let mut raw = String::new();
     let mut closed = 0;
     let mut i = 0;
     while i < chars.len() {
@@ -296,6 +316,8 @@ fn scan(line: &str, state: &mut State) -> (String, usize) {
                 if end {
                     *state = State::Code;
                     i += hashes;
+                } else {
+                    raw.push(c);
                 }
             }
             State::Str(backtick) => {
@@ -352,7 +374,7 @@ fn scan(line: &str, state: &mut State) -> (String, usize) {
         }
         i += 1;
     }
-    (code, closed)
+    (code, raw, closed)
 }
 
 /// How far a line opens braces: `{` less `}`.
@@ -501,7 +523,7 @@ mod tests {
         for (file, text) in [
             ("ops/Cargo.toml", "[package]\nname = \"ops\"\n"),
             ("ops/module.toml", ""),
-            ("qa/tool/Cargo.toml", "[package]\nname = \"tool\"\n"),
+            ("test/tool/Cargo.toml", "[package]\nname = \"tool\"\n"),
             ("packages/kit/Cargo.toml", "[package]\nname = \"kit\"\n"),
             ("packages/both/Cargo.toml", "[package]\nname = \"both\"\n"),
             (
@@ -535,7 +557,7 @@ mod tests {
         assert!(guarded("modules/agents/agent/src/main.rs"));
         assert!(guarded("cloud-private/modules/cloud/src/main.rs"));
         assert!(guarded("ops/src/main.rs"));
-        assert!(!guarded("qa/tool/src/main.rs"));
+        assert!(!guarded("test/tool/src/main.rs"));
         assert!(!guarded("packages/format/src/out.rs"));
         assert!(!guarded("modules/agents/agent/tests/chat.rs"));
         assert!(!guarded(

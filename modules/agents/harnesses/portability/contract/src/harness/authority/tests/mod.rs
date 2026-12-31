@@ -60,9 +60,12 @@ fn native(id: &str) -> NativeBinding {
 #[test]
 fn session_mapping_survives_restart_and_native_binding_changes() {
     let f = Fixture::new("authority-session");
-    let first = f.attempt("link:main");
+    let first = f.attempt("chat:mainmainmain");
     let saved = first.session.clone();
-    assert_eq!(f.reload().session(&f.peer, "link:main").unwrap(), saved);
+    assert_eq!(
+        f.reload().session(&f.peer, "chat:mainmainmain").unwrap(),
+        saved
+    );
     f.host.retire(&f.peer, &first).unwrap();
     let second = f
         .reload()
@@ -92,14 +95,14 @@ fn session_mapping_survives_restart_and_native_binding_changes() {
 #[test]
 fn lost_admission_ack_returns_one_committed_generation() {
     let f = Fixture::new("authority-admit");
-    let first = f.attempt("link:main");
+    let first = f.attempt("chat:mainmainmain");
     assert_eq!(
         f.reload()
             .admit(&f.peer, &first.session, first.binding.clone())
             .unwrap(),
         first
     );
-    let other = f.host.session(&f.peer, "link:other").unwrap();
+    let other = f.host.session(&f.peer, "chat:otherotherot").unwrap();
     assert!(f.host.admit(&f.peer, &other, native("other")).is_err());
     assert!(
         f.host
@@ -111,7 +114,7 @@ fn lost_admission_ack_returns_one_committed_generation() {
 #[test]
 fn foreign_revoked_and_stale_bindings_cannot_admit_or_retire() {
     let f = Fixture::new("authority-binding");
-    let attempt = f.attempt("link:main");
+    let attempt = f.attempt("chat:mainmainmain");
     let foreign = f
         .host
         .keys
@@ -125,7 +128,7 @@ fn foreign_revoked_and_stale_bindings_cannot_admit_or_retire() {
             &link_secretive::Secret::new("b".repeat(64)),
         )
         .unwrap();
-    assert!(f.host.session(&foreign, "link:main").is_err());
+    assert!(f.host.session(&foreign, "chat:mainmainmain").is_err());
     let mut stale = attempt.clone();
     stale.generation = "different".into();
     assert!(f.host.retire(&f.peer, &stale).is_err());
@@ -134,13 +137,13 @@ fn foreign_revoked_and_stale_bindings_cannot_admit_or_retire() {
         &link_secret_contract::keeper::RouteRevoker,
     );
     assert!(f.host.retire(&f.peer, &attempt).is_err());
-    assert!(f.host.session(&f.peer, "link:main").is_err());
+    assert!(f.host.session(&f.peer, "chat:mainmainmain").is_err());
 }
 
 #[test]
 fn restart_barrier_preserves_sessions_but_never_revives_an_old_attempt() {
     let f = Fixture::new("authority-recovery");
-    let attempt = f.attempt("link:main");
+    let attempt = f.attempt("chat:mainmainmain");
     f.reload().recover().unwrap();
     assert!(f.host.retire(&f.peer, &attempt).is_err());
     let next = f
@@ -155,7 +158,7 @@ fn restart_barrier_preserves_sessions_but_never_revives_an_old_attempt() {
 fn private_session_metadata_refuses_corruption_unknown_versions_and_symlinks() {
     use std::os::unix::fs::PermissionsExt;
     let f = Fixture::new("authority-state");
-    f.attempt("link:main");
+    f.attempt("chat:mainmainmain");
     let path = f.dir.join("host").join(FILE);
     let original = std::fs::read(&path).unwrap();
     assert!(!String::from_utf8_lossy(&original).contains(f.peer.key.expose()));
@@ -173,12 +176,12 @@ fn private_session_metadata_refuses_corruption_unknown_versions_and_symlinks() {
         vec![b'x'; MAX as usize + 1],
     ] {
         std::fs::write(&path, replacement).unwrap();
-        assert!(f.reload().session(&f.peer, "link:main").is_err());
+        assert!(f.reload().session(&f.peer, "chat:mainmainmain").is_err());
     }
     let outside = f.dir.join("outside");
     std::fs::write(&outside, &original).unwrap();
     std::fs::remove_file(&path).unwrap();
     std::os::unix::fs::symlink(&outside, &path).unwrap();
-    assert!(f.reload().session(&f.peer, "link:main").is_err());
+    assert!(f.reload().session(&f.peer, "chat:mainmainmain").is_err());
     assert_eq!(std::fs::read(&outside).unwrap(), original);
 }

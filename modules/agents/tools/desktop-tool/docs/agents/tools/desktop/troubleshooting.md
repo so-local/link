@@ -46,9 +46,10 @@ call: take a screenshot first, then start it.
 
 ## Run Refuses the Browser
 
+Start it as `"$BROWSER"`, which names the browser's own program: a
+launcher may call programs Run refuses. If `$BROWSER` is empty and
 Run answered `lnk sandbox: refused /usr/bin/google-chrome: add it to
-[commands] allow`, so the browser's program isn't the one Desktop lets
-Run start: no Chromium was found on the agent's `PATH` when it started, or
+[commands] allow`, no Chromium was found on the agent's `PATH` when it started, or
 the browser was installed since. Install Google Chrome's Debian package,
 or name the browser's program as `[tool.browser] program` in the
 agent's specification, then start your agent again.

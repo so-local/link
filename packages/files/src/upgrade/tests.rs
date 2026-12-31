@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::*;
 use crate::layout::Hidden;
+use crate::schema::Place;
 
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -59,6 +60,7 @@ struct Coded {
 
 crate::specification!(Coded, include_str!("tests/coded.schema.toml"), migrations);
 
+mod agents;
 mod migrations;
 
 /// Settings of schema 1, as 0.0.1 wrote them, with your comments.
@@ -260,7 +262,15 @@ fn interrupt(roots: &Roots, stop: journal::Stop) {
     let [policy, _] = owners();
     let agreed = plan(roots);
     let transfer = &policy.format.transfers[0];
-    journal::run_until(&policy, transfer, &[], roots, &agreed, stop).unwrap();
+    journal::run_until(
+        &policy,
+        transfer,
+        &[],
+        roots,
+        &agreed,
+        (Instant::now(), stop),
+    )
+    .unwrap();
 }
 
 #[test]
@@ -315,7 +325,7 @@ fn a_record_left_in_a_changed_source_goes_only_where_it_was_moved() {
     );
     let [policy, _] = owners();
     let transfer = &policy.format.transfers[0];
-    let refused = journal::run(&policy, transfer, &[], &roots, &[]).unwrap_err();
+    let refused = journal::run(&policy, transfer, &[], &roots, &[], Instant::now()).unwrap_err();
     assert!(
         format!("{refused:#}").contains("another one"),
         "{refused:#}"
@@ -338,8 +348,13 @@ fn only_the_agreed_plan_is_made() {
     // Agreed to nothing, as though both files were current then.
     let refused = run(Stage::Transfer, &owners(), &roots, &[]).unwrap_err();
     assert!(format!("{refused:#}").contains("agreed"), "{refused:#}");
-    let refused = run(Stage::Convert, &owners(), &roots, &[]).unwrap_err();
-    assert!(format!("{refused:#}").contains("agreed"), "{refused:#}");
+    let made = run(Stage::Convert, &owners(), &roots, &[]).unwrap();
+    assert!(
+        made.iter().any(
+            |change| matches!(change, Change::Unread { why, .. } if why.contains("lnk upgrade"))
+        ),
+        "{made:?}"
+    );
     assert_eq!(read(&roots, Hidden::Settings), SETTINGS);
     assert_eq!(read(&roots, Hidden::SecretSettings), POLICY);
     assert!(!journal(&roots).exists());
@@ -529,7 +544,7 @@ fn a_request_in_a_newer_version_is_refused_before_its_shape_is_read() {
 }
 
 #[test]
-fn an_unreadable_folder_fails_the_upgrade() {
+fn an_unreadable_folder_of_a_safe_fails_the_upgrade() {
     let Some((_dir, roots)) = machine("upgrade-unreadable") else {
         return;
     };
@@ -692,7 +707,7 @@ fn a_star_stands_for_part_of_one_name_and_is_put_back_where_it_goes() {
         path: Some("*.toml".into()),
         encoding: Encoding::Toml,
     };
-    let found = found(&place, &roots).unwrap();
+    let found = found(&place, &roots).unwrap().files;
     assert_eq!(
         found,
         [
@@ -745,4 +760,16 @@ fn a_shipped_format_converts_as_the_type_its_owner_reads() {
         SHIPPED.read_saved::<Plain>(&text).unwrap().spec,
         Plain { text: "hi".into() }
     );
+}
+
+/// The journal is found to be kept though only a newer release reads the
+/// map.
+#[test]
+fn the_journal_is_kept_under_a_newer_map() {
+    let Some((_dir, roots)) = machine("upgrade-newer-map") else {
+        return;
+    };
+    let usual = super::journal(&roots).unwrap();
+    crate::write_private(&Hidden::Map.at_default(&roots.hidden), b"schema = 99\n").unwrap();
+    assert_eq!(super::journal(&roots).unwrap(), usual);
 }

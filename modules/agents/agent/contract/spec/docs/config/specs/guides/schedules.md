@@ -23,7 +23,9 @@ enabled = true
 
 `to` can name an owner's direct connection or an exact `thread`, using
 its complete connection/chat identity. Without a connection, an owner
-destination uses the CLI inbox. An `every` cadence has positive `seconds`
+destination starts a new chat each time the schedule fires, which `lnk
+agent chat list` shows. The owner's next chat in a terminal shows the
+answer too. An `every` cadence has positive `seconds`
 and an `anchor` in Unix seconds. An `at` cadence has one Unix instant.
 Two schedules of one name and malformed destinations are refused.
 

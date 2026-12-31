@@ -40,7 +40,10 @@ impl ProtocolOutput {
 impl Drop for ProtocolOutput {
     fn drop(&mut self) {
         use std::os::fd::AsRawFd;
-        let _ = std::io::Write::flush(&mut link_format::streams::protocol());
+        link_format::Reported::reported(
+            std::io::Write::flush(&mut link_format::streams::protocol()),
+            "flush Link's protocol output",
+        );
         // SAFETY: this owned duplicate is the original standard output.
         unsafe {
             libc::dup2(self.0.as_raw_fd(), 1);
@@ -262,6 +265,30 @@ pub fn is_here(name: &str) -> bool {
         )
 }
 
+/// VM box `name`, made or still being made, as its provider answers for it;
+/// none when it isn't one, as [`is_here`] says.
+pub fn find(name: &str) -> anyhow::Result<Option<crate::state::Machine>> {
+    if !is_here(name) {
+        return Ok(None);
+    }
+    match provide(HereOperation::Lookup { name: name.into() })? {
+        HereResponse::Binding(binding) => Ok(Some(listed(&binding))),
+        HereResponse::Pending(pending) => Ok(Some(listed_pending(&pending))),
+        _ => Ok(None),
+    }
+}
+
+/// The VM box here whose ID is `id`, as [`listed`] gives it.
+pub fn of_id(id: &str) -> anyhow::Result<Option<crate::state::Machine>> {
+    let bindings = here_bindings()?;
+    let pending = here_pending()?;
+    Ok(bindings
+        .iter()
+        .map(listed)
+        .chain(pending.iter().map(listed_pending))
+        .find(|machine| machine.id == id))
+}
+
 /// The VM provider's inventory: nothing when none is installed.
 fn inventory() -> anyhow::Result<(Vec<MachineBinding>, Vec<PendingBox>)> {
     if provider()?.is_none() {
@@ -325,11 +352,7 @@ fn ssh_forwarding(name: &str, options: &[&str], forwarding: bool) -> anyhow::Res
         .collect::<Vec<_>>()
         .join(" ")
         .replace('%', "%%");
-    let mut command = link_secretive::process::command(
-        std::env::var_os("LNK_SSH")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| "ssh".into()),
-    );
+    let mut command = link_secretive::process::command(crate::ssh::ssh()?);
     command
         .args(["-F", "/dev/null", "-i"])
         .arg(access.private_identity)
@@ -470,9 +493,11 @@ pub fn listed(binding: &MachineBinding) -> crate::state::Machine {
     crate::state::Machine {
         price: None,
         deadline: binding.lease.deadline().map(|ms| ms / 1000),
+        timer_off: false,
         name: binding.name.clone(),
         machine_id: binding.machine_id.clone(),
         account: "here".into(),
+        cloud_account: None,
         kind: "here".into(),
         place: machine.map_or_else(|| "here".into(), |m| m.place.clone()),
         id: binding
@@ -519,9 +544,11 @@ pub fn listed_pending(pending: &PendingBox) -> crate::state::Machine {
     crate::state::Machine {
         price: None,
         deadline: pending.input.lease.deadline().map(|time| time / 1000),
+        timer_off: false,
         name: pending.input.name.clone(),
         machine_id: pending.input.machine_id.clone(),
         account: "here".into(),
+        cloud_account: None,
         kind: "here".into(),
         place: "here".into(),
         id: format!("box-{}", pending.input.machine_id),

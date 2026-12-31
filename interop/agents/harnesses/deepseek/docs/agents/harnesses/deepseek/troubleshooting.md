@@ -21,10 +21,20 @@ doesn't answer its endpoint.
 `dsh` hangs at its start, and `lnk agent log show --follow` has its errors.
 The next check or message starts it again.
 
-## Something else uses port 18820
+## "startup failed: 1 required plugin did not activate"
 
-Stop it, because `main`'s port is fixed. Another agent's is in its own
-block, which [`lnk agent list --json`](../../../../../../../../modules/agents/agent/docs/agents/start/show.md#list-your-agents) shows.
+`dsh` couldn't load Link's plugin, so it runs nothing rather than run a chat
+in the wrong sandbox. Start the agent again, which writes the plugin anew.
+
+## "it's a link, or not a folder where one goes"
+
+Link writes its files in the agent's home only, so it stops where that file
+or a folder above it is a link. Move the link aside, then start the agent.
+
+## Another program uses one of your agent's ports
+
+Stop that program, then start your agent again.
+[`lnk agent list --json`](../../../../../../../../modules/agents/agent/docs/agents/start/show.md#list-your-agents) shows which ports DeepSeek Harness uses.
 
 ## It answers without web search
 

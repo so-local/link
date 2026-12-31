@@ -160,15 +160,7 @@ fn signer(
         out.reply(&shown);
         return Ok(Done::shown());
     }
-    out.block(
-        link_format::Fields::new()
-            .row("Signer", shown.name.clone())
-            .row("Folder", shown.folder.display().to_string())
-            .row("Signers", shown.signers.display().to_string())
-            .row("Line", shown.line.clone())
-            .row("ML-DSA", shown.ml_dsa.display().to_string())
-            .row("ML-DSA Line", shown.ml_dsa_line.clone()),
-    );
+    out.block(signer_fields(&shown));
     let mut done = match made {
         true => Done::success(sentence!(
             "Made signer {} in {}.",
@@ -185,6 +177,17 @@ fn signer(
         phrase!("sign a bundle with it"),
     );
     Ok(done)
+}
+
+/// `shown` as a person reads it.
+fn signer_fields(shown: &cli::Signer) -> link_format::Fields {
+    link_format::Fields::new()
+        .row("Signer", Name::new("signer", &shown.name))
+        .row("Folder", Where::new(&shown.folder))
+        .row("Signers", Where::new(&shown.signers))
+        .row("Line", shown.line.clone())
+        .row("ML-DSA", Where::new(&shown.ml_dsa))
+        .row("ML-DSA Line", shown.ml_dsa_line.clone())
 }
 
 /// The refusal of a create given both a built-in bundle's name and a spec.

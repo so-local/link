@@ -57,9 +57,57 @@ pub struct Call {
     pub down: Arc<AtomicU64>,
     /// Its last line is logged.
     pub(super) over: bool,
-    /// Why it failed, when its upstream socket was refused
-    /// ([`link_sandbox_route::dial::UntrustedUpstream`]).
+    /// Why it ended, refused or failed, in Link's own words
+    /// ([`Call::end`]).
     pub(super) why: Option<String>,
+}
+
+/// Why a call ended, was refused or failed, in Link's own words: a
+/// typed error the proxy ends a call with, so its log line says why
+/// without ever taking the words of the error beneath, which a
+/// sandbox's request may have chosen. Shown as its words alone.
+#[derive(Debug)]
+pub struct Ending(pub String);
+
+impl std::fmt::Display for Ending {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Ending {}
+
+/// The `T` in `err`: a context it was given, or an error in its chain.
+fn found<T: std::error::Error + Send + Sync + 'static>(err: &anyhow::Error) -> Option<&T> {
+    err.downcast_ref::<T>()
+        .or_else(|| err.chain().find_map(|e| e.downcast_ref::<T>()))
+}
+
+/// Why `err` ended a call, in words Link chose, if it knows: a refused
+/// upstream socket, an [`Ending`], or a call idle too long, each followed
+/// by the kind of the socket error beneath it when there is one
+/// (`connection reset`); or that kind alone. None for anything else,
+/// whose words a sandbox's request may have chosen.
+pub(super) fn why(err: &anyhow::Error) -> Option<String> {
+    let kind = found::<std::io::Error>(err).map(|e| e.kind().to_string());
+    let said = found::<link_sandbox_route::dial::UntrustedUpstream>(err)
+        .map(ToString::to_string)
+        .or_else(|| found::<Ending>(err).map(ToString::to_string))
+        .or_else(|| found::<link_sandbox_route::io::Idle>(err).map(ToString::to_string));
+    let why = match (said, kind) {
+        (Some(said), Some(kind)) => format!("{said}: {kind}"),
+        (Some(said), None) => said,
+        (None, kind) => kind?,
+    };
+    Some(why.chars().take(MAX_TO).collect())
+}
+
+/// How a call that ended in `err` is said where no wire logs it: [`why`],
+/// Link's own words, or that it failed for a reason left out, since
+/// whatever else `err` says a sandbox's request may have chosen.
+pub fn said(err: &anyhow::Error) -> String {
+    why(err)
+        .unwrap_or_else(|| "it failed for a reason in words Link didn't choose, left out".into())
 }
 
 impl Call {
@@ -80,7 +128,8 @@ impl Call {
     }
 
     /// It's over, with `result`: an allowed call's bytes, or why it
-    /// didn't go through.
+    /// didn't go through; and, when it ended in an error, why, as far as
+    /// Link's own words say it ([`why`]).
     pub fn end(&mut self, result: &anyhow::Result<()>) {
         let outcome = match result {
             _ if self.allowed => Outcome::Ended,
@@ -88,14 +137,11 @@ impl Call {
             Ok(()) => Outcome::Allowed,
             // The rules' own word, never a socket's "connection refused".
             Err(err) if format!("{err:#}").contains("refused:") => Outcome::Refused,
-            Err(err) => {
-                self.why = err.chain().find_map(|e| {
-                    e.downcast_ref::<link_sandbox_route::dial::UntrustedUpstream>()
-                        .map(ToString::to_string)
-                });
-                Outcome::Failed
-            }
+            Err(_) => Outcome::Failed,
         };
+        if let Err(err) = result {
+            self.why = why(err);
+        }
         self.over = true;
         self.log(outcome);
     }
@@ -144,7 +190,9 @@ pub struct Entry {
     pub outcome: Outcome,
     pub up: u64,
     pub down: u64,
-    /// Why a failed call failed, when Link knows ([`Call::end`]).
+    /// Why a call ended early, was refused or failed, when Link knows,
+    /// in its own words ([`Call::end`]): none for a call that ended
+    /// whole.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
 }
@@ -212,9 +260,12 @@ pub(super) fn rotate(log: &Path, max: u64) {
     }
     if std::fs::metadata(log).is_ok_and(|m| m.len() > max) {
         for n in (1..KEPT).rev() {
-            let _ = std::fs::rename(kept(log, n), kept(log, n + 1));
+            link_format::Reported::reported(
+                std::fs::rename(kept(log, n), kept(log, n + 1)),
+                "move a file",
+            );
         }
-        let _ = std::fs::rename(log, kept(log, 1));
+        link_format::Reported::reported(std::fs::rename(log, kept(log, 1)), "move a file");
     }
 }
 
@@ -268,5 +319,25 @@ pub fn bytes(n: u64) -> String {
         1_000..1_000_000 => format!("{:.1} kB", n as f64 / 1e3),
         1_000_000..1_000_000_000 => format!("{:.1} MB", n as f64 / 1e6),
         _ => format!("{:.1} GB", n as f64 / 1e9),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A call's end is said in Link's own words alone: an [`Ending`] and the
+    /// kind of socket error beneath it, never the request's words around them.
+    #[test]
+    fn a_calls_end_is_said_without_the_requests_words() {
+        let ending = anyhow::Error::new(Ending("the wire was stopped or paused".into()))
+            .context("GET /private/path?token=abc")
+            .context("refused");
+        assert_eq!(said(&ending), "the wire was stopped or paused");
+        let socket = anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::ConnectionReset))
+            .context("reaching example.com/private/path");
+        assert_eq!(said(&socket), "connection reset");
+        let theirs = anyhow::anyhow!("bad header: X-Private-Token abc");
+        assert!(!said(&theirs).contains("abc"), "{}", said(&theirs));
     }
 }

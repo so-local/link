@@ -157,7 +157,7 @@ A start is from cold when nothing of the agent was timed since the
 machine started, and warm otherwise. A start the system makes itself,
 at boot or login, isn't timed, since no `lnk` runs it and nothing waits
 for its answer. A stop is waited on 10 seconds at most, so
-[`lnk agent stop`](../../../../../agents/agent/docs/agents/harnesses/use/README.md#one-running-in-a-terminal) is never held up by one that hangs; one longer isn't
+[`lnk agent stop`](../../../../../agents/agent/docs/agents/harnesses/use/how-it-works.md#one-running-in-a-terminal) is never held up by one that hangs; one longer isn't
 kept.
 
 ### Why is the file emptied once it's read?
@@ -258,10 +258,21 @@ provider's host.
 As Link Harness counts them: `input` is all of the prompt (Anthropic's
 `input_tokens`, cache reads and cache writes together; OpenAI's
 `prompt_tokens`), and `cached` is what was read from the provider's
-cache. Cache writes are a measure of their own,
-`link.tokens.cache_written.sum`, since Anthropic charges a write above
-the price of input and a price made from `input` alone would be wrong.
-A model request isn't a turn: for a harness that isn't Link Harness,
+cache.
+
+#### Why is each kind of token counted apart?
+
+Every other kind of token is a measure of its own: the
+uncached part, cache writes by the lifetime asked
+(`link.tokens.cache_written_5m.sum`, `_1h.sum`, and
+`link.tokens.cache_written.sum` where the provider didn't say), and the
+answer's thinking (`link.tokens.thinking.sum`, apart from `output`). Each
+has its own price, so a cost made from fewer counts would be wrong, and
+a count folded into another can't be read back out.
+
+#### Is a model request a turn?
+
+No: for a harness that isn't Link Harness,
 `link.requests.model.sum` counts them and turns stay Link Harness's.
 
 ## Processes and the machine

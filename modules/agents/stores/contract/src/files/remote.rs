@@ -3,8 +3,8 @@
 //! isn't on that machine ([`RemoteTeam`], behind [`Homes::remote_team`]).
 //!
 //! The member's own token goes with each call, made outside the sandbox
-//! (`link_core::owner::TOKEN`, [`RemoteTeam::for_agent`])
-//! and kept by the bridge, never by the agent. The service checks the
+//! and kept by the bridge, never by the agent; no machine makes one now,
+//! so no bridge here opens a team's folder on the network. The service checks the
 //! token, who it names and the team's roster at that call, and answers
 //! from the team's folder as that member reaches it now: no folder secret
 //! or storage credential ever reaches the member's machine.
@@ -97,34 +97,6 @@ impl RemoteTeam {
     /// The team owner's account.
     pub fn owner(&self) -> &str {
         &self.owner
-    }
-
-    /// The same, with agent `agent`'s own token for the service's host,
-    /// granted membership of the team ([`member_grants`]), as its machine
-    /// signs it (`link_core::owner::TOKEN`): kept in this process, never
-    /// in a file and never handed into the sandbox, until a minute before
-    /// it ends.
-    pub fn for_agent(url: &str, owner: &str, team: &str, agent: &str) -> anyhow::Result<Self> {
-        let (host, grants, agent) = (host_of(url)?, member_grants(team), agent.to_string());
-        let kept: std::sync::Mutex<Option<(link_secretive::Secret, u64)>> = Default::default();
-        let token = move || {
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs());
-            if let Some((token, ends)) = kept.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
-                && *ends > now + crate::constants::TEAM_TOKEN_MARGIN_SECS
-            {
-                return Ok(token.duplicate());
-            }
-            // Made with the lock let go, so a slow token signer holds up
-            // no call that finds a kept one; two at once may each make one,
-            // the later kept.
-            let (token, ends) = installation_signed(&agent, &host, &grants)?;
-            *kept.lock().unwrap_or_else(|e| e.into_inner()) =
-                Some((token.duplicate(), ends.unwrap_or(now)));
-            Ok(token)
-        };
-        Self::new(url, owner, team, Box::new(token))
     }
 
     /// `action` on the team's folder, whatever team it names: the
@@ -228,26 +200,4 @@ fn host_of(url: &str) -> anyhow::Result<String> {
         link_format::clean(url)
     );
     Ok(host.to_ascii_lowercase())
-}
-
-/// Agent `agent`'s own token for `host`, granted `grants`, as its machine
-/// signs it, and when it ends.
-#[cfg(feature = "files-bridge")]
-fn installation_signed(
-    agent: &str,
-    host: &str,
-    grants: &str,
-) -> anyhow::Result<(link_secretive::Secret, Option<u64>)> {
-    let made = link_core::owner::signed_token(&link_core::owner::TokenAsk {
-        audience: host.into(),
-        workload: Some(agent.into()),
-        grants: Some(grants.into()),
-    })
-    .map_err(|err| {
-        anyhow::anyhow!(
-            "its machine made it no token for {}: {err:#}",
-            link_format::clean(host)
-        )
-    })?;
-    Ok((made.token, made.expires_at))
 }

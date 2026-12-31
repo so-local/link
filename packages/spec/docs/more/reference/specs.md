@@ -1,7 +1,6 @@
-# Specifications
+# Specification Inputs
 
-Write repeatable configuration in TOML and supply it to a command as a file
-or field flags. Each registered kind has one typed reader for both inputs.
+**Write repeatable configuration in a specification and supply the specification to a command as a file or field flags.** Each registered kind has one typed reader for both inputs.
 
 ## Choose a Kind
 
@@ -23,7 +22,7 @@ and remain separate from reusable configuration.
 
 Lists, maps, variants, and composed specifications retain their declared
 types. Each field's reference and command help show the accepted values.
-[Specifications and Command Lines](../../../../../docs/more/developing/modules/specs.md) defines the complete
+[Specification Flags](../../../../../docs/more/developing/modules/specs.md) defines the complete
 input contract and the checks maintained by each owner.
 
 ## Read and Inspect Safely

@@ -3,15 +3,15 @@
 //!
 //! - **Before the proof**, a connection has [`PROOF_WAIT`] from its
 //!   challenge to prove who's calling, the whole exchange, however slowly
-//!   it's sent, and holds one of [`PEER_PROVING`] places of its peer's
-//!   (the user at its other end, as the system names it), apart from
-//!   every proved call's. A peer's next connection closes that peer's own
-//!   oldest, never another's; and there's room for [`PEERS`](crate::PEERS) peers each
-//!   holding all of theirs ([`PROVING`] in all), past which a new peer's
-//!   connection is answered busy. So a peer that floods keeps out
-//!   neither a proved call nor another peer's proof, though its own
-//!   callers, proving as it floods, may be closed with it: on a machine
-//!   where every agent runs as one user, that's every caller there.
+//!   it's sent, and holds one of [`PROVING`] places, apart from every
+//!   proved call's. With all of them held, the next connection closes the
+//!   oldest of the process holding most, of the peer (the user at a
+//!   connection's other end, as the system names it) holding most. A peer
+//!   always has [`PEER_PROVING`] of its own, with room for
+//!   [`PEERS`](crate::PEERS) such peers, past which a new peer's
+//!   connection is answered busy. So a process that floods closes its own
+//!   connections, and keeps out neither a proved call nor another
+//!   process's proof, unless it floods from as many processes.
 //! - **Once proved**, a call holds one of the bridge's [`Limits::calls`]
 //!   places, one of its agent's [`Limits::per_agent`] and one of its
 //!   owner's [`Limits::per_owner`]: past any, it's answered that the
@@ -19,6 +19,11 @@
 //! - **Its action** comes within [`Limits::action_wait`], at most
 //!   [`Limits::action_max`] bytes; its answer is taken within
 //!   [`Limits::answer_wait`].
+//!
+//! - **A call that stays open**, a stream's, is its caller's only while
+//!   the caller is bound: every [`LOOK_EVERY`] its key is looked up
+//!   again, and the call ended once it's gone or another, or once
+//!   [`LOOK_TRIES`] looks in a row couldn't read it.
 //!
 //! Every failure is answered with the one error envelope, [`Failure`].
 
@@ -35,6 +40,16 @@ use tokio::sync::Notify;
 
 use crate::take::{line_async, prove, write_async};
 use crate::{Failure, Identity, Keys, PEER_PROVING, PROVING, Why, parsed};
+
+/// How often a bridge looks at what may have changed under it while a
+/// call is open: whether its caller is still bound, and still granted
+/// what the call uses.
+pub const LOOK_EVERY: Duration = Duration::from_secs(5);
+
+/// How many looks in a row may fail to read an open call's caller's key
+/// before the call is ended: one that fails and passes ends nothing, and
+/// one that lasts ends the call within so many of [`LOOK_EVERY`].
+pub const LOOK_TRIES: u32 = 3;
 
 /// What one bridge takes at once and waits for: its own, as each bridge
 /// says (the store bridge's, the files bridge's, ...).
@@ -122,10 +137,12 @@ pub async fn serve_with<A, R, F, Fut>(
 
 /// A bridge whose calls are streams ([`crate::stream`]) on `listener`
 /// until `stop`, each proved against `keys` and held within `limits` as
-/// [`serve_with`]'s are, for as long as its stream is open: `handle` is
+/// [`serve_with`]'s are, for as long as its stream is open and its caller
+/// is bound by the key it proved ([`LOOK_EVERY`]): `handle` is
 /// given who called, its action and the stream, and writes its verdict
 /// before anything else. A call it fails before its verdict is answered
-/// with the error envelope.
+/// with the error envelope. The call of a caller unbound is ended by
+/// dropping what `handle` gave for it, wherever it is.
 pub async fn serve_streams<A, F, Fut>(
     listener: tokio::net::UnixListener,
     keys: Arc<dyn Keys>,
@@ -143,6 +160,31 @@ pub async fn serve_streams<A, F, Fut>(
     .await;
 }
 
+/// [`serve_streams`], telling `unproved` of each connection that ends
+/// having proved no one: a stop looking whether the bridge is still there
+/// is one, so the bridge looks whether it should be.
+pub async fn serve_streams_telling<A, F, Fut>(
+    listener: tokio::net::UnixListener,
+    keys: Arc<dyn Keys>,
+    limits: &Limits,
+    stop: &AtomicBool,
+    unproved: &tokio::sync::Notify,
+    handle: F,
+) where
+    A: DeserializeOwned,
+    F: Fn(Identity, A, crate::stream::Stream) -> Fut,
+    Fut: Future<Output = anyhow::Result<()>>,
+{
+    let places = Places::new(*limits);
+    let handle = |_, who, action, stream| handle(who, action, stream);
+    accepting(listener, stop, |stream| async {
+        if !crate::stream::one(stream, &keys, &places, LOOK_EVERY, &handle).await {
+            unproved.notify_one();
+        }
+    })
+    .await;
+}
+
 /// [`serve_streams`], also handing the handler the kernel's peer UID.
 /// Both key lookup and the action use that same observed peer.
 pub async fn serve_streams_from<A, F, Fut>(
@@ -156,9 +198,26 @@ pub async fn serve_streams_from<A, F, Fut>(
     F: Fn(u32, Identity, A, crate::stream::Stream) -> Fut,
     Fut: Future<Output = anyhow::Result<()>>,
 {
+    serve_streams_every(listener, keys, limits, stop, LOOK_EVERY, handle).await;
+}
+
+/// [`serve_streams_from`], its open calls' callers looked up `every` so
+/// often.
+pub(crate) async fn serve_streams_every<A, F, Fut>(
+    listener: tokio::net::UnixListener,
+    keys: Arc<dyn Keys>,
+    limits: &Limits,
+    stop: &AtomicBool,
+    every: Duration,
+    handle: F,
+) where
+    A: DeserializeOwned,
+    F: Fn(u32, Identity, A, crate::stream::Stream) -> Fut,
+    Fut: Future<Output = anyhow::Result<()>>,
+{
     let places = Places::new(*limits);
-    accepting(listener, stop, |stream| {
-        crate::stream::one(stream, &keys, &places, &handle)
+    accepting(listener, stop, |stream| async {
+        crate::stream::one(stream, &keys, &places, every, &handle).await;
     })
     .await;
 }
@@ -207,7 +266,7 @@ async fn one<A, R, F, Fut>(
     F: Fn(Identity, A) -> Fut,
     Fut: Future<Output = anyhow::Result<R>>,
 {
-    let peer = peer_of(&stream);
+    let peer = Peer::of(&stream);
     let (read, mut write) = stream.into_split();
     let mut read = tokio::io::BufReader::new(read);
     let taken = taken(peer, &mut read, &mut write, keys, places, answer).await;
@@ -221,7 +280,10 @@ async fn one<A, R, F, Fut>(
         },
         Err(failure) => (envelope(&failure), None),
     };
-    let _ = tokio::time::timeout(places.limits.answer_wait, write_async(&mut write, &line)).await;
+    link_format::Reported::reported(
+        tokio::time::timeout(places.limits.answer_wait, write_async(&mut write, &line)).await,
+        "answer the bridge call",
+    );
 }
 
 /// `failure` as it's written.
@@ -232,7 +294,7 @@ pub(crate) fn envelope(failure: &Failure) -> serde_json::Value {
 /// One call, proved and answered: the answer, and the places it holds
 /// until it's written.
 async fn taken<'p, A, R, F, Fut>(
-    peer: u32,
+    peer: Peer,
     read: &mut (impl AsyncBufRead + Unpin),
     write: &mut (impl AsyncWrite + Unpin),
     keys: &Arc<dyn Keys>,
@@ -246,8 +308,8 @@ where
 {
     let limits = &places.limits;
     let waiting = places.wait(peer).ok_or_else(|| busy(limits))?;
-    let who = tokio::select! {
-        who = prove(read, write, keys) => who?,
+    let (who, _) = tokio::select! {
+        proved = prove(read, write, keys) => proved?,
         () = waiting.closed() => return Err(busy(limits)),
     };
     drop(waiting);
@@ -259,7 +321,7 @@ where
     .await
     .map_err(|_| Failure::new(Why::Refused, "the call's action didn't come in time"))??;
     let action: A = parsed(&action, "the call's action")?;
-    let answer = answer(who, action).await.map_err(Failure::of)?;
+    let answer = answer(who, action).await.map_err(Failure::of_taken)?;
     Ok((answer, held))
 }
 
@@ -268,10 +330,23 @@ pub(crate) fn busy(limits: &Limits) -> Failure {
     Failure::new(Why::Busy, format!("{} is busy: try again", limits.name))
 }
 
-/// The user at `stream`'s other end, as the system names it; one no
-/// user is, when it can't say.
-pub(crate) fn peer_of(stream: &tokio::net::UnixStream) -> u32 {
-    stream.peer_cred().map_or(u32::MAX, |cred| cred.uid())
+/// Who's at a connection's other end, as the system names it.
+#[derive(Clone, Copy)]
+pub(crate) struct Peer {
+    /// The user; one no user is, when the system can't say.
+    pub(crate) user: u32,
+    /// The process; none when the system can't say.
+    process: Option<i32>,
+}
+
+impl Peer {
+    pub(crate) fn of(stream: &tokio::net::UnixStream) -> Self {
+        let cred = stream.peer_cred();
+        Self {
+            user: cred.as_ref().map_or(u32::MAX, |cred| cred.uid()),
+            process: cred.ok().and_then(|cred| cred.pid()),
+        }
+    }
 }
 
 /// The places a bridge's connections hold: before their proof, by peer,
@@ -285,15 +360,37 @@ pub(crate) struct Places {
 struct State {
     /// The next connection's number.
     next: u64,
-    /// Connections waiting for their proof, by peer, oldest first, and
-    /// how each is told it's closed for a newer one of its peer's.
-    waiting: HashMap<u32, VecDeque<(u64, Arc<Notify>)>>,
+    /// Connections waiting for their proof, by user, oldest first.
+    waiting: HashMap<u32, VecDeque<Proving>>,
     /// Proved calls held.
     calls: usize,
     /// Those of each agent, by its ID and owner.
     agents: HashMap<(String, String), usize>,
     /// Those of each owner's agents.
     owners: HashMap<String, usize>,
+}
+
+/// A connection waiting for its proof.
+struct Proving {
+    number: u64,
+    process: Option<i32>,
+    /// How it's told it's closed for a newer one.
+    closed: Arc<Notify>,
+}
+
+/// Closes the oldest of the process holding most of `waiting`.
+fn close_one(waiting: &mut VecDeque<Proving>) {
+    let mut held: HashMap<Option<i32>, usize> = HashMap::new();
+    for proving in waiting.iter() {
+        *held.entry(proving.process).or_default() += 1;
+    }
+    let most = held.values().copied().max();
+    let oldest = waiting
+        .iter()
+        .position(|proving| held.get(&proving.process).copied() == most);
+    if let Some(proving) = oldest.and_then(|at| waiting.remove(at)) {
+        proving.closed.notify_one();
+    }
 }
 
 impl Places {
@@ -308,32 +405,40 @@ impl Places {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// A place for one of `peer`'s connections until it's proved: its
-    /// peer's oldest closed for it when the peer holds all of its own;
-    /// none when it's a peer's first past the room for
+    /// A place for one of `peer`'s connections until it's proved: with
+    /// every place held, one closed for it ([`close_one`]) of the user
+    /// holding most, or none when no user holds more than its own
+    /// [`PEER_PROVING`] and this one is past the room for
     /// [`PEERS`](crate::PEERS).
-    pub(crate) fn wait(&self, peer: u32) -> Option<Waiting<'_>> {
+    pub(crate) fn wait(&self, peer: Peer) -> Option<Waiting<'_>> {
         let mut state = self.state();
         let all: usize = state.waiting.values().map(VecDeque::len).sum();
-        let mine = state.waiting.get(&peer).map_or(0, VecDeque::len);
-        if mine >= PEER_PROVING {
-            if let Some((_, oldest)) = state.waiting.get_mut(&peer).and_then(VecDeque::pop_front) {
-                oldest.notify_one();
+        if all >= PROVING {
+            let mine = state.waiting.get(&peer.user).map_or(0, VecDeque::len);
+            let (_, most) = state.waiting.iter_mut().max_by_key(|(_, w)| w.len())?;
+            if most.len() > PEER_PROVING {
+                close_one(most);
+            } else if mine >= PEER_PROVING {
+                close_one(state.waiting.get_mut(&peer.user)?);
+            } else {
+                return None;
             }
-        } else if all >= PROVING {
-            return None;
         }
         let number = state.next;
         state.next += 1;
         let closed = Arc::new(Notify::new());
         state
             .waiting
-            .entry(peer)
+            .entry(peer.user)
             .or_default()
-            .push_back((number, closed.clone()));
+            .push_back(Proving {
+                number,
+                process: peer.process,
+                closed: closed.clone(),
+            });
         Some(Waiting {
             places: self,
-            peer,
+            user: peer.user,
             number,
             closed,
         })
@@ -375,13 +480,13 @@ fn let_go<K: std::hash::Hash + Eq>(counts: &mut HashMap<K, usize>, key: &K) {
 /// A connection's place while it proves who's calling.
 pub(crate) struct Waiting<'p> {
     places: &'p Places,
-    peer: u32,
+    user: u32,
     number: u64,
     closed: Arc<Notify>,
 }
 
 impl Waiting<'_> {
-    /// Once it's closed for a newer connection of its peer's.
+    /// Once it's closed for a newer connection.
     pub(crate) async fn closed(&self) {
         self.closed.notified().await;
     }
@@ -390,10 +495,10 @@ impl Waiting<'_> {
 impl Drop for Waiting<'_> {
     fn drop(&mut self) {
         let mut state = self.places.state();
-        if let Some(waiting) = state.waiting.get_mut(&self.peer) {
-            waiting.retain(|(number, _)| *number != self.number);
+        if let Some(waiting) = state.waiting.get_mut(&self.user) {
+            waiting.retain(|proving| proving.number != self.number);
             if waiting.is_empty() {
-                state.waiting.remove(&self.peer);
+                state.waiting.remove(&self.user);
             }
         }
     }
@@ -440,6 +545,14 @@ mod tests {
                 teams: Vec::new(),
             },
             key: format!("{n:0>32}").into(),
+        }
+    }
+
+    /// Process `process` of user `user`.
+    fn from(user: u32, process: i32) -> Peer {
+        Peer {
+            user,
+            process: Some(process),
         }
     }
 
@@ -524,6 +637,60 @@ mod tests {
         );
     }
 
+    /// Ten callers of one user's, all given their challenge before the
+    /// first proves who's calling, are each answered.
+    #[test]
+    fn ten_callers_of_one_user_at_once_are_each_answered() {
+        use std::io::{BufRead, Write};
+        let line = |call: &mut std::io::BufReader<std::os::unix::net::UnixStream>| {
+            let mut line = String::new();
+            call.read_line(&mut line).unwrap();
+            line
+        };
+        let dir = Dir::new("at-once");
+        let socket = dir.0.join("bridge.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let agents: Vec<Binding> = (1..=10).map(agent).collect();
+        let keys: Arc<dyn Keys> = Arc::new(Bound(agents.iter().map(Binding::duplicate).collect()));
+        let limits = Limits {
+            calls: 10,
+            ..LIMITS
+        };
+        std::thread::spawn(move || {
+            let stop = AtomicBool::new(false);
+            serve(listener, keys, &limits, &stop, |who, (): ()| {
+                Ok(who.agent.clone())
+            })
+        });
+        let mut calls: Vec<_> = agents
+            .iter()
+            .map(|_| {
+                let stream = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+                std::io::BufReader::new(stream)
+            })
+            .collect();
+        let challenges: Vec<String> = calls
+            .iter_mut()
+            .map(|call| {
+                let said: crate::Challenge = serde_json::from_str(&line(call)).unwrap();
+                said.challenge
+            })
+            .collect();
+        for ((call, challenge), agent) in calls.iter_mut().zip(&challenges).zip(&agents) {
+            let proven = serde_json::to_string(&agent.prove(challenge)).unwrap();
+            write!(call.get_mut(), "{proven}\nnull\n").unwrap();
+        }
+        let answers: Vec<serde_json::Value> = calls
+            .iter_mut()
+            .map(|call| serde_json::from_str(&line(call)).unwrap())
+            .collect();
+        let expected: Vec<_> = agents
+            .iter()
+            .map(|agent| serde_json::json!(&agent.identity.agent))
+            .collect();
+        assert_eq!(answers, expected);
+    }
+
     /// A bridge that proves its calls and turns away those past its
     /// places as every bridge does, but never gives a place back: each
     /// call it takes holds its place for good, answered or gone.
@@ -552,7 +719,8 @@ mod tests {
                     let _ = read.read_line(&mut line);
                     let who = serde_json::from_str::<crate::Proven>(&line)
                         .map_err(|_| Failure::new(Why::Refused, "who's calling"))
-                        .and_then(|proven| crate::checked(&challenge, &proven, &*keys));
+                        .and_then(|proven| crate::checked(&challenge, &proven, &*keys))
+                        .map(|(who, _)| who);
                     let who = match who {
                         Ok(who) => who,
                         Err(failure) => return say(write, envelope(&failure)),
@@ -656,17 +824,36 @@ mod tests {
     #[test]
     fn one_peers_flood_never_closes_anothers_proof() {
         let places = Places::new(LIMITS);
-        let honest = places.wait(2).unwrap();
-        let flood: Vec<_> = (0..PEER_PROVING * 10)
-            .map(|_| places.wait(1).unwrap())
+        let honest = places.wait(from(2, 2)).unwrap();
+        let flood: Vec<_> = (0..PROVING * 3)
+            .map(|_| places.wait(from(1, 1)).unwrap())
             .collect();
         let closed = |waiting: &Waiting<'_>| {
             futures_util::FutureExt::now_or_never(waiting.closed()).is_some()
         };
         assert!(!closed(&honest), "another peer's proof was closed");
-        // The flood closed its own, all but its newest share.
+        // The flood closed its own, all but its newest.
         let open = flood.iter().filter(|w| !closed(w)).count();
-        assert_eq!(open, PEER_PROVING);
+        assert_eq!(open, PROVING - 1);
+    }
+
+    /// One process flooding closes only its own connections proving:
+    /// others of its user's, each agent's proxy here, are never closed for
+    /// it, whichever came first.
+    #[test]
+    fn one_processs_flood_never_closes_its_users_other_proofs() {
+        let places = Places::new(LIMITS);
+        let before: Vec<_> = (2..12).map(|n| places.wait(from(1, n)).unwrap()).collect();
+        let _flood: Vec<_> = (0..PROVING * 3)
+            .map(|_| places.wait(from(1, 1)).unwrap())
+            .collect();
+        let during: Vec<_> = (12..22).map(|n| places.wait(from(1, n)).unwrap()).collect();
+        for waiting in before.iter().chain(&during) {
+            assert!(
+                futures_util::FutureExt::now_or_never(waiting.closed()).is_none(),
+                "another process's proof was closed"
+            );
+        }
     }
 
     /// Every one of the most peers holding its share leaves the last its
@@ -676,14 +863,14 @@ mod tests {
         let places = Places::new(LIMITS);
         let held: Vec<_> = (0..PEERS as u32)
             .flat_map(|peer| (0..PEER_PROVING).map(move |_| peer))
-            .map(|peer| places.wait(peer).expect("a peer's share"))
+            .map(|peer| places.wait(from(peer, 1)).expect("a peer's share"))
             .collect();
         assert!(
-            places.wait(PEERS as u32).is_none(),
+            places.wait(from(PEERS as u32, 1)).is_none(),
             "room past every peer's"
         );
         drop(held);
-        assert!(places.wait(PEERS as u32).is_some());
+        assert!(places.wait(from(PEERS as u32, 1)).is_some());
     }
 
     /// One owner's agents hold at most their owner's share together;

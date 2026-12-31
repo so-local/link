@@ -43,12 +43,10 @@ pub fn proxy_of(confinement: &Confinement) -> Option<&Proxy> {
     }
 }
 
-/// A folder for a run's proxy, in the system's temporary folder (its
-/// sockets' paths stay short) under a name of its own that no other user
-/// can guess and make first. Made when the run starts, only this user's.
-pub fn run_proxy_dir() -> anyhow::Result<PathBuf> {
-    Ok(std::env::temp_dir().join(format!("lnk-sandbox-{}", link_files::random_token()?)))
-}
+/// A folder for a run's proxy, in the system's temporary folder, which an
+/// uninstall finds when its run was killed. Made when the run starts, only
+/// this user's.
+pub use link_files::run_folders::new as run_proxy_dir;
 
 pub use link_sandbox_client::check_name;
 

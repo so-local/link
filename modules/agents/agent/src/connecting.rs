@@ -15,10 +15,11 @@ use link_format::{
 };
 
 use crate::confine::{connection_programs, connection_rules, hand_grants, link_on};
-use crate::granting::{restart_agent, restart_with};
-use crate::launching::{StoppedUnlessStarted, up, up_after};
+use crate::granting::{catch_up, restart_agent, restart_agent_now, restart_with};
+use crate::launching::{StoppedUnlessStarted, up_after};
 use crate::listing::gather;
 use crate::permissions::{YES, answer_needs};
+use crate::restarting::Change;
 use crate::shares;
 
 /// `lnk agent webhook`: a webhook created, listed, rotated or deleted. A
@@ -56,7 +57,7 @@ pub(crate) async fn webhook(
             let hook = Name::new("webhook", &name);
             show_made(out, &name, &made);
             out.block(Note(sentence!("Reached on this machine at its port.")));
-            restart_agent(out, agent).await?;
+            restart_agent(out, agent, Change::Gave).await?;
             Ok(
                 Done::success(sentence!("Added webhook {} to {}.", &hook, &who))
                     .next(cmd!("lnk agent webhook list"), "see them"),
@@ -119,8 +120,11 @@ pub(crate) async fn webhook(
             }
         }
         cli::Command::WebhookDelete(cli::WebhookDeleteArgs { name, .. }) => {
+            if !agent.webhooks.contains_key(&name) {
+                catch_up(out, agent).await?;
+            }
             webhooks::remove(agent, &name)?;
-            restart_agent(out, agent).await?;
+            restart_agent_now(out, agent, Change::Took).await?;
             Ok(Done::success(sentence!(
                 "Removed webhook {} from {}.",
                 Name::new("webhook", &name),
@@ -219,16 +223,21 @@ pub(crate) async fn disconnect(
         .exit(Exit::Usage));
     }
     if !settings.disconnect(connection) {
-        out.block(Note(sentence!("{} isn't connected.", &title)));
+        // What a disconnect cut short after its save left: a linked
+        // device's keys.
+        match bridge::forget(&settings.name, connection) {
+            true => out.block(Note(sentence!(
+                "{} was disconnected already, and what linked it is gone now.",
+                &title
+            ))),
+            false => out.block(Note(sentence!("{} isn't connected.", &title))),
+        }
+        catch_up(out, settings).await?;
         return Ok(Done::shown());
     }
-    settings.save()?;
+    settings.losing(|settings| settings.save_held())?;
     bridge::forget(&settings.name, connection);
-    if service::running(&settings.name) {
-        settings.save()?;
-        let name = settings.harness().to_string();
-        up(out, settings, &name, false).await?;
-    }
+    restart_agent_now(out, settings, Change::Took).await?;
     let mut done = Done::success(sentence!("{} is disconnected.", &title));
     if !gone.is_empty() {
         out.block(Note(Sentence::adopt(&gone)));
@@ -320,13 +329,17 @@ pub(crate) async fn connect(
     };
     // Stopped, and systemd reloaded once: by `up` starting it again, or
     // here when nothing does (an `up` that fails before its start too).
-    if pausing {
-        service::stop_before_start(&settings.name)?;
-    }
     let mut stopped = StoppedUnlessStarted {
         agent: settings.name.clone(),
         armed: pausing,
     };
+    // What waits is let go of, as another bot may come of this.
+    if pausing {
+        let quiet = bridge::quieted(&settings.name)
+            .and_then(|()| service::stop_before_start(&settings.name));
+        bridge::unpause(&settings.name);
+        quiet?;
+    }
     // The connection's module asks its questions on this terminal.
     out.hand_over();
     let made = link_secretive::process::ours(&program)
@@ -367,7 +380,13 @@ pub(crate) async fn connect(
             return Err(err);
         }
     };
+    let before = settings.bot_id(connection);
     settings.connect(connection, connected, about)?;
+    // What waited for another bot is no message to this one.
+    if before.is_none() || before != settings.bot_id(connection) {
+        link_connection_contract::forget_waiting(&bridge::state(&settings.name, connection))
+            .within("forgetting what waited there")?;
+    }
     settings.save()?;
     // A connection the harness links itself (Signal) is linked anew now;
     // without a model yet, when `lnk agent start` first starts it.
@@ -392,7 +411,13 @@ pub(crate) async fn connect(
             // Handed what `up` hands it next, so its configure, the same,
             // is skipped.
             let mut handed = settings.for_harness(&connection_rules(settings)?)?;
-            hand_grants(&mut handed, settings, &name, boxed.sandbox);
+            hand_grants(
+                &mut handed,
+                settings,
+                &name,
+                boxed.sandbox,
+                &adapter.connections(),
+            );
             connection_programs(&adapter, &boxed, settings, &mut handed)?;
             adapter.configure(&boxed, &handed)?;
             link_on(&adapter, &boxed, settings, connection, true)?
@@ -513,7 +538,7 @@ pub(crate) async fn share(
         false => format!("@{bot}"),
     };
     let how = sentence!(
-        "In the {} chat to share, mention {} with this code. Whoever is in it can then make {} do all it can.",
+        "In the {} chat to share, mention {} with this code. Whoever is in it can then make {} do all it can, and learn what it remembers about you.",
         &title,
         Foreign::new(&named),
         &agent
@@ -537,13 +562,13 @@ pub(crate) async fn share(
     };
     // Stopped meanwhile, as pairing stops it: its bridge would otherwise
     // read the same messages.
-    if was_running {
-        service::stop_before_start(&settings.name)?;
-    }
     let mut stopped = StoppedUnlessStarted {
         agent: settings.name.clone(),
         armed: was_running,
     };
+    if was_running {
+        service::stop_before_start(&settings.name)?;
+    }
     let sharing = link_connection_contract::Sharing {
         settings: settings.connections[connection].settings.duplicate(),
         code,
@@ -645,7 +670,8 @@ pub(crate) fn list_shares(out: &mut Out, settings: &Settings, json: bool) -> Res
 
 /// `lnk agent share remove <chat> --connection <connection>`: the chat, by its id or its name,
 /// no longer shared, and the agent started again if it runs, so its
-/// bridge answers nobody there but its owner.
+/// bridge answers nobody there but its owner, and what the others started
+/// there ended.
 pub(crate) async fn unshare(
     out: &mut Out,
     settings: &mut Settings,
@@ -656,29 +682,93 @@ pub(crate) async fn unshare(
     let title: Value = Product::new(settings.title(connection)).into();
     let agent = Name::new("agent", &settings.name);
     let Some(share) = shares::remove(settings, connection, chat)? else {
-        return Err(Report::error(sentence!(
-            "{} isn't shared with {} on {}.",
-            &agent,
-            Foreign::new(chat),
-            &title
-        ))
-        .exit(Exit::Usage)
-        .next(cmd!("lnk agent share list"), "see what it is shared with"));
+        catch_up(out, settings).await?;
+        // Its share may have ended with some of its work left: that goes now.
+        let share = shares::Share {
+            connection: connection.into(),
+            chat: chat.into(),
+            name: None,
+        };
+        return match end_jobs(settings, &share)? {
+            0 => Err(Report::error(sentence!(
+                "{} isn't shared with {} on {}.",
+                &agent,
+                Foreign::new(chat),
+                &title
+            ))
+            .exit(Exit::Usage)
+            .next(cmd!("lnk agent share list"), "see what it is shared with")),
+            n => {
+                if json {
+                    link_actions::answer::reply::<link_agent_spec::declared::Share>(out, &share)?;
+                }
+                Ok(Done::success(sentence!(
+                    "{} was no longer shared with {} on {}, and {} started there ended.",
+                    &agent,
+                    Foreign::new(chat),
+                    &title,
+                    jobs(n)
+                )))
+            }
+        };
     };
-    if service::running(&settings.name) {
-        let harness = settings.harness().to_string();
-        up(out, settings, &harness, false).await?;
-    }
-    in_terminal(out, settings);
+    // Once its bridge answers none of them, what they started ends too,
+    // even where it didn't start again.
+    let started = restart_agent_now(out, settings, Change::Took).await;
+    let ended = end_jobs(settings, &share);
+    started?;
+    let ended = ended?;
     if json {
         link_actions::answer::reply::<link_agent_spec::declared::Share>(out, &share)?;
     }
-    Ok(Done::success(sentence!(
-        "{} is no longer shared with {} on {}.",
-        &agent,
-        Foreign::new(&share.said()),
-        &title
-    )))
+    let share = Foreign::new(&share.said());
+    Ok(Done::success(match ended {
+        0 => sentence!(
+            "{} is no longer shared with {} on {}.",
+            &agent,
+            share,
+            &title
+        ),
+        n => sentence!(
+            "{} is no longer shared with {} on {}, and {} started there ended.",
+            &agent,
+            share,
+            &title,
+            jobs(n)
+        ),
+    }))
+}
+
+/// `n` schedules, subagents and messages, as `lnk agent task list` lists
+/// them together.
+fn jobs(n: usize) -> link_format::Count {
+    link_format::Count::new(n as u64, "job", "jobs")
+}
+
+/// Ends what anyone but the owner started in `share`'s chat, which `settings`'s
+/// agent isn't shared with any more: how many. Asked again, it ends what
+/// a failure left.
+fn end_jobs(settings: &Settings, share: &shares::Share) -> Result<usize, Report> {
+    crate::scheduler::unshare(settings, &format!("{}:{}", share.connection, share.chat)).map_err(
+        |err| {
+            Report::error(sentence!(
+                "{} is no longer shared with {} on {}, but some of what was started there couldn't be ended.",
+                Name::new("agent", &settings.name),
+                Foreign::new(&share.said()),
+                Value::from(Product::new(settings.title(&share.connection)))
+            ))
+            .why(Sentence::adopt(&format!("{err:#}")))
+            .next(
+                cmd!(
+                    "lnk agent share remove {} --connection {} --agent {}",
+                    &share.chat,
+                    &share.connection,
+                    &settings.name
+                ),
+                "end what is left",
+            )
+        },
+    )
 }
 
 /// Says, for an agent running in a terminal, that it keeps the shares it
@@ -739,51 +829,4 @@ pub(crate) fn taken(
 /// add`) if it's missing: `lnk agent connect slack` just works.
 pub(crate) fn connection_module(connection: &str) -> anyhow::Result<PathBuf> {
     link_core::modules::add(connection, &format!("Connecting {connection}"))
-}
-
-/// Connect a connection on the account hosting this agent, without local settings.
-pub(crate) fn connect_hosted(
-    out: &mut Out,
-    found: crate::moving::Found,
-    connection: &str,
-) -> Result<Done, Report> {
-    if connection != "telegram" {
-        return Err(
-            Report::error(sentence!("This hosted connect supports Telegram."))
-                .why(prose!("Connect other connections in the app."))
-                .exit(Exit::Usage),
-        );
-    }
-    let account_name = found.at.within("the hosted agent names no account")?;
-    let account =
-        link_agent_place::account(&account_name).within("the hosting account isn't connected")?;
-    let agent_id = found
-        .id
-        .as_deref()
-        .within("the hosted agent has no stable ID")?;
-    link_machine::machine::check_id(agent_id)?;
-    let token = out.ask(
-        Question::hidden(sentence!("What is the Telegram bot token?"))
-            .variable("LNK_TELEGRAM_TOKEN"),
-    )?;
-    let user = out.ask(
-        Question::text(sentence!("What is your Telegram user ID?")).variable("LNK_TELEGRAM_USER"),
-    )?;
-    let reply = link_agent::hosted::call(&account, "agent-connect", |request| {
-        request.agent = Some(link_agent_place::HostedAgent {
-            id: agent_id.into(),
-            name: found.name.clone(),
-            ..Default::default()
-        });
-        request.connect = Some(link_agent_place::Connect {
-            connection: "telegram".into(),
-            token,
-            user: Some(user),
-        });
-    })?;
-    link_agent::hosted::unless_refused(&account_name, &reply)?;
-    let message = reply
-        .message
-        .within("the hosting account gave no connection result")?;
-    Ok(Done::success(Sentence::adopt(&message)))
 }

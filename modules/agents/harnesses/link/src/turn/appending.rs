@@ -13,22 +13,79 @@ impl Harness {
         event: &mut Event,
         events: &mut Vec<Event>,
     ) -> anyhow::Result<()> {
+        self.append_while(agent, thread, event, events, |_| Ok(()))
+    }
+
+    /// [`Self::append_next`], for the turn `begun`: an error, and nothing
+    /// written, once another began after it.
+    pub(super) fn append_by(
+        &self,
+        agent: &Agent,
+        thread: &Thread,
+        begun: &beginning::Begun,
+        event: &mut Event,
+        events: &mut Vec<Event>,
+    ) -> anyhow::Result<()> {
+        self.append_while(agent, thread, event, events, |events| begun.goes_on(events))
+    }
+
+    /// [`Self::append_by`], for a call whose model had read up to `seen`:
+    /// an error too once the owner wrote a message after that, which the
+    /// model reads before it calls anything.
+    pub(super) fn append_unsteered(
+        &self,
+        agent: &Agent,
+        thread: &Thread,
+        begun: &beginning::Begun,
+        event: &mut Event,
+        events: &mut Vec<Event>,
+        seen: u64,
+    ) -> anyhow::Result<()> {
+        self.append_while(agent, thread, event, events, |events| {
+            begun.goes_on(events)?;
+            let mut newer = events.iter().rev().take_while(|e| e.seq > seen);
+            anyhow::ensure!(
+                !newer.any(|e| e.is_owners() && !e.queued && !e.stopped),
+                STEERED
+            );
+            Ok(())
+        })
+    }
+
+    fn append_while(
+        &self,
+        agent: &Agent,
+        thread: &Thread,
+        event: &mut Event,
+        events: &mut Vec<Event>,
+        goes_on: impl Fn(&[Event]) -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
         append(
             event,
             events,
             |event, before| self.store.append(agent, thread, event, before),
             |seq| self.store.read_from(agent, thread, seq),
+            goes_on,
         )
     }
 }
+
+/// What the model reads in place of the answer to a call it decided on
+/// before it read the owner's newest message.
+pub const STEERED: &str = "Not called: your owner wrote while you decided on this. \
+Read their message first, then call it again if it's still right.";
 
 fn append(
     event: &mut Event,
     events: &mut Vec<Event>,
     mut write: impl FnMut(&Event, &[Event]) -> anyhow::Result<()>,
     mut newer: impl FnMut(u64) -> anyhow::Result<Vec<Event>>,
+    goes_on: impl Fn(&[Event]) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
+    // A message is named once, whichever number it lands at.
+    event.name_message()?;
     for _ in 0..64 {
+        goes_on(events)?;
         let seq = next_seq(events);
         // An answer's mark that names it is renumbered with it.
         if let Some(window) = &mut event.window
@@ -95,6 +152,7 @@ mod tests {
                     .cloned()
                     .collect())
             },
+            |_| Ok(()),
         )
         .unwrap();
         fault.borrow().assert_injected();
@@ -132,6 +190,7 @@ mod tests {
                     .cloned()
                     .collect())
             },
+            |_| Ok(()),
         )
         .unwrap();
         assert_eq!(event.seq, 2);

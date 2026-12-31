@@ -1,5 +1,5 @@
 # Hermes's staged payload and the exact upstream sources its adapter repairs.
-commit = "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
+commit = "a6a705983d77be85fa50121eb5f7768f4f6c321d"
 code = "hermes-agent"
 launcher = ".hermes/bin/hermes"
 acp = ".hermes/bin/hermes-acp"
@@ -20,8 +20,16 @@ runtime-env = { HERMES_DISABLE_LAZY_INSTALLS = "1", HERMES_STATE_DB_GUARD_BYPASS
 runtime-remove = ["HERMES_RUNTIME_DIR", "HERMES_INSTALL_ROOT", "HERMES_INSTALL_STATE_DIR"]
 # Folders in the staged payload, each by the variable its installer's tools
 # read: uv installs the Python that starts Hermes's package manager there, the
-# one folder the install step may run what it downloads from.
-installer-folders = { UV_PYTHON_INSTALL_DIR = "bootstrap-python" }
+# one folder the install step may run what it downloads from, and pnpm keeps its
+# locks there, which it would otherwise put in /tmp.
+installer-folders = { UV_PYTHON_INSTALL_DIR = "bootstrap-python", XDG_RUNTIME_DIR = "installer-locks" }
+
+# What its programs load from the machine, absent from Ubuntu's and Debian's
+# own images. Its installer adds it with sudo, which no sandbox lets it.
+[[libraries]]
+name = "libatomic.so.1"
+packages = { apt = "libatomic1", dnf = "libatomic", zypper = "libatomic1" }
+why = "the Node that Hermes installs loads it"
 
 [manager]
 directory = "pm-runtime"
@@ -33,9 +41,19 @@ libraries = "lib"
 python-prefix = "python"
 site-packages = "site-packages"
 
+# Python's compiler over what a start imports, on every core, and where Hermes
+# keeps the checkout its compiled code is of (hermes_cli/main_web_build.py).
+[bytecode]
+# In one process, seconds for all of it: a Mac's sandbox refuses the
+# semaphores a pool of them asks for.
+compile = ["-I", "-m", "compileall", "-q"]
+skip = "(^|/)(tests?|evals|apps|optional-skills|skills|scripts|node_modules|venv|\\.git)/"
+stamp = ".bytecode-fingerprint"
+stamp-prefix = "git:HEAD:"
+
 [sources.environments]
 path = "pm/environments.py"
-sha256 = "25d4761a0b0d41e6222cbb56ac672ac2bc1493341dd6271ce8a3f50d775eac3c"
+sha256 = "f312f2d020026fa2de9c6720088a556743af47bf502d32c727a5f78af7bcde0d"
 
 [sources.paths]
 path = "pm/paths.py"

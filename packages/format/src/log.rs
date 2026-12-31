@@ -250,9 +250,11 @@ pub fn collapse(entries: impl IntoIterator<Item = Entry>) -> Vec<Shown> {
 const ID_SHOWN: usize = 8;
 
 /// `id` short: each part (between `:`) longer than [`ID_SHOWN`] cut to
-/// it, and `…` (`link:3e75d6ac…`).
+/// it, and `…` (`link:3e75d6ac…`). Cleaned first: a harness writes an ID
+/// as freely as it writes its words.
 fn short(id: &str) -> String {
-    id.split(':')
+    crate::clean(id)
+        .split(':')
         .map(|part| match part.chars().count() > ID_SHOWN + 1 {
             true => format!(
                 "{}\u{2026}",

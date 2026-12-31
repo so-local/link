@@ -59,7 +59,7 @@ its environment's names is refused, approved or not.
 
 ### Boxes
 
-`lnk env create` and [`lnk box create`](../../../../../box/docs/services/boxes/guide.md#create-a-box) read the approved secrets on your
+`lnk env create` and [`lnk box create`](../../../../../box/docs/services/boxes/README.md#create-a-box) read the approved secrets on your
 computer and hand them to the box they make, at its making and at each
 start. The box never reads Link Safe.
 

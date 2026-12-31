@@ -24,6 +24,9 @@ anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
+[dependencies.link-measure-contract]
+workspace = true
+
 [dependencies.link-run-tool-contract]
 workspace = true
 

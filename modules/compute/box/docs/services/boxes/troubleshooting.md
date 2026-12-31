@@ -13,7 +13,7 @@ What a `lnk box create` can say before the box is up.
 
 ### "Link on AWS needs its CLI" or "Link on Google Cloud needs its CLI"
 
-[`lnk cloud connect`](../../../../../cloud/cloud/docs/services/cloud/guide.md#connect-a-cloud-account) in a terminal installs it. On Linux, AWS's installer
+[`lnk cloud connect`](../../../../../cloud/cloud/docs/services/cloud/README.md#connect-a-cloud-account) in a terminal installs it. On Linux, AWS's installer
 needs `unzip`.
 
 ### "Couldn't ask a question this needs answered"
@@ -34,7 +34,8 @@ new account no GPUs until you ask.
 ### "Made ... but couldn't set it up"
 
 Its machine was made, and its setup didn't finish. `lnk box ssh <name>`
-to look, or remove it and start again.
+to look, or remove it and start again. If Link says that it may be running
+with no deadline, `lnk box start <name>` puts the deadline back.
 
 ## Reaching a box
 
@@ -85,7 +86,7 @@ delete <name>`.
 
 ### A box made elsewhere doesn't show
 
-`lnk box list --all-regions`, then check [`lnk cloud list`](../../../../../cloud/cloud/docs/services/cloud/guide.md#connect-a-cloud-account) : the same cloud account and the same Link account.
+`lnk box list --all-regions`, then check [`lnk cloud list`](../../../../../cloud/cloud/docs/services/cloud/README.md#list-your-cloud-accounts) : the same cloud account and the same Link account.
 
 ### A box made before tags doesn't show
 
@@ -112,9 +113,10 @@ save is refused for the secrets those files hold, below.
 
 Saving found secrets [where they're usually left](image/images.md#what-saving-refuses). Remove what it lists
 from the box, then save again. After an agent moved off the box, the
-list names `~/.lnk/safe/agents` and `~/.lnk/data/agents`, the agent's
-kept files, which `lnk box ssh <box> -- rm -rf .lnk/safe/agents
-.lnk/data/agents` removes.
+list names `~/.lnk/data/agents`, the agent's kept files, which `lnk box
+ssh <box> -- rm -rf .lnk/data/agents` removes. Folders with nothing but
+folders in them, as a move leaves under `~/.lnk/safe/agents`, hold no
+secret and aren't listed.
 
 ### "... stopped at the stage that failed"
 

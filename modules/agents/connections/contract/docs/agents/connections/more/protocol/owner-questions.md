@@ -1,4 +1,4 @@
-# Owner Questions on a Connection
+# Owner Questions
 
 A connection tells Link which of its chats are the owner's own, so the
 agent's bridge can ask the owner there what only they can answer. The
@@ -39,6 +39,10 @@ harness answers it, so the agent's bridge asks that turn's questions
 where the owner is. A message joining a running turn is caught first,
 so a code typed while the turn waits for its answer never steers it.
 
+### A Question's Markdown
+
+`questions::markdown` writes every question a connection is sent: the question in a code block whose fence is longer than any run of backticks inside, then Link's own words on how to answer. When it takes several messages, `rich::pieces` closes and opens the block again and writes outside it which part each is. `questions::fake` gives a connection's tests a question holding every kind of markup, and checks that nothing of it is lost and every part says so.
+
 ### Targeted Platform Replies
 
 Telegram, Slack and Discord record the platform IDs returned by question delivery. An authenticated owner reply to one of those messages submits to that question before the thread queue. Replies in a different chat or from a different agent route have no authority. Signal and CLI retain explicit code targeting. Delivery receipts contain platform message IDs rather than an inferred success from sending text.
@@ -47,6 +51,34 @@ Telegram, Slack and Discord record the platform IDs returned by question deliver
 
 A question bound to runtime work follows the agent's stable identity when its display name changes. Reusing that name for another agent cannot route an answer to the previous agent's question. Its original requester and immutable review remain attached to the question.
 
-## Work Controls
+## What the Owner Stops
 
-Explicit `/work` commands and `/stop` enter before busy-thread queues. A bare `/stop` on a chat with no retained work goes to the harness, which says what it stopped, if anything. The host resolves the exact work or requested tree scope and reports acceptance separately from observed execution. `/work status` and `/work list` show retained work. Pause, resume, stop, redirect, queue, steer, archive, unarchive and delegation hold/release use the shared engine. A harness without registered work refuses the control instead of claiming that it took effect.
+The connection does an owner's `/stop` and `/work` commands itself, in its own program, before it reads that chat's next message. The [command list](../../../../../../../harnesses/link/docs/agents/harnesses/link/commands/chats.md#control-work) says what each one does.
+
+### A Message's Number
+
+Each message takes a number as the connection receives it, before it waits for a turn. The number says whether the message came before or after a stop, however late the harness reads it. A message goes to the harness with its number and with what holds in its chat, read as it's handed over. A message whose number couldn't be read goes on without one, and the log says so.
+
+### The Steps of a Stop
+
+A stop is four steps in order. The connection saves the change in the agent's [stop files](../../../../../../../../../packages/interactions/docs/more/libraries/interactions/interactions/stops.md), ends the open questions of that conversation, waits up to two seconds for a call that is halfway to being handed over, and tells the harness with `_link/stops`. The harness is never sent the words `/stop`.
+
+### A Stop with Nothing to End
+
+`/stop` answers "Nothing to stop" when the chat had no turn, no goal, no open question, and no message that waited. The harness's answer to `_link/stops` says whether it had any of them, as `idle`. The connection adds the questions and messages that it keeps itself. When either had something, the reply is "Stopped". An agent that is down can't say, so the reply is "Stopped", and that the agent isn't running.
+
+### When a Step Fails
+
+The owner reads what happened and nothing more. A stop that couldn't be saved still ends the turn, and the reply says that a restart may start it again. Until it's saved, no tool call of a new message goes out in any chat. The connection saves it before the agent's next message gets its number, whichever chat that comes from. When the harness doesn't answer, the reply says that it may still write and names [`lnk agent stop --agent work`](../../../../../../../agent/docs/agents/harnesses/use/how-it-works.md#one-running-in-a-terminal), which stops all of it.
+
+### Messages That Wait
+
+A message for a paused or archived chat waits, and the owner is told what holds it. A harness that keeps the message in its own log starts it after `/work resume`. For every other harness the connection keeps the message in its [file](waiting.md#messages-in-a-paused-conversation) across restarts, and hands it over as soon as nothing holds it.
+
+### Deleting a Chat
+
+A connection hands nothing over for a chat that is being deleted. The harness erases the chat, the connection notes that it's gone, and the message that waited is handed over next. A deletion cut short is finished as the agent's bridge starts, or as the chat's next message comes.
+
+### Agents without Stop Files
+
+A connection that isn't told which agent it carries, or where that agent's files are, keeps no stops. A command sent there goes to the harness as the text it is.

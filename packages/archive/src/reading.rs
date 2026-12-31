@@ -50,7 +50,7 @@ pub struct Staged {
 
 impl Drop for Staged {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
+        link_format::aside_unless_missing(&self.root, std::fs::remove_dir_all(&self.root));
     }
 }
 
@@ -245,30 +245,9 @@ pub(crate) fn check_path(path: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The bytes free for this user at `at`.
-fn free_bytes(at: &Path) -> anyhow::Result<u64> {
-    use std::os::unix::ffi::OsStrExt;
-    let path = std::ffi::CString::new(at.as_os_str().as_bytes())?;
-    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
-    // SAFETY: `path` is a NUL-terminated string and `stat` a buffer
-    // statvfs fills.
-    let done = unsafe { libc::statvfs(path.as_ptr(), &mut stat) };
-    ensure!(
-        done == 0,
-        "reading the space free at {}: {}",
-        at.display(),
-        std::io::Error::last_os_error()
-    );
-    #[allow(
-        clippy::unnecessary_cast,
-        reason = "statvfs's fields are u64 on Linux and narrower on macOS"
-    )]
-    Ok(stat.f_bavail as u64 * stat.f_frsize as u64)
-}
-
 /// An archive's decompressed bytes, never more than an archive may hold
 /// with its headers, however small the file.
-fn decoded(file: std::fs::File) -> impl Read {
+pub(crate) fn decoded(file: std::fs::File) -> impl Read {
     let limits = limits();
     let most = limits
         .max_bytes
@@ -344,9 +323,25 @@ fn entry_path<R: Read>(entry: &tar::Entry<R>) -> anyhow::Result<String> {
 
 /// Reads archive `archive` whole into a new folder in `staging`, checking
 /// every entry as it goes: what it holds is staged only when all of it
-/// is admitted, and its things' folders are all there.
-pub fn stage(archive: &Path, staging: &Path) -> anyhow::Result<Staged> {
-    let limits = limits();
+/// is admitted, and its things' folders are all there. Its files may
+/// hold `max_bytes` in all, counted as they're written, whatever its
+/// entries say of themselves, and never more than any archive may or
+/// than the space free here.
+pub fn stage(archive: &Path, staging: &Path, max_bytes: u64) -> anyhow::Result<Staged> {
+    stage_within(archive, staging, max_bytes, limits(), &|root| {
+        link_files::fs::free_bytes(root)
+    })
+}
+
+/// [`stage`], within `limits`, with the bytes `free` says are free where
+/// it's staged.
+pub(crate) fn stage_within(
+    archive: &Path,
+    staging: &Path,
+    max_bytes: u64,
+    limits: &crate::limits::Limits,
+    free: &dyn Fn(&Path) -> anyhow::Result<u64>,
+) -> anyhow::Result<Staged> {
     link_files::create_private_dir(staging)
         .with_context(|| format!("creating {}", staging.display()))?;
     let root = staging.join(link_files::layout::temporary_name());
@@ -357,7 +352,8 @@ pub fn stage(archive: &Path, staging: &Path) -> anyhow::Result<Staged> {
         manifest: Manifest::default(),
         things: Vec::new(),
     };
-    let budget = limits.max_bytes.min(free_bytes(&root)?);
+    let (most, free) = (limits.max_bytes.min(max_bytes), free(&root)?);
+    let budget = most.min(free);
     let file =
         std::fs::File::open(archive).with_context(|| format!("reading {}", archive.display()))?;
     let mut tar = tar::Archive::new(decoded(file));
@@ -374,16 +370,22 @@ pub fn stage(archive: &Path, staging: &Path) -> anyhow::Result<Staged> {
     let plan = Plan::of(&staged.manifest).with_context(within)?;
     let mut seen = BTreeSet::from([limits.manifest.clone()]);
     let (mut count, mut bytes) = (1u64, 0u64);
+    let counted = |count: u64| {
+        ensure!(
+            count <= limits.max_entries,
+            "{} holds more than {} entries, the folders its paths make among them",
+            archive.display(),
+            limits.max_entries
+        );
+        Ok(())
+    };
+    // The folders made for a path under them, which no entry named first.
+    let mut made = BTreeSet::new();
     let mut long: Option<String> = None;
     for entry in entries {
         let mut entry = entry.with_context(within)?;
         count += 1;
-        ensure!(
-            count <= limits.max_entries,
-            "{} holds more than {} entries",
-            archive.display(),
-            limits.max_entries
-        );
+        counted(count)?;
         let kind = entry.header().entry_type();
         if kind == tar::EntryType::GNULongName {
             ensure!(
@@ -423,24 +425,45 @@ pub fn stage(archive: &Path, staging: &Path) -> anyhow::Result<Staged> {
             "{} holds {path}, which isn't in a thing archive.toml names",
             archive.display()
         );
+        // Each folder on its way, before any is made.
+        for (at, _) in path.match_indices('/') {
+            let folder = &path[..at];
+            if !seen.contains(folder) && !made.contains(folder) {
+                made.insert(folder.to_string());
+                count += 1;
+                counted(count)?;
+            }
+        }
         let to = root.join(&path);
         if dir {
             make_dirs(&to)?;
             continue;
         }
-        bytes = bytes.saturating_add(entry.size());
-        ensure!(
-            bytes <= budget,
-            "{} holds more than {budget} bytes, the most it may hold here, or the space free",
-            archive.display()
-        );
         if let Some(parent) = to.parent() {
             make_dirs(parent)?;
         }
         let mut out = create_new_private(&to)?;
         let size = entry.size();
-        let copied = std::io::copy(&mut (&mut entry).take(size), &mut out)
-            .with_context(|| format!("staging {path}"))?;
+        // One past what's left tells more than it from exactly it.
+        let left = budget - bytes;
+        let copied = std::io::copy(
+            &mut (&mut entry).take(size.min(left.saturating_add(1))),
+            &mut out,
+        )
+        .with_context(|| format!("staging {path}"))?;
+        if copied > left {
+            match free < most {
+                true => bail!(
+                    "{} holds more than the {free} bytes free here",
+                    archive.display()
+                ),
+                false => bail!(
+                    "{} holds more than {most} bytes, the most it may hold here",
+                    archive.display()
+                ),
+            }
+        }
+        bytes += copied;
         ensure!(copied == size, "{} ends inside {path}", archive.display());
     }
     for (selection, owner, folders) in plan.things {

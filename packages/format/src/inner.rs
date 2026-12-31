@@ -9,7 +9,7 @@
 //! under its own, each marked with the program it came from. No caller
 //! passes anything along.
 
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::SystemTime;
@@ -17,6 +17,18 @@ use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 
 use crate::{Report, Trace};
+
+/// Set on a command another runs for its own (`link_core::lnk()`): an
+/// inner run shows no Next and no report's footer, which are the outer
+/// command's. Its value is the folder an inner run that fails leaves its
+/// trace in, for the outer report ([`folder`]).
+pub const INNER: &str = "LNK_INNER";
+
+/// Set by `lnk box run`, run for another command's own, on the command
+/// it runs on a box: the folder there where that command, failing, leaves
+/// what it said ([`folder`]) for `lnk box run` to hand up. Unlike
+/// [`INNER`], its Next and report stay its own.
+pub const HAND_UP: &str = "LNK_HAND_UP";
 
 /// The folder this process's inner runs leave their reports in: under
 /// its machine's records, by its process, so it's private and its own.
@@ -99,28 +111,38 @@ pub fn leaves() -> bool {
 /// when none takes it, or it can't be written, which never fails the
 /// command. `lnk box run` hands up what a box's run left this way.
 pub fn leave(inner: &Inner) {
-    if let Some(dir) = left_for() {
-        let _ = write(&dir, inner);
+    if let Some(dir) = left_for()
+        && let Err(why) = write(&dir, inner)
+    {
+        crate::aside_failed("leave what failed for the run above", &why);
     }
 }
 
+/// Leaves `inner` in `dir`, a [`folder`] of its machine's records: a link
+/// at any of them is refused, never followed.
 pub(crate) fn write(dir: &Path, inner: &Inner) -> std::io::Result<()> {
     use std::io::Write;
+    let parts = || {
+        let above = dir.parent()?;
+        Some((above.parent()?, above.file_name()?, dir.file_name()?))
+    };
+    let (records, above, own) =
+        parts().ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
-        .create(dir)?;
+        .create(records)?;
+    let folder = link_files::nofollow::Dir::open_unlinked(records)?
+        .create_folder(above, 0o700)?
+        .create_folder(own, 0o700)?;
     // Its time to the nanosecond, zero-padded, so names sort oldest first.
     let nanos = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     let name = format!("{nanos:024}-{}.json", std::process::id());
     let text = serde_json::to_string(inner).map_err(std::io::Error::other)?;
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(dir.join(name))?
+    folder
+        .create_new(name.as_ref(), 0o600)?
         .write_all(text.as_bytes())
 }
 
@@ -163,8 +185,10 @@ pub(crate) fn carry(
 ) -> Result<crate::Done, Report> {
     let left = records.map(folder);
     let leave = |inner: &Inner| {
-        if let Some(to) = to {
-            let _ = write(to, inner);
+        if let Some(to) = to
+            && let Err(why) = write(to, inner)
+        {
+            crate::aside_failed("leave what failed for the run above", &why);
         }
     };
     let result = match (result, &left) {
@@ -192,7 +216,7 @@ pub(crate) fn carry(
 /// `dir` removed: what an earlier process of the same number left, or
 /// what a run that ended well never took.
 pub(crate) fn clear(dir: &Path) {
-    let _ = std::fs::remove_dir_all(dir);
+    crate::aside_unless_missing(dir, std::fs::remove_dir_all(dir));
 }
 
 #[cfg(test)]

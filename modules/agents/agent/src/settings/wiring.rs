@@ -4,6 +4,8 @@
 use super::*;
 use anyhow::anyhow;
 use link_format::WithinExt;
+use link_model_contract::route::account::AccountUrl;
+use std::collections::BTreeMap;
 
 /// A secret its proxy adds, as its route names it, and its value, read for
 /// its placeholder and for `lnk agent harness check` to look for: never
@@ -11,6 +13,40 @@ use link_format::WithinExt;
 pub struct Wired {
     pub named: link_secret_contract::route::Named,
     pub value: link_secretive::Secret,
+}
+
+/// The models a key's route may be asked for, by `spec`'s list for
+/// `model`'s provider: that model's, and each `behind` the same key.
+fn models<'a>(
+    spec: &link_agent_spec::Resolved,
+    model: &Model,
+    behind: impl IntoIterator<Item = &'a Model>,
+) -> link_model_contract::route::models::Models {
+    let opinions = spec.model_for(&model.provider);
+    let own = Settings::model_name(model, spec).unwrap_or_default();
+    let behind = behind
+        .into_iter()
+        .filter_map(|model| Settings::model_name(model, spec));
+    let allow = opinions.allow.map(|allow| {
+        let mut names = vec![own.clone()];
+        // By the names its route is asked for, whose provider may be named
+        // another way there.
+        let bare = |name: String| {
+            link_model_contract::route::models::bare(&model.provider, &name).to_owned()
+        };
+        for name in behind.chain(allow.into_iter().map(bare)) {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        names.retain(|name| !name.is_empty());
+        names
+    });
+    link_model_contract::route::models::Models {
+        own,
+        allow,
+        hears: opinions.transcribe,
+    }
 }
 
 impl Settings {
@@ -43,8 +79,9 @@ impl Settings {
         local_port(self.model.as_ref()?.base_url.as_deref()?)
     }
 
-    /// The port its harness reaches its proxy on: in the sandbox's own
-    /// network on Linux; on macOS, or with no sandbox, on this machine's
+    /// The port its harness reaches its proxy on: behind it, in the
+    /// sandbox's own network on Linux; on macOS, or with its proxy beside
+    /// it (no sandbox, or on the network as it is), on this machine's
     /// loopback, one fixed per agent so the harness can be set up with it
     /// before it starts: the last of its block of ports.
     pub fn proxy_port(&self) -> u16 {
@@ -59,7 +96,7 @@ impl Settings {
     /// Whether the proxy listens on this computer's loopback network.
     pub fn proxy_is_here(&self) -> bool {
         cfg!(target_os = "macos")
-            || !self.sandbox
+            || !self.behind_proxy(self.harness())
             || crate::machine_settings::shared_harness().unwrap_or(false)
     }
 
@@ -82,6 +119,21 @@ impl Settings {
             .filter(|_| enabled))
     }
 
+    /// Whether the proxy adds its model's key, at its provider's address
+    /// or one of its own: then its harness holds a placeholder, and its
+    /// route adds that one key alone.
+    pub fn adds_model_key(&self) -> anyhow::Result<bool> {
+        let Some(model) = self.model.as_ref().filter(|m| !m.api_key.is_empty()) else {
+            return Ok(false);
+        };
+        if unkeyed(model) {
+            return Ok(false);
+        }
+        let routed = address_of(model).is_some()
+            || link_model_contract::route::PROVIDERS.contains(&model.provider.as_str());
+        Ok(routed && self.keys_wired()?)
+    }
+
     /// [`Self::wired_model`]'s key as the proxy adds it, with the
     /// placeholder its harness holds, of this start's
     /// [`Self::placeholders`].
@@ -95,13 +147,92 @@ impl Settings {
             true => HostedKey::Model,
             false => HostedKey::Fallback,
         };
-        Ok(Some(link_model_contract::route::Hosted::new(
+        // Its fallback may be behind the same key.
+        let behind = [self.model.as_ref(), self.fallback.as_ref()];
+        let behind = behind.into_iter().flatten().filter(|other| {
+            other.provider == model.provider
+                && other.api_key == model.api_key
+                && address_of(other).is_none()
+        });
+        let hosted = link_model_contract::route::Hosted::new(
             &self.placeholders()?,
             &model.provider,
             of,
             &model.api_key,
             false,
-        )))
+        );
+        Ok(Some(hosted.of(models(&self.spec()?, model, behind))))
+    }
+
+    /// Which of `small`, the models its harness asks for by itself
+    /// (`<provider>/<model>`), its spec's list refuses on its model's route.
+    pub fn small_refused(&self, spec: &link_agent_spec::Resolved, small: &[String]) -> Vec<String> {
+        let Some(model) = self.model.as_ref().filter(|model| !model.is_local()) else {
+            return Vec::new();
+        };
+        let held = models(spec, model, self.fallback.as_ref());
+        let refused = |name: &&str| !held.allows(&model.provider, name);
+        small
+            .iter()
+            .filter_map(|small| {
+                let (provider, name) = small.split_once('/')?;
+                (provider == model.provider).then_some(name)
+            })
+            .filter(refused)
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// The only models each local runtime's port may be asked for, the
+    /// agent's own first, for those whose provider its spec lists them of.
+    pub fn local_models(&self) -> anyhow::Result<BTreeMap<u16, Vec<String>>> {
+        let mut only: BTreeMap<u16, Option<Vec<String>>> = BTreeMap::new();
+        let spec = self.spec()?;
+        for model in [self.model.as_ref(), self.fallback.as_ref()] {
+            let Some(model) = model.filter(|model| model.is_local()) else {
+                continue;
+            };
+            let Some(port) = model.base_url.as_deref().and_then(local_port) else {
+                continue;
+            };
+            let allow = models(&spec, model, [model]).allow;
+            // One with no list leaves the port they share open to any.
+            let names = only.entry(port).or_insert_with(|| Some(Vec::new()));
+            match (names.as_mut(), allow) {
+                (Some(names), Some(allow)) => names.extend(allow),
+                _ => *names = None,
+            }
+        }
+        Ok(only
+            .into_iter()
+            .filter_map(|(port, names)| Some((port, names?)))
+            .collect())
+    }
+
+    /// Where its model's account buys more, for its owner to be told. With
+    /// a fallback, none unless both name one page: which of the two was
+    /// refused is only the harness's word.
+    pub fn account_url(&self) -> Option<AccountUrl> {
+        let page = page_of(self.model.as_ref()?)?;
+        let same = |second: &Model| page_of(second).as_ref() == Some(&page);
+        self.fallback.as_ref().is_none_or(same).then_some(page)
+    }
+
+    /// The model its own key is for, for its owner to be told when it's
+    /// refused. None for a model on this machine or at an address of its
+    /// own, nor, as for [`Self::account_url`], beside another provider's.
+    pub fn keyed(&self) -> Option<link_model_contract::chat::refusal::Keyed> {
+        let own = |model: &Model| !model.is_local() && address_of(model).is_none();
+        let model = self.model.as_ref().filter(|model| own(model))?;
+        let same = |second: &Model| own(second) && second.provider == model.provider;
+        self.fallback
+            .as_ref()
+            .is_none_or(same)
+            .then(|| link_model_contract::chat::refusal::Keyed {
+                provider: model.provider.clone(),
+                model: model.name.clone().unwrap_or_default(),
+                agent: self.name.clone(),
+            })
     }
 
     /// The keys of its model and fallback at addresses of their own
@@ -110,12 +241,10 @@ impl Settings {
     /// inference alone, its key read from your secrets as the agent's own
     /// at each call. Never the provider's route, which would send it to
     /// its provider's address. An error for an address the proxy can't
-    /// hold a key to.
+    /// hold a key to. One that takes no key has its route all the same.
     pub fn address_keys(&self) -> anyhow::Result<Vec<link_model_contract::route::Hosted>> {
         use link_model_contract::route::{At, Hosted, HostedKey};
-        if !self.keys_wired()? {
-            return Ok(Vec::new());
-        }
+        let wired = self.keys_wired()?;
         let placeholders = self.placeholders()?;
         let mut keys = Vec::new();
         for (model, of) in [
@@ -125,18 +254,101 @@ impl Settings {
             let Some(model) = model.filter(|m| address_of(m).is_some()) else {
                 continue;
             };
-            if model.api_key.is_empty() {
+            let secret = named_secret(model);
+            // One that takes no key is reached this way too, held to the
+            // same requests and the same list of models.
+            let keyless = secret.is_none() && unkeyed(model);
+            // A key kept in the harness isn't its proxy's to add. A named
+            // secret always is, since no harness is handed a sealed one.
+            if secret.is_none() && (!wired || model.api_key.is_empty() && !keyless) {
                 continue;
             }
             // The API it speaks there: a declared provider's, else its own.
-            let speaks = link_model_contract::providers::declared(&model.provider)
-                .map_or(model.provider.as_str(), |declared| declared.speaks.as_str());
+            let declared = link_model_contract::providers::declared(&model.provider);
+            let speaks =
+                declared.map_or(model.provider.as_str(), |declared| declared.speaks.as_str());
             let address = address_of(model).expect("filtered on it");
-            let at = At::new(speaks, address)
-                .within(format!("the base_url of its {} model", model.provider))?;
-            keys.push(Hosted::new(&placeholders, speaks, of, &model.api_key, false).at(at));
+            let at = At::new(speaks, address);
+            // Its proxy can't reach some, such as one over plain HTTP, or one
+            // on your network, as a port of its own often is: with no key to
+            // hold, its harness reaches it by itself.
+            if keyless && !at.as_ref().is_ok_and(|at| !at.host.contains(':')) {
+                continue;
+            }
+            let mut at = at.within(format!("the base_url of its {} model", model.provider))?;
+            at.keyless = keyless;
+            // Its settings' own page for buying more, else its provider's.
+            at.account_url = page_of(model);
+            let (named, none);
+            let key = match secret {
+                Some(secret) => {
+                    named = self.address_secret(speaks, &at, secret)?;
+                    at.secret = Some(secret.into());
+                    &named
+                }
+                None if keyless => {
+                    none = link_secretive::Secret::default();
+                    &none
+                }
+                None => &model.api_key,
+            };
+            let key = Hosted::new(&placeholders, speaks, of, key, false).at(at);
+            keys.push(key.of(models(&self.spec()?, model, [model])));
         }
         Ok(keys)
+    }
+
+    /// The value of the agent's secret `name`, granted to it and sealed for
+    /// `at`, for a model there that speaks as `provider`. A refusal says
+    /// what grants or seals it.
+    pub fn address_secret(
+        &self,
+        provider: &str,
+        at: &link_model_contract::route::At,
+        name: &str,
+    ) -> anyhow::Result<link_secretive::Secret> {
+        if !takes_proxy(self.harness())? {
+            return Err(link_format::refused(anyhow!(
+                "{} can't reach its model through Link's proxy, which adds {name}: lnk agent \
+                 harness set link --agent {} runs one that does",
+                self.harness(),
+                self.name
+            )));
+        }
+        let refused = |why: String| link_format::refused(anyhow!(why));
+        let seal = at.seals(provider, name);
+        let grant = format!("lnk secret add {name} --to agent:{}", self.name);
+        let which = link_secret_contract::Which::Variable(name.into());
+        let Some(given) = link_secret_contract::for_service(self.service_id()?, which)?.pop()
+        else {
+            let kept = link_secret_contract::list()?;
+            return Err(refused(
+                match kept.iter().any(|kept| kept.name.as_deref() == Some(name)) {
+                    true => format!("{name} isn't granted to {}: {grant}", self.name),
+                    false => format!("you have no secret {name}: {seal} makes it, then {grant}"),
+                },
+            ));
+        };
+        let rule = given
+            .sealed
+            .as_ref()
+            .map(link_secret_contract::Sealing::rule);
+        let header = rule.as_ref().and_then(|rule| rule.header.as_ref());
+        let (Some(rule), Some(header)) = (&rule, header) else {
+            return Err(refused(format!(
+                "{name} isn't sealed: {seal}, then {grant}"
+            )));
+        };
+        let sealed = link_model_contract::route::Sealed {
+            name,
+            provider,
+            host: &rule.host,
+            header: &header.name,
+            value: &header.value,
+        };
+        at.takes(&sealed, &given.value)
+            .map_err(|why| refused(format!("{why}: {seal}, then {grant}")))?;
+        Ok(given.value)
     }
 
     /// `model` as its harness is handed it at an address of its own, when
@@ -147,6 +359,7 @@ impl Settings {
         model: &mut Model,
         of: link_model_contract::route::HostedKey,
     ) -> anyhow::Result<()> {
+        model.secret = None;
         let Some(key) = self.address_keys()?.into_iter().find(|key| key.key == of) else {
             return Ok(());
         };
@@ -171,9 +384,6 @@ impl Settings {
         spec: Option<&link_agent_spec::Resolved>,
     ) -> anyhow::Result<Option<link_model_contract::route::actions::Api>> {
         use link_model_contract::route::actions::{Api, Backend};
-        if self.proxy_of(self.harness()).is_none() {
-            return Ok(None);
-        }
         let backend = if model.is_local() {
             let Some(port) = model.base_url.as_deref().and_then(local_port) else {
                 return Ok(None);
@@ -218,7 +428,7 @@ impl Settings {
             answer: opinions.answer.or(facts.answer),
             backend,
             name,
-            allow: opinions.allow,
+            allow: models(spec, model, [model]).allow,
             fallback,
         }))
     }
@@ -296,12 +506,15 @@ impl Settings {
         let opinions = spec.model_for(&fallback.provider);
         fallback.name = Self::model_name(&fallback, spec);
         if let (Some(allow), Some(name)) = (&opinions.allow, &fallback.name)
-            && !allow.contains(name)
+            && !link_model_contract::route::models::lists(allow, &fallback.provider, name)
         {
             return Err(link_format::refused(anyhow!(
                 "its spec allows only {}: not its fallback {name} (lnk agent spec show)",
                 allow.join(", ")
             )));
+        }
+        if unkeyed(&fallback) {
+            fallback.api_key = no_key();
         }
         speaking(&mut fallback);
         if address_of(&fallback).is_some() {
@@ -332,13 +545,13 @@ impl Settings {
     }
 
     /// Whether the proxy adds the active harness's secrets: keys on the
-    /// wire, and the harness behind its proxy.
+    /// wire, its proxy behind it or beside it.
     pub fn keys_wired(&self) -> anyhow::Result<bool> {
         let wired = match self.wire_keys {
             Some(wired) => wired,
             None => takes_proxy(self.harness())?,
         };
-        Ok(wired && self.proxy_of(self.harness()).is_some())
+        Ok(wired)
     }
 
     /// The connections' secrets the proxy adds, when it does (keys on the
@@ -354,7 +567,14 @@ impl Settings {
     /// with this start's placeholder. One kept plain is refused: an agent
     /// is given a secret sealed only, since what it runs is the model's to
     /// choose.
+    /// One its model's address takes goes there alone, so it isn't here.
     pub fn sealed_variables(&self) -> anyhow::Result<Vec<(String, Wired)>> {
+        let models = [self.model.as_ref(), self.fallback.as_ref()];
+        let models: Vec<_> = models
+            .into_iter()
+            .flatten()
+            .filter_map(named_secret)
+            .collect();
         let given = link_secret_contract::for_service(
             self.service_id()?,
             link_secret_contract::Which::Variables,
@@ -366,15 +586,19 @@ impl Settings {
             let Some(name) = given.name.clone() else {
                 continue;
             };
+            if models.contains(&name.as_str()) {
+                continue;
+            }
             let Some(sealing) = &given.sealed else {
                 return Err(link_format::refused(anyhow!(
                     "{} is granted to {} plain, and an agent is given a secret sealed only: \
-                     lnk secret create {} --internet-host <its host> seals it, then lnk secret add {} --to agent:{}",
+                     lnk secret create {} --internet-host <its host> seals it, then lnk secret add {} --to agent:{}. {}",
                     name,
                     self.name,
                     name,
                     name,
-                    self.name
+                    self.name,
+                    link_secret_contract::for_a_tools_server(&name)
                 )));
             };
             let proxy = link_secret_contract::proxy_name(&name);
@@ -466,16 +690,40 @@ impl Settings {
         // Named for every harness: its spec's default, never the
         // harness's own, and one its spec allows.
         model.actions_url = None;
-        let spec = self.spec()?;
+        let mut spec = self.spec()?;
+        let maker = match model.provider.as_str() {
+            "openrouter" => model
+                .name
+                .as_deref()
+                .and_then(|name| name.split_once('/').map(|(maker, _)| maker)),
+            "ollama" | "local" => None,
+            provider => Some(provider),
+        };
+        if let Some(maker) = maker {
+            let mut aliases = link_model_contract::resolve::names(
+                &link_model_contract::resolve::facts_file()?,
+                link_model_contract::policy::rules(),
+                &link_model_contract::policy::load()?,
+                &model.provider,
+                Some(maker),
+                link_model_contract::today_day(),
+            );
+            let opinions = spec.spec.model.get_or_insert_with(Default::default);
+            aliases.extend(std::mem::take(&mut opinions.aliases));
+            opinions.aliases = aliases;
+        }
         let opinions = spec.model_for(&model.provider);
         model.name = Self::model_name(&model, &spec);
         if let (Some(allow), Some(name)) = (&opinions.allow, &model.name)
-            && !allow.contains(name)
+            && !link_model_contract::route::models::lists(allow, &model.provider, name)
         {
             return Err(link_format::refused(anyhow!(
                 "its spec allows only {}: not {name} (lnk agent spec show)",
                 allow.join(", ")
             )));
+        }
+        if unkeyed(&model) {
+            model.api_key = no_key();
         }
         speaking(&mut model);
         // The key the proxy holds may be its fallback's, for a model here.
@@ -496,9 +744,9 @@ impl Settings {
         // relays it in, filtered, at the same address). On Linux too where
         // an owner's agents share one sandbox, whose network is none of
         // theirs: each reaches it through its own proxy.
-        if let (Some(port), Some(_), true) = (
+        if let (Some(port), true, true) = (
             self.model_port(),
-            self.proxy_of(self.harness()),
+            !self.sandbox || self.behind_proxy(self.harness()),
             cfg!(target_os = "macos") || crate::machine_settings::shared_harness().unwrap_or(false),
         ) {
             model.base_url = Some(link_model_contract::route::local_url(
@@ -557,20 +805,16 @@ impl Settings {
         // What it runs with here: its connections, and what its sandbox
         // file lets it do in its folder.
         handed.environment = Some(link_harness_contract::harness::Environment {
-            connections: self.connections(),
             folders: crate::sandbox_file::of(&self.name).folders(),
-            // Its `run`'s programs, named where it's defined.
-            commands: Vec::new(),
             teams: self.team_places()?,
-            sealed: self.sealed_described()?,
         });
         Ok(handed)
     }
 
     /// The sealed secrets granted to it ([`Settings::sealed_variables`]),
-    /// as its prompt names them: name, host and header, never a value.
+    /// as `run` names them: name, host and header, never a value.
     /// An agent not yet saved acts as no service, so it has none.
-    fn sealed_described(
+    pub fn sealed_described(
         &self,
     ) -> anyhow::Result<Vec<link_harness_contract::harness::SealedSecret>> {
         if self.service.is_none() {
@@ -663,11 +907,10 @@ impl Settings {
         self.for_harness(&Rules::new()).unwrap()
     }
 
-    /// Where its harness reaches its memory: the memory's tool on the
-    /// proxy, when it has a memory and its harness runs behind the proxy.
+    /// Where its harness reaches its memory: the memory's tool on its
+    /// proxy, behind it or beside it, when it has a memory.
     pub fn memory_url(&self) -> Option<String> {
         let tool = self.memory_tool()?;
-        self.proxy_of(self.harness())?;
         let secret = self.url_secret().ok()?;
         Some(link_sandbox_client::routes::tool_url(
             self.proxy_port(),
@@ -714,6 +957,36 @@ pub fn address_of(model: &Model) -> Option<&str> {
         .base_url
         .as_deref()
         .filter(|url| !url.is_empty() && !model.is_local() && local_port(url).is_none())
+}
+
+/// Where the account `model` is billed to buys more: its settings' own
+/// page, else its provider's.
+fn page_of(model: &Model) -> Option<AccountUrl> {
+    let declared = || {
+        link_model_contract::providers::declared(&model.provider)?
+            .account_url
+            .clone()
+    };
+    model.account_url.clone().or_else(declared)
+}
+
+/// Whether `model` is at an address set by hand, its settings' `base_url`,
+/// which is never sent the key kept with it: that's its provider's, for its
+/// provider's own address. It's sent [`named_secret`]'s, or none.
+pub fn unkeyed(model: &Model) -> bool {
+    link_model_contract::providers::declared(&model.provider).is_none()
+        && address_of(model).is_some()
+}
+
+/// What a harness is handed for an address that takes no key: some won't
+/// ask a hosted model with none, and an address that needs none reads none.
+fn no_key() -> link_secretive::Secret {
+    "none".to_string().into()
+}
+
+/// The secret named for the address `model`'s settings give it.
+pub fn named_secret(model: &Model) -> Option<&str> {
+    model.secret.as_deref().filter(|_| unkeyed(model))
 }
 
 /// `model` as a harness speaks to it: one of a provider at an address of

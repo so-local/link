@@ -13,6 +13,7 @@ Tests holds the checks that read across Local Link's packages: the repository ch
   - [Docs Rules](docs/docs/more/developing/documentation/docs-rules.md): Every rule the docs checks hold a page, README or source file to, by its id, so a writer sees each rule and its limit before a check fails
   - [Writing Hooks](docs/docs/more/developing/documentation/hooks.md): A hook is the one line under a section's plain title
   - [Documentation Navigation](docs/docs/more/developing/documentation/navigation.md): The documentation writer maintains README indexes from the pages beneath them, so readers can follow links from the repository's root without opening a file browser
+  - [Error Rules](docs/docs/more/developing/documentation/error-rules.md): How the docs checks find an error thrown away or a cause dropped in Rust and shell, what they let through on purpose, and the lists that hold the files still owing a fix, beside the Docs Rules
   - [Docs Code Checks](docs/code/README.md): `link-docs-check-code` checks documentation examples and inventories against the command parsers, types, and declarations Local Link releases
 
 ### Packages

@@ -18,7 +18,7 @@ use axum::{
     },
     http::{HeaderMap, Method, StatusCode},
     response::{IntoResponse, Response},
-    routing::{any, get, patch, post},
+    routing::{any, get, patch, post, put},
 };
 use serde_json::{Value, json};
 
@@ -68,6 +68,13 @@ struct Discord {
     calls: Vec<(Method, String, Value)>,
     /// Whether an edit was refused once, as Discord's rate limit does.
     limited: bool,
+    /// Whether taking 👀 off "Hello" gave up waiting for the next answer.
+    held_up: bool,
+    /// How many Gateway connections ended.
+    closed: usize,
+    /// What a message starts with that it fails to take.
+    fails: Option<char>,
+    failed: usize,
 }
 
 fn bot_token(headers: &HeaderMap) -> String {
@@ -104,6 +111,34 @@ async fn typing(
     StatusCode::NO_CONTENT
 }
 
+/// A reaction put on or taken off. Discord is slow to take it off
+/// "Hello": not before the next message there is answered, or it gives up.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a stand-in that is slow, until what it waits for happens"
+)]
+async fn react(
+    State(discord): State<Shared<Discord>>,
+    method: Method,
+    UrlPath((_, id, emoji)): UrlPath<(String, String, String)>,
+) -> StatusCode {
+    assert_eq!(emoji, "👀");
+    let slow = method == Method::DELETE && id == "1300000000000000004";
+    let start = Instant::now();
+    while slow
+        && !shown_in(&discord, DM)
+            .iter()
+            .any(|said| said.starts_with("I see 3 messages"))
+    {
+        if start.elapsed() > Duration::from_secs(10) {
+            discord.lock().unwrap().held_up = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    StatusCode::NO_CONTENT
+}
+
 async fn create(
     State(discord): State<Shared<Discord>>,
     UrlPath(connection): UrlPath<String>,
@@ -116,6 +151,11 @@ async fn create(
     }
     assert_eq!(bot_token(&headers), TOKEN, "posting with another token");
     let mut discord = discord.lock().unwrap();
+    let said = body["content"].as_str().unwrap_or_default();
+    if discord.fails.is_some_and(|start| said.starts_with(start)) {
+        discord.failed += 1;
+        return StatusCode::BAD_GATEWAY.into_response();
+    }
     let id = format!("1400000000{:09}", discord.calls.len());
     let path = format!("/channels/{connection}/messages");
     discord.calls.push((Method::POST, path, body));
@@ -163,7 +203,10 @@ async fn attachment(headers: HeaderMap) -> Response {
 }
 
 async fn gateway(State(discord): State<Shared<Discord>>, ws: WebSocketUpgrade) -> Response {
-    ws.on_upgrade(move |socket| hand_out(discord, socket))
+    ws.on_upgrade(move |socket| async move {
+        hand_out(discord.clone(), socket).await;
+        discord.lock().unwrap().closed += 1;
+    })
 }
 
 async fn hand_out(discord: Shared<Discord>, mut socket: WebSocket) {
@@ -279,6 +322,10 @@ async fn talk_on_discord(name: &str) {
             .route("/api/channels/{connection}/typing", post(typing))
             .route("/api/channels/{connection}/messages", post(create))
             .route("/api/channels/{connection}/messages/{id}", patch(edit))
+            .route(
+                "/api/channels/{connection}/messages/{id}/reactions/{emoji}/@me",
+                put(react).delete(react),
+            )
             .route("/api/attachments/a.png", get(attachment))
             .with_state(discord.clone()),
     )
@@ -397,6 +444,7 @@ async fn talk_on_discord(name: &str) {
         &mut agent,
     )
     .await;
+    assert!(!discord.lock().unwrap().held_up, "a reaction held it up");
     agent.remembered(&format!("discord-{DM}"), &[TOKEN], 3);
     // The mention without the bot's, in the channel's own thread.
     agent.asked_in_group(&format!("discord-{SERVER_CHANNEL}"), "hello");
@@ -428,10 +476,19 @@ async fn talk_on_discord(name: &str) {
     picture["attachments"] = json!([{"id": "2", "filename": "a.png",
         "content_type": "image/png", "size": PNG.len(), "url": url}]);
     discord.lock().unwrap().events.push(picture);
-    // Shown as written: Discord's `[` escaped, so it opens no link.
-    let seen = "I see 7 messages; the last: what's this?\n\\[image/png, 70 bytes]";
-    shown_on_discord(&discord, &[seen], &mut agent).await;
-
+    // Saved where the agent works, which the message says. Shown as
+    // written: Discord's `[` escaped, so it opens no link.
+    link_test_kit::eventually_async("the picture's answer", Duration::from_secs(60), || {
+        shown_in(&discord, DM).last().is_some_and(|shown| {
+            shown.starts_with("I see 7 messages; the last: what's this?")
+                && shown.contains("work/received/")
+                && shown.ends_with("\\[image/png, 70 bytes]")
+        })
+    })
+    .await;
+    let received = std::fs::read_dir(agent.files.join("work/received")).unwrap();
+    let saved: Vec<_> = received.map(|file| file.unwrap().path()).collect();
+    assert_eq!(std::fs::read(&saved[0]).unwrap(), PNG);
     let discord = discord.lock().unwrap();
     // Every message sent could mention no one.
     for (method, path, body) in &discord.calls {
@@ -458,4 +515,166 @@ async fn talk_on_discord(name: &str) {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_on_the_mini_harness_answers_on_discord() {
     talk_on_discord("discord-open").await;
+}
+
+/// A bridge that's killed while the harness answers one message and another
+/// waits, neither of which Discord sends a new session again: the waiting
+/// one is still answered, the harness gets each once, and whoever's it had
+/// is told.
+#[tokio::test]
+async fn a_killed_bridge_answers_each_message_once() {
+    use link_connection_contract::acp::fake;
+    let discord: Shared<Discord> = Arc::default();
+    let port = serve(
+        Router::new()
+            .route("/", any(gateway))
+            .route("/api/gateway/bot", get(gateway_bot))
+            .route("/api/channels/{connection}/typing", post(typing))
+            .route("/api/channels/{connection}/messages", post(create))
+            .route("/api/channels/{connection}/messages/{id}", patch(edit))
+            .with_state(discord.clone()),
+    )
+    .await;
+    let harness = fake::serve_script(
+        |asked| match asked.text.as_str() {
+            "first" => fake::Turn::once(std::future::pending()),
+            text => fake::Turn::once(std::future::ready(format!("Answered {text}."))),
+        },
+        |_| Vec::new(),
+        |_| {},
+    )
+    .await;
+    let home = link_test_kit::TempDir::new("discord-killed");
+    std::fs::create_dir(home.join("state")).unwrap();
+    {
+        let mut fake = discord.lock().unwrap();
+        fake.port = port;
+        fake.events.extend([
+            message("1300000000000000001", OWNER, DM, "first"),
+            message("1300000000000000002", OWNER, DM, "second"),
+        ]);
+    }
+    let start = || bridge_on(&home, port, &harness.endpoint);
+    let asked = || -> Vec<String> {
+        (harness.asked.lock().unwrap().iter())
+            .map(|asked| asked.text.clone())
+            .collect()
+    };
+    // Discord is told of nothing it was taken: what's kept says so.
+    let kept = || {
+        std::fs::read(home.join("state").join("waiting.json")).is_ok_and(|bytes| {
+            let saved: Value = serde_json::from_slice(&bytes).unwrap();
+            let messages = saved["messages"].as_array().unwrap();
+            messages.iter().any(|m| m["event"]["content"] == "second")
+        })
+    };
+    let (mut first, _stdin) = start();
+    link_test_kit::wait::eventually_async(
+        "one asked, the other kept",
+        Duration::from_secs(20),
+        || asked().len() == 1 && kept(),
+    )
+    .await;
+    first.stop();
+    assert_eq!(asked(), ["first"]);
+    // Nothing more goes to the dead bridge's socket.
+    link_test_kit::wait::eventually_async("its socket closed", Duration::from_secs(20), || {
+        discord.lock().unwrap().closed == 1
+    })
+    .await;
+    // Only a new message, which the second bridge answers after what it
+    // kept.
+    let third = message("1300000000000000003", OWNER, DM, "third");
+    discord.lock().unwrap().events.push(third);
+    let (mut second, _stdin) = start();
+    link_test_kit::wait::eventually_async("the second bridge's", Duration::from_secs(20), || {
+        shown_in(&discord, DM).len() >= 3
+    })
+    .await;
+    second.stop();
+    assert_eq!(asked(), ["first", "second", "third"]);
+    let mut shown = shown_in(&discord, DM);
+    shown.sort();
+    assert_eq!(
+        shown,
+        [
+            "Answered second.",
+            "Answered third.",
+            link_connection_contract::constants::LOST_MIDWAY,
+        ]
+    );
+}
+
+/// A bridge that speaks to the Discord at `port`, its harness at
+/// `endpoint`.
+fn bridge_on(
+    home: &link_test_kit::TempDir,
+    port: u16,
+    endpoint: &impl serde::Serialize,
+) -> (link_test_kit::process::ChildGroup, std::process::ChildStdin) {
+    let bridge = json!({"agent": "main", "endpoint": endpoint,
+        "settings": {"bot_token": TOKEN, "allowed_users": [OWNER]},
+        "state": home.join("state")});
+    let bridge = link_connection_contract::stated(
+        &serde_json::from_value::<link_connection_contract::Bridge>(bridge).unwrap(),
+    )
+    .unwrap();
+    let mut command = link_test_kit::env::command(env!("CARGO_BIN_EXE_lnk-discord"), home);
+    command
+        .arg("bridge")
+        .env("LNK_DISCORD_API", format!("http://127.0.0.1:{port}/api"))
+        .env("NO_PROXY", "*")
+        .stdin(std::process::Stdio::piped());
+    let mut child = link_test_kit::process::ChildGroup::spawn(&mut command).unwrap();
+    let mut stdin = child.take_stdin().unwrap();
+    std::io::Write::write_all(&mut stdin, bridge.as_bytes()).unwrap();
+    (child, stdin)
+}
+
+/// A long answer whose second part Discord fails on is kept, and goes on
+/// with that part.
+#[tokio::test]
+async fn a_long_answer_goes_on_with_the_part_discord_failed_on() {
+    let discord: Shared<Discord> = Arc::default();
+    let port = serve(
+        Router::new()
+            .route("/", any(gateway))
+            .route("/api/gateway/bot", get(gateway_bot))
+            .route("/api/channels/{connection}/typing", post(typing))
+            .route("/api/channels/{connection}/messages", post(create))
+            .with_state(discord.clone()),
+    )
+    .await;
+    {
+        let mut fake = discord.lock().unwrap();
+        fake.port = port;
+        fake.fails = Some('b');
+        let asks = message("1300000000000000001", OWNER, DM, "tell me");
+        fake.events.push(asks);
+    }
+    let parts = ["a", "b", "c"].map(|part| part.repeat(1900));
+    let answer = parts.join("\n\n");
+    let answers = move |_: &str| answer.clone();
+    let harness = link_connection_contract::acp::fake::serve(answers, Vec::new()).await;
+    let home = link_test_kit::TempDir::new("discord-parts");
+    std::fs::create_dir(home.join("state")).unwrap();
+    let waiting = home.join("state/waiting.json");
+    let (mut first, _stdin) = bridge_on(&home, port, &harness.endpoint);
+    link_test_kit::wait::eventually_async("one part sent", Duration::from_secs(20), || {
+        let kept = std::fs::read(&waiting).unwrap_or_default();
+        let kept: Value = serde_json::from_slice(&kept).unwrap_or_default();
+        // As it's written and as it ends: no try of it is under way as the
+        // bridge is stopped.
+        kept["messages"][0]["parts_sent"] == 1 && discord.lock().unwrap().failed > 1
+    })
+    .await;
+    first.stop();
+    discord.lock().unwrap().fails = None;
+    let (mut second, _stdin) = bridge_on(&home, port, &harness.endpoint);
+    link_test_kit::wait::eventually_async("the rest", Duration::from_secs(20), || {
+        shown_in(&discord, DM).len() >= 3
+    })
+    .await;
+    second.stop();
+    assert!(shown_in(&discord, DM) == parts);
 }

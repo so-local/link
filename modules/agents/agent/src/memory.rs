@@ -12,8 +12,6 @@
 //! folder ([`Settings::memory_state`]), its HOME.
 //! The embedding model it asks for is served for it outside, at each
 //! start of its tool ([`serve`]), and its sandbox is given the address.
-//! Where the agent may write its instructions, the engine writes them
-//! too, for its notes alone ([`notes_of`]).
 //!
 //! A team with a shared folder may have a memory of its own over it,
 //! once its owner turns it on (`lnk agent team-memory start`,
@@ -33,21 +31,23 @@ use link_format::{
     WithinExt, cmd, prose, sentence,
 };
 use link_harness_contract::harness::layout;
-use link_memory_tool_contract::{FROM_ENV, MODEL_ENV, NOTES_ENV};
+use link_memory_tool_contract::{MODEL_ENV, declared::Progress};
 mod connecting;
 pub(crate) mod defining;
 mod embedding;
 mod engine;
 pub(crate) mod recording;
+mod relaying;
 pub use connecting::{connect, service};
 pub(crate) use defining::read_fingerprint;
 use defining::{Defining, Store, define_tool, own_reads};
-pub use defining::{define, notes_of, store_drivers};
+pub use defining::{define, store_drivers};
 pub use embedding::serve;
 use embedding::{Served, model_placeholder};
 pub use engine::Engine;
 pub(crate) use engine::confined;
 use engine::{Serving, confined_writing};
+use link_agent::constants::{MEANING_MODEL, MEANING_SIZE};
 use recording::{
     Record, Whose, current_generation, generation, records, socket_name, stamps, working,
 };
@@ -99,12 +99,9 @@ pub fn define_team(out: &mut Out, team: &link_agent_spec::Team) -> Result<Option
         state: settings::team_dir(&team.name)
             .join("memory")
             .join(&engine.name),
-        notes: None,
         serving: Serving {
             spec: serde_json::to_string(&spec.tool("memory")).within("writing its memory spec")?,
             sandbox: true,
-            // A team's writes no notes.
-            from: false,
         },
         record: team_record(&team.name),
         shared: true,
@@ -120,10 +117,11 @@ pub fn define_team(out: &mut Out, team: &link_agent_spec::Team) -> Result<Option
 /// Forgets `team`'s memory, its tool too, if it was defined.
 pub fn forget_team(team: &link_agent_spec::Team) {
     if std::fs::remove_file(team_record(&team.name)).is_ok() {
-        let _ = link_core::lnk()
-            .args(["sandbox", "tool", "remove", &team_tool_of(&team.id)])
-            .output();
-        crate::confine::forget_defined_tools();
+        crate::answered::run_noted(
+            link_core::lnk().args(["sandbox", "tool", "remove", &team_tool_of(&team.id)]),
+            "forget the memory tool",
+        );
+        crate::defined::forget_listed();
     }
 }
 
@@ -165,16 +163,11 @@ pub fn start_engine(
         }
     };
     agent.save()?;
-    let mut done = Done::success(sentence!(
+    let done = Done::success(sentence!(
         "Your agent's memory is on: {}, over {}.",
         Product::new(about(&engine)),
         Where::new(agent.files())
     ));
-    // Where what it remembers is, to read or change.
-    if let Some(notes) = notes_of(agent) {
-        done = done.changed("The notes it keeps", Where::new(notes));
-    }
-    reach_note(out, agent);
     offer_meaning(out, agent)?;
     Ok((before.as_deref() != Some(engine.as_str()), done))
 }
@@ -199,10 +192,17 @@ fn offer_meaning(out: &mut Out, agent: &mut Settings) -> Result<(), Report> {
         out.block(words);
         return Ok(());
     }
+    // Another model's size only its library knows.
+    let download = match model == MEANING_MODEL {
+        true => format!("a download of {MEANING_SIZE}"),
+        false => "a download".into(),
+    };
     let install = out.ask(
         Question::confirm(sentence!("Install {} for memory?", &shown), true).why(prose!(
-            "Memory searches by meaning with it, a model on this computer: a download, with the \
-             models module."
+            "Memory searches by meaning with it, a model on this computer: {}, with the \
+             models module. A computer with nothing to run it gets Ollama, whose installer may \
+             ask for your password to set it up as a system service. Ctrl-C skips just this.",
+            Foreign::new(&download)
         )),
     )?;
     agent.meaning_offered = true;
@@ -213,10 +213,11 @@ fn offer_meaning(out: &mut Out, agent: &mut Settings) -> Result<(), Report> {
     }
     link_core::ensure("model", "Searching memory by meaning")?;
     out.hand_over();
-    let installed = link_core::lnk()
-        .args(["model", "install", &model, "--yes"])
-        .status()
-        .within("running lnk model install")?;
+    // Skipping it with Ctrl-C ends the install alone, not this command.
+    let installed = link_secretive::process::run_past_interrupt(
+        link_core::lnk().args(["model", "install", &model, "--yes"]),
+    )
+    .within("running lnk model install")?;
     if !installed.success() {
         out.block(
             Report::warning(sentence!("{} didn't install.", &shown))
@@ -227,19 +228,80 @@ fn offer_meaning(out: &mut Out, agent: &mut Settings) -> Result<(), Report> {
     Ok(())
 }
 
+/// How much of `agent`'s memory can be searched by meaning, as its engine
+/// says, while some can't yet: none once all can, or where it has no memory
+/// set up here or its spec turns meaning off.
+pub(crate) fn reading(agent: &Settings) -> anyhow::Result<Option<Progress>> {
+    let Some(name) = &agent.memory else {
+        return Ok(None);
+    };
+    let state = agent.memory_state(name);
+    if embedder(agent)?.is_none() || !state.is_dir() {
+        return Ok(None);
+    }
+    let Some(engine) = Engine::here(name) else {
+        return Ok(None);
+    };
+    let progress = engine.progress(&Serving::of(agent)?, &state)?;
+    Ok((progress.embedded < progress.passages).then_some(progress))
+}
+
+/// `progress` as a person reads it.
+fn reading_said(progress: &Progress) -> String {
+    let so_far = format!(
+        "{} of {} passages so far",
+        progress.embedded, progress.passages
+    );
+    match progress.seconds_left {
+        Some(left) => format!(
+            "{so_far}, the rest in {}",
+            link_memory_tool_contract::about(Duration::from_secs(left))
+        ),
+        None => so_far,
+    }
+}
+
+/// The agents here whose memory reads with `model` and isn't through, for
+/// `lnk model install`. One that can't be told is said, and the rest are.
+pub(crate) fn readers(model: &str) -> anyhow::Result<link_model_contract::readers::Readers> {
+    let mut readers = link_model_contract::readers::Readers::default();
+    for name in settings::names()? {
+        let read = Settings::load_to_answer(&name).and_then(|agent| {
+            let wanted = embedder(&agent)?;
+            match wanted.is_some_and(|wanted| link_model_contract::readers::is_same(model, &wanted))
+            {
+                true => reading(&agent),
+                false => Ok(None),
+            }
+        });
+        match read {
+            Ok(Some(progress)) => readers.reading.push(link_model_contract::readers::Reader {
+                agent: name,
+                passages: progress.passages,
+                embedded: progress.embedded,
+            }),
+            Ok(None) => {}
+            Err(err) => readers.unread.push(format!("agent {name}: {err:#}")),
+        }
+    }
+    Ok(readers)
+}
+
+/// The embedding model `agent`'s spec has memory search with: none when it
+/// turns meaning off (`none`).
+fn embedder(agent: &Settings) -> anyhow::Result<Option<String>> {
+    let model = agent.spec()?.tool("memory").model.clone();
+    let model = model.unwrap_or_else(|| MEANING_MODEL.into());
+    Ok((model != "none").then_some(model))
+}
+
 /// The embedding model memory searches by meaning with (its spec's
 /// `[tool.memory] model`) and whether a runtime on this machine has it;
 /// none when the agent's spec turns meaning off (`none`).
 fn meaning(agent: &Settings) -> Result<Option<(String, bool)>, Report> {
-    let model = agent
-        .spec()?
-        .tool("memory")
-        .model
-        .clone()
-        .unwrap_or_else(|| "qwen3-embedding".into());
-    if model == "none" {
+    let Some(model) = embedder(agent)? else {
         return Ok(None);
-    }
+    };
     let here = link_core::find_module("model").is_some()
         && crate::model::local_runtimes()
             .ok()
@@ -254,12 +316,68 @@ fn meaning(agent: &Settings) -> Result<Option<(String, bool)>, Report> {
 fn search_said(agent: &Settings) -> Result<String, Report> {
     Ok(match meaning(agent)? {
         None => "by words only: its specification sets [tool.memory] model = \"none\"".into(),
-        Some((model, true)) => format!("by words and by meaning, with {model}"),
-        Some((model, false)) => format!(
-            "by words only: no model runtime on this machine has {model}; run \
-             lnk model install {model} in a terminal and meaning turns on by itself"
-        ),
+        Some((model, true)) => {
+            let both = format!("by words and by meaning, with {model}");
+            match reading(agent) {
+                Ok(Some(progress)) => format!("{both}: {}", reading_said(&progress)),
+                Ok(None) => both,
+                // The rest is still shown: this is where a person looks for
+                // what's wrong.
+                Err(err) => format!("{both}: how far it is isn't known: {err:#}"),
+            }
+        }
+        Some((model, false)) => words_only(&model),
     })
+}
+
+/// What's said where no runtime on this machine has `model`.
+fn words_only(model: &str) -> String {
+    format!(
+        "by words only: no model runtime on this machine has {model}; run \
+         lnk model install {model} in a terminal and meaning turns on at the agent's next message"
+    )
+}
+
+/// `progress` of `agent`'s memory as a person reads it: with none read, its
+/// model may not be here at all, which is said instead.
+pub(crate) fn unread_said(agent: &Settings, progress: &Progress) -> Result<String, Report> {
+    if progress.embedded == 0
+        && let Some((model, false)) = meaning(agent)?
+    {
+        return Ok(words_only(&model));
+    }
+    Ok(reading_said(progress))
+}
+
+/// `lnk agent memory start`, `stop` and `show`. Restarted only once you say
+/// so, which a stop asks first; one in a terminal keeps what it had until
+/// it's started again there, and is told so.
+pub(crate) async fn command(
+    out: &mut Out,
+    agent: &mut Settings,
+    command: link_agent::cli::Command,
+) -> Result<Done, Report> {
+    use crate::{granting, restarting::Change};
+    use link_agent::cli::Command;
+    match command {
+        Command::MemoryStart(args) => {
+            let (changed, done) = start_engine(out, agent, args.engine.as_deref())?;
+            if changed {
+                granting::restart_agent(out, agent, Change::Gave).await?;
+            }
+            Ok(done)
+        }
+        Command::MemoryStop(_) => {
+            let taking = granting::taking(out, agent, "memory")?;
+            let (changed, done) = off(out, agent)?;
+            granting::finish(out, agent, Change::Took, changed, taking).await?;
+            Ok(done)
+        }
+        _ => {
+            let harness = agent.harness().to_string();
+            status(out, agent, &harness)
+        }
+    }
 }
 
 /// `lnk agent memory stop`. Whether it had one, and how it ended.
@@ -271,16 +389,23 @@ pub fn off(out: &mut Out, agent: &mut Settings) -> Result<crate::tools::Changed,
             Done::shown().next(cmd!("lnk agent memory start"), "set one up"),
         ));
     };
-    agent.save()?;
+    agent.losing(|agent| agent.save_held())?;
     let tool = settings::memory_tool_of(&agent.key());
-    let _ = std::fs::remove_file(settings::config_of(&agent.name).join("memory.json"));
+    link_format::aside_unless_missing(
+        AsRef::<std::path::Path>::as_ref(&settings::config_of(&agent.name).join("memory.json")),
+        std::fs::remove_file(settings::config_of(&agent.name).join("memory.json")),
+    );
     if let Ok(owner) = agent.owner() {
-        let _ = std::fs::remove_file(settings::memory_record_of(&owner, &agent.key()));
+        link_format::aside_unless_missing(
+            AsRef::<std::path::Path>::as_ref(&settings::memory_record_of(&owner, &agent.key())),
+            std::fs::remove_file(settings::memory_record_of(&owner, &agent.key())),
+        );
     }
-    let _ = link_core::lnk()
-        .args(["sandbox", "tool", "remove", &tool])
-        .output();
-    crate::confine::forget_defined_tools();
+    crate::answered::run_noted(
+        link_core::lnk().args(["sandbox", "tool", "remove", &tool]),
+        "forget the memory tool",
+    );
+    crate::defined::forget_listed();
     Ok((
         true,
         Done::success(sentence!(
@@ -307,16 +432,10 @@ pub fn status(out: &mut Out, agent: &Settings, harness: &str) -> Result<Done, Re
         ));
     };
     let tool = settings::memory_tool_of(&agent.key());
-    let reach = match agent.proxy_of(harness) {
-        Some(_) => format!(
-            "at ${} in {harness}'s environment (MCP over HTTP, tool {tool})",
-            link_memory_tool_contract::MEMORY_ENV
-        ),
-        None => format!(
-            "not from {harness}: it runs without its proxy (on the network as it is, or no \
-             internet)"
-        ),
-    };
+    let reach = format!(
+        "at ${} in {harness}'s environment (MCP over HTTP, tool {tool})",
+        link_memory_tool_contract::MEMORY_ENV
+    );
     out.block(
         Fields::new()
             .row("Engine", Product::new(about(engine)))
@@ -326,31 +445,6 @@ pub fn status(out: &mut Out, agent: &Settings, harness: &str) -> Result<Done, Re
             .row("Reached", reach),
     );
     Ok(Done::shown())
-}
-
-/// Where the harness reaches its memory, or why it can't.
-fn reach_note(out: &mut Out, agent: &Settings) {
-    let harness = agent.harness();
-    // Reached as it should be, through its proxy: nothing to say
-    // (`lnk agent memory show` says how).
-    if agent.proxy_of(harness).is_none() {
-        out.block(
-            Report::warning(sentence!(
-                "{} runs without its proxy, so it can't reach its memory.",
-                Name::new("harness", harness)
-            ))
-            .why(prose!(
-                "It runs on the network as it is, or with no internet."
-            ))
-            .next(
-                cmd!(
-                    "lnk agent harness-permission list --harness {}",
-                    Name::new("harness", harness)
-                ),
-                "see what it may do",
-            ),
-        );
-    }
 }
 
 /// Engine `name` as people read it.

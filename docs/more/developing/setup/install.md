@@ -5,9 +5,10 @@ build, and switch between them without losing your agents or files.
 
 ## Three Ways
 
-Pick one and keep to it. `lnk` runs its modules (`lnk-agent`,
-`lnk-box`, ...) from its own folder first and then the PATH, so two
-installs on one PATH mix versions.
+Pick one and keep to it. A release's `lnk` runs only the modules
+(`lnk-agent`, `lnk-box`, ...) in its own folder. One built from source
+runs its own folder's first and then the PATH's, so two installs on one
+PATH mix versions.
 
 | Way | `lnk` and its modules live in | Modules come from | Update with |
 |---|---|---|---|
@@ -27,10 +28,13 @@ needs to the first modules.
 Install Rust and Cargo with [rustup](https://rustup.rs), then run the
 bootstrap, `sh core/cli/install.sh --source`, from the repository root.
 It installs only the CLI on your PATH, normally in `~/.cargo/bin`. Add
-modules with the installed CLI, from the same folder.
+modules with the installed CLI, from the same folder. `lnk up` asks which
+parts you want and builds those from your checkout. `lnk up --source .` asks
+nothing and builds every module, one after another, saying which of how many
+it's on.
 
 ```sh
-lnk up --source .
+lnk up
 ```
 
 ### Build Prerequisites
@@ -118,6 +122,25 @@ every `lnk up` that installs from source. It and its modules then always
 come from one build, so neither refuses the other as built from other
 sources.
 
+#### Its Components Come From Its Sources
+
+Its build lists the modules of every component folder the selected
+workspaces' own Cargo configurations name in `LNK_COMPONENTS`, under
+`[env]` in the `.cargo/config.toml` nearest each workspace, as a build
+inside that workspace would. So a workspace of add-on modules that a
+build of `lnk` must list says so once, in its own configuration, and
+`lnk up --source . --source /path/to/addons` gives the rebuilt `lnk`
+its modules.
+
+#### Every Module Matches It
+
+Every module beside `lnk` that was built from source must match it, so
+each one a selected workspace builds is rebuilt with it, installed only
+where its build differs, whatever `--module` names. A module built from
+source that no selected workspace builds is named, and nothing changes:
+add its workspace with `--source`, or remove it with
+`lnk module remove`.
+
 #### Refresh Locations and Failures
 
 A changed module is replaced [where `lnk`'s modules go](#where-modules-go). In a target folder, Cargo
@@ -181,42 +204,11 @@ built from its checkout the same way, and said as it's built.
 
 Your agents, settings and files (`~/.lnk`, `~/Link`) are shared by
 every install. These are shared data folders, not isolated production
-and development environments. [`lnk uninstall`](../../modules/guide.md#uninstall)
-stops services and removes the programs, running `cargo uninstall` for a
-cargo installation. It deletes every part of your data you don't keep,
-so answer yes to each part it asks about to keep it for the next install.
-Start the agents again with the new install, because a running agent's
-service points at the old one's programs.
-
-### Script to Cargo
-
-Remove the script's programs, install with cargo as above, with
-`sh core/cli/install.sh --source` between the first two commands, and
-start your agents again.
-
-```sh
-lnk uninstall
-lnk up --source .
-lnk agent start
-```
-
-### Cargo to the Script
-
-Remove the programs cargo installed, run the script, and start your
-agents again:
-
-```sh
-lnk uninstall
-```
-
-Keep `~/.cargo/bin` on PATH because other Rust tools use it. Then install
-the release:
-
-```sh
-curl -fsSL https://local.link/install.sh | sh
-lnk up
-lnk agent start
-```
+and development environments. [Staging Releases](../../../../scripts/docs/more/developing/staging.md#switch-between-production-staging-and-dev)
+has a block to paste for each build you can go to: a production release,
+a staging release, or your checkout. Each keeps your data and
+starts your agents on the new programs. Keep `~/.cargo/bin` on PATH after
+leaving a dev install, because other Rust tools use it.
 
 ### Check It Worked
 

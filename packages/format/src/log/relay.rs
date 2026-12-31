@@ -143,7 +143,9 @@ fn logged(
     if record.agent.is_none() {
         record.agent = agent.map(str::to_string);
     }
-    let _ = record.write(log);
+    if let Err(why) = record.write(log) {
+        crate::aside_failed("write the line to the log", &why);
+    }
 }
 
 #[cfg(test)]

@@ -39,6 +39,9 @@ pub fn surface() -> history::Surface {
 
 use std::collections::BTreeMap;
 
+/// The registry as the build wrote it.
+pub(crate) const REGISTRY_TEXT: &str = include_str!(concat!(env!("OUT_DIR"), "/registry.json"));
+
 /// Every component the core knows, as its build resolved them from their
 /// `module.toml`: what `lnk --link-registry` prints. Read once a process:
 /// it's every module's commands, a third of a megabyte.
@@ -47,8 +50,7 @@ pub fn registry() -> &'static BTreeMap<String, link_component::Resolved> {
         std::sync::LazyLock::new(|| {
             #[cfg(test)]
             REGISTRY_READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            serde_json::from_str(include_str!(concat!(env!("OUT_DIR"), "/registry.json")))
-                .expect("the build validated the component registry")
+            serde_json::from_str(REGISTRY_TEXT).expect("the build validated the component registry")
         });
     &REGISTRY
 }

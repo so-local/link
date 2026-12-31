@@ -11,7 +11,7 @@ in place of a credential.
 ## Docs
 
 - [Routes](docs/tooling/sandbox/more/contract/routes.md): `link-sandbox-route`: a route, a way out of a sandbox beside the network, which its proxy mounts under `/_link/` and a bridge outside serves
-- [Models and Secrets on the Wire](docs/tooling/sandbox/more/contract/models-and-secrets.md): How a hosted model's key and a service's secret are added to a sandbox's calls outside it, by a route of its proxy's
+- [Models and Secrets](docs/tooling/sandbox/more/contract/models-and-secrets.md): How a hosted model's key and a service's secret are added to a sandbox's calls outside it, by a route of its proxy's
 
 <!-- docs-tree:end -->
 

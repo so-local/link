@@ -9,6 +9,7 @@ pub(crate) fn bare(write: &[&str], read: &[&str]) -> Confinement {
         name: "x".into(),
         write: write.iter().map(PathBuf::from).collect(),
         write_dot_files: Vec::new(),
+        keep: Vec::new(),
         read: read.iter().map(PathBuf::from).collect(),
         read_home: false,
         hide: Vec::new(),
@@ -44,6 +45,7 @@ pub(crate) fn proxied() -> Confinement {
                             start: Vec::new(),
                         },
                         [11434].into(),
+                        Default::default(),
                     )
                     .unwrap(),
                 ],

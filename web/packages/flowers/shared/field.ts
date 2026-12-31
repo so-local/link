@@ -114,12 +114,12 @@ export function groundPath(plants: Plant[], width: number, height: number, setti
   return { d: `${d} L ${width + 16} ${height} L -16 ${height} Z`, horizon };
 }
 
-export function updateInteraction(plants: Plant[], pointer: Pointer, dt: number, width: number, height: number, settings: SceneSettings): void {
+export function updateInteraction(plants: Plant[], pointer: Pointer, dt: number, width: number, height: number, settings: SceneSettings, fieldOffsetY = 0): void {
   const mix = 1 - Math.exp(-dt / (settings.responseTime * (pointer.active ? 1 : constants.returnEase)));
   for (const f of plants) {
     let x = 0, y = 0;
     if (pointer.active) {
-      const dx = f.homeX - pointer.x, dy = f.homeY - pointer.y, distance = Math.hypot(dx, dy);
+      const dx = f.homeX - pointer.x, dy = f.homeY + fieldOffsetY - pointer.y, distance = Math.hypot(dx, dy);
       if (distance < settings.pointerRadius) {
         const falloff = (1 - distance / settings.pointerRadius) ** 2;
         const normal = Math.sqrt(dx * dx + dy * dy + constants.pointerSoftness ** 2);

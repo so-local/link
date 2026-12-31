@@ -28,7 +28,7 @@ fn session() -> SessionEvidence {
                 owner: "owner".into(),
                 id: "agent".into(),
             },
-            thread: "link:main".into(),
+            thread: "chat:mainmainmain".into(),
         },
         events: vec![native(1, 0, 1), native(3, 2, 0), native(4, 2, 1)],
         imported: vec![UpdateRange { start: 1, len: 1 }],

@@ -1,8 +1,7 @@
 //! Link Memory as an MCP server: a JSON-RPC message a line, each way,
 //! answered through a [`Reader`] ([`crate::serve::session`]). Its tools,
-//! each answering from what's indexed, never waiting for indexing, all
-//! read-only but `remember`, offered only where Link names the agent's
-//! notes:
+//! each answering from what's indexed, never waiting for indexing but a
+//! `list` since a time, all read-only:
 //!
 //! - `search`: the documents matching a query's words or its meaning,
 //!   of a kind, under a folder or changed after a time, best first, up
@@ -14,19 +13,16 @@
 //!   path, though it's never indexed.
 //! - `list`: the documents changed most recently, of a kind, under a
 //!   folder or changed after a time; with a time, each new or changed,
-//!   and what was removed after it.
+//!   and what was removed after it, the folder walked first; what of it
+//!   isn't known is said (`unknown`).
 //! - `links`: what a document links to and what links to it, inside
 //!   the folder.
-//! - `remember`: a note added to the agent's notes, one changed or one
-//!   forgotten ([`crate::notes`]), which its prompt holds from its next
-//!   message on.
 
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 
-use crate::notes::Notes;
 use crate::pages::Page;
-use crate::{Filter, Index, Kind, Reader, parse_since, tokens};
+use crate::{Filter, Index, Kind, Reader, parse_time, tokens};
 
 /// The MCP versions it speaks, the newest first.
 const VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -73,60 +69,19 @@ pub fn tokens_max() -> usize {
     bounds().tokens
 }
 
-/// Its call that writes the agent's notes, and nothing else.
-pub const REMEMBER: &str = "remember";
-
 /// How it serves: the most a search or a read gives unless asked for
-/// another, and the agent's notes, when it may write them.
+/// another.
 #[derive(Clone, Debug)]
 pub struct Options {
     pub tokens: usize,
-    pub notes: Option<Notes>,
-    /// Whether the agent's harness is sent messages from others
-    /// (`--from-others`, [`link_memory_tool_contract::FROM_ENV`]): then `remember`
-    /// writes only in a conversation of the owner's ([`owners`]).
-    pub from: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
         Self {
             tokens: tokens_max(),
-            notes: None,
-            from: false,
         }
     }
-}
-
-/// Whether a call made in the conversation `meta` names (its `_meta`'s
-/// `link.local/thread`), answering a message of the standing it names
-/// (`link.local/standing`), may write the agent's notes: only one of the
-/// owner's, answering the owner. Never a teammate's (`agent-<id>`), a
-/// team's (`team-<id>`), a subagent's (`task-<id>`, which can't show its
-/// parent was the owner's) or a stranger's (named as its sender,
-/// `webhook:<name>`), never a firing a member or a stranger set off, such
-/// as a schedule a teammate's message made, and never a call that names
-/// no conversation or no standing: the harness names both, so one that
-/// doesn't isn't taken for the owner's.
-fn owners(meta: Option<&Value>) -> Result<()> {
-    use link_connection_contract::access::{STANDING_META, Standing, THREAD_META};
-    let thread = meta
-        .and_then(|meta| meta.get(THREAD_META))
-        .and_then(Value::as_str)
-        .filter(|thread| !thread.is_empty());
-    let standing = meta
-        .and_then(|meta| meta.get(STANDING_META))
-        .and_then(|standing| serde_json::from_value::<Standing>(standing.clone()).ok());
-    let others = !thread.is_some_and(link_connection_contract::access::is_owners_thread)
-        || standing != Some(Standing::Owner);
-    anyhow::ensure!(
-        !others,
-        "remembering is the owner's alone, and this conversation isn't the owner's (a \
-         teammate's, a team's, a subagent's or a stranger's, one set off by them, or one the \
-         call doesn't name): nothing was noted, and it won't be here; tell the owner instead, \
-         in your answer"
-    );
-    Ok(())
 }
 
 /// The reply to message `line`, from `index`'s own reader: `None` for a
@@ -138,17 +93,40 @@ pub fn answer(index: &Index, line: &str) -> Option<Value> {
 
 /// [`answer`], through `reader`, as `options` say.
 pub fn answer_with(reader: &Reader, options: &Options, line: &str) -> Option<Value> {
-    let tokens = options.tokens;
+    match unopened(options, line) {
+        Unopened::Answered(reply) => reply,
+        Unopened::Call(id, params) => Some(called(reader, options.tokens, id, &params)),
+    }
+}
+
+/// A message before the index is open.
+pub enum Unopened {
+    /// It needs none of the index: its reply, as [`answer`]'s.
+    Answered(Option<Value>),
+    /// A tool's call, which only the index answers: its ID and what it
+    /// asks.
+    Call(Value, Value),
+}
+
+/// Message `line`, answered where no index is needed: every message but a
+/// tool's call.
+pub fn unopened(options: &Options, line: &str) -> Unopened {
     let Ok(message) = serde_json::from_str::<Value>(line) else {
-        return Some(error(Value::Null, -32700, "not JSON".into()));
+        return Unopened::Answered(Some(error(Value::Null, -32700, "not JSON".into())));
     };
     if !message.is_object() {
-        return Some(error(Value::Null, -32600, "not a JSON-RPC message".into()));
+        let why = "not a JSON-RPC message".into();
+        return Unopened::Answered(Some(error(Value::Null, -32600, why)));
     }
-    let method = message.get("method").and_then(Value::as_str)?;
-    let id = message.get("id")?.clone();
+    let (Some(method), Some(id)) = (
+        message.get("method").and_then(Value::as_str),
+        message.get("id").cloned(),
+    ) else {
+        return Unopened::Answered(None);
+    };
     let params = message.get("params").cloned().unwrap_or(Value::Null);
-    Some(match method {
+    Unopened::Answered(Some(match method {
+        "tools/call" => return Unopened::Call(id, params),
         "initialize" => {
             let asked = params.get("protocolVersion").and_then(Value::as_str);
             let version = VERSIONS
@@ -161,65 +139,63 @@ pub fn answer_with(reader: &Reader, options: &Options, line: &str) -> Option<Val
                     "protocolVersion": version,
                     "capabilities": {"tools": {}},
                     "serverInfo": {"name": "link-memory", "version": env!("CARGO_PKG_VERSION")},
-                    "instructions": match options.notes {
-                        None => INSTRUCTIONS.to_string(),
-                        Some(_) => format!("{INSTRUCTIONS} {REMEMBERING}"),
-                    },
                 }),
             )
         }
         "ping" => result(id, json!({})),
-        "tools/list" => match offered(tokens, options.notes.as_ref()) {
+        "tools/list" => match offered(options.tokens) {
             Ok(tools) => result(id, json!({"tools": tools})),
             Err(why) => error(id, -32603, format!("{why:#}")),
         },
-        "tools/call" => {
-            let name = params.get("name").and_then(Value::as_str).unwrap_or("");
-            let arguments = params.get("arguments").cloned().unwrap_or(json!({}));
-            // Its arguments, refused by their declaration before its handler.
-            let checked = || crate::cli::check_call(name, &arguments).map_err(anyhow::Error::from);
-            let outcome = match (name, &options.notes) {
-                (REMEMBER, Some(notes)) => checked().and_then(|()| {
-                    match options.from {
-                        true => owners(params.get("_meta")),
-                        false => Ok(()),
-                    }
-                    .and_then(|()| remember(notes, &arguments, params.get("_meta")))
-                }),
-                // The calls that only read, the index's to answer.
-                _ if link_memory_tool_contract::reads()
-                    .is_ok_and(|reads| reads.iter().any(|r| r == name)) =>
-                {
-                    checked().and_then(|()| call(reader, tokens, name, &arguments))
-                }
-                _ => return Some(error(id, -32602, format!("no tool {name:?}"))),
-            };
-            let outcome = outcome.and_then(|value| {
-                let mut presented = value.clone();
-                if name == "read"
-                    && let Some(presented) = presented.as_object_mut()
-                {
-                    presented.remove("read");
-                }
-                let text = fenced(name, &arguments, &presented.to_string())?;
-                Ok((text, value))
-            });
-            result(
-                id,
-                match outcome {
-                    Ok((text, value)) => json!({
-                        "content": [{"type": "text", "text": text}],
-                        "structuredContent": structured(name, value),
-                    }),
-                    Err(err) => json!({
-                        "content": [{"type": "text", "text": format!("{err:#}")}],
-                        "isError": true,
-                    }),
-                },
-            )
-        }
         other => error(id, -32601, format!("no method {other:?}")),
-    })
+    }))
+}
+
+/// The reply to call `id`, which couldn't be answered, for `why`.
+pub fn failed(id: Value, why: &anyhow::Error) -> Value {
+    result(
+        id,
+        json!({
+            "content": [{"type": "text", "text": format!("{why:#}")}],
+            "isError": true,
+        }),
+    )
+}
+
+/// The reply to call `id`, as `params` ask it.
+fn called(reader: &Reader, tokens: usize, id: Value, params: &Value) -> Value {
+    let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+    let arguments = params.get("arguments").cloned().unwrap_or(json!({}));
+    // Its arguments, refused by their declaration before its handler.
+    let checked = || crate::cli::check_call(name, &arguments).map_err(anyhow::Error::from);
+    // Every call only reads, the index's to answer.
+    if !link_memory_tool_contract::reads().is_ok_and(|reads| reads.iter().any(|r| r == name)) {
+        return error(id, -32602, format!("no tool {name:?}"));
+    }
+    let outcome = checked().and_then(|()| {
+        reader.current();
+        call(reader, tokens, name, &arguments)
+    });
+    let outcome = outcome.and_then(|value| {
+        let mut presented = value.clone();
+        if name == "read"
+            && let Some(presented) = presented.as_object_mut()
+        {
+            presented.remove("read");
+        }
+        let text = fenced(name, &arguments, &presented.to_string())?;
+        Ok((text, value))
+    });
+    match outcome {
+        Ok((text, value)) => result(
+            id,
+            json!({
+                "content": [{"type": "text", "text": text}],
+                "structuredContent": structured(name, value),
+            }),
+        ),
+        Err(err) => failed(id, &err),
+    }
 }
 
 /// Call `name`'s answer as its structured content: without what the
@@ -258,44 +234,10 @@ fn structured(name: &str, mut value: Value) -> Value {
     value
 }
 
-/// What the server says of itself, in its handshake.
-const INSTRUCTIONS: &str = "Search, read and list the files in your memory folder, and your past \
-    conversations, and follow their links. Each result says which it is.";
-
-/// ... and of `remember`, where it has it.
-const REMEMBERING: &str = "Note with 'remember' what you'll want in every conversation: what \
-    your owner tells you to keep in mind, their preferences, facts about them and their work. \
-    When your owner gives a stable fact such as their name or favorite color, call 'remember' \
-    in that turn before claiming it is saved. Conversation history is not a saved memory: \
-    a new chat or another connection will not contain this transcript. Only say a fact was \
-    saved after 'remember' succeeds; if it fails, explain that it was not saved. \
-    Your notes are in your instructions from the next message on; keep them short, and change \
-    or forget one that no longer holds. Never note a secret (a password, a key, a token, a PIN \
-    or a code that opens something): a note that looks like one is refused.";
-
-/// `remember`'s call, made in the conversation `meta` names, which the
-/// note says it was saved in.
-fn remember(notes: &Notes, arguments: &Value, meta: Option<&Value>) -> Result<Value> {
-    let text = |key: &str| match arguments.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(s)) => Ok(Some(s.as_str())),
-        Some(_) => anyhow::bail!("'{key}' is text"),
-    };
-    let note = text("note")?.unwrap_or_default();
-    let thread = meta
-        .and_then(|meta| meta.get(link_connection_contract::access::THREAD_META))
-        .and_then(Value::as_str);
-    Ok(serde_json::to_value(notes.remember_from(
-        note,
-        text("replaces")?,
-        thread,
-    )?)?)
-}
-
 /// `text`, call `name`'s answer, fenced as third-party text where it
 /// holds what was kept (conversations, documents and their names): a
 /// search's from its query, a read's and a document's links from its
-/// path, a listing as the memory's. `remember`'s says only what it did.
+/// path, a listing as the memory's.
 fn fenced(name: &str, arguments: &Value, text: &str) -> Result<String> {
     use link_untrusted::Kind;
     let asked = |key: &str| arguments.get(key).and_then(Value::as_str);
@@ -326,16 +268,23 @@ fn call(index: &Reader, most: usize, name: &str, arguments: &Value) -> Result<Va
             )),
         }
     };
-    let since = match arguments.get("since") {
-        None | Some(Value::Null) => None,
-        Some(Value::Number(n)) => Some(n.as_i64().context("'since' is seconds since 1970")?),
-        Some(Value::String(s)) => Some(parse_since(s)?),
-        Some(_) => anyhow::bail!("'since' is a date ('2026-09-01') or seconds since 1970"),
+    let time = |key: &str| -> Result<Option<i64>> {
+        match arguments.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::Number(n)) => {
+                Ok(Some(n.as_i64().with_context(|| {
+                    format!("'{key}' is seconds since 1970")
+                })?))
+            }
+            Some(Value::String(s)) => Ok(Some(parse_time(s)?)),
+            Some(_) => anyhow::bail!("'{key}' is a date ('2026-09-01') or seconds since 1970"),
+        }
     };
     let filter = Filter {
         kind: text("kind").map(Kind::parse).transpose()?,
         under: text("under").map(str::to_string),
-        since,
+        since: time("since")?,
+        until: time("until")?,
     };
     let budget = number("tokens")?.unwrap_or(most).max(1);
     let page = |kind: &str| text("page").map(|page| Page::parse(page, kind)).transpose();
@@ -355,8 +304,12 @@ fn call(index: &Reader, most: usize, name: &str, arguments: &Value) -> Result<Va
             let mut hits = searched.hits;
             let found = hits.len();
             hits.truncate(limit);
-            // Whole results while they fit, at least one.
-            let mut used = 0;
+            // Whole results while they fit beside what memory has to say, at
+            // least one.
+            let mut used = match &status["notices"] {
+                Value::Null => 0,
+                notices => tokens(&notices.to_string()),
+            };
             let fit = hits
                 .iter()
                 .take_while(|hit| {
@@ -378,6 +331,9 @@ fn call(index: &Reader, most: usize, name: &str, arguments: &Value) -> Result<Va
             }
             if searched.stopped {
                 reply["stopped"] = json!(STOPPED);
+            }
+            if searched.stale_evidence > 0 {
+                reply["stale_evidence"] = json!(searched.stale_evidence);
             }
             // How far embedding has got, or why meaning is off.
             if let Value::Object(status) = status {
@@ -429,6 +385,21 @@ fn call(index: &Reader, most: usize, name: &str, arguments: &Value) -> Result<Va
                 Some(Page::List { changed, path }) => Some((changed, path)),
                 _ => None,
             };
+            // What changed is asked of the folder as it is now: with a time,
+            // it's walked first. The rest of the first page carries on.
+            let since = filter.since.filter(|_| after.is_none());
+            let current = since.is_none() || index.walked_now();
+            // Read before the list, which is at least as current.
+            let indexing = index.indexing();
+            let mut unknown = Vec::new();
+            if !current {
+                unknown.push(NOT_WALKED.to_string());
+            }
+            if let Some(since) = since
+                && let Some(first) = index.first_read()?.filter(|first| *first > since)
+            {
+                unknown.push(first_read_after(first));
+            }
             let mut listing = index.list_after(
                 &filter,
                 after.as_ref().map(|(c, p)| (*c, p.as_str())),
@@ -461,7 +432,14 @@ fn call(index: &Reader, most: usize, name: &str, arguments: &Value) -> Result<Va
                     }
                     .token()
                 });
-            with_next(serde_json::to_value(listing)?, cut, next)
+            let mut reply = with_next(serde_json::to_value(listing)?, cut, next);
+            if let Some(indexing) = indexing {
+                reply["indexing"] = serde_json::to_value(indexing)?;
+            }
+            if !unknown.is_empty() {
+                reply["unknown"] = json!(unknown);
+            }
+            reply
         }
     })
 }
@@ -508,6 +486,22 @@ fn drain<T>(items: &mut Vec<T>, n: usize) -> usize {
     n
 }
 
+/// What a list since a time says when the folder wasn't read again in time
+/// ([`Reader::walked_now`]).
+const NOT_WALKED: &str = "memory hasn't finished reading its folder as it is now, so files added, \
+     changed or removed lately may be missing from this list";
+
+/// What a list since a time says where memory `first` read the folder, in
+/// seconds since 1970, only after it.
+fn first_read_after(first: i64) -> String {
+    let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(first.max(0) as u64);
+    format!(
+        "memory first read this folder at {}: files removed before then aren't known, and one \
+         changed before then may be called new",
+        link_format::time::rfc3339(at)
+    )
+}
+
 /// What a search says past the most it ranks, where no `next` reaches.
 const PAST_SEARCH: &str =
     "more match, past the most a search goes: narrow it with 'under', 'kind' or 'since'";
@@ -519,22 +513,12 @@ const STOPPED: &str = "the search stopped ranking at its deadline: these are the
 /// The calls `actions.toml` declares, as its contract renders them.
 const TEMPLATE: &str = link_memory_tool_contract::TOOLS;
 
-/// The tools, as `tools/list` gives them, from `actions.toml`:
-/// `remember` with `notes`.
-fn offered(tokens: usize, notes: Option<&Notes>) -> Result<Value> {
+/// The tools, as `tools/list` gives them, from `actions.toml`.
+fn offered(tokens: usize) -> Result<Value> {
     use link_actions::tools::{Fill, Fills};
-    // Not the notes' path, which `read` doesn't serve: the notes reach
-    // the model in its instructions.
-    let most = notes
-        .map(|notes| notes.most.to_string())
-        .unwrap_or_default();
     let fills = Fills {
-        values: [
-            ("tokens", Fill::Text(tokens.to_string())),
-            ("most", Fill::Text(most)),
-        ]
-        .into(),
-        conditions: notes.map(|_| "notes").into_iter().collect(),
+        values: [("tokens", Fill::Text(tokens.to_string()))].into(),
+        conditions: Default::default(),
     };
     link_actions::tools::offer(TEMPLATE, &fills)
 }
@@ -569,13 +553,10 @@ mod tests {
         assert!(more.is_empty());
     }
 
-    /// The declared calls as serve offers them: `remember` only with
-    /// notes, saying where they are and how much they hold, each limit
-    /// the one the handler keeps to, and each title naming what its call
-    /// works on.
+    /// `since` as the handler reads it.
     #[test]
     fn since_is_declared_as_the_handler_reads_it() {
-        let tools = offered(6000, None).unwrap();
+        let tools = offered(6000).unwrap();
         let since = &tools[1]["inputSchema"]["properties"]["since"];
         let pattern = regex::Regex::new(since["pattern"].as_str().unwrap()).unwrap();
         for good in [
@@ -585,17 +566,17 @@ mod tests {
             "1788000000",
         ] {
             assert!(pattern.is_match(good), "{good}");
-            crate::reading::parse_since(good).unwrap();
+            crate::reading::parse_time(good).unwrap();
         }
         for bad in ["yesterday", "2026-09", "-5", ""] {
             assert!(!pattern.is_match(bad), "{bad}");
         }
     }
 
+    /// The declared calls as serve offers them, each limit the one the
+    /// handler keeps to, and each title naming what its call works on.
     #[test]
     fn the_declared_tools_are_filled_as_serve_says() {
-        let root = link_test_kit::TempDir::new("memory-declared");
-        let notes = Notes::new(root.path(), &root.path().join("notes/notes.md"), 4096).unwrap();
         let names = |tools: &Value| -> Vec<String> {
             tools
                 .as_array()
@@ -604,11 +585,8 @@ mod tests {
                 .map(|t| t["name"].as_str().unwrap().to_string())
                 .collect()
         };
-        assert_eq!(
-            names(&offered(6000, None).unwrap()),
-            ["links", "list", "read", "search"]
-        );
-        let tools = offered(6000, Some(&notes)).unwrap();
+        let tools = offered(6000).unwrap();
+        assert_eq!(names(&tools), ["links", "list", "read", "search"]);
         let named = |name: &str| {
             tools
                 .as_array()
@@ -618,13 +596,6 @@ mod tests {
                 .cloned()
                 .unwrap()
         };
-        let remember = named("remember");
-        let said = remember["description"].as_str().unwrap();
-        assert!(
-            !said.contains(&notes.path()) && said.contains("4096 bytes"),
-            "{said}"
-        );
-        assert_eq!(remember["annotations"]["destructiveHint"], true);
         let search = named("search");
         let most = |call: &str, argument: &str| {
             named(call)["inputSchema"]["properties"][argument]["maximum"].clone()
@@ -639,5 +610,17 @@ mod tests {
         assert_eq!(most("list", "limit"), json!(bounds().list));
         assert!(bounds().search > 0 && bounds().list >= bounds().search);
         assert_eq!(search["_meta"]["link.local/summary"], json!(["query"]));
+    }
+
+    /// A query is refused past its longest before a word of it is looked
+    /// up: one service answers every agent's.
+    #[test]
+    fn a_query_past_its_longest_is_refused() {
+        let asked = |words: usize| {
+            let query = json!({"query": "word ".repeat(words)});
+            crate::cli::check_call("search", &query)
+        };
+        asked(800).unwrap();
+        asked(1000).unwrap_err();
     }
 }

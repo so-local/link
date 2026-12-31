@@ -1,0 +1,9 @@
+schema = 1
+kind = "recommendations"
+current = 1
+command = "lnk model recommendations spec show"
+about = "Which models Link may recommend: Link's default, narrowed by the owner's filter."
+
+[[files]]
+location = "lnk.model-policy"
+encoding = "toml"

@@ -22,7 +22,7 @@ fn what_stays_is_kept_and_the_rest_replaced() {
     std::fs::write(from.join(".fake/config"), "new").unwrap();
     // A link where a folder comes is replaced, not followed.
     std::os::unix::fs::symlink("/tmp", dir.join("to-link")).unwrap();
-    merge(&from, &dir).unwrap();
+    merge(&from, &Dir::open(&dir).unwrap(), &dir).unwrap();
     assert_eq!(std::fs::read_to_string(root.join("config")).unwrap(), "new");
     assert!(root.join("memory/new").exists() && root.join("bin/fake").exists());
 }
@@ -39,7 +39,7 @@ fn merging_files_never_follows_a_link() {
     std::fs::create_dir_all(&files).unwrap();
     std::fs::create_dir_all(&outside).unwrap();
     std::os::unix::fs::symlink(&outside, files.join("Notes")).unwrap();
-    merge(&from, &files).unwrap();
+    merge(&from, &Dir::open(&files).unwrap(), &files).unwrap();
     assert!(
         std::fs::symlink_metadata(files.join("Notes"))
             .unwrap()

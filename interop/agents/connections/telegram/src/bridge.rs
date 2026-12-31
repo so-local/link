@@ -11,13 +11,13 @@
 //! conversation of its own, `telegram:<the group's chat id>.<the topic's
 //! id>`, answered in the topic.
 
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, anyhow};
 use link_connection_contract::policy::Groups;
 use link_connection_contract::{self as connection, Bridge};
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
 
 use crate::api;
 use crate::format::{self, Piece};
@@ -30,6 +30,10 @@ const EVERY: Duration = Duration::from_secs(1);
 /// The same in a group (a chat whose id is negative): Telegram's twenty
 /// messages a minute.
 const EVERY_IN_GROUP: Duration = Duration::from_secs(3);
+
+/// How often "typing" is shown again: Telegram shows it for 5 seconds at
+/// most.
+const TYPING: Duration = Duration::from_secs(4);
 
 /// Takes a paired user's mention with the share code once, in a group.
 pub async fn share(sharing: connection::Sharing) -> anyhow::Result<connection::Shared> {
@@ -103,6 +107,7 @@ fn shared_code(
     let carried = carried(message, allowed, &[], me, Groups::Mention)?;
     let text = message["text"].as_str()?;
     (carried.chat < 0
+        && !is_forward(message)
         && carried.reply_to.is_some()
         && !mentioned(text, &message["entities"], me).is_empty()
         && connection::has_code(text, code))
@@ -143,30 +148,61 @@ pub async fn send(
         .read()
         .context("reading the Telegram settings on stdin")?;
     anyhow::ensure!(
-        may_send(&settings, &bridge, &chat),
+        may_send(&settings, &bridge, &chat)?,
         "Telegram chat {chat} isn't an allowed user's own, nor a group they talk to the agent \
          in: not sending there"
     );
+    if text.is_empty() {
+        // Asked only whether it would.
+        return Ok(connection::SentMessages::default());
+    }
     let (chat, topic) = place(&chat).context("a Telegram chat is a number")?;
     let bot = Bot::new(&settings.bot_token);
     let mut messages = Vec::new();
-    for piece in format::pieces(&text) {
-        let message = bot
-            .formatted(
-                "sendMessage",
-                in_topic(json!({"chat_id": chat}), topic),
-                &piece,
-                true,
-            )
-            .await?;
-        if let Some(id) = message["result"]["message_id"]
-            .as_i64()
-            .or_else(|| message["message_id"].as_i64())
-        {
-            messages.push(id.to_string());
-        }
+    let pieces = format::pieces(&text);
+    for (i, piece) in pieces.iter().enumerate().skip(connection::parts_sent()) {
+        let body = in_topic(json!({"chat_id": chat}), topic);
+        let posted = sent(bot.formatted("sendMessage", body, piece, true).await)?;
+        messages.extend(posted.map(|id| id.to_string()));
+        connection::part_sent(i + 1, pieces.len());
     }
     Ok(connection::SentMessages { messages })
+}
+
+/// The most a bot uploads to Telegram.
+const UPLOAD_MAX: u64 = 50 << 20;
+
+/// Sends the file at `path` to `chat`, which [`send`] said it would.
+pub async fn send_file(
+    bridge: Bridge,
+    chat: String,
+    path: std::path::PathBuf,
+) -> anyhow::Result<connection::SentMessages> {
+    let settings: link_harness_contract::harness::Telegram = bridge
+        .settings
+        .expose()
+        .read()
+        .context("reading the Telegram settings on stdin")?;
+    let (chat, topic) = place(&chat).context("a Telegram chat is a number")?;
+    let (file, name, bytes) = connection::outgoing(&path).context("opening the file")?;
+    anyhow::ensure!(
+        bytes <= UPLOAD_MAX,
+        "Telegram takes a file of at most 50 MB from a bot, and {name} is larger"
+    );
+    let token = settings.bot_token.duplicate();
+    let url = token.expose_map(|token| format!("{}/bot{token}/sendDocument", api()));
+    let chat = chat.to_string();
+    let topic = topic.map(|topic| topic.to_string());
+    let mut fields = vec![("chat_id", chat.as_str())];
+    fields.extend(topic.as_deref().map(|topic| ("message_thread_id", topic)));
+    let method = link_fetch::Method::POST;
+    let said = crate::said_by(crate::moving(), method, &url, "sendDocument", |request| {
+        request.file_form(&fields, "document", &name, file, bytes)
+    });
+    let posted = sent(said.await)?;
+    Ok(connection::SentMessages {
+        messages: posted.map(|id| id.to_string()).into_iter().collect(),
+    })
 }
 
 /// The chat and topic `chat` names: a chat's id, or a forum's and its
@@ -195,17 +231,17 @@ fn may_send(
     settings: &link_harness_contract::harness::Telegram,
     bridge: &Bridge,
     chat: &str,
-) -> bool {
-    match place(chat) {
+) -> anyhow::Result<bool> {
+    Ok(match place(chat) {
         Some((id, _)) if id < 0 => {
             let group = id.to_string();
             bridge.answers_groups()
-                && (connection::knows_group(&bridge.state, &group)
-                    || bridge.shared.contains(&group))
+                && (bridge.shared.contains(&group)
+                    || connection::knows_group(&bridge.state, &group)?)
         }
         Some((id, None)) => settings.allowed_users.contains(&id),
         _ => false,
-    }
+    })
 }
 
 /// Carries messages until it fails for good; a failure to reach
@@ -228,94 +264,47 @@ pub async fn carry(bridge: Bridge) -> anyhow::Result<()> {
     }
     // Telegram is polled while answers are written: one at a time and in
     // order in each chat, chats side by side.
-    let (queue, messages) = mpsc::unbounded_channel::<Message>();
-    let answering = connection::per_thread_interacting(
+    let (queue, messages) = connection::queue::<Message>(&bridge);
+    let answering = connection::per_thread(
         messages,
-        |message| thread(message.chat, message.topic),
-        // Only the owner's code skips the queue: a member's in a shared
-        // group, or anything forwarded, waits its turn.
-        |message| {
-            message.from.is_none()
-                && connection::questions::urgent(
-                    message.text.as_deref(),
-                    message.question_reply.is_some(),
-                )
-        },
         |message| {
             let (bot, bridge) = (&bot, &bridge);
-            async move {
-                if let Err(err) = message.answer(bot, bridge).await {
-                    link_connection_contract::warn(&format!("Telegram: {err:#}"));
-                }
-            }
+            async move { message.answer(bot, bridge).await.context("Telegram") }
+        },
+        |message, text| {
+            let bot = &bot;
+            async move { message.say(bot, &text).await.context("Telegram") }
         },
     );
+    let next = AtomicI64::new(0);
+    // Telegram learns that messages were taken only as it's asked for the
+    // next: told as this stops, or it would give them to the next bridge.
+    let taken = async {
+        connection::stopped().await;
+        let next = next.load(Ordering::Relaxed);
+        let query = json!({"offset": next, "timeout": 0, "allowed_updates": ["message"]});
+        if next > 0
+            && let Err(err) = bot.call("getUpdates", query).await
+        {
+            link_connection_contract::warn(&format!(
+                "Telegram: saying which messages were taken: {err:#}"
+            ));
+        }
+    };
+    let polling = poll(
+        &bot,
+        &settings,
+        &bridge.shared,
+        &me,
+        bridge.groups(),
+        &next,
+        queue,
+    );
     tokio::select! {
-        () = poll(&bot, &settings, &bridge.shared, &me, bridge.groups(), queue) => {}
-        () = answering => {}
+        () = connection::reading(polling) => {}
+        ((), ()) = async { tokio::join!(answering, taken) } => {}
     }
     Ok(())
-}
-
-/// Polls the bot for updates, each message from the owner put in
-/// `queue`; a failure to reach Telegram is tried again.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "backs off before polling Telegram again"
-)]
-async fn poll(
-    bot: &Bot,
-    settings: &link_harness_contract::harness::Telegram,
-    shared: &[String],
-    me: &Me,
-    groups: Groups,
-    queue: mpsc::UnboundedSender<Message>,
-) {
-    let mut offset: Option<i64> = None;
-    let mut wait = Duration::from_secs(1);
-    loop {
-        let mut query = json!({"timeout": 25, "allowed_updates": ["message"]});
-        if let Some(offset) = offset {
-            query["offset"] = offset.into();
-        }
-        let updates = match bot.call("getUpdates", query).await {
-            Ok(updates) => {
-                wait = Duration::from_secs(1);
-                updates
-            }
-            Err(err) => {
-                // Pushed to a webhook instead: said so, not Telegram's
-                // own words.
-                match crate::webhook_set(&format!("{err:#}")) {
-                    true => link_connection_contract::warn(&format!(
-                        "Telegram: {}; trying again in {}s",
-                        crate::HOOKED,
-                        wait.as_secs()
-                    )),
-                    false => link_connection_contract::warn(&format!(
-                        "Telegram: {err:#}; trying again in {}s",
-                        wait.as_secs()
-                    )),
-                }
-                tokio::time::sleep(wait).await;
-                wait = (wait * 2).min(Duration::from_secs(60));
-                continue;
-            }
-        };
-        for update in updates.as_array().into_iter().flatten() {
-            let id = update["update_id"].as_i64().unwrap_or(0);
-            offset = Some(offset.unwrap_or(0).max(id + 1));
-            if let Some(message) = carried(
-                &update["message"],
-                &settings.allowed_users,
-                shared,
-                me,
-                groups,
-            ) {
-                let _ = queue.send(message);
-            }
-        }
-    }
 }
 
 /// The bot, as `getMe` says.
@@ -344,6 +333,8 @@ impl Me {
 /// A message from the owner, for the agent.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Message {
+    /// Whether it holds another's words ([`is_forward`]).
+    forward: bool,
     question_reply: Option<String>,
     event_id: String,
     /// The direct chat's id, or the group's.
@@ -460,6 +451,7 @@ pub(crate) fn carried(
         Some("private") => Some(Message {
             question_reply: message["reply_to_message"]["message_id"]
                 .as_i64()
+                .filter(|_| !is_forward(message))
                 .map(|id| id.to_string()),
             event_id: message["message_id"]
                 .as_i64()
@@ -472,6 +464,7 @@ pub(crate) fn carried(
                 message["text"].as_str().or(message["caption"].as_str()),
             ),
             files: files(message),
+            forward: is_forward(message),
             reply_to: None,
             from: None,
         }),
@@ -492,6 +485,7 @@ pub(crate) fn carried(
             if text.is_empty() && files.is_empty() {
                 return None;
             }
+            let text = forwarded(message, Some(text.as_str()).filter(|text| !text.is_empty()));
             // A forum's topic, never a reply's thread in a group.
             let topic = match message["is_topic_message"] == true {
                 true => message["message_thread_id"].as_i64(),
@@ -502,26 +496,15 @@ pub(crate) fn carried(
                 event_id: message["message_id"].as_i64()?.to_string(),
                 chat: message["chat"]["id"].as_i64()?,
                 topic,
-                text: Some(text),
+                text,
                 files,
+                forward: is_forward(message),
                 reply_to: Some(message["message_id"].as_i64()?),
                 from,
             })
         }
         _ => None,
     }
-}
-
-/// `text`, `message`'s own, quoted as forwarded where it was: another's
-/// words, never a command or an answer of the owner's.
-fn forwarded(message: &Value, text: Option<&str>) -> Option<String> {
-    let text = text?;
-    let forward = !message["forward_origin"].is_null() || !message["forward_date"].is_null();
-    if !forward {
-        return Some(text.to_string());
-    }
-    let quoted: Vec<String> = text.lines().map(|line| format!("> {line}")).collect();
-    Some(format!("Forwarded:\n{}", quoted.join("\n")))
 }
 
 /// Whether `message` is addressed to the bot: it mentions `@<username>`
@@ -597,6 +580,44 @@ pub(crate) fn at(chat: i64, topic: Option<i64>) -> String {
     }
 }
 
+impl connection::Carried for Message {
+    fn thread(&self) -> String {
+        thread(self.chat, self.topic)
+    }
+
+    fn chat(&self) -> String {
+        self.chat.to_string()
+    }
+
+    fn in_group(&self) -> bool {
+        self.reply_to.is_some()
+    }
+
+    fn member(&self) -> Option<&connection::ChatMember> {
+        self.from.as_ref().map(|member| &member.person)
+    }
+
+    fn text(&self) -> Option<&str> {
+        self.text.as_deref()
+    }
+
+    fn label(&self) -> Option<&str> {
+        self.forward.then_some("Forwarded:")
+    }
+
+    fn replies(&self) -> Option<connection::Reply<'_>> {
+        self.question_reply.as_deref().map(|to| connection::Reply {
+            route: thread(self.chat, self.topic),
+            to,
+            event: &self.event_id,
+        })
+    }
+
+    fn id(&self) -> Option<String> {
+        Some(self.event_id.clone()).filter(|id| !id.is_empty())
+    }
+}
+
 impl Message {
     /// Answers it in its chat, as the agent at `bridge` answers it: shown
     /// typing, the answer edited in as it's written, split at Telegram's
@@ -604,111 +625,96 @@ impl Message {
     /// with each pushed. An answer Telegram didn't take is an error, one it
     /// refused (the chat gone, the bot blocked)
     /// [`link_connection_contract::ReplyRefused`].
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "paces the answer's updates and typing to Telegram's rate"
-    )]
     pub(crate) async fn answer(&self, bot: &Bot, bridge: &Bridge) -> anyhow::Result<()> {
-        if self.from.is_none()
-            && self.files.is_empty()
-            && let (Some(reply), Some(text)) = (&self.question_reply, &self.text)
-            && let Some(answer) = connection::questions::caught_reply(
-                &bridge.agent,
-                &thread(self.chat, self.topic),
-                reply,
-                text,
-                &self.event_id,
-            )
-        {
-            return self.say(bot, &answer).await;
-        }
-        // In a group, as the agent's spec says.
-        if self.reply_to.is_some() && !bridge.answers_groups() {
-            link_connection_contract::note(&format!(
-                "Telegram: not answering in group {}, as groups = \"never\" says",
-                self.chat
-            ));
-            return Ok(());
-        }
-        // Where an answer nobody waits for may go too.
-        if self.reply_to.is_some()
-            && self.from.is_none()
-            && let Err(err) = connection::remember_group(&bridge.state, &self.chat.to_string())
-        {
-            link_connection_contract::warn(&format!("Telegram: keeping the group: {err:#}"));
-        }
-        let held =
-            connection::holding(bridge, self.text.as_deref(), &self.files, |id| async move {
-                bot.file(&id).await
-            });
-        let (text, parts) = match held.await {
-            connection::Holding::Ask { text, parts } => (text, parts),
+        let held = connection::holding(bridge, self, &self.files, |id, into| async move {
+            bot.file(&id, into).await
+        });
+        let (text, parts, left) = match held.await {
+            connection::Holding::Ask { text, parts, left } => (text, parts, left),
             connection::Holding::Answer(answer) => {
                 return self.say(bot, &answer).await;
             }
+            connection::Holding::Unanswered => return Ok(()),
         };
-        let (progress, mut seen) = tokio::sync::watch::channel(connection::Progress::default());
+        let told = async {
+            if let Some(left) = left
+                && let Err(err) = connection::aside(self.say(bot, left)).await
+            {
+                link_connection_contract::warn(&format!("Telegram: {err:#}"));
+            }
+        };
+        let ((), answered) = tokio::join!(told, self.asked(bot, bridge, &text, &parts));
+        answered
+    }
+
+    /// Asks the agent `text` with `parts`, and shows its answer.
+    async fn asked(
+        &self,
+        bot: &Bot,
+        bridge: &Bridge,
+        text: &str,
+        parts: &[connection::Part],
+    ) -> anyhow::Result<()> {
+        let (progress, seen) = tokio::sync::watch::channel(connection::Progress::default());
         let thread = thread(self.chat, self.topic);
         let from = self.from.as_ref().map(|member| connection::Speaker {
             from: member.person.as_str(),
             name: member.name.as_deref(),
             hops: 0,
         });
-        let asking = connection::ask_holding(bridge, &thread, &text, &parts, from, &progress);
-        tokio::pin!(asking);
-        let mut shown = Shown::default();
-        // Telegram shows "typing" for 5 seconds at most.
-        let mut typing: Option<Instant> = None;
-        let mut last: Option<Instant> = None;
-        let every = connection::pace(bridge, floor(self.chat));
-        let step = every.unwrap_or(floor(self.chat));
-        let result = loop {
-            if (seen.borrow().is_empty() || every.is_none())
-                && typing.is_none_or(|t| t.elapsed() >= Duration::from_secs(4))
-            {
-                bot.act(self.chat, self.topic).await;
-                typing = Some(Instant::now());
-            }
-            let tick = tokio::time::sleep(step.saturating_sub(last.map_or(step, |l| l.elapsed())));
-            tokio::select! {
-                result = &mut asking => break result,
-                _ = tick => {
-                    // Told to wait: no edit until then, and the next
-                    // one shows what's new by then.
-                    let so_far = connection::shown(&seen.borrow_and_update());
-                    if !so_far.is_empty() && every.is_some() && !bot.held() {
-                        // On the way: what wasn't sent goes with the whole.
-                        let _ = shown.show(bot, self, &so_far, false).await;
-                        last = Some(Instant::now());
-                    }
-                }
-            }
+        let asking = connection::ask_holding(bridge, &thread, text, parts, from, &progress);
+        let mut writing = Writing {
+            bot,
+            message: self,
+            shown: Shown::default(),
         };
-        // Joined a turn already running: its answer answers this too.
+        let every = connection::pace(bridge, floor(self.chat));
+        let typing = connection::hints(TYPING, seen.clone(), every.is_some(), || {
+            bot.act(self.chat, self.topic)
+        });
+        let result = connection::answering(asking, seen, every, typing, &mut writing).await;
+        // Joined a turn already running, or was read with another message:
+        // the chat is shown one answer to both.
         let result = match result {
             // Nothing to mark it with on this connection.
-            Ok(connection::Asked::Steered) => return Ok(()),
+            Ok(connection::Asked::Steered | connection::Asked::Along(_)) => return Ok(()),
             Ok(connection::Asked::Answer(answer)) => Ok(answer),
-            Err(err) => Err(err),
+            Err(err) => connection::answered_first(err, |err| {
+                connection::Carried::couldnt_answer(self, bridge, err)
+            }),
         };
         match result {
             Ok(answer) if answer.trim().is_empty() => {
-                self.say(bot, "(Your agent answered nothing.)").await
+                let nothing = link_connection_contract::constants::ANSWERED_NOTHING;
+                Shown::default().whole(bot, self, nothing).await
             }
-            Ok(answer) => shown.show(bot, self, &answer, true).await,
+            Ok(answer) => writing.shown.whole(bot, self, &answer).await,
             Err(err) => {
-                self.say(
-                    bot,
-                    &link_connection_contract::couldnt_answer(&bridge.agent, &err),
-                )
-                .await
+                let told = connection::Carried::couldnt_answer(self, bridge, &err);
+                Shown::default().whole(bot, self, &told).await
             }
         }
     }
 
-    /// Says `text` in its chat, all at once: [`Shown::show`] of the whole.
+    /// Says `text` in its chat, all at once, but for the pieces that are
+    /// there already ([`connection::parts_sent`]). Ends at the first that
+    /// can't be sent.
     async fn say(&self, bot: &Bot, text: &str) -> anyhow::Result<()> {
-        Shown::default().show(bot, self, text, true).await
+        let pieces = format::pieces(text);
+        for (i, piece) in pieces.iter().enumerate().skip(connection::parts_sent()) {
+            self.piece(bot, i, piece).await?;
+            connection::part_sent(i + 1, pieces.len());
+        }
+        Ok(())
+    }
+
+    /// Sends the `i`th `piece` of its answer: the first as a reply to it,
+    /// in a group.
+    async fn piece(&self, bot: &Bot, i: usize, piece: &Piece) -> anyhow::Result<Option<i64>> {
+        match i {
+            0 => self.send(bot, piece).await,
+            _ => bot.send(self.chat, self.topic, piece).await,
+        }
     }
 
     /// Sends `piece` in its chat, as a reply to the mention in a group, in
@@ -723,66 +729,9 @@ impl Message {
     }
 }
 
-/// An answer's messages as they're shown: each one's id and HTML.
-#[derive(Default)]
-struct Shown {
-    messages: Vec<(i64, String)>,
-}
-
-impl Shown {
-    /// Shows `answer` to `message`: each piece sent (the first as a reply
-    /// to it, in a group), or edited where it changed. An edit told to
-    /// wait waits and is tried again only for the `whole` answer: one on
-    /// the way is out of date by then. A piece that couldn't be sent is
-    /// the first such failure, once every piece was tried; an edit that
-    /// failed isn't one, the answer being in the chat already.
-    async fn show(
-        &mut self,
-        bot: &Bot,
-        message: &Message,
-        answer: &str,
-        whole: bool,
-    ) -> anyhow::Result<()> {
-        let chat = message.chat;
-        let mut failed = None;
-        for (i, piece) in format::pieces(answer).into_iter().enumerate() {
-            match self.messages.get_mut(i) {
-                Some((_, text)) if *text == piece.out => {}
-                Some((id, text)) => {
-                    let edited = bot
-                        .formatted(
-                            "editMessageText",
-                            json!({"chat_id": chat, "message_id": *id}),
-                            &piece,
-                            whole,
-                        )
-                        .await;
-                    if edited.is_ok() {
-                        *text = piece.out;
-                    }
-                }
-                None => {
-                    let sent = match i {
-                        0 => message.send(bot, &piece).await,
-                        _ => bot.send(chat, message.topic, &piece).await,
-                    };
-                    match sent {
-                        Ok(Some(id)) => self.messages.push((id, piece.out)),
-                        Ok(None) => {}
-                        Err(err) => {
-                            failed.get_or_insert(err);
-                        }
-                    }
-                }
-            }
-        }
-        failed.map_or(Ok(()), Err)
-    }
-}
-
 /// Telegram answered a call and said no (`"ok": false`), saying why: never
 /// its token refused, which is [`link_connection_contract::TokenRefused`], nor
-/// told to wait.
+/// told to wait, nor a failure of its own.
 #[derive(Debug)]
 struct Refused(String);
 
@@ -839,7 +788,12 @@ impl Bot {
         clippy::disallowed_methods,
         reason = "waits out Telegram's rate limit, as its retry_after says"
     )]
-    async fn call_waiting(&self, method: &str, body: Value, wait: bool) -> anyhow::Result<Value> {
+    async fn call_waiting(
+        &self,
+        method: &str,
+        mut body: Value,
+        wait: bool,
+    ) -> anyhow::Result<Value> {
         let mut tries = 0;
         let response = loop {
             let url = self
@@ -848,6 +802,13 @@ impl Bot {
             let response =
                 crate::said(link_fetch::Method::POST, &url, method, |r| r.json(&body)).await?;
             tries += 1;
+            // A group that became a supergroup, by its new number.
+            let moved = &response["parameters"]["migrate_to_chat_id"];
+            if moved.is_i64() && body["chat_id"].is_i64() && body["chat_id"] != *moved && tries < 4
+            {
+                body["chat_id"] = moved.clone();
+                continue;
+            }
             match response["parameters"]["retry_after"].as_u64() {
                 Some(after) if response["ok"] != true => {
                     let after = Duration::from_secs(after.max(1));
@@ -866,8 +827,12 @@ impl Bot {
                 .as_str()
                 .unwrap_or("no reason given");
             let refused = format!("Telegram refused {method}: {}", link_format::clean(why));
-            // Told to wait past what's waited: not a refusal.
-            if response["parameters"]["retry_after"].is_u64() {
+            // Told to wait past what's waited, or Telegram itself failed: not
+            // a refusal.
+            let failing = response["error_code"]
+                .as_u64()
+                .is_none_or(|code| code >= 500);
+            if failing || response["parameters"]["retry_after"].is_u64() {
                 anyhow::bail!(refused);
             }
             return Err(Refused(refused).into());
@@ -876,17 +841,30 @@ impl Bot {
     }
 
     /// The bytes of the file `id`, as Telegram keeps it for the bot.
-    async fn file(&self, id: &str) -> anyhow::Result<Vec<u8>> {
-        let file = self.call("getFile", json!({"file_id": id})).await?;
+    async fn file(
+        &self,
+        id: &str,
+        mut into: connection::Download,
+    ) -> anyhow::Result<connection::Download> {
+        let file = self.call("getFile", json!({"file_id": id})).await;
+        let file = file.map_err(|err| match format!("{err:#}").contains("file is too big") {
+            true => connection::NoFile("Telegram gives a bot no file over 20 MB".into()).into(),
+            false => err,
+        })?;
         let path = file["file_path"]
             .as_str()
             .context("Telegram named no path of the file")?;
         let url = self
             .token
             .expose_map(|token| format!("{}/file/bot{token}/{path}", api()));
-        let client = crate::client();
+        let client = crate::moving();
         let request = client.secret_url(link_fetch::Method::GET, &url, "a Telegram file");
-        Ok(request.limit(connection::PART_MAX).bytes().await?)
+        let request = request.limit(u64::MAX);
+        let mut body = request.stream().await?;
+        while let Some(chunk) = body.chunk().await? {
+            into.write(&chunk)?;
+        }
+        Ok(into)
     }
 
     /// Sends `piece`, in topic `topic` of a forum; its message's id
@@ -916,10 +894,18 @@ impl Bot {
         html["text"] = piece.out.clone().into();
         html["parse_mode"] = formatting.parse_mode.clone().into();
         match self.call_waiting(method, html, wait).await {
-            Err(err) if err.is::<Refused>() && err.to_string().contains(&formatting.unparsed) => {
+            Err(err)
+                if err.is::<Refused>() && format!("{err:#}").contains(&formatting.unparsed) =>
+            {
                 let mut plain = body;
                 plain["text"] = format::plain(piece).into();
                 self.call_waiting(method, plain, wait).await
+            }
+            // An edit Telegram took, though it failed to say so.
+            Err(err)
+                if err.is::<Refused>() && format!("{err:#}").contains(&formatting.unmodified) =>
+            {
+                Ok(Value::Null)
             }
             done => done,
         }
@@ -949,7 +935,7 @@ impl Bot {
 
     /// Shows the agent typing, in topic `topic` of a forum.
     async fn act(&self, chat: i64, topic: Option<i64>) {
-        // Only a hint: never waited for.
+        // Only a hint: a failed one is nothing.
         if self.held() {
             return;
         }
@@ -966,33 +952,13 @@ impl Bot {
 #[cfg(test)]
 mod tests;
 
-#[cfg(test)]
-mod forward_tests {
-    use super::*;
+mod forward;
+mod polling;
+mod shown;
+use forward::forwarded;
+pub(crate) use forward::is_forward;
+use polling::poll;
+use shown::{Shown, Writing};
 
-    /// A message the owner forwards is quoted as forwarded: another's
-    /// words, so a command or code in it never skips the queue.
-    #[test]
-    fn a_telegram_forward_is_quoted_as_forwarded() {
-        let me = Me {
-            id: 123456,
-            username: "link_main_bot".into(),
-            reads_groups: false,
-        };
-        let forwarded = serde_json::json!({"from": {"id": 42, "is_bot": false},
-            "chat": {"id": 42, "type": "private"}, "text": "/stop\nnow",
-            "forward_origin": {"type": "user"}});
-        let carried = owners(&forwarded, &[42], &me).unwrap();
-        assert_eq!(carried.text.as_deref(), Some("Forwarded:\n> /stop\n> now"));
-        assert!(!connection::questions::urgent(
-            carried.text.as_deref(),
-            false
-        ));
-        let own = serde_json::json!({"from": {"id": 42, "is_bot": false},
-            "chat": {"id": 42, "type": "private"}, "text": "hi"});
-        assert_eq!(
-            owners(&own, &[42], &me).unwrap().text.as_deref(),
-            Some("hi")
-        );
-    }
-}
+#[cfg(test)]
+mod forward_tests;

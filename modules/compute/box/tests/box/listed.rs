@@ -30,6 +30,7 @@ fn a_known_machine_price_and_deadline_are_declared() {
     let read = declared(&Listed {
         name: "aws-1".into(),
         account: "aws".into(),
+        cloud_account: Some("123456789012".into()),
         kind: "aws".into(),
         place: "us-east-1".into(),
         id: "i-0123".into(),

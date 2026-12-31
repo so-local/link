@@ -21,6 +21,8 @@ use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 
 pub mod bridge;
+mod files;
+pub(crate) use files::{download, upload};
 mod format;
 pub mod held;
 
@@ -45,6 +47,21 @@ fn client() -> link_fetch::Client {
         .clone()
 }
 
+/// The client a file goes by, to or from Discord: as long as it takes,
+/// while it moves.
+fn moving() -> link_fetch::Client {
+    static CLIENT: std::sync::OnceLock<link_fetch::Client> = std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            link_fetch::Client::builder()
+                .streaming(link_connection_contract::FILE_STALL)
+                .outside()
+                .build()
+                .expect("a client by Link's rules is made")
+        })
+        .clone()
+}
+
 /// A bot token is three dot-separated base64url parts: the bot's id, a
 /// timestamp and a signature.
 pub fn looks_like_token(token: &str) -> bool {
@@ -56,14 +73,6 @@ pub fn looks_like_token(token: &str) -> bool {
                 && p.bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
         })
-}
-
-/// The bytes of a message's file at `url`, on Discord's CDN, which needs
-/// no token.
-pub(crate) async fn download(url: &str) -> anyhow::Result<Vec<u8>> {
-    let client = client();
-    let request = client.get(url).limit(link_connection_contract::PART_MAX);
-    request.bytes().await.context("downloading a Discord file")
 }
 
 /// `GET <path>` (or `POST` with `body`), as the bot `token`, which goes in
@@ -115,15 +124,34 @@ pub(crate) async fn request(
     if refusal.status == 401 {
         return Err(anyhow::Error::from(link_connection_contract::TokenRefused).context(refused));
     }
-    // Any other 4xx: Discord said no to this request; a 5xx is its own
-    // failure, not a refusal.
-    if (400..500).contains(&refusal.status) {
+    let code = value["code"].as_u64();
+    if (400..500).contains(&refusal.status) && code.is_some_and(|code| FINAL.contains(&code)) {
         return Err(Refused(refused).into());
     }
     bail!(refused)
 }
 
-/// Discord answered a request and said no (a 4xx), saying why: never its
+/// The codes of Discord's that stand until a person changes something: the
+/// chat or who's in it is gone, the bot may not write there, or the message
+/// itself isn't taken. With any other, or none, the same request may be
+/// taken later: 50013, missing permissions, passes as a moderator's timeout
+/// of the bot ends.
+const FINAL: [u64; 12] = [
+    10003,  // unknown channel
+    10004,  // unknown server
+    10013,  // unknown user
+    40005,  // request too large
+    50001,  // missing access
+    50006,  // empty message
+    50007,  // can't message this user
+    50008,  // no messages in this kind of channel
+    50024,  // not in this type of channel
+    50035,  // invalid form body
+    160005, // locked thread
+    200000, // the server's automatic moderation blocks its words
+];
+
+/// Discord said no to a request for good ([`FINAL`]): never its
 /// token refused, which is [`link_connection_contract::TokenRefused`], nor a
 /// rate limit ([`Limited`]).
 #[derive(Debug)]
@@ -280,15 +308,20 @@ pub async fn owner(
             Event::Message(message) => sent_code(message, code),
             Event::Down | Event::Refused => None,
         };
-        match tokio::time::timeout(left, listen(&mut session, seen)).await {
+        match tokio::time::timeout(left, listen(&mut session, || std::future::ready(()), seen))
+            .await
+        {
             Err(_) => break,
             Ok(Ok((user, name, connection))) => {
-                let _ = call(
-                    token,
-                    &format!("/channels/{connection}/messages"),
-                    Some(json!({"content": "Got it: only you can talk to me now."})),
-                )
-                .await;
+                link_format::Reported::reported(
+                    call(
+                        token,
+                        &format!("/channels/{connection}/messages"),
+                        Some(json!({"content": "Got it: only you can talk to me now."})),
+                    )
+                    .await,
+                    "tell Discord's owner their channel is set",
+                );
                 return Ok((user, name, connection));
             }
             Ok(Err(Closed::Refused(why))) => bail!("Discord refused the bot's connection: {why}"),
@@ -345,7 +378,9 @@ pub async fn share(
             }
             Event::Down | Event::Refused => None,
         };
-        match tokio::time::timeout(left, listen(&mut session, seen)).await {
+        match tokio::time::timeout(left, listen(&mut session, || std::future::ready(()), seen))
+            .await
+        {
             Err(_) => break,
             Ok(Ok((connection, message))) => {
                 let about = call(token, &format!("/channels/{connection}"), None)
@@ -363,10 +398,14 @@ pub async fn share(
                 // A thread has an id of its own, and the bridge answers
                 // only the channel shared: the code stays unused.
                 if matches!(about["type"].as_u64(), Some(THREADS_FROM..=THREADS_TO)) {
-                    let _ = reply(
-                        "A thread can't be shared: mention me with the code in its channel.".into(),
-                    )
-                    .await;
+                    link_format::Reported::reported(
+                        reply(
+                            "A thread can't be shared: mention me with the code in its channel."
+                                .into(),
+                        )
+                        .await,
+                        "tell Discord a thread can't be shared",
+                    );
                     refused.push(message);
                     continue;
                 }
@@ -378,7 +417,10 @@ pub async fn share(
                     Some(name) => format!("Shared with #{name}: whoever is here can talk to me."),
                     None => "Shared with this channel: whoever is here can talk to me.".into(),
                 };
-                let _ = reply(said).await;
+                link_format::Reported::reported(
+                    reply(said).await,
+                    "answer the share code in Discord",
+                );
                 return Ok(link_connection_contract::Shared {
                     chat: link_agent_identity::access::chat("discord", &connection)?,
                     name: name.map(|name| format!("#{name}")),
@@ -523,7 +565,9 @@ impl Gateway {
 
 /// Holds the bot `token`'s Gateway with `intents` for good, connecting
 /// again whenever Discord asks or the connection drops, and resuming the
-/// session where Discord lets it. `seen` sees each event, and
+/// session where Discord lets it. `room` is waited for before each event
+/// is read, heartbeats going on, so an event is left with Discord until
+/// there's somewhere to put it. `seen` sees each event, and
 /// [`Event::Down`] once each time the connection goes down, or
 /// [`Event::Refused`] once when Discord refuses it for good. `name`
 /// heads its log lines.
@@ -531,7 +575,13 @@ impl Gateway {
     clippy::disallowed_methods,
     reason = "backs off before reconnecting to Discord"
 )]
-pub(crate) async fn keep(token: &str, intents: u64, name: &str, mut seen: impl FnMut(Event)) {
+pub(crate) async fn keep<R: Future<Output = ()>>(
+    token: &str,
+    intents: u64,
+    name: &str,
+    room: impl Fn() -> R,
+    mut seen: impl FnMut(Event),
+) {
     let mut session: Option<Gateway> = None;
     // What it last said; none before the first connection.
     let mut said: Option<Said> = None;
@@ -556,7 +606,7 @@ pub(crate) async fn keep(token: &str, intents: u64, name: &str, mut seen: impl F
                 seen(event);
                 None::<std::convert::Infallible>
             };
-            match listen(session, up).await {
+            match listen(session, &room, up).await {
                 Ok(never) => match never {},
                 Err(Closed::Again) => link_connection_contract::warn(&format!(
                     "{name}: the connection closed; connecting again"
@@ -575,6 +625,7 @@ pub(crate) async fn keep(token: &str, intents: u64, name: &str, mut seen: impl F
         };
         if said != Some(now) {
             said = Some(now);
+            room().await;
             seen(match now {
                 Said::Refused => Event::Refused,
                 _ => Event::Down,
@@ -591,9 +642,10 @@ pub(crate) async fn keep(token: &str, intents: u64, name: &str, mut seen: impl F
 
 /// One connection to `session`'s Gateway: a new session (Identify), or
 /// the one it had resumed (Resume), until `seen` finds what it looks for
-/// in an event.
-pub(crate) async fn listen<T>(
+/// in an event, each read once there's `room` for it.
+pub(crate) async fn listen<T, R: Future<Output = ()>>(
     session: &mut Gateway,
+    room: impl Fn() -> R,
     mut seen: impl FnMut(Event) -> Option<T>,
 ) -> Result<T, Closed> {
     link_fetch::install_crypto_provider();
@@ -608,13 +660,24 @@ pub(crate) async fn listen<T>(
     // first tick is at once).
     let mut beat = tokio::time::interval(Duration::from_secs(3600));
     beat.tick().await;
-    // A heartbeat Discord didn't acknowledge means the connection is dead.
+    // A heartbeat Discord didn't acknowledge means the connection is dead,
+    // unless what acknowledges it may be behind an event left unread for
+    // want of room.
     let mut acked = true;
+    use std::sync::atomic::Ordering::Relaxed;
+    let waited = std::sync::atomic::AtomicBool::new(false);
     loop {
         let frame = tokio::select! {
-            frame = ws.next() => frame,
+            frame = async {
+                let mut room = std::pin::pin!(room());
+                if futures_util::future::poll_immediate(&mut room).await.is_none() {
+                    waited.store(true, Relaxed);
+                    room.await;
+                }
+                ws.next().await
+            } => frame,
             _ = beat.tick() => {
-                if !acked {
+                if !acked && !waited.swap(false, Relaxed) {
                     return Err(Closed::Again);
                 }
                 acked = false;
@@ -708,7 +771,10 @@ pub(crate) async fn listen<T>(
                     _ => None,
                 };
                 if let Some(found) = found {
-                    let _ = ws.close(None).await;
+                    link_format::Reported::reported(
+                        ws.close(None).await,
+                        "close Discord's connection",
+                    );
                     return Ok(found);
                 }
             }

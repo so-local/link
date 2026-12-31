@@ -70,10 +70,15 @@ pub fn exec_in(location: Hidden, home: &Path) -> PathBuf {
 pub fn harness_exec(harness: &str) -> anyhow::Result<PathBuf> {
     // A harness's name, which may be Link's own (`link`), never a path.
     super::check_owner_name(harness, "")?;
+    Ok(harnesses_exec()?.join(harness))
+}
+
+/// Every harness's installed programs on this machine, a folder each:
+/// `exec/harnesses`.
+pub fn harnesses_exec() -> anyhow::Result<PathBuf> {
     Ok(crate::try_installation_dir()?
         .join(&LAYOUT.boundaries.exec)
-        .join(super::owner_folder("harnesses", super::Part::Exec)?)
-        .join(harness))
+        .join(super::owner_folder("harnesses", super::Part::Exec)?))
 }
 
 #[cfg(test)]

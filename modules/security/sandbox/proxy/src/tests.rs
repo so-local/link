@@ -21,11 +21,24 @@ use link_sandbox_route::dial::*;
 use link_sandbox_route::io::*;
 use link_sandbox_route::resolve::*;
 
+mod busy;
 mod dialing;
 mod parsing;
 mod relaying;
 mod rules;
 mod watching;
+
+/// This network's own NAT64 prefixes, as every test here teaches them,
+/// since the last answer is the process's.
+pub(crate) fn taught() {
+    let taught = [
+        "fd64::c000:aa",
+        "fe80::c000:aa",
+        "2a00:99::c000:aa",
+        "fd00:ec2::c000:aa",
+    ];
+    link_sandbox_contract::nat64::remember(&taught.map(|ip| ip.parse().unwrap()));
+}
 
 /// This user.
 fn me() -> u32 {

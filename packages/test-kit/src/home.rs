@@ -152,7 +152,7 @@ mod tests {
     #[test]
     fn a_program_started_with_its_own_home_keeps_it() {
         let home = crate::TempDir::new("home");
-        let output = crate::env::command(std::env::current_exe().unwrap(), &home)
+        let output = crate::env::command(link_secretive::process::program().unwrap(), &home)
             .args(["--exact", "home::tests::prints_its_home", "--nocapture"])
             .env("LNK_TEST_PRINT_HOME", "1")
             .output()

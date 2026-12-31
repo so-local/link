@@ -3,7 +3,7 @@
 //! and their spot requests.
 
 use super::*;
-use link_format::{aside, sentence};
+use link_format::{Report, Value, aside, prose, sentence};
 
 impl Aws {
     /// Deletes the security group and Link's key pairs, unless a Link
@@ -65,6 +65,133 @@ impl Aws {
         Ok(())
     }
 
+    /// Cancels the spot requests of box `id`, and gives the machines they
+    /// have now, which cancelling leaves running. A request that made
+    /// another machine is found by the box's own tag (`lnk-machine`, of
+    /// `tags` or of `instance`, what AWS says `id` is), and any by the
+    /// machine it has, only where Link tagged it. AWS doesn't copy a
+    /// request's tags to a machine it makes, so with neither, one that has
+    /// another machine can't be told: it's said ([`Self::say_untold`]).
+    pub(super) fn end_spot_requests(
+        &self,
+        id: &str,
+        instance: Option<&serde_json::Value>,
+        tags: &BTreeMap<String, String>,
+    ) -> anyhow::Result<Vec<String>> {
+        let own = instance.and_then(|i| i["SpotInstanceRequestId"].as_str());
+        // One that's there and isn't a spot machine has none.
+        if let Some(instance) = instance
+            && own.is_none()
+            && instance["InstanceLifecycle"] != "spot"
+            && !super::state_of(instance)?.ended()
+        {
+            return Ok(Vec::new());
+        }
+        let tagged = |key: &str| {
+            instance
+                .and_then(|i| i["Tags"].as_array())
+                .into_iter()
+                .flatten()
+                .find(|tag| tag["Key"] == key)
+                .and_then(|tag| tag["Value"].as_str())
+        };
+        let mut filters = vec![vec![
+            format!("Name=instance-id,Values={id}"),
+            "Name=tag-key,Values=lnk-box".to_string(),
+        ]];
+        let machine = tags.get("lnk-machine").map(String::as_str);
+        if let Some(machine) = machine.or_else(|| tagged("lnk-machine")) {
+            // AWS reads `*` and `?` in one as any.
+            anyhow::ensure!(
+                !machine.is_empty() && machine.bytes().all(|b| b.is_ascii_alphanumeric()),
+                "{id}'s lnk-machine tag isn't an ID Link gives"
+            );
+            filters.push(vec![
+                format!("Name=tag:lnk-machine,Values={machine}"),
+                "Name=tag-key,Values=lnk-box".to_string(),
+            ]);
+        }
+        let found = || -> anyhow::Result<Vec<serde_json::Value>> {
+            let mut requests = Vec::new();
+            for filter in &filters {
+                let mut args = vec!["ec2", "describe-spot-instance-requests", "--filters"];
+                args.extend(filter.iter().map(String::as_str));
+                let answer = self.cli.json(&args)?;
+                requests.extend(
+                    answer["SpotInstanceRequests"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .cloned(),
+                );
+            }
+            Ok(requests)
+        };
+        let first = found()?;
+        if first.is_empty() && instance.is_none() && filters.len() == 1 {
+            self.say_untold(id)?;
+            return Ok(Vec::new());
+        }
+        let mut open: Vec<String> = first
+            .iter()
+            .filter(|r| {
+                !["cancelled", "closed", "failed"].contains(&r["State"].as_str().unwrap_or(""))
+            })
+            .filter_map(|r| r["SpotInstanceRequestId"].as_str())
+            .chain(own.filter(|_| tagged("lnk-box").is_some()))
+            .map(str::to_string)
+            .collect();
+        open.sort();
+        open.dedup();
+        self.cancel_spot_requests(&open)?;
+        // Asked again: one may have made a machine until it was cancelled.
+        Ok(found()?
+            .iter()
+            .filter_map(|r| r["InstanceId"].as_str())
+            .map(str::to_string)
+            .collect())
+    }
+
+    /// Says which of Link's spot requests still open here may be `id`'s,
+    /// which nothing tells: none is ended, since one may be another box's.
+    fn say_untold(&self, id: &str) -> anyhow::Result<()> {
+        let answer = self.cli.json(&[
+            "ec2",
+            "describe-spot-instance-requests",
+            "--filters",
+            "Name=state,Values=open,active,disabled",
+            "Name=tag-key,Values=lnk-box",
+        ])?;
+        let open: Vec<String> = answer["SpotInstanceRequests"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|r| {
+                let request = r["SpotInstanceRequestId"].as_str()?;
+                Some(match r["InstanceId"].as_str() {
+                    Some(machine) => format!("{request} (now {machine})"),
+                    None => request.to_string(),
+                })
+            })
+            .collect();
+        if open.is_empty() {
+            return Ok(());
+        }
+        aside(
+            Report::warning(sentence!(
+                "A spot request that made {} may still be open, and start machines you pay for.",
+                Value::from(id.to_string())
+            ))
+            .why(prose!(
+                "AWS no longer says which one made it. Link's open requests in {} are {}. One whose machine isn't a box you know may be it, and was left as it is. To list them, run aws ec2 describe-spot-instance-requests --region {} --filters Name=tag-key,Values=lnk-box.",
+                self.region.as_str(),
+                open.join(", "),
+                self.region.as_str()
+            )),
+        );
+        Ok(())
+    }
+
     /// Cancels Link's spot requests here (tagged `lnk-box`) whose box is
     /// gone, or which have none: left open, one would make a box again.
     fn cleanup_spot_requests(&self) -> anyhow::Result<()> {
@@ -88,10 +215,7 @@ impl Aws {
         for (request, instance) in requests {
             let alive = match &instance {
                 None => false,
-                Some(instance) => !matches!(
-                    self.state(instance)?.as_str(),
-                    "gone" | "terminated" | "shutting-down"
-                ),
+                Some(instance) => !self.state(instance)?.ended(),
             };
             if !alive {
                 gone.push(request);

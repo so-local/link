@@ -1,4 +1,4 @@
-//! The choices on the figures of Claude Opus 5.5 ($4 input, $20 output,
+//! The choices on the figures of Claude Opus 5.6 ($4 input, $20 output,
 //! $0.20 cached a million tokens) and Anthropic's two lifetimes: an 8k
 //! prompt of instructions and tools, a thousand tokens an exchange, a
 //! summary of 2k.
@@ -6,12 +6,12 @@
 use super::*;
 
 fn anthropic() -> Vec<Offer> {
-    crate::link().find("claude-opus-5-5").unwrap().cache.clone()
+    crate::link().find("claude-opus-5-6").unwrap().cache.clone()
 }
 
 fn opus() -> Price {
     crate::link()
-        .find("claude-opus-5-5")
+        .find("claude-opus-5-6")
         .unwrap()
         .price
         .unwrap()
@@ -29,6 +29,7 @@ fn chat(exchanges: u64, pauses: &[u64]) -> Conversation {
         written: 1000,
         summary: 2000,
         pauses: minutes(pauses),
+        held: None,
     }
 }
 
@@ -57,6 +58,39 @@ fn the_lifetime_follows_the_pauses() {
     assert_eq!(
         offers[lifetime(&offers, &opus(), &new).unwrap()].lasts,
         "5m"
+    );
+}
+
+/// A conversation whose cache is warm at one lifetime keeps it: asking
+/// for another writes the whole prompt again, since a prefix cached for
+/// five minutes isn't read by a request that asks for an hour. Pauses
+/// that alone would choose an hour, or five minutes, don't pay for that.
+#[test]
+fn a_warm_cache_keeps_its_lifetime_where_changing_it_costs_more() {
+    let offers = anthropic();
+    let lasts = |held: u64, pauses: &[u64]| {
+        let warm = Conversation {
+            held: Some(Duration::from_secs(held * 60)),
+            ..chat(20, pauses)
+        };
+        offers[lifetime(&offers, &opus(), &warm).unwrap()]
+            .lasts
+            .clone()
+    };
+    let mostly_quick = [1, 1, 1, 1, 1, 1, 1, 1, 1, 20];
+    assert_eq!(lasts(5, &mostly_quick), "5m");
+    assert_eq!(lasts(60, &[1, 1, 2, 1, 1]), "1h");
+    // Where pauses past the short lifetime are the rule, an hour pays for
+    // the rewrite even so.
+    assert_eq!(lasts(5, &[20; 10]), "5m");
+    let long = Conversation {
+        held: Some(Duration::from_secs(300)),
+        written: 20_000,
+        ..chat(20, &[20; 10])
+    };
+    assert_eq!(
+        offers[lifetime(&offers, &opus(), &long).unwrap()].lasts,
+        "1h"
     );
 }
 
@@ -90,6 +124,7 @@ fn coming_back_warm_needs_a_longer_conversation() {
 #[test]
 fn without_figures_nothing_is_chosen() {
     let none = Price {
+        thinking: None,
         input: 0.0,
         output: 0.0,
         cached: None,

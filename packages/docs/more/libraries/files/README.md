@@ -2,8 +2,8 @@
 
 > Read State Through Its Owning Boundary
 
-[Files](../../../../files/docs/more/libraries/files/files.md) supplies filesystem
-and location primitives. [Settings](../../../../settings/docs/more/libraries/files/settings.md)
+**[Files](../../../../files/docs/more/libraries/files/files.md) reads and writes
+Local Link's files safely, and says where each one lives.** [Settings](../../../../settings/docs/more/libraries/files/settings.md)
 uses those boundaries to load application settings and control files.
 Choose the owning API instead of assembling a second path or trust reader.
 

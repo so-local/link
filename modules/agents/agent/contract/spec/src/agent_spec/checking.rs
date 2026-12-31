@@ -120,6 +120,12 @@ pub fn check(spec: &Spec) -> anyhow::Result<()> {
                 "[turns] rounds is 1 to {COUNT_MAX}, not {rounds}"
             );
         }
+        if let Some(rounds) = turns.others_rounds {
+            ensure!(
+                (1..=COUNT_MAX).contains(&rounds),
+                "[turns] others_rounds is 1 to {COUNT_MAX}, not {rounds}"
+            );
+        }
         if let Some(calls) = turns.calls {
             ensure!(
                 (1..=COUNT_MAX).contains(&calls),
@@ -171,11 +177,25 @@ pub fn check(spec: &Spec) -> anyhow::Result<()> {
         );
         check_connection(&format!("connection.{name}"), connection)?;
     }
-    if let Some(after) = spec.run.as_ref().and_then(|r| r.idle_after.as_deref())
-        && after != NEVER
-    {
-        let ms = duration_ms(after).within("[run] idle_after")?;
-        ensure!(ms >= 1000, "[run] idle_after is at least 1s, or \"never\"");
+    let run = spec.run.as_ref();
+    let idle_after = run.and_then(|r| r.idle_after.as_deref());
+    for (key, after, or) in [
+        (
+            "idle_after",
+            idle_after.filter(|after| *after != AUTO),
+            "\"auto\" or \"never\"",
+        ),
+        (
+            "rest_after",
+            run.and_then(|r| r.rest_after.as_deref()),
+            "or \"never\"",
+        ),
+    ] {
+        let Some(after) = after.filter(|after| *after != NEVER) else {
+            continue;
+        };
+        let ms = duration_ms(after).within(format!("[run] {key}"))?;
+        ensure!(ms >= 1000, "[run] {key} is at least 1s, {or}");
     }
     if let Some(conversations) = spec
         .storage
@@ -205,11 +225,13 @@ pub fn check(spec: &Spec) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The most bytes of a label.
+const LABEL_MAX: usize = 512;
+
 fn check_instructions(instructions: &Instructions) -> anyhow::Result<()> {
     let sources = [
         ("source", &instructions.source),
         ("base", &instructions.base),
-        ("environment", &instructions.environment),
         ("skills", &instructions.skills),
         ("persona", &instructions.persona),
         ("owner", &instructions.owner),
@@ -222,6 +244,9 @@ fn check_instructions(instructions: &Instructions) -> anyhow::Result<()> {
         let Some(source) = source else { continue };
         let source = Source::parse(source).within(format!("[instructions] {key}"))?;
         match (key, &source) {
+            ("base", Source::Link) => {
+                bail!("[instructions] base is a file of yours or none: Link has none")
+            }
             ("persona" | "owner" | "standing", Source::Link) => {
                 bail!("[instructions] {key} is a file of yours or none: Link has none")
             }
@@ -237,12 +262,25 @@ fn check_instructions(instructions: &Instructions) -> anyhow::Result<()> {
             _ => {}
         }
     }
+    if let Some(notes) = instructions
+        .labels
+        .as_ref()
+        .and_then(|l| l.notes.as_deref())
+    {
+        ensure!(
+            notes.len() <= LABEL_MAX
+                && !notes
+                    .chars()
+                    .any(|c| c.is_control() || matches!(c, '"' | '<' | '>')),
+            "[instructions.labels] notes is one line of at most {LABEL_MAX} bytes, with no \", < or >"
+        );
+    }
     let max = instructions.max.clone().unwrap_or_default();
     for (key, most) in [
         ("base", &max.base),
         ("model", &max.model),
         ("tools", &max.tools),
-        ("environment", &max.environment),
+        ("teams", &max.teams),
         ("repository", &max.repository),
         ("skills", &max.skills),
         ("persona", &max.persona),
@@ -262,6 +300,34 @@ fn check_instructions(instructions: &Instructions) -> anyhow::Result<()> {
 }
 
 fn check_model(model: &Model) -> anyhow::Result<()> {
+    if let Some(service) = model.service.as_deref() {
+        ensure!(
+            !service.is_empty()
+                && service
+                    .bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-'),
+            "[model] service: give a lowercase service name"
+        );
+    }
+    // A maker is named by its key or by the name the table prints, in any case.
+    if let Some(maker) = model.maker.as_deref() {
+        ensure!(
+            !maker.trim().is_empty()
+                && maker.len() <= 64
+                && maker
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || " -._+&".contains(c)),
+            "[model] maker: give a maker's key or name, such as openai or Mistral AI"
+        );
+    }
+    if let (Some(service), Some(maker)) = (model.service.as_deref(), model.maker.as_deref())
+        && matches!(service, "openai" | "anthropic")
+    {
+        ensure!(
+            service.eq_ignore_ascii_case(maker),
+            "[model] maker {maker} is not served directly by {service}"
+        );
+    }
     let providers = [
         &model.anthropic,
         &model.openai,
@@ -289,12 +355,29 @@ fn check_model(model: &Model) -> anyhow::Result<()> {
     // `[model] default` says who serves it; a provider's table names its
     // own model, as that provider knows it.
     if let Some(name) = &model.default {
-        link_model_contract::selection::Route::parse(name)
+        model.default_route(name)
             .map_err(|why| {
                 anyhow::anyhow!(
                     "[model] default: {why}; a spec written before names said this reads as it was meant with schema = 1"
                 )
             })?;
+    }
+    let tables = [
+        ("anthropic", &model.anthropic),
+        ("openai", &model.openai),
+        ("openrouter", &model.openrouter),
+        ("ollama", &model.ollama),
+        ("local", &model.local),
+    ];
+    // A role in a provider's table names one of that provider's models,
+    // never left out unsaid.
+    for (provider, table) in tables {
+        let default = table.as_ref().and_then(|t| t.default.as_deref());
+        if let Some(why) =
+            default.and_then(|name| link_model_contract::roles::misplaced(provider, name))
+        {
+            anyhow::bail!("[model.{provider}] default: {why}");
+        }
     }
     let answers = providers.iter().copied().flatten().map(|p| p.answer);
     for answer in std::iter::once(model.answer).chain(answers).flatten() {
@@ -342,10 +425,11 @@ fn check_model(model: &Model) -> anyhow::Result<()> {
 }
 
 /// Calls that lose a stranger's standing: schedules, subagents and
-/// messages run as this agent, as do commands and language servers that
-/// may run project build scripts. Canonical wrappers retain the same
+/// messages run as this agent, as do commands, Link MCP's, any of which
+/// runs as its owner, and language servers that may run project build
+/// scripts. Canonical wrappers retain the same
 /// boundary as their providers; ordinary file operations remain delegable.
-const ACTING: &[&str] = &["scheduler", "run", "code", "task", "cron"];
+const ACTING: &[&str] = &["scheduler", "run", "code", "task", "cron", "mcp"];
 const ACTING_TOOLS: &[&str] = &[
     "agent__send",
     "file__definition",
@@ -425,6 +509,19 @@ fn check_tool(table: &str, tool: &Tool, name: &str) -> anyhow::Result<()> {
         "[{table}] enabled: only [tool.<name>] of {} takes it",
         [SWITCHED, SCREENS].concat().join(", ")
     );
+    if let Some(notes) = &tool.notes {
+        ensure!(
+            name == "notepad",
+            "[{table}] {}: only [tool.notepad] takes it",
+            NOTEPAD_ONLY[0]
+        );
+        // At most a section's most: the notes are one of the prompt's.
+        let bytes = size(notes).within(format!("[{table}] notes"))?;
+        ensure!(
+            (64..=SECTION_MAX).contains(&bytes),
+            "[{table}] notes is 64 B to 64 KB"
+        );
+    }
     for (key, set) in [("find", tool.find), ("diffs", tool.diffs)] {
         ensure!(
             set.is_none() || name == "file",
@@ -507,6 +604,16 @@ fn check_tool(table: &str, tool: &Tool, name: &str) -> anyhow::Result<()> {
             link_format::clean(program)
         );
     }
+    if let Some(idle) = &tool.idle {
+        ensure!(
+            name == "browser",
+            "[{table}] idle: only [tool.browser] takes it"
+        );
+        ensure!(
+            (10_000..=86_400_000).contains(&millis(idle)),
+            "[{table}] idle is 10s to 1d"
+        );
+    }
     if let Some(output) = &tool.output {
         ensure!(name == "run", "[{table}] output: only [tool.run] takes it");
         let bytes = size(output).within(format!("[{table}] output"))?;
@@ -573,7 +680,6 @@ fn check_tool(table: &str, tool: &Tool, name: &str) -> anyhow::Result<()> {
         tool.max_age.is_some(),
         tool.tokens.is_some(),
         tool.model.is_some(),
-        tool.notes.is_some(),
         tool.dimensions.is_some(),
         tool.memory.is_some(),
         tool.reserve.is_some(),
@@ -600,14 +706,6 @@ fn check_tool(table: &str, tool: &Tool, name: &str) -> anyhow::Result<()> {
                     .all(|b| b.is_ascii_alphanumeric() || b"-_.:/".contains(&b)),
             "[{table}] model {:?} isn't a model's name",
             link_format::clean(model)
-        );
-    }
-    if let Some(notes) = &tool.notes {
-        // At most a section's most: the notes are one of the prompt's.
-        let bytes = size(notes).within(format!("[{table}] notes"))?;
-        ensure!(
-            (64..=SECTION_MAX).contains(&bytes),
-            "[{table}] notes is 64 B to 64 KB"
         );
     }
     // Memory's sizes: each a size, the index's own at least a megabyte.
@@ -685,6 +783,25 @@ fn check_connection(table: &str, connection: &Connection) -> anyhow::Result<()> 
         ensure!(
             (1_000..=ASK_WAIT_MOST_MS).contains(&ms),
             "[{table}] ask_wait is a second at least, and a day at most"
+        );
+    }
+    for (key, most) in [
+        ("ask_per_day", connection.ask_per_day),
+        ("ask_waiting", connection.ask_waiting),
+    ] {
+        if let Some(most) = most {
+            ensure!(
+                table == "connections",
+                "[{table}] {key}: it counts an agent's questions on every connection, so \
+                 it's [connections]'s alone"
+            );
+            ensure!(most >= 1, "[{table}] {key} is 1 or more");
+        }
+    }
+    if let Some(at_once) = connection.at_once {
+        ensure!(
+            at_once >= 2,
+            "[{table}] at_once is 2 or more: one of them is left for you"
         );
     }
     if let Some(after) = connection

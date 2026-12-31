@@ -22,9 +22,13 @@ fn main() -> anyhow::Result<()> {
     let text = std::fs::read_to_string(&file)?;
     let current = link_model_contract::parse(&text)?;
     let models: serde_json::Value = serde_json::from_slice(&std::fs::read(listed)?)?;
-    let (refreshed, refused) = link_model_contract::refresh(&current, &models)?;
+    let (refreshed, refused) =
+        link_model_contract::refresh(&current, &models, &link_model_contract::today())?;
     for refused in refused {
         println!("::warning::{refused}");
+    }
+    for line in link_model_contract::report(&current, &refreshed, &link_model_contract::today()) {
+        println!("{line}");
     }
     let printed = link_model_contract::print(&link_model_contract::head(&text), &refreshed)?;
     std::fs::write(file, printed)?;

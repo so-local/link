@@ -1,4 +1,4 @@
-# Your notes: read from another file, kept smaller, and memory's notes
+# Your notes: read from another file, kept smaller, and Notepad's notes
 # as large as the section; Link's file and sizes beneath them.
 [spec]
 schema = 1
@@ -8,9 +8,9 @@ notes = "instructions/remembered.md"
 [spec.instructions.max]
 notes = "2 KB"
 
-[spec.tool.memory]
+[spec.tool.notepad]
 notes = "2 KB"
 
 [expect]
-values = { "instructions.notes" = "instructions/remembered.md", "instructions.max.notes" = "2 KB", "tool.memory.notes" = "2 KB" }
-from = { "instructions.notes" = "yours", "instructions.max.notes" = "yours", "tool.memory.notes" = "yours" }
+values = { "instructions.notes" = "instructions/remembered.md", "instructions.max.notes" = "2 KB", "tool.notepad.notes" = "2 KB" }
+from = { "instructions.notes" = "yours", "instructions.max.notes" = "yours", "tool.notepad.notes" = "yours" }

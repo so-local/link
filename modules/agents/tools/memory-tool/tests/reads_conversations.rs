@@ -291,10 +291,9 @@ impl link_memory_tool::tree::Tree for Counted {
     }
 }
 
-/// A turn appended to a 5 MB conversation, its copy a file or one memory
-/// makes of a compact one, reads only what it added, and the passage it
-/// joins: never the conversation again. Its word is found, and the first
-/// turn's still is.
+/// Appending to conversations larger than the passage read budget reads
+/// only the added turn and its joined passage. Several compact frames
+/// exercise the cursor. The separate long-history test owns the 5 MB case.
 #[test]
 fn a_turn_appended_reads_only_what_it_added() {
     use link_store_contract::store::compact;
@@ -302,7 +301,8 @@ fn a_turn_appended_reads_only_what_it_added() {
     let root = link_test_kit::TempDir::new("reads_conversations-grown");
     let filler = "The weather was mild and nothing much happened. ".repeat(40) + "\n\n";
     let mut copy = String::from("# telegram:42\n\nThe first word was Aardvark.\n\n");
-    while copy.len() < 5 << 20 {
+    let least = 32 * link_memory_tool::semantic::CHUNK;
+    while copy.len() < least {
         copy.push_str(&filler);
     }
     let logged = root.join("chats/telegram-42/conversation.md");
@@ -316,14 +316,14 @@ fn a_turn_appended_reads_only_what_it_added() {
     std::fs::create_dir_all(&compacted).unwrap();
     let mut frames = compact::named("discord:7");
     let mut frame = String::new();
-    for seq in 1..=2500u64 {
+    for seq in 1..=32u64 {
         let (role, text) = match seq {
             1 => ("user", "The first word was Armadillo.".to_string()),
             _ if seq % 2 == 0 => ("assistant", filler.trim().to_string()),
             _ => ("user", filler.trim().to_string()),
         };
         frame.push_str(&line(seq, role, &text));
-        if frame.len() as u64 >= compact::FRAME_BYTES {
+        if frame.len() >= 8 * link_memory_tool::semantic::CHUNK {
             frames.extend(compact::encode(frame.as_bytes()).unwrap());
             frame.clear();
         }
@@ -347,8 +347,8 @@ fn a_turn_appended_reads_only_what_it_added() {
     };
     let mut index = Index::open_tree(Box::new(counted), None).unwrap();
     assert_eq!(index.refresh().unwrap().indexed, 2);
-    // Both whole, 5 MB each.
-    assert!(whole.load(Ordering::SeqCst) > 9 << 20);
+    // Both initial sources are several times larger than the append budget.
+    assert!(whole.load(Ordering::SeqCst) > 2 * least);
     whole.store(0, Ordering::SeqCst);
 
     // A turn each.
@@ -361,7 +361,7 @@ fn a_turn_appended_reads_only_what_it_added() {
         .unwrap();
     std::fs::write(
         compacted.join(compact::TAIL),
-        line(2501, "user", "The new word is Wombat.") + &line(2502, "assistant", "Noted."),
+        line(33, "user", "The new word is Wombat.") + &line(34, "assistant", "Noted."),
     )
     .unwrap();
     assert_eq!(index.refresh().unwrap().indexed, 2);
@@ -371,12 +371,14 @@ fn a_turn_appended_reads_only_what_it_added() {
     let read = grown.load(Ordering::SeqCst);
     assert!(read <= most, "{read} bytes read, over {most}");
     let found = |word: &str| -> Vec<String> {
-        index
-            .search(word, None, 10)
-            .unwrap()
-            .into_iter()
-            .map(|hit| hit.path)
-            .collect()
+        let searched = index.reader().search_from(word, None, 0, 10).unwrap();
+        assert!(
+            !searched.hits.is_empty(),
+            "missing {word} after append: stopped={}, stale_evidence={}",
+            searched.stopped,
+            searched.stale_evidence
+        );
+        searched.hits.into_iter().map(|hit| hit.path).collect()
     };
     assert_eq!(found("Quokka"), ["chats/telegram-42/conversation.md"]);
     assert_eq!(found("Wombat"), ["chats/discord-7/conversation.md"]);

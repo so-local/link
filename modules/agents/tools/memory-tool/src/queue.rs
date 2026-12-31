@@ -2,9 +2,9 @@
 //! embeds for every index a process serves ([`Embedding`]).
 //!
 //! Every passage not embedded yet waits in the index's `queue`, ordered
-//! by its priority: conversations and notes first, then documents whose
-//! text was extracted, each newest first, a document read lately moved up
-//! beside the newest. Triggers keep it as passages are written and
+//! by its priority: what a search matched or an agent read lately, then
+//! the opening of every conversation and note, then the rest of each, then
+//! documents whose text was extracted, each newest first. Triggers keep it as passages are written and
 //! embedded, so picking a batch reads that many rows of the queue's index
 //! ([`PICK`]), however many wait. One thread takes a batch from each index
 //! in turn, so one agent's large corpus doesn't hold up another's new
@@ -14,6 +14,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use link_format::{Foreign, sentence};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::semantic::{Embedder, Shared, hash, normalized, title_words};
@@ -27,17 +28,71 @@ pub const PICK: &str = "SELECT passage FROM queue INDEXED BY queue_order
 /// says waits: after every other, until the index writes it again.
 pub(crate) const DEFERRED: i64 = 8_000_000_000_000_000_000;
 
-/// The priority a passage of a document read lately takes: beside the
-/// newest conversation's, as of when it was read.
-fn read_lately() -> i64 {
-    -std::time::SystemTime::now()
+/// How far ahead of a document's other passages its first one waits:
+/// past any time a document changed ([`LATEST`]), so what each is about is
+/// known before any is read to its end.
+pub(crate) const OPENING: i64 = 2_000_000_000_000_000_000;
+
+/// The latest a document counts as changed in the queue, in nanoseconds
+/// since 1970: in 2033, so a time set wrong orders like any other.
+pub(crate) const LATEST: i64 = OPENING;
+
+/// What was asked for waits ahead of everything else.
+const ASKED: i64 = -3 * OPENING;
+
+/// Where in `meta` it keeps how long a passage takes to embed, in
+/// microseconds.
+const PACE: &str = "pace";
+
+/// How long the passages still to embed take, at the pace of those
+/// embedded lately; none before any was.
+pub(crate) fn left(db: &Connection, passages: usize) -> Result<Option<Duration>> {
+    let pace: Option<i64> = db
+        .query_row("SELECT value FROM meta WHERE key = ?1", [PACE], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    Ok(
+        pace.map(|each| {
+            Duration::from_micros((each.max(0) as u64).saturating_mul(passages as u64))
+        }),
+    )
+}
+
+/// Keeps how long `embedded` passages took: each batch moves the pace a
+/// quarter of the way, so one slow batch doesn't change it much.
+fn keep_pace(db: &Connection, embedded: usize, took: Duration) -> Result<()> {
+    let each = (took.as_micros() / embedded.max(1) as u128).min(1 << 40) as i64;
+    db.execute(
+        "INSERT INTO meta (key, value) VALUES (?1, ?2)
+         ON CONFLICT (key) DO UPDATE SET value = (3 * value + excluded.value) / 4",
+        params![PACE, each],
+    )?;
+    Ok(())
+}
+
+/// Whether a passage waits to be embedded, past those waiting for the
+/// index to write them again.
+pub(crate) fn waits(db: &Connection) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM queue WHERE priority < ?1)",
+        [DEFERRED],
+        |row| row.get(0),
+    )?)
+}
+
+/// The priority of what's asked for now: before all that waits, and what
+/// was asked for earlier.
+fn asked_now() -> i64 {
+    let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos() as i64)
+        .map_or(0, |d| d.as_nanos() as i64);
+    ASKED - now.min(LATEST)
 }
 
 /// Embeds up to `limit` passages from the front of the queue, each read
-/// from its file, first moving up those of the documents `shared` says
-/// were read lately. How many it took off the front: embedded, or put
+/// from its file, first moving up those `shared` says a search
+/// matched, and those of the documents read lately. How many it took off the front: embedded, or put
 /// back as its file no longer holds what the index says.
 pub fn embed_batch(
     db: &Connection,
@@ -55,7 +110,18 @@ pub fn embed_batch(
                  WHERE passage IN (SELECT id FROM passages WHERE document = ?1)",
             )?;
             for document in read {
-                moved.execute(params![document, read_lately()])?;
+                moved.execute(params![document, asked_now()])?;
+            }
+        }
+        let matched = shared.take_matched();
+        if !matched.is_empty() {
+            let mut moved = db.prepare_cached(
+                "UPDATE queue SET priority = min(priority, ?2) WHERE passage = ?1",
+            )?;
+            // The best match first.
+            let first = asked_now();
+            for (rank, passage) in matched.into_iter().enumerate() {
+                moved.execute(params![passage, first + rank as i64])?;
             }
         }
     }
@@ -88,8 +154,16 @@ pub fn embed_batch(
             continue;
         };
         // Read from its file: one changed since it was indexed waits at the
-        // back until the index writes it again.
-        let bytes = crate::source::range(db, files, document, &path, start as u64, end as u64)?;
+        // back until the index writes it again, as one that can't be read
+        // now does: it holds up no other.
+        let bytes = crate::source::range(db, files, document, &path, start as u64, end as u64)
+            .unwrap_or_else(|err| {
+                // Said as it goes to the back, not each time it's tried.
+                if priority < DEFERRED {
+                    crate::warn(sentence!("{} isn't embedded.", Foreign::new(&path)), &err);
+                }
+                None
+            });
         match bytes.filter(|bytes| hash(bytes) == passage_hash) {
             Some(bytes) => {
                 let text = format!(
@@ -113,6 +187,7 @@ pub fn embed_batch(
         return Ok(put_back.len());
     }
     let texts: Vec<String> = pending.iter().map(|(.., text)| text.clone()).collect();
+    let began = Instant::now();
     let vectors = embedder.embed(&texts)?;
     let tx = db.unchecked_transaction()?;
     for ((id, document, passage_hash, title, _), vector) in pending.iter().zip(vectors) {
@@ -132,6 +207,7 @@ pub fn embed_batch(
             tx.execute("INSERT INTO free_slots (slot) VALUES (?1)", [slot as i64])?;
         }
     }
+    keep_pace(&tx, pending.len(), began.elapsed())?;
     tx.commit()?;
     Ok(pending.len() + put_back.len())
 }
@@ -156,8 +232,6 @@ pub(crate) struct Job {
     pub(crate) embedder: Arc<dyn Embedder>,
     pub(crate) kept: crate::vectors::Kept,
     pub(crate) shared: Arc<Shared>,
-    /// The model's server, kept running while it's embedded with.
-    pub(crate) _served: Option<std::process::Child>,
 }
 
 /// The one embedding thread of a process: the indexes it embeds, taken
@@ -203,7 +277,11 @@ impl Embedding {
     fn run(&self) {
         loop {
             let mut jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
-            jobs.retain(|(job, _)| !job.shared.stopped());
+            // Nor one whose model went: on until then.
+            jobs.retain(|(job, _)| {
+                !job.shared.stopped()
+                    && !matches!(job.shared.state(), crate::semantic::State::Off(_))
+            });
             let mut busy = false;
             for (job, again) in jobs.iter_mut() {
                 if again.is_some_and(|at| Instant::now() < at) {
@@ -222,6 +300,7 @@ impl Embedding {
                         *again = None;
                         busy |= taken > 0;
                     }
+                    Err(err) if job.shared.gone(&err, job.embedder.model()) => {}
                     Err(err) => {
                         job.shared.fail(Some(format!("{err:#}")));
                         *again = Some(Instant::now() + AGAIN);

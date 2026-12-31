@@ -19,6 +19,8 @@ pub(super) fn run(files: &Path, commands: &[&str], sandbox: Vec<String>) -> Run 
         files: files.to_path_buf(),
         path: PATH.into(),
         commands: commands.iter().map(|c| c.to_string()).collect(),
+        sealed: Vec::new(),
+        no_path: false,
         sandbox,
         env: Vec::new(),
         timeout: Duration::from_secs(20),
@@ -420,4 +422,14 @@ fn a_command_ends_with_its_server() {
     );
     let left = link_test_kit::end_under(&files);
     assert!(ended.is_ok(), "outlived its server: {left:?}");
+}
+
+/// What it says to a model keeps to `tool-texts.toml`.
+#[test]
+fn it_says_only_how_its_call_is_used() {
+    let dir = files("said");
+    // Without the folder's path, whose length is the machine's.
+    let mut run = run(&dir, &["sh"], Vec::new());
+    run.no_path = true;
+    link_test_kit::tool_texts::check("run-tool", |line| answer(&run, line));
 }

@@ -3,10 +3,10 @@
 //! watch on the folder, the files bridge's notice, a conversation's
 //! store) and drained by the index's writer, so no call walks the folder.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// What wakes the writer when a change is noted.
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
@@ -33,8 +33,44 @@ pub struct Journal {
 #[derive(Default)]
 struct Noted {
     paths: BTreeSet<String>,
+    /// The paths that couldn't be reached, each tried again when it's due.
+    later: BTreeMap<String, Later>,
+    /// The walk to try again, the last one's listing having failed: it
+    /// finds every path noted before it.
+    walk: Option<Later>,
     /// When a path was last noted.
     last: Option<Instant>,
+}
+
+/// When a path that couldn't be reached, or a walk that failed, is tried
+/// again.
+struct Later {
+    due: Instant,
+    /// How long it waits, twice as long after each try.
+    wait: Duration,
+    /// Taken to be tried, and not heard of since.
+    taken: bool,
+}
+
+impl Later {
+    /// The next try after one that failed, `before` it: after
+    /// [`crate::limits::Limits::reread_secs`] at first, and twice as long
+    /// each time, up to [`crate::limits::Limits::walk_every_secs`].
+    fn after(before: Option<&Later>, now: Instant) -> Later {
+        let limits = crate::limits::limits();
+        let wait = before.map_or(Duration::from_secs(limits.reread_secs), |later| {
+            (later.wait * 2).min(Duration::from_secs(limits.walk_every_secs))
+        });
+        Later {
+            due: now + wait,
+            wait,
+            taken: false,
+        }
+    }
+
+    fn ready(&self, now: Instant) -> bool {
+        !self.taken && self.due <= now
+    }
 }
 
 impl Journal {
@@ -56,12 +92,58 @@ impl Journal {
         self.notes.load(Ordering::SeqCst)
     }
 
-    /// `path` couldn't be reached: noted again, without waking the writer,
-    /// so it's tried at its next turn rather than at once.
-    pub(crate) fn retry(&self, path: &str) {
+    /// `path` couldn't be reached: it's tried again after a while, twice
+    /// as long after each try that fails, up to
+    /// [`crate::limits::Limits::walk_every_secs`], when a walk finds it
+    /// anyway. The writer isn't woken for it. Whether this is news: its
+    /// first try to fail, to be said once.
+    pub(crate) fn retry(&self, path: &str) -> bool {
+        let limits = crate::limits::limits();
+        let most = Duration::from_secs(limits.walk_every_secs);
+        let now = Instant::now();
         let mut noted = self.noted.lock().unwrap_or_else(|e| e.into_inner());
-        noted.paths.insert(path.to_string());
-        noted.last = Some(Instant::now());
+        // One tried and not back since was read.
+        noted
+            .later
+            .retain(|_, later| !later.taken || now < later.due + most);
+        let failing = noted.later.contains_key(path);
+        if noted.later.len() < limits.passed_max || failing {
+            let later = Later::after(noted.later.get(path), now);
+            noted.later.insert(path.to_string(), later);
+        }
+        !failing
+    }
+
+    /// `path` was read: it isn't failing any more.
+    pub(crate) fn reached(&self, path: &str) {
+        let mut noted = self.noted.lock().unwrap_or_else(|e| e.into_inner());
+        noted.later.remove(path);
+    }
+
+    /// Whether `path` couldn't be reached when it was last tried.
+    pub(crate) fn failing(&self, path: &str) -> bool {
+        let noted = self.noted.lock().unwrap_or_else(|e| e.into_inner());
+        noted.later.contains_key(path)
+    }
+
+    /// A walk ended, whether it `listed` the folder or failed: then it's
+    /// tried again after a while, twice as long each time.
+    pub(crate) fn walked(&self, listed: bool) {
+        let mut noted = self.noted.lock().unwrap_or_else(|e| e.into_inner());
+        noted.walk = (!listed).then(|| Later::after(noted.walk.as_ref(), Instant::now()));
+    }
+
+    /// Whether the last walk failed, and is to be tried again.
+    pub(crate) fn unlisted(&self) -> bool {
+        let noted = self.noted.lock().unwrap_or_else(|e| e.into_inner());
+        noted.walk.is_some()
+    }
+
+    /// Whether a walk that failed is due again.
+    fn walk_due(&self) -> bool {
+        let noted = self.noted.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        noted.walk.as_ref().is_some_and(|later| later.ready(now))
     }
 
     /// A walk of the whole folder is asked, soon.
@@ -70,48 +152,69 @@ impl Journal {
         self.wake();
     }
 
-    /// Whether anything waits: a path noted, or a walk asked.
-    pub(crate) fn news(&self) -> bool {
-        self.walk.load(Ordering::SeqCst) || self.waiting() > 0
+    /// Whether a walk of the whole folder is asked, and not taken yet.
+    pub fn walk_asked(&self) -> bool {
+        self.walk.load(Ordering::SeqCst)
     }
 
-    /// Whether a walk was asked, the ask taken.
+    /// Whether anything waits: a path noted, or a walk asked or due again.
+    pub(crate) fn news(&self) -> bool {
+        self.walk.load(Ordering::SeqCst) || self.walk_due() || self.ready()
+    }
+
+    /// Whether a path is to be indexed now: noted, or due again.
+    pub(crate) fn ready(&self) -> bool {
+        let now = Instant::now();
+        let noted = self.noted.lock().unwrap_or_else(|e| e.into_inner());
+        !noted.paths.is_empty() || noted.later.values().any(|later| later.ready(now))
+    }
+
+    /// Whether a walk was asked, the ask taken, or is due again.
     pub(crate) fn take_walk(&self) -> bool {
-        self.walk.swap(false, Ordering::SeqCst)
+        self.walk.swap(false, Ordering::SeqCst) || self.walk_due()
     }
 
     /// Up to `most` paths noted, taken, the first by name.
     pub(crate) fn take(&self, most: usize) -> Vec<String> {
         let mut noted = self.noted.lock().unwrap_or_else(|e| e.into_inner());
-        let taken: Vec<String> = noted.paths.iter().take(most).cloned().collect();
+        let mut taken: Vec<String> = noted.paths.iter().take(most).cloned().collect();
         for path in &taken {
             noted.paths.remove(path);
+        }
+        let now = Instant::now();
+        let due = noted.later.iter_mut().filter(|(_, later)| later.ready(now));
+        let left = most - taken.len();
+        for (path, later) in due.take(left) {
+            later.taken = true;
+            taken.push(path.clone());
         }
         taken
     }
 
     /// Every path noted, forgotten: a walk sees them all.
     pub(crate) fn clear(&self) {
-        self.noted
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .paths
-            .clear();
+        let mut noted = self.noted.lock().unwrap_or_else(|e| e.into_inner());
+        noted.paths.clear();
+        for later in noted.later.values_mut() {
+            later.taken = true;
+        }
     }
 
-    /// How many paths wait to be indexed.
+    /// How many paths wait to be indexed, those to try again too, a walk
+    /// to try again as one.
     pub fn waiting(&self) -> usize {
-        self.noted
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .paths
-            .len()
+        let noted = self.noted.lock().unwrap_or_else(|e| e.into_inner());
+        let later = noted.later.values().filter(|later| !later.taken).count();
+        noted.paths.len() + later + usize::from(noted.walk.is_some())
     }
 
-    /// When a path was last noted, while any waits.
+    /// When a path was last noted, while any waits, or was due again.
     pub(crate) fn last(&self) -> Option<Instant> {
         let noted = self.noted.lock().unwrap_or_else(|e| e.into_inner());
-        noted.last.filter(|_| !noted.paths.is_empty())
+        let now = Instant::now();
+        let due = noted.later.values().filter(|later| later.ready(now));
+        let due = due.map(|later| later.due).min();
+        noted.last.filter(|_| !noted.paths.is_empty()).or(due)
     }
 
     /// Notes whether a watch reaches the whole folder, and why not.
@@ -143,5 +246,61 @@ impl Journal {
         if let Some(waker) = waker {
             waker();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A path that keeps failing waits twice as long each time, up to a
+    /// walk's, and is taken only once it's due.
+    #[test]
+    fn a_path_that_keeps_failing_waits_longer_each_time() {
+        let journal = Journal::default();
+        let limits = crate::limits::limits();
+        let mut waits = Vec::new();
+        for _ in 0..12 {
+            let first = waits.is_empty();
+            assert_eq!(journal.retry("memory/a.md"), first, "said once");
+            assert_eq!(journal.waiting(), 1);
+            assert!(!journal.ready() && journal.take(10).is_empty());
+            let mut noted = journal.noted.lock().unwrap();
+            let later = noted.later.get_mut("memory/a.md").unwrap();
+            waits.push(later.wait.as_secs());
+            // Its time comes.
+            later.due = Instant::now();
+            drop(noted);
+            assert!(journal.ready());
+            assert_eq!(journal.take(10), ["memory/a.md"]);
+            assert_eq!(journal.waiting(), 0);
+        }
+        assert_eq!(waits[..3], [2, 4, 8]);
+        assert_eq!(waits[11], limits.walk_every_secs);
+        // Read, it's forgotten: failing again is news.
+        journal.reached("memory/a.md");
+        assert!(journal.retry("memory/a.md"));
+    }
+
+    /// A walk that fails is tried again only once it's due, later each
+    /// time, and one that lists the folder ends it.
+    #[test]
+    fn a_walk_that_keeps_failing_waits_longer_each_time() {
+        let journal = Journal::default();
+        let mut waits = Vec::new();
+        for _ in 0..12 {
+            journal.walked(false);
+            assert!(journal.unlisted() && !journal.news() && !journal.take_walk());
+            let mut noted = journal.noted.lock().unwrap();
+            let later = noted.walk.as_mut().unwrap();
+            waits.push(later.wait.as_secs());
+            later.due = Instant::now();
+            drop(noted);
+            assert!(journal.news() && journal.take_walk());
+        }
+        assert_eq!(waits[..3], [2, 4, 8]);
+        assert_eq!(waits[11], crate::limits::limits().walk_every_secs);
+        journal.walked(true);
+        assert!(!journal.unlisted() && !journal.news() && journal.waiting() == 0);
     }
 }

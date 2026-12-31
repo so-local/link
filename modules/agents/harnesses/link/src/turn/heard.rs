@@ -5,8 +5,9 @@ use crate::config::Config;
 use crate::event::Media;
 
 impl Harness {
-    /// The words of each of `voices`, a line each (`[voice note] ...`),
-    /// heard by its spec's `[model] transcribe` on `config`'s provider;
+    /// The words of each of `voices` (`> [voice note] ...`), each line
+    /// quoted, since a forwarded note's are another's: never a line of the
+    /// message's own. They're heard by its spec's `[model] transcribe` on `config`'s provider;
     /// and a line for each that couldn't be, saying why.
     pub async fn heard(&self, config: &Config, voices: &[Media]) -> (Vec<String>, Vec<String>) {
         let provider = config.model.provider.as_str();
@@ -25,10 +26,15 @@ impl Harness {
                 continue;
             };
             match crate::model::heard(&self.client, &config.model, transcriber, voice).await {
-                Ok(words) => heard.push(format!("{} {words}", voice.named())),
+                Ok(words) => heard.push(quoted(&format!("{} {words}", voice.named()))),
                 Err(err) => left.push(format!("{} couldn't be heard: {err:#}", voice.named())),
             }
         }
         (heard, left)
     }
+}
+
+fn quoted(words: &str) -> String {
+    let lines: Vec<String> = words.lines().map(|line| format!("> {line}")).collect();
+    lines.join("\n")
 }

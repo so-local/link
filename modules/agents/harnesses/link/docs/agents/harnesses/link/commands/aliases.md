@@ -15,7 +15,7 @@ alias grants no additional capability and has no independent switch.
 <!-- inventory:command-aliases:start -->
 
 - [`/btw` → `/chat:ask`](../../../../../../../agent/actions.toml)
-- [`/clear` → `/chat:create`](../../../../../../../agent/actions.toml)
+- [`/clear` → `/chat:reset`](../../../../../../../agent/actions.toml)
 - [`/compact` → `/chat:compact`](../../../../../../../agent/actions.toml)
 - [`/context` → `/model:context`](../../../../../../../model/actions.toml)
 - [`/cost` → `/model:usage`](../../../../../../../model/actions.toml)
@@ -26,10 +26,11 @@ alias grants no additional capability and has no independent switch.
 - [`/loop` → `/cron:create`](../../../../../../../agent/actions.toml)
 - [`/model` → `/model:set`](../../../../../../../model/actions.toml)
 - [`/models` → `/model:list`](../../../../../../../model/actions.toml)
-- [`/new` → `/chat:create`](../../../../../../../agent/actions.toml)
+- [`/new` → `/chat:reset`](../../../../../../../agent/actions.toml)
 - [`/ps` → `/task:list`](../../../../../../../agent/actions.toml)
 - [`/queue` → `/chat:queue`](../../../../../../../agent/actions.toml)
 - [`/rename` → `/chat:rename`](../../../../../../../agent/actions.toml)
+- [`/reset` → `/chat:reset`](../../../../../../../agent/actions.toml)
 - [`/resume` → `/chat:resume`](../../../../../../../agent/actions.toml)
 - [`/side` → `/chat:ask`](../../../../../../../agent/actions.toml)
 - [`/skills` → `/skill:list`](../../../../../../../agent/actions.toml)
@@ -48,8 +49,8 @@ alias grants no additional capability and has no independent switch.
 
 Use the namespace form in new documentation and automation so the
 subject and action stay visible. Use an alias when it matches a command
-you already know. For example, `/clear` and `/new` both resolve to
-[`/chat:create`](../../../../../../../agent/docs/agents/chat/README.md#manage-history); `/model <name>` resolves to `/model:set <name>`.
+you already know. For example, `/clear`, `/new` and `/reset` all resolve to
+[`/chat:reset`](../../../../../../../agent/docs/agents/chat/README.md#manage-history); `/model <name>` resolves to `/model:set <name>`.
 
 ## Shared execution
 

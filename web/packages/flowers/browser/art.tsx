@@ -3,9 +3,10 @@
 // what a server draws once (HeadArt, a share card's sunflower, and
 // LinkUpPicture, the readymade agent Link Up's picture).
 
-import type { CSSProperties } from "react";
-import { arc, arcPath, headRadius, leafPath, petalPaths, pose, resolveFlower, svgNumber as n, type FlowerSettings, type Plant, type SceneSettings } from "@link-flowers/shared";
+import type { CSSProperties, ReactNode } from "react";
+import { arc, arcPath, cloudPanOffset, createClouds, headRadius, leafPath, petalPaths, pose, resolveFlower, svgNumber as n, type FlowerSettings, type Plant, type SceneSettings } from "@link-flowers/shared";
 import { motionConstants as constants, pictureConstants as picture } from "@link-flowers/shared/settings";
+import { layerStyle } from "./layer-style";
 
 export interface SceneArtProps {
   id: string;
@@ -17,16 +18,24 @@ export interface SceneArtProps {
   height: number;
   single: boolean;
   headOnly: boolean;
-  /** The ground's and the plants' style: FlowerScene hides a field's until it has measured its size, then fades them in. */
-  fieldStyle?: CSSProperties;
+  panOffset?: number;
+  panUp?: number;
+  showClouds?: boolean;
+  showFlowers?: boolean;
+  stars?: ReactNode;
+}
+
+/** WebKit animates a CSS transform, but snaps a changed SVG transform attribute. */
+function panStyle(y: number, layer: CSSProperties = {}): CSSProperties {
+  const pan = "transform var(--flowers-pan-time) ease-in-out";
+  return { ...layer, transform: `translateY(${n(y)}px)`, transition: layer.transition ? `${pan}, ${layer.transition}` : pan };
 }
 
 /**
- * The scene's definitions, its sky and ground for a field, and each plant
- * at rest: a list of plain SVG elements, no fragment or component among
- * them, since a share card's renderer takes nothing else inside an <svg>.
+ * Vector structure for a scene, with the browser's optional star layer.
+ * Standalone server artwork below remains plain SVG for share renderers.
  */
-export function SceneArt({ id, flower, settings, plants, ground, width, height, single, headOnly, fieldStyle }: SceneArtProps) {
+export function SceneArt({ id, flower, settings, plants, ground, width, height, single, headOnly, panOffset = 0, panUp = 0, showClouds = true, showFlowers = true, stars }: SceneArtProps) {
   const size = { width, height };
   const petals = petalPaths(flower);
   const radius = headRadius(flower);
@@ -38,20 +47,27 @@ export function SceneArt({ id, flower, settings, plants, ground, width, height, 
         <circle r={flower.petals.centerRadius} fill={flower.center.color} stroke={flower.center.outlineColor} strokeWidth={flower.center.outlineWidth} />
       </g>
       {[0, 1].map(side => <path key={side} id={`${id}-leaf-${side}`} d={leafPath(flower, side)} fill={flower.leaves.color} />)}
-      <linearGradient id={`${id}-sky`} x2="0" y2="1"><stop stopColor={constants.skyTop} /><stop offset="1" stopColor={constants.skyBottom} /></linearGradient>
-      <radialGradient id={`${id}-cloud`}><stop stopColor="white" stopOpacity=".93" /><stop offset="1" stopColor="white" stopOpacity="0" /></radialGradient>
+      <linearGradient id={`${id}-sky`} x2="0" y2="1"><stop stopColor={`var(--flowers-sky-top, ${constants.skyTop})`} /><stop offset="1" stopColor={`var(--flowers-sky-bottom, ${constants.skyBottom})`} /></linearGradient>
       <linearGradient id={`${id}-ground`} gradientUnits="userSpaceOnUse" x1="0" x2="0" y1={n(ground.horizon)} y2={size.height}>
-        <stop stopColor={constants.groundTop} /><stop offset=".48" stopColor={constants.groundMiddle} /><stop offset="1" stopColor={flower.stem.color} />
+        <stop stopColor={`var(--flowers-ground-top, ${constants.groundTop})`} /><stop offset=".48" stopColor={`var(--flowers-ground-middle, ${constants.groundMiddle})`} /><stop offset="1" stopColor={`var(--flowers-ground-bottom, ${flower.stem.color})`} />
       </linearGradient>
     </defs>,
-    !single && <g key="sky" data-sky="">
-        <rect x={-overscan} y={-overscan} width={size.width + overscan * 2} height={size.height + overscan * 2} fill={`url(#${id}-sky)`} />
-        <ellipse cx={size.width * .25} cy={size.height * .35} rx={size.width * .49} ry={size.height * .6} fill={`url(#${id}-cloud)`} />
-        <ellipse cx={size.width * .8} cy={size.height * .6} rx={size.width * .52} ry={size.height * .65} fill={`url(#${id}-cloud)`} />
-      </g>,
-    !single && <path key="ground" data-ground="" d={ground.d} fill={`url(#${id}-ground)`} style={fieldStyle} />,
+    !single && <rect key="sky" x={-overscan} y={-overscan} width={size.width + overscan * 2} height={size.height + overscan * 2} fill={`url(#${id}-sky)`} />,
+    stars,
+    !single && <g key="cloud-camera" data-cloud-layer="" style={layerStyle(showClouds)}>
+      <g data-sky="">{createClouds(width, height, ground.horizon, settings.skyStrength).map((cloud, i) => <g key={i} data-cloud-camera="" style={panStyle(cloudPanOffset(cloud, panUp))}>
+        <g data-cloud="" data-cloud-x={cloud.x} data-cloud-y={cloud.y} data-cloud-sky-y={cloud.skyY} data-cloud-scale={cloud.scale} data-cloud-speed={cloud.speed} data-cloud-phase={cloud.phase} data-cloud-padding={cloud.padding} transform={`translate(${n(cloud.x)} ${n(cloud.y)}) scale(${n(cloud.scale)})`} opacity="var(--flowers-cloud-opacity, .93)">
+        <g data-cloud-shape="">
+        <path d="M-152 22C-174 18-172-10-150-15C-145-42-109-52-88-33C-70-74-12-77 9-43C37-60 82-40 87-14C113-29 149-13 151 9C180 18 166 43 142 43H-132C-151 43-162 34-152 22Z" fill="var(--flowers-cloud, white)" />
+        <path d="M-153 24C-95 8-61 44-7 25S78 9 115 29C132 35 148 31 166 24C163 36 153 43 142 43H-132C-143 43-154 37-153 24Z" fill="var(--flowers-cloud-shade, #dce8e1)" />
+        </g>
+        </g>
+      </g>)}</g>
+    </g>,
     single && !flower.canvas.transparent && <rect key="canvas" x="-10000" y="-10000" width="20000" height="20000" fill={flower.canvas.background} />,
-    <g key="plants" data-plants="" style={fieldStyle}>{plants.map((f, i) => {
+    <g key="field" data-field={single ? undefined : ""} style={single ? undefined : panStyle(panOffset, layerStyle(showFlowers))}>
+    {!single && <path data-ground="" d={ground.d} fill={`url(#${id}-ground)`} />}
+    <g data-plants="" style={single ? undefined : { filter: "var(--flowers-plant-filter, none)" }}>{plants.map((f, i) => {
       const at = pose(f, 0, settings), ratio = f.headSize / (radius * 2);
       return <g key={i} data-plant="" transform={headOnly ? undefined : `translate(${n(f.x)} ${n(f.y)}) scale(${n(f.scale)})`}>
         <path data-stem="" d={arcPath(at.length, at.bend)} fill="none" stroke={flower.stem.color} strokeWidth={f.thickness} strokeLinecap="round" display={headOnly || !flower.stem.enabled ? "none" : undefined} />
@@ -63,7 +79,7 @@ export function SceneArt({ id, flower, settings, plants, ground, width, height, 
           <use href={`#${id}-head`} transform={`scale(${n(ratio)})`} />
         </g>
       </g>;
-    })}</g>,
+    })}</g></g>,
   ];
 }
 

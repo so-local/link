@@ -91,7 +91,7 @@ impl Ledger {
     /// No history is copied or renamed. Other ingress mappings are refused.
     pub fn session(&self, peer: &Binding, thread: &str) -> anyhow::Result<Session> {
         self.peer(peer)?;
-        crate::connection::check_link_thread(thread)?;
+        crate::connection::check_chat(thread)?;
         self.change(|state| {
             if let Some(session) = state.sessions.iter().find(|s| s.thread == thread) {
                 return Ok(session.clone());
@@ -225,7 +225,10 @@ impl Ledger {
             dir.sync_all()
         })();
         if written.is_err() {
-            let _ = dir.remove_file(OsStr::new(&aside));
+            link_format::aside_unless_missing(
+                std::path::Path::new(&aside),
+                dir.remove_file(OsStr::new(&aside)),
+            );
         }
         written?;
         Ok(result)

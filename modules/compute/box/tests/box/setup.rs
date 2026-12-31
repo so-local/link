@@ -70,7 +70,7 @@ esac"#,
         script(
             &bin.join("lnk-login"),
             r#"case "$*" in
-  "--link-answer lnk.account") cat > /dev/null; echo '{"protocol": 1, "answer": {"username": "me", "relay": "https://relay.example", "owner": "github-7"}}' ;;
+  "--link-answer lnk.account") cat > /dev/null; echo '{"protocol": 1, "answer": {"kind": "logged-in", "owner": "github-7", "service": "https://accounts.example"}}' ;;
   *) echo "lnk-login: no $*" >&2; exit 1 ;;
 esac"#,
         );
@@ -260,13 +260,28 @@ fn files_are_copied_to_a_box_with_their_names_and_permissions() {
             .contains("version = 2")
     );
 
-    // A folder, two files of one name, or a missing file: refused, and
-    // nothing copied.
+    // A folder goes whole, under its own name; a link in it stays behind
+    // and is named.
+    std::fs::create_dir_all(world.dir.join("app/src/deep")).unwrap();
+    std::fs::create_dir_all(world.dir.join("app/empty")).unwrap();
+    world.write("app/src/deep/main.rs", "fn main() {}\n");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(world.dir.join("deps.toml"), world.dir.join("app/link")).unwrap();
+    let copied = world.ok(&["box", "copy", "web-1", "app", "setup"]);
+    assert_eq!(
+        std::fs::read_to_string(there.join("setup/app/src/deep/main.rs")).unwrap(),
+        "fn main() {}\n"
+    );
+    assert!(there.join("setup/app/empty").is_dir());
+    assert!(!there.join("setup/app/link").exists());
+    #[cfg(unix)]
+    assert!(copied.contains("Left out app/link"), "{copied}");
+
+    // Two files of one name, or a missing file: refused, and nothing
+    // copied.
     std::fs::create_dir_all(world.dir.join("folder/sub")).unwrap();
     world.write("folder/deps.toml", "other\n");
     let before = world.read("ssh.log").lines().count();
-    let folder = world.fails(&["box", "copy", "web-1", "folder", "setup"]);
-    assert!(folder.contains("It isn't a file"), "{folder}");
     let twice = world.fails(&[
         "box",
         "copy",

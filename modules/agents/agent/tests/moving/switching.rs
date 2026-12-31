@@ -115,6 +115,9 @@ esac
 /// `lnk agent start` works again at once.
 #[test]
 fn a_start_that_fails_on_the_box_says_why_and_leaves_the_agent_whole_here() {
+    if !link_test_kit::gate::sandbox_with_landlock() {
+        return;
+    }
     let world = World::new("box-start-fails");
     crate::common::write_adapter(&world.bin.join("lnk-refuses"), BOX_REFUSES).unwrap();
     crate::common::write_agent(
@@ -165,6 +168,86 @@ fn a_start_that_fails_on_the_box_says_why_and_leaves_the_agent_whole_here() {
     );
 }
 
+/// A harness that loads a library no machine has, and says if it was
+/// installed all the same.
+#[cfg(target_os = "linux")]
+const NEEDS_A_LIBRARY: &str = r#"#!/bin/sh
+case "$1" in
+  needs) echo '{"libraries": [{"name": "liblnk-nowhere.so.1", "packages": {"apt": "liblnk-nowhere1", "dnf": "liblnk-nowhere", "zypper": "liblnk-nowhere1"}, "why": "its Node loads it"}]}' ;;
+  install) case "$HOME" in */there/*) echo "installed anyway" >&2; exit 1 ;; esac ;;
+  command) printf '{"argv":["/bin/true"],"ports":[]}' ;;
+  state) echo '{"include": ["~/.fake"], "exclude": []}' ;;
+  traces) echo '[]' ;;
+  *) exit 0 ;;
+esac
+"#;
+
+/// A library of the system's that a harness's programs load, and a machine
+/// hasn't: a box installs its package itself, by a sudo that never waits,
+/// before the harness's install, which can't. When that fails, the move
+/// says which library and what the package manager said. A computer
+/// installs nothing unasked: it's refused, with the command that does.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_library_a_harness_needs_is_installed_on_the_box_first() {
+    if !link_test_kit::gate::sandbox_with_landlock()
+        || !std::path::Path::new("/usr/bin/apt-get").exists()
+    {
+        return;
+    }
+    let world = World::new("box-lacks-library");
+    crate::common::write_adapter(&world.bin.join("lnk-refuses"), NEEDS_A_LIBRARY).unwrap();
+    let ran = world.root.join("sudo.log");
+    link_test_kit::write_program(
+        &world.bin.join("sudo"),
+        format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\necho 'E: Unable to locate package' >&2\nexit 100\n",
+            ran.display()
+        ),
+    )
+    .unwrap();
+    crate::common::write_agent(
+        &world.here,
+        "main",
+        &format!(
+            "id = \"agent:{ID}\"\nharness = \"refuses\"\nfiles = \"{}\"\n\n[model]\nprovider = \"anthropic\"\napi_key = \"sk-ant-test\"\n",
+            world.files(&world.here).display()
+        ),
+    );
+    let here = text(&world.lnk_agent(&["start", "-a", "main"]));
+    assert!(
+        here.contains("needs liblnk-nowhere.so.1")
+            && here.contains("sudo apt-get install -y -q liblnk-nowhere1"),
+        "{here}"
+    );
+    assert!(!ran.exists(), "a computer installed it unasked: {here}");
+
+    // This computer has it from here on, and the box still doesn't.
+    let there_alone = NEEDS_A_LIBRARY.replace(
+        "  needs) echo",
+        "  needs) case \"$HOME\" in */there) ;; *) echo '{}'; exit ;; esac; echo",
+    );
+    crate::common::write_adapter(&world.bin.join("lnk-refuses"), &there_alone).unwrap();
+    std::fs::write(
+        world.root.join("there/kind.toml"),
+        "kind = \"box\"\nos = \"ubuntu-24.04\"\narch = \"x86_64\"\n",
+    )
+    .unwrap();
+    let said = text(&world.lnk_agent(&["move", "--cloud", "azure", "--yes"]));
+    let sudo = std::fs::read_to_string(&ran).unwrap_or_default();
+    assert!(
+        sudo.starts_with("-n ") && sudo.contains("liblnk-nowhere1"),
+        "{sudo}\n{said}"
+    );
+    let report = said.split("didn't start on your box azure-1").nth(1);
+    let report = report.unwrap_or_default();
+    assert!(
+        report.contains("needs liblnk-nowhere.so.1") && report.contains("Unable to locate package"),
+        "{said}"
+    );
+    assert!(!said.contains("installed anyway"), "{said}");
+}
+
 /// A harness whose install on the box says it began (`installing` in
 /// its home there), waits for the test to hang up the move (`hung-up`),
 /// then fails, as a start cut off by a closed terminal does.
@@ -187,6 +270,9 @@ esac
 /// never that it didn't start on the box, and never its ID.
 #[test]
 fn a_move_hung_up_mid_switch_says_it_was_interrupted() {
+    if !link_test_kit::gate::sandbox_with_landlock() {
+        return;
+    }
     let world = World::new("box-hang-up");
     crate::common::write_adapter(&world.bin.join("lnk-hangs"), BOX_HANGS_UP).unwrap();
     crate::common::write_agent(
@@ -232,6 +318,9 @@ fn a_move_hung_up_mid_switch_says_it_was_interrupted() {
 /// was, and the other end with nothing of it: no settings, no copy.
 #[test]
 fn a_switch_refused_leaves_the_agent_where_it_was() {
+    if !link_test_kit::gate::sandbox_with_landlock() {
+        return;
+    }
     let world = World::new("switch-refused");
     crate::common::write_adapter(&world.bin.join("lnk-picky"), PICKY).unwrap();
     crate::common::write_agent(
@@ -279,19 +368,23 @@ fn a_switch_refused_leaves_the_agent_where_it_was() {
             .join(format!(".lnk/safe/agents/transfers/moved/{ID}.toml"))
             .exists()
     );
-    // There, nothing.
+    // There, only its files, for the next try.
     assert!(
         !world
             .there
             .join("Link/Safe/Agents/main/agent.toml")
             .exists()
     );
-    assert!(
-        !world
-            .there
-            .join(format!(".lnk/safe/agents/transfers/receiving/{ID}"))
-            .exists()
+    let copied = world
+        .there
+        .join(format!(".lnk/safe/agents/transfers/receiving/{ID}"));
+    assert_eq!(
+        std::fs::read_to_string(copied.join("files/notes.txt")).unwrap(),
+        "mine"
     );
+    for gone in ["harness", "connections", "files/instructions"] {
+        assert!(!copied.join(gone).exists(), "{gone} stayed");
+    }
 }
 
 /// A cloud that hosts agents refusing a move in: nothing moves, and the
@@ -573,4 +666,52 @@ fn a_restore_of_an_agent_here_already_is_refused() {
         .as_deref(),
         Some("sk-ant-test")
     );
+}
+
+/// What the machine an agent moves to says once it has it is that
+/// machine's: a person reads its words, and nothing in them moves the
+/// cursor or sets the clipboard here.
+#[test]
+fn what_the_receiving_machine_says_is_shown_cleaned() {
+    let world = World::new("said-there");
+    an_agent_here(&world);
+    write(
+        &world.root.join("says-after-switch"),
+        "taken\x1b]52;c;bHM=\x07\tthere\u{9b}2J\n",
+    );
+    let said = ok(&world.lnk_agent(&["move", "--on", "b1", "--no-start"]));
+    assert!(said.contains("taken]52;c;bHM=\tthere2J\n"), "{said:?}");
+    assert!(!said.contains(['\x07', '\u{9b}']), "{said:?}");
+}
+
+/// An answer that waits to be sent goes with the agent, and is sent from
+/// where it answers next: there, and back again.
+#[test]
+fn an_answer_that_waits_goes_with_the_agent() {
+    let world = World::new("waiting-answer");
+    an_agent_with_files(&world);
+    // Named for its conversation's digest and itself.
+    let waits = "65d845547d3df3f13741413da574f3a2c5b3395bc0a57f4cb0e985af5e394d17-\
+                 0123456789abcdef0123456789abcdef.json";
+    let owed = |home: &Path| home.join(".lnk/safe/agents/main/owed");
+    write(
+        &owed(&world.here).join("pending").join(waits),
+        "{\"schema\":1,\"id\":\"0123456789abcdef0123456789abcdef\",\"thread\":\"telegram:42\",\
+         \"owed\":{\"from\":\"schedule:a1b2c3d4e5f6\",\"hops\":0,\"answer\":\"chat\",\
+         \"standing\":\"owner\"},\"text\":\"The report.\",\"kept\":7}",
+    );
+    // Where a subagent's own conversation answers.
+    write(
+        &owed(&world.here).join("7461736b2d31.json"),
+        "{\"schema\":1,\"from\":\"task:1\",\"hops\":0,\"answer\":{\"thread\":\"telegram:42\"},\
+         \"standing\":\"owner\"}",
+    );
+    ok(&world.lnk_agent(&["move", "--on", "b1", "--no-start"]));
+    let there = std::fs::read_to_string(owed(&world.there).join("pending").join(waits)).unwrap();
+    assert!(there.contains("The report."), "{there}");
+    assert!(owed(&world.there).join("7461736b2d31.json").exists());
+    assert!(!owed(&world.here).exists());
+    ok(&world.lnk_agent(&["move", "--here", "--agent", "main", "--no-start"]));
+    let here = std::fs::read_to_string(owed(&world.here).join("pending").join(waits)).unwrap();
+    assert!(here.contains("The report."), "{here}");
 }

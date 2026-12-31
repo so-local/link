@@ -34,6 +34,7 @@ use anyhow::{Context, bail, ensure};
 use serde::{Deserialize, Serialize};
 
 use link_digest::sha256_of;
+use link_files::nofollow::{Dir, Kind};
 
 pub mod collections;
 
@@ -92,7 +93,17 @@ pub const MAX_STREAM: u64 = 64 << 30;
 /// ([`link_files::nofollow::DEEPEST`]).
 pub const DEEPEST: usize = link_files::nofollow::DEEPEST;
 
-/// A stream as [`unpack`] reads it: at most [`MAX_STREAM`] of it, and
+/// `input`, a stream of a move, refused as it's read once it's past what a
+/// receiver takes: over [`MAX_STREAM`] in all, an extension entry (a PAX
+/// header, or GNU's long name or link) over [`MAX_EXTENSION`], or a header
+/// without a readable size. A receiver that opens the tar itself reads it
+/// through this, since the archive holds an extension whole in memory;
+/// [`unpack`] does already.
+pub fn bounded(input: impl Read) -> impl Read {
+    Bounded::new(input)
+}
+
+/// A stream as [`bounded`] reads it: at most [`MAX_STREAM`] of it, and
 /// each extension entry at most [`MAX_EXTENSION`], told from the tar
 /// headers as they pass, before the archive reads one whole.
 struct Bounded<R> {
@@ -132,7 +143,8 @@ impl<R: Read> Bounded<R> {
                     self.pax_left -= take as u64;
                     if self.pax_left == 0 {
                         let pax = self.pax.take().unwrap_or_default();
-                        self.next_size = pax_size(&pax);
+                        self.next_size = pax_size(&pax)
+                            .map_err(|why| io::Error::new(io::ErrorKind::InvalidData, why))?;
                     }
                 }
                 self.until_header -= n as u64;
@@ -151,7 +163,7 @@ impl<R: Read> Bounded<R> {
     }
 
     /// A whole header block: what follows it, and an extension refused
-    /// when it's over [`MAX_EXTENSION`].
+    /// when it's over [`MAX_EXTENSION`], as is an entry no move sends.
     fn header_read(&mut self, header: &[u8]) -> io::Result<()> {
         let refused = |why: String| io::Error::new(io::ErrorKind::InvalidData, why);
         if header.iter().all(|b| *b == 0) {
@@ -160,7 +172,15 @@ impl<R: Read> Bounded<R> {
         let size = header_size(&header[124..136])
             .ok_or_else(|| refused("a header in the stream has no size".into()))?;
         let kind = header[156];
-        let extension = matches!(kind, b'x' | b'g' | b'L' | b'K');
+        let extension = matches!(kind, b'x' | b'L' | b'K');
+        // Only the kinds a move sends: another's headers could be read as
+        // data here and as headers by the archive.
+        if !extension && !matches!(kind, 0 | b'0' | b'2' | b'5' | b'7') {
+            return Err(refused(format!(
+                "an entry of a kind no move sends ({:?}): the stream is refused",
+                char::from(kind)
+            )));
+        }
         if extension && size > MAX_EXTENSION {
             return Err(refused(format!(
                 "an extension entry of {size} bytes is over {} KB: the stream is refused",
@@ -213,24 +233,42 @@ fn header_size(field: &[u8]) -> Option<u64> {
     u64::from_str_radix(text, 8).ok()
 }
 
-/// The `size` a PAX header's records give the next entry, if any.
-fn pax_size(pax: &[u8]) -> Option<u64> {
+/// The `size` a PAX header's records give the next entry, if any. One
+/// said twice, or a record that isn't one line of its own length, is
+/// refused: the archive that reads the entry could take another size.
+fn pax_size(pax: &[u8]) -> Result<Option<u64>, String> {
+    let malformed = || "a header record in the stream isn't one: the stream is refused".to_string();
     let mut rest = pax;
     let mut size = None;
     while !rest.is_empty() {
-        let space = rest.iter().position(|b| *b == b' ')?;
-        let len: usize = std::str::from_utf8(&rest[..space]).ok()?.parse().ok()?;
-        if len <= space || len > rest.len() {
-            return None;
+        let line = rest
+            .iter()
+            .position(|b| *b == b'\n')
+            .ok_or_else(malformed)?;
+        let (record, after) = (&rest[..line], &rest[line + 1..]);
+        let space = record
+            .iter()
+            .position(|b| *b == b' ')
+            .ok_or_else(malformed)?;
+        let len: usize = std::str::from_utf8(&record[..space])
+            .ok()
+            .and_then(|len| len.parse().ok())
+            .ok_or_else(malformed)?;
+        if len != line + 1 {
+            return Err(malformed());
         }
-        let record = &rest[space + 1..len];
-        let record = record.strip_suffix(b"\n").unwrap_or(record);
-        if let Some(value) = record.strip_prefix(b"size=") {
-            size = std::str::from_utf8(value).ok()?.parse().ok();
+        if let Some(value) = record[space + 1..].strip_prefix(b"size=") {
+            let value = std::str::from_utf8(value)
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .ok_or_else(malformed)?;
+            if size.replace(value).is_some() {
+                return Err("a header gives an entry's size twice: the stream is refused".into());
+            }
         }
-        rest = &rest[len..];
+        rest = after;
     }
-    size
+    Ok(size)
 }
 
 /// The authenticated envelope of a move's complete switch stream.
@@ -513,12 +551,8 @@ fn unnamed(spool: &Path) -> io::Result<File> {
     link_files::nofollow::temporary(spool)
 }
 
-/// The folder `root` (a folder of the caller's own, read without
-/// following a link in it) under `prefix` in the stream: each folder,
-/// file and link in it, files with their hashes, but those `have` holds
-/// the same. `only`, when given, keeps to those paths under `root` (and
-/// what's in them). Returns the paths of the files it holds (`prefix/...`),
-/// sent or not.
+/// [`append_wanted`], of `only`, when given: those paths under `root`,
+/// and what's in them.
 pub fn append_folder<W: Write>(
     tar: &mut tar::Builder<W>,
     root: &Path,
@@ -527,23 +561,48 @@ pub fn append_folder<W: Write>(
     only: Option<&[PathBuf]>,
     spool: &Path,
 ) -> anyhow::Result<Vec<String>> {
+    let wanted = |rel: &Path| {
+        only.is_none_or(|only| {
+            only.iter()
+                .any(|o| rel.starts_with(o) || o.starts_with(rel))
+        })
+    };
+    append_wanted(tar, root, prefix, have, &wanted, spool)
+}
+
+/// The folder `root` (a folder of the caller's own, read without
+/// following a link in it) under `prefix` in the stream: each folder,
+/// file and link in it, files with their hashes, but those `have` holds
+/// the same. Only what's `wanted`, by its path under `root`, goes, and
+/// nothing in a folder that isn't. Returns the paths of the files it holds
+/// (`prefix/...`), sent or not.
+pub fn append_wanted<W: Write>(
+    tar: &mut tar::Builder<W>,
+    root: &Path,
+    prefix: &str,
+    have: &Have,
+    wanted: &dyn Fn(&Path) -> bool,
+    spool: &Path,
+) -> anyhow::Result<Vec<String>> {
     let mut files = Vec::new();
-    let meta = std::fs::symlink_metadata(root).within(format!("reading {}", root.display()))?;
-    ensure!(
-        meta.is_dir(),
-        "{} isn't a folder (a link? not following it)",
-        root.display()
-    );
+    let dir = match Dir::open_unlinked(root) {
+        Err(err) if not_a_folder(&err) => bail!(
+            "{} isn't a folder (a link? not following it)",
+            root.display()
+        ),
+        opened => opened.within(format!("reading {}", root.display()))?,
+    };
+    let meta = dir.metadata()?;
     let mut header = tar::Header::new_gnu();
     header.set_metadata_in_mode(&meta, tar::HeaderMode::Complete);
     tar.append_data(&mut header, prefix, io::empty())?;
     walk(
         tar,
-        root,
+        &dir,
         Path::new(""),
         Path::new(prefix),
         have,
-        only,
+        wanted,
         spool,
         &mut files,
     )?;
@@ -556,62 +615,72 @@ pub fn append_folder<W: Write>(
 )]
 fn walk<W: Write>(
     tar: &mut tar::Builder<W>,
-    root: &Path,
+    dir: &Dir,
     rel: &Path,
     prefix: &Path,
     have: &Have,
-    only: Option<&[PathBuf]>,
+    wanted: &dyn Fn(&Path) -> bool,
     spool: &Path,
     files: &mut Vec<String>,
 ) -> anyhow::Result<()> {
-    let dir = root.join(rel);
-    let mut names: Vec<std::ffi::OsString> = std::fs::read_dir(&dir)
-        .within(format!("reading {}", dir.display()))?
-        .map(|e| e.map(|e| e.file_name()))
-        .collect::<io::Result<_>>()?;
-    names.sort();
+    let names = dir
+        .names()
+        .within(format!("reading {}", prefix.join(rel).display()))?;
     for name in names {
         let rel = rel.join(&name);
-        let wanted = only.is_none_or(|only| {
-            only.iter()
-                .any(|o| rel.starts_with(o) || o.starts_with(&rel))
-        });
-        if !wanted {
+        if !wanted(&rel) {
             continue;
         }
-        let path = root.join(&rel);
         let entry = prefix.join(&rel);
-        let Ok(meta) = std::fs::symlink_metadata(&path) else {
-            continue;
+        let reading = || format!("reading {}", entry.display());
+        let stat = match dir.stat(&name) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            stat => stat.within(reading())?,
         };
         let mut header = tar::Header::new_gnu();
-        header.set_metadata_in_mode(&meta, tar::HeaderMode::Complete);
-        let kind = meta.file_type();
-        if kind.is_symlink() {
-            let target = std::fs::read_link(&path)?;
-            header.set_entry_type(tar::EntryType::Symlink);
-            header.set_size(0);
-            tar.append_link(&mut header, &entry, target)?;
-        } else if kind.is_dir() {
-            tar.append_data(&mut header, &entry, io::empty())?;
-            walk(tar, root, &rel, prefix, have, only, spool, files)?;
-        } else if kind.is_file() {
-            // Opened as the file it was listed as, never through a link
-            // swapped in since.
-            let file = match open_under(root, &rel) {
-                Ok(file) => file,
-                Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
-                Err(err) => {
-                    return Err(err).within(format!("reading {}", path.display()));
-                }
-            };
-            let len = file.metadata()?.len();
-            append_file(tar, &mut header, &entry, file, len, have, spool)
-                .within(format!("reading {}", path.display()))?;
-            files.push(entry.to_string_lossy().into_owned());
+        // Each opened from the folder holding it, so one swapped for a link
+        // since it was listed is an error, never followed.
+        match stat.kind {
+            Kind::Link => {
+                let target = dir.read_link(&name).within(reading())?;
+                header.set_mode(stat.mode);
+                header.set_mtime(stat.mtime);
+                header.set_uid(stat.uid);
+                header.set_gid(stat.gid);
+                header.set_entry_type(tar::EntryType::Symlink);
+                header.set_size(0);
+                tar.append_link(&mut header, &entry, target)?;
+            }
+            Kind::Folder => {
+                let inside = match dir.folder(&name) {
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+                    opened => opened.within(reading())?,
+                };
+                header.set_metadata_in_mode(&inside.metadata()?, tar::HeaderMode::Complete);
+                tar.append_data(&mut header, &entry, io::empty())?;
+                walk(tar, &inside, &rel, prefix, have, wanted, spool, files)?;
+            }
+            Kind::File => {
+                let file = match dir.open_file(&name, libc::O_RDONLY, 0) {
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+                    opened => opened.within(reading())?,
+                };
+                let meta = file.metadata()?;
+                header.set_metadata_in_mode(&meta, tar::HeaderMode::Complete);
+                append_file(tar, &mut header, &entry, file, meta.len(), have, spool)
+                    .within(reading())?;
+                files.push(entry.to_string_lossy().into_owned());
+            }
+            Kind::Other => {}
         }
     }
     Ok(())
+}
+
+/// Whether `err`, of opening a folder, is that something else is there: a
+/// link, or a file.
+fn not_a_folder(err: &io::Error) -> bool {
+    link_files::nofollow::is_link(err) || err.kind() == io::ErrorKind::NotADirectory
 }
 
 /// What the folder `root` holds, as a [`Have`] under `prefix`
@@ -619,31 +688,32 @@ fn walk<W: Write>(
 /// a folder that isn't there.
 pub fn have_of(root: &Path, prefix: &str) -> anyhow::Result<Have> {
     let mut have = Have::new();
-    if !std::fs::symlink_metadata(root).is_ok_and(|m| m.is_dir()) {
-        return Ok(have);
-    }
-    hash_walk(root, Path::new(""), prefix, &mut have)?;
+    let dir = match Dir::open_unlinked(root) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound || not_a_folder(&err) => return Ok(have),
+        opened => opened.within(format!("reading {}", root.display()))?,
+    };
+    hash_walk(&dir, Path::new(prefix), &mut have)?;
     Ok(have)
 }
 
-fn hash_walk(root: &Path, rel: &Path, prefix: &str, have: &mut Have) -> anyhow::Result<()> {
-    let dir = root.join(rel);
-    for entry in std::fs::read_dir(&dir).within(format!("reading {}", dir.display()))? {
-        let entry = entry?;
-        let rel = rel.join(entry.file_name());
-        let kind = entry.file_type()?;
-        if kind.is_dir() {
-            hash_walk(root, &rel, prefix, have)?;
-        } else if kind.is_file() {
-            let file = match open_under(root, &rel) {
-                Ok(file) => file,
-                Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
-                Err(err) => {
-                    return Err(err).within(format!("reading {}", root.join(&rel).display()));
-                }
-            };
-            let path = Path::new(prefix).join(&rel);
-            have.insert(path.to_string_lossy().into_owned(), sha256_of(file)?);
+/// The hash of each file in the open folder `dir`, at `at` in the stream.
+fn hash_walk(dir: &Dir, at: &Path, have: &mut Have) -> anyhow::Result<()> {
+    for name in dir.names().within(format!("reading {}", at.display()))? {
+        let path = at.join(&name);
+        let done = match dir.kind(&name) {
+            Ok(Kind::Folder) => dir
+                .folder(&name)
+                .map(|inside| hash_walk(&inside, &path, have)),
+            Ok(Kind::File) => dir.open_file(&name, libc::O_RDONLY, 0).map(|file| {
+                have.insert(path.to_string_lossy().into_owned(), sha256_of(file)?);
+                Ok(())
+            }),
+            Ok(Kind::Link | Kind::Other) => continue,
+            Err(err) => Err(err),
+        };
+        match done {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            opened => opened.within(format!("reading {}", path.display()))??,
         }
     }
     Ok(())
@@ -689,12 +759,12 @@ pub struct Unpacked {
 /// The stream was written by another machine, from what a harness, or a
 /// cloud, wrote: it's hostile. A link is unpacked as a link, never
 /// followed by what comes after it (tar's own checks), and modes keep
-/// their permission bits only.
+/// their permission bits only, less [`OTHERS_WRITE`] outside `files/`.
 pub fn unpack(
     input: impl Read,
     into: impl FnOnce(&serde_json::Value, &Head) -> anyhow::Result<PathBuf>,
 ) -> anyhow::Result<Unpacked> {
-    let mut archive = tar::Archive::new(Bounded::new(input));
+    let mut archive = tar::Archive::new(bounded(input));
     archive.set_preserve_permissions(false);
     archive.set_overwrite(true);
     let unpacked = (|| -> anyhow::Result<Unpacked> {
@@ -778,6 +848,11 @@ fn read_manifest<R: Read>(
     Ok((manifest, head))
 }
 
+/// What no mode Link or a harness keeps lands with, from another machine
+/// or a backup: group and others writing, as a sender's umask of 0002
+/// leaves them. The trust check here would refuse what landed so.
+pub const OTHERS_WRITE: u32 = 0o022;
+
 /// The hash an entry's PAX header gives it.
 fn sha_of<R: Read>(entry: &mut tar::Entry<'_, R>) -> anyhow::Result<String> {
     let path = entry.path()?.to_string_lossy().into_owned();
@@ -807,16 +882,25 @@ fn unpack_entry<R: Read>(
     let path = entry.path()?.to_string_lossy().into_owned();
     let path = path.trim_end_matches('/').to_string();
     check_path(&path, phase.accepts())?;
+    // The person's own files keep the modes they had.
+    let mask = match path.split('/').next() {
+        Some("files") => 0,
+        _ => OTHERS_WRITE,
+    };
     let kind = entry.header().entry_type();
     match kind {
         tar::EntryType::Regular | tar::EntryType::Continuous => {
             let hash = sha_of(&mut entry)?;
+            entry.set_mask(mask);
             unpacked(entry.unpack_in(root), &path)?;
             let written = open_under(root, Path::new(&path))
                 .and_then(sha256_of)
                 .within(format!("reading back {}", link_format::clean(&path)))?;
             if written != hash {
-                let _ = std::fs::remove_file(root.join(&path));
+                link_format::aside_unless_missing(
+                    AsRef::<std::path::Path>::as_ref(&root.join(&path)),
+                    std::fs::remove_file(root.join(&path)),
+                );
                 bail!(
                     "{} isn't what was sent (its SHA-256 differs): the stream is refused",
                     link_format::clean(&path)
@@ -824,6 +908,7 @@ fn unpack_entry<R: Read>(
             }
         }
         tar::EntryType::Directory | tar::EntryType::Symlink => {
+            entry.set_mask(mask);
             unpacked(entry.unpack_in(root), &path)?;
         }
         _ => bail!(

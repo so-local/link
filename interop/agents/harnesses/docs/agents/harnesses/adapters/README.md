@@ -2,7 +2,7 @@
 
 > Harness Adapters Put You in Control
 
-Run a third-party harness through Local Link's agent commands, with your model, files, tools, and messaging connections. Each adapter installs and controls its harness. Each adapter also declares which existing installations and state transfers it supports.
+**Run a third-party harness through Local Link's agent commands, with your model, files, tools, and messaging connections.** Each adapter installs and controls its harness. Each adapter also declares which existing installations and state transfers it supports.
 
 - [Claude Code](../../../../claude/docs/agents/harnesses/claude/README.md) is Anthropic's coding agent, run over its Agent Client Protocol (ACP) adapter.
 - [Codex](../../../../codex/docs/agents/harnesses/codex/README.md) is OpenAI's coding agent, run over its ACP adapter.
@@ -44,6 +44,10 @@ Switching the harness, moving the machine, and adopting an installation have dif
 
 Each adapter's guide explains how to start, what Local Link configures, what transfers, and which native behavior stays with the harness. Each adapter's decisions page explains the work behind those choices. [Integration Decisions](decisions.md) explains why Local Link focuses on personal agents, and why the shared protocol and the individual adapters have different jobs.
 
+## Independent of Other Makers
+
+Local Link runs Claude Code as Anthropic publishes the program, unmodified. When Claude Code uses a Claude model, you use your own Anthropic key and Anthropic bills you directly. Local Link makes no AI model and trains none. Link Harness is an open source choice for people who want a harness they can read and change. Anthropic, OpenAI, DeepSeek, OpenClaw, and Nous Research don't sponsor or endorse Local Link.
+
 ## Add Another Harness
 
 Contributors can improve one adapter or add a harness through the same [adapter interface](../../../../../../../modules/agents/harnesses/portability/contract/docs/agents/harnesses/more/protocol/README.md) and conformance kit. [Adding a Harness](../../../../../../../docs/more/developing/modules.md#adding-a-harness) gives the implementation route. Declare control and transfer capabilities independently, so users can understand and use each part you deliver.
@@ -58,7 +62,7 @@ Harness creators can expose ACP for sessions and control, and Local Link's optio
 
 ### Pages
 
-- [Compare Harnesses](compare.md): Compare the harnesses Link can create and control, the existing installations it can adopt, and the state each adapter can transfer
+- [Compare Harnesses](compare.md): Start with Link Harness unless you already like another
 
 ### More
 

@@ -2,7 +2,7 @@
 
 > Start an Agent Today, Then Make It Yours
 
-Anyone can make an agent, and anyone can share one. Local Link's readymade agents are where you start: import one, make it yours, and share what you make.
+**Readymade agents are starting points you build on by starting, changing, and sharing.** Local Link made each one, and each works as is. Anyone can make an agent, and anyone can share one. Local Link's readymade agents are where you start: import one, make it yours, and share what you make.
 
 - [Link Up](link-up.md)
 - [Vibe Coder](vibe-coder.md)
@@ -43,35 +43,36 @@ agents led by an editor who publishes every story its fact-checker passed.
 
 ### What Each Needs
 
-Every agent needs an API key for the model its settings name, which its
-first start asks for, and every agent needs Anthropic's. Vibe Coder also needs the toolchains of your
+Every agent needs a model. Its first start asks which service you want,
+then offers models at its recommended intelligence level and asks for
+any missing credential. A model on your computer needs no hosted API key. Vibe Coder also needs the toolchains of your
 repository's languages. Web Researcher and Newsroom search with a Brave Search
 or Tavily key. Personal Assistant's and Vibe Coder's browsers need
 Chromium, Google Chrome, Microsoft Edge, or Brave.
 
 | Agent | Name | Needs | Tools | Programs |
 |---|---|---|---|---|
-| Link Up | `link-up` | Anthropic key | file, scheduler, and Link MCP | none |
-| Vibe Coder | `vibe-coder` | Anthropic key, toolchains, and browser | run, file, scheduler, code, Link MCP, browser, and desktop | its toolchains, Git included |
-| Web Researcher | `researcher` | Anthropic key and search key | file, scheduler, and web | none |
-| Fitness Coach | `fitness-coach` | Anthropic key | file and scheduler | none |
-| Personal Assistant | `personal-assistant` | Anthropic key and browser | file, scheduler, memory, web, and browser | none |
-| Hacker | `hacker` | Anthropic key | run, file, scheduler, and Link MCP | a shell and Python |
-| Investor | `investor` | Anthropic key | run, file, scheduler, and web | a shell and Python |
-| Personal Finance | `personal-finance` | Anthropic key and statements | run, file, and scheduler | a shell and Python |
-| Executive Suite | `ceo`, `coo`, `cfo`, `cto`, `cmo`, and `cdo` | Anthropic key | each executive's own | a shell, Python, curl, and the CTO's toolchains |
-| Newsroom | `editor`, `reporter`, `fact-checker`, and `analyst` | Anthropic key and search key | each member's own | a shell and Python, for the analyst |
+| Link Up | `link-up` | Model | file, scheduler, and Link MCP | none |
+| Vibe Coder | `vibe-coder` | Model, toolchains, and browser | run, file, scheduler, code, Link MCP, browser, and desktop | its toolchains, Git included |
+| Web Researcher | `researcher` | Model and search key | file, scheduler, and web | none |
+| Fitness Coach | `fitness-coach` | Model | file and scheduler | none |
+| Personal Assistant | `personal-assistant` | Model and browser | file, scheduler, memory, web, and browser | none |
+| Hacker | `hacker` | Model | run, file, scheduler, and Link MCP | a shell and Python |
+| Investor | `investor` | Model | run, file, scheduler, and web | a shell and Python |
+| Personal Finance | `personal-finance` | Model and statements | run, file, and scheduler | a shell and Python |
+| Executive Suite | `ceo`, `coo`, `cfo`, `cto`, `cmo`, and `cdo` | Model | each executive's own | a shell, Python, curl, and the CTO's toolchains |
+| Newsroom | `editor`, `reporter`, `fact-checker`, and `analyst` | Model and search key | each member's own | a shell and Python, for the analyst |
 
 ## Bring One In
 
 **One command brings in a readymade agent and starts it.**
-[`lnk agent create <name> --from <agent>`](../../../../modules/agents/agent/docs/agents/start/create.md#create-on-a-hosting-account) reads the agent's archive,
+[`lnk agent create <name> --from <agent>`](../../../../modules/agents/agent/docs/agents/start/create.md#name-your-agent) reads the agent's archive,
 `link-<agent>.tar.gz`, from the
 [latest release](https://github.com/so-local/link-agents/releases/latest)
 of Local Link's agents. The command checks the archive against the
 release's signed checksum list before reading any of it. It then imports
 the agent under the name you give and starts it, and that first start
-asks for your model provider's API key.
+asks for your model service, model, and any missing API key.
 [Start From a Readymade Agent](../../../../modules/agents/agent/docs/agents/start/create.md#start-from-a-readymade-agent)
 says what the command refuses.
 
@@ -121,7 +122,7 @@ lnk agent start --agent swap-meet
 [`lnk agent start`](../../../../modules/agents/agent/docs/agents/README.md#start-your-agent) starts an agent again after it stops, in the background.
 [`lnk agent chat`](../../../../modules/agents/agent/docs/agents/chat/README.md#manage-history) opens a conversation in this terminal. A messaging
 app is connected on each machine, since its bot token never travels in
-an archive, as [Connect Messaging Apps](../../../../modules/agents/agent/docs/agents/connections/connect/README.md)
+an archive, as [Connections](../../../../modules/agents/connections/docs/agents/connections/README.md)
 shows.
 
 ```sh
@@ -131,13 +132,14 @@ lnk agent chat --agent vibe-coder
 
 ## Models Chosen for Each Agent
 
-Each readymade agent's model is chosen for its work, and its settings
-name it, so its first start takes it without asking. Vibe Coder's,
-Hacker's, Investor's, Newsroom's fact-checker's, and every Executive
-Suite executive's settings name `anthropic/claude-sonnet-5-5`. The others name
-`anthropic/claude-haiku-5-5`, the current Haiku.
-[Switch Models](../../../../modules/agents/agent/docs/agents/models/agent/README.md) covers every provider and
-models on your computer.
+Each readymade agent recommends a level and lets you choose the service.
+Vibe Coder, Hacker, Investor, Newsroom's fact-checker, and every Executive
+Suite executive recommend medium. The other agents recommend low.
+[Readymade Models](../../../../modules/agents/agent/docs/agents/models/agent/readymades.md)
+explains the levels and archive definitions.
+[Choose an Agent's Model](../../../../modules/agents/agent/docs/agents/models/agent/selection.md)
+explains the service and model questions, including OpenRouter's makers
+and models on your computer. The chosen concrete model is saved for later starts.
 
 ```sh
 lnk agent model set local/qwen3:8b --agent fitness-coach
@@ -148,7 +150,7 @@ lnk agent model set local/qwen3:8b --agent fitness-coach
 Every readymade agent runs in the sandbox its archive's sandbox file
 sets. Each writes only its files folder, `~/Link/Agents/<name>/home`
 unless you name another, and its own instructions and skills. Each
-reaches any public host through its proxy, since its model is hosted.
+reaches any public host through its proxy when its work needs one.
 Only Vibe Coder, Hacker, Investor, Personal Finance, Executive Suite, and
 Newsroom's analyst run programs, each the ones its sandbox file names,
 and none reads your whole home or your network's machines until you
@@ -164,8 +166,8 @@ lnk agent show --agent vibe-coder --permissions
 [`lnk agent permission remove`](../../../../modules/agents/agent/docs/tooling/sandbox/permissions/README.md#choose-what-your-agent-can-reach) takes a grant back and
 [`lnk agent permission add`](../../../../modules/agents/agent/docs/tooling/sandbox/permissions/README.md#choose-what-your-agent-can-reach) gives one, with the sandbox specification's
 field flags. Fitness Coach needs only its model, so its hosts can shrink to
-Anthropic's API, as
-[Choose What the Sandbox Can Reach](../../../../modules/security/sandbox/docs/tooling/sandbox/reach.md)
+your chosen provider's API (Anthropic's in this example), as
+[Sandbox Access](../../../../modules/security/sandbox/docs/tooling/sandbox/reach.md)
 explains for every grant.
 
 ```sh
@@ -180,7 +182,7 @@ agent works, skills teach it a task, tools give it reach, and its
 sandbox file says where it may go. Change one file and the agent
 changes with it, so Fitness Coach learns your sport and Vibe Coder learns your
 team's review habits. The possibilities are endless.
-[Make an Agent Worth Sharing](../../../../modules/agents/agent/docs/agents/share/worth-sharing.md)
+[Prepare an Agent](../../../../modules/agents/agent/docs/agents/share/worth-sharing.md)
 shows each change. Change one file of your agent today.
 
 ## Share What You Make
@@ -188,13 +190,14 @@ shows each change. Change one file of your agent today.
 **An agent you made is one file away from anyone who wants one.**
 [`lnk archive export`](../../../../modules/tooling/archive/docs/tooling/archive/README.md#export)
 writes your agent as an archive, with its instructions, skills, tools,
-and sandbox file, and never its secrets. Anyone imports that archive as
+files, and sandbox file, and never the secrets Link keeps. Its chats and
+memory go too, unless you leave them out as below. Anyone imports that archive as
 you imported this one, so a friend starts your agent in one command.
 [Share Your Agent](../../../../modules/agents/agent/docs/agents/share/README.md)
 walks through the whole path. Share the agent you made.
 
 ```sh
-lnk archive export --select agent.fitness-coach
+lnk archive export --select agent.fitness-coach --without chats --without memory
 ```
 
 ## How Each Agent Is Kept
@@ -340,15 +343,15 @@ name any it misses.
 
 ## Docs
 
-- [Link Up](link-up.md): Link Up is your first agent, the Link agent: ask it for anything Local Link can do, and Link Up does it for you
-- [Vibe Coder](vibe-coder.md): Vibe Coder is a readymade coding agent that explores, plans, tests, reviews, and commits its own changes in one repository
-- [Web Researcher](researcher.md): Web Researcher is a readymade research agent that searches the web, reads its sources, and writes a cited report into its files folder
+- [Link Up](link-up.md): Link Up is your first agent, the Link agent
+- [Vibe Coder](vibe-coder.md): Vibe Coder is a readymade coding agent for one repository
+- [Web Researcher](researcher.md): Web Researcher is a readymade research agent that searches the web and writes cited reports
 - [Fitness Coach](fitness-coach.md): Fitness Coach is a readymade personal coach for running, cycling, swimming, lifting, team sports, and everyday eating
-- [Personal Assistant](personal-assistant.md): Personal Assistant is a readymade agent, named `personal-assistant`, that learns about you, keeps your lists and reminders, and plans your day
+- [Personal Assistant](personal-assistant.md): Personal Assistant is a readymade agent that learns about you, keeps your lists and reminders, and plans your day
 - [Hacker](hacker.md): Hacker is a readymade agent that tries to get out of its sandbox and writes down every attempt
-- [Investor](investor.md): Investor is a readymade financial analyst that reads price charts, trends, and company financials with Python, and writes each analysis as a report
-- [Personal Finance](personal-finance.md): Personal Finance is a readymade agent that reads your bank and card statements, sorts your spending, and checks it against your budget
+- [Investor](investor.md): Investor is a readymade financial analyst that reads price charts, trends, and company financials with Python
+- [Personal Finance](personal-finance.md): Personal Finance is a readymade agent that reads your bank and card statements and sorts your spending
 - [Executive Suite](executive-suite.md): Executive Suite is a readymade team of six executive agents for a seed-stage company with one founder
-- [Newsroom](newsroom.md): Newsroom is a readymade team of four agents that briefs you on the world from primary sources, with what's known and what's disputed told apart
+- [Newsroom](newsroom.md): Newsroom is a readymade team of four agents that briefs you on the world from primary sources
 
 <!-- docs-tree:end -->

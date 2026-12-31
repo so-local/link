@@ -36,13 +36,16 @@ pub use keys::{
     Quiet, Run, SECTION_MAX, SectionsMax, Source, Spec, Thinking, Turns, Window,
 };
 use link_spec::Specification;
-pub use resolving::{Known, resolve, resolve_member, unusual};
+pub use resolving::{Known, leaves, resolve, resolve_member, unusual};
 pub(crate) use teams::check_team;
+pub use teams::editing as team_edits;
 pub use teams::{
     PURPOSE_MAX, TEAM_ACCESS, TeamDefinition, TeamFile, assign_team_ids, listed_members,
     parse_team, parse_team_definition, shared_folder, team_document, team_text, team_text_listed,
 };
-use tools::{BACKGROUND_MAX, COUNT_MAX, MEMORY_ONLY, RUN_ONLY, SCHEDULER_ONLY, UNUSUAL};
+use tools::{
+    BACKGROUND_MAX, COUNT_MAX, MEMORY_ONLY, NOTEPAD_ONLY, RUN_ONLY, SCHEDULER_ONLY, UNUSUAL,
+};
 pub use tools::{
     CodeServer, From, LINK_TOOLS, Late, SCREENS, SWITCHED, SchedulerDriver, SchedulerRecurring,
     Tool,
@@ -72,22 +75,23 @@ pub const REQUIRED: &[&str] = &[
     "window.save_notes",
     "window.past_price_jump",
     "turns.rounds",
+    "turns.others_rounds",
     "turns.calls",
     "turns.busy",
     "turns.renew",
     "turns.lapse",
     "instructions.base",
-    "instructions.environment",
     "instructions.skills",
     "instructions.persona",
     "instructions.owner",
     "instructions.standing",
     "instructions.now",
     "instructions.notes",
+    "instructions.labels.notes",
     "instructions.max.base",
     "instructions.max.model",
     "instructions.max.tools",
-    "instructions.max.environment",
+    "instructions.max.teams",
     "instructions.max.skills",
     "instructions.max.persona",
     "instructions.max.owner",
@@ -100,16 +104,18 @@ pub const REQUIRED: &[&str] = &[
     "connections.activity",
     "connections.pace",
     "connections.groups",
+    "connections.at_once",
     "connections.ask_wait",
+    "connections.file_max",
+    "connections.ask_per_day",
+    "connections.ask_waiting",
     "connections.cache",
     "connections.compact_after",
     "connections.pauses",
     "storage.conversations",
     "run.idle_after",
+    "run.rest_after",
 ];
-
-/// Link's base section (`[instructions] base = "link"`).
-pub const LINK_BASE: &str = include_str!("agent_spec/base.md");
 
 /// The spec an agent runs: the union, and where each key came from.
 #[derive(Clone, Debug, PartialEq)]
@@ -119,8 +125,10 @@ pub struct Resolved {
     pub from: BTreeMap<String, From>,
 }
 
-/// Parses `text` as an agent's spec, strictly, its values checked.
+/// Parses `text` as an agent's spec, strictly, its values checked, a
+/// retired model it names read as its successor.
 pub fn parse(text: &str) -> anyhow::Result<Spec> {
+    link_model_contract::retiring::follow_in_reads();
     let spec: Spec = link_spec::parse_spec(text)?;
     check(&spec)?;
     Ok(spec)
@@ -160,6 +168,78 @@ pub fn with_message_access(text: &str, message: &[crate::access::Chat]) -> anyho
             .within("[access] isn't a table")?;
         access.insert("message", toml_edit::value(chats));
     }
+    let written = doc.to_string();
+    parse(&written)?;
+    Ok(written)
+}
+
+/// `text`, an agent's spec, without what it sets at `key`
+/// (`["run", "files"]`), a value or a table, and nothing else changed: its
+/// comments, order and other keys kept. A table left holding nothing goes
+/// with it.
+pub fn without(text: &str, key: &[&str]) -> anyhow::Result<String> {
+    fn take(table: &mut dyn toml_edit::TableLike, key: &[&str]) {
+        let Some((first, rest)) = key.split_first() else {
+            return;
+        };
+        if rest.is_empty() {
+            table.remove(first);
+            return;
+        }
+        if let Some(inner) = table.get_mut(first).and_then(|i| i.as_table_like_mut()) {
+            take(inner, rest);
+            if inner.is_empty() {
+                table.remove(first);
+            }
+        }
+    }
+    parse(text)?;
+    let mut doc = editable_document(text)?;
+    take(doc.as_table_mut(), key);
+    let written = doc.to_string();
+    parse(&written)?;
+    Ok(written)
+}
+
+/// `text`, an agent's spec, with `value` at `key`
+/// (`["tools", "strangers"]`), its tables made where there are none, or
+/// without it ([`without`]) for none, and nothing else changed.
+pub fn with_value(text: &str, key: &[&str], value: Option<&toml::Value>) -> anyhow::Result<String> {
+    let Some(value) = value else {
+        return without(text, key);
+    };
+    parse(text)?;
+    let mut doc = editable_document(text)?;
+    let (leaf, tables) = key.split_last().within("a value has a key")?;
+    let mut held = doc.as_table_mut() as &mut dyn toml_edit::TableLike;
+    for part in tables {
+        held = held
+            .entry(part)
+            .or_insert_with(|| {
+                let mut table = toml_edit::Table::new();
+                table.set_implicit(true);
+                toml_edit::Item::Table(table)
+            })
+            .as_table_like_mut()
+            .within(format!("{part} isn't a table"))?;
+    }
+    let value: toml_edit::Value = value.to_string().parse()?;
+    held.insert(leaf, toml_edit::Item::Value(value));
+    let written = doc.to_string();
+    parse(&written)?;
+    Ok(written)
+}
+
+/// `text`, an agent's spec, with the top table `name` as `from`, another
+/// spec, sets it, none where it doesn't, and nothing else changed.
+pub fn with_table_of(text: &str, name: &str, from: &str) -> anyhow::Result<String> {
+    let text = without(text, &[name])?;
+    parse(from)?;
+    let Some(table) = editable_document(from)?.remove(name) else {
+        return Ok(text);
+    };
+    let mut doc = editable_document(&text)?;
+    doc.insert(name, table);
     let written = doc.to_string();
     parse(&written)?;
     Ok(written)

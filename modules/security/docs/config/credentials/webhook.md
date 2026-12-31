@@ -1,7 +1,6 @@
 # Webhook Secrets
 
-What proves a post from outside comes from the sender that holds the
-secret, and the one way every receiver of Link's checks it. List the configured webhook endpoints without printing a webhook secret.
+**A webhook secret proves a post from outside comes from the sender that holds the secret.** Every receiver of Link's checks a post the same way. List the configured webhook endpoints without printing a webhook secret.
 
 ```sh
 lnk agent webhook list

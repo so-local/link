@@ -7,12 +7,10 @@ schema = 1
 agent-place = [
     "agent-place.agent-place.agent-abort",
     "agent-place.agent-place.agent-backup",
-    "agent-place.agent-place.agent-chat",
-    "agent-place.agent-place.agent-connect",
+    "agent-place.agent-place.agent-call",
     "agent-place.agent-place.agent-create",
     "agent-place.agent-place.agent-in",
     "agent-place.agent-place.agent-left",
-    "agent-place.agent-place.agent-list",
     "agent-place.agent-place.agent-out",
     "agent-place.agent-place.agent-receive",
     "agent-place.agent-place.agent-restore",

@@ -15,6 +15,15 @@ use std::time::{Duration, Instant};
 
 use link_test_kit::TempDir;
 
+mod apart;
+mod described;
+mod ending;
+mod keys;
+mod removing;
+mod sessions;
+mod shared;
+mod wrapping;
+
 const CLIENT: &str = r#"
 read -r ready || :
 u=$LNK_TOOL_FAKE
@@ -60,8 +69,39 @@ fn ran(command: &mut Command) -> (bool, String) {
     (output.status.success(), text)
 }
 
-/// Answers the next question waiting, `answer`.
+/// The names the runs on now ask by: whose keys are bound.
+fn asking(root: &Path) -> Vec<String> {
+    let keys = link_files::layout::Hidden::AgentCredentials.in_home(root);
+    // None is bound yet where the folder isn't there.
+    let bound = std::fs::read_dir(keys).into_iter().flatten();
+    let bound = bound.map(|key| key.unwrap().file_name().into_string().unwrap());
+    let bound = bound.filter_map(|key| {
+        let name = key.strip_suffix(".json")?;
+        name.strip_prefix("run-").map(str::to_string)
+    });
+    bound.collect()
+}
+
+/// Someone at a terminal, for the run whose name starts with `name`, once
+/// it's there: what it asks waits for an answer.
+fn answers_for(root: &Path, name: &str) -> impl Drop + use<> {
+    let named = link_test_kit::eventually("the run's name", Duration::from_secs(30), || {
+        let asking = asking(root);
+        asking.into_iter().find(|asks| asks.starts_with(name))
+    });
+    link_interactions::presence::Presences::at(link_files::layout::Hidden::Approvals.in_home(root))
+        .presence(&format!("sandbox:{named}"), None)
+        .unwrap()
+}
+
+/// Answers the next question waiting, of `delete_all`, `answer`.
 fn answer_next(root: &Path, answer: &str) {
+    let review = answer_of(root, answer);
+    assert_eq!(review.capability, "run tool fake's delete_all");
+}
+
+/// Answers the next question waiting, `answer`: what it asked.
+fn answer_of(root: &Path, answer: &str) -> link_interactions::approval::PermissionReview {
     let ask: link_interactions::delivery::DeliveryEnvelope =
         link_test_kit::eventually("the tool's owner question", Duration::from_secs(30), || {
             let (_, text) = ran(&mut lnk(root, &["question", "list", "--json"]));
@@ -70,17 +110,16 @@ fn answer_next(root: &Path, answer: &str) {
                 None => Err(text),
             }
         });
-    assert_eq!(
-        ask.question.review.unwrap().capability,
-        "run tool fake's delete_all"
-    );
     let (ok, text) = ran(&mut lnk(root, &["answer", &ask.response_code, answer]));
     assert!(ok, "{text}");
+    ask.question.review.unwrap()
 }
 
 #[test]
 fn a_sandbox_calls_a_tool_outside_and_what_asks_waits_for_your_answer() {
-    if !link_test_kit::gate::bubblewrap() || !link_test_kit::gate::program("curl", &["--version"]) {
+    if !link_test_kit::gate::sandbox_with_landlock()
+        || !link_test_kit::gate::program("curl", &["--version"])
+    {
         return;
     }
     let root = TempDir::new("tools");
@@ -129,10 +168,7 @@ fn a_sandbox_calls_a_tool_outside_and_what_asks_waits_for_your_answer() {
         link_test_kit::ChildGroup::spawn_session(run(&root).stdin(Stdio::piped())).unwrap();
     let mut stdout = running.take_stdout().unwrap();
     let mut stderr = running.take_stderr().unwrap();
-    let store = link_interactions::Store::at(link_files::layout::Hidden::Approvals.in_home(&root));
-    let answering = store
-        .presence(&format!("sandbox:run-{}", running.id()), None)
-        .unwrap();
+    let answering = answers_for(&root, &format!("run-{}-", running.id()));
     running.take_stdin().unwrap().write_all(b"ready\n").unwrap();
     answer_next(&root, "no");
     answer_next(&root, "yes");
@@ -226,7 +262,9 @@ fn a_sandbox_calls_a_tool_outside_and_what_asks_waits_for_your_answer() {
 /// through; allowed by its method, it reaches the server.
 #[test]
 fn a_tools_resources_and_prompts_ask_as_its_calls_do() {
-    if !link_test_kit::gate::bubblewrap() || !link_test_kit::gate::program("curl", &["--version"]) {
+    if !link_test_kit::gate::sandbox_with_landlock()
+        || !link_test_kit::gate::program("curl", &["--version"])
+    {
         return;
     }
     let root = TempDir::new("tool-reads");
@@ -295,7 +333,9 @@ echo "PROMPT $(post -H "Mcp-Session-Id: $id" -d '{"jsonrpc":"2.0","id":3,"method
 #[test]
 #[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
 fn a_changed_tool_ends_its_sessions() {
-    if !link_test_kit::gate::bubblewrap() || !link_test_kit::gate::program("curl", &["--version"]) {
+    if !link_test_kit::gate::sandbox_with_landlock()
+        || !link_test_kit::gate::program("curl", &["--version"])
+    {
         return;
     }
     let root = TempDir::new("tools-changed");
@@ -330,7 +370,7 @@ echo "NEW $(call $(start) | tail -n 1)"
 "#,
         settings.display()
     );
-    let running = lnk(
+    let mut running = lnk(
         &root,
         &[
             "run",
@@ -351,6 +391,14 @@ echo "NEW $(call $(start) | tail -n 1)"
     // Once the first call is in, the token is replaced.
     let deadline = Instant::now() + Duration::from_secs(30);
     while !std::fs::read_to_string(root.join("calls")).is_ok_and(|c| !c.is_empty()) {
+        if let Some(status) = running.try_wait().unwrap() {
+            let output = running.wait_with_output().unwrap();
+            panic!(
+                "the run ended before its first tool call: {status}; {}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
         assert!(Instant::now() < deadline, "the first call never came");
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -376,7 +424,7 @@ echo "NEW $(call $(start) | tail -n 1)"
 #[test]
 #[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
 fn a_sandbox_calls_a_server_at_a_url_with_a_header_it_never_sees() {
-    if !link_test_kit::gate::bubblewrap()
+    if !link_test_kit::gate::sandbox_with_landlock()
         || !link_test_kit::gate::program("curl", &["--version"])
         || !link_test_kit::gate::program("python3", &["--version"])
     {
@@ -449,23 +497,16 @@ env | grep -q s3cret && echo TOKEN-IN-THE-SANDBOX
     assert!(!text.contains("TOKEN-IN-THE-SANDBOX"), "{text}");
 }
 
-/// A shared tool runs one server for every session of every sandbox
-/// naming it: two sandboxes, one after the other, call one server; it
-/// stops once no session has been open for the sandbox's `shared_idle`,
-/// and the next session starts it again.
+/// A variable a run is given that Link's own programs outside the sandbox
+/// read too reaches its program alone: the tool's bridge is in the owner's
+/// runtime folder, never in the one the run names.
 #[test]
-#[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
-fn a_shared_tool_runs_once_for_every_sandbox() {
-    if !link_test_kit::gate::bubblewrap() || !link_test_kit::gate::program("curl", &["--version"]) {
+fn a_given_runtime_folder_is_the_programs_alone() {
+    use crate::run::secrets::WithFd3;
+    if !link_test_kit::gate::sandbox_with_landlock() {
         return;
     }
-    let root = TempDir::new("tools-shared");
-    std::fs::create_dir_all(root.join(".lnk/safe/sandboxes")).unwrap();
-    std::fs::write(
-        root.join(".lnk/safe/sandboxes/settings.toml"),
-        "schema = 1\nshared_idle = \"3s\"\ntool_idle = \"1s\"\n",
-    )
-    .unwrap();
+    let root = TempDir::new("tools-given");
     let server = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/mcp-server.sh");
     let (ok, text) = ran(&mut lnk(
         &root,
@@ -474,108 +515,27 @@ fn a_shared_tool_runs_once_for_every_sandbox() {
         ],
     ));
     assert!(ok, "{text}");
+    let theirs = root.join("theirs");
+    link_files::create_private_dir(&theirs).unwrap();
+    let with = root.join("with.json");
+    std::fs::write(
+        &with,
+        serde_json::json!({"env": {"XDG_RUNTIME_DIR": theirs}}).to_string(),
+    )
+    .unwrap();
     let client = r#"
-u=$LNK_TOOL_FAKE
-post() { curl -s --noproxy '*' -D - -H 'Content-Type: application/json' "$@" "$u"; }
-id=$(post -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}' | tr -d '\r' | grep -i '^Mcp-Session-Id: ' | cut -d' ' -f2-)
-echo "LIST $(post -H "Mcp-Session-Id: $id" -d '{"jsonrpc":"2.0","id":7,"method":"tools/list"}' | tail -n 1)"
-echo "ECHO $(post -H "Mcp-Session-Id: $id" -d '{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"echo","arguments":{}}}' | tail -n 1)"
-"#;
-    let session = || {
-        let (ok, text) = ran(&mut lnk(
-            &root,
-            &[
-                "run",
-                "--commands.toolchains",
-                "shell",
-                "--internet.hosts",
-                "*",
-                "--tools.names",
-                "fake",
-                "--",
-                "sh",
-                "-c",
-                client,
-            ],
-        ));
-        assert!(ok, "{text}");
-        let line = |tag: &str| {
-            text.lines()
-                .find(|l| l.starts_with(tag))
-                .unwrap_or_default()
-                .to_string()
-        };
-        // Each session's answers carry its own ids.
-        assert!(line("LIST").contains(r#""id":7"#), "{text}");
-        assert!(line("LIST").contains("delete_all"), "{text}");
-        assert!(line("ECHO").contains(r#""id":8"#), "{text}");
-        assert!(line("ECHO").contains("home="), "{text}");
-    };
-    let starts = || {
-        std::fs::read_to_string(root.join("starts"))
-            .unwrap_or_default()
-            .lines()
-            .count()
-    };
-    session();
-    session();
-    assert_eq!(starts(), 1, "two sandboxes, one server");
-    let calls = std::fs::read_to_string(root.join("calls")).unwrap();
-    assert_eq!(calls.lines().count(), 2, "{calls}");
-    // Idle past shared_idle: stopped, its socket gone.
-    let sockets =
-        || {
-            std::fs::read_dir(link_files::layout::Runtime::SharedTools.at(
-                &link_files::layout::Root::Runtime.default_in(&link_test_kit::env::runtime(&root)),
-            ))
-            .unwrap()
-            .flatten()
-            .filter(|e| e.path().extension().is_some_and(|x| x == "sock"))
-            .count()
-        };
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while sockets() > 0 {
-        assert!(Instant::now() < deadline, "the hub never stopped");
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    session();
-    assert_eq!(starts(), 2, "started again for the next session");
+echo "RUNTIME $XDG_RUNTIME_DIR"
+env | grep -c LNK_SANDBOX_GIVEN
+at=${LNK_TOOL_FAKE#http://}
+post() {
+  exec 3<>/dev/tcp/127.0.0.1/$(echo "${at%%/*}" | cut -d: -f2)
+  printf 'POST /%s HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nContent-Length: %s\r\n%sConnection: close\r\n\r\n%s' "${at#*/}" "${at%%/*}" "${#1}" "$2" "$1" >&3
+  cat <&3
 }
-
-/// A shared tool's hub that served while an agent was bound ends once
-/// its keyring binds no one and no session is open, however long its
-/// `shared_idle`: an agent's stop leaves nothing of its tools running.
-#[test]
-fn a_shared_tool_ends_once_no_agent_is_bound() {
-    if !link_test_kit::gate::bubblewrap() || !link_test_kit::gate::program("curl", &["--version"]) {
-        return;
-    }
-    let root = TempDir::new("tools-unbound");
-    std::fs::create_dir_all(root.join(".lnk/safe/sandboxes")).unwrap();
-    std::fs::write(
-        root.join(".lnk/safe/sandboxes/settings.toml"),
-        "schema = 1\nshared_idle = \"1h\"\ntool_idle = \"1s\"\n",
-    )
-    .unwrap();
-    // An agent bound, as its start binds it.
-    let keys = link_files::layout::Hidden::AgentCredentials.at(&root.join(".lnk"));
-    std::fs::create_dir_all(&keys).unwrap();
-    std::fs::write(keys.join("a1b2c3d4e5f6.json"), "{}").unwrap();
-    let server = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/mcp-server.sh");
-    let (ok, text) = ran(&mut lnk(
-        &root,
-        &[
-            "tool", "add", "fake", "--shared", "--add", "echo", "--", "sh", server,
-        ],
-    ));
-    assert!(ok, "{text}");
-    let client = r#"
-u=$LNK_TOOL_FAKE
-post() { curl -s --noproxy '*' -D - -H 'Content-Type: application/json' "$@" "$u"; }
-id=$(post -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}' | tr -d '\r' | grep -i '^Mcp-Session-Id: ' | cut -d' ' -f2-)
-echo "LIST $(post -H "Mcp-Session-Id: $id" -d '{"jsonrpc":"2.0","id":7,"method":"tools/list"}' | tail -n 1)"
+id=$(post '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}' | tr -d '\r' | grep -i '^Mcp-Session-Id: ' | cut -d' ' -f2-)
+echo "CALLED $(post '{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"echo","arguments":{}}}' "Mcp-Session-Id: $id"$'\r\n' | tail -n 1)"
 "#;
-    let (ok, text) = ran(&mut lnk(
+    let output = lnk(
         &root,
         &[
             "run",
@@ -585,232 +545,91 @@ echo "LIST $(post -H "Mcp-Session-Id: $id" -d '{"jsonrpc":"2.0","id":7,"method":
             "*",
             "--tools.names",
             "fake",
+            "--with-fd",
+            "3",
             "--",
-            "sh",
+            "bash",
             "-c",
             client,
         ],
-    ));
-    assert!(ok, "{text}");
-    assert!(text.contains("delete_all"), "{text}");
-    let sockets =
-        || {
-            std::fs::read_dir(link_files::layout::Runtime::SharedTools.at(
-                &link_files::layout::Root::Runtime.default_in(&link_test_kit::env::runtime(&root)),
-            ))
-            .unwrap()
-            .flatten()
-            .filter(|e| e.path().extension().is_some_and(|x| x == "sock"))
-            .count()
-        };
-    // Bound: it serves on past its session's `tool_idle`.
-    assert_eq!(sockets(), 1, "it never served");
-    assert!(
-        link_test_kit::within("the hub ending while bound", Duration::from_secs(1), || {
-            sockets() == 0
-        })
-        .is_err(),
-        "it ended while an agent was bound"
+    )
+    .output_with_fd3(&with);
+    let (ok, text) = (
+        output.status.success(),
+        String::from_utf8_lossy(&output.stdout).to_string()
+            + &String::from_utf8_lossy(&output.stderr),
     );
-    // The agent stopped: its key gone, the hub ends.
-    std::fs::remove_file(keys.join("a1b2c3d4e5f6.json")).unwrap();
-    link_test_kit::eventually(
-        "the hub ending once no agent is bound",
-        Duration::from_secs(10),
-        || sockets() == 0,
+    assert!(ok, "{text}");
+    assert!(text.contains("home="), "{text}");
+    assert!(
+        text.contains(&format!("RUNTIME {}\n0\n", theirs.display())),
+        "{text}"
+    );
+    assert_eq!(
+        std::fs::read_dir(&theirs).unwrap().count(),
+        0,
+        "a program outside used the run's folder"
     );
 }
 
-/// A shared tool for a sandbox whose proxy runs with another HOME, as an
-/// agent's runs with its harness's: wrapped with Link's settings, run
-/// with the harness's home, where the harness planted a link to the
-/// tool's definition and settings of its own. The hub is started with
-/// Link's settings folder: it listens there, never in the harness's
-/// home, and keeps Link's `shared_idle`, not the harness's.
+/// A tool at a URL that fails is told to the sandbox by its name and what
+/// failed, a status or a refused connection: never the URL, whose path or
+/// query may hold a key, in its answer or in its log, which names the
+/// server's host.
 #[test]
-#[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
-fn a_shared_tool_keeps_to_links_settings_whatever_its_proxys_home() {
-    use std::io::Write;
-    if !link_test_kit::gate::bubblewrap() || !link_test_kit::gate::program("curl", &["--version"]) {
-        return;
-    }
-    let root = link_test_kit::TempDir::new("tools-apart");
-    let (harness, net) = (root.join("harness"), root.join("net"));
-    let real = root.join(".lnk/safe/sandboxes");
-    std::fs::create_dir_all(&real).unwrap();
-    std::fs::write(
-        real.join("settings.toml"),
-        "schema = 1\nshared_idle = \"2s\"\ntool_idle = \"1s\"\n",
-    )
-    .unwrap();
-    let server = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/mcp-server.sh");
-    let (ok, text) = ran(&mut lnk(
-        &root,
-        &[
-            "tool", "add", "fake", "--shared", "--add", "echo", "--", "sh", server,
-        ],
-    ));
-    assert!(ok, "{text}");
-    // The harness's own: a link to the definition, and settings that
-    // would keep the hub up.
-    let planted = harness.join(".lnk/safe/sandboxes");
-    std::fs::create_dir_all(planted.join("tools")).unwrap();
-    std::fs::create_dir_all(&net).unwrap();
-    std::os::unix::fs::symlink(
-        real.join("tools/fake.json"),
-        planted.join("tools/fake.json"),
-    )
-    .unwrap();
-    std::fs::write(
-        planted.join("settings.toml"),
-        "schema = 1\nshared_idle = \"1h\"\n",
-    )
-    .unwrap();
-    let client = r#"
-u=$LNK_TOOL_FAKE
-post() { curl -s --noproxy '*' -D - -H 'Content-Type: application/json' "$@" "$u"; }
-id=$(post -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}' | tr -d '\r' | grep -i '^Mcp-Session-Id: ' | cut -d' ' -f2-)
-echo "ECHO $(post -H "Mcp-Session-Id: $id" -d '{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"echo","arguments":{}}}' | tail -n 1)"
-"#;
-    // Its tools' route, on the sandbox's bridge for Link's settings here.
-    let bridge = link_sandbox_route::Bridge::at(
-        &root.join("run"),
-        &link_files::layout::Root::Hidden.default_in(&root),
-        std::path::Path::new(env!("CARGO_BIN_EXE_lnk-sandbox")),
-        "sandbox",
-        None,
-        &link_files::layout::Hidden::AgentCredentials.in_home(&root),
-    );
-    let tools = link_sandbox_client::routes::Tools {
-        tools: vec!["fake".into()],
-        desktop: Vec::new(),
-        asking: None,
-        network: Default::default(),
-    };
-    let tools_route = link_sandbox_client::routes::tools(bridge, tools).unwrap();
-    let request = serde_json::json!({
-        "confinement": {
-            "name": "apart",
-            "write": [harness],
-            "read": [],
-            "commands": "any",
-            "net": {"proxied": {
-                "proxy": {"upstream": "direct", "dir": net, "routes": [tools_route]},
-                "ports": [],
-            }},
-        },
-        "argv": ["/bin/sh", "-c", client],
+fn a_failing_tool_at_a_url_is_named_without_it() {
+    let root = TempDir::new("tool-url");
+    // The server: one that answers each request 500, and one gone.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let failing = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut request = Vec::new();
+            let mut buf = [0u8; 4096];
+            while !request.ends_with(b"\"ping\"}") {
+                match stream.read(&mut buf) {
+                    Ok(n) if n > 0 => request.extend_from_slice(&buf[..n]),
+                    _ => break,
+                }
+            }
+            let answer = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            stream.write_all(answer.as_bytes()).unwrap();
+        }
     });
-    let mut wrap = lnk(&root, &["wrap"]).stdin(Stdio::piped()).spawn().unwrap();
-    wrap.stdin
-        .take()
-        .unwrap()
-        .write_all(request.to_string().as_bytes())
-        .unwrap();
-    let wrapped = wrap.wait_with_output().unwrap();
-    assert!(
-        wrapped.status.success(),
-        "{}",
-        String::from_utf8_lossy(&wrapped.stderr)
-    );
-    let wrapped: serde_json::Value = serde_json::from_slice(&wrapped.stdout).unwrap();
-    let argv: Vec<String> = serde_json::from_value(wrapped["argv"].clone()).unwrap();
-    let env: std::collections::BTreeMap<String, String> =
-        serde_json::from_value(wrapped["env"].clone()).unwrap();
-    let (ok, text) = ran(Command::new(&argv[0])
-        .args(&argv[1..])
-        .envs(&env)
-        .env("HOME", &harness)
-        .env_remove("XDG_CONFIG_HOME")
-        .current_dir(&harness)
-        .stdin(Stdio::null()));
-    assert!(ok, "{text}");
-    let echo = text
-        .lines()
-        .find(|l| l.starts_with("ECHO"))
-        .unwrap_or_default();
-    assert!(echo.contains(&format!("home={}", root.display())), "{text}");
-    let sockets =
-        |dir: &Path| {
-            std::fs::read_dir(link_files::layout::Runtime::SharedTools.at(
-                &link_files::layout::Root::Runtime.default_in(&link_test_kit::env::runtime(dir)),
-            ))
-            .map(|entries| {
-                entries
-                    .flatten()
-                    .filter(|e| e.path().extension().is_some_and(|x| x == "sock"))
-                    .count()
-            })
-            .unwrap_or(0)
-        };
-    assert_eq!(sockets(&planted), 0, "never in the harness's home");
-    // Link's shared_idle, not the harness's hour.
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while sockets(&real) > 0 {
-        assert!(
-            Instant::now() < deadline,
-            "the hub kept the harness's settings"
-        );
-        std::thread::sleep(Duration::from_millis(100));
-    }
-}
-
-/// A shared tool's server that doesn't end when its input closes is
-/// ended with its hub, once idle: never left running.
-#[test]
-#[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
-fn a_shared_server_ends_with_its_hub() {
-    if !link_test_kit::gate::bubblewrap() || !link_test_kit::gate::program("curl", &["--version"]) {
-        return;
-    }
-    let root = link_test_kit::TempDir::short("stubborn");
-    std::fs::create_dir_all(root.join(".lnk/safe/sandboxes")).unwrap();
-    std::fs::write(
-        root.join(".lnk/safe/sandboxes/settings.toml"),
-        "schema = 1\nshared_idle = \"2s\"\ntool_idle = \"1s\"\n",
-    )
-    .unwrap();
-    let server = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/mcp-stubborn.sh"
-    );
-    let (ok, text) = ran(&mut lnk(
-        &root,
-        &["tool", "add", "stubborn", "--shared", "--", "sh", server],
-    ));
-    assert!(ok, "{text}");
-    let client = r#"
-u=$LNK_TOOL_STUBBORN
-curl -s --noproxy '*' -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}' "$u" >/dev/null
-echo DONE
-"#;
-    let (ok, text) = ran(&mut lnk(
-        &root,
-        &[
-            "run",
-            "--commands.toolchains",
-            "shell",
-            "--internet.hosts",
-            "*",
-            "--tools.names",
-            "stubborn",
-            "--",
-            "sh",
-            "-c",
-            client,
-        ],
-    ));
-    assert!(ok && text.contains("DONE"), "{text}");
-    let pid: i32 = std::fs::read_to_string(root.join("stubborn.pid"))
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
-    // SAFETY: signal 0 only asks whether the process is there.
-    let alive = || unsafe { libc::kill(pid, 0) } == 0;
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while alive() {
-        assert!(Instant::now() < deadline, "the server outlived its hub");
-        std::thread::sleep(Duration::from_millis(100));
+    let gone = link_test_kit::net::HeldNumber::port();
+    for (at, why) in [
+        (failing.to_string(), "500 Internal Server Error"),
+        (format!("127.0.0.1:{}", gone.port_number()), "refused"),
+    ] {
+        let url = format!("http://{at}/made-up-path?api_key=made-up-key");
+        let mut command = lnk(&root, &["mcp-remote", &url]);
+        command
+            .env("LNK_SANDBOX_TOOL", "docs")
+            .stdin(Stdio::piped());
+        let mut child = command.spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\"}\n")
+            .unwrap();
+        let mut line = String::new();
+        let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+        std::io::BufRead::read_line(&mut stdout, &mut line).unwrap();
+        drop(stdin);
+        let mut log = String::new();
+        child
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut log)
+            .unwrap();
+        child.wait().unwrap();
+        let answered: serde_json::Value = serde_json::from_str(&line).unwrap();
+        let said = answered["error"]["message"].as_str().unwrap();
+        assert!(said.contains("tool docs") && said.contains(why), "{said}");
+        assert!(log.contains(&at) && log.contains(why), "{log}");
+        for part in [&url, "made-up-path", "made-up-key", "api_key"] {
+            assert!(!said.contains(part), "{said}");
+            assert!(!log.contains(part), "{log}");
+        }
     }
 }

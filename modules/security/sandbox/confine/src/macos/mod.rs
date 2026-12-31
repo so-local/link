@@ -2,6 +2,7 @@
 //! default ([`seatbelt`]), and the programs it refused, read from the
 //! system log ([`reports`]).
 
+mod grants;
 pub mod reports;
 pub mod seatbelt;
 #[cfg(target_os = "macos")]
@@ -23,6 +24,7 @@ impl Backend for MacOs {
 
     fn wrap(&self, rules: &Rules, kept: &Path, argv: &[String]) -> anyhow::Result<Vec<String>> {
         link_files::layout::prepare()?;
+        crate::dotfiles::say_given(&rules.common.given);
         std::fs::write(kept, seatbelt::profile(&rules.common, &rules.macos))?;
         let mut wrapped = vec![
             "/usr/bin/sandbox-exec".to_string(),
@@ -33,7 +35,7 @@ impl Backend for MacOs {
         // Only the programs it lists: a refused one named, from outside,
         // by what Seatbelt reports in the system log.
         if let Some(programs) = &rules.common.commands
-            && let Ok(exe) = std::env::current_exe().and_then(|e| e.canonicalize())
+            && let Ok(exe) = link_secretive::process::program().and_then(|e| e.canonicalize())
         {
             return Ok(refusals(&exe, programs, wrapped));
         }
@@ -54,15 +56,16 @@ impl Backend for MacOs {
         &self,
         argv: &[String],
         env: &[(String, String)],
+        from: Option<&Path>,
     ) -> anyhow::Result<(ExitStatus, String)> {
         #[cfg(target_os = "macos")]
-        return watch::learn(argv, env);
+        return watch::learn(argv, env, from);
         #[allow(
             unreachable_code,
             reason = "unreachable on macOS, where the call above returns"
         )]
         {
-            let _ = (argv, env);
+            let _ = (argv, env, from);
             Err(link_format::refused(anyhow::anyhow!(
                 "lnk sandbox learn on macOS reads its log, here on macOS only"
             )))

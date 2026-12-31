@@ -5,7 +5,8 @@
 //!
 //! The checks are of the literal parts a command writes, and run in a
 //! debug build (every test): a sentence that breaks one panics there, and
-//! prints as it is in a release, so a missed case is never an outage.
+//! prints in a release, so a missed case is never an outage. What a
+//! terminal would act on is cleaned from both parts in every build.
 
 use std::fmt;
 
@@ -33,7 +34,8 @@ pub struct Phrase(pub(crate) Vec<Span>);
 #[derive(Clone, Debug, PartialEq)]
 pub struct Prose(pub(crate) Vec<Span>);
 
-/// `template`'s `{}`s filled with `values`, in order.
+/// `template`'s `{}`s filled with `values`, in order. A value that's a
+/// sentence of its own ends once, where the template ends it.
 #[track_caller]
 pub(crate) fn fill(template: &str, values: Vec<Value>) -> Vec<Span> {
     let parts: Vec<&str> = template.split("{}").collect();
@@ -51,10 +53,11 @@ pub(crate) fn fill(template: &str, values: Vec<Value>) -> Vec<Span> {
     for (i, part) in parts.iter().enumerate() {
         if !part.is_empty() {
             check_literal(part);
-            spans.push(Span::Text(part.to_string()));
+            spans.push(Span::Text(crate::clean(part)));
         }
         if let (true, Some(value)) = (i + 1 < parts.len(), values.next()) {
-            spans.push(Span::Value(value));
+            let ends = parts[i + 1].starts_with('.');
+            spans.push(Span::Value(if ends { value.unended() } else { value }));
         }
     }
     spans
@@ -133,6 +136,9 @@ impl Sentence {
         let mut out = crate::clean(text).replace('`', "").trim().to_string();
         if !out.ends_with(['.', '?', '!', ':']) {
             out.push('.');
+        } else if out.ends_with("..") && !out.ends_with("...") {
+            // A sentence put in another's end: `{}.`, filled with `Done.`
+            out.pop();
         }
         Sentence(vec![Span::Text(out)])
     }
@@ -294,12 +300,40 @@ mod tests {
         sentence!("Started {}.");
     }
 
+    /// A sentence filled into another's end stops once.
+    #[test]
+    fn a_sentence_within_another_ends_once() {
+        let whole = String::from("The work is done.");
+        assert_eq!(
+            sentence!("It said: {}.", whole.clone()).to_string(),
+            "It said: The work is done."
+        );
+        let foreign = crate::Foreign::new(&whole);
+        assert_eq!(
+            sentence!("It said: {}.", foreign).to_string(),
+            "It said: The work is done."
+        );
+        assert_eq!(
+            super::Sentence::adopt("The work is done..").to_string(),
+            "The work is done."
+        );
+        assert_eq!(super::Sentence::adopt("Wait...").to_string(), "Wait...");
+    }
+
     #[test]
     fn an_old_error_is_adopted_as_a_sentence() {
-        let s = super::Sentence::adopt("no box named \"qa\"; `lnk box list` lists them");
+        let s = super::Sentence::adopt("no box named \"test\"; `lnk box list` lists them");
         assert_eq!(
             s.to_string(),
-            "no box named \"qa\"; lnk box list lists them."
+            "no box named \"test\"; lnk box list lists them."
         );
+    }
+
+    /// Words taken as a literal hold no control a debug build doesn't
+    /// look for either.
+    #[test]
+    fn a_templates_own_words_are_cleaned() {
+        let s = super::Phrase::from("us\u{9b}2J-east\u{202e}");
+        assert_eq!(s.to_string(), "us2J-east");
     }
 }

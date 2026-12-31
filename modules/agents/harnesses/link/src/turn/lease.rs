@@ -33,11 +33,7 @@ impl Renewing {
         thread: &Thread,
         holder: &str,
         every: std::time::Duration,
-        cancel: watch::Sender<bool>,
-        interaction: Option<(
-            link_interactions::Store,
-            std::sync::Arc<link_secretive::Secret>,
-        )>,
+        cancel: Arc<watch::Sender<bool>>,
     ) -> Self {
         let (lost_tx, lost) = watch::channel(None::<String>);
         let store = store.clone();
@@ -53,11 +49,8 @@ impl Renewing {
                         .await
                         .unwrap_or(false)
                 };
-                let controlled = interaction.as_ref().is_some_and(|(store, token)| {
-                    store.interrupted_work(token.expose()).unwrap_or(true)
-                });
-                if asked || controlled {
-                    let _ = cancel.send(true);
+                if asked && cancel.send(true).is_err() {
+                    link_format::aside_failed("send to a listener", &"nothing is listening");
                 }
                 if renewed.elapsed() >= every {
                     renewed = std::time::Instant::now();
@@ -68,7 +61,12 @@ impl Renewing {
                     })
                     .await;
                     if let Ok(Err(err)) = kept {
-                        let _ = lost_tx.send(Some(format!("{err:#}")));
+                        if lost_tx.send(Some(format!("{err:#}"))).is_err() {
+                            link_format::aside_failed(
+                                "send to a listener",
+                                &"nothing is listening",
+                            );
+                        }
                         return;
                     }
                 }
@@ -140,6 +138,16 @@ impl Holding {
         Holds { holding: self, id }
     }
 
+    /// Whether a turn of `agent`'s holds one.
+    pub(super) fn any(&self, agent: &Agent) -> bool {
+        self.held().iter().any(|(whose, ..)| whose == agent)
+    }
+
+    /// How many leases were taken so far.
+    pub(super) fn begun(&self) -> u64 {
+        self.next.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// Every lease held now: its agent, conversation and holder.
     pub(super) fn held(&self) -> Vec<(Agent, Thread, String)> {
         self.held
@@ -160,7 +168,10 @@ impl super::Harness {
     pub fn let_go(&self) -> usize {
         let held = self.holding.held();
         for (agent, thread, holder) in &held {
-            let _ = super::off_runtime(|| self.store.end_turn(agent, thread, holder));
+            link_format::Reported::reported(
+                super::off_runtime(|| self.store.end_turn(agent, thread, holder)),
+                "end the turn it held",
+            );
         }
         held.len()
     }

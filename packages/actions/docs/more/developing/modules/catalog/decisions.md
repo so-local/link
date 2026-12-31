@@ -135,10 +135,10 @@ would earn a declaration of their own.
 
 What the formats keep for access control.
 
-### Why are some fields kept but unused?
+### Why does one file declare commands and access?
 
-An action's `resource` and a module's `[roles]` [are read and checked
-now](actions.md#reserved-fields), though no command acts on them yet. Access control can then build on
-declarations modules already have, with no new format version. A specification
+An action's `resource` and a module's `[roles]` and `[kinds]` [are
+declared beside its commands](access.md). Access control then builds
+on declarations modules already have, and nothing is said twice. A specification
 field is a parameter of one run, never something access is granted on:
 the system that reads it checks it.

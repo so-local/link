@@ -94,10 +94,7 @@ fn no_secret_is_on_a_command_line_it_builds() {
         }),
     );
     let argv = std::fs::read_to_string(home.join("argv.log")).unwrap();
-    assert!(
-        argv.contains("config set models.providers.ollama"),
-        "{argv}"
-    );
+    assert!(argv.contains("models.providers.ollama"), "{argv}");
     for secret in [SECRET, BOT_TOKEN] {
         assert!(!argv.contains(secret), "{secret} on a command line: {argv}");
     }
@@ -108,11 +105,19 @@ fn no_secret_is_on_a_command_line_it_builds() {
         "{}",
         env_file(&home)
     );
-    // The tools' addresses are in its config, this user's alone.
-    let config = home.join(".openclaw/openclaw.json");
+    // The tools' own addresses are the hub's to pass on, this user's alone.
+    let config = home.join(".openclaw/link-served.json");
     assert!(std::fs::read_to_string(&config).unwrap().contains(SECRET));
     let mode = std::fs::metadata(&config).unwrap().permissions().mode();
     assert_eq!(mode & 0o077, 0, "{mode:o}");
+
+    // The stand-in writes no settings: what `config set` would have.
+    let config = home.join(".openclaw/openclaw.json");
+    let mut written: Value = std::fs::read_to_string(&config)
+        .map(|text| serde_json::from_str(&text).unwrap())
+        .unwrap_or_else(|_| json!({}));
+    written["models"]["providers"]["ollama"] = json!({"baseUrl": "${LNK_OPENCLAW_MODEL_URL}"});
+    std::fs::write(&config, written.to_string()).unwrap();
 
     // A model with no address of its own: the variable goes once no
     // provider's entry names it.
@@ -234,18 +239,30 @@ fn rotating_tool_endpoints_refreshes_native_files_without_structural_cli_calls()
         "tools": {"kit": "http://127.0.0.1:18001/first-tool-secret"},
         "memory": "http://127.0.0.1:18001/first-memory-secret"
     });
+    // As Link hands them at a start: each address holds that start's own
+    // secret, wherever it is in the settings.
+    let start = |settings: &mut Value, secret: &str| {
+        let at = |name: &str| format!("http://127.0.0.1:18001/{secret}/{name}");
+        settings["actions"] = json!({"urls": {"model": at("model")}, "actions": ["model chat"]});
+        settings["model"]["actions_url"] = at("model").into();
+        settings["endpoint_key"] = secret.into();
+        settings["tool_marks"] =
+            json!([{"endpoint": at("mcp/kit"), "digest": "0".repeat(64), "whole": true}]);
+    };
+    start(&mut settings, "first-start-secret");
     configure(&home, &settings);
     let first = std::fs::read(home.join("argv.log")).unwrap();
     assert!(!first.is_empty());
     settings["tools"]["kit"] = "http://127.0.0.1:18002/rotated-tool-secret".into();
     settings["memory"] = "http://127.0.0.1:18002/rotated-memory-secret".into();
+    start(&mut settings, "rotated-start-secret");
     configure(&home, &settings);
     assert_eq!(
         std::fs::read(home.join("argv.log")).unwrap(),
         first,
         "rotating endpoints reran structural configuration"
     );
-    let path = home.join(".openclaw/openclaw.json");
+    let path = home.join(".openclaw/link-served.json");
     let native = std::fs::read_to_string(&path).unwrap();
     assert!(native.contains("rotated-tool-secret") && native.contains("rotated-memory-secret"));
     assert!(!native.contains("first-tool-secret") && !native.contains("first-memory-secret"));
@@ -265,4 +282,40 @@ fn rotating_tool_endpoints_refreshes_native_files_without_structural_cli_calls()
         first,
         "model changes must still configure the runtime"
     );
+}
+
+/// A provider of an earlier model that OpenClaw didn't let go of is unset
+/// again at the next start, though nothing else changed by then; once it's
+/// gone, a start with nothing changed runs none of OpenClaw's CLI.
+#[test]
+fn a_provider_that_stayed_is_unset_at_the_next_start() {
+    let home = TempDir::new("openclaw-provider-stayed");
+    let launcher = link_files::layout::Hidden::OpenclawPrograms
+        .in_home(&home)
+        .join("bin/openclaw");
+    std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+    link_test_kit::write_program(
+        &launcher,
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$HOME/argv.log\"\n\
+         case \"$*\" in 'config unset models.providers.'*) [ ! -e \"$HOME/stuck\" ];; esac\n",
+    )
+    .unwrap();
+    write(
+        &home.join(".openclaw/openclaw.json"),
+        &json!({"models": {"providers": {"ollama": {}}}}).to_string(),
+    );
+    write(&home.join("stuck"), "");
+    let settings = json!({"files": home.join("files"), "model": {"provider": "anthropic"}});
+    let unsets = || {
+        let argv = std::fs::read_to_string(home.join("argv.log")).unwrap();
+        argv.matches("config unset models.providers.ollama").count()
+    };
+    configure(&home, &settings);
+    assert_eq!(unsets(), 1);
+    std::fs::remove_file(home.join("stuck")).unwrap();
+    configure(&home, &settings);
+    assert_eq!(unsets(), 2, "it was never tried again");
+    let argv = std::fs::read(home.join("argv.log")).unwrap();
+    configure(&home, &settings);
+    assert_eq!(std::fs::read(home.join("argv.log")).unwrap(), argv);
 }

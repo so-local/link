@@ -58,7 +58,7 @@ without one.
 ### Needs of One Run
 
 Dependencies are the module's, never an action's. A need that depends on
-what a run asks for, such as [`lnk env setup --on <box>`](../../../../../../../modules/compute/env/docs/services/environments/guide.md#set-a-machine-up-without-an-image) needing the box
+what a run asks for, such as [`lnk env setup --on <box>`](../../../../../../../modules/compute/env/docs/services/environments/README.md#set-a-machine-up-without-an-image) needing the box
 module where `--here` doesn't, is a check hook on the action. It refuses
 the run, naming the command that installs what's missing.
 

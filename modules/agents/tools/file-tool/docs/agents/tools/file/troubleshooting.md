@@ -28,11 +28,17 @@ conversation read it. The agent reads it again, then writes, so neither
 change is lost unseen. This holds on a machine and through the files
 bridge alike.
 
+## "another program is using ... and holds its lock"
+
+A program keeps the file's folder locked, often a background command of
+the agent's own. Nothing was changed. Try again once it's done, or have
+the agent stop the command.
+
 ## "this conversation reaches only its own folder in chats/"
 
 Each conversation reads only its own folder of `chats/`. To use what
 was said in another conversation, ask there, or search it with
-[memory](../../../../../memory-tool/docs/agents/tools/memory/guide.md),
+[memory](../../../../../memory-tool/docs/agents/tools/memory/README.md),
 which indexes your conversations for the owner.
 
 ## "a stranger's conversation reaches no conversation in chats/"

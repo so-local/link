@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::bail;
 use link_agent::settings::Settings;
+use link_browser_tool_contract::written::Written;
 
 use crate::run_file;
 
@@ -139,9 +140,38 @@ fn runs_on(which: &str, linux: bool) -> bool {
 /// whether it changed what the agent has.
 pub fn add(agent: &Settings, which: &str) -> anyhow::Result<bool> {
     let had = run_file::tool(agent, which).is_some();
+    if which == "browser" {
+        chromium(agent)?;
+    }
     let program = run_file::program(module(which))?;
     define(agent, which, &program)?;
     Ok(!had)
+}
+
+/// No browser for the agent's to start here: why.
+#[derive(Debug)]
+pub struct NoBrowser(String);
+
+impl std::fmt::Display for NoBrowser {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NoBrowser {}
+
+/// The Chromium the agent's browser starts, found now, so a browser that
+/// can't start is never one the agent has: what [`browser_program`] says,
+/// a [`NoBrowser`] where there's none.
+fn chromium(agent: &Settings) -> anyhow::Result<(PathBuf, Vec<PathBuf>)> {
+    let sandbox = link_agent::sandbox_file::load(&agent.name)?;
+    let written = run_file::written(&sandbox, &agent.folder(), &agent.team_reach());
+    let spec = agent.spec()?;
+    browser_program(
+        spec.tool("browser").program.as_deref(),
+        &Written::new(&written)?,
+    )
+    .map_err(|why| NoBrowser(format!("{why:#}")).into())
 }
 
 /// Takes screen `which` away: whether it had it.
@@ -159,7 +189,7 @@ pub fn remove(agent: &Settings, which: &str) -> bool {
 /// one it has, and a spec that says nothing leaves what `lnk agent tool
 /// add` gave. One this machine can't run (a desktop, its agent moved to a
 /// Mac) is neither defined nor handed, and said: kept for a machine that
-/// can.
+/// can. A browser with no Chromium here is taken away, and said.
 pub fn define_all(agent: &Settings) -> anyhow::Result<()> {
     let spec = agent.spec()?;
     for which in SCREENS {
@@ -181,6 +211,29 @@ pub fn define_all(agent: &Settings) -> anyhow::Result<()> {
                     "Its desktop is a virtual screen, made by Linux's Xvfb, and this computer \
                      isn't Linux. It's back when your agent starts on a Linux machine."
                 )),
+            );
+            continue;
+        }
+        if *which == "browser"
+            && let Err(why) = chromium(agent)
+        {
+            let Some(NoBrowser(why)) = why.downcast_ref() else {
+                return Err(why);
+            };
+            run_file::forget(agent, which);
+            let name = link_format::Name::new("agent", &agent.name);
+            link_format::aside(
+                link_format::Report::warning(link_format::sentence!(
+                    "{} starts without its browser.",
+                    &name
+                ))
+                .why(link_format::Prose::from(link_format::Sentence::adopt(
+                    &format!("{why}."),
+                )))
+                .next(
+                    link_format::cmd!("lnk agent tool add browser --agent {}", &name),
+                    "give it back once that's done",
+                ),
             );
             continue;
         }
@@ -258,6 +311,7 @@ fn define(agent: &Settings, which: &str, program: &Path) -> anyhow::Result<Strin
             let profile = profile(agent);
             std::fs::create_dir_all(&profile).within(format!("creating {}", profile.display()))?;
             let sandbox = link_agent::sandbox_file::load(&agent.name)?;
+            let agent_write = run_file::written(&sandbox, &agent.folder(), &agent.team_reach());
             // Link's sandbox where it's the browser's wall (Linux); on
             // macOS Chromium's own is, beside Link's proxy, given none.
             let sandbox_given = match link_browser_tool_contract::wall::Wall::here().takes_sandbox()
@@ -265,11 +319,28 @@ fn define(agent: &Settings, which: &str, program: &Path) -> anyhow::Result<Strin
                 true => screen_sandbox(&lnk),
                 false => Vec::new(),
             };
+            // Found here, with your PATH, not by the server with its own.
+            let (chromium, passed) = chromium(agent)?;
+            run_file::say_passed(&passed);
             let serve = link_browser_tool_contract::cli::BrowserToolServeArgs {
                 profile,
                 sandbox: sandbox_given,
                 upstream: run_file::route(agent).map(str::to_string),
-                chromium: browser_program(agent.spec()?.tool("browser").program.as_deref())?,
+                chromium: Some(chromium),
+                asked_idle_ms: agent
+                    .spec()?
+                    .spec
+                    .connections
+                    .as_ref()
+                    .and_then(|connections| connections.ask_wait.as_ref())
+                    .map(link_agent_spec::millis),
+                idle_ms: agent
+                    .spec()?
+                    .tool("browser")
+                    .idle
+                    .as_ref()
+                    .map(link_agent_spec::millis),
+                agent_write,
                 floor: browser_floor(agent)?,
                 internet_host: internet_hosts(&sandbox),
                 private_host: private_hosts(&sandbox),
@@ -285,16 +356,22 @@ fn define(agent: &Settings, which: &str, program: &Path) -> anyhow::Result<Strin
 }
 
 /// The program the agent's browser starts, as its spec names it
-/// (`[tool.browser] program`), checked here: none, and the browser finds
-/// one. It's control, read from the spec alone, and the browser allows it
-/// in its sandbox as it allows one it finds.
-fn browser_program(named: Option<&str>) -> anyhow::Result<Option<PathBuf>> {
+/// (`[tool.browser] program`), checked here, else the one found, and those
+/// the search passed over. It's control, read from the spec alone, and the browser allows it
+/// in its sandbox as it allows one it finds. One in a folder of
+/// `written`, which the agent writes, is refused.
+fn browser_program(
+    named: Option<&str>,
+    written: &Written,
+) -> anyhow::Result<(PathBuf, Vec<PathBuf>)> {
     let Some(named) = named else {
-        return Ok(None);
+        let found = link_browser_tool_contract::find::find_launch(written)?;
+        return Ok((found.engine, found.passed));
     };
     let program = PathBuf::from(named);
     link_browser_tool_contract::program::check(&program, PROGRAM_SETTING)?;
-    Ok(Some(program))
+    link_browser_tool_contract::program::unwritten(&program, PROGRAM_SETTING, written)?;
+    Ok((program, Vec::new()))
 }
 
 /// The spec's setting that names the browser's program, as a refusal
@@ -439,14 +516,11 @@ fn held(n: u32, auth: &Path) -> bool {
 /// [`held`], for the display whose lock and socket are `lock` and
 /// `socket`, asked for user `me`.
 fn held_at(lock: &Path, socket: &Path, auth: &Path, me: libc::uid_t) -> bool {
-    match std::fs::read_to_string(lock)
-        .ok()
-        .and_then(|text| text.trim().parse::<libc::pid_t>().ok())
-        .filter(|pid| *pid > 0)
-    {
+    use link_desktop_tool_contract::lock::{holder, there};
+    match holder(lock) {
         Some(pid) if alive(pid) => !serves(pid, auth),
         Some(_) => !removable(lock, me) || !removable(socket, me),
-        None => lock.exists() || socket.exists(),
+        None => there(lock) || there(socket),
     }
 }
 
@@ -547,7 +621,7 @@ fn release(folder: &Path, dir: &Path) {
     };
     let file = folder.join(n.to_string());
     if std::fs::read_to_string(&file).is_ok_and(|held| held == dir.display().to_string()) {
-        let _ = std::fs::remove_file(&file);
+        link_format::aside_unless_missing(&file, std::fs::remove_file(&file));
     }
 }
 
@@ -659,6 +733,30 @@ mod tests {
         assert!(!held_at(&lock, &socket, &auth, owner));
     }
 
+    /// A lock that isn't a short file, such as a pipe nobody writes to, a
+    /// link or an endless file, holds its number at once.
+    #[test]
+    fn a_lock_that_is_no_short_file_holds_the_number() {
+        use std::os::unix::fs::MetadataExt;
+        let root = link_test_kit::TempDir::new("displays-pipe");
+        let me = std::fs::metadata(&root).unwrap().uid();
+        let held = |lock: PathBuf| {
+            let (socket, auth) = (root.join("socket"), root.join("auth"));
+            let (told, told_by) = std::sync::mpsc::channel();
+            std::thread::spawn(move || told.send(held_at(&lock, &socket, &auth, me)));
+            told_by.recv_timeout(std::time::Duration::from_secs(5))
+        };
+        let lock = root.join("pipe");
+        let pipe = std::ffi::CString::new(lock.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: a path in this test's folder.
+        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+        assert_eq!(held(lock), Ok(true));
+        for (name, to) in [("endless", "/dev/zero"), ("dangling", "/nonexistent/x")] {
+            std::os::unix::fs::symlink(to, root.join(name)).unwrap();
+            assert_eq!(held(root.join(name)), Ok(true), "{name}");
+        }
+    }
+
     /// A desktop's own folder in `root`, named `name`.
     fn desktop_in(root: &Path, name: &str) -> PathBuf {
         let dir = root.join(name).join("desktop");
@@ -757,8 +855,8 @@ mod tests {
     }
 
     /// A desktop's record a move brought to a Mac leaves it off there, as
-    /// `lnk agent tool list` says, and on on Linux: QA's moved-to-mac
-    /// listed it on. The browser is on wherever it's defined.
+    /// `lnk agent tool list` says, and on on Linux: an agent moved to a
+    /// Mac once listed it on. The browser is on wherever it's defined.
     #[test]
     fn a_desktop_defined_on_a_mac_is_off_there() {
         assert!(!on("desktop", true, false));
@@ -769,22 +867,26 @@ mod tests {
     }
 
     /// A program the spec names is the one the browser is given, checked
-    /// first and refused by the setting's name; none, and the browser
-    /// finds one as it always has.
+    /// first and refused by the setting's name.
     #[test]
     fn the_specs_program_is_the_browsers() {
-        assert_eq!(browser_program(None).unwrap(), None);
         let dir = link_test_kit::TempDir::new("browser-program");
         let program = dir.join("chrome");
         link_test_kit::write_program(&program, b"\x7fELF\x02\x01\x01").unwrap();
         let named = program.display().to_string();
-        assert_eq!(browser_program(Some(&named)).unwrap(), Some(program));
+        assert_eq!(
+            browser_program(Some(&named), &Written::default()).unwrap(),
+            (program, Vec::new())
+        );
         let script = dir.join("launcher");
         link_test_kit::write_program(&script, b"#!/bin/sh\nexec chrome\n").unwrap();
         let script = script.display().to_string();
         let missing = dir.join("missing").display().to_string();
         for bad in [script.as_str(), "chrome", missing.as_str()] {
-            let refused = format!("{:#}", browser_program(Some(bad)).unwrap_err());
+            let refused = format!(
+                "{:#}",
+                browser_program(Some(bad), &Written::default()).unwrap_err()
+            );
             assert!(refused.starts_with(PROGRAM_SETTING), "{refused}");
         }
     }

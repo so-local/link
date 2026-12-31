@@ -191,6 +191,7 @@ fn ollama(name: &str, shown: &Value, running: Option<&Value>) -> Option<Shown> {
         trained,
         capabilities: capabilities(shown["capabilities"].as_array()),
         endpoint: None,
+        fields_left_out: Vec::new(),
     })
 }
 
@@ -213,6 +214,7 @@ fn lm_studio(name: &str, model: &Value) -> Option<Shown> {
         trained: show::tokens(&model["max_context_length"]),
         capabilities,
         endpoint: None,
+        fields_left_out: Vec::new(),
     })
 }
 

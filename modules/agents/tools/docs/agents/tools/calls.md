@@ -1,7 +1,7 @@
 # How a Tool Call Runs
 
-A tool call travels from your agent's model to a program outside its
-sandbox and back. This page follows one call from the moment you add a
+**A tool call travels from your agent's model to a program outside its
+sandbox and back.** This page follows one call from the moment you add a
 tool to the answer the model reads, and says in what order a turn's calls
 run.
 
@@ -55,6 +55,15 @@ answer is a template the tool's `actions.toml` declares, filled in with
 what the tool knows at runtime, such as the programs Run may start or
 whether Web has a search API key. Each tool's Functions page shows
 that list exactly as the model receives it.
+
+### Description of Each Call
+
+Link sends an agent no instructions of its own, so none of Link's tools
+sends MCP `instructions`. A fact about using a call goes in its
+description in `actions.toml`, filled from the agent's grants where it
+differs, and advice goes in a readymade agent's `instruction.md` or a
+skill. Each server's tests hold what it sends to
+`packages/test-kit/tool-texts.toml`.
 
 ### Names the Model Sees
 
@@ -126,13 +135,19 @@ A question waits as long as the agent's `[connections] ask_wait` says,
 ten minutes in Link's specification, and no answer in time is no. Link
 Harness lets a call run for its own timeout plus that wait, so a call
 waiting on you is never cut short before you could answer. Unanswered,
-the refusal names the grant that lets the call through.
+the refusal names the grant that lets the call through, and `ask_wait`.
+
+### Questions the Agent Writes
+
+The questions an agent writes itself are counted too. At most
+`[connections] ask_waiting` of them wait at once, 100 by default, and
+at most `ask_per_day` are asked in a day, 200 by default.
 
 ## Tool's Program Does the Work
 
 The tool's program answers the call. Run and File never touch your files
 themselves. Each runs the call's work in a sandbox made from the agent's
-sandbox file, through [`lnk sandbox run`](../../../../../security/sandbox/docs/tooling/sandbox/guide.md#sandbox-guide).
+sandbox file, through [`lnk sandbox run`](../../../../../security/sandbox/docs/tooling/sandbox/README.md#sandbox).
 Run starts a new sandbox for every command. File starts one sandboxed
 `apply` process at a session's first call and hands it each call as a
 line.
@@ -195,12 +210,12 @@ then is handled as `[turns] busy` says.
 
 ### Limits on a Turn's Calls
 
-Link Harness makes at most `[turns] rounds` rounds of calls, 8 in Link's
-specification, then asks the model once more and tells it to call
+Link Harness makes at most `[turns] rounds` rounds of calls, 100 in Link's
+specification and 8 in a turn someone else began (`others_rounds`), then asks the model once more and tells it to call
 nothing, and why, so it answers in words with what it did and what's
 left. Each answer makes at most `[turns] calls` calls, 16 in Link's,
-and drops the rest. A call past the last round is answered as not
-called, too many calls in one turn.
+and drops the rest. A call on that last round isn't made: the
+turn ends there, and its answer says so.
 
 ### Timeouts and Interruptions
 

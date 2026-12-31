@@ -2,8 +2,7 @@
 
 > Build Link's Programs Into One Signed Folder
 
-`lnk bundle` builds any set of Local Link's programs from source into one
-signed folder that every installer already reads. Every bundle has one
+**A bundle builds any set of Local Link's programs from source into one signed folder.** Every installer already reads the folder. Every bundle has one
 stage, development, staging or production, and the stage says what the
 bundle's `lnk` trusts. Use `lnk bundle` to make Local Link's release, a
 staging build, a dev build for your own boxes, a production bundle of your
@@ -45,8 +44,8 @@ The `devbox` bundle holds this computer's `lnk`, the modules that make a
 box and reach its cloud, and the `secret` and `sandbox` modules every box
 installs beside `lnk`. It also holds what an agent moved there runs: `agent`,
 its `harness`, `model`, which serves its model calls, and `mcp` with the
-`manual` it needs, and the readymade agents an agent made there with
-`--from` starts from. It builds for this computer and for the box, and your own
+`manual` it needs, and the readymade agents `--from` starts from, which
+its `archive` module packs. It builds for this computer and for the box, and your own
 `dev` signer signs it. The programs for this computer land in the bundle's
 `bin` folder, ready to [make a dev box](#make-a-dev-box).
 
@@ -54,7 +53,7 @@ its `harness`, `model`, which serves its model calls, and `mcp` with the
 
 The `link` bundle is Local Link's public release. It holds `lnk`, every
 module the release ships, for every target, and the readymade agents
-[`lnk agent create --from`](../../../../../agents/agent/docs/agents/start/create.md#create-on-a-hosting-account) reads. It is a production build
+[`lnk agent create --from`](../../../../../agents/agent/docs/agents/start/create.md#name-your-agent) reads. It is a production build
 compiled to trust Local Link's signer, `link`, and signed by that signer.
 CI builds it one target per runner and [seals the parts](#build-in-ci), and
 the release workflow publishes it.
@@ -119,13 +118,12 @@ of each.
 ### List Modules From Other Workspaces
 
 The bundle's `lnk` comes with a list of the modules it can install and
-run, read from its own workspace as it's compiled. `--components` names
-a module's folder in another workspace, and repeats for more, so `lnk`
-lists that module too and answers its commands on the machine the
-bundle installs to. Build the module's program as well, with
-`--source` and `--program`. A `prod` build lists only a module that is
-released. `lnk` lists nothing else, whatever the shell or folder the
-bundle is made from sets.
+run. `--components` names a module's folder in another workspace,
+repeated for more, so its commands work after installation. Add that
+workspace with `--source`. Default program selection builds the first
+workspace's modules and those named components. An explicit `--program`
+list selects the programs instead. A `prod` build lists only released
+modules. The shell and folder contribute no other components.
 
 ### Choose the Targets
 
@@ -205,6 +203,27 @@ and both signatures are checked against the signer before the command
 ends. A wrong secret fails
 here, not on the machines that install the bundle.
 
+#### Signing Secret From a Variable
+
+`--signing-secret-variable` names a variable holding the signer's secret
+in its place, for a machine that keeps secrets in variables, such as a
+cloud coding session. A variable often holds an OpenSSH secret on one
+line, its line breaks lost as spaces or not at all. The command puts the
+secret back in OpenSSH's own form, its body wrapped at 70 characters
+between its first and last lines, as `ssh-keygen` reads it.
+
+#### Written Only While It Signs
+
+The command writes the secret to a file only you read, in a folder of
+its own, only while it signs, and removes both once it has signed,
+whether or not signing worked. A signer of your own that isn't kept
+here is that secret's: its one line is made from the secret's public
+half, and nothing is kept in Link Safe.
+
+```sh
+lnk bundle create devbox --signer my-signer --signing-secret-variable MY_SIGNING_SECRET
+```
+
 #### Unreadable Secrets
 
 A secret `ssh-keygen` can't read is refused before signing, by what's
@@ -274,7 +293,7 @@ lnk bundle create --from part-mac --from part-linux --signer link --signing-secr
 ## Make a Dev Box
 
 A dev box runs your checkout's commit. The `devbox` bundle builds the commit
-for this computer and the box. [`lnk box create --bundle devbox`](../../../../../compute/box/docs/services/boxes/guide.md#create-a-box)
+for this computer and the box. [`lnk box create --bundle devbox`](../../../../../compute/box/docs/services/boxes/README.md#create-a-box)
 then makes the box from the newest `devbox` bundle, through the bundle's own
 `lnk`, which trusts your `dev` signer. Run the box line for your cloud.
 
@@ -342,15 +361,42 @@ a box they make gets the bundle's build.
 
 ### Where Bundles Are Kept
 
-A bundle goes to `~/.lnk/data/bundles/<name>/<version>/` unless `--out`
-names another folder. The name is the built-in bundle's or the specification file's.
+A bundle goes to `~/.lnk/data/bundles/<name>/<version>-g<commit>/`,
+by the first 12 characters of the commit it's built from, unless `--out`
+names another folder. A dev or staging build's version names its commit
+already, so its folder is its version alone. Every commit at one version,
+as every build before a release is, gets a folder of its own. The name
+is the built-in bundle's or the specification file's.
+
+### Finding a Kept Bundle
+
 `lnk bundle show devbox` finds the newest of a name, and a version finds
-that one.
+the newest of its commits. A create that fails part way removes the
+version's folder it was filling, wherever it goes, so the next try
+starts clean, and a folder that already holds a bundle is refused.
+
+### Targets Checked First
+
+Before it builds anything, `lnk bundle create` asks rustup which targets
+the Rust toolchain each source pins has installed, and refuses one that
+lacks a target the bundle builds for, naming the `rustup target add
+<target>` that installs it, rather than failing in Cargo's words after
+building the rest. A toolchain rustup doesn't manage is left to Cargo.
+
+## Fix a Failed Build
+
+[Bundle Troubleshooting](troubleshooting.md) says what each error means and how to fix it.
 
 <!-- docs-tree:start -->
 
 ## Docs
 
-- [Signers](signers/README.md): A signer is what signs a bundle
+### Pages
+
+- [Signers](signers/README.md): A signer is what signs a bundle, with a secret that stays on the machine that signs
+
+### More
+
+- [Bundle Troubleshooting](troubleshooting.md): Bundle builds run Cargo, Git, and the signer's tools, so a failure names the step that stopped
 
 <!-- docs-tree:end -->

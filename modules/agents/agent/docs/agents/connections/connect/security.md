@@ -7,7 +7,7 @@ How connections establish their owner, bound shared conversations and authentica
 How each connection knows its owner, and who in a shared chat may do
 what.
 
-- **Telegram:** `lnk agent connect telegram` prints a one-time code, 8
+- **Telegram:** [`lnk agent connect telegram`](../../../../../connections/docs/agents/connections/README.md#connect-an-app) prints a one-time code, 8
   characters, about 40 bits. It records the user id of whoever sends it,
   alone as the whole message, to the bot in a private chat within 10
   minutes; a `t.me` link sends it for you. Only someone who sees your
@@ -21,7 +21,7 @@ what.
   the app's bot in a direct message. Link reads it with the bot token
   through Slack's Web API, the token in a header; messages from bots,
   edits and older messages are skipped. The harness takes direct
-  messages from that member only, and in a connection only their
+  messages from that member only, and in a channel only their
   mentions of it.
 - Its two tokens, bot and app-level, are checked with `auth.test` and
   `apps.connections.open`, which opens nothing. The app runs in Socket
@@ -47,6 +47,8 @@ what.
   number only, and in a group only their mentions of it. It's linked as
   a device, from a QR code. `disconnect signal` stops using it;
   unlinking it on the phone ends it.
+- On Signal the owner's number is what proves them, so
+  [disconnect before giving it up](../../../../../../../interop/agents/connections/signal/docs/agents/connections/signal/README.md#before-you-give-up-your-number).
 - Every harness, and Link's bridge for Link Harness, speaks Signal
   through `signal-cli`, which the Signal module downloads into the
   harness's home only if its SHA-256 is the one pinned in Link's source,
@@ -77,8 +79,7 @@ what.
   in `~/.lnk/safe/agents/<agent>/bridge.json` (600), which only the agent's
   user reads, so another user of the machine can't chat with it.
 - The message goes as a bridge's does: on the harness's own connection,
-  proved before the key is sent, the thread a plain name (`link:<name>`,
-  letters, digits, `-`, `_` and `.`), never `Link-From`.
+  proved before the key is sent, the thread a chat's ID (`chat:<id>`), never `Link-From`.
 - The answers in a `link` thread nobody waited for are held in
   `~/.lnk/safe/agents/<agent>/connections/link/held.jsonl` (600, out of the
   harness's reach, the latest 1,000, each cut at 64 KB, each line naming
@@ -99,7 +100,8 @@ what.
   the machine can read; on stdin it isn't. For an agent on a box, the
   message always goes to the box on stdin, never in [`lnk box run`](../../../../../../compute/box/docs/services/boxes/ssh.md#run-lnk-on-a-box)'s
   arguments.
-- `lnk agent disconnect <connection>` forgets a connection's tokens.
+- `lnk agent disconnect <connection>` forgets a connection's tokens and
+  restarts the agent, or stops it where it can't restart.
 - Each connection's pairing is a module of its own (`lnk-telegram`,
   `lnk-slack`, `lnk-discord`, `lnk-signal`), run by `lnk agent connect`
   outside the sandbox, as the harness module is. It takes its tokens
@@ -114,7 +116,7 @@ Who in a chat its owner shared the agent with may make it do what.
 
 - **The agent is the cordon.** Whoever is in a chat its owner shared it
   with (`lnk agent share add <connection>`) can make it do all it can: its files, its
-  tools and its memory, its owner's bill. Nothing of it is narrowed for
+  tools and its memory, the notes it keeps too, its owner's bill. Nothing of it is narrowed for
   them; an owner who wants less shared makes a second agent, with only
   those files and its own bot.
 - **Only the owner shares.** `lnk agent share add <connection>` runs the connection's
@@ -129,7 +131,12 @@ Who in a chat its owner shared the agent with may make it do what.
   into the agent's specification,
   `[access] message`, in place and atomically, reading the specification only
   when this user alone writes it; the running bridge never writes it.
-  `lnk agent share remove` takes it out the same way and restarts the agent.
+  `lnk agent share remove` takes it out the same way and restarts the
+  agent, or stops it where it can't restart.
+- **A share's end** also ends the schedules and subagents started there
+  with a standing below the owner's, at work or waiting, so nothing a
+  member left goes on running. Each job keeps the chat it came from, so
+  what a subagent scheduled ends too.
 - **Never the owner.** A member's message reaches the harness with
   `Link-From: member:<connection>:<user id>` and their name on the connection
   in `Link-From-Name`, words for the model, never who they are. A
@@ -148,10 +155,16 @@ How a question for you reaches your chats, and who can answer it.
   sends it to your direct chats alone, never a group: the connection's
   `owner` says which they are.
 - Where a turn of yours is under way, it asks on that connection; with
-  none, on every connection. It shows the question as the dialog does,
-  cleaned and cut, so the call's arguments reach the connection's servers.
-- Its six-character response code targets a question in Link’s private
-  interaction store. The code does not authenticate its sender: the
+  none, or in a terminal's chat you don't have open, on every connection. It shows the question whole, in a code block
+  nothing inside can end or format, so the call's arguments reach the
+  connection's servers.
+- A question of several messages has its code in the last alone, sent
+  after all the others. One over 256 KiB is only named on your chats, with
+  the command that shows it.
+- Of a call that failed, your chats and Link's store are told only that it
+  did. What the tool answered stays with the agent that called it.
+- Its six-character response code targets one question among the agent's
+  private files. The code does not authenticate its sender: the
   connection must establish the owner and match a recorded delivery on
   that agent’s owner chat.
 - A confirmation accepts the code alone or `no <code>`. Text and choice
@@ -160,10 +173,9 @@ How a question for you reaches your chats, and who can answer it.
   delivered question. The bridge catches targeted input before the
   harness, validates its answer shape, and reports an invalid answer
   without treating it as an ordinary prompt.
-- The shared interaction engine records the accepted answer and refuses
-  late or already resolved responses. A positive permission answer
-  authorizes its reviewed effect, pending the source’s current checks
-  and application. It does not report that the operation already ran.
+- The first ending of a question counts, and a late answer is told how it
+  ended. A positive permission answer allows its reviewed call, which
+  waits for the source’s current checks. It does not report that the operation already ran.
   The [owner-question contract](../../../../../connections/contract/docs/agents/connections/more/protocol/owner-questions.md)
   defines targeting and delivery boundaries.
 - Whoever holds your account on a connection can answer: a stolen phone's
@@ -172,6 +184,9 @@ How a question for you reaches your chats, and who can answer it.
   name a chat links by itself, such as `evil.example`), and at most
   `--questions-per-day` of them a day (20), so a webhook's leaked
   secret can't flood your chats or send you somewhere.
+- An agent asks you at most `[connections] ask_per_day` questions a
+  day, 200 by default, each of at most 16 KiB, so no agent can flood your
+  chats or crowd out another's questions.
 
 ## Webhooks
 
@@ -193,8 +208,8 @@ Where a webhook's posts arrive, and how each is checked.
   (`hooks-seen.json`, 600, written whole, never through a link), and a
   repeat inside them is refused (`401`), as is the same post while the
   first is being handed on. A post the harness refused, or that couldn't
-  reach it, is kept nowhere and answered `503`, so its sender's
-  redelivery is taken.
+  reach it, is answered `503` and its sender's redelivery is taken. Only
+  its id stays, as long.
 - A post its module gives no id is refused (`503`): every post has one,
   and a module can't turn the check off.
 - A post that's taken reaches the agent as [a stranger's message](../../chat/security.md#messages-from-others) from
@@ -220,11 +235,23 @@ Where a webhook's posts arrive, and how each is checked.
   `/h/<id>/questions/<question>`, signed with Link's scheme over an
   empty body, answers its status; a webhook GitHub signs takes none.
 - The bridge takes at most 64 posts at once, as its way in takes
-  messages; a body not read within 10 seconds, or a check not answered
-  within 30, is refused.
-- A chat's messages are answered one at a time per thread, four threads
-  at once. Only your own answer to a question or command skips that
-  queue, at most eight at once: a member's message in a shared group
-  waits its turn, and a message you forward on Telegram is quoted as
-  forwarded (`Forwarded:`, each line after `> `), so a command or a
-  code in another's words is never taken as yours.
+  messages, each counted from when its connection opens. A connection is
+  closed when a post's headers don't come within 10 seconds. A body not
+  read within 10 seconds more, or a check not answered within 30, is
+  refused.
+- A chat's messages are answered one at a time per thread, and
+  `[connections] at_once` threads at once, 16 by default. Only your own answer to an open question or command skips that
+  queue, at most eight at once. A member's message in a shared group
+  waits its turn, whatever it says. Your answer or command is taken when
+  a file comes with it too, and the file is left out.
+- A message you forward on Telegram, in a direct chat or a group, is
+  quoted as forwarded (`Forwarded:`, each line after `> `), so a command
+  or a code in another's words is never taken as yours.
+- At most 100 of your messages wait in one chat and 400 in all. A shared
+  group's members have places of their own, 80 in one chat and 400 in
+  all, so theirs never cost you a message. One member holds at most 20 of
+  a chat's 80, so nobody shuts the others out. Your messages go before
+  theirs, and they never take the last of the four turns.
+- A message past a limit is left out, logged, and whoever sent it is told
+  once until half of the places are free again. Your answer to a question
+  or your command is never left out.

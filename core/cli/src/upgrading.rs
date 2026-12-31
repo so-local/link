@@ -1,20 +1,24 @@
 //! `lnk upgrade` and `lnk upgrade --check`: this `lnk`, how it was
 //! installed, and the versions of it and its modules.
 
+pub(super) use link_core::release::version_of;
 use link_files::upgrade::Change;
 use link_format::{Count, Note};
 
 use super::*;
+use crate::changing::{self, Changing, Work};
 
 mod before;
 mod migrating;
 mod retiring;
+pub(super) mod within;
 
+use before::Before;
 use retiring::retire;
 
 /// This program, its links resolved.
 pub(super) fn this_lnk() -> anyhow::Result<PathBuf> {
-    let exe = std::env::current_exe()?;
+    let exe = link_secretive::process::program()?;
     Ok(exe.canonicalize().unwrap_or(exe))
 }
 
@@ -84,6 +88,34 @@ pub(super) async fn upgrade(
             phrase!("on your own machine, make the box again from a new bundle"),
         ));
     }
+    let changing = Changing::begin(match &version {
+        Some(version) => lnk_command(["upgrade", &version.to_string()]),
+        None => cmd!("lnk upgrade"),
+    })?;
+    changing.sweep();
+    for kept in before::earlier()? {
+        if before::holds_no_copy(&kept)? {
+            out.block(Note(sentence!(
+                "{} lists what an upgrade that was killed stopped: delete it once you've read this.",
+                Shown::new(&kept)
+            )));
+        } else {
+            out.block(Note(sentence!(
+                "{} holds copies of files an upgrade that failed or was killed changed, each at \
+                 its own path in it: put back any you miss, then delete it.",
+                Shown::new(&kept)
+            )));
+        }
+        let stopped = before::stopped(&kept)?;
+        if !stopped.is_empty() {
+            for stops in &stopped {
+                out.block(Note(format::Sentence::adopt(stops)));
+            }
+            out.block(Note(sentence!(
+                "That upgrade stopped them: start again any that still don't run."
+            )));
+        }
+    }
     let base = release::base(&release::Source::here()?, version.as_ref())?;
     out.block(format::Progress::new(phrase!(
         "Upgrading {} (currently {})",
@@ -115,8 +147,13 @@ pub(super) async fn upgrade(
         Some(&current),
     )?;
     // Read before any file changes: once the release's programs have
-    // converted the files, this lnk reads none of them.
-    let pinned = outside::Pinned::load()?;
+    // converted the files, this lnk reads none of them. Where a newer
+    // release converted them already, installing it is the way out, and
+    // it upgrades the modules from outside Link.
+    let pinned = match outside::Pinned::load() {
+        Err(err) if said != current && link_files::schema::is_newer(&err) => None,
+        pinned => Some(pinned?),
+    };
     let (done, installed) = if said == current && current_here(&dir) {
         let done = Done::success(sentence!(
             "{} {} and its modules are this release already: nothing downloaded.",
@@ -127,18 +164,8 @@ pub(super) async fn upgrade(
         // programs it renamed or removed, then the files.
         let history = link_cli::history::release();
         let incoming = link_cli::registry();
-        let ids: Vec<&str> = incoming.keys().map(String::as_str).collect();
-        let renamed: Vec<(String, String)> = history
-            .renamed_in(&dir, &ids)
-            .within("reading this release's renamed modules")?
-            .into_iter()
-            .map(|(program, now)| (program, now.to_string()))
-            .collect();
-        let removed: Vec<_> = history
-            .removed_in(&dir, &ids)
-            .into_iter()
-            .map(|(program, removed)| (program, removed.clone()))
-            .collect();
+        let (renamed, removed) = retiring::retired(&history, incoming, &dir, pinned.as_ref())
+            .within("reading this release's renamed modules")?;
         retire(out, incoming, &dir, &renamed, &removed)
             .within("finishing an earlier upgrade's removals")?;
         match finish(out, &exe, &dir, yes)? {
@@ -146,7 +173,7 @@ pub(super) async fn upgrade(
             None => return Ok(Done::success(sentence!("Nothing changed."))),
         }
     } else {
-        match install(out, &release, &said, &exe, &dir, yes).await? {
+        match install(out, &release, &said, &exe, &dir, pinned.as_ref(), yes).await? {
             Some(done) => (done, true),
             None => {
                 return Ok(Done::success(sentence!(
@@ -159,13 +186,22 @@ pub(super) async fn upgrade(
     };
     // Those from outside Link, each from its own place, when no version
     // was asked for (which is Link's).
-    if version.is_none() {
-        outside::upgrade(out, &dir, &pinned).await?;
-    }
+    let done = match (&pinned, &version) {
+        (Some(pinned), None) => {
+            outside::upgrade(out, &dir, pinned).await?;
+            done
+        }
+        (None, None) => done.next(
+            cmd!("lnk upgrade"),
+            phrase!("upgrade the modules from outside Link too"),
+        ),
+        (_, Some(_)) => done,
+    };
     // An install noted them before its release's programs changed a file.
     if !installed {
         outside::note_strays(out, &dir, &[])?;
     }
+    drop(changing);
     let left = root_programs::follow(out, &exe, &dir, yes)?;
     Ok(left.into_iter().fold(done, |done, command| {
         done.next(command, phrase!("bring root's copy to the new build"))
@@ -194,7 +230,10 @@ fn finish(out: &mut Out, exe: &Path, dir: &Path, yes: bool) -> Result<Option<Vec
                 .map(|module| dir.join(&registry::REGISTRY[module].component.program)),
         )
         .collect();
-    let unfinished = |err| failed(sentence!("Couldn't finish the files' changes."), err);
+    let unfinished = |err| {
+        failed(sentence!("Couldn't finish the files' changes."), err)
+            .next(cmd!("lnk upgrade"), phrase!("try again"))
+    };
     let (plan, spoken) = migrating::plan(&programs).map_err(unfinished)?;
     if plan.is_empty() {
         // A transfer an earlier run started, and the person agreed to, is
@@ -208,8 +247,19 @@ fn finish(out: &mut Out, exe: &Path, dir: &Path, yes: bool) -> Result<Option<Vec
     if !migrating::agreed(out, None, &plan, yes)? {
         return Ok(None);
     }
-    let stopped = migrating::stop_readers(&programs[1..], &plan).map_err(unfinished)?;
-    let made = migrating::apply(&programs, &spoken, &plan).map_err(unfinished)?;
+    let before = Before::begin().map_err(unfinished)?;
+    let mut stopped = Vec::new();
+    let made = migrating::stop_readers(&programs[1..], |_| None, &plan, &before, &mut stopped)
+        .and_then(|()| migrating::apply(&programs, &spoken, &plan));
+    // What stopped is said below, whichever way it went.
+    before.forget();
+    let made = match made {
+        Ok(made) => made,
+        Err(err) => {
+            migrating::say_stopped(out, &stopped);
+            return Err(unfinished(err));
+        }
+    };
     migrating::said(out, &made, &stopped);
     Ok(Some(plan))
 }
@@ -225,13 +275,13 @@ async fn install(
     said: &link_version::Version,
     exe: &Path,
     dir: &Path,
+    pinned: Option<&outside::Pinned>,
     yes: bool,
 ) -> Result<Option<Done>, Report> {
     // The incoming core supplies the incoming release's registry and migrations.
-    let work = dir.join(format!("lnk-upgrade-{}", std::process::id()));
-    std::fs::create_dir_all(&work).within("making a folder to upgrade in")?;
-    let result = install_from(out, release, said, exe, dir, &work, yes).await;
-    let _ = std::fs::remove_dir_all(&work);
+    let work = Work::new(dir, changing::UPGRADE)?;
+    let result = install_from(out, release, said, exe, work.path(), pinned, yes).await;
+    drop(work);
     let Some((installed, plan)) = result? else {
         return Ok(None);
     };
@@ -256,18 +306,40 @@ async fn install_from(
     release: &Release,
     said: &link_version::Version,
     exe: &Path,
-    dir: &Path,
     work: &Path,
+    pinned: Option<&outside::Pinned>,
     yes: bool,
 ) -> Result<Option<(Vec<String>, Vec<Change>)>, Report> {
+    let dir = exe.parent().within("finding lnk's folder")?;
     // A refusal naming a bridge release is answered by upgrading there
     // first: the same upgrade again would be refused again.
+    // Everything here comes before the first change.
     let refused = |err: anyhow::Error| {
         let bridge = bridge(&err);
-        let report = failed(
-            sentence!("The upgrade failed; the downloaded work folder was removed."),
+        let unwritable = err
+            .downcast_ref::<before::Unwritable>()
+            .and_then(|unwritable| Some((unwritable.folder.clone(), unwritable.fix?)));
+        let mut report = failed(
+            sentence!(
+                "The upgrade failed; the downloaded work folder was removed, and {} {} and your files are as they were.",
+                Product::new("lnk"),
+                Version::new(link_version::version().to_string())
+            ),
             err,
         );
+        if let Some((folder, fix)) = unwritable {
+            let folder = format::Path::new(&folder);
+            let command = match fix {
+                before::Fix::Mode => cmd!("chmod u+w {}", folder),
+                before::Fix::Owner => {
+                    // One with no name to give is put right by its ID.
+                    let me = link_machine::machine::user_name()
+                        .unwrap_or_else(|| link_machine::machine::user_id().to_string());
+                    cmd!("sudo chown {} {}", link_format::clean(&me), folder)
+                }
+            };
+            report = report.next(command, phrase!("let yourself write there"));
+        }
         match bridge {
             Some(bridge) => report.next(
                 lnk_command(["upgrade", &bridge]),
@@ -276,7 +348,7 @@ async fn install_from(
             None => report.next(cmd!("lnk upgrade"), phrase!("try the upgrade again")),
         }
     };
-    let fetched = fetch(out, release, said, dir, work)
+    let fetched = fetch(out, release, said, dir, work, pinned)
         .await
         .map_err(refused)?;
     let incoming = |module: &String| work.join(&fetched.incoming[module].component.program);
@@ -304,42 +376,47 @@ async fn install_from(
             Product::new("lnk"),
             Version::new(said.to_string())
         )));
+        for module in registry::installed(&registry::REGISTRY, dir) {
+            if !fetched.incoming.contains_key(module) {
+                out.block(Note(sentence!(
+                    "{} {} has no {} module, so it stays at {}: {} removes it.",
+                    Product::new("lnk"),
+                    Version::new(said.to_string()),
+                    module_name(module),
+                    Version::new(link_version::version().to_string()),
+                    lnk_command(["module", "remove", module])
+                )));
+            }
+        }
     }
     if !migrating::agreed(out, Some(installing), &plan, yes)? {
         return Ok(None);
     }
     // Nothing is put in place until every change is made: the older
-    // release's own programs stop what they run, the release's programs
-    // make the changes from the work folder, and each file they write
-    // and each program the release replaces is kept, so a step that
-    // fails puts everything back as it was.
-    let files = before::written(&plan)
-        .and_then(|mut files| {
-            files.push(link_core::update::file());
-            files.extend(link_settings::folders::Settings::files()?);
-            Ok(files)
-        })
-        .and_then(|files| before::Before::keep(&files, &work.join("files")))
-        .map_err(refused)?;
-    let stopped = migrating::stop_readers(&older(dir, &fetched), &plan).map_err(refused)?;
+    // release's own programs stop what they run, then each file the
+    // release writes and each program it replaces is kept as it is now
+    // that nothing writes it, and the release's programs make the changes
+    // from the work folder, so a step that fails puts everything back.
+    let mut before = Before::begin().map_err(refused)?;
+    let mut stopped = Vec::new();
+    let new = |program: &Path| {
+        let new = work.join(program.file_name()?);
+        new.is_file().then_some(new)
+    };
+    let older = older(dir, &fetched);
+    let kept = migrating::stop_readers(&older, new, &plan, &before, &mut stopped)
+        .and_then(|()| before::keep(&mut before, &fetched, &plan, exe, dir));
+    let agreed = match kept {
+        Ok(agreed) => agreed,
+        // Nothing changed yet.
+        Err(err) => {
+            before.forget();
+            migrating::say_stopped(out, &stopped);
+            return Err(refused(err));
+        }
+    };
     // The new release shows the notes of every release since this one.
     link_core::update::upgrading_from(&link_version::version());
-    let unchanged = |out: &mut Out, err: anyhow::Error| {
-        let back = files.restore();
-        migrating::say_stopped(out, &stopped);
-        let report = failed(
-            sentence!(
-                "The upgrade failed; {} {} and your files are as they were.",
-                Product::new("lnk"),
-                Version::new(link_version::version().to_string())
-            ),
-            match back {
-                Ok(()) => err,
-                Err(back) => err.context(back),
-            },
-        );
-        report.next(cmd!("lnk upgrade"), phrase!("try the upgrade again"))
-    };
     // The programs that are neither Link's nor from outside are noted
     // while this release still reads the settings they're noted in.
     let link: Vec<String> = fetched
@@ -355,36 +432,27 @@ async fn install_from(
                 .map(|program| program.strip_prefix("lnk-").unwrap_or(program).to_string()),
         )
         .collect();
-    let noted = outside::Pinned::load().and_then(|pinned| {
-        let strays = outside::strays(dir, &pinned, &link);
-        outside::note(out, &pinned, strays)
-    });
-    if let Err(err) = noted {
-        return Err(unchanged(out, err));
-    }
-    let made = migrating::apply(&programs, &spoken, &plan);
+    let noted = match outside::Pinned::load() {
+        // Settings a newer release wrote are its own to note them in.
+        Err(err) if link_files::schema::is_newer(&err) => Ok(()),
+        pinned => pinned.and_then(|pinned| {
+            let strays = outside::strays(dir, &pinned, &link);
+            outside::note(out, &pinned, strays)
+        }),
+    };
+    let made = noted.and_then(|()| migrating::apply(&programs, &spoken, &agreed));
+    before.converted();
+    let made = made.and_then(|made| put(out, &fetched, exe, dir, work).map(|()| made));
     let made = match made {
         Ok(made) => made,
-        Err(err) => return Err(unchanged(out, err)),
+        Err(err) => {
+            let until = std::time::Instant::now() + link_files::upgrade::LOCKS_WAIT;
+            let left = before.restore(out, until);
+            migrating::say_stopped(out, &stopped);
+            return Err(put_back(err, &left));
+        }
     };
-    let replaced: Vec<PathBuf> = fetched
-        .selected
-        .iter()
-        .map(|module| dir.join(&fetched.incoming[module].component.program))
-        .chain(std::iter::once(exe.to_path_buf()))
-        .chain(fetched.renamed.iter().map(|(program, _)| dir.join(program)))
-        .chain(fetched.removed.iter().map(|(program, _)| dir.join(program)))
-        .collect();
-    let programs_before = before::Before::keep(&replaced, &work.join("programs"));
-    let put_all = programs_before.and_then(|kept| {
-        put(out, &fetched, exe, dir, work).map_err(|err| match kept.restore() {
-            Ok(()) => err,
-            Err(back) => err.context(back),
-        })
-    });
-    if let Err(err) = put_all {
-        return Err(unchanged(out, err));
-    }
+    before.forget();
     migrating::said(out, &made, &stopped);
     // What a module runs isn't stopped unless its files changed: one that
     // runs something is asked what, as its removal would be.
@@ -396,6 +464,35 @@ async fn install_from(
         .collect();
     restarts(out, &running);
     Ok(Some((fetched.selected, plan)))
+}
+
+/// What a failed upgrade ends with, once what it changed was put back but
+/// for `left`, each path with where its copy is and why.
+fn put_back(err: anyhow::Error, left: &[String]) -> Report {
+    let lnk = Product::new("lnk");
+    let version = Version::new(link_version::version().to_string());
+    if left.is_empty() {
+        return failed(
+            sentence!(
+                "The upgrade failed; {} {} and your files are as they were.",
+                lnk,
+                version
+            ),
+            err,
+        )
+        .next(cmd!("lnk upgrade"), phrase!("try the upgrade again"));
+    }
+    failed(
+        sentence!("The upgrade failed, and not everything could be put back as it was."),
+        err.context(format!(
+            "couldn't put back {}",
+            link_format::clean(&left.join("; "))
+        )),
+    )
+    .next(
+        cmd!("lnk upgrade"),
+        phrase!("try the upgrade again, once you put back what's named here from its copy"),
+    )
 }
 
 /// The older release's programs in `dir`, which stop what they run
@@ -422,14 +519,24 @@ fn older(dir: &Path, fetched: &Fetched) -> Vec<PathBuf> {
 
 /// Names each thing `programs`, just put in place, say still runs the
 /// program they replaced, with the command its module gives to start it
-/// again: it runs the earlier release's programs until then.
+/// again: it runs the earlier release's programs until then. One that
+/// can't say what it runs is named, why it couldn't said as it was asked.
 fn restarts(out: &mut Out, programs: &[PathBuf]) {
-    for running in programs.iter().flat_map(|p| crate::installing::running(p)) {
-        out.block(Note(sentence!(
-            "{} still runs the earlier release's programs: {} starts it on the new ones.",
-            link_format::clean(&running.what),
-            lnk_command(&running.restart)
-        )));
+    for program in programs {
+        let Some(running) = crate::installing::running(program) else {
+            out.block(Report::warning(sentence!(
+                "{} couldn't say what it runs: anything it started before runs the earlier release's programs until it's started again.",
+                program.file_name().unwrap_or_default().display().to_string()
+            )));
+            continue;
+        };
+        for running in running {
+            out.block(Note(sentence!(
+                "{} still runs the earlier release's programs: {} starts it on the new ones.",
+                link_format::clean(&running.what),
+                lnk_command(&running.restart)
+            )));
+        }
     }
 }
 
@@ -454,6 +561,7 @@ async fn fetch(
     said: &link_version::Version,
     dir: &Path,
     work: &Path,
+    pinned: Option<&outside::Pinned>,
 ) -> anyhow::Result<Fetched> {
     let wait = out.activity(phrase!("Downloading the new lnk"));
     let asset = release::program_asset("core")?;
@@ -482,13 +590,19 @@ async fn fetch(
     let history = incoming_history(&new)?;
     let mut installed = registry::installed(&incoming, dir);
     // A module renamed since: its new name installed in its place.
-    let ids: Vec<&str> = incoming.keys().map(String::as_str).collect();
-    let renamed = history.renamed_in(dir, &ids)?;
+    let (renamed, removed) = retiring::retired(&history, &incoming, dir, pinned)?;
     for (_, now) in &renamed {
-        if !installed.contains(now) {
-            installed.push(incoming[*now].component.id.as_str());
+        let now = incoming[now].component.id.as_str();
+        if !installed.contains(&now) {
+            installed.push(now);
         }
     }
+    // Where a newer release's settings can't say which modules are from
+    // outside Link, the next upgrade, which can read them, retires these.
+    let (renamed, removed) = match pinned {
+        Some(_) => (renamed, removed),
+        None => Default::default(),
+    };
     let selected = link_component::upgrade_programs(&incoming, &installed)?;
     let mut steps = format::Steps::new(selected.len());
     for module in &selected {
@@ -506,15 +620,6 @@ async fn fetch(
         );
     }
     let selected = selected.iter().map(|s| s.to_string()).collect();
-    let renamed = renamed
-        .iter()
-        .map(|(program, now)| (program.to_string(), now.to_string()))
-        .collect();
-    let removed = history
-        .removed_in(dir, &ids)
-        .into_iter()
-        .map(|(program, removed)| (program, removed.clone()))
-        .collect();
     Ok(Fetched {
         incoming,
         selected,
@@ -583,7 +688,7 @@ fn incoming_history(new: &Path) -> anyhow::Result<link_cli::history::Wire> {
 /// other found, and the check fails when any of them couldn't be made,
 /// `lnk`'s own refusal first.
 pub(super) async fn check(out: &mut Out) -> Result<Done, Report> {
-    let core = check_core().await;
+    let core = check_core(out).await;
     let modules = match install_dir() {
         Ok((_, dir)) => outside::check(out, &dir).await,
         Err(err) => Err(err),
@@ -613,12 +718,12 @@ fn checked(core: Result<Done, Report>, modules: Result<usize, Report>) -> Result
 /// participating commands give (`link_core::update`). An `lnk`
 /// following this machine's copy of its own release, as on a box made
 /// from your own build, has nothing later to check for, and says so.
-async fn check_core() -> Result<Done, Report> {
+async fn check_core(out: &mut Out) -> Result<Done, Report> {
     let current = link_version::version();
     let followed = release::Followed::here()
         .map_err(|err| failed(sentence!("Couldn't check for a newer lnk."), err))?;
     if let Some(release::Followed::Copy(copy)) = followed {
-        link_core::update::record_release(None);
+        link_core::update::record_release(&copy, None);
         return Ok(Done::success(sentence!(
             "{} {} follows this machine's copy of its release, in {}, which holds no later one.",
             Product::new("lnk"),
@@ -626,8 +731,9 @@ async fn check_core() -> Result<Done, Report> {
             link_format::clean(&copy.to_string())
         )));
     }
+    let source = release::Source::here()?;
     let latest = async {
-        let base = release::base(&release::Source::here()?, None)?;
+        let base = release::base(&source, None)?;
         let release = Release::open(&base, &release::trusted_signers()).await?;
         let version = release.version().await?;
         let advisories = release.advisories().await?.affecting(&current);
@@ -640,12 +746,26 @@ async fn check_core() -> Result<Done, Report> {
             "the release host didn't answer in 30 seconds"
         )),
     };
-    link_core::update::record_release(latest.as_ref().ok().cloned().flatten());
+    let later = link_core::update::record_release(&source, latest.as_ref().ok().cloned().flatten());
     let latest = latest.map_err(|err| {
-        link_core::update::notice(true);
+        link_core::update::notice(true, true);
         failed(sentence!("Couldn't check for a newer lnk."), err)
             .next(cmd!("lnk upgrade --check"), phrase!("try the check again"))
     })?;
+    if let (Some(later), Some((offered, _))) = (later, &latest) {
+        out.block(
+            Report::warning(sentence!(
+                "The releases offer {} {} as the latest, and offered {} before.",
+                Product::new("lnk"),
+                Version::new(offered.to_string()),
+                Version::new(later.to_string())
+            ))
+            .why(prose!(
+                "It may have been withdrawn, or an old release is being served again. Every \
+                 advisory known is kept until a later release is out."
+            )),
+        );
+    }
     if let Some((_, advisories)) = &latest {
         for advisory in advisories {
             link_format::aside(Note(sentence!(
@@ -674,35 +794,6 @@ async fn check_core() -> Result<Done, Report> {
         None => Done::success(sentence!("The latest release doesn't say its version."))
             .next(cmd!("lnk upgrade"), phrase!("fetch it")),
     })
-}
-
-/// `0.0.1` from a downloaded program's `--version` line: `lnk 0.0.1` (lnk
-/// and the modules, whose commands are named `lnk`) or `lnk-<name> 0.0.1`.
-pub(super) fn version_of(binary: &std::path::Path) -> anyhow::Result<link_version::Version> {
-    let output = link_secretive::process::command(binary)
-        .arg("--version")
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .within(format!("running the downloaded {}", binary.display()))?;
-    let text = String::from_utf8_lossy(&output.stdout);
-    parse_version_line(&text)
-        .filter(|_| output.status.success())
-        .and_then(|v| v.parse().ok())
-        .with_context(|| {
-            format!(
-                "the downloaded {} reported {:?}",
-                binary.display(),
-                link_format::clean(text.trim())
-            )
-        })
-}
-
-/// The version in a `lnk 0.0.1` or `lnk-<name> 0.0.1` line.
-fn parse_version_line(text: &str) -> Option<String> {
-    // The first line: lnk's own then says where it runs from.
-    let (name, version) = text.trim().lines().next()?.split_once(' ')?;
-    (name == "lnk" || name.starts_with("lnk-")).then(|| version.trim().to_string())
 }
 
 #[cfg(test)]
@@ -807,8 +898,8 @@ case \"$*\" in\nuninstall) echo mute >> '{}' ;;\n*) exit 1 ;;\nesac\n",
     /// What a module runs on the program an upgrade replaced is named once
     /// the new one is in place, each with the command its module gives to
     /// start it again: an agent still running the earlier release's
-    /// programs isn't left for its owner to guess. A module running
-    /// nothing, or not answering, adds nothing.
+    /// programs isn't left for its owner to guess. One that can't say what
+    /// it runs is named too, never taken for one running nothing.
     #[cfg(unix)]
     #[test]
     fn what_still_runs_the_earlier_programs_is_named_with_its_restart() {
@@ -842,7 +933,9 @@ case \"$*\" in\nuninstall) echo mute >> '{}' ;;\n*) exit 1 ;;\nesac\n",
         restarts(&mut out, &programs[1..]);
         out.finish(Ok(Done::success(sentence!("Installed."))));
         let said = format!("{}{}", captured.stdout(), captured.stderr());
-        assert!(!said.contains("earlier release"), "{said}");
+        assert!(said.contains("lnk-mute"), "{said}");
+        assert!(said.contains("earlier release"), "{said}");
+        assert!(!said.contains("lnk-quiet"), "{said}");
     }
 
     /// A refusal naming a bridge release names the upgrade to it, not the
@@ -863,21 +956,5 @@ case \"$*\" in\nuninstall) echo mute >> '{}' ;;\n*) exit 1 ;;\nesac\n",
             Some("0.0.20")
         );
         assert_eq!(bridge(&anyhow::anyhow!("the network went away")), None);
-    }
-
-    #[test]
-    fn version_lines() {
-        assert_eq!(parse_version_line("lnk 0.0.2\n").as_deref(), Some("0.0.2"));
-        assert_eq!(
-            parse_version_line("lnk 0.0.2\n  /usr/local/bin/lnk (installed)\n").as_deref(),
-            Some("0.0.2")
-        );
-        assert_eq!(
-            parse_version_line("lnk-otter 0.0.2").as_deref(),
-            Some("0.0.2")
-        );
-        assert_eq!(parse_version_line("other 0.0.2"), None);
-        assert_eq!(parse_version_line("lnk"), None);
-        assert_eq!(parse_version_line(""), None);
     }
 }

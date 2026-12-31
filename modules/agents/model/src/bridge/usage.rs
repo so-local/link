@@ -38,6 +38,54 @@ mod tapping;
 use scanning::Scan;
 pub use tapping::{Counter, Tapped};
 
+/// What the meter counted, `counted`, as the model contract's tokens:
+/// each bucket as the meter counted it, a bucket it counted none of
+/// left out.
+pub fn metered(counted: &Tokens) -> link_model_contract::chat::Tokens {
+    let some = |n: u64| (n > 0).then_some(n);
+    let lifetimes = [
+        ("5m", counted.cache_write_5m),
+        ("1h", counted.cache_write_1h),
+    ];
+    link_model_contract::chat::Tokens {
+        uncached: Some(counted.uncached),
+        cache_read: Some(counted.cache_read),
+        cache_write: lifetimes
+            .into_iter()
+            .filter(|(_, n)| *n > 0)
+            .map(|(lasts, n)| (lasts.to_string(), n))
+            .collect(),
+        cache_write_unsaid: some(counted.cache_write_unsaid),
+        output: Some(counted.output),
+        thinking: some(counted.thinking),
+    }
+}
+
+/// An answer's `tokens`, as the meter counts them, each bucket apart: a
+/// write at a lifetime the meter has no count for is one at a lifetime
+/// unsaid, since Link's facts offer only five minutes and an hour.
+pub fn meter(tokens: &link_model_contract::chat::Tokens) -> Tokens {
+    // not an error: a bucket its provider didn't report counts none
+    let count = |n: Option<u64>| n.unwrap_or(0);
+    let lasting = |lasts: &str| count(tokens.cache_write.get(lasts).copied());
+    let other: u64 = tokens
+        .cache_write
+        .iter()
+        .filter(|(lasts, _)| !matches!(lasts.as_str(), "5m" | "1h"))
+        .fold(0, |sum, (_, n)| sum.saturating_add(*n));
+    Tokens {
+        requests: 1,
+        unmetered: 0,
+        uncached: count(tokens.uncached),
+        cache_read: count(tokens.cache_read),
+        cache_write_5m: lasting("5m"),
+        cache_write_1h: lasting("1h"),
+        cache_write_unsaid: count(tokens.cache_write_unsaid).saturating_add(other),
+        output: count(tokens.output),
+        thinking: count(tokens.thinking),
+    }
+}
+
 /// How a provider's usage is written, by the API the request asked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
@@ -54,16 +102,23 @@ pub enum Format {
 
 impl Format {
     /// The format of a request's answer, by its method and path (no
-    /// `?query`), when it's a request for a model's answer; none for
-    /// anything else (the models' list, embeddings, counting tokens).
+    /// `?query`), when it's a request a model runs: an answer, embeddings,
+    /// a voice note heard. None for anything else (the models' list,
+    /// counting tokens).
     pub fn of(method: &str, path: &str) -> Option<Format> {
         if method != "POST" {
             return None;
         }
         match path {
             "/v1/messages" => Some(Format::Anthropic),
-            "/v1/chat/completions" | "/v1/completions" | "/v1/responses" => Some(Format::OpenAi),
-            "/api/chat" | "/api/generate" => Some(Format::Ollama),
+            "/v1/chat/completions"
+            | "/v1/completions"
+            | "/v1/responses"
+            | "/v1/embeddings"
+            | "/v1/audio/transcriptions" => Some(Format::OpenAi),
+            "/api/chat" | "/api/generate" | "/api/embed" | "/api/embeddings" => {
+                Some(Format::Ollama)
+            }
             _ => None,
         }
     }
@@ -143,8 +198,14 @@ struct Usage {
     output: Option<u64>,
     /// Read from the provider's cache.
     cache_read: Option<u64>,
-    /// Written to it (Anthropic's), part of the prompt.
+    /// Written to it, part of the prompt: in all, and of it, to keep
+    /// five minutes and an hour, where the provider says.
     cache_write: Option<u64>,
+    write_5m: Option<u64>,
+    write_1h: Option<u64>,
+    /// Of the answer, its thinking, where the provider counts it apart
+    /// (OpenAI's reasoning, among its output).
+    thinking: Option<u64>,
 }
 
 /// One answer, followed as it's passed to the program.
@@ -152,8 +213,15 @@ struct Usage {
 pub struct Meter {
     format: Format,
     state: State,
+    /// Whether its request was sent ([`Tapped::sent`]).
+    sent: bool,
     /// Whether the answer was a 2xx.
     answered: bool,
+    /// Whether it was a refusal.
+    refused: bool,
+    /// Whether its usage so far is only its prompt's, as Anthropic's
+    /// stream gives it before its answer's.
+    partial: bool,
     usage: Usage,
     /// A count past [`MOST`] was seen.
     absurd: bool,
@@ -164,7 +232,10 @@ impl Meter {
         Self {
             format,
             state: State::Head(Vec::new()),
+            sent: false,
             answered: false,
+            refused: false,
+            partial: false,
             usage: Usage::default(),
             absurd: false,
         }
@@ -219,6 +290,7 @@ impl Meter {
             return State::Head(Vec::new());
         }
         if !(200..300).contains(&code) {
+            self.refused = true;
             return State::Done;
         }
         self.answered = true;
@@ -271,8 +343,15 @@ impl Meter {
             return;
         };
         match self.format {
-            Format::Ollama => self.take(&value, &[("prompt_eval_count", In), ("eval_count", Out)]),
+            Format::Ollama => {
+                self.take(&value, &[("prompt_eval_count", In), ("eval_count", Out)]);
+            }
             Format::Anthropic | Format::OpenAi => {
+                match value["type"].as_str() {
+                    Some("message_start") => self.partial = true,
+                    Some("message_delta") if value["usage"].is_object() => self.partial = false,
+                    _ => {}
+                }
                 for usage in [
                     &value["usage"],
                     &value["message"]["usage"],
@@ -288,15 +367,28 @@ impl Meter {
 
     fn usage_of(&mut self, usage: &Value) {
         match self.format {
-            Format::Anthropic => self.take(
-                usage,
-                &[
-                    ("input_tokens", In),
-                    ("output_tokens", Out),
-                    ("cache_read_input_tokens", Read),
-                    ("cache_creation_input_tokens", Write),
-                ],
-            ),
+            Format::Anthropic => {
+                self.take(
+                    usage,
+                    &[
+                        ("input_tokens", In),
+                        ("output_tokens", Out),
+                        ("cache_read_input_tokens", Read),
+                        ("cache_creation_input_tokens", Write),
+                    ],
+                )
+                .take(
+                    &usage["cache_creation"],
+                    &[
+                        ("ephemeral_5m_input_tokens", Write5m),
+                        ("ephemeral_1h_input_tokens", Write1h),
+                    ],
+                )
+                .take(
+                    &usage["output_tokens_details"],
+                    &[("thinking_tokens", Think)],
+                );
+            }
             Format::OpenAi => {
                 self.take(
                     usage,
@@ -308,7 +400,13 @@ impl Meter {
                     ],
                 );
                 for details in ["prompt_tokens_details", "input_tokens_details"] {
-                    self.take(&usage[details], &[("cached_tokens", Read)]);
+                    self.take(
+                        &usage[details],
+                        &[("cached_tokens", Read), ("cache_write_tokens", Write)],
+                    );
+                }
+                for details in ["completion_tokens_details", "output_tokens_details"] {
+                    self.take(&usage[details], &[("reasoning_tokens", Think)]);
                 }
             }
             Format::Ollama => {}
@@ -319,7 +417,7 @@ impl Meter {
     /// count it names: the largest given, since each is cumulative, and a
     /// later event that says 0 (a compatible server's `message_delta`)
     /// never erases the prompt's count.
-    fn take(&mut self, value: &Value, fields: &[(&str, Field)]) {
+    fn take(&mut self, value: &Value, fields: &[(&str, Field)]) -> &mut Self {
         for (key, field) in fields {
             let Some(n) = value.get(*key).and_then(Value::as_u64) else {
                 continue;
@@ -333,9 +431,13 @@ impl Meter {
                 Out => &mut self.usage.output,
                 Read => &mut self.usage.cache_read,
                 Write => &mut self.usage.cache_write,
+                Write5m => &mut self.usage.write_5m,
+                Write1h => &mut self.usage.write_1h,
+                Think => &mut self.usage.thinking,
             };
             *slot = Some(slot.map_or(n, |was| was.max(n)));
         }
+        self
     }
 
     /// The body ended: anything it held to the end is read.
@@ -351,11 +453,13 @@ impl Meter {
         self.state = State::Done;
     }
 
-    /// What this answer counts: none if it wasn't answered (not a 2xx);
-    /// else one request, and its tokens, or one without usage.
+    /// What this answer counts: none if its request was refused (not a
+    /// 2xx) or never sent; else one request, and its tokens, or one
+    /// without usage. One left before its usage was whole counts the
+    /// tokens it said, and as one without usage too.
     pub fn finish(mut self) -> Tokens {
         self.end();
-        if !self.answered {
+        if self.refused || !(self.answered || self.sent) {
             return Tokens::default();
         }
         let u = self.usage;
@@ -366,23 +470,34 @@ impl Meter {
                 ..Tokens::default()
             };
         }
-        let read = u.cache_read.unwrap_or(0);
-        let input = match self.format {
-            // Anthropic's prompt is its three parts.
-            Format::Anthropic => u
-                .input
-                .unwrap_or(0)
-                .saturating_add(read)
-                .saturating_add(u.cache_write.unwrap_or(0)),
-            Format::OpenAi | Format::Ollama => u.input.unwrap_or(0),
+        // not an error: a count its provider didn't give counts none
+        let count = |n: Option<u64>| n.unwrap_or(0);
+        let read = count(u.cache_read);
+        let (write_5m, write_1h) = (count(u.write_5m), count(u.write_1h));
+        let written = count(u.cache_write).max(write_5m.saturating_add(write_1h));
+        let unsaid = written.saturating_sub(write_5m.saturating_add(write_1h));
+        let thinking = count(u.thinking);
+        let (uncached, output) = match self.format {
+            // Anthropic's `input_tokens` is the prompt past its cache.
+            // Its output holds its thinking, as OpenAI's does.
+            Format::Anthropic => (count(u.input), count(u.output).saturating_sub(thinking)),
+            // OpenAI's prompt holds what was read from and written to the
+            // cache, and its output its reasoning.
+            Format::OpenAi | Format::Ollama => (
+                count(u.input).saturating_sub(read.saturating_add(written)),
+                count(u.output).saturating_sub(thinking),
+            ),
         };
         Tokens {
             requests: 1,
-            unmetered: 0,
-            input,
-            output: u.output.unwrap_or(0),
-            cached: read,
-            written: u.cache_write.unwrap_or(0),
+            unmetered: u64::from(self.partial),
+            uncached,
+            cache_read: read,
+            cache_write_5m: write_5m,
+            cache_write_1h: write_1h,
+            cache_write_unsaid: unsaid,
+            output,
+            thinking,
         }
     }
 }
@@ -393,8 +508,11 @@ enum Field {
     Out,
     Read,
     Write,
+    Write5m,
+    Write1h,
+    Think,
 }
-use Field::{In, Out, Read, Write};
+use Field::{In, Out, Read, Think, Write, Write1h, Write5m};
 
 #[cfg(test)]
 mod tests {
@@ -462,21 +580,24 @@ mod tests {
         all
     }
 
+    /// One request of `input` prompt tokens, `cached` of them read from
+    /// the cache, and `output` answer tokens.
     pub(super) fn tokens(input: u64, output: u64, cached: u64) -> Tokens {
         Tokens {
             requests: 1,
-            unmetered: 0,
-            input,
+            uncached: input - cached,
+            cache_read: cached,
             output,
-            cached,
-            written: 0,
+            ..Tokens::default()
         }
     }
 
-    /// [`tokens`], with what was written to the cache.
+    /// [`tokens`], `written` of its prompt written to the cache at a
+    /// lifetime unsaid.
     fn anthropic(input: u64, output: u64, cached: u64, written: u64) -> Tokens {
         Tokens {
-            written,
+            uncached: input - cached - written,
+            cache_write_unsaid: written,
             ..tokens(input, output, cached)
         }
     }
@@ -484,10 +605,13 @@ mod tests {
     const UNMETERED: Tokens = Tokens {
         requests: 1,
         unmetered: 1,
-        input: 0,
+        uncached: 0,
+        cache_read: 0,
+        cache_write_5m: 0,
+        cache_write_1h: 0,
+        cache_write_unsaid: 0,
         output: 0,
-        cached: 0,
-        written: 0,
+        thinking: 0,
     };
 
     #[test]
@@ -500,7 +624,10 @@ mod tests {
             ("POST", "/api/chat", Some(Format::Ollama)),
             ("POST", "/api/generate", Some(Format::Ollama)),
             ("POST", "/v1/messages/count_tokens", None),
-            ("POST", "/v1/embeddings", None),
+            ("POST", "/v1/embeddings", Some(Format::OpenAi)),
+            ("POST", "/v1/audio/transcriptions", Some(Format::OpenAi)),
+            ("POST", "/api/embed", Some(Format::Ollama)),
+            ("POST", "/api/embeddings", Some(Format::Ollama)),
             ("GET", "/v1/models", None),
             ("GET", "/v1/messages", None),
         ] {
@@ -539,6 +666,52 @@ mod tests {
             counted(Format::Anthropic, &whole("application/json", &pretty)),
             tokens(3, 4, 0)
         );
+    }
+
+    /// Anthropic's thinking is taken out of its answer once, streamed or
+    /// whole, its count said as the answer ends, and costs no more or less.
+    #[test]
+    fn anthropics_thinking_is_metered_apart_from_its_answer() {
+        let whole_usage = json!({"input_tokens": 1_000, "cache_read_input_tokens": 20_000,
+            "cache_creation_input_tokens": 4_000,
+            "cache_creation": {"ephemeral_5m_input_tokens": 4_000, "ephemeral_1h_input_tokens": 0},
+            "output_tokens": 600, "output_tokens_details": {"thinking_tokens": 400}});
+        let mut started = whole_usage.clone();
+        started["output_tokens"] = json!(1);
+        started
+            .as_object_mut()
+            .unwrap()
+            .remove("output_tokens_details");
+        let mut ended = whole_usage.clone();
+        ended.as_object_mut().unwrap().remove("cache_creation");
+        let stream = events(&[
+            (
+                "message_start",
+                json!({"type": "message_start", "message": {"usage": started}}),
+            ),
+            (
+                "message_delta",
+                json!({"type": "message_delta",
+                "delta": {"stop_reason": "end_turn"}, "usage": ended}),
+            ),
+            ("message_stop", json!({"type": "message_stop"})),
+        ]);
+        let body = json!({"type": "message", "content": [], "usage": whole_usage}).to_string();
+        let expected = Tokens {
+            requests: 1,
+            uncached: 1_000,
+            cache_read: 20_000,
+            cache_write_5m: 4_000,
+            output: 200,
+            thinking: 400,
+            ..Tokens::default()
+        };
+        for answer in [
+            streamed("text/event-stream", &stream),
+            whole("application/json", &body),
+        ] {
+            assert_eq!(counted(Format::Anthropic, &answer), expected);
+        }
     }
 
     /// Anthropic's stream: the prompt in `message_start`, the answer's
@@ -593,7 +766,7 @@ mod tests {
     #[test]
     fn openais_whole_chat_completion() {
         let body = json!({
-            "id": "chatcmpl-1", "object": "chat.completion", "model": "gpt-6.1-sol",
+            "id": "chatcmpl-1", "object": "chat.completion", "model": "gpt-6.2-sol",
             "choices": [{"index": 0, "finish_reason": "stop",
                          "message": {"role": "assistant", "content": PHRASE}}],
             "usage": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120,
@@ -601,7 +774,13 @@ mod tests {
                       "completion_tokens_details": {"reasoning_tokens": 8}},
         });
         let answer = whole("application/json", &body.to_string());
-        assert_eq!(counted(Format::OpenAi, &answer), tokens(100, 20, 64));
+        // Its reasoning is counted apart from the rest of its output.
+        let reasoned = Tokens {
+            output: 12,
+            thinking: 8,
+            ..tokens(100, 20, 64)
+        };
+        assert_eq!(counted(Format::OpenAi, &answer), reasoned);
     }
 
     /// A stream asked for its usage has it in its last event; one that
@@ -707,6 +886,30 @@ mod tests {
         assert_eq!(counted(Format::Ollama, &answer), tokens(26, 290, 0));
         let answer = whole("application/json", &lines[1].to_string());
         assert_eq!(counted(Format::Ollama, &answer), tokens(26, 290, 0));
+    }
+
+    /// Anthropic's stream says its prompt first and its answer last: one
+    /// left between keeps the prompt's count and shows the gap.
+    #[test]
+    fn an_answer_left_before_its_end_shows_the_gap() {
+        let start = json!({"type": "message_start", "message": {"usage": {
+            "input_tokens": 10, "output_tokens": 1}}});
+        let end = json!({"type": "message_delta", "usage": {"output_tokens": 90}});
+        let whole = events(&[("", start.clone()), ("", end)]);
+        let left = events(&[("", start), ("", json!({"type": "content_block_delta"}))]);
+        assert_eq!(
+            counted(Format::Anthropic, &streamed("text/event-stream", &whole)),
+            tokens(10, 90, 0)
+        );
+        let mut meter = Meter::new(Format::Anthropic);
+        meter.feed(&streamed("text/event-stream", &left));
+        assert_eq!(
+            meter.finish(),
+            Tokens {
+                unmetered: 1,
+                ..tokens(10, 1, 0)
+            }
+        );
     }
 
     /// What isn't an answer counts nothing; an answer that can't be

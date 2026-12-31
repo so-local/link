@@ -63,6 +63,9 @@ workspace = true
 [dependencies.link-core]
 workspace = true
 
+[dependencies.link-files]
+workspace = true
+
 [dependencies.link-spec]
 workspace = true
 

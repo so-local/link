@@ -2,8 +2,8 @@
 
 > Secrets Go Only Where You Grant Them
 
-A secret is any value Local Link keeps private for you, such as an API
-key, a token or a password. Keep one on this computer, then grant it
+**A secret is any value Local Link keeps private for you, such as an API
+key, a token or a password.** Keep one on this computer, then grant it
 only to the agents and environments that need it, which use it without
 ever seeing its value.
 
@@ -98,7 +98,7 @@ copies = [{ cloud = true, name = "cloud-1" }]
 ```
 
 A copy on a box names the box's machine as `resource = "box:<id>"`, the
-form [`lnk box list --json`](../../../../../compute/box/docs/services/boxes/guide.md#list-your-boxes) writes. On Linux each entry holds its `value`
+form [`lnk box list --json`](../../../../../compute/box/docs/services/boxes/README.md#list-your-boxes) writes. On Linux each entry holds its `value`
 too. A store an earlier `lnk` wrote, each secret under its name, is
 refused, never read or converted: remove it, then add your secrets again
 with `lnk secret create`, and start your agents again for their own. On
@@ -107,18 +107,22 @@ which nothing reads, for you to delete with Keychain Access.
 
 ### Nowhere Else on the Disk
 
-Secrets are kept nowhere else on the disk. An agent's proxy's routes,
+Secret storage keeps values only in their holder. An agent's proxy's routes,
 `~/.lnk/safe/sandboxes/runs/<agent>-<harness>/routes.json` (600), name its
 sealed secrets, its connections' tokens and its model's key, and hold
 none: at each call, its bridge reads the one it adds from the store,
 only while it's granted the agent, so a secret or grant removed stops
-at the next call.
+at the next call. A model's key or a connection's token
+[replaced while the agent runs](decisions.md#why-does-a-route-know-which-value-it-was-made-for)
+is refused until the agent starts again. Use [trusted secret input](#keep-values-out-of-chat-history)
+to keep values out of chat history.
 
 ### Secret Keeper
 
 On Linux, the [Secret Keeper](keeper/README.md) is a system user of its
 own that keeps your secrets, so no program running as you reads them
-from disk. Your first `lnk secret create` there asks once whether to
+from disk. Make it before your first agent, which keeps a secret
+too. With no secret kept yet, `lnk secret create` asks once whether to
 make it, and its page says what making it does, what a no keeps, and
 how it holds secrets on a box.
 
@@ -136,12 +140,6 @@ credential is kept and which program reads it is in
 A secret is kept, sealed for a host, granted, carried where it moves
 and taken back, in that order, and each step has a section below.
 
-### What You Need
-
-You need the secret module: [`lnk mod add secret`](../../../../../../docs/more/modules/guide.md#add-or-remove-a-module), or any `lnk secret`
-command offers it. Use a value of yours when prompted. [Environment Secrets](environment.md) walks through giving a secret to an environment you run, including its complete TOML file. [Environments](../../../../../compute/env/docs/services/environments/guide.md#variables-and-secrets)
-explains how a run receives its sealed secrets.
-
 ### Keep a secret
 
 `lnk secret create` keeps a secret: its value, asked without echo or read
@@ -154,12 +152,13 @@ grant. With `--json`, `lnk secret create` and `lnk secret delete`
 answer `{"resource": "secret:<id>"}`, and delete adds where its copies
 went and where they stay.
 
-#### Keychain Item of a Replaced Secret
+#### Keep Values Out of Chat History
 
-On a Mac, a secret created again leaves the Keychain item of the one it
-replaced only when the Keychain won't delete it. The new secret is kept
-all the same, and a note names the item, `link:secret/<id>`, which holds
-a value nothing reaches, for you to delete with Keychain Access.
+Enter a value at the command's prompt or on its standard input, and give
+an agent only the secret's name or ID. Chats are saved, and deleting a
+secret doesn't remove a value pasted into one, so replace a pasted value
+at its issuer. An agent that had the old value is refused until you run
+the `lnk secret add` that `lnk secret create` prints for the new one.
 
 ### Seal a secret for one host
 
@@ -168,22 +167,26 @@ ways. A sealed secret is bound to one host. The run is told a
 placeholder, and this module's bridge, outside the sandbox, adds the
 value to each request made at `$LNK_SEALED_<NAME>_URL`, the host's root
 on the sandbox's proxy, with the placeholder in its header, then calls
-the host itself, so what runs never holds it. A plain secret is handed to the run
+the host itself, so what runs isn't given it. A plain secret is handed to the run
 as a variable, to read, so it suits only a run you trust with its value.
 Each way below seals one.
 
+#### Trust the Host With It
+
+What runs reads the host's answers as they are. A host that repeats a request's headers or path in an answer, as an echo or a debugging page does, shows the value to what runs. Seal a secret only for a host that doesn't, and never for one that lets others choose what it answers.
+
 #### Call the Host Through the Proxy
 
-A request straight to `https://<host>` goes through the proxy
-encrypted, so it goes without the secret. An agent's prompt names each
-of its sealed secrets, its host, and its header, so its programs call
-`$LNK_SEALED_<NAME>_URL` instead.
+A request straight to `https://<host>` goes encrypted, without the secret, so programs
+call `$LNK_SEALED_<NAME>_URL`, as an agent's prompt says. Git alone uses `https://<host>/`, with
+a secret kept for [Basic authentication](#use-basic-authentication), and keeps that address.
 
 #### Use a Bearer token
 
 For a service that accepts an `Authorization: Bearer` credential, give
 its one intended host with `--internet-host` when creating the secret,
-as [Create a Secret](#create-a-secret) does for Stripe.
+as [Create a Secret](#create-a-secret) does for Stripe. A service on a
+port of its own takes the port too, as `git.example.com:8443`.
 
 #### Use Basic authentication
 
@@ -220,11 +223,11 @@ lnk secret create GITEA_TOKEN --internet-host gitea.example.com --format 'token 
 #### Host and Header Rules
 
 How a sealed secret is given (its host, header and format) is set with
-its value, never by the file that names it. The proxy adds it to any
-call made at its address on the proxy, on any path of its host and with
-any method its rule allows: whatever runs can use
-it there as fully as the secret allows, so seal it for the one host it's
-for, with the narrowest secret that host offers.
+its value, never by the file that names it. The proxy adds it to any call
+made at its address on the proxy, on any path of its host and with any
+method its rule allows. Whatever runs can use it there as fully as the
+secret allows, so seal the narrowest secret that host offers. A rule by method
+[trusts the host](../../../../sandbox/contract/route/docs/tooling/sandbox/more/contract/models-and-secrets.md#a-method-named-elsewhere) with a method named in a call's body.
 
 ### Grant a secret
 
@@ -266,10 +269,10 @@ service under `principal`.
 
 #### Grant a Secret to an Agent
 
-An agent acts as its service from its first save, so [`lnk agent create`](../../../../../agents/agent/docs/agents/start/create.md#create-on-a-hosting-account)
+An agent acts as its service from its first save, so [`lnk agent create`](../../../../../agents/agent/docs/agents/start/create.md#name-your-agent)
 or the first [`lnk agent start`](../../../../../agents/agent/docs/agents/README.md#start-your-agent) of `main` comes before a grant. An agent is given a secret sealed only, for its host
 (`--internet-host`), and is told a placeholder, never the value. An agent made later with the name
-gets none of it. An agent on a box is granted its secrets there (`lnk
+gets none of it. A tool's own server takes one from [your shell](../../../../sandbox/docs/tooling/sandbox/reach.md#--env). An agent on a box is granted its secrets there (`lnk
 box run <box> -- secret add`). An agent that runs was given its secrets
 as it started, so `lnk secret add` names [`lnk agent restart --agent main`](../../../../../agents/agent/docs/agents/start/README.md#stop-and-restart),
 which gives it the new grant now.
@@ -278,14 +281,14 @@ which gives it the new grant now.
 
 What a module keeps may be given a secret plain: with no `--internet-host`, it's
 kept plain and given as that module gives it; with `--internet-host`, sealed, as
-an agent's is. [An environment's or a job's ID](../../../../../compute/env/docs/services/environments/guide.md#variables-and-secrets) belongs to its file where
+an agent's is. [An environment's or a job's ID](../../../../../compute/env/docs/services/environments/README.md#give-secrets-to-an-environment) belongs to its file where
 it is, kept by its module, never in the file: a copy of the file, or the
 file moved, is another environment or job, given nothing.
 
 ### Your agents' own credentials
 
 An agent's model credential, its fallback's and its connections' tokens are kept
-here too, granted to it: `lnk agent start` and [`lnk agent connect`](../../../../../agents/agent/docs/agents/connections/connect/README.md#choose-an-app) add
+here too, granted to it: `lnk agent start` and [`lnk agent connect`](../../../../../agents/connections/docs/agents/connections/README.md#connect-an-app) add
 them. Each has an ID of its own and no name: it is found by the agent's
 service and its use, so `lnk secret list` shows it as `service:<id>'s
 own, its model's key`, and a rename of the agent changes none of it. Such a
@@ -317,12 +320,11 @@ named in a failure, so a bug report holds it scrubbed.
 
 ### Take a secret back
 
-`lnk secret delete STRIPE_KEY` removes its stored value and grants here.
-An agent's named route checks the store on each call, so its next call
-is refused. A request already dispatched can finish, and a run handed
-a value directly retains that value until it ends. Revoking Link access
-does not revoke the upstream credential; rotate it at its issuer when
-that is needed.
+`lnk secret delete STRIPE_KEY` removes its stored value and grants here. A name resolves to a kept ID first. A missing name is refused even with `--here`, which lets deletion of a missing `secret:<id>` succeed.
+
+#### What ends with it
+
+An agent's named route checks the store on each call, so its next call is refused. A call that stays open, such as a long poll or a WebSocket, ends within a few seconds, though a request already sent can still take effect there. A run given a value directly retains it until the run ends. Deletion doesn't revoke the upstream credential: rotate it at its issuer when needed.
 
 #### Copies elsewhere
 
@@ -374,8 +376,10 @@ agent made later with a removed agent's name never changes them.
 
 [`lnk uninstall`](../../../../../../docs/more/modules/guide.md#uninstall) deletes what the keeper keeps for you with the secret
 module's part. It first removes each copy a move left on a box, as `lnk
-secret delete` does, and while one can't be reached it stops and keeps
-your secrets, so the note of that copy is never lost.
+secret delete` does. While one can't be reached, the uninstall
+[stops and keeps](../../../../../../docs/more/modules/guide.md#when-a-part-cant-be-deleted)
+your secrets as they were, with what reaches the box, so the note of that
+copy is never lost.
 
 ### Fix a Failed Secret Command
 

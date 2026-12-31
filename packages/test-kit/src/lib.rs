@@ -5,6 +5,7 @@
 //! One module per concern. Each has a Unix and a Windows implementation,
 //! or a compile error naming the one missing.
 
+pub mod allocated;
 #[cfg(unix)]
 pub mod deadline;
 pub mod env;
@@ -25,6 +26,7 @@ pub mod release;
 pub mod temp;
 #[cfg(unix)]
 pub mod terminal;
+pub mod tool_texts;
 pub mod users;
 pub mod wait;
 
@@ -42,7 +44,9 @@ pub use process::{end_under, left_under};
 pub use programs::write_core;
 #[cfg(unix)]
 pub use programs::write_program_with_mode;
-pub use programs::{cargo, copy_program, link_program, programs, programs_in, write_program};
+pub use programs::{
+    cargo, copy_program, link_program, programs, programs_in, rewrite_unseen, write_program,
+};
 pub use temp::TempDir;
 pub use wait::{
     eventually, eventually_async, eventually_await, within, within_async, within_await,

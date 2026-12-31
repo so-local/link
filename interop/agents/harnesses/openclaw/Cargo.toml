@@ -16,6 +16,7 @@ libc.workspace = true
 serde_json = "1"
 rusqlite = { version = "0.41", features = ["bundled"] }
 zstd.workspace = true
+link-id.workspace = true
 serde.workspace = true
 toml.workspace = true
 # Between the hub and openclaw acp: its pipes, translated (src/workarounds).

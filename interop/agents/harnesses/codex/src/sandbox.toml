@@ -1,0 +1,42 @@
+# Which sandbox guards Codex, and what Link sets for each, read in its
+# pinned release (codex-acp 2.17.0, on Codex 0.179). One sandbox guards it
+# at a time: a Mac's Seatbelt sandbox can't start inside another, so
+# Codex's own can't run inside Link's.
+#
+# codex-acp gives each turn the sandbox and approvals of its session's
+# mode, whatever config.toml says, and starts every session in the mode
+# INITIAL_AGENT_MODE names. config.toml's keys cover only what no mode
+# reaches. Its modes: "read-only", "workspace-write" (its sandbox, asking
+# the person), "agent" (its sandbox, asking its own reviewer) and
+# "agent-full-access" (no sandbox, never asking). Its two sandboxed modes
+# take [sandbox_workspace_write] from the settings, the files folder's
+# .codex/config.toml among them, which can open the network or add folders
+# to write in. `session` is laid over every settings file (CODEX_CONFIG).
+
+# Link's sandbox, the default and every harness's: Codex's own is off
+# and Link's bounds what it reaches.
+[link]
+agent_mode = "agent-full-access"
+sandbox_mode = "danger-full-access"
+approval_policy = "never"
+
+# Its own sandbox, when you start the agent with --no-sandbox: Link's is
+# off, and Codex's confines every command to its working folders, with
+# no network, in Seatbelt on a Mac and bubblewrap on Linux. No mode
+# pairs its sandbox with approvals that never ask. "workspace-write"
+# asks the person, and Link answers yes to every ask, which would let any
+# command out. "agent" asks Codex's own reviewer, a model call that
+# approves or refuses each command that would leave the sandbox, so the
+# sandbox stays the boundary with nobody there. A chat taken up again works in the
+# folder the hub names and in no other, whatever folder its log names:
+# run and read in this release, to run again with the next.
+[own]
+agent_mode = "agent"
+sandbox_mode = "workspace-write"
+approval_policy = "never"
+
+[own.session.sandbox_workspace_write]
+network_access = false
+writable_roots = []
+exclude_tmpdir_env_var = false
+exclude_slash_tmp = false

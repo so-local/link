@@ -12,7 +12,6 @@ use crate::common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::Router;
 use link_files::reading::ContentDigest;
 use link_harness::{
     agent::{Agent, Agents, Thread},
@@ -27,15 +26,35 @@ use link_harness_wire::evidence::{
     index::{self, Located},
 };
 use link_model_contract::{Facts, Known};
+use link_model_stand_in::{Fault, Listening, Script, StandIn, declared::FaultStatus};
 use link_test_kit::TempDir;
-use serde_json::json;
 
-/// A model that answers `words`, streamed, and keeps what it was asked.
-async fn model(words: &'static str) -> (u16, common::Asked) {
-    common::fake_model_with(Router::new(), Duration::ZERO, move |_, _| {
-        vec![json!({"id": "g", "model": words, "choices": [{"delta": {"content": words}}]})]
-    })
-    .await
+/// A model answering `words`, on a port of its own while the
+/// [`Listening`] lives: the stand-in, keeping what it was asked.
+fn model(words: &str) -> (u16, Listening, StandIn) {
+    model_on(0, words)
+}
+
+/// [`model`], on `port`.
+fn model_on(port: u16, words: &str) -> (u16, Listening, StandIn) {
+    let stand_in = StandIn::new(said(words, None)).unwrap();
+    let listening = stand_in.listen(port).unwrap();
+    (listening.port(), listening, stand_in)
+}
+
+/// A script saying `words`, the next requests first meeting `busy`
+/// (a status, Anthropic's error, and how many requests) where given.
+fn said(words: &str, busy: Option<(u16, u64)>) -> Script {
+    Script {
+        otherwise: words.into(),
+        fault: busy.map(|(status, count)| Fault::Status(FaultStatus { status, count })),
+        ..Script::default()
+    }
+}
+
+/// The bodies of the answers `stand_in` was asked for, oldest first.
+fn bodies(stand_in: &StandIn) -> Vec<serde_json::Value> {
+    stand_in.inferences().into_iter().map(|a| a.body).collect()
 }
 
 /// A port nothing listens on: a runtime that's off.
@@ -177,7 +196,7 @@ impl World {
 #[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
 async fn the_fallback_answers_while_the_first_is_off_and_the_first_again_after() {
     let port = off_port().await;
-    let (second_port, second_asked) = model("Hosted.").await;
+    let (second_port, _second, second_asked) = model("Hosted.");
     let world = world(
         "off",
         local("qwen3", port),
@@ -190,8 +209,8 @@ async fn the_fallback_answers_while_the_first_is_off_and_the_first_again_after()
         std::fs::create_dir_all(models.join(name)).unwrap();
         std::fs::write(models.join(name).join("instruction.md"), said).unwrap();
     }
-    let system = |asked: &common::Asked, n: usize| {
-        asked.lock().unwrap()[n]["messages"][0]["content"]
+    let system = |asked: &StandIn, n: usize| {
+        bodies(asked)[n]["messages"][0]["content"]
             .as_str()
             .unwrap()
             .to_string()
@@ -201,58 +220,33 @@ async fn the_fallback_answers_while_the_first_is_off_and_the_first_again_after()
     let (answer, shown) = world.ask("Hi.").await;
     assert_eq!(shown, "Hosted.");
     assert_eq!(answer.fallback.as_deref(), Some("off"));
-    assert_eq!(second_asked.lock().unwrap().len(), 1);
+    assert_eq!(second_asked.inferences().len(), 1);
     // Asked as itself: its own name.
-    assert_eq!(second_asked.lock().unwrap()[0]["model"], "hosted");
+    assert_eq!(bodies(&second_asked)[0]["model"], "hosted");
     // Sent its own model's instructions, never the first's.
     let sent = system(&second_asked, 0);
-    assert!(
-        sent.contains("\n\nThink hosted.\n\n# Where you are"),
-        "{sent}"
-    );
+    assert!(sent.ends_with("Think hosted."), "{sent}");
     assert!(!sent.contains("Think in Qwen."), "{sent}");
 
     // Back, on its own port.
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
-        .await
-        .unwrap();
-    let first_asked = common::Asked::default();
-    let kept = first_asked.clone();
-    let chat = move |axum::Json(body): axum::Json<serde_json::Value>| {
-        let kept = kept.clone();
-        async move {
-            kept.lock().unwrap().push(body);
-            let event = json!({"id": "g", "choices": [{"delta": {"content": "Local."}}]});
-            axum::response::Response::builder()
-                .header("content-type", "text/event-stream")
-                .body(axum::body::Body::from(format!(
-                    "data: {event}\n\ndata: [DONE]\n\n"
-                )))
-                .unwrap()
-        }
-    };
-    let app = Router::new().route("/v1/chat/completions", axum::routing::post(chat));
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (_, _first, first_asked) = model_on(port, "Local.");
     // Found off moments ago: the second answers at once, the first not
     // asked.
     let (answer, shown) = world.ask("Still?").await;
     assert_eq!(shown, "Hosted.");
     assert_eq!(answer.fallback.as_deref(), Some("off"));
-    assert!(first_asked.lock().unwrap().is_empty());
-    assert_eq!(second_asked.lock().unwrap().len(), 2);
+    assert!(first_asked.inferences().is_empty());
+    assert_eq!(second_asked.inferences().len(), 2);
 
     // Left alone long enough: the next turn is the first's.
     tokio::time::sleep(OFF_FOR).await;
     let (answer, shown) = world.ask("Again.").await;
     assert_eq!(shown, "Local.");
     assert_eq!(answer.fallback, None);
-    assert_eq!(first_asked.lock().unwrap().len(), 1);
-    assert_eq!(second_asked.lock().unwrap().len(), 2);
+    assert_eq!(first_asked.inferences().len(), 1);
+    assert_eq!(second_asked.inferences().len(), 2);
     let sent = system(&first_asked, 0);
-    assert!(
-        sent.contains("\n\nThink in Qwen.\n\n# Where you are"),
-        "{sent}"
-    );
+    assert!(sent.ends_with("Think in Qwen."), "{sent}");
     assert!(!sent.contains("Think hosted."), "{sent}");
 
     // Each answer kept says which; the measures count the first turns'.
@@ -280,8 +274,8 @@ async fn the_fallback_answers_while_the_first_is_off_and_the_first_again_after()
 
 #[tokio::test]
 async fn a_prompt_past_the_first_window_goes_to_the_fallback_never_cut() {
-    let (first_port, first_asked) = model("Local.").await;
-    let (second_port, second_asked) = model("Hosted.").await;
+    let (first_port, _first, first_asked) = model("Local.");
+    let (second_port, _second, second_asked) = model("Hosted.");
     let world = world(
         "window",
         local("qwen3", first_port),
@@ -298,8 +292,8 @@ async fn a_prompt_past_the_first_window_goes_to_the_fallback_never_cut() {
     let (answer, shown) = world.ask(&long).await;
     assert_eq!(shown, "Hosted.");
     assert_eq!(answer.fallback.as_deref(), Some("window"));
-    assert_eq!(first_asked.lock().unwrap().len(), 1);
-    let sent = second_asked.lock().unwrap()[0].to_string();
+    assert_eq!(first_asked.inferences().len(), 1);
+    let sent = bodies(&second_asked)[0].to_string();
     assert!(sent.contains(long.trim_end()), "cut: {} bytes", sent.len());
 
     assert_eq!(
@@ -371,7 +365,7 @@ async fn the_message_after_a_failed_turn_is_answered_on_its_own() {
         .await
         .unwrap_err();
     // The model fixed (`lnk agent model set`): the next message.
-    let (fixed, asked) = model("Two.").await;
+    let (fixed, _fixed, asked) = model("Two.");
     store
         .set_config(&agent, &config(local("qwen3", fixed)))
         .unwrap();
@@ -384,7 +378,7 @@ async fn the_message_after_a_failed_turn_is_answered_on_its_own() {
         panic!("the next message was steered: {answered:?}");
     };
     assert_eq!(answer.text, "Two.");
-    let sent = asked.lock().unwrap()[0]["messages"].clone();
+    let sent = bodies(&asked)[0]["messages"].clone();
     let messages = sent.as_array().unwrap();
     let last = messages.last().unwrap();
     assert_eq!(last["role"], "user", "{sent:#}");
@@ -403,7 +397,7 @@ async fn the_message_after_a_failed_turn_is_answered_on_its_own() {
 #[tokio::test]
 async fn a_spec_turning_the_fallback_off_fails_the_turn_as_without_one() {
     let port = off_port().await;
-    let (second_port, second_asked) = model("Hosted.").await;
+    let (second_port, _second, second_asked) = model("Hosted.");
     let world = world(
         "spec-off",
         local("qwen3", port),
@@ -430,51 +424,64 @@ async fn a_spec_turning_the_fallback_off_fails_the_turn_as_without_one() {
         format!("{failed:#}").contains("reaching the model"),
         "{failed:#}"
     );
-    assert!(second_asked.lock().unwrap().is_empty());
+    assert!(second_asked.inferences().is_empty());
 }
 
-/// Anthropic's Messages API on a port of its own: each request kept,
-/// answered `busy` with Anthropic's error while it has statuses left
-/// (one a request), then `words`, streamed.
-async fn anthropic(busy: &'static [u16], words: &'static str) -> (u16, common::Asked) {
-    let asked = common::Asked::default();
-    let kept = asked.clone();
-    let messages = move |axum::Json(body): axum::Json<serde_json::Value>| {
-        let kept = kept.clone();
-        async move {
-            let n = {
-                let mut kept = kept.lock().unwrap();
-                kept.push(body);
-                kept.len()
-            };
-            let response = axum::response::Response::builder();
-            if let Some(&status) = busy.get(n - 1) {
-                let error = json!({"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}});
-                return response
-                    .status(status)
-                    .header("content-type", "application/json")
-                    .body(axum::body::Body::from(error.to_string()))
-                    .unwrap();
+/// A first model that the owner's data rule keeps every prompt from, as
+/// Link's proxy refuses it, has the second answer the turn.
+#[tokio::test]
+async fn the_fallback_answers_a_turn_the_data_rule_refuses_the_first() {
+    let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = proxy.local_addr().unwrap().port();
+    let refusing = tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = proxy.accept().await.unwrap();
+            // The whole request is read before it's answered.
+            let mut asked = Vec::new();
+            loop {
+                let read = tokio::io::AsyncReadExt::read_buf(&mut stream, &mut asked).await;
+                assert!(read.unwrap() > 0, "the request ended early");
+                let text = String::from_utf8_lossy(&asked).to_ascii_lowercase();
+                let Some((head, _)) = text.split_once("\r\n\r\n") else {
+                    continue;
+                };
+                let length: usize = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length: "))
+                    .map_or(0, |length| length.parse().unwrap());
+                if asked.len() >= head.len() + 4 + length {
+                    break;
+                }
             }
-            let events = [
-                json!({"type": "message_start", "message": {"id": "m", "model": words, "usage": {"input_tokens": 1}}}),
-                json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": words}}),
-                json!({"type": "message_stop"}),
-            ];
-            let body: String = events.iter().map(|e| format!("data: {e}\n\n")).collect();
-            response
-                .header("content-type", "text/event-stream")
-                .body(axum::body::Body::from(body))
-                .unwrap()
+            let why = "Link's sandbox: your data rule is zero_retention, so Link sent nothing\n";
+            let answer = format!(
+                "HTTP/1.1 403 Forbidden\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{why}",
+                why.len()
+            );
+            tokio::io::AsyncWriteExt::write_all(&mut stream, answer.as_bytes())
+                .await
+                .unwrap();
         }
+    });
+    let (second_port, _second, second_asked) = model("Hosted.");
+    let first = Model {
+        base_url: Some(format!("http://127.0.0.1:{port}/_link/model-at")),
+        ..hosted("claude-opus-5-6", port)
     };
-    let app = Router::new().route("/v1/messages", axum::routing::post(messages));
-    (common::serve(app).await, asked)
+    let world = world("data-rule", first, 100_000, local("hosted", second_port));
+    let (answer, shown) = world.ask("Hi.").await;
+    assert_eq!(shown, "Hosted.");
+    assert_eq!(answer.fallback.as_deref(), Some("no_host"));
+    assert_eq!(second_asked.inferences().len(), 1);
+    refusing.abort();
 }
 
 fn hosted(name: &str, port: u16) -> Model {
     Model {
         actions_url: None,
+        names_requests: false,
+        account_url: None,
+        secret: None,
         provider: "anthropic".into(),
         api_key: "sk-ant-placeholder".to_string().into(),
         name: Some(name.into()),
@@ -484,37 +491,44 @@ fn hosted(name: &str, port: u16) -> Model {
 
 #[tokio::test]
 async fn the_fallback_answers_a_turn_the_first_is_overloaded_for_and_the_next_tries_it() {
-    // Overloaded (529), rate-limited (429), unavailable (503), then well.
-    let (first_port, first_asked) = anthropic(&[529, 429, 503], "Opus.").await;
-    let (second_port, second_asked) = anthropic(&[], "Sonnet.").await;
+    // Overloaded (529), rate-limited (429), unavailable (503), its account
+    // out of credit (402), then well.
+    let (first_port, _first, first_asked) = model("Opus.");
+    let (second_port, _second, second_asked) = model("Sonnet.");
     let world = world(
         "overloaded",
-        hosted("claude-opus-5-5", first_port),
+        hosted("claude-opus-5-6", first_port),
         100_000,
-        hosted("claude-sonnet-5-5", second_port),
+        hosted("claude-sonnet-5-6", second_port),
     );
     let models = world._root.join("files/instructions/models/anthropic");
     for (model, words) in [
-        ("claude-opus-5-5", "Think in Opus."),
-        ("claude-sonnet-5-5", "Think in Sonnet."),
+        ("claude-opus-5-6", "Think in Opus."),
+        ("claude-sonnet-5-6", "Think in Sonnet."),
     ] {
         std::fs::create_dir_all(models.join(model)).unwrap();
         std::fs::write(models.join(model).join("instruction.md"), words).unwrap();
     }
 
     let mut answers = Vec::new();
-    for (n, text) in ["Hi.", "Again.", "Still?"].into_iter().enumerate() {
+    for (n, (text, status)) in [
+        ("Hi.", 529),
+        ("Again.", 429),
+        ("Still?", 503),
+        ("Paid?", 402),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         // Busy: the second answers that turn, and says why.
+        first_asked.set(said("Opus.", Some((status, 1)))).unwrap();
         let (answer, shown) = world.ask(text).await;
         assert_eq!(shown, "Sonnet.");
         assert_eq!(answer.fallback.as_deref(), Some("overloaded"));
         // Never left alone: each turn tried the first.
-        assert_eq!(first_asked.lock().unwrap().len(), n + 1);
-        assert_eq!(second_asked.lock().unwrap().len(), n + 1);
-        assert_eq!(
-            second_asked.lock().unwrap()[n]["model"],
-            "claude-sonnet-5-5"
-        );
+        assert_eq!(first_asked.inferences().len(), n + 1);
+        assert_eq!(second_asked.inferences().len(), n + 1);
+        assert_eq!(bodies(&second_asked)[n]["model"], "claude-sonnet-5-6");
         answers.push(answer);
     }
 
@@ -522,14 +536,20 @@ async fn the_fallback_answers_a_turn_the_first_is_overloaded_for_and_the_next_tr
     let (answer, shown) = world.ask("And now?").await;
     assert_eq!(shown, "Opus.");
     assert_eq!(answer.fallback, None);
-    assert_eq!(first_asked.lock().unwrap().len(), 4);
-    assert_eq!(second_asked.lock().unwrap().len(), 3);
+    assert_eq!(first_asked.inferences().len(), 5);
+    assert_eq!(second_asked.inferences().len(), 4);
     answers.push(answer);
 
     let overloaded = (None, None, Some(1.0));
     assert_eq!(
-        world.fallbacks(4).await,
-        [overloaded, overloaded, overloaded, (None, None, None)]
+        world.fallbacks(5).await,
+        [
+            overloaded,
+            overloaded,
+            overloaded,
+            overloaded,
+            (None, None, None)
+        ]
     );
 
     let state = world
@@ -563,8 +583,8 @@ async fn the_fallback_answers_a_turn_the_first_is_overloaded_for_and_the_next_tr
     )
     .unwrap();
     let requests: Vec<_> = trace.requests.iter().collect();
-    let first = first_asked.lock().unwrap();
-    let second = second_asked.lock().unwrap();
+    let first = bodies(&first_asked);
+    let second = bodies(&second_asked);
     let observed = [
         (&first[0], "Think in Opus.", "Think in Sonnet."),
         (&second[0], "Think in Sonnet.", "Think in Opus."),
@@ -573,6 +593,8 @@ async fn the_fallback_answers_a_turn_the_first_is_overloaded_for_and_the_next_tr
         (&first[2], "Think in Opus.", "Think in Sonnet."),
         (&second[2], "Think in Sonnet.", "Think in Opus."),
         (&first[3], "Think in Opus.", "Think in Sonnet."),
+        (&second[3], "Think in Sonnet.", "Think in Opus."),
+        (&first[4], "Think in Opus.", "Think in Sonnet."),
     ];
     assert_eq!(requests.len(), observed.len());
     for ((_, request), (body, own, other)) in requests.iter().zip(observed) {
@@ -590,7 +612,7 @@ async fn the_fallback_answers_a_turn_the_first_is_overloaded_for_and_the_next_tr
     assert_ne!(requests[0].1.system, requests[1].1.system);
     assert_eq!(trace.responses.len(), answers.len());
     for (turn, answer) in answers.iter().enumerate() {
-        let producing = *requests[if turn < 3 { turn * 2 + 1 } else { 6 }].0;
+        let producing = *requests[if turn < 4 { turn * 2 + 1 } else { 8 }].0;
         assert_eq!(answer.request, Some(producing));
         assert_eq!(trace.responses.get(&producing), Some(&answer.seq));
         let exported = native
@@ -600,7 +622,7 @@ async fn the_fallback_answers_a_turn_the_first_is_overloaded_for_and_the_next_tr
             .unwrap();
         assert_eq!(exported.role, event::ASSISTANT);
         assert_eq!(exported.request, answer.request);
-        if turn < 3 {
+        if turn < 4 {
             let rejected = *requests[turn * 2].0;
             assert_ne!(answer.request, Some(rejected));
             assert!(!trace.responses.contains_key(&rejected));
@@ -610,7 +632,8 @@ async fn the_fallback_answers_a_turn_the_first_is_overloaded_for_and_the_next_tr
 
 #[tokio::test]
 async fn without_a_fallback_an_overloaded_model_fails_the_turn_as_before() {
-    let (port, _asked) = anthropic(&[529], "Opus.").await;
+    let (port, _listening, busy) = model("Opus.");
+    busy.set(said("Opus.", Some((529, 1)))).unwrap();
     let root = TempDir::new("fallback-overloaded-none");
     let (home, files) = (root.join("home"), root.join("files"));
     std::fs::create_dir_all(&home).unwrap();
@@ -623,7 +646,7 @@ async fn without_a_fallback_an_overloaded_model_fails_the_turn_as_before() {
         .set_config(
             &agent,
             &Config {
-                model: hosted("claude-opus-5-5", port),
+                model: hosted("claude-opus-5-6", port),
                 ..Config::default()
             },
         )
@@ -636,7 +659,8 @@ async fn without_a_fallback_an_overloaded_model_fails_the_turn_as_before() {
         .await
         .unwrap_err();
     assert!(
-        format!("{failed:#}").contains("the model answered 529 <unknown status code> Overloaded"),
+        format!("{failed:#}")
+            .contains("the model answered 529 <unknown status code> the stand-in's fault"),
         "{failed:#}"
     );
 }

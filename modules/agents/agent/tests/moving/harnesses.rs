@@ -39,6 +39,10 @@ fn hermes_and_openclaw_agents_move_with_their_native_state() {
             .into_iter()
             .map(|file| (file, std::fs::read(state.join(file)).unwrap()))
             .collect();
+        // Every folder of it its group's to write too, as a umask of 0002
+        // leaves them: none lands so, or the trust check on the box would
+        // refuse what's in the home.
+        assert!(!group_writes(&box_here, true).is_empty());
         // What each asks for beyond Link's defaults, allowed.
         ok(&world.lnk_agent(&["move", "--on", "b1", "--no-start", "--yes"]));
         let box_there = there.join(format!(".lnk/data/agents/main/harnesses/{harness}"));
@@ -55,9 +59,38 @@ fn hermes_and_openclaw_agents_move_with_their_native_state() {
             format!("cwd: {}/work\n", box_there.display()),
             "{harness}: its home's paths, where it landed"
         );
+        let loose = group_writes(&box_there, false);
+        assert!(loose.is_empty(), "{harness}: {loose:#?}");
         assert!(!landed.join(install).exists(), "{harness}: its install");
         assert!(!landed.join(".env").exists(), "{harness}: its .env");
     }
+}
+
+/// The folders from `top` down that their group may write, each made so
+/// first where `make`.
+fn group_writes(top: &Path, make: bool) -> Vec<std::path::PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut found = Vec::new();
+    let mut left = vec![top.to_path_buf()];
+    while let Some(folder) = left.pop() {
+        if !std::fs::symlink_metadata(&folder).unwrap().is_dir() {
+            continue;
+        }
+        let mut mode = std::fs::metadata(&folder).unwrap().permissions();
+        if make {
+            mode.set_mode(mode.mode() | 0o020);
+            std::fs::set_permissions(&folder, mode.clone()).unwrap();
+        }
+        if mode.mode() & 0o020 != 0 {
+            found.push(folder.clone());
+        }
+        left.extend(
+            std::fs::read_dir(&folder)
+                .unwrap()
+                .map(|e| e.unwrap().path()),
+        );
+    }
+    found
 }
 
 /// A harness that answers at once: what an agent switches to here.
@@ -66,11 +99,11 @@ const QUIET: &str = "#!/bin/sh\ncase \"$1\" in\n  command) printf '{\"argv\":[\"
 /// A switch away from an adapter whose contract says `identity`
 /// (OpenClaw's, as built) runs its `state export` in the agent's sandbox,
 /// which reads the adapter's own program, by its real path: the export
-/// runs there, and the agent switches.
+/// runs there, and the agent switches. OpenClaw is installed already, as an
+/// empty folder stands for: its install, which downloads it, isn't tested.
 #[test]
 fn a_switch_exports_the_leaving_adapters_state_in_its_sandbox() {
-    // OpenClaw's installer unpacks Node with tar, granted by its name.
-    if !link_test_kit::gate::sandbox_with_landlock() || !link_test_kit::gate::unwrapped("tar") {
+    if !link_test_kit::gate::sandbox_with_landlock() {
         return;
     }
     let world = World::new("confined-export");
@@ -84,9 +117,18 @@ fn a_switch_exports_the_leaving_adapters_state_in_its_sandbox() {
             world.files(here).display()
         ),
     );
+    // Creating an agent makes its own folder, where a switch keeps what
+    // the harness it leaves held.
+    std::fs::create_dir_all(world.files(here).with_file_name("agent")).unwrap();
     let home = here.join(".lnk/data/agents/main/harnesses/openclaw/.openclaw");
     write(&home.join("memories/MEMORY.md"), "the owner likes tea");
+    let adapter = std::fs::File::open(link_test_kit::programs().join("lnk-openclaw")).unwrap();
+    let version = link_digest::sha256_of(adapter).unwrap();
+    let installed = here.join(format!(".lnk/exec/harnesses/openclaw/{ID}/{version}"));
+    std::fs::create_dir_all(&installed).unwrap();
     let said = ok(&world.lnk_agent(&["harness", "set", "quiet", "--foreground", "--yes"]));
+    let installs = std::fs::read_dir(installed.parent().unwrap()).unwrap();
+    assert_eq!(installs.count(), 1, "OpenClaw was installed again: {said}");
     assert!(said.contains("Switching from openclaw to quiet"), "{said}");
     let settings = std::fs::read_to_string(here.join("Link/Safe/Agents/main/agent.toml")).unwrap();
     assert!(settings.contains("harness = \"quiet\""), "{settings}");
@@ -152,6 +194,7 @@ fn started(world: &World, via: &[&str]) -> String {
             lnk.args(via)
                 .args(["agent", "start", "--foreground"])
                 .env_clear()
+                .envs(link_test_kit::keychain::isolated(&world.here))
                 .env("LNK_SERVICES", "off")
                 .env("PATH", format!("{}:/usr/bin:/bin", world.bin.display()))
                 .env("LNK_EXE", world.bin.join("lnk"))

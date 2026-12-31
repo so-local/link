@@ -26,9 +26,9 @@ is read as text.
 
 `limits()` gives them, read once from the contract's `src/limits.toml`,
 so the converter and Link Memory, which runs it, hold to the same ones.
-`document-max-bytes` is the largest document read, 32 MiB, a long
+`document-max-bytes` is the largest document read, 128 MiB, a long
 report, scanned pages aside. `text-max-bytes` is the most text kept of
-one, 2 MiB: the rest isn't indexed.
+one, 16 MiB: the rest isn't indexed.
 
 ## The module
 

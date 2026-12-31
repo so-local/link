@@ -2,24 +2,36 @@
 # (lowercase, `.` read as `-`, no router's prefix or dated suffix), with
 # the current model of its line that replaces it, as Link's file names
 # it. A refresh adds none of them back, under any router's name for it:
-# Link describes only the models their providers currently offer.
+# Link describes only the models their makers currently support.
+#
+# Each group is retired together: from `since`, a specification, setting,
+# team or flag that names one of its models, sent to its maker, is read
+# as its successor, with a notice; from `until` on, it is refused by name.
+# A retired model named through a router is refused at once, naming its
+# successor, since a router names models its own way.
 
-[retired]
+schema = 1
+
+[[retired]]
+since = "0.0.1"
+until = "0.1.0"
+
+[retired.models]
 "claude-fable-5-1" = "claude-fable-5-2"
 "claude-fable-5" = "claude-fable-5-2"
-"claude-opus-5" = "claude-opus-5-5"
-"claude-opus-4-8" = "claude-opus-5-5"
-"claude-opus-4-7" = "claude-opus-5-5"
-"claude-opus-4-6" = "claude-opus-5-5"
-"claude-sonnet-5" = "claude-sonnet-5-5"
-"claude-sonnet-4-6" = "claude-sonnet-5-5"
+"claude-opus-5" = "claude-opus-5-6"
+"claude-opus-4-8" = "claude-opus-5-6"
+"claude-opus-4-7" = "claude-opus-5-6"
+"claude-opus-4-6" = "claude-opus-5-6"
+"claude-sonnet-5" = "claude-sonnet-5-6"
+"claude-sonnet-4-6" = "claude-sonnet-5-6"
 "claude-haiku-4-5" = "claude-haiku-5-5"
-"gpt-6-sol" = "gpt-6.1-sol"
-"gpt-5" = "gpt-6.1-sol"
+"gpt-6-sol" = "gpt-6.2-sol"
+"gpt-5" = "gpt-6.2-sol"
 "gpt-5-mini" = "gpt-6-luna"
 "gpt-5-nano" = "gpt-6-luna"
-"gpt-4-1" = "gpt-6.1-sol"
+"gpt-4-1" = "gpt-6.2-sol"
 "gpt-4-1-mini" = "gpt-6-luna"
 "gpt-4-1-nano" = "gpt-6-luna"
-"gpt-4o" = "gpt-6.1-sol"
+"gpt-4o" = "gpt-6.2-sol"
 "gpt-4o-mini" = "gpt-6-luna"

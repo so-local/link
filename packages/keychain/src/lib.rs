@@ -36,6 +36,7 @@ const NOT_FOUND: i32 = 44;
 
 mod constants;
 use constants::ANSWERS_WITHIN;
+mod parts;
 
 /// The `security` Link runs: Apple's, or `LNK_SECURITY`'s stand-in in a
 /// test build alone, so no environment a release starts in can send your
@@ -61,18 +62,28 @@ fn check_account(account: &str) -> anyhow::Result<()> {
                 .all(|b| b.is_ascii_alphanumeric() || b"._:/@-".contains(&b)),
         "not a Keychain account name: {account:?}"
     );
+    ensure!(
+        parts::part_of(account).is_none(),
+        "not a Keychain account name: {account:?} names part of a secret"
+    );
     Ok(())
 }
 
-/// The secret saved as `account`, if there is one.
+/// The secret saved as `account`, if there is one: whole, however many
+/// items keep it, or an error.
+pub fn get(account: &str) -> anyhow::Result<Option<Secret>> {
+    check_account(account)?;
+    parts::load(account)
+}
+
+/// What the item `account` holds, if there is one.
 ///
 /// `security -w` prints a secret holding any unprintable byte, such as
 /// the newlines of an SSH private key, as bare hex, and one without as
 /// itself: the two can't be told apart. `-g` marks which it is, so the
 /// secret is read from the line it writes, `password: ` and then either
 /// `0x` and the bytes in hex, or the text in quotes.
-pub fn get(account: &str) -> anyhow::Result<Option<Secret>> {
-    check_account(account)?;
+fn item(account: &str) -> anyhow::Result<Option<Secret>> {
     let mut command = link_secretive::process::command(program());
     command.args(["find-generic-password", "-s", SERVICE, "-a", account, "-g"]);
     let output = answered(command, None, ANSWERS_WITHIN)?;
@@ -132,28 +143,40 @@ fn password(stderr: &str) -> anyhow::Result<Secret> {
     Ok(Secret::new(text))
 }
 
+/// The line that has `security -i` save `account`, its secret in `hex`.
+fn saving(account: &str, hex: &str) -> String {
+    format!("add-generic-password -U -s {SERVICE} -a {account} -l {SERVICE}:{account} -X {hex}\n")
+}
+
 /// Saves `secret` as `account`, replacing what was there, and reads it
-/// back: an error means it isn't in the Keychain.
+/// back: an error means it isn't in the Keychain. One too long for an item
+/// is kept over several ([`parts`]). A save cut short leaves the old
+/// secret or the new one, never some of each.
 pub fn set(account: &str, secret: &Secret) -> anyhow::Result<()> {
     check_account(account)?;
     has_default_keychain(account)?;
+    parts::save(account, secret)
+}
+
+/// Writes the item `account`, whose line fits `security`'s, and reads it
+/// back. `security` keeps the lock `held` while it runs, so no other save
+/// starts before a write whose program was killed.
+fn put(held: &std::fs::File, account: &str, secret: &Secret) -> anyhow::Result<()> {
     let hex = secret.expose_map(|s| s.bytes().map(|b| format!("{b:02x}")).collect::<String>());
-    let line = hex.expose_map(|hex| {
-        format!(
-            "add-generic-password -U -s {SERVICE} -a {account} -l {SERVICE}:{account} -X {hex}\n"
-        )
-    });
+    let line = hex.expose_map(|hex| saving(account, hex));
     let mut command = link_secretive::process::command(program());
     command.arg("-i");
+    link_secretive::process::holds_open(&mut command, held.try_clone()?);
     let output = answered(command, Some(line.expose().as_bytes()), ANSWERS_WITHIN)?;
+    // Without what it printed, which may quote the line it was given.
     ensure!(
         output.status.success(),
-        "the Keychain didn't take {account}: {}",
-        String::from_utf8_lossy(&output.stderr).trim()
+        "the Keychain didn't take {account}: security failed ({})",
+        output.status
     );
     // `security -i` doesn't always fail when a command does: check.
     ensure!(
-        get(account)?.as_ref() == Some(secret),
+        item(account)?.as_ref() == Some(secret),
         "the Keychain didn't keep {account}"
     );
     Ok(())
@@ -200,8 +223,7 @@ fn answered(mut command: Command, input: Option<&[u8]>, limit: Duration) -> anyh
         let written = stdin.write_all(input);
         drop(stdin);
         if let Err(error) = written {
-            let _ = child.kill();
-            let _ = child.wait();
+            stop(&mut child);
             return Err(error).within("writing to security");
         }
     }
@@ -209,9 +231,9 @@ fn answered(mut command: Command, input: Option<&[u8]>, limit: Duration) -> anyh
         std::thread::spawn(move || {
             let mut out = Vec::new();
             if let Some(mut pipe) = pipe {
-                let _ = pipe.read_to_end(&mut out);
+                pipe.read_to_end(&mut out)?;
             }
-            out
+            std::io::Result::Ok(out)
         })
     };
     let stdout = read(
@@ -232,8 +254,7 @@ fn answered(mut command: Command, input: Option<&[u8]>, limit: Duration) -> anyh
             break status;
         }
         if started.elapsed() >= limit {
-            let _ = child.kill();
-            let _ = child.wait();
+            stop(&mut child);
             bail!(
                 "the Keychain asked for a person (security gave no answer in {}s): \
                  unlock it, or run as a user whose Keychain answers, and run again",
@@ -244,16 +265,39 @@ fn answered(mut command: Command, input: Option<&[u8]>, limit: Duration) -> anyh
     };
     Ok(Output {
         status,
-        stdout: stdout.join().unwrap_or_default(),
-        stderr: stderr.join().unwrap_or_default(),
+        stdout: collected(stdout, "security's answer")?,
+        stderr: collected(stderr, "security's errors")?,
     })
 }
 
-/// Removes `account`, if it's there.
+/// Ends `child` and reaps it; what keeps it from ending is said.
+fn stop(child: &mut std::process::Child) {
+    link_format::Reported::reported(child.kill(), "stop security");
+    link_format::Reported::reported(child.wait(), "wait for security");
+}
+
+/// What a reader thread read from `what`, or why it couldn't.
+fn collected(
+    reader: std::thread::JoinHandle<std::io::Result<Vec<u8>>>,
+    what: &str,
+) -> anyhow::Result<Vec<u8>> {
+    reader
+        .join()
+        .map_err(|_| anyhow::anyhow!("reading {what} stopped"))?
+        .map_err(|why| anyhow::anyhow!("reading {what}: {why}"))
+}
+
+/// Removes `account`, if it's there, with every item that keeps it.
 pub fn delete(account: &str) -> anyhow::Result<()> {
     check_account(account)?;
+    parts::remove(account)
+}
+
+/// Removes the item `account`, if it's there, `held` as [`put`] says.
+fn remove(held: &std::fs::File, account: &str) -> anyhow::Result<()> {
     let mut command = link_secretive::process::command(program());
     command.args(["delete-generic-password", "-s", SERVICE, "-a", account]);
+    link_secretive::process::holds_open(&mut command, held.try_clone()?);
     let status = answered(command, None, ANSWERS_WITHIN)?.status;
     ensure!(
         status.success() || status.code() == Some(NOT_FOUND),
@@ -262,10 +306,24 @@ pub fn delete(account: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Every item of Link's, by account (`lnk uninstall`, to remove some and
-/// keep the rest); none where there is no Keychain. `security
-/// dump-keychain` without `-d` lists the items' names, never their secrets.
+/// Every account of Link's (`lnk uninstall`, to remove some and keep the
+/// rest); none where there is no Keychain. One kept over several items is
+/// named once, and so is one a killed save or removal left only parts of,
+/// which [`delete`] takes.
 pub fn accounts() -> anyhow::Result<Vec<String>> {
+    let mut accounts = Vec::new();
+    for name in names()? {
+        let account = parts::part_of(&name).map_or(&*name, |(account, _)| account);
+        if !accounts.iter().any(|a| a == account) {
+            accounts.push(account.to_string());
+        }
+    }
+    Ok(accounts)
+}
+
+/// Every item of Link's, by name. `security dump-keychain` without `-d`
+/// lists the items' names, never their secrets.
+fn names() -> anyhow::Result<Vec<String>> {
     if !available() {
         return Ok(Vec::new());
     }
@@ -296,7 +354,7 @@ fn link_accounts(dump: &str) -> Vec<String> {
         if line.starts_with("keychain:") {
             if let (Some(account), Some(service)) = item.clone()
                 && service == SERVICE
-                && check_account(&account).is_ok()
+                && check_account(parts::part_of(&account).map_or(&*account, |(of, _)| of)).is_ok()
                 && !found.contains(&account)
             {
                 found.push(account);
@@ -388,6 +446,16 @@ impl Kept {
             self.account
         );
         fetch(&self.account, None)
+    }
+
+    /// Whether something is kept, its value never read: the Keychain's
+    /// list of Link's items names `account` where there is one, else the
+    /// file at `path` is there.
+    pub fn is_kept(&self) -> anyhow::Result<bool> {
+        if !available() {
+            return Ok(self.path.exists());
+        }
+        Ok(names()?.contains(&self.account))
     }
 
     /// `secret` kept: in the Keychain where there is one, else in the
@@ -531,9 +599,12 @@ attributes:
         kept.keep(&"t3".to_string().into()).unwrap();
         assert!(!kept.path.exists());
         assert_eq!(plain(kept.load().unwrap()).as_deref(), Some("t3"));
+        // Kept, its value unread: the Keychain names it.
+        assert!(kept.is_kept().unwrap());
         assert_eq!(plain(stash("relay-token", None).unwrap()), None);
         assert_eq!(plain(get("relay-token").unwrap()), None);
         assert_eq!(plain(kept.load().unwrap()), None);
+        assert!(!kept.is_kept().unwrap());
         // A Keychain that refuses is an error, never a file.
         let refusing = dir.join("refusing");
         link_test_kit::programs::write_program(&refusing, "#!/bin/sh\nexit 1\n").unwrap();
@@ -559,6 +630,29 @@ attributes:
             "{refused:#}"
         );
         assert!(!dir.join("homeless.saved").exists());
+        // One that reads a line's first 4096 bytes and takes the rest for
+        // another command, whose name it prints: a secret that doesn't fit
+        // is written in parts that do, and one that isn't taken is never
+        // in the error.
+        let short = dir.join("short");
+        link_test_kit::programs::write_program(
+            &short,
+            "#!/bin/sh\n[ \"$1\" = -i ] || exit 0\n\
+             head -c 4096 > \"$0.taken\"\nrest=$(cat)\n\
+             echo \"security: unknown command \\\"$rest$(cat \"$0.taken\")\\\"\" >&2\nexit 1\n",
+        )
+        .unwrap();
+        unsafe { std::env::set_var("LNK_SECURITY", &short) };
+        for length in [1900, 3000] {
+            let refused = set("relay-token", &"z".repeat(length).into()).unwrap_err();
+            let refused = format!("{refused:#}");
+            // A part's random name may hold two of them.
+            let held = refused.contains(&"7a".repeat(8));
+            assert!(!held, "the error holds the secret: {} bytes", refused.len());
+            assert!(!refused.contains("unknown command"), "{refused}");
+            let taken = std::fs::read_to_string(dir.join("short.taken")).unwrap();
+            assert!(taken.ends_with('\n'), "{length} bytes: a line cut short");
+        }
         unsafe { std::env::remove_var("LNK_SECURITY") };
     }
 

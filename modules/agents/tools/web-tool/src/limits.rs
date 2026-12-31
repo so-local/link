@@ -28,11 +28,20 @@ pub struct Limits {
     pub fetch_max_bytes: usize,
     /// The most of a page it reads.
     pub page_max_bytes: u64,
+    /// The most markdown made of a page.
+    pub markdown_max_bytes: usize,
+    /// The most a page's tree may hold.
+    pub tree_max: usize,
+    /// The most attributes an element holds before a repeated tag adds
+    /// no more.
+    pub attributes_max: usize,
     /// The most redirects followed for one page.
     pub redirects: usize,
     timeout_seconds: u64,
     connect_seconds: u64,
     lookup_seconds: u64,
+    /// How much is read of a proxy's answer to why it refused.
+    pub proxy_head_bytes: usize,
     /// How many results a search gives when not asked.
     pub results: usize,
     /// How many pages are kept for their next parts.
@@ -44,6 +53,12 @@ pub struct Limits {
     pub conversions: usize,
     /// The deepest a page's elements may nest for its markdown.
     pub depth_max: usize,
+    /// The most repeated of what a server said in an error.
+    pub said_max_bytes: usize,
+    /// The types an error names in the tool's own words.
+    pub known_types: Vec<String>,
+    /// The encodings an error names in the tool's own words.
+    pub known_encodings: Vec<String>,
     /// The most hosts a pages client keeps pinned.
     pub pinned_max: usize,
     /// The status Brave's search API answers an unknown key with, beside
@@ -51,6 +66,8 @@ pub struct Limits {
     pub brave_key_refused_status: u16,
     /// The error codes of that answer that say the key is unknown.
     pub brave_key_refused_codes: Vec<String>,
+    /// The statuses whose answer may say why a search was refused.
+    pub reason_statuses: Vec<u16>,
     /// The search APIs' addresses.
     pub addresses: Addresses,
 }
@@ -120,6 +137,9 @@ mod tests {
         assert!(limits.fetch_least_bytes <= limits.fetch_bytes);
         assert!(limits.fetch_bytes <= limits.fetch_max_bytes);
         assert!(limits.fetch_max_bytes as u64 <= limits.page_max_bytes);
+        assert!(limits.fetch_max_bytes <= limits.markdown_max_bytes);
+        assert!(limits.tree_max > 0 && limits.said_max_bytes > 0);
+        assert!(!limits.known_types.is_empty() && !limits.known_encodings.is_empty());
         assert!(limits.connect() <= limits.timeout());
         assert!(!limits.lookup().is_zero() && limits.lookup() <= limits.timeout());
         assert!(limits.redirects > 0 && limits.pages > 0 && limits.calls > 0);

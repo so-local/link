@@ -36,10 +36,13 @@ impl Log {
         let room = shown
             .len()
             .min(usize::try_from(self.most).unwrap_or(usize::MAX));
-        let _ = self.file.write_all(&shown[..room]);
+        link_format::Reported::reported(self.file.write_all(&shown[..room]), "write to a stream");
         self.most -= room as u64;
         if room < shown.len() {
-            let _ = self.file.write_all(b"\n[output past this was not kept]\n");
+            link_format::Reported::reported(
+                self.file.write_all(b"\n[output past this was not kept]\n"),
+                "write to a stream",
+            );
             return true;
         }
         false
@@ -142,6 +145,36 @@ impl Session {
         )
     }
 
+    /// The run `id` of environment `read` on box `machine`, or here with
+    /// none, from the copy [`super::copy_for_run`] made for it, what it
+    /// prints written to `log` too, blanked.
+    pub fn of_run(
+        machine: Option<&str>,
+        read: &Read,
+        id: &str,
+        action: Action,
+        given: Given,
+        log: Option<std::fs::File>,
+    ) -> anyhow::Result<Session> {
+        let file = read.path.file_name().within("the file's name")?;
+        let log = log.map(|file| Log {
+            file,
+            most: u64::MAX,
+        });
+        Self::open(
+            machine,
+            &read.file.name,
+            &Owner::Machine,
+            Some(Path::new(file)),
+            Some(id),
+            action,
+            given,
+            log,
+            None,
+            false,
+        )
+    }
+
     /// [`Session::start`] for environment `name`, its file `file` in its
     /// folder there (none, a job with no environment), what it prints
     /// written to `log` too, blanked; on this machine when `machine` is
@@ -171,14 +204,26 @@ impl Session {
         log: Option<Log>,
         workdir: Option<std::path::PathBuf>,
     ) -> anyhow::Result<Session> {
-        Self::open(machine, name, file, action, given, log, workdir, false)
+        Self::open(
+            machine,
+            name,
+            &Owner::Machine,
+            file,
+            None,
+            action,
+            given,
+            log,
+            workdir,
+            false,
+        )
     }
 
-    /// Environment `read` on this machine itself, as `lnk env setup
+    /// Environment `read` on this machine itself for `owner`, as `lnk env setup
     /// --here` runs it: its own runs in their sandboxes, or `direct`ly
     /// in none ([`Request::direct`]).
     pub fn here(
         read: &Read,
+        owner: &Owner,
         action: Action,
         given: Given,
         direct: bool,
@@ -187,7 +232,9 @@ impl Session {
         Self::open(
             None,
             &read.file.name,
+            owner,
             Some(Path::new(file)),
+            None,
             action,
             given,
             None,
@@ -203,7 +250,9 @@ impl Session {
     fn open(
         machine: Option<&str>,
         name: &str,
+        owner: &Owner,
         file: Option<&Path>,
+        run: Option<&str>,
         action: Action,
         given: Given,
         log: Option<Log>,
@@ -232,15 +281,18 @@ impl Session {
         let (seal_to, stdout) = match link_core::announced(stdout) {
             Ok(announced) => announced,
             Err(err) => {
-                let _ = child.kill();
+                link_format::Reported::reported(child.kill(), "stop a child program");
                 let mut said = String::new();
                 if let Some(stderr) = child.stderr.take() {
-                    let _ = std::io::Read::read_to_string(
-                        &mut std::io::Read::take(stderr, 4096),
-                        &mut said,
+                    link_format::Reported::reported(
+                        std::io::Read::read_to_string(
+                            &mut std::io::Read::take(stderr, 4096),
+                            &mut said,
+                        ),
+                        "read what the remote session said",
                     );
                 }
-                let _ = child.wait();
+                link_format::Reported::reported(child.wait(), "wait for a child program");
                 let said = clean(said.trim());
                 // Not a refusal: the program Link started failed to announce itself.
                 bail!(
@@ -259,7 +311,9 @@ impl Session {
         let request = Request {
             workdir,
             name,
+            owner: owner.clone(),
             file: file.map(Path::to_path_buf),
+            run: run.map(str::to_string),
             action,
             given: sealed,
             mark: mark.clone(),
@@ -331,7 +385,12 @@ impl Session {
                     reader.consume(at + 1);
                     let text = String::from_utf8_lossy(&line);
                     if is_err && let Some(what) = self::said(&mark, &text) {
-                        let _ = tx.send(what);
+                        if tx.send(what).is_err() {
+                            link_format::aside_failed(
+                                "send to a listener",
+                                &"nothing is listening",
+                            );
+                        }
                         line.clear();
                         continue;
                     }
@@ -394,7 +453,9 @@ impl Session {
             self.stop();
         }
         for reader in self.readers.drain(..) {
-            let _ = reader.join();
+            if reader.join().is_err() {
+                link_format::aside_failed("wait for a thread in wait running", &"it panicked");
+            }
         }
         while let Ok(what) = self.said.try_recv() {
             self.note(&mut ended, what, started);
@@ -474,7 +535,7 @@ impl Session {
         unsafe {
             libc::kill(-(self.child.id() as i32), libc::SIGTERM)
         };
-        let _ = self.child.wait();
+        link_format::Reported::reported(self.child.wait(), "wait for a child program");
     }
 }
 

@@ -48,11 +48,10 @@ fn no_secret_is_on_a_command_line_it_builds() {
         "tools": {"gh": proxy("mcp/gh")},
         "endpoint_key": ENDPOINT_KEY,
     });
-    // What a write that stopped halfway could leave, readable by all: a
-    // patch it was about to rename into place.
-    let stale = home.join(".deepseek/link.patch.new");
-    write(&stale, &proxy("mcp/old"));
-    std::fs::set_permissions(&stale, std::fs::Permissions::from_mode(0o644)).unwrap();
+    // An earlier patch, readable by all.
+    let patch = home.join(".dsh/link.patch.yml");
+    write(&patch, &proxy("mcp/old"));
+    std::fs::set_permissions(&patch, std::fs::Permissions::from_mode(0o644)).unwrap();
     let mut configure = Command::new(adapter())
         .arg("configure")
         .env_clear()
@@ -76,11 +75,9 @@ fn no_secret_is_on_a_command_line_it_builds() {
         String::from_utf8_lossy(&out.stderr)
     );
     // The addresses are in its patch, this user's alone.
-    let patch = home.join(".deepseek/link.patch.yml");
     assert!(std::fs::read_to_string(&patch).unwrap().contains(SECRET));
     let mode = std::fs::metadata(&patch).unwrap().permissions().mode();
     assert_eq!(mode & 0o077, 0, "{mode:o}");
-    assert!(!stale.exists(), "the stale patch stayed");
     assert!(!std::fs::read_to_string(&patch).unwrap().contains("mcp/old"));
 
     // `dsh`, standing in: records its command line and waits.
@@ -141,7 +138,7 @@ fn no_secret_is_on_a_command_line_it_builds() {
 /// home.
 fn an_agent_with_deepseek(home: &Path) {
     write(
-        &home.join(".lnk/data/agents/main/harnesses/deepseek/.deepseek/link.env"),
+        &home.join(".lnk/data/agents/main/harnesses/deepseek/.dsh/link.env"),
         &format!("ENDPOINT_KEY=\"{ENDPOINT_KEY}\"\n"),
     );
 }
@@ -175,7 +172,7 @@ fn it_says_what_it_keeps_in_each_agent_s_home() {
         key["kept"]
             .as_str()
             .unwrap()
-            .ends_with("harnesses/deepseek/.deepseek/link.env (only yours)"),
+            .ends_with("harnesses/deepseek/.dsh/link.env (only yours)"),
         "{key}"
     );
     assert!(!text.contains(ENDPOINT_KEY), "{text}");

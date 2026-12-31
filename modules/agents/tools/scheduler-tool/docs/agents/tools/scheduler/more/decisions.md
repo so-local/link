@@ -27,10 +27,17 @@ already share.
 Its children and what waits on it, and in turn theirs, under the jobs'
 lock. A step whose input failed or was cancelled is cancelled rather
 than run on what never came, so a coordinator never pays for work whose
-plan already broke. Without a retained host, a running subagent finishes
-its turn and its answer is discarded. A retained subagent already
-admitted by its host is left running: direct cancellation refuses it,
-and a cascade leaves it alone.
+plan already broke. A running subagent finishes its turn and its answer
+is discarded.
+
+## Why does a job carry a number?
+
+Each stop an owner makes takes the agent's next number, and holds all
+work of a lower one. So a job needs only the number of the turn that made
+it to tell whether a stop came before or after, and nobody has to find
+and mark each job when the owner stops a conversation. A recurring
+schedule takes a number for each firing as it comes due, since a firing
+is new work each time.
 
 ## Why does a recurring schedule ask first?
 

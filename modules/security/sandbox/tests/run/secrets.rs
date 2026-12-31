@@ -2,14 +2,13 @@
 //! writes refused as a spec's, nothing left behind, sealed git tokens.
 
 use super::*;
-use std::os::unix::fs::MetadataExt;
 
 /// `--with-fd`: the variables reach the program, a secret its proxy
 /// adds doesn't (only where its service is and a placeholder), and
 /// nothing of it is left in Link's settings once the run ends.
 #[test]
 fn with_fd_gives_variables_and_keeps_a_secret_outside() {
-    if !link_test_kit::gate::bubblewrap() {
+    if !link_test_kit::gate::sandbox_with_landlock() {
         return;
     }
     // The secret module's bridge serves this route, from this
@@ -74,7 +73,7 @@ echo ok > "$HOME/work/out/written""#;
         "{env}"
     );
     assert!(
-        env.contains("LNK_SEALED_STRIPE_KEY_URL=http://127.0.0.1:40781/_link/secret/stripe-key"),
+        env.contains("\nLNK_SEALED_STRIPE_KEY_URL=http://127.0.0.1:40781/_link/secret/stripe-key"),
         "{env}"
     );
     assert!(env.contains("STRIPE_KEY=link-wire-"), "{env}");
@@ -114,17 +113,9 @@ fn with_fd_writes_are_refused_as_a_specs() {
         std::fs::create_dir_all(home.join(folder)).unwrap();
     }
     std::os::unix::fs::symlink(home.join(".ssh"), cache.join("linked")).unwrap();
-    // An ordinary user's link is refused before its target is followed;
-    // only a root-owned link reaches the target's dot-folder check.
-    let linked_why = if std::fs::symlink_metadata(cache.join("linked"))
-        .unwrap()
-        .uid()
-        == 0
-    {
-        "dot folder"
-    } else {
-        "a non-root user controls"
-    };
+    // Refused before its target is followed, whoever made it: run by root,
+    // a sandboxed program could have.
+    let linked_why = "is a symbolic link";
     // A link another user could plant, to a folder a spec could write.
     let shared = home.join("shared");
     std::fs::create_dir_all(home.join("elsewhere")).unwrap();
@@ -177,7 +168,7 @@ fn with_fd_writes_are_refused_as_a_specs() {
         assert!(!output.status.success(), "{} was taken", folder.display());
         assert!(err.contains(why), "{}: {err}", folder.display());
     }
-    if !link_test_kit::gate::bubblewrap() {
+    if !link_test_kit::gate::sandbox_with_landlock() {
         return;
     }
     let out = &world.work;
@@ -196,7 +187,7 @@ fn with_fd_writes_are_refused_as_a_specs() {
 #[test]
 #[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
 fn a_run_stopped_leaves_no_secret_behind() {
-    if !link_test_kit::gate::bubblewrap() {
+    if !link_test_kit::gate::sandbox_with_landlock() {
         return;
     }
     // The secret module's bridge serves this route, from this
@@ -280,7 +271,7 @@ fn a_run_stopped_leaves_no_secret_behind() {
 }
 
 /// A command run with `file` open as its descriptor 3.
-trait WithFd3 {
+pub(crate) trait WithFd3 {
     fn output_with_fd3(&mut self, file: &Path) -> std::process::Output;
     fn spawn_with_fd3(&mut self, file: &Path) -> std::process::Child;
 }
@@ -425,7 +416,7 @@ while True:
 #[test]
 #[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
 fn a_sealed_token_clones_with_git_and_stays_outside() {
-    if !link_test_kit::gate::bubblewrap() {
+    if !link_test_kit::gate::sandbox_with_landlock() {
         return;
     }
     // The secret module's bridge serves this route, from this
@@ -587,7 +578,15 @@ fn a_sealed_token_clones_with_git_and_stays_outside() {
     let with_file = world.root.join("with.json");
     std::fs::write(&with_file, with.to_string()).unwrap();
     let script = format!(
-        "git clone https://git.test/me/app.git \"{work}/app\" 2>&1\nenv > \"{work}/env\"",
+        r#"git clone https://git.test/me/app.git "{work}/app" 2>&1
+env > "{work}/env"
+cp "{work}/app/.git/config" "{work}/config"
+# What an earlier run may have left in a checkout: its header, and its address.
+cd "{work}/app" || exit 1
+git config "http.$LNK_SEALED_GITHUB_TOKEN_URL/.extraHeader" "Authorization: Basic b2xk"
+git fetch origin 2>&1 || exit 2
+git remote set-url origin "$LNK_SEALED_GITHUB_TOKEN_URL/me/app.git"
+git fetch origin 2>&1 || exit 3"#,
         work = world.work.display()
     );
     let output = world
@@ -631,13 +630,13 @@ fn a_sealed_token_clones_with_git_and_stays_outside() {
     assert!(read(&seen).lines().any(|l| l == want), "{}", read(&seen));
     // Nowhere in the run: its output, its variables, the clone's config.
     let encoded = want.trim_start_matches("Basic ");
-    let config = read(&world.work.join("app/.git/config"));
+    let config = read(&world.work.join("config"));
     assert!(
         config.contains("url = https://git.test/me/app.git"),
         "{config}"
     );
     let env = read(&world.work.join("env"));
-    assert!(env.contains("GIT_CONFIG_COUNT=2"), "{env}");
+    assert!(env.contains("GIT_CONFIG_COUNT=3"), "{env}");
     for (what, text) in [("output", &shown), ("config", &config), ("env", &env)] {
         assert!(
             !text.contains(TOKEN) && !text.contains(encoded),
@@ -670,7 +669,7 @@ fn a_sealed_token_clones_with_git_and_stays_outside() {
 /// needs a proxy.
 #[test]
 fn a_runs_proxy_folder_is_never_one_another_user_could_make_first() {
-    if !link_test_kit::gate::bubblewrap() {
+    if !link_test_kit::gate::sandbox_with_landlock() {
         return;
     }
     let _bridge = crate::module("secret");

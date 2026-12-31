@@ -21,6 +21,18 @@ Each part's guarantees and gaps are on its own security page:
 - Clouds and boxes: [Security](../../../modules/compute/box/docs/services/boxes/security.md)
 - Releases: [Security](../modules/security.md): the core and its updates
 
+## Where Keys Get Their Randomness
+
+Every key, token and TLS session Local Link makes is random from the
+operating system's own source: `getrandom` on Linux and `getentropy` on
+macOS. The cryptography library, AWS-LC, seeds its generator there, and
+mixes in the processor's random instruction where there is one. If the
+operating system can't give a seed, the program stops with an error
+rather than make a guessable key. Local Link builds the library without
+its other source, which times the processor, in every release and in a
+build started inside its own workspaces. A build started elsewhere may
+use both.
+
 ## Who is involved, and what they can do
 
 Who takes part, what each is trusted with, and what each must not be
@@ -160,9 +172,12 @@ named rule each, so a review sees it:
   found at that address alone, never by DNS, carrying no credential.
   Any other plain `http://` beyond this machine is refused. Through no
   proxy.
-- **Plain `http://` anywhere** (`plain_http`): an endpoint you named so, as with [`lnk measure export set --url http://...`](../../../modules/tooling/measure/docs/tooling/measure/export/README.md#set-where-looks-go), what it carries, its credential
-  too, crossing the network in the clear as you chose. Through no
-  proxy.
+- **Plain `http://` anywhere** (`plain_http`): for an address a person
+  chose so, what it carries, its credential too, crossing the network in
+  the clear. Through no proxy. `lnk` makes none itself: even the
+  endpoint you name to
+  [`lnk measure export set --url`](../../../modules/tooling/measure/docs/tooling/measure/export/README.md#set-where-looks-go)
+  is `https://`, or `http://` to this machine.
 - **Public addresses alone** (`public_only`): an address someone else
   gave, a share's file, reaches no address of this machine or its
   network, and through no proxy, which would find the name itself.

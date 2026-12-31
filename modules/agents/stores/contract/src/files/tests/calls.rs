@@ -273,3 +273,47 @@ fn homes_use_is_counted_again_once_its_agent_is_bound_anew() {
         .put(&ours, &home, "home/work/c", b"1", &Expect::Absent)
         .unwrap();
 }
+
+/// A Home its agent writes whole (`.`), in a plain folder.
+struct Whole {
+    store: Arc<DirStore>,
+}
+
+impl Homes for Whole {
+    fn home(&self, _who: &Identity) -> anyhow::Result<Home> {
+        Ok(Home {
+            store: self.store.clone(),
+            cap: None,
+            write: vec![".".into()],
+        })
+    }
+}
+
+/// An agent writing the whole of its Home writes a file at Home's top
+/// (`reply.md`), as its file tool lets it, and a folder's file; never
+/// its conversations, which are its harness's.
+#[test]
+fn a_whole_home_takes_a_file_at_its_top() {
+    let dir = TempDir::short("files-whole");
+    let ours = crate::testing::bound(&dir.join("keys"), "ours00000001");
+    let store = Arc::new(DirStore::new(&dir.join("bucket")).unwrap());
+    let (socket, _bridge) = served(
+        &dir,
+        Arc::new(Whole {
+            store: store.clone(),
+        }),
+    );
+    let client = Client {
+        socket,
+        binding: ours,
+    };
+    client
+        .write("reply.md", b"a reply", Expect::Absent)
+        .unwrap_or_else(|e| panic!("a file at Home's top: {e:#}"));
+    assert_eq!(client.read("reply.md").unwrap().unwrap().0, b"a reply");
+    client
+        .write("notes/a.md", b"a note", Expect::Absent)
+        .unwrap();
+    assert!(client.write("chats/a.md", b"x", Expect::Absent).is_err());
+    assert!(client.write("chats", b"x", Expect::Absent).is_err());
+}

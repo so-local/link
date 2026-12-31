@@ -136,6 +136,36 @@ fn pointing_through_a_folder_others_write_says_so_not_that_no_marker_is_there() 
     point_in(&home, &home.join(".lnk"), &shared.join("Link")).unwrap();
 }
 
+/// A move whose folder can't be used where it went is undone: the folder
+/// and the map are as they were.
+#[test]
+fn a_move_that_fails_once_the_folder_moved_puts_it_back() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = home("move-back");
+    let machine = home.join(".lnk");
+    std::fs::create_dir(home.join("Link")).unwrap();
+    need_in(&home, &machine).unwrap();
+    std::fs::write(home.join("Link/note"), "mine").unwrap();
+    if !link_test_kit::gate::settings(&Home::Marker.at(&home.join("Link"))) {
+        return;
+    }
+    let shared = home.join("Roomier");
+    std::fs::create_dir(&shared).unwrap();
+    // Group-writable: a folder others write.
+    let mode = std::fs::metadata(&shared).unwrap().permissions().mode();
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(mode | 0o020)).unwrap();
+    let map = std::fs::read(machine.join("safe/link/map.toml")).unwrap();
+    move_in(&home, &machine, &shared.join("Link")).unwrap_err();
+    assert!(home.join("Link/note").is_file());
+    assert!(!shared.join("Link").exists());
+    assert_eq!(
+        std::fs::read(machine.join("safe/link/map.toml")).unwrap(),
+        map
+    );
+    move_in(&home, &machine, &home.join("Documents/Link")).unwrap();
+    assert!(home.join("Documents/Link/note").is_file());
+}
+
 #[test]
 fn a_moved_folder_is_lost_until_pointed_at_then_found_by_its_relative_place() {
     let home = home("moved");
@@ -392,4 +422,35 @@ fn inspection_is_read_only_and_first_need_marks_a_rediscoverable_home() {
     std::fs::rename(&dir, user.join("Moved")).unwrap();
     assert!(need_in(&user, &machine).is_err());
     assert!(!dir.exists());
+}
+
+/// Pointing a text at a folder's new place again changes nothing, though
+/// the new place is in the old one.
+#[test]
+fn a_path_already_moved_stays() {
+    let moved = replace_paths("\"/h/Link/Drive\" /h/Linked", "/h/Link", "/h/Link/Old");
+    assert_eq!(moved, "\"/h/Link/Old/Drive\" /h/Linked");
+    assert_eq!(replace_paths(&moved, "/h/Link", "/h/Link/Old"), moved);
+}
+
+#[test]
+fn settings_too_long_to_read_never_replace_those_there() {
+    let home = home("too-long");
+    let hidden = home.join(".lnk");
+    let mut settings = Settings::load_in(&home, &hidden).unwrap();
+    settings.save_in(&home, &hidden).unwrap();
+    let before = std::fs::read(Settings::path_in(&hidden).unwrap()).unwrap();
+    settings.moving.push(Moving {
+        location: "link".into(),
+        from: "/a".into(),
+        to: "/b".into(),
+        left: vec!["\u{1}".repeat(12_000).into()],
+    });
+    let said = settings.save_in(&home, &hidden).unwrap_err().to_string();
+    assert!(said.contains("so it's as it was"), "{said}");
+    assert_eq!(
+        std::fs::read(Settings::path_in(&hidden).unwrap()).unwrap(),
+        before,
+        "the settings there were replaced"
+    );
 }

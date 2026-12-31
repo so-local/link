@@ -15,9 +15,11 @@ request line and keeps the input open for the run's lifetime.
 ### Request fields
 
 The request contains `name`, `file`, `action`, `given` and `mark`, and
-optionally `direct`.
+optionally `direct`, `owner` and `run`.
 The environment's named files are already installed under
-`~/.lnk/safe/envs/envs/<name>/`. Each sent stage is a
+`~/.lnk/safe/envs/envs/<name>/`, or `<owner>.<name>/` when the request
+names an `owner`, the agent or the box made here it runs for. A `run` reads
+its own copy instead, `~/.lnk/safe/envs/copies/<run>/`, which it removes. Each sent stage is a
 `link_env_contract::stage::Shipped`, with its sandbox specification
 carried as text.
 
@@ -32,6 +34,7 @@ environment values and machine boundary, with its own work to execute.
 - **`run`:** run the supplied `stages`, with optional `variables`, `secrets` and `out`.
 - **`reset`:** run the named `service`'s reset command.
 - **`stop`:** stop the services a start left running, removing their background services.
+- **`remove`:** stop them, then delete the environment's files here.
 
 ### Running directly
 
@@ -102,16 +105,21 @@ with `protocol`, the hand-off's version (`environment/protocol.toml`),
 which import reads first and refuses by name, naming [`lnk upgrade`](../../../../../../../docs/more/modules/guide.md#upgrade),
 when another release wrote it.
 The files are text, relative to the environment's folder, and contain
-secret names rather than their values. At most 1024 files and 8 MiB
+secret names rather than their values. At most 8 MiB
 cross this boundary.
 
 ### Import and Prepare
 
 `lnk env import` reads the packed JSON on standard input, validates its
 paths, strict environment shape, hash, and declared-file set, then installs it.
-A computer requires an exact match to its reviewed copy. `lnk env prepare
---spec <file>` prepares a reviewed local file directly. Both return the
+A computer requires an exact match to its reviewed copy, so import
+doesn't ask.
+
+### What Preparing Does
+
+`lnk env prepare --spec <file>` prepares a reviewed local file directly. It and import return the
 [Environment Contract](../../../../contract/docs/services/environments/more/contract.md#packed)'s
 `Prepared` as a final JSON line with target-local `env` and `workdir` paths,
 after setup progress. Successful build stages are reused by image hash before
 start stages and services run, and root setup is refused on a computer.
+`prepare` asks as [setup](../README.md#what-setup-asks) does.

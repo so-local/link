@@ -11,8 +11,9 @@
 //!
 //! ```text
 //! conversations/<thread>/events/<seq, 20 digits>   an event, as JSON
-//! conversations/<thread>/lease                     its turn's lease, as JSON
+//! conversations/<thread>/blocks/<first>-<last>     a copy of those events ([`blocks`])
 //! conversations/<thread>/tools.json                the tools it was narrowed to
+//! leases/<thread>                                  its turn's lease, as JSON
 //! schedule/<zone>/<job>                           a job, as JSON
 //! schedule/day                                     the day's count
 //! schedule/mark                                    moved on with each change to the waiting jobs
@@ -24,6 +25,11 @@
 //! record with a monotonically increasing revision and optional base64
 //! payload. Removal keeps a tombstone so an old revision cannot return.
 //! Backend object versions remain the compare-and-swap fence.
+//!
+//! A bucket's calls are dear, each one a program run or a request, so what
+//! a call costs never grows with what isn't asked for: an event is added
+//! by looking at the one before it, leases are apart from the events, and
+//! many objects are read at once ([`Store::get_many`]).
 
 use std::time::Duration;
 
@@ -32,13 +38,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    Agent, FILES_MAX, Job, Kept, Lease, Place, Reply, Request, Stored, Took, check_file_path,
-    check_job, check_job_id, check_tools, file_data, file_max, folder, seq_of,
+    Agent, EVENT_MAX, FILES_MAX, Job, Kept, Lease, Place, Reply, Request, Stored, Took,
+    check_file_path, check_job, check_job_id, check_tools, file_data, file_max, folder, seq_of,
 };
+use crate::constants::{READ_WITHIN, REMOVED_AT_ONCE, REMOVED_PAUSE, REMOVED_WITHIN};
 use crate::files::{Expect, Store, Version, is_conflict};
 
+mod blocks;
 mod files;
 mod jobs;
+pub use blocks::to_fold;
 pub use files::file_record_max;
 #[cfg(all(test, feature = "files-bridge"))]
 mod tests;
@@ -49,9 +58,24 @@ use jobs::{JobHeld, held_job};
 /// names sort as the numbers do.
 const DIGITS: usize = 20;
 
+/// Where the conversations are, a folder each.
+const CONVERSATIONS: &str = "conversations/";
+
+/// Where a conversation's events are, in its folder, an object each.
+const EVENTS: &str = "events/";
+
+/// Where the copies of many of them at once are.
+const BLOCKS: &str = "blocks/";
+
+/// Where the leases are, an object each.
+const LEASES: &str = "leases/";
+
 /// How many times a change that lost a race is read and tried again
 /// before it's given up: many writers at once each win in turn.
 const TRIES: usize = 64;
+
+/// Told of a conversation, by its name.
+type Told = Box<dyn Fn(&str) + Send + Sync>;
 
 /// One agent's collections as objects in `store`, which holds that
 /// agent's alone: a call for another agent is refused.
@@ -60,6 +84,12 @@ pub struct Objects<S> {
     agent: Agent,
     /// Milliseconds since 1970, the clock leases are judged by.
     now: fn() -> u64,
+    /// How long a removal goes on in one call.
+    remove_within: Duration,
+    /// How long a read goes on while a conversation's blocks are made.
+    read_within: Duration,
+    /// Told of a conversation a read found without some of its blocks.
+    unfolded: Option<Told>,
 }
 
 /// What a lease object holds.
@@ -81,6 +111,20 @@ struct Held {
 struct Day {
     day: u64,
     sent: u32,
+}
+
+/// Leaves the store to whoever waits for it, for a moment.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a lock says nothing of who waits"
+)]
+fn give_way() {
+    std::thread::sleep(REMOVED_PAUSE);
+}
+
+/// The object of conversation `thread`'s lease.
+fn lease(thread: &str) -> String {
+    format!("{LEASES}{}", escape(thread))
 }
 
 /// `name` escaped for an object's name: a byte but a letter, a digit,
@@ -147,6 +191,9 @@ impl<S: Store> Objects<S> {
             store,
             agent,
             now: super::now_ms,
+            remove_within: REMOVED_WITHIN,
+            read_within: READ_WITHIN,
+            unfolded: None,
         }
     }
 
@@ -169,6 +216,11 @@ impl<S: Store> Objects<S> {
             link_format::clean(&request.agent().id)
         );
         Ok(match request {
+            // A batch is its one-file calls: each object's own
+            // conditional write keeps it apart from the rest.
+            Request::FilesRead { .. } | Request::FilesWrite { .. } => {
+                super::answer_by_one(request, |one| self.answer(one))?
+            }
             Request::Append { thread, event, .. } => self.append(thread, event)?,
             Request::Read { thread, first, .. } => Reply::Events {
                 events: self.read(thread, *first)?,
@@ -180,14 +232,7 @@ impl<S: Store> Objects<S> {
                 threads: self.threads()?,
             },
             Request::Remove { thread, .. } => {
-                // Its events and lease; the tools it was narrowed to stay,
-                // so it's never made again with more.
-                let tools = format!("{}{}", self.conversation(thread), folder::TOOLS);
-                for object in self.store.list(&self.conversation(thread))? {
-                    if object.path != tools {
-                        self.store.delete(&object.path, &Expect::Any)?;
-                    }
-                }
+                self.remove(thread)?;
                 Reply::Done
             }
             Request::Take {
@@ -200,7 +245,7 @@ impl<S: Store> Objects<S> {
             },
             Request::Renew { thread, holder, .. } => self.renew(thread, holder)?,
             Request::End { thread, holder, .. } => {
-                let name = format!("{}lease", self.conversation(thread));
+                let name = lease(thread);
                 if let Some((bytes, version)) = self.store.get(&name)? {
                     let held: Held = serde_json::from_slice(&bytes)?;
                     if held.holder == *holder {
@@ -315,19 +360,12 @@ impl<S: Store> Objects<S> {
                     true => folder.clone(),
                     false => format!("{folder}/"),
                 };
-                let mut files = Vec::new();
-                for object in self.store.list(&prefix)? {
-                    check_file_path(&object.path, false)?;
-                    if self.file(&object.path)?.is_some() {
-                        anyhow::ensure!(
-                            files.len() < FILES_MAX,
-                            "{} holds more than {FILES_MAX} files",
-                            link_format::clean(folder)
-                        );
-                        files.push(object.path);
-                    }
-                }
-                files.sort();
+                let files = self.files_in(&prefix)?;
+                anyhow::ensure!(
+                    files.len() <= FILES_MAX,
+                    "{} holds more than {FILES_MAX} files",
+                    link_format::clean(folder)
+                );
                 Reply::Files { files }
             }
             Request::FileWrite {
@@ -355,18 +393,21 @@ impl<S: Store> Objects<S> {
                 tools: self.tools(thread)?.map(|(tools, _)| tools),
             },
             Request::ToolsList { .. } => {
+                let threads: Vec<String> = self
+                    .store
+                    .folders(CONVERSATIONS)?
+                    .iter()
+                    .filter_map(|escaped| unescape(escaped))
+                    .collect();
+                let tools =
+                    |thread: &str| format!("{}{}", self.conversation(thread), folder::TOOLS);
+                let names: Vec<String> = threads.iter().map(|thread| tools(thread)).collect();
+                let kept = self.store.get_many(CONVERSATIONS, &names)?;
                 let mut narrowed = std::collections::BTreeMap::new();
-                for object in self.store.list("conversations/")? {
-                    let rest = &object.path["conversations/".len()..];
-                    let Some((escaped, folder::TOOLS)) = rest.split_once('/') else {
-                        continue;
-                    };
-                    let (Some(thread), Some((bytes, _))) =
-                        (unescape(escaped), self.store.get(&object.path)?)
-                    else {
-                        continue;
-                    };
-                    narrowed.insert(thread, folder::read_tools(&bytes)?);
+                for thread in threads {
+                    if let Some((bytes, _)) = kept.get(&tools(&thread)) {
+                        narrowed.insert(thread, folder::read_tools(bytes)?);
+                    }
                 }
                 Reply::Narrowed { narrowed }
             }
@@ -393,41 +434,105 @@ impl<S: Store> Objects<S> {
 
     /// The prefix of conversation `thread`'s objects.
     fn conversation(&self, thread: &str) -> String {
-        format!("conversations/{}/", escape(thread))
+        format!("{CONVERSATIONS}{}/", escape(thread))
     }
 
     fn event(&self, thread: &str, seq: u64) -> String {
-        format!("{}events/{seq:0DIGITS$}", self.conversation(thread))
-    }
-
-    /// The numbers of conversation `thread`'s events, in order.
-    fn seqs(&self, thread: &str) -> anyhow::Result<Vec<u64>> {
-        let prefix = format!("{}events/", self.conversation(thread));
-        let mut seqs: Vec<u64> = self
-            .store
-            .list(&prefix)?
-            .iter()
-            .filter_map(|o| o.path[prefix.len()..].parse().ok())
-            .collect();
-        seqs.sort_unstable();
-        Ok(seqs)
+        format!("{}{EVENTS}{seq:0DIGITS$}", self.conversation(thread))
     }
 
     fn last(&self, thread: &str) -> anyhow::Result<u64> {
-        Ok(self.seqs(thread)?.last().copied().unwrap_or(0))
+        let listing = self.listing(&self.store, thread)?;
+        Ok(listing.entries.keys().last().copied().unwrap_or(0))
+    }
+
+    /// Removes conversation `thread`: its events and lease. The tools it
+    /// was narrowed to stay, so it's never made again with more. Its blocks
+    /// go before any event, so none keeps what's removed. The last events
+    /// go first, a part at a time, so what's left when it's stopped
+    /// is the first ones, which [`Objects::append`] counts on. It says how
+    /// many are left rather than be stopped.
+    fn remove(&self, thread: &str) -> anyhow::Result<()> {
+        let started = std::time::Instant::now();
+        let folder = self.conversation(thread);
+        let tools = format!("{folder}{}", folder::TOOLS);
+        loop {
+            let hold = self.store.hold()?;
+            let store = held(&hold, &self.store);
+            store.removing()?;
+            let mut counted = store.removals()?;
+            let (blocks, mut names): (Vec<String>, Vec<String>) = store
+                .list(&folder)?
+                .into_iter()
+                .map(|object| object.path)
+                .filter(|name| *name != tools)
+                .partition(|name| name[folder.len()..].starts_with(BLOCKS));
+            for part in blocks.chunks(REMOVED_AT_ONCE) {
+                store.delete_many(&folder, part)?;
+            }
+            names.sort_unstable_by(|a, b| b.cmp(a));
+            // Few enough to be the end of it, with nothing added since.
+            if names.len() <= REMOVED_AT_ONCE {
+                store.delete_many(&folder, &names)?;
+                return store.delete(&lease(thread), &Expect::Any);
+            }
+            drop(hold);
+            // Each part under a hold of its own, for others to have a turn:
+            // none can add to a conversation whose last event is gone.
+            let mut left = names.len();
+            for part in names.chunks(REMOVED_AT_ONCE) {
+                anyhow::ensure!(
+                    started.elapsed() < self.remove_within,
+                    "it's a long conversation, and {left} of its events are left: remove it again \
+                     to go on"
+                );
+                give_way();
+                let hold = self.store.hold()?;
+                let store = held(&hold, &self.store);
+                // A block may have been written between two parts, and goes
+                // before the events it copies.
+                if store.removals()? != counted {
+                    let written = store.list(&format!("{folder}{BLOCKS}"))?;
+                    let written: Vec<String> = written.into_iter().map(|b| b.path).collect();
+                    store.delete_many(&folder, &written)?;
+                }
+                store.removing()?;
+                counted = store.removals()?;
+                store.delete_many(&folder, part)?;
+                left -= part.len();
+            }
+            give_way();
+        }
     }
 
     fn append(&self, thread: &str, event: &Value) -> anyhow::Result<Reply> {
         let seq = seq_of(event).context("an event without its number")?;
-        let last = self.last(thread)?;
-        if seq != last + 1 {
-            return Ok(Reply::Taken { last });
+        let bytes = serde_json::to_vec(event)?;
+        anyhow::ensure!(
+            bytes.len() as u64 <= EVENT_MAX,
+            "the event is {} bytes, larger than {EVENT_MAX}",
+            bytes.len()
+        );
+        // The one before it still there as it's written, whoever removes.
+        let hold = self.store.hold()?;
+        let store = held(&hold, &self.store);
+        // The numbers have no gap, so it's next when the one before it is
+        // there and its own isn't, whatever came before.
+        let follows = match seq {
+            0 => false,
+            // None before it, and none after: a removal may have stopped.
+            1 => self.listing(store, thread)?.entries.is_empty(),
+            _ => match store.get(&self.event(thread, seq - 1))? {
+                None => false,
+                Some((held, _)) => numbered(&held, seq - 1).map(|_| true)?,
+            },
+        };
+        if !follows {
+            return Ok(Reply::Taken {
+                last: self.last(thread)?,
+            });
         }
-        match self.store.put(
-            &self.event(thread, seq),
-            &serde_json::to_vec(event)?,
-            &Expect::Absent,
-        ) {
+        match store.put(&self.event(thread, seq), &bytes, &Expect::Absent) {
             Ok(_) => Ok(Reply::Done),
             Err(err) if is_conflict(&err) => Ok(Reply::Taken {
                 last: self.last(thread)?,
@@ -437,30 +542,36 @@ impl<S: Store> Objects<S> {
     }
 
     fn read(&self, thread: &str, first: u64) -> anyhow::Result<Vec<Value>> {
-        let mut events = Vec::new();
-        for seq in self.seqs(thread)?.into_iter().filter(|s| *s >= first) {
-            // Removed meanwhile: what's left is read.
-            let Some((bytes, _)) = self.store.get(&self.event(thread, seq))? else {
-                continue;
-            };
-            events.push(serde_json::from_slice(&bytes).context("reading an event")?);
+        let first = first.max(1);
+        let started = std::time::Instant::now();
+        let mut gap = (first, first);
+        // Twice: a removal may have been taking them as they were read.
+        for _ in 0..2 {
+            let listing = self.listing(&self.store, thread)?;
+            match blocks::events_of(self.entries(thread, &listing, first, started)?, first) {
+                Ok(events) => return Ok(events),
+                Err(found) => gap = found,
+            }
         }
-        Ok(events)
+        let (missing, next) = gap;
+        bail!(
+            "event {missing} of this conversation is gone and event {next} isn't, as when removing \
+             it is stopped: remove it again"
+        )
     }
 
     fn threads(&self) -> anyhow::Result<Vec<Kept>> {
         let mut kept: std::collections::BTreeMap<String, u64> = Default::default();
-        for object in self.store.list("conversations/")? {
-            let rest = &object.path["conversations/".len()..];
+        self.store.list_each(CONVERSATIONS, &mut |object| {
+            let rest = &object.path[CONVERSATIONS.len()..];
             let Some((escaped, event)) = rest.split_once("/events/") else {
-                continue;
+                return;
             };
-            let (Some(thread), Ok(seq)) = (unescape(escaped), event.parse::<u64>()) else {
-                continue;
-            };
-            let last = kept.entry(thread).or_default();
-            *last = (*last).max(seq);
-        }
+            if let (Some(thread), Ok(seq)) = (unescape(escaped), event.parse::<u64>()) {
+                let last = kept.entry(thread).or_default();
+                *last = (*last).max(seq);
+            }
+        })?;
         Ok(kept
             .into_iter()
             .map(|(thread, last)| Kept { thread, last })
@@ -468,7 +579,7 @@ impl<S: Store> Objects<S> {
     }
 
     fn take(&self, thread: &str, holder: &str, lapse_ms: u64) -> anyhow::Result<Took> {
-        let name = format!("{}lease", self.conversation(thread));
+        let name = lease(thread);
         let now = (self.now)();
         let fresh = Held {
             holder: holder.to_string(),
@@ -496,7 +607,7 @@ impl<S: Store> Objects<S> {
     }
 
     fn renew(&self, thread: &str, holder: &str) -> anyhow::Result<Reply> {
-        let name = format!("{}lease", self.conversation(thread));
+        let name = lease(thread);
         for _ in 0..TRIES {
             let Some((bytes, version)) = self.store.get(&name)? else {
                 return Ok(Reply::Lost);
@@ -524,14 +635,8 @@ impl<S: Store> Objects<S> {
     fn leases(&self, lapse_ms: u64) -> anyhow::Result<Vec<Lease>> {
         let now = (self.now)();
         let mut leases = Vec::new();
-        for object in self.store.list("conversations/")? {
-            if !object.path.ends_with("/lease") {
-                continue;
-            }
-            let Some((bytes, _)) = self.store.get(&object.path)? else {
-                continue;
-            };
-            let held: Held = serde_json::from_slice(&bytes)?;
+        for (bytes, _) in self.all_in(LEASES)?.values() {
+            let held: Held = serde_json::from_slice(bytes)?;
             leases.push(Lease {
                 lapsed: lapsed(&held, now, lapse_ms),
                 thread: held.thread,
@@ -542,6 +647,23 @@ impl<S: Store> Objects<S> {
         }
         leases.sort_by(|a, b| a.thread.cmp(&b.thread));
         Ok(leases)
+    }
+
+    /// Every object in folder `folder` (ending `/`), by name.
+    fn all_in(
+        &self,
+        folder: &str,
+    ) -> anyhow::Result<std::collections::BTreeMap<String, (Vec<u8>, Version)>> {
+        let names: Vec<String> = self
+            .store
+            .list(folder)?
+            .into_iter()
+            .map(|object| object.path)
+            .collect();
+        match names.is_empty() {
+            true => Ok(Default::default()),
+            false => self.store.get_many(folder, &names),
+        }
     }
 
     fn tools(&self, thread: &str) -> anyhow::Result<Option<(Vec<String>, Version)>> {
@@ -586,6 +708,30 @@ impl<S: Store> Objects<S> {
             link_format::clean(name)
         )
     }
+}
+
+/// What to work with while `hold` is held: it, or `store` where the store
+/// has none ([`Store::hold`]).
+fn held<'a>(hold: &'a Option<Box<dyn Store + '_>>, store: &'a dyn Store) -> &'a dyn Store {
+    match hold {
+        Some(held) => &**held,
+        None => store,
+    }
+}
+
+/// The event in `bytes`, entry `entry`'s: an error for one of another
+/// number, or that holds more than one event, which would hide all but
+/// the first.
+fn numbered(bytes: &[u8], entry: u64) -> anyhow::Result<Value> {
+    anyhow::ensure!(
+        !bytes.trim_ascii_end().contains(&b'\n'),
+        "event {entry} is kept with others after it, which this version of Link can't read"
+    );
+    let event: Value =
+        serde_json::from_slice(bytes).with_context(|| format!("reading event {entry}"))?;
+    let seq = seq_of(&event).with_context(|| format!("event {entry} has no number"))?;
+    anyhow::ensure!(seq == entry, "event {entry} is kept as event {seq}");
+    Ok(event)
 }
 
 /// Whether `held` lapsed by `now`, not renewed for `lapse_ms`.

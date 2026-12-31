@@ -32,6 +32,9 @@ pub struct Filter {
     /// The secret the URLs of routes that need it carry
     /// (`/_link/url/<secret>/...`); None: those are off.
     pub url_secret: Option<&'static link_secretive::Secret>,
+    /// How long a connection may carry nothing before it's ended; None:
+    /// [`link_sandbox_route::io::idle`].
+    pub quiet: Option<std::time::Duration>,
     /// The run's secret a `CONNECT` or a plain `http://` request carries
     /// ([`crate::http::proxy_authorized`]); None: none needed.
     pub proxy_secret: Option<&'static link_secretive::Secret>,
@@ -61,6 +64,7 @@ impl Filter {
             routes: &NO_ROUTES,
             calling: None,
             url_secret: None,
+            quiet: None,
             proxy_secret: None,
             lan: &[],
             internet: true,
@@ -114,6 +118,11 @@ impl Filter {
             calling: Some(&*Box::leak(Box::new(calling))),
             ..self
         }
+    }
+
+    /// The same, ending a tunnel after `quiet` with nothing crossing it.
+    pub fn with_quiet(self, quiet: Option<std::time::Duration>) -> Self {
+        Self { quiet, ..self }
     }
 
     /// The same, reaching `endpoints` (`host:port`) too. The list lives as

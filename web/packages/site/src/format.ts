@@ -8,7 +8,6 @@ import remarkFrontmatter from "remark-frontmatter";
 import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import remarkRehype from "remark-rehype";
-import remarkStringify from "remark-stringify";
 import { unified } from "unified";
 import { parseDocument } from "yaml";
 import { opening } from "./overview";
@@ -16,7 +15,7 @@ import { opening } from "./overview";
 export type PageMetadata = { title: string; description: string; image?: string };
 export type PageReference = PageMetadata & { href: string };
 
-export const markdown = unified().use(remarkParse).use(remarkGfm).use(remarkFrontmatter).use(remarkDirective).use(remarkStringify);
+export const markdown = unified().use(remarkParse).use(remarkGfm).use(remarkFrontmatter).use(remarkDirective);
 const html = unified().use(remarkRehype).use(rehypeSlug);
 
 /** Explicit page metadata overrides the heading and introduction defaults. */

@@ -29,6 +29,14 @@ pub struct Checks {
     pub full: Vec<Step>,
     /// The quick checks, then the named packages'.
     pub session: Vec<Step>,
+    /// What a release of the commit runs, in stages, where the workspace
+    /// proves one.
+    #[serde(default)]
+    pub green: Vec<Step>,
+    /// What a release runs that no machine here can prove, each named
+    /// after a green run.
+    #[serde(default)]
+    pub unproven: Vec<String>,
 }
 
 /// One command of a check.
@@ -57,6 +65,21 @@ pub struct Step {
     /// timing report.
     #[serde(default)]
     pub tests: bool,
+    /// The stage of a green check it is part of. A stage starts only once
+    /// every step before it passed.
+    #[serde(default)]
+    pub stage: Option<String>,
+    /// Variables it runs with, over the person's own.
+    #[serde(default)]
+    pub env: std::collections::BTreeMap<String, String>,
+    /// Variables it runs without, such as those this workspace's Cargo
+    /// settings give a step in another one.
+    #[serde(default)]
+    pub unset: Vec<String>,
+    /// The most minutes it may take here, else it fails: a release's
+    /// runner is slower, and stops a job at a limit of its own.
+    #[serde(default)]
+    pub minutes: Option<u64>,
 }
 
 impl Checks {
@@ -132,6 +155,26 @@ pub fn lacks(
         .map(|path| format!("lacks {}", path.display()))
 }
 
+/// Runs `steps` a stage at a time, every step of a stage whatever its
+/// others come to. A stage with a step that didn't pass is the last.
+pub fn staged(
+    steps: &[Step],
+    mut run: impl FnMut(&[Step]) -> Vec<(String, Verdict, f64)>,
+) -> Vec<(String, Verdict, f64)> {
+    let mut done = Vec::new();
+    for stage in steps.chunk_by(|a, b| a.stage == b.stage) {
+        let ran = run(stage);
+        let passed = ran
+            .iter()
+            .all(|(_, verdict, _)| *verdict == Verdict::Passed);
+        done.extend(ran);
+        if !passed {
+            break;
+        }
+    }
+    done
+}
+
 /// Runs `steps` in `root`, printing a line for each as it ends, and saves
 /// their output in `target/check/`. Answers each step's verdict and time.
 pub fn run(root: &Path, steps: &[Step], packages: &[String]) -> Vec<(String, Verdict, f64)> {
@@ -167,6 +210,7 @@ pub fn run(root: &Path, steps: &[Step], packages: &[String]) -> Vec<(String, Ver
             Err(error) => Verdict::Skipped(format!("couldn't start: {error}")),
         };
         let seconds = started.elapsed().as_secs_f64();
+        let verdict = in_time(step, verdict, seconds);
         report(&step.name, &verdict, seconds);
         if matches!(verdict, Verdict::Failed(_)) {
             println!("  {}", log.display());
@@ -179,6 +223,20 @@ pub fn run(root: &Path, steps: &[Step], packages: &[String]) -> Vec<(String, Ver
     done
 }
 
+/// `verdict`, or a failure when `step` passed past the minutes it has.
+fn in_time(step: &Step, verdict: Verdict, seconds: f64) -> Verdict {
+    match step.minutes {
+        Some(minutes) if verdict == Verdict::Passed && seconds > (minutes * 60) as f64 => {
+            println!(
+                "{} passed, but took over its {minutes} minutes: a release's slower runner would stop it",
+                step.name
+            );
+            Verdict::Failed(1)
+        }
+        _ => verdict,
+    }
+}
+
 fn execute(root: &Path, step: &Step, words: &[String], log: &Path) -> std::io::Result<i32> {
     let out = std::fs::File::create(log)?;
     let err = out.try_clone()?;
@@ -186,9 +244,14 @@ fn execute(root: &Path, step: &Step, words: &[String], log: &Path) -> std::io::R
         .dir
         .as_ref()
         .map_or(root.to_path_buf(), |dir| root.join(dir));
-    let status = program(&words[0])
+    let mut command = program(&words[0]);
+    for variable in &step.unset {
+        command.env_remove(variable);
+    }
+    let status = command
         .args(&words[1..])
         .current_dir(dir)
+        .envs(&step.env)
         .stdin(std::process::Stdio::null())
         .stdout(out)
         .stderr(err)
@@ -237,7 +300,79 @@ mod tests {
             paths: vec![],
             targets: vec![],
             tests: false,
+            stage: None,
+            env: Default::default(),
+            unset: vec![],
+            minutes: None,
         }
+    }
+
+    /// Clippy's failure lets the rest of its stage run, and no test.
+    #[test]
+    fn a_stage_that_did_not_pass_is_the_last() {
+        let at = |name: &str, stage: &str| Step {
+            name: name.into(),
+            stage: Some(stage.into()),
+            ..step(&["true"])
+        };
+        let steps = [
+            at("fmt", "clippy"),
+            at("linux", "clippy"),
+            at("mac", "clippy"),
+            at("test", "tests"),
+        ];
+        let names = |came: fn(&str) -> Verdict| -> Vec<String> {
+            staged(&steps, |stage| {
+                let ran = |s: &Step| (s.name.clone(), came(&s.name), 0.0);
+                stage.iter().map(ran).collect()
+            })
+            .into_iter()
+            .map(|(name, _, _)| name)
+            .collect()
+        };
+        assert_eq!(names(|_| Verdict::Passed).len(), 4);
+        let stopped = ["fmt", "linux", "mac"];
+        let failing = |name: &str| match name {
+            "linux" => Verdict::Failed(1),
+            _ => Verdict::Passed,
+        };
+        assert_eq!(names(failing), stopped);
+        let lacking = |name: &str| match name {
+            "mac" => Verdict::Skipped("lacks zig".into()),
+            _ => Verdict::Passed,
+        };
+        assert_eq!(names(lacking), stopped);
+    }
+
+    /// Cargo gives a program the variables its workspace sets, which a
+    /// step in another workspace must not see.
+    #[test]
+    fn a_step_runs_without_what_it_unsets() {
+        let dir = link_test_kit::TempDir::new("unset");
+        let mut told = step(&["sh", "-c", "test -z \"$HOME\" && test \"$MINE\" = 1"]);
+        let words = ["/bin/sh".to_string(), "-c".into(), told.run[2].clone()];
+        told.env = [("MINE".to_string(), "1".to_string())].into();
+        let log = dir.path().join("log");
+        assert_eq!(execute(dir.path(), &told, &words, &log).unwrap(), 1);
+        told.unset = vec!["HOME".into()];
+        assert_eq!(execute(dir.path(), &told, &words, &log).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_step_past_its_minutes_fails() {
+        let mut limited = step(&["true"]);
+        limited.minutes = Some(2);
+        assert_eq!(in_time(&limited, Verdict::Passed, 119.0), Verdict::Passed);
+        assert_eq!(
+            in_time(&limited, Verdict::Passed, 121.0),
+            Verdict::Failed(1)
+        );
+        assert_eq!(
+            in_time(&limited, Verdict::Failed(7), 121.0),
+            Verdict::Failed(7)
+        );
+        limited.minutes = None;
+        assert_eq!(in_time(&limited, Verdict::Passed, 9999.0), Verdict::Passed);
     }
 
     #[test]

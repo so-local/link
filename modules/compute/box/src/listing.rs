@@ -12,35 +12,41 @@ states! {
     pub(super) enum BoxState {
         Running("running") => Good,
         Starting("starting") => Quiet,
-        Pending("pending") => Quiet,
         Stopping("stopping") => Quiet,
         Stopped("stopped") => Quiet,
-        Suspended("suspended") => Quiet,
+        Removing("removing") => Quiet,
         StoppedByCloud("stopped by its cloud") => Warn,
         StoppedElsewhere("stopped elsewhere") => Warn,
-        Terminated("terminated") => Bad,
+        PastDeadline("stopped past its deadline") => Warn,
         Gone("gone") => Bad,
     }
 }
 
 impl BoxState {
-    /// A box's state; a cloud's word Link doesn't know is shown as it is.
+    /// A box's state; a VM box's other words are shown as they are.
     pub(super) fn of(m: &Machine) -> Value {
         let state = match m.state.as_str() {
+            _ if past(m) => BoxState::PastDeadline,
             _ if m.stopped_by_cloud && m.stop_guessed => BoxState::StoppedElsewhere,
             _ if m.stopped_by_cloud => BoxState::StoppedByCloud,
             "running" => BoxState::Running,
             "starting" => BoxState::Starting,
-            "pending" => BoxState::Pending,
             "stopping" => BoxState::Stopping,
             "stopped" => BoxState::Stopped,
-            "suspended" => BoxState::Suspended,
-            "terminated" => BoxState::Terminated,
+            "removing" => BoxState::Removing,
             "gone" => BoxState::Gone,
             other => return Value::from(clean(other)),
         };
         state.into()
     }
+}
+
+/// Whether `m` is stopped and past its deadline: only a disk that's still
+/// billed, since it can't be started again.
+fn past(m: &Machine) -> bool {
+    link_box::state::stopped(&m.state)
+        && m.deadline
+            .is_some_and(|until| until <= crate::reaching::now())
 }
 
 pub(super) fn list(
@@ -88,7 +94,14 @@ pub(super) fn list(
         for (machine, reply) in replies {
             match reply {
                 Ok(reply) => {
-                    if let Some(state) = reply.state {
+                    // One still there is in the account that says so.
+                    if machine.cloud_account.is_none() && reply.state != Some(MachineState::Gone) {
+                        machine.cloud_account = reply.cloud_account;
+                    }
+                    // One just made may not be known there yet.
+                    if let Some(state) = reply.state.filter(|state| {
+                        *state != MachineState::Gone || link_box::settling(machine).is_none()
+                    }) {
                         machine.seen(state, reply.stopped_by_cloud);
                     }
                 }
@@ -137,11 +150,12 @@ pub(super) fn list(
             .boxes
             .iter()
             .map(|m| link_box_contract::Listed {
-                tags: Default::default(),
+                tags: own_tags(m),
                 price: m.price.clone(),
                 deadline: m.deadline,
                 name: m.name.clone(),
                 account: m.account.clone(),
+                cloud_account: m.cloud_account.clone(),
                 kind: m.kind.clone(),
                 place: m.place.clone(),
                 id: m.id.clone(),
@@ -179,7 +193,7 @@ pub(super) fn list(
             }),
         ]);
     }
-    let first = boxes.boxes.first().map(|m| Name::new("box", &m.name));
+    let first = boxes.boxes.first().map(link_box::native::use_it);
     let elsewhere = boxes
         .boxes
         .iter()
@@ -190,6 +204,29 @@ pub(super) fn list(
             "A box stopped elsewhere was stopped by its cloud (spot) or by another computer."
         )));
     }
+    if boxes.boxes.iter().any(past) {
+        out.block(Text(prose!(
+            "A box stopped past its deadline can't be started again, and its disk is billed until lnk box delete."
+        )));
+    }
+    for m in boxes.boxes.iter().filter(|m| m.state == "gone") {
+        let named = Name::new("box", &m.name);
+        out.block(
+            Report::warning(sentence!("{}'s cloud no longer has it.", &named)).next(
+                cmd!("lnk box delete {}", &named),
+                "forget it, with what Link gave it",
+            ),
+        );
+    }
+    for m in &boxes.boxes {
+        if m.timer_off && m.state == "running" {
+            let named = Name::new("box", &m.name);
+            out.block(
+                Report::warning(sentence!("{} may be running with no deadline.", &named))
+                    .next(cmd!("lnk box start {}", &named), "put its deadline back"),
+            );
+        }
+    }
     if !found.is_empty() {
         let names: Vec<Value> = found.iter().map(|n| Name::new("box", n).into()).collect();
         out.block(Text(prose!(
@@ -198,7 +235,7 @@ pub(super) fn list(
         )));
     }
     Ok(match first {
-        Some(name) => Done::shown().next(cmd!("lnk box ssh {}", name), "open a shell on it"),
+        Some((next, why)) => Done::shown().next(next, why),
         None => Done::shown()
             .next(
                 cmd!("lnk box create <cloud>"),
@@ -214,6 +251,26 @@ pub(super) fn list(
 /// An error's words, as prose: what a warning says of why.
 fn prose_of(err: &anyhow::Error) -> link_format::Prose {
     link_format::Prose::from(link_format::Sentence::adopt(&format!("{err:#}")))
+}
+
+/// What account `name`'s list of boxes, `reply`, leaves out: nothing when
+/// it's whole.
+pub(super) fn missing(name: &str, reply: &cloud::Reply) -> Vec<Report> {
+    let mut missing = Vec::new();
+    if reply.partial == Some(true) {
+        missing.push(Report::warning(sentence!(
+            "{}'s cloud couldn't answer for every place, so a box there may be missing.",
+            Value::from(name)
+        )));
+    }
+    if !reply.denied().is_empty() {
+        missing.push(Report::warning(sentence!(
+            "Not looking for boxes in {}: {}'s login isn't allowed to look there.",
+            reply.denied().join(", "),
+            Value::from(name)
+        )));
+    }
+    missing
 }
 
 /// Asks each connected cloud account for the boxes tagged as yours, and
@@ -232,10 +289,18 @@ fn discover(out: &mut Out, boxes: &mut Boxes, all_regions: bool) -> (Vec<String>
         );
         return Default::default();
     };
+    let accounts = match accounts() {
+        Ok(accounts) => accounts,
+        // The boxes kept here are shown all the same.
+        Err(err) => {
+            out.block(Report::warning(unlisted()).why(prose_of(&err)));
+            return Default::default();
+        }
+    };
     // Every account is asked at once (a cloud call can take seconds),
     // and the answers are merged in the accounts' order, so the output
     // and the names given to new boxes don't depend on which is first.
-    let asks: Vec<(String, Vec<String>)> = accounts()
+    let asks: Vec<(String, Vec<String>)> = accounts
         .into_iter()
         .map(|name| {
             let mut places: Vec<String> = boxes
@@ -278,14 +343,10 @@ fn discover(out: &mut Out, boxes: &mut Boxes, all_regions: bool) -> (Vec<String>
                 continue;
             }
         };
-        if !reply.denied().is_empty() {
-            out.block(Report::warning(sentence!(
-                "Not looking for boxes in {}: {}'s login isn't allowed to look there.",
-                reply.denied().join(", "),
-                Value::from(&name)
-            )));
+        for missing in missing(&name, &reply) {
+            out.block(missing);
         }
-        for mut f in reply.boxes.unwrap_or_default() {
+        for mut f in reply.boxes.into_iter().flatten() {
             // Only an address, as ssh takes it: anything else the cloud
             // said is never saved, nor reaches ssh.
             f.ip = address(f.ip);
@@ -307,6 +368,9 @@ fn discover(out: &mut Out, boxes: &mut Boxes, all_regions: bool) -> (Vec<String>
                     known.id = f.id.clone();
                 }
                 known.seen(f.state, f.stopped_by_cloud);
+                if known.cloud_account.is_none() {
+                    known.cloud_account.clone_from(&reply.cloud_account);
+                }
                 if f.ip.is_some() {
                     known.ip = f.ip;
                     let known = known.name.clone();
@@ -317,14 +381,8 @@ fn discover(out: &mut Out, boxes: &mut Boxes, all_regions: bool) -> (Vec<String>
             // What the cloud says goes into file names, prompts and the
             // cloud's CLI: only names and IDs as Link makes them, and an
             // instance and place that can't be an option.
-            let plain = |text: &str| {
-                !text.is_empty()
-                    && !text.starts_with('-')
-                    && text
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-            };
-            if check_name(&f.name).is_err() || !plain(&f.id) || !plain(&f.place) {
+            if check_name(&f.name).is_err() || !link_box::plain(&f.id) || !link_box::plain(&f.place)
+            {
                 out.block(Report::warning(sentence!(
                     "Skipped a box in {} with no name Link could use.",
                     Value::from(&name)
@@ -338,21 +396,25 @@ fn discover(out: &mut Out, boxes: &mut Boxes, all_regions: bool) -> (Vec<String>
             let taken = boxes.get(&f.name).is_some();
             let box_name = match (taken, machine_id.get(..4)) {
                 (false, _) => f.name.clone(),
-                (true, Some(short)) => format!("{}-{short}", f.name),
-                (true, None) => boxes.next_name(&f.name, &[]),
+                (true, Some(short)) if boxes.get(&format!("{}-{short}", f.name)).is_none() => {
+                    format!("{}-{short}", f.name)
+                }
+                (true, _) => boxes.next_name(&f.name, &[]),
             };
             boxes.put(Machine {
                 price: None,
                 deadline: f.deadline,
+                timer_off: false,
                 name: box_name.clone(),
                 machine_id,
                 account: name.clone(),
+                cloud_account: reply.cloud_account.clone(),
                 kind: account.kind.clone(),
                 place: f.place,
                 id: f.id,
                 size: f.size,
                 ip: f.ip,
-                state: f.state,
+                state: f.state.as_str().into(),
                 created: 0,
                 host_keys: Vec::new(),
                 tagged: true,
@@ -370,6 +432,20 @@ fn discover(out: &mut Out, boxes: &mut Boxes, all_regions: bool) -> (Vec<String>
         }
     }
     (found, listed)
+}
+
+/// Link's own tags on `m`, as the spec this computer made it from names
+/// them: none on a box found in a cloud, which another computer may have
+/// made.
+fn own_tags(m: &Machine) -> std::collections::BTreeMap<String, String> {
+    m.spec
+        .as_ref()
+        .and_then(|spec| spec.get("link_tags")?.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|tag| tag.as_str()?.split_once('='))
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .collect()
 }
 
 /// Boxes a cloud listed, each by its account and id.
@@ -390,20 +466,33 @@ fn ask(name: &str, places: Vec<String>, owner: &str) -> Result<(Account, Reply),
     Ok((account, reply))
 }
 
-/// The connected cloud accounts' names (`lnk cloud list --json`).
-pub(super) fn accounts() -> Vec<String> {
-    link_core::lnk()
+/// The connected cloud accounts' names (`lnk cloud list --json`). An
+/// error is never no accounts: a program would take that for no boxes.
+pub(super) fn accounts() -> anyhow::Result<Vec<String>> {
+    #[derive(serde::Deserialize)]
+    struct Named {
+        name: String,
+    }
+    let output = link_core::lnk()
         .args(["cloud", "list", "--json"])
         .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
         .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| serde_json::from_slice::<Vec<serde_json::Value>>(&o.stdout).ok())
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|a| a["name"].as_str().map(str::to_string))
-        .collect()
+        .within("running lnk cloud list")?;
+    // Not a refusal: a program Link ran failed, and its own words follow.
+    anyhow::ensure!(
+        output.status.success(),
+        "lnk cloud list ended with {}: {}",
+        output.status,
+        clean(String::from_utf8_lossy(&output.stderr).trim())
+    );
+    let listed: Vec<Named> =
+        serde_json::from_slice(&output.stdout).within("reading what lnk cloud list printed")?;
+    Ok(listed.into_iter().map(|account| account.name).collect())
+}
+
+/// What's said when the accounts couldn't be listed.
+pub(super) fn unlisted() -> link_format::Sentence {
+    sentence!("Couldn't list your cloud accounts.")
 }
 
 /// Boxes made before IDs and tags get them, when they run: their ID
@@ -424,6 +513,12 @@ fn settle(out: &mut Out, boxes: &mut Boxes) {
         return;
     };
     for name in pending {
+        let others: Vec<String> = boxes
+            .boxes
+            .iter()
+            .filter(|m| m.name != name)
+            .map(|m| m.machine_id.clone())
+            .collect();
         let Some(machine) = boxes.get_mut(&name) else {
             continue;
         };
@@ -444,6 +539,11 @@ fn settle(out: &mut Out, boxes: &mut Boxes) {
                 .map(str::trim)
                 .within("the box didn't say its ID")?;
             link_machine::machine::check_id(id)?;
+            // A box says its own ID, which certificates and tags go by.
+            ensure!(
+                !others.iter().any(|other| other == id),
+                "it says it has the ID of another of your boxes"
+            );
             let tags = cloud::box_tags(&machine.name, id, &owner);
             call_with(machine, "tag", |r| r.tags = tags)?;
             machine.machine_id = id.to_string();

@@ -1,0 +1,241 @@
+# The fields of a request that reach a provider while its own tools are off,
+# by the API asked. A field no list names is dropped, so one a provider adds
+# passes only once someone has read what it does. What a field may hold is
+# said as `shapes.toml` says it.
+#
+# Read from each provider's official SDK: `@anthropic-ai/sdk` 1.24.0, `openai`
+# 7.80.0 and `@openrouter/sdk` 1.5.276. A field that brings the provider's
+# own tools, reaches another service or names something saved there is left out.
+
+[anthropic]
+# Left out: `container` and `mcp_servers`. `safeguards` is Claude Code's, and
+# `temperature`, `top_k` and `top_p` are for the models that still take them.
+"/v1/messages" = [
+    "inference_geo", "max_tokens", "model", "service_tier", "speed",
+    "stop_sequences", "stream", "temperature", "top_k", "top_p",
+    { billing_policy = "data" }, { cache_control = "data" },
+    { compaction = "data" }, { context_management = "data" },
+    { diagnostics = "data" }, { fallback_credit_token = "data" },
+    { fallbacks = "fallback-model" }, { messages = "turn" },
+    { metadata = "data" }, { output_config = "data" },
+    { output_format = "data" }, { safeguards = "data" }, { system = "block" },
+    { thinking = "data" }, { thread = "data" },
+    { tool_choice = "program-choice" }, { tools = "program-tool" },
+]
+"/v1/messages/count_tokens" = [
+    "model", "speed", { billing_policy = "data" }, { cache_control = "data" },
+    { compaction = "data" }, { context_management = "data" },
+    { messages = "turn" }, { output_config = "data" },
+    { output_format = "data" }, { system = "block" }, { thinking = "data" },
+    { tool_choice = "program-choice" }, { tools = "program-tool" },
+]
+
+# For OpenAI's clients at Anthropic's address, as its page on them says.
+"/v1/chat/completions" = [
+    "frequency_penalty", "logprobs", "max_completion_tokens", "max_tokens",
+    "modalities", "model", "n", "parallel_tool_calls", "presence_penalty",
+    "reasoning_effort", "seed", "service_tier", "stop", "store", "stream",
+    "temperature", "top_logprobs", "top_p", "user", { audio = "data" },
+    { function_call = "data" }, { functions = "chat-function" },
+    { logit_bias = "data" }, { messages = "chat-message" },
+    { metadata = "data" }, { prediction = "data" }, { response_format = "data" },
+    { stream_options = "data" }, { thinking = "data" },
+    { tool_choice = "chat-choice" }, { tools = "chat-tool" },
+]
+
+[openai]
+# Left out: `web_search_options`.
+"/v1/chat/completions" = [
+    "frequency_penalty", "logprobs", "max_completion_tokens", "max_tokens",
+    "modalities", "model", "n", "parallel_tool_calls", "presence_penalty",
+    "prompt_cache_key", "prompt_cache_retention", "reasoning_effort",
+    "safety_identifier", "seed", "service_tier", "stop", "store", "stream",
+    "temperature", "top_logprobs", "top_p", "user", "verbosity",
+    { audio = "data" }, { function_call = "data" },
+    { functions = "chat-function" }, { logit_bias = "data" },
+    { messages = "chat-message" }, { metadata = "data" },
+    { moderation = "data" }, { prediction = "data" },
+    { prompt_cache_options = "data" }, { response_format = "data" },
+    { stream_options = "data" }, { tool_choice = "chat-choice" },
+    { tools = "chat-tool" },
+]
+# Left out: `prompt`, saved at OpenAI with tools of its own and refused;
+# `conversation` and `storage_routing`, kept there; `background` and
+# `background_options`, whose answer is read from a path that doesn't pass;
+# `max_tool_calls`, a count of OpenAI's own tools. `client_metadata` is
+# Codex's.
+"/v1/responses" = [
+    "include", "instructions", "max_output_tokens", "model",
+    "parallel_tool_calls", "previous_response_id", "prompt_cache_key",
+    "prompt_cache_retention", "safety_identifier", "service_tier", "store",
+    "stream", "temperature", "top_logprobs", "top_p", "truncation", "user",
+    { access_programs = "data" },
+    { client_metadata = "client-metadata" },
+    { context_management = "data" }, { image = "data" }, { input = "item" },
+    { metadata = "data" }, { moderation = "data" },
+    { prompt_cache_options = "data" }, { reasoning = "data" },
+    { stream_options = "data" }, { text = "data" }, { tool_choice = "choice" },
+    { tools = "tool" },
+]
+"/v1/embeddings" = ["dimensions", "encoding_format", "input", "model", "user"]
+# A form, whose parts these are. Its `prompt` is text.
+"/v1/audio/transcriptions" = [
+    "chunking_strategy", "file", "include", "keywords", "known_speaker_names",
+    "language", "languages", "model", "prompt", "response_format", "stream",
+    "temperature", "timestamp_granularities",
+    { known_speaker_references = "address" },
+]
+
+[openrouter]
+# Left out: `deferred_tools`, `stop_server_tools_when` and
+# `web_search_options`, its own tools; `trace`, sent on to other services;
+# `preset`, refused. `usage`, `verbosity` and `store` are Link Harness's and
+# other harnesses'.
+"/v1/chat/completions" = [
+    "frequency_penalty", "logprobs", "max_completion_tokens", "max_tokens",
+    "min_p", "modalities", "model", "models", "parallel_tool_calls",
+    "presence_penalty", "prompt_cache_key", "reasoning_effort",
+    "repetition_penalty", "seed", "service_tier", "session_id", "stop",
+    "store", "stream", "temperature", "top_a", "top_k", "top_logprobs",
+    "top_p", "user", "verbosity", { cache_control = "data" },
+    { debug = "data" }, { image_config = "image-config" },
+    { logit_bias = "data" }, { messages = "chat-message" },
+    { metadata = "data" }, { plugins = "plugin" }, { prediction = "data" },
+    { prompt_cache_options = "data" }, { provider = "routing" },
+    { reasoning = "data" }, { response_format = "data" },
+    { stream_options = "data" }, { tool_choice = "chat-choice" },
+    { tools = "chat-tool" }, { usage = "data" },
+]
+"/v1/completions" = [
+    "best_of", "echo", "frequency_penalty", "logprobs", "max_tokens", "min_p",
+    "model", "models", "n", "presence_penalty", "prompt",
+    "repetition_penalty", "seed", "session_id", "stop", "stream", "suffix",
+    "temperature", "top_a", "top_k", "top_p", "user", { logit_bias = "data" },
+    { provider = "routing" }, { stream_options = "data" }, { usage = "data" },
+]
+# Left out: what the chat list and OpenAI's leave out.
+"/v1/responses" = [
+    "frequency_penalty", "include", "instructions", "max_output_tokens",
+    "modalities", "model", "models", "parallel_tool_calls",
+    "presence_penalty", "previous_response_id", "prompt_cache_key",
+    "safety_identifier", "service_tier", "session_id", "stop", "store",
+    "stream", "temperature", "top_k", "top_logprobs", "top_p", "truncation",
+    "user", { access_programs = "data" }, { cache_control = "data" },
+    { client_metadata = "client-metadata" },
+    { context_management = "data" },
+    { debug = "data" }, { image_config = "image-config" }, { input = "item" },
+    { metadata = "data" }, { plugins = "plugin" },
+    { prompt_cache_options = "data" }, { provider = "routing" },
+    { reasoning = "data" }, { stream_options = "data" }, { text = "data" },
+    { tool_choice = "choice" }, { tools = "tool" },
+]
+# For Anthropic's clients at OpenRouter's address. Left out: what the chat
+# list and Anthropic's leave out.
+"/v1/messages" = [
+    "max_tokens", "model", "models", "service_tier", "session_id", "speed",
+    "stop_sequences", "stream", "temperature", "top_k", "top_p", "user",
+    { cache_control = "data" }, { compaction = "data" },
+    { context_management = "data" }, { fallbacks = "fallback-model" },
+    { messages = "turn" }, { metadata = "data" }, { output_config = "data" },
+    { plugins = "plugin" }, { provider = "routing" }, { safeguards = "data" },
+    { system = "block" }, { thinking = "data" },
+    { tool_choice = "program-choice" }, { tools = "program-tool" },
+]
+"/v1/messages/count_tokens" = [
+    "model", "models", { cache_control = "data" },
+    { context_management = "data" }, { messages = "turn" },
+    { output_config = "data" }, { provider = "routing" }, { system = "block" },
+    { thinking = "data" }, { tool_choice = "program-choice" },
+    { tools = "program-tool" },
+]
+"/v1/embeddings" = [
+    "dimensions", "encoding_format", "input_type", "model", "session_id",
+    "user", { input = "embedded" }, { provider = "routing" },
+]
+
+# What a server at an address the owner gave takes beside OpenAI's, by the
+# names vLLM, SGLang, LiteLLM and Z.ai gave them. None goes to a provider's
+# own address.
+[own]
+"/v1/chat/completions" = [
+    "enable_thinking", "min_p", "priority", "repetition_penalty", "tool_stream",
+    "top_k", { chat_template_kwargs = "data" }, { reasoning = "data" },
+    { tags = "data" }, { thinking = "data" },
+]
+
+# What passes of an address's `?query`, by its path, `*` for every one. A
+# model's own path has what the models' list has. Left out: Anthropic's
+# `workspace_id`, another part of the account.
+[query.anthropic]
+"/v1/messages" = ["beta"]
+"/v1/messages/count_tokens" = ["beta"]
+"/v1/models" = ["after_id", "before_id", "beta", "lifecycle", "limit"]
+
+[query.openai]
+
+[query.openrouter]
+"/v1/messages" = ["beta"]
+"/v1/messages/count_tokens" = ["beta"]
+"/v1/models" = [
+    "arch", "category", "context", "distillable", "endpoints",
+    "input_modalities", "limit", "max_age_days", "max_agentic_index",
+    "max_coding_agent_index", "max_coding_index", "max_cyber_index",
+    "max_decision_index", "max_economics_index", "max_engineering_index",
+    "max_finance_and_accounting_index",
+    "max_healthcare_and_medical_index", "max_intelligence_index",
+    "max_legal_index", "max_multilingual_index", "max_openness_index",
+    "max_output_price", "max_price", "max_strategy_and_ops_index",
+    "max_tool_success_rate", "min_age_days", "min_agentic_index",
+    "min_coding_agent_index", "min_coding_index", "min_cyber_index",
+    "min_decision_index", "min_economics_index", "min_engineering_index",
+    "min_finance_and_accounting_index",
+    "min_healthcare_and_medical_index", "min_intelligence_index",
+    "min_legal_index", "min_multilingual_index", "min_openness_index",
+    "min_output_price", "min_price", "min_strategy_and_ops_index",
+    "min_tool_success_rate", "model_authors", "offset",
+    "output_modalities", "providers", "q", "region", "sort",
+    "supported_parameters", "zdr",
+]
+
+# A server at an address the owner gave, such as one on Azure.
+[query.own]
+"*" = ["api-version"]
+
+# What passes of a request's headers, whichever its path, in lower case. One
+# ending in `*` is every name that starts so. Left out: what picks who pays
+# or another part of the account (`openai-organization`, `openai-project`,
+# `anthropic-workspace-id`), what picks a gateway's own route, cookies,
+# and what says more of the person than a model needs: where their
+# repository is, or which installation asks (`x-codex-turn-metadata`).
+# Link sets the key, the host, the length and `accept-encoding`. Each a
+# harness sends is in tests/repository/model-headers.toml.
+[headers]
+all = [
+    "accept", "accept-language", "content-type", "idempotency-key",
+    "traceparent", "tracestate", "user-agent",
+    "x-client-request-id", "x-request-id", "x-session-affinity",
+    "x-session-id", "x-stainless-*",
+]
+anthropic = [
+    "anthropic-beta", "anthropic-client-platform",
+    "anthropic-dangerous-direct-browser-access", "anthropic-version",
+    "x-anthropic-additional-protection", "x-app", "x-claude-code-agent-id",
+    "x-claude-code-parent-agent-id", "x-claude-code-session-id",
+    "x-client-app",
+]
+openai = [
+    "conversation_id", "openai-beta", "originator", "session-id",
+    "session_id", "thread-id", "thread_id", "version",
+    "x-codex-beta-features", "x-codex-parent-thread-id",
+    "x-codex-turn-state", "x-codex-window-id",
+    "x-openai-internal-codex-responses-lite", "x-openai-subagent",
+]
+# Codex writes to OpenRouter as it does to OpenAI, and says so the same way.
+# `x-grok-conv-id` names the conversation, by the harness's own ID for it or
+# a hash, so a Grok model's prompt cache is found.
+openrouter = [
+    "http-referer", "x-anthropic-beta", "x-grok-conv-id",
+    "x-openai-internal-codex-responses-lite", "x-openrouter-cache",
+    "x-openrouter-cache-clear", "x-openrouter-cache-ttl",
+    "x-openrouter-categories", "x-openrouter-title", "x-title",
+]

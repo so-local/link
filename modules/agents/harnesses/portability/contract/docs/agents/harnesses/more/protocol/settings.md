@@ -9,8 +9,9 @@ the harness needs beyond Link's defaults. `lnk-agent` runs both.
 
 Reads `link_harness_contract::harness::Settings` as JSON on stdin
 (`{"files", "agent"?, "model": {"provider", "api_key", "name"?,
-"base_url"?}, "<connection>"?: {...}, "endpoint_key"?, "store"?,
-"storage"?, "memory"?, "tools"?, "read_sources"?, "allowed"?, "unsandboxed"?, "proxied"?,
+"base_url"?, "account_url"?, "secret"?}, "<connection>"?: {...}, "endpoint_key"?, "store"?,
+"storage"?, "memory"?, "tools"?, "read_sources"?,
+"tool_marks"?, "allowed"?, "unsandboxed"?, "proxied"?, "leaving"?,
 "spec"?, "defaults"?, "model_facts"?, "environment"?, "fallback"?,
 "fallback_facts"?, "identity"?, "remembered"?}`) and writes the
 harness's own settings, leaving out a connection it doesn't speak. It
@@ -174,10 +175,14 @@ for one namespace, given which tool serves each kind there. It leaves
 out a target whose kind has no provider, and an action with none left.
 A namespace with no action is not handed at all. The agent module
 builds its namespaces this way on the owner's machine, with every kind
-served, and any other place that runs an agent does the same with the
-providers it has. The namespace server, `lnk-sandbox mcp-namespace`,
-checks each provider's current definition and approval policy before
-every call.
+served, as does any other place that runs an agent, with the providers
+it has. The tools bridge serves it and checks each provider's current
+definition and approval policy before every call.
+
+## What holds of its tools
+
+What the agent's machine checked or decided of the tools and the harness
+itself, which neither could say with any authority.
 
 ### `read_sources`
 
@@ -188,6 +193,15 @@ duplicate matching registrations leave the service's claim unverified.
 The endpoint is private configuration and never enters execution evidence.
 Registration identifies the reader. A validated content receipt and the
 final model view establish what it supplied and whether delivery was whole.
+
+### `tool_marks`
+
+A digest of what decides what each tool lists, by the tool's address, such
+as its definition, the programs it runs and what its agent is connected to.
+A harness that keeps what a tool listed offers it again under the same mark
+without starting the tool. `"whole": true` says that nothing else decides
+the list, as for Link's own tools. A mark is only compared, and grants
+nothing.
 
 ### `allowed`
 
@@ -209,6 +223,13 @@ ports other than those its proxy serves (`Launch.serve`) then stay in
 the sandbox's own network; left out, they're on the machine's loopback,
 as they always are on macOS, and an adapter names a risk such a port
 opens.
+
+### `leaving`
+
+`true` when [`lnk agent migrate --to`](../../../../../../../../agent/docs/agents/README.md#migrate-your-agent) is about to write the home out as the
+harness's own. The adapter first sets aside its settings files that can't
+be read, at which a start stops, since the harness couldn't run by them
+either. A link stays where it is.
 
 ## Opinions and models
 
@@ -233,7 +254,7 @@ model takes, and takes a key the user set as set.
 What Link and the user know of `model.name`
 (`link_model_contract::models::Known`, `{"name", "window"?, "answer"?,
 "thinking"?, "price"?: {"input", "output", "cached"?}, "yours"?}`), left
-out for a model neither knows, as [`lnk model show`](../../../../../../../../model/docs/agents/models/guide.md#where-things-live) prints it.
+out for a model neither knows, as [`lnk model show`](../../../../../../../../model/docs/agents/models/README.md#where-things-live) prints it.
 
 ### What each fact is
 
@@ -314,8 +335,9 @@ Reads `link_harness_contract::harness::Settings` on stdin as
 `configure` does, but with no key or token (the model's `api_key` and
 each connection's secrets empty), and prints
 `link_harness_contract::harness::Needs` as JSON: `{"needs"?: [{"spec",
-"why"}], "unsandboxed"?: {"why"}, "risks"?: [{"name", "why",
-"without"?}], "install_runs_downloads"?: true}`. Read by `lnk-agent`.
+"why"}], "risks"?: [{"name", "why",
+"without"?}], "libraries"?: [{"name", "packages", "why"}],
+"install_runs_downloads"?: true}`. Read by `lnk-agent`.
 
 ### What it says it needs
 
@@ -349,17 +371,19 @@ over. It's shown and taken back as the flags [`lnk agent permission add`](../../
 (`--network.mode host`), and a key Link doesn't know is refused, the
 harness not started.
 
-### `unsandboxed`
+### No Sandbox Is the Person's Own Choice
 
-`unsandboxed` is only for a harness that can't run in any sandbox: it's
-never asked or granted, and a start is refused unless the agent runs
-with no sandbox (`lnk agent start --no-sandbox`).
+No harness asks to run with no sandbox. Every harness runs in Link's
+sandbox unless the person starts the agent with `lnk agent start
+--no-sandbox`, which is the same choice for every harness. A harness
+that can't do something in the sandbox refuses it in `configure`,
+saying why and what works instead.
 
 ### `risks`
 
 `risks` names what running it risks that no specification does (a port of its
 own that asks for no credential), each by a name of its own: lowercase
-letters, digits and dashes, at most 32, and none that `unsandboxed` or
+letters, digits and dashes, at most 32, and neither `unsandboxed` nor
 a name of a sandbox setting (`network`, `lan`, ...).
 
 ### `install_runs_downloads`
@@ -392,3 +416,14 @@ and not asked.
 An adapter without `needs` needs nothing more: one that exits with an
 error (its answer to a command it doesn't know) or prints nothing. An
 answer that isn't `Needs` is refused.
+
+## System Libraries a Harness Needs
+
+`libraries` in `needs` names each shared library of a Linux system that the harness
+loads and doesn't install itself, by the name its programs load
+(`libatomic.so.1`). `packages` holds the package that has it for each
+package manager Link knows (`apt`, `dnf`, `zypper`), and `why` is one
+line. Link looks for each before `install` runs, since a sandboxed
+install can add none. On a box, or with `--yes`, Link installs what's
+missing. In a terminal Link asks first, and elsewhere the start is
+refused with the command that installs it.

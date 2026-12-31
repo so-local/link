@@ -1,0 +1,10 @@
+schema = 1
+# How each agent of a scheduler runner's list runs, as that runner says
+# beside the list: `~/.lnk/safe/agents/bridges/runners/<zone>.health`.
+kind = "scheduler runner health"
+current = 1
+
+[[files]]
+location = "lnk.shared-bridges"
+path = "runners/*.health"
+encoding = "json"

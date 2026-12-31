@@ -3,6 +3,33 @@
 
 use super::*;
 
+/// What `command` answered, its errors kept in the output; none when it
+/// couldn't be run, and what it said when it ended in failure, for the log:
+/// a query's failure is its answer (a service not running ends `is-active`
+/// with one), so it isn't an error here.
+fn asked(command: &mut std::process::Command) -> Option<std::process::Output> {
+    match command.output() {
+        Ok(output) => {
+            if !output.status.success() && !output.stderr.is_empty() {
+                let said = String::from_utf8_lossy(&output.stderr);
+                link_format::daemon::debug!("{} said: {}", line(command), bounded(&said));
+            }
+            Some(output)
+        }
+        Err(error) => {
+            link_format::daemon::debug!("couldn't run {}: {error}", line(command));
+            None
+        }
+    }
+}
+
+/// The process launchd runs for the job `label`, if it runs one.
+pub(super) fn launchd_pid(label: &str) -> Option<u32> {
+    asked(link_secretive::process::command("launchctl").args(["print", &target_of(label)]))
+        .filter(|output| output.status.success())
+        .and_then(|output| launchd_status(&String::from_utf8_lossy(&output.stdout)).pid)
+}
+
 /// Whether the service is installed and its process running.
 pub fn running(label: &str, unit_name: &str) -> bool {
     if !managed() {
@@ -15,21 +42,24 @@ pub fn running(label: &str, unit_name: &str) -> bool {
         Ok(None) => {}
     }
     if cfg!(target_os = "macos") {
-        link_secretive::process::command("launchctl")
-            .args(["print", &target_of(label)])
-            .output()
-            .is_ok_and(|o| {
+        asked(link_secretive::process::command("launchctl").args(["print", &target_of(label)]))
+            .is_some_and(|o| {
                 o.status.success() && String::from_utf8_lossy(&o.stdout).contains("state = running")
             })
     } else if detached_is(unit_name) {
         detached_running(unit_name)
     } else {
-        systemctl_command()
-            .args(["is-active", "--quiet", unit_name])
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
+        asked(systemctl_command().args(["is-active", "--quiet", unit_name]))
+            .is_some_and(|o| o.status.success())
     }
+}
+
+/// How systemd says `unit_name` stands (`active`, `inactive`, `failed`);
+/// none when it says nothing.
+pub(super) fn stands(unit_name: &str) -> Option<String> {
+    let output = asked(systemctl_command().args(["is-active", unit_name]))?;
+    let state = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (!state.is_empty()).then_some(state)
 }
 
 /// Whether each of `services` (a label and a unit name each) is
@@ -58,13 +88,13 @@ pub fn running_each(services: &[(String, String)]) -> Vec<bool> {
             .map(|(label, _)| jobs.get(label.as_str()).is_some_and(|pid| *pid > 0))
             .collect();
     }
-    let Ok(output) = systemctl_command()
-        .arg("is-active")
-        .args(services.iter().map(|(_, unit)| unit))
-        .stderr(std::process::Stdio::null())
-        .output()
-    else {
-        return vec![false; services.len()];
+    let Some(output) = asked(
+        systemctl_command()
+            .arg("is-active")
+            .args(services.iter().map(|(_, unit)| unit)),
+    ) else {
+        // No systemctl to ask: a detached one is still known.
+        return one_by_one();
     };
     let each = match active_states(&String::from_utf8_lossy(&output.stdout), services.len()) {
         Some(active) => active,
@@ -132,11 +162,7 @@ fn active_states(out: &str, count: usize) -> Option<Vec<bool>> {
 /// process's id (0 when it has none): the whole domain in one `launchctl
 /// print`. None when that can't be read.
 fn launchd_domain() -> Option<BTreeMap<String, u32>> {
-    link_secretive::process::command("launchctl")
-        .args(["print", &domain()])
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()
+    asked(link_secretive::process::command("launchctl").args(["print", &domain()]))
         .filter(|o| o.status.success())
         .and_then(|o| launchd_jobs(&String::from_utf8_lossy(&o.stdout)))
 }
@@ -189,9 +215,8 @@ pub fn status(label: &str, unit_name: &str) -> Status {
         Ok(None) => {}
     }
     if cfg!(target_os = "macos") {
-        let Ok(output) = link_secretive::process::command("launchctl")
-            .args(["print", &target_of(label)])
-            .output()
+        let Some(output) =
+            asked(link_secretive::process::command("launchctl").args(["print", &target_of(label)]))
         else {
             return Status::default();
         };
@@ -202,12 +227,11 @@ pub fn status(label: &str, unit_name: &str) -> Status {
     } else if detached_is(unit_name) {
         detached_status(unit_name)
     } else {
-        let Ok(output) = systemctl_command()
-            .args(["show", "-p", "ActiveState,MainPID,NRestarts"])
-            .arg(unit_name)
-            .stderr(std::process::Stdio::null())
-            .output()
-        else {
+        let Some(output) = asked(
+            systemctl_command()
+                .args(["show", "-p", "ActiveState,MainPID,NRestarts"])
+                .arg(unit_name),
+        ) else {
             return Status::default();
         };
         systemd_status(&String::from_utf8_lossy(&output.stdout))
@@ -248,13 +272,12 @@ pub fn status_each(services: &[(String, String)]) -> Vec<Status> {
             })
             .collect();
     }
-    let Ok(output) = systemctl_command()
-        .args(["show", "-p", "Id,ActiveState,MainPID,NRestarts"])
-        .args(services.iter().map(|(_, unit)| unit))
-        .stderr(std::process::Stdio::null())
-        .output()
-    else {
-        return vec![Status::default(); services.len()];
+    let Some(output) = asked(
+        systemctl_command()
+            .args(["show", "-p", "Id,ActiveState,MainPID,NRestarts"])
+            .args(services.iter().map(|(_, unit)| unit)),
+    ) else {
+        return one_by_one();
     };
     match systemd_statuses(&String::from_utf8_lossy(&output.stdout), services) {
         Some(each) => detached_over(each, services, detached_status),
@@ -327,10 +350,12 @@ pub fn uptime(pid: u32) -> Option<std::time::Duration> {
     if cfg!(target_os = "linux") {
         return proc_uptime(pid);
     }
-    let output = link_secretive::process::command("ps")
-        .args(["-o", "etime=", "-p", &pid.to_string()])
-        .output()
-        .ok()?;
+    let output = asked(link_secretive::process::command("ps").args([
+        "-o",
+        "etime=",
+        "-p",
+        &pid.to_string(),
+    ]))?;
     parse_etime(String::from_utf8_lossy(&output.stdout).trim())
 }
 

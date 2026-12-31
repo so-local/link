@@ -1,6 +1,7 @@
 //! One event of a conversation: a message, a tool's answer, and what
 //! came with it.
 
+use link_interactions::stops::{Number, Work};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -11,6 +12,11 @@ pub struct Event {
     /// Its place in the conversation, from 1: first, so a reader finds a
     /// line by its number without reading the rest of it.
     pub seq: u64,
+    /// A message's ID, `message:<id>`: an owner's side's message or the
+    /// agent's answer, minted when it's written and never changed, so a
+    /// message is named on its own, never by its place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     /// Trusted execution observations, never inferred from model text.
     /// Shared, not copied, when the event is: a model request's lists
     /// every message before it, and a turn's events are copied as they're
@@ -30,6 +36,30 @@ pub struct Event {
     /// its scheduler named it, its lineage in a store of the harness's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
+    /// On the first event of a chat brought from elsewhere under a name
+    /// that's no chat's: that name, which it goes out under again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    /// A message's: the number it was made under. A stop above it ends it.
+    #[serde(default, skip_serializing_if = "is_unnumbered")]
+    pub number: Number,
+    /// A message's: it waits for a turn of its own. No model reads it
+    /// before a turn's first line takes it
+    /// ([`link_harness_wire::evidence::Began::takes`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub queued: bool,
+    /// A message's: it was below its conversation's stop as it came. It's
+    /// kept to be read, and starts nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
+    /// A message's: it couldn't start as it came, so a mark beside the
+    /// conversation says that it waits ([`crate::store::Store::mark_waiting`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub marked: bool,
+    /// Whoever keeps the conversation has it on its disk before it says
+    /// that it's kept, so a power cut never takes it back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lasts: bool,
     /// `user` (the owner), `assistant` (the agent), `tool` (a tool's
     /// answer to one of the agent's calls), `summary` (the agent's
     /// summary of what left its window) or `command` (a command the
@@ -56,6 +86,10 @@ pub struct Event {
     /// The model that wrote it, as the provider names it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The model it was asked of, where the provider names what answered
+    /// otherwise (a dated name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     /// The provider's id for its response.
@@ -66,6 +100,13 @@ pub struct Event {
     /// From sending the request to its last token.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latency_ms: Option<u64>,
+    /// From sending the request to its first piece of text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_token_ms: Option<u64>,
+    /// The request's own ID, sent in `x-link-request` only to an endpoint
+    /// that reads it (its model settings' `names_requests`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
     /// In US dollars: what the provider reported, else the tokens it
     /// counted at the model's price, when that's known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -98,6 +139,11 @@ pub struct Event {
     /// written; its calls weren't made.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub interrupted: bool,
+    /// The agent's: it stopped before its end, at a limit or as its
+    /// stream closed, so its calls aren't made. Known as it's answered,
+    /// never kept: each call's answer says it.
+    #[serde(skip)]
+    pub unfinished: bool,
     /// The agent's: answered by its fallback model, and why its model
     /// didn't (`off`, `window`: [`crate::fallback::Why`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -118,6 +164,16 @@ pub struct Event {
     /// included; its `calls` are those it saved to notes first.
     #[serde(default, skip_serializing_if = "is_zero_seq")]
     pub covers: u64,
+    /// A summary's: the files the agent wrote in what it covers, the
+    /// latest last ([`crate::compact::files`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+    /// The agent's: what Link told the model at the end of the request
+    /// it answers, such as that a turn's last round may call no tool.
+    /// Every request after sends it again just before this answer, so
+    /// the history the model read never changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     /// The agent's: where the prompt's window starts as of it, so the
     /// next turn walks on from there, not from the first event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -155,6 +211,34 @@ impl Event {
         }
     }
 
+    /// Whether the owner wrote it. A goal going on by itself is kept as
+    /// theirs, and isn't their word.
+    pub fn is_owners(&self) -> bool {
+        self.role == USER && self.from.is_none() && !self.text.starts_with(crate::goal::GOING_ON)
+    }
+
+    /// What a message asks for, as a stop looks at it.
+    pub fn work(&self) -> Work {
+        Work {
+            number: self.number,
+            owners: self.is_owners(),
+        }
+    }
+
+    /// Whether it's a message, which has an ID of its own: one of the
+    /// owner's side's, or the agent's answer.
+    pub fn is_message(&self) -> bool {
+        self.role == USER || self.is_answer()
+    }
+
+    /// Gives it its ID, a new one, when it's a message that has none.
+    pub fn name_message(&mut self) -> anyhow::Result<()> {
+        if self.id.is_none() && self.is_message() {
+            self.id = Some(link_connection_contract::new_message()?);
+        }
+        Ok(())
+    }
+
     /// Whether it's the agent's answer: its text, no call still to make,
     /// and not a failed turn's.
     pub fn is_answer(&self) -> bool {
@@ -162,6 +246,21 @@ impl Event {
             && self.calls.is_empty()
             && !self.failed
             && !self.text.trim().is_empty()
+    }
+
+    /// Whether a person sent it, in the chat that shows its answer: the
+    /// owner, or a member of it, never an agent, a schedule or a webhook.
+    pub fn from_person(&self) -> bool {
+        self.role == USER
+            && self
+                .from
+                .as_deref()
+                .is_none_or(|from| from.starts_with("member:"))
+    }
+
+    /// Whether it's a failed turn's, in place of its answer.
+    pub fn is_failure(&self) -> bool {
+        self.role == ASSISTANT && self.calls.is_empty() && self.failed
     }
 
     /// Its role as people read it: a command's is the owner's, who typed
@@ -185,6 +284,10 @@ impl Event {
         }
         said.join("\n").into()
     }
+}
+
+fn is_unnumbered(number: &Number) -> bool {
+    *number == Number::default()
 }
 
 fn is_zero(n: &u32) -> bool {

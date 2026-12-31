@@ -147,10 +147,21 @@ starts' and stops' times are taken from it.
 ### A harness's file
 
 The file a harness reports to, in its home, which the harness can
-write: it's opened without following a link, only if it's a plain file,
-at most 4 MiB a look, and a line longer than 64 KiB is skipped. A line
-longer than a look reads is skipped too, to its end however many looks
-that takes, so it never holds up the lines after it.
+write. So it's read as what it may be:
+
+- Every folder from the harness's home to the file is opened from the
+  one before, and a link at any of them is refused, so nothing outside
+  that home is read or emptied.
+- It's read only if it's a plain file with no other name (a hard link),
+  whether the watcher can write it or only read it.
+- A file another program holds locked is skipped, never waited for, so
+  one harness can't stop another, or the machine, being measured. Its
+  lines are read once the lock is let go.
+- A look reads at most 4 MiB, and a line longer than 64 KiB is skipped.
+  A line longer than a look reads is skipped too, to its end however many
+  looks that takes, so it never holds up the lines after it.
+
+The watcher's log says once for each file why it was skipped.
 
 ## What it keeps
 
@@ -184,7 +195,8 @@ counts none of it twice.
 
 Your endpoint's headers (an API key) are in `settings.toml` there, which
 only you read, and never shown: `lnk measure get` says how many there
-are. The watcher's log names only the endpoint's host.
+are. The watcher's log names only the endpoint's host, and settings that
+can't be read are named by their line, never by what's on it.
 
 ### Your endpoint's URL
 

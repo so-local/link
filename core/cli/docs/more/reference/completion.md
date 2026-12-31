@@ -1,7 +1,6 @@
 # Shell Completion
 
-Shell completion lets your shell finish `lnk` commands, their flags,
-and a flag's values when you press Tab, each shown with its help in zsh.
+**Shell completion lets your shell finish `lnk` commands, their flags, and a flag's values when you press Tab.** Each completion shows its help in zsh.
 
 ## Turn On Completion
 

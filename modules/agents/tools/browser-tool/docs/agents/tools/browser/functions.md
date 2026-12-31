@@ -5,7 +5,7 @@ Every function the `browser-tool` module's program offers a model once an agent'
 
 ## Fills and Conditions
 
-A word in braces is a fill, which the program gives when it offers its functions: text in a description, or an argument's choices. This module's fills are `{authors}`.
+A word in braces is a fill, which the program gives when it offers its functions: text in a description, or an argument's choices. This module's fills are `{authors}` and `{private}`.
 
 ## `back`
 
@@ -98,7 +98,7 @@ It is always offered. It changes state (`readOnlyHint` false), may overwrite or 
 
 ## `dialog`
 
-Say how the page's next confirm, prompt, or leave-page question is answered: OK, or dismissed, as each is unless this says OK. An alert is always answered OK. Call it when a note says the page asked, then do again what asked it.
+Say how the page's next confirm, prompt, or leave-page question is answered: OK, or dismissed, as each is unless this says OK. An alert is always answered OK. A note says when the page asked, and what asked does it again.
 
 It is always offered. It changes state (`readOnlyHint` false), may overwrite or remove (`destructiveHint` true), and changes nothing more when called again alike (`idempotentHint` true). It reaches beyond the machine (`openWorldHint` true). Its call's title shows `accept`. It takes `accept`, boolean: True to answer it OK; false, or left out, to dismiss it. It takes `prompt_text`, string: What to answer a prompt with.
 
@@ -106,7 +106,7 @@ It is always offered. It changes state (`readOnlyHint` false), may overwrite or 
 ```json
 {
   "name": "dialog",
-  "description": "Say how the page's next confirm, prompt, or leave-page question is answered: OK, or dismissed, as each is unless this says OK. An alert is always answered OK. Call it when a note says the page asked, then do again what asked it.",
+  "description": "Say how the page's next confirm, prompt, or leave-page question is answered: OK, or dismissed, as each is unless this says OK. An alert is always answered OK. A note says when the page asked, and what asked does it again.",
   "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -135,9 +135,47 @@ It is always offered. It changes state (`readOnlyHint` false), may overwrite or 
 }
 ```
 
+## `find`
+
+Find words on the page: only the lines holding them, each under the heading it sits below, each part in them numbered ([3]). The numbers are this find's, as a read's are.
+
+It is always offered. It only reads (`readOnlyHint` true). It reaches beyond the machine (`openWorldHint` true). Its call's title shows `text`. It takes `text`, string, at least 1 character, at most 200 characters, required: The words to find, as the page shows them; case doesn't matter: Checkout, Departure, Add to cart.
+
+<!-- json: link_actions::tools::Offered -->
+```json
+{
+  "name": "find",
+  "description": "Find words on the page: only the lines holding them, each under the heading it sits below, each part in them numbered ([3]). The numbers are this find's, as a read's are.",
+  "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+      "text": {
+        "description": "The words to find, as the page shows them; case doesn't matter: Checkout, Departure, Add to cart.",
+        "maxLength": 200,
+        "minLength": 1,
+        "type": "string"
+      }
+    },
+    "required": [
+      "text"
+    ],
+    "type": "object"
+  },
+  "annotations": {
+    "openWorldHint": true,
+    "readOnlyHint": true
+  },
+  "_meta": {
+    "link.local/summary": [
+      "text"
+    ]
+  }
+}
+```
+
 ## `hover`
 
-Move the pointer over a part, by its number, as a menu that opens on hover needs. Read the page after to see what opened.
+Move the pointer over a part, by its number, as a menu that opens on hover needs.
 
 It is always offered. It only reads (`readOnlyHint` true). It reaches beyond the machine (`openWorldHint` true). Its call's title shows `part`. It takes `part`, integer, at least 1, required: The part's number, as the last read or open gave it: [3] is 3.
 
@@ -145,7 +183,7 @@ It is always offered. It only reads (`readOnlyHint` true). It reaches beyond the
 ```json
 {
   "name": "hover",
-  "description": "Move the pointer over a part, by its number, as a menu that opens on hover needs. Read the page after to see what opened.",
+  "description": "Move the pointer over a part, by its number, as a menu that opens on hover needs.",
   "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -214,7 +252,7 @@ It is always offered. It changes state (`readOnlyHint` false), may overwrite or 
 
 ## `open`
 
-Open a page in the browser by its URL, wait for it to load, and read it: its text, each part you can click or type into numbered ([3]). Pages on this machine or its network aren't opened. {authors}
+Open a page in the browser by its URL, wait for it to load, and read it: its text, each part you can click or type into numbered ([3]). Pages on this machine or its network are opened only from the hosts your owner allowed: {private}. Each conversation has a page of its own. {authors}
 
 It is always offered. It changes state (`readOnlyHint` false), only adds (`destructiveHint` false), and changes more each time it's called (`idempotentHint` false). It reaches beyond the machine (`openWorldHint` true). Its call's title shows `url`. It takes `url`, string, required: The page's address: http:// or https://.
 
@@ -222,7 +260,7 @@ It is always offered. It changes state (`readOnlyHint` false), only adds (`destr
 ```json
 {
   "name": "open",
-  "description": "Open a page in the browser by its URL, wait for it to load, and read it: its text, each part you can click or type into numbered ([3]). Pages on this machine or its network aren't opened. {authors}",
+  "description": "Open a page in the browser by its URL, wait for it to load, and read it: its text, each part you can click or type into numbered ([3]). Pages on this machine or its network are opened only from the hosts your owner allowed: {private}. Each conversation has a page of its own. {authors}",
   "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -252,7 +290,7 @@ It is always offered. It changes state (`readOnlyHint` false), only adds (`destr
 
 ## `read`
 
-Read the page as it is now: its text, each part you can click or type into numbered ([3]), 24 KB at a time. Read again after the page changes: the numbers are the last read's.
+Read the page as it is now: its text, each part you can click or type into numbered ([3]), 24 KB at a time. The numbers are the last read's.
 
 It is always offered. It only reads (`readOnlyHint` true). It reaches beyond the machine (`openWorldHint` true). It takes `start`, integer, at least 0: The byte of the page's text to start from, as the last read said (0 if left out).
 
@@ -260,7 +298,7 @@ It is always offered. It only reads (`readOnlyHint` true). It reaches beyond the
 ```json
 {
   "name": "read",
-  "description": "Read the page as it is now: its text, each part you can click or type into numbered ([3]), 24 KB at a time. Read again after the page changes: the numbers are the last read's.",
+  "description": "Read the page as it is now: its text, each part you can click or type into numbered ([3]), 24 KB at a time. The numbers are the last read's.",
   "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -304,7 +342,7 @@ It is always offered. It only reads (`readOnlyHint` true). It reaches beyond the
 
 ## `scroll`
 
-Scroll the page down or up by most of a window, or a part into view by its number. A screenshot shows what's in view.
+Scroll the page down or up by most of a window, or a part into view by its number.
 
 It is always offered. It only reads (`readOnlyHint` true). It reaches beyond the machine (`openWorldHint` true). Its call's title shows `direction` and `part`. It takes `direction`, one of `down`, `up`: Down if left out. It takes `part`, integer, at least 1: A part's number to bring into view, instead.
 
@@ -312,7 +350,7 @@ It is always offered. It only reads (`readOnlyHint` true). It reaches beyond the
 ```json
 {
   "name": "scroll",
-  "description": "Scroll the page down or up by most of a window, or a part into view by its number. A screenshot shows what's in view.",
+  "description": "Scroll the page down or up by most of a window, or a part into view by its number.",
   "inputSchema": {
     "additionalProperties": false,
     "properties": {

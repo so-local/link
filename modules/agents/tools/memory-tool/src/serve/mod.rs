@@ -86,26 +86,9 @@ pub fn session(
     mut input: impl BufRead,
     mut output: impl Write,
 ) -> Result<()> {
-    let most = crate::limits::limits().message_max_bytes;
     let mut reader = Reader::open(answers.common())?;
-    loop {
-        let mut read = Vec::new();
-        (&mut input)
-            .take(most + 1)
-            .read_until(b'\n', &mut read)
-            .context("reading a message")?;
-        if read.is_empty() {
-            break;
-        }
-        anyhow::ensure!(
-            read.len() as u64 <= most,
-            "a message past {most} bytes: the session is ended"
-        );
-        let line = String::from_utf8(read).context("a message that isn't text")?;
-        let line = line.trim_end_matches(['\n', '\r']);
-        if line.trim().is_empty() {
-            continue;
-        }
+    while let Some(line) = message(&mut input)? {
+        let line = line.as_str();
         if let Some(why) = answers.ended() {
             anyhow::bail!(why);
         }
@@ -113,10 +96,79 @@ pub fn session(
         if !reader.reads(&common) {
             reader = Reader::open(common)?;
         }
+        reader.fit()?;
         if let Some(reply) = mcp::answer_with(&reader, answers.options(), line) {
             writeln!(output, "{reply}")?;
             output.flush()?;
         }
     }
     Ok(())
+}
+
+/// The next message on `input`, without its line's end, blank lines
+/// passed over: none once `input` ends.
+fn message(mut input: impl BufRead) -> Result<Option<String>> {
+    let most = crate::limits::limits().message_max_bytes;
+    loop {
+        let mut read = Vec::new();
+        (&mut input)
+            .take(most + 1)
+            .read_until(b'\n', &mut read)
+            .context("reading a message")?;
+        if read.is_empty() {
+            return Ok(None);
+        }
+        anyhow::ensure!(
+            read.len() as u64 <= most,
+            "a message past {most} bytes: the session is ended"
+        );
+        let line = String::from_utf8(read).context("a message that isn't text")?;
+        let line = line.trim_end_matches(['\n', '\r']);
+        if !line.trim().is_empty() {
+            return Ok(Some(line.to_string()));
+        }
+    }
+}
+
+/// [`session`], begun while what answers it is still opening: a message
+/// that needs no index is answered at once, and the first call waits for
+/// `opened`, which is asked for once, even when `input` ends without a
+/// call. When it fails, that call is told why, and so is the caller here.
+pub fn session_opening<A: Answers>(
+    options: &mcp::Options,
+    opened: impl FnOnce() -> Result<Arc<A>>,
+    mut input: impl BufRead,
+    mut output: impl Write,
+) -> Result<Arc<A>> {
+    let mut call = None;
+    while let Some(line) = message(&mut input)? {
+        match mcp::unopened(options, &line) {
+            mcp::Unopened::Answered(Some(reply)) => {
+                writeln!(output, "{reply}")?;
+                output.flush()?;
+            }
+            mcp::Unopened::Answered(None) => {}
+            mcp::Unopened::Call(id, _) => {
+                call = Some((id, line + "\n"));
+                break;
+            }
+        }
+    }
+    let answers = match (opened(), &call) {
+        (Ok(answers), _) => answers,
+        (Err(why), Some((id, _))) => {
+            writeln!(output, "{}", mcp::failed(id.clone(), &why))?;
+            output.flush()?;
+            return Err(why);
+        }
+        (Err(why), None) => return Err(why),
+    };
+    if let Some((_, line)) = call {
+        session(
+            answers.as_ref(),
+            std::io::Cursor::new(line).chain(input),
+            output,
+        )?;
+    }
+    Ok(answers)
 }

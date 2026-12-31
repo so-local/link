@@ -268,12 +268,12 @@ fn references_name_every_command_spec_field_and_variable() {
     );
     assert!(
         commands.contains(
-            "It takes `--cloud`, `-c`, string, required, else `LNK_BOX_CLOUD`: The cloud account to make it on."
+            "`--cloud`, `-c`: The cloud account to make it on. Required. `LNK_BOX_CLOUD` sets it too."
         ),
         "{commands}"
     );
     assert!(
-        commands.contains("It reads the [`box` specification](../../../config/specs/box.md)"),
+        commands.contains("Each field of the [`box` specification](../../../config/specs/box.md) is a flag here too."),
         "{commands}"
     );
     assert!(!commands.contains("serve"), "plumbing is hidden");
@@ -298,16 +298,13 @@ fn references_name_every_command_spec_field_and_variable() {
     );
     let spec = files.get("env/docs/config/specs/env.md").unwrap();
     // One layout: how to use it, Every Option as TOML, then an H2 per
-    // top-level key and an H3 per field, each opening with its quoted line.
+    // top-level key and an H3 per field, each saying what to write.
     assert!(spec.contains("## Use It\n"), "{spec}");
     assert!(
-        spec.contains("## Every Option\n\nEvery field the reader takes, with an example value.\n\n```toml\nkind = \"env\"\nschema = 1\n"),
+        spec.contains("## Every Option\n\nEvery field, to look up rather than copy. Each value only shows what the field takes, so write just the fields you need.\n\n```toml\nkind = \"env\"\nschema = 1\n"),
         "{spec}"
     );
-    assert!(
-        spec.contains("## `name`\n\n> **Type** text · **Flag** `--spec.name`\n\nIts name"),
-        "{spec}"
-    );
+    assert!(spec.contains("## `name`\n\nIts name"), "{spec}");
     // A description of several paragraphs is written whole.
     assert!(
         spec.contains("from the home folder\n\nA relative path is the home folder's, and an absolute one is used as\nwritten."),
@@ -323,11 +320,11 @@ fn references_name_every_command_spec_field_and_variable() {
     );
     assert!(!spec.contains("### `gigabytes`"), "{spec}");
     assert!(
-        spec.contains("### `run`\n\n> **Type** text · **Flag** in `--stages`, whole elements"),
+        spec.contains("The `--stages` flag takes the whole list."),
         "a list's items have no flag: {spec}"
     );
     assert!(
-        spec.contains("### `<name>`\n\n> **Type** text · **Flag** `--variables.<name>`"),
+        spec.contains("The flag is `--variables.<name>`."),
         "a map's values take a flag each, as the command line parses them: {spec}"
     );
     // Box's fields are on its own page.
@@ -476,7 +473,7 @@ fn a_package_owned_kind_is_shown_by_the_module_binding_it() {
     let page = files.get("rules/docs/config/specs/rules.md").unwrap();
     assert!(page.contains("`lnk guard check`"), "{page}");
     assert!(
-        page.contains("`lnk guard rules spec show` prints the spec"),
+        page.contains("`lnk guard rules spec show` prints the result"),
         "{page}"
     );
     assert!(!page.contains("lnk rules"), "{page}");

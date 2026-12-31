@@ -128,23 +128,48 @@ fn a_field_flag_is_the_line_it_sets() {
     );
 }
 
-/// The environments' secrets file is declared, so an image of a home
-/// holding it is refused and uninstalling names it.
+/// Uninstalling can keep what a person said and what ties an environment
+/// to its boxes, each where it's written; none of it is a secret, so an
+/// image may carry it.
 #[test]
-fn the_secrets_file_is_declared() {
-    let world = World::new("secrets-file");
+fn an_uninstall_can_keep_your_approvals_and_records() {
+    let world = World::new("kept-parts");
     let parts = world.run(&["uninstall", "--parts", "--json"]);
     assert!(parts.status.success(), "{}", text(&parts.stderr));
     let parts: serde_json::Value = serde_json::from_slice(&parts.stdout).unwrap();
     let part = &parts["parts"][0];
-    let secrets = part["secrets"].as_array().unwrap();
-    assert_eq!(secrets.len(), 1);
+    let paths: Vec<&str> = part["paths"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|path| path.as_str().unwrap())
+        .collect();
+    for kept in ["approvals.toml", "ids.toml", "boxes"] {
+        let kept = format!(".lnk/safe/envs/{kept}");
+        assert!(paths.iter().any(|path| path.ends_with(&kept)), "{part}");
+    }
+    assert_eq!(part["secrets"].as_array().unwrap().len(), 0, "{part}");
+}
+
+/// A build is given no secret, and the check says so whatever the file
+/// names.
+#[test]
+fn a_check_says_a_build_is_given_no_secret() {
+    let world = World::new("build-given");
+    let file = FILE
+        .replace("user = \"root\"", "sandbox = \"deps.toml\"")
+        .replace(
+            "[variables]",
+            "[secrets]\nsealed = [\"GITHUB_TOKEN\"]\n\n[variables]",
+        );
+    std::fs::write(&world.env, file).unwrap();
+    let out = world.run(&["env", "check", "--spec", &world.env_arg()]);
+    let said = text(&out.stdout) + &text(&out.stderr);
+    assert!(out.status.success(), "{said}");
     assert!(
-        secrets[0]
-            .as_str()
-            .unwrap()
-            .ends_with(".lnk/safe/envs/secrets.toml"),
-        "{part}"
+        said.lines()
+            .any(|l| l.contains("A build is given") && l.contains("no secret")),
+        "{said}"
     );
 }
 
@@ -164,6 +189,14 @@ fn uninstalling_removes_every_environment_service() {
     ] {
         std::fs::write(units.join(unit), "[Service]\n").unwrap();
     }
+    // A folder it can't read is said, never read as holding none.
+    let kept = world.dir.join("home/kept");
+    std::fs::rename(&units, &kept).unwrap();
+    std::fs::write(&units, "").unwrap();
+    let out = world.run(&["uninstall"]);
+    assert!(!out.status.success());
+    std::fs::remove_file(&units).unwrap();
+    std::fs::rename(&kept, &units).unwrap();
     let out = world.run(&["uninstall"]);
     assert!(out.status.success(), "{}", text(&out.stderr));
     let mut left: Vec<String> = std::fs::read_dir(&units)
@@ -221,6 +254,17 @@ fn an_environment_export_is_bounded_and_an_import_cannot_escape_or_grant_itself_
     changed["files"]["unasked-for"] = "planted".into();
     let out = import(&changed);
     assert!(!out.status.success());
+    assert!(
+        text(&out.stderr).contains("only the files it names"),
+        "{}",
+        text(&out.stderr)
+    );
+    // Its size bounds it, not how many files it is made of.
+    let mut many = packed.clone();
+    for n in 0..2000 {
+        many["files"][format!("more/{n}")] = "x".into();
+    }
+    let out = import(&many);
     assert!(
         text(&out.stderr).contains("only the files it names"),
         "{}",

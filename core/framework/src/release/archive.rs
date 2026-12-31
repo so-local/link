@@ -66,6 +66,7 @@ pub fn asset(id: &str, target: &str) -> String {
 #[serde(deny_unknown_fields)]
 struct Zstd {
     level: i32,
+    test_level: i32,
     window_log: u32,
 }
 
@@ -76,6 +77,16 @@ static ZSTD: LazyLock<Zstd> =
 /// archive at `to`, packed as `packing` says. A link is followed: the
 /// archive holds the file it names, never the link.
 pub fn pack(file: &Path, packing: Packing, to: &Path) -> anyhow::Result<()> {
+    pack_at(file, packing, ZSTD.level, to)
+}
+
+/// [`pack`] for a test's release of real programs: the same archive at
+/// zstd's fastest level, since a program at a release's takes minutes.
+pub fn pack_for_test(file: &Path, packing: Packing, to: &Path) -> anyhow::Result<()> {
+    pack_at(file, packing, ZSTD.test_level, to)
+}
+
+fn pack_at(file: &Path, packing: Packing, level: i32, to: &Path) -> anyhow::Result<()> {
     ensure!(file.is_file(), "{} is not a file to pack", file.display());
     let name = file.file_name().within("a packed file has a name")?;
     let out = std::fs::File::create(to).within(format!("writing {}", to.display()))?;
@@ -86,7 +97,7 @@ pub fn pack(file: &Path, packing: Packing, to: &Path) -> anyhow::Result<()> {
             one(gzip, file, name)?.finish()?
         }
         Packing::Zstd => {
-            let mut zstd = zstd::Encoder::new(out, ZSTD.level)?;
+            let mut zstd = zstd::Encoder::new(out, level)?;
             zstd.include_checksum(true)?;
             zstd.window_log(ZSTD.window_log)?;
             zstd.long_distance_matching(true)?;

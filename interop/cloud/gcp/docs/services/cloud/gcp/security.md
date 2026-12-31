@@ -1,4 +1,4 @@
-# Google Cloud Credential Isolation
+# Credential Isolation
 
 Every account operation uses that account's saved credential file, or
 the machine's own service account for an account connected with

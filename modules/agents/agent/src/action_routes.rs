@@ -1,5 +1,6 @@
 //! Agent-owned actions, served on the shared proved bridge protocol.
-use anyhow::ensure;
+use crate::reach::Calling;
+use anyhow::{Context, ensure};
 use link_agent::settings::Settings;
 use link_agent_contract::{
     action_registry::{self, Caller, Surface},
@@ -12,11 +13,19 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{path::Path, process::Stdio, time::Duration};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+mod serving;
+use serving::Serving;
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Grant {
     agent: String,
     action: String,
+    /// Whether nothing but the agent's harness is where the route is
+    /// reached from, and it vouches for its calls ([`routes`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    vouches: bool,
 }
 
 fn bridge() -> anyhow::Result<Bridge> {
@@ -34,7 +43,11 @@ fn actions(mut bridge: Bridge) -> Bridge {
     }
     bridge
 }
-pub(crate) fn routes(agent: &Settings) -> anyhow::Result<Vec<Route>> {
+
+/// The routes agent `agent`'s sandbox reaches its actions on. `vouches`,
+/// said by what starts the proxy that has them: whether only a harness
+/// that vouches for its calls reaches it ([`crate::confine::isolated`]).
+pub(crate) fn routes(agent: &Settings, vouches: bool) -> anyhow::Result<Vec<Route>> {
     let bridge = bridge()?;
     let mut routes = Vec::new();
     for (path, action) in link_agent_contract::actions() {
@@ -46,7 +59,7 @@ pub(crate) fn routes(agent: &Settings) -> anyhow::Result<Vec<Route>> {
         let Some((namespace, name)) = path.split_once(' ') else {
             continue;
         };
-        let context = matches!(path.as_str(), "agent show" | "memory show" | "tool list");
+        let context = matches!(path.as_str(), "agent show" | "notepad show" | "tool list");
         if !context {
             let file = crate::namespaces::file(agent, namespace);
             let Ok(bytes) = std::fs::read(file) else {
@@ -61,6 +74,7 @@ pub(crate) fn routes(agent: &Settings) -> anyhow::Result<Vec<Route>> {
         let given = serde_json::to_string(&Grant {
             agent: agent.name.clone(),
             action: path.clone(),
+            vouches,
         })?;
         routes.push(Route {
             name: format!("agent-action-{}", path.replace(' ', "-")),
@@ -78,12 +92,49 @@ pub(crate) fn routes(agent: &Settings) -> anyhow::Result<Vec<Route>> {
     }
     Ok(routes)
 }
+/// The work route's name, as the proxy's log keeps it, and where it is.
+const WORK_ROUTE: &str = "agent-work";
+const WORK_PREFIX: &str = "/_link/work";
+
+/// The most a call on the work route is: every input it names at its
+/// most.
+const WORK_CALL_MAX: usize = 1 << 20;
+
+/// Agent `agent`'s work route, for its sandboxed harness and scheduler
+/// alone: at `$LNK_WORK_URL`, what the agent's owner stopped
+/// ([`link_interactions::reached`]), answered by this bridge as the agent
+/// the proxy proves, whose name its grant names.
+pub(crate) fn work(agent: &Settings) -> anyhow::Result<Route> {
+    work_route(&agent.name, bridge()?)
+}
+
+fn work_route(agent: &str, bridge: Bridge) -> anyhow::Result<Route> {
+    Ok(Route {
+        name: WORK_ROUTE.into(),
+        prefix: WORK_PREFIX.into(),
+        bridge,
+        given: serde_json::to_string(&Grant {
+            agent: agent.into(),
+            action: WORK_ROUTE.into(),
+            vouches: false,
+        })?
+        .into(),
+        needs_url_secret: true,
+        env: [(
+            link_interactions::WORK_URL_VAR.to_string(),
+            link_sandbox_route::url_of(WORK_PREFIX, true),
+        )]
+        .into(),
+        ..Default::default()
+    })
+}
+
 pub(crate) fn endpoints(
     agent: &Settings,
 ) -> anyhow::Result<link_sandbox_client::namespace::Endpoints> {
     let mut endpoints = link_sandbox_client::namespace::Endpoints::default();
     let secret = agent.url_secret()?;
-    for route in routes(agent)? {
+    for route in routes(agent, false)? {
         let path = route
             .prefix
             .strip_prefix("/_link/")
@@ -117,24 +168,49 @@ pub(crate) fn endpoints(
 }
 /// Why the owner's `model` commands (`lnk agent model list`) can't reach
 /// agent `agent`'s models, in Link's words with what fixes it, or none
-/// when [`endpoints`] grants them: its proxy carries them, so an agent
-/// with no model yet, or on the machine's network as it is, has none.
+/// when [`endpoints`] grants them: its proxy carries them, behind it or
+/// beside it, but for a hosted model whose key its harness holds, whose
+/// calls Link never sees.
 pub(crate) fn models_unreachable(agent: &Settings) -> Option<link_format::Report> {
-    unreachable(
-        &agent.name,
-        agent.model.is_some(),
-        agent.proxy_of(agent.harness()).is_some(),
+    if let Some(model) = agent.model.as_ref().filter(|model| !model.is_local()) {
+        match agent.keys_wired() {
+            Ok(true) => {}
+            Ok(false) => return Some(held_by_its_harness(&agent.name, &model.provider)),
+            Err(why) => return Some(why.into()),
+        }
+    }
+    unreachable(&agent.name, agent.model.is_some())
+}
+
+/// Why agent `name`'s `model` commands have nothing to answer with: its
+/// harness holds `provider`'s key and asks it directly.
+fn held_by_its_harness(name: &str, provider: &str) -> link_format::Report {
+    use link_format::{Name, Report, cmd, prose, sentence};
+    let agent = Name::new("agent", name);
+    Report::error(sentence!(
+        "Link doesn't see the model calls {} makes.",
+        &agent
+    ))
+    .why(prose!(
+        "It holds its {} key itself and asks the provider directly, so its usage is on the \
+             provider's own page. Link can answer once its proxy adds the key.",
+        provider
+    ))
+    .next(
+        cmd!("lnk agent secret wire --agent {}", &agent),
+        "have the proxy add the key",
     )
+    .next(cmd!("lnk agent show {}", &agent), "see its model")
 }
 
 /// [`models_unreachable`] for agent `name`, whether it has a model
-/// (`model`) and whether a proxy of its own carries its calls (`proxied`).
-fn unreachable(name: &str, model: bool, proxied: bool) -> Option<link_format::Report> {
+/// (`model`).
+fn unreachable(name: &str, model: bool) -> Option<link_format::Report> {
     use link_format::{Name, Report, cmd, prose, sentence};
     let agent = Name::new("agent", name);
-    match (model, proxied) {
-        (true, true) => None,
-        (false, _) => Some(
+    match model {
+        true => None,
+        false => Some(
             Report::error(sentence!("{} has no model yet.", &agent))
                 .why(prose!(
                     "Its models are reached through the model it thinks with, which none is \
@@ -142,17 +218,51 @@ fn unreachable(name: &str, model: bool, proxied: bool) -> Option<link_format::Re
                 ))
                 .next(cmd!("lnk agent model set <model>"), "choose its model"),
         ),
-        (true, false) => Some(
-            Report::error(sentence!(
-                "{} runs on this machine's network as it is, with no proxy to reach its \
-                 models through.",
-                &agent
-            ))
-            .why(prose!(
-                "Its sandbox's [network] mode is host, which gives it no proxy of its own."
-            ))
-            .next(cmd!("lnk agent show"), "see how it runs"),
-        ),
+    }
+}
+
+/// The answer of agent `agent`'s `model` action `path`, asked of its
+/// proxy by the owner.
+pub(crate) async fn of_model(
+    agent: &Settings,
+    path: &str,
+    input: Value,
+) -> Result<Value, link_format::Report> {
+    use link_agent_contract::namespace::client;
+    if let Some(unreachable) = models_unreachable(agent) {
+        return Err(unreachable);
+    }
+    let endpoints = endpoints(agent)?;
+    let answer = if agent.proxy_is_here() {
+        client::call(&endpoints, path, input).await
+    } else {
+        let socket = agent.net_dir(agent.harness()).join("out.sock");
+        // Its proxy makes the socket and starts with the agent: none there is
+        // an agent that isn't running. Any other fault is the call's to say.
+        if let Err(err) = std::fs::symlink_metadata(&socket)
+            && err.kind() == std::io::ErrorKind::NotFound
+        {
+            let err = anyhow::Error::new(err).context("reaching its proxy's socket");
+            return Err(crate::conversations::not_running(&err, &agent.name));
+        }
+        client::call_via_socket(&endpoints, path, input, &socket).await
+    };
+    answer.map_err(|err| unanswered(err, &agent.name))
+}
+
+/// `err` as the owner reads it: agent `name`'s proxy, which starts and
+/// stops with the agent, answering no call is an agent that isn't running,
+/// never a fault of Link's to report.
+fn unanswered(err: anyhow::Error, name: &str) -> link_format::Report {
+    let unreached = err.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<link_fetch::Error>(),
+            Some(link_fetch::Error::Unreachable { sent: false, .. })
+        )
+    });
+    match unreached {
+        true => crate::conversations::not_running(&err, name),
+        false => err.into(),
     }
 }
 
@@ -179,11 +289,14 @@ async fn handle(
     call: Call,
     mut stream: link_sandbox_binding::stream::Stream,
 ) -> anyhow::Result<()> {
-    let grant: Grant = link_sandbox_route::given(&call.given)?;
+    let grant: Grant = call.read_given(&identity)?;
     let To::Request { head } = call.to else {
         anyhow::bail!("agent actions take requests");
     };
     let request = RequestHead::parse(head.as_bytes()).map_err(anyhow::Error::msg)?;
+    if call.route == WORK_ROUTE {
+        return serve_work(identity, grant, request, stream).await;
+    }
     let actions = link_agent_contract::actions();
     let (path, action) = action_registry::route(&actions, request.path(), Caller::Program)
         .within("unknown action route")?;
@@ -192,20 +305,15 @@ async fn handle(
         "wrong action grant"
     );
     let limits = action.limits.within("action has no limits")?;
-    let answer = tokio::time::timeout(Duration::from_millis(limits.time_ms), async {
-        let agent = Settings::load_without_keys(&grant.agent)?;
-        ensure!(agent.key() == identity, "caller is another agent");
-        let read = matches!(path, "agent show" | "memory show" | "tool list");
+    let acting = async {
+        let input = body(&request, &mut stream, TOOL_MESSAGE_MAX).await?;
+        let read = matches!(path, "agent show" | "notepad show" | "tool list");
         ensure!(
             request.method == if read { "GET" } else { "POST" },
             "wrong action method"
         );
-        let length = usize::try_from(request.length().map_err(anyhow::Error::msg)?)?;
-        ensure!(length <= TOOL_MESSAGE_MAX, "request too large");
-        let mut input = vec![0; length];
-        stream.read_exact(&mut input).await?;
         let input = if read {
-            ensure!(length == 0, "read actions have no body");
+            ensure!(input.is_empty(), "read actions have no body");
             match request.target.split_once('?') {
                 None => json!({}),
                 Some((_, "instructions=true")) if path == "agent show" => {
@@ -217,12 +325,37 @@ async fn handle(
             ensure!(request.target == request.path(), "unexpected query");
             serde_json::from_slice(&input)?
         };
-        let answer = execute(&agent, path, input, &call.sandbox).await?;
+        // Asked at each call, never taken from the route, which is as
+        // the agent's last start made it.
+        let key = stream.proved_with();
+        let mut calling = crate::reach::action(&grant.agent, &identity, &call.sandbox, key, path)?;
+        if let Some(calling) = &mut calling {
+            calling.vouches = grant.vouches;
+        }
+        let agent = Settings::load_without_keys(&grant.agent)?;
+        ensure!(agent.key() == identity, "caller is another agent");
+        // A program that leaves while its call asks takes the question with
+        // it: checked first, so a yes that comes as it leaves runs nothing.
+        let answer = tokio::select! {
+            biased;
+            () = link_sandbox_route::io::left(&mut stream) => {
+                anyhow::bail!("the caller left before its action was done")
+            }
+            answer = execute(&agent, path, input, calling.as_ref()) => answer?,
+        };
         let bytes = serde_json::to_vec(&answer)?;
         ensure!(bytes.len() <= limits.bytes, "answer too large");
         Ok::<_, anyhow::Error>(bytes)
-    })
-    .await;
+    };
+    let answer = match time_of(&grant.agent, limits.time_ms) {
+        Ok(time) => tokio::time::timeout(time, acting).await,
+        // Its settings can't be read, so its call is read whole and refused
+        // by them, as any other: one left unread would cut its caller off.
+        Err(err) => {
+            link_format::daemon::warn!("reading how long an action has: {err:#}");
+            tokio::time::timeout(Duration::from_millis(limits.time_ms), acting).await
+        }
+    };
     match answer {
         Ok(Ok(body)) => {
             stream.say(&Verdict::allowed(grant.action)).await?;
@@ -230,35 +363,127 @@ async fn handle(
             stream.write_all(&body).await?;
             Ok(())
         }
-        _ => {
+        failed => {
             stream.say(&Verdict::refused(grant.action)).await?;
+            // Only what it isn't granted is said to the sandbox.
+            let why = match &failed {
+                Ok(Err(err)) => err
+                    .downcast_ref::<crate::reach::Refused>()
+                    .map(|refused| format!("Link: {refused}\n")),
+                _ => None,
+            }
+            .unwrap_or_default();
             stream
                 .write_all(
-                    b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    format!(
+                        "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\n\
+                         Content-Length: {}\r\nConnection: close\r\n\r\n{why}",
+                        why.len()
+                    )
+                    .as_bytes(),
                 )
                 .await?;
             anyhow::bail!("agent action failed or was refused")
         }
     }
 }
+
+/// The body of `request`, of at most `max` bytes, read from `stream` before
+/// anything refuses its call: one closed on with its body unread is cut off,
+/// not told. One longer is refused with its first `max` read.
+async fn body(
+    request: &RequestHead<'_>,
+    stream: &mut link_sandbox_binding::stream::Stream,
+    max: usize,
+) -> anyhow::Result<Vec<u8>> {
+    let length = usize::try_from(request.length().map_err(anyhow::Error::msg)?)?;
+    let mut body = vec![0; length.min(max)];
+    stream.read_exact(&mut body).await?;
+    ensure!(length <= max, "the request is too large");
+    Ok(body)
+}
+
+/// [`action_time`] of agent `name`, read before its call is judged: so its
+/// settings, if they're gone, are never made again.
+fn time_of(name: &str, time_ms: u64) -> anyhow::Result<Duration> {
+    action_time(&Settings::load_to_answer(name)?, time_ms)
+}
+
+/// How long an action of `agent`'s has, which may work for `time_ms`,
+/// beside its owner's time to allow it.
+fn action_time(agent: &Settings, time_ms: u64) -> anyhow::Result<Duration> {
+    crate::namespaces::beside_question(agent, time_ms).map(Duration::from_millis)
+}
+
+/// One call on agent `grant.agent`'s work route, proved as `identity`:
+/// answered over the machine's approvals as that agent, a refusal among
+/// its answers; a call proved as any other agent, or
+/// not a call, refused whole.
+async fn serve_work(
+    identity: String,
+    grant: Grant,
+    request: RequestHead<'_>,
+    mut stream: link_sandbox_binding::stream::Stream,
+) -> anyhow::Result<()> {
+    let answer = async {
+        let body = body(&request, &mut stream, WORK_CALL_MAX).await?;
+        ensure!(
+            request.method == "POST" && request.target == WORK_PREFIX,
+            "the work route takes a POST of one call"
+        );
+        tokio::task::spawn_blocking(move || {
+            let agent = worker_of(&grant, &identity, |name| {
+                Ok(Settings::load_without_secrets(name)?.key())
+            })?;
+            let approvals = link_files::layout::Hidden::Approvals.try_path()?;
+            anyhow::Ok(link_interactions::reached::serve(&approvals, agent, &body))
+        })
+        .await?
+    }
+    .await;
+    match answer {
+        Ok(body) => {
+            stream.say(&Verdict::allowed(WORK_ROUTE)).await?;
+            stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n", body.len()).as_bytes()).await?;
+            stream.write_all(&body).await?;
+            Ok(())
+        }
+        Err(err) => {
+            stream.say(&Verdict::refused(WORK_ROUTE)).await?;
+            stream
+                .write_all(
+                    b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await?;
+            Err(err.context("the work route refused a call"))
+        }
+    }
+}
+
+/// The agent a work route's call asks about: the one `grant` names, by the
+/// ID `key_of` finds for its name, which must be `identity`, the agent the
+/// proxy proved. A grant of another route, or a call proved as another
+/// agent, is refused.
+fn worker_of<'a>(
+    grant: &Grant,
+    identity: &'a str,
+    key_of: impl FnOnce(&str) -> anyhow::Result<String>,
+) -> anyhow::Result<&'a str> {
+    ensure!(grant.action == WORK_ROUTE, "wrong work grant");
+    ensure!(key_of(&grant.agent)? == identity, "caller is another agent");
+    Ok(identity)
+}
+
 /// Owner CLI, agent commands and proved routes all reach the same provider and approval check.
-/// A route's call is the calling sandbox's, `sandbox`: its namespace asks
-/// and pauses as that sandbox.
+/// A route's call is `calling`'s: its namespace asks and pauses as that
+/// sandbox, and checks what the agent may reach again after a question.
 pub(crate) async fn execute(
     agent: &Settings,
     path: &str,
     input: Value,
-    sandbox: &str,
+    calling: Option<&Calling>,
 ) -> anyhow::Result<Value> {
-    execute_with(
-        agent,
-        path,
-        input,
-        json!({}),
-        Caller::Program,
-        Some(sandbox),
-    )
-    .await
+    execute_with(agent, path, input, json!({}), Caller::Program, calling).await
 }
 
 /// [`execute`], with `meta` laid under the call's own `_meta`: what only
@@ -267,18 +492,18 @@ pub(crate) async fn execute(
 /// `caller`. Only [`Caller::Owner`], the owner's own command line, skips
 /// a provider's argument asks (a recurring schedule's): a route is
 /// reached from inside the sandbox, by a harness or what runs in it, and
-/// names that sandbox, `sandbox`, which the owner's command line doesn't.
+/// says whose it is, `calling`, which the owner's command line doesn't.
 pub(crate) async fn execute_with(
     agent: &Settings,
     path: &str,
     input: Value,
     meta: Value,
     caller: Caller,
-    sandbox: Option<&str>,
+    calling: Option<&Calling>,
 ) -> anyhow::Result<Value> {
     let context = match path {
         "agent show" => Some("show"),
-        "memory show" => Some("memory_show"),
+        "notepad show" => Some("notepad_show"),
         "tool list" => Some("tool_list"),
         _ => None,
     };
@@ -288,6 +513,7 @@ pub(crate) async fn execute_with(
     let (namespace, name) = path.split_once(' ').within("action needs a namespace")?;
     let mut input = input;
     let mut meta = meta;
+    number_given(namespace, path, &mut input, &mut meta)?;
     // Every provider-specific result is projected into the namespace's declared type.
     match path {
         "web fetch" => {
@@ -320,13 +546,20 @@ pub(crate) async fn execute_with(
         _ => {}
     }
     thread_given(namespace, path, &mut input, &mut meta)?;
+    // The owner's comes from this command line, never from what a call
+    // says of itself.
+    if caller == Caller::Owner && delegates(path, &input) {
+        let approvals = link_files::layout::Hidden::Approvals.try_path()?;
+        let tools = owner_tools(agent, &input)?;
+        owner_delegation(&approvals, &agent.key(), tools, &mut meta)?;
+    }
     let answer = invoke_by(
         &crate::namespaces::file(agent, namespace),
         name,
         input,
         meta,
         caller,
-        sandbox,
+        calling,
     )
     .await?;
     let structured = answer
@@ -347,42 +580,147 @@ pub(crate) async fn execute_with(
         _ => answer,
     })
 }
+
+/// Whether an owner's command hands work to another: a task, or a message
+/// to a teammate. A message to the owner hands over none, so it keeps the
+/// chat it names, where the owner reads it.
+fn delegates(path: &str, input: &Value) -> bool {
+    match path {
+        "task agent" => true,
+        "agent send" => input["to"] != "owner",
+        _ => false,
+    }
+}
+
+/// Has the owner's own call to start work say what its harness would: the
+/// newest number agent `agent` has, the owner's standing, a name of its
+/// own and the only `tools` the work may use, when it says fewer.
+fn owner_delegation(
+    approvals: &Path,
+    agent: &str,
+    tools: Option<Vec<String>>,
+    meta: &mut Value,
+) -> anyhow::Result<()> {
+    use link_connection_contract::access::{
+        CALL_META, NUMBER_META, OWNER_CALL, OWNERS_META, STANDING_META, Standing, THREAD_META,
+    };
+    ensure!(
+        meta[THREAD_META].as_str().is_some_and(|at| !at.is_empty()),
+        "your own delegation needs the conversation it answers"
+    );
+    let number = link_interactions::stops::Stops::of(approvals, agent)?
+        .make()?
+        .number;
+    meta[NUMBER_META] = json!(number);
+    meta[STANDING_META] = json!(Standing::Owner);
+    meta[OWNERS_META] = json!(true);
+    meta[CALL_META] = json!(format!("{OWNER_CALL}{}", link_files::random_token()?));
+    if let Some(tools) = tools {
+        meta["link.local/tools"] = json!(tools);
+    }
+    Ok(())
+}
+
+/// An independent owner command has the agent's declared scope. An
+/// explicit list narrows it; it does not claim an unavailable active
+/// chat's private per-call tool list.
+fn owner_tools(agent: &Settings, input: &Value) -> anyhow::Result<Option<Vec<String>>> {
+    let Some(requested) = input.get("tools") else {
+        return Ok(None);
+    };
+    let requested: Vec<String> = serde_json::from_value(requested.clone())?;
+    let declared: forms::Tools =
+        serde_json::from_value(crate::context_mcp::context(agent, "tool_list", json!({}))?)?;
+    for tool in &requested {
+        ensure!(
+            !tool.is_empty()
+                && tool.len() <= 128
+                && tool
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte)),
+            "invalid owner tool name"
+        );
+        let available = match tool.split_once("__") {
+            Some((name, action)) => declared.namespaces.iter().any(|namespace| {
+                namespace.name == name
+                    && (namespace.actions.is_empty()
+                        || namespace
+                            .actions
+                            .iter()
+                            .any(|candidate| candidate == action))
+            }),
+            None => {
+                tool == link_agent::constants::MCP_CALL
+                    && declared.namespaces.iter().any(|namespace| {
+                        namespace
+                            .actions
+                            .iter()
+                            .any(|action| action == link_agent::constants::MCP_CALL)
+                    })
+            }
+        };
+        ensure!(
+            available,
+            "owner delegation tool is outside the agent's declared scope"
+        );
+        if let Some((name, action)) = tool.split_once("__") {
+            let file = crate::namespaces::file(agent, name);
+            match std::fs::read(file) {
+                Ok(bytes) => {
+                    let namespace: link_sandbox_client::namespace::Namespace =
+                        link_files::saved::parse_json(&bytes)?;
+                    ensure!(
+                        namespace
+                            .actions
+                            .get(action)
+                            .is_some_and(|action| !action.unlisted),
+                        "owner delegation cannot expose a harness-only action"
+                    );
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    return Err(err).context("reading the owner delegation's declared tool scope");
+                }
+            }
+        }
+    }
+    Ok(Some(requested))
+}
+/// Calls `action` of the namespace `file` for one of the agent's own tools,
+/// passing on a call of that tool, `meta` as the sandbox's bridge held it to
+/// its turn.
 pub(crate) async fn invoke(
     file: &Path,
     action: &str,
     input: Value,
     meta: Value,
 ) -> anyhow::Result<Value> {
-    invoke_by(file, action, input, meta, Caller::Program, None).await
+    invoke_by(file, action, input, meta, Caller::Agent, None).await
 }
-
-/// The variable naming the sandbox a namespace serves, the sandbox
-/// module's: a namespace called by a model serves only a sandbox it names.
-const SANDBOX_CALLER: &str = "LNK_SANDBOX_CALLER";
 
 /// [`invoke`], for `caller`: the owner's own calls are said to the
 /// namespace on its command line (`--by owner`), which nothing in a
-/// sandbox can give it. Another's call names the sandbox it comes from,
-/// `sandbox`, in the namespace's environment ([`SANDBOX_CALLER`]), as the
-/// sandbox's bridge does for its own sessions; with none, the namespace
-/// has this program's.
+/// sandbox can give it. Another's says whose it is, `calling`, in the
+/// namespace's environment ([`serving`]), as the sandbox's bridge
+/// does for its own sessions; with none, the namespace has this program's.
 async fn invoke_by(
     file: &Path,
     action: &str,
     input: Value,
     meta: Value,
     caller: Caller,
-    sandbox: Option<&str>,
+    calling: Option<&Calling>,
 ) -> anyhow::Result<Value> {
     let program =
         link_core::find_module("sandbox").within("the sandbox module is not installed")?;
-    let mut child =
-        tokio::process::Command::from(namespace_command(&program, file, caller, sandbox))
-            .kill_on_drop(true)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
+    let child = tokio::process::Command::from(serving::command(&program, file, caller, calling))
+        .kill_on_drop(true)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut serving = Serving::of(child);
+    let child = serving.child()?;
     // What it says when it fails, read beside its answer so neither
     // stream fills while the other is read.
     let mut stderr = child.stderr.take().within("namespace errors")?;
@@ -393,7 +731,10 @@ async fn invoke_by(
             .read_to_end(&mut bytes)
             .await;
         // The rest is drained unread, so the namespace never blocks on it.
-        let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
+        link_format::Reported::reported(
+            tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await,
+            "drain the action's remaining errors",
+        );
         bytes
     });
     let mut stdin = child.stdin.take().within("namespace input")?;
@@ -419,7 +760,9 @@ async fn invoke_by(
         bytes.len() <= TOOL_MESSAGE_MAX,
         "namespace answer too large"
     );
-    if !child.wait().await?.success() {
+    let ended = child.wait().await?;
+    serving.ended();
+    if !ended.success() {
         let said = said.await.unwrap_or_default();
         anyhow::bail!("{}", failed(&String::from_utf8_lossy(&said)));
     }
@@ -430,26 +773,6 @@ async fn invoke_by(
         }
     }
     anyhow::bail!("namespace returned no action answer")
-}
-
-/// The sandbox module `program` serving the namespace `file` for one
-/// call by `caller`, from `sandbox` when a sandbox makes it.
-fn namespace_command(
-    program: &Path,
-    file: &Path,
-    caller: Caller,
-    sandbox: Option<&str>,
-) -> std::process::Command {
-    let by = match caller {
-        Caller::Owner => "owner",
-        Caller::Agent | Caller::Program | Caller::Trigger => "model",
-    };
-    let mut command = link_secretive::process::command(program);
-    if let Some(sandbox) = sandbox {
-        command.env(SANDBOX_CALLER, sandbox);
-    }
-    command.arg("mcp-namespace").arg(file).args(["--by", by]);
-    command
 }
 
 /// Why a namespace that ended unsuccessfully failed: the first line of
@@ -517,6 +840,29 @@ fn answer(message: &Value) -> anyhow::Result<Value> {
     Ok(result.clone())
 }
 
+/// The `number` of the owner's message a chat's command is, as its harness
+/// says it: taken out of the arguments and given as the call's, which their
+/// stops are asked by. It lets no call name another conversation: the
+/// sandbox's bridge holds each to the one being answered.
+fn number_given(
+    namespace: &str,
+    path: &str,
+    input: &mut Value,
+    meta: &mut Value,
+) -> anyhow::Result<()> {
+    use link_connection_contract::access::{NUMBER_META, OWNERS_META};
+    if (matches!(namespace, "task" | "cron") || path == "agent send")
+        && let Some(number) = input
+            .as_object_mut()
+            .and_then(|input| input.remove("number"))
+    {
+        ensure!(number.is_u64(), "number must be a whole number");
+        meta[NUMBER_META] = number;
+        meta[OWNERS_META] = json!(true);
+    }
+    Ok(())
+}
+
 /// A conversation-scoped namespace's `thread`, as a terminal action
 /// names it in its request: taken out of the arguments and given as the
 /// call's conversation. Task, cron and the browser, whose page is each
@@ -540,135 +886,69 @@ fn thread_given(
 }
 
 #[cfg(test)]
-mod thread_tests {
-    use super::*;
-
-    #[test]
-    fn the_action_bridge_starts_as_lnk_agent_reads_it() {
-        use clap::Parser;
-        let at = Path::new("/run/qa");
-        let bridge = actions(Bridge::at(
-            at,
-            at,
-            Path::new("lnk-agent"),
-            "agent",
-            None,
-            at,
-        ));
-        let parsed = link_agent::cli::Cli::try_parse_from(&bridge.start)
-            .unwrap_or_else(|err| panic!("{:?}: {err}", bridge.start));
-        let link_agent::cli::Command::AgentActionBridge(given) = parsed.command else {
-            panic!("{:?} isn't the action bridge", bridge.start);
-        };
-        assert_eq!(Path::new(&given.socket), bridge.socket);
-        assert!(bridge.socket.ends_with("agent-actions.sock"));
-    }
-
-    #[test]
-    fn a_terminal_actions_thread_is_its_conversation() {
-        for path in ["browser open", "task list", "cron delete"] {
-            let namespace = path.split_once(' ').unwrap().0;
-            let mut input = json!({"url": "https://example.com", "thread": "link:main"});
-            let mut meta = json!({});
-            thread_given(namespace, path, &mut input, &mut meta).unwrap();
-            assert_eq!(meta["link.local/thread"], "link:main", "{path}");
-            assert!(input.get("thread").is_none(), "{path}");
-        }
-        let mut input = json!({"query": "x", "thread": "link:main"});
-        let mut meta = json!({});
-        thread_given("web", "web search", &mut input, &mut meta).unwrap();
-        assert!(meta.get("link.local/thread").is_none() && input.get("thread").is_some());
-        let mut bad = json!({"thread": 7});
-        assert!(thread_given("browser", "browser read", &mut bad, &mut json!({})).is_err());
-    }
-
-    /// A route's call names its sandbox to the namespace, which serves a
-    /// model's call only for a sandbox it's told; the owner's names none.
-    #[test]
-    fn a_routes_namespace_is_told_its_calling_sandbox() {
-        let told = |caller, sandbox| {
-            let command = namespace_command(
-                Path::new("lnk-sandbox"),
-                Path::new("namespace-task.json"),
-                caller,
-                sandbox,
-            );
-            let args: Vec<String> = command
-                .get_args()
-                .map(|arg| arg.to_string_lossy().into_owned())
-                .collect();
-            let named = command
-                .get_envs()
-                .find(|(name, _)| *name == SANDBOX_CALLER)
-                .and_then(|(_, value)| value.map(|v| v.to_string_lossy().into_owned()));
-            (args, named)
-        };
-        let (args, named) = told(Caller::Program, Some("main-link"));
-        assert_eq!(
-            args,
-            ["mcp-namespace", "namespace-task.json", "--by", "model"]
-        );
-        assert_eq!(named.as_deref(), Some("main-link"));
-        let (args, named) = told(Caller::Owner, None);
-        assert_eq!(
-            args,
-            ["mcp-namespace", "namespace-task.json", "--by", "owner"]
-        );
-        assert_eq!(named, None);
-    }
-
-    #[test]
-    fn a_failed_namespace_says_its_own_headline() {
-        let said = "\u{2717} a namespace serves a sandbox only as its bridge starts it.\n  Next\n";
-        assert_eq!(
-            failed(said),
-            "namespace failed: a namespace serves a sandbox only as its bridge starts it"
-        );
-        assert_eq!(failed("\n \n"), "namespace failed");
-    }
-
-    #[test]
-    fn a_refusal_keeps_the_reason_the_namespace_gave() {
-        let cap = "Not sent: 9 messages in a chain, past the cap of 8";
-        let provider = answer(&json!({"id": 1, "result": {
-            "content": [{"type": "text", "text": cap}], "isError": true}}))
-        .unwrap_err();
-        let refused = provider.downcast_ref::<Refused>().expect("a refusal");
-        assert_eq!((refused.by, refused.reason.as_str()), ("provider", cap));
-        assert_eq!(
-            provider.to_string(),
-            format!("provider refused action: {cap}")
-        );
-        let namespace = answer(&json!({"id": 1, "error": {"code": -32602,
-            "message": "you may read only"}}))
-        .unwrap_err();
-        assert_eq!(
-            namespace.to_string(),
-            "namespace refused action: you may read only"
-        );
-        let bare = answer(&json!({"id": 1, "error": {"code": -32602}})).unwrap_err();
-        assert_eq!(bare.to_string(), "namespace refused action");
-        let ok = json!({"structuredContent": {"sent": []}});
-        assert_eq!(answer(&json!({"id": 1, "result": ok})).unwrap(), ok);
-    }
-}
+mod thread_tests;
 
 #[cfg(test)]
 mod tests {
-    /// `lnk agent model list` on an agent with no model yet, or on the
-    /// machine's network, says why in Link's words, never "action is
-    /// outside the grant", and names what fixes it.
+    /// `lnk agent model list` on an agent with no model yet says why in
+    /// Link's words, never "action is outside the grant", and names what
+    /// fixes it.
     #[test]
     fn model_commands_say_why_they_cant_reach_its_models() {
         let said = |report: link_format::Report| serde_json::to_string(&report).unwrap();
-        assert!(super::unreachable("cdo", true, true).is_none());
-        let none = said(super::unreachable("cdo", false, true).unwrap());
+        assert!(super::unreachable("cdo", true).is_none());
+        let none = said(super::unreachable("cdo", false).unwrap());
         assert!(none.contains("no model yet"), "{none}");
         assert!(none.contains(r#""model","set""#), "{none}");
-        let host = said(super::unreachable("cdo", true, false).unwrap());
-        assert!(host.contains("network"), "{host}");
-        for report in [none, host] {
-            assert!(!report.contains("outside the grant"), "{report}");
-        }
+        assert!(!none.contains("outside the grant"), "{none}");
+    }
+
+    /// An agent whose harness holds its key has no model route: its
+    /// commands say why, and the one that gives it one, never a bare 403.
+    #[test]
+    fn model_commands_say_when_the_harness_holds_the_key() {
+        let mut agent = link_agent::settings::Settings::new("cdo");
+        agent.model = Some(link_harness_contract::harness::Model {
+            provider: "anthropic".into(),
+            ..Default::default()
+        });
+        agent.wire_keys = Some(true);
+        assert!(super::models_unreachable(&agent).is_none());
+        agent.wire_keys = Some(false);
+        let report = super::models_unreachable(&agent).unwrap();
+        let said = serde_json::to_string(&report).unwrap();
+        assert!(!report.is_bug(), "{said}");
+        assert!(said.contains("holds its anthropic key itself"), "{said}");
+        assert!(said.contains(r#""agent","secret","wire""#), "{said}");
+        // A model on this machine has no key to hold.
+        agent.model.as_mut().unwrap().provider = "local".into();
+        assert!(super::models_unreachable(&agent).is_none());
+    }
+
+    /// A model command of a stopped agent says it isn't running and how to
+    /// start it, never a refused connection to report as Link's fault.
+    #[tokio::test]
+    async fn a_model_command_of_a_stopped_agent_says_to_start_it() {
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let nobody = taken.local_addr().unwrap();
+        drop(taken);
+        let endpoints = link_sandbox_client::namespace::Endpoints {
+            urls: [("model".to_string(), format!("http://{nobody}/model"))].into(),
+            actions: vec!["model usage".to_string()],
+        };
+        let refused = link_agent_contract::namespace::client::call(
+            &endpoints,
+            "model usage",
+            serde_json::json!({}),
+        )
+        .await
+        .unwrap_err();
+        let report = super::unanswered(refused, "cdo");
+        let said = serde_json::to_string(&report).unwrap();
+        assert!(!report.is_bug(), "{said}");
+        assert!(said.contains("isn't running"), "{said}");
+        assert!(said.contains(r#""agent","start""#), "{said}");
+        let other = super::unanswered(anyhow::anyhow!("its record is torn"), "cdo");
+        assert!(other.is_bug());
     }
 }

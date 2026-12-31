@@ -6,7 +6,9 @@
 Link Harness speaks [ACP](https://agentclientprotocol.com), so an ACP client can open a session on one of its conversations, prompt
 it, and receive the answer as it's written, with the tool calls beside
 it. ACP is the only way in, so Local Link's connections, `lnk agent chat send`,
-and the messages from schedules and subagents all use it.
+and the messages from schedules and subagents all use it. An app that
+starts its agent as a program reaches it through
+[`lnk agent acp`](../../../../../../../../agent/docs/agents/apps/README.md).
 
 ## Connect to the Harness
 
@@ -54,15 +56,16 @@ the model's, and never replayed.
 ### Commands in a Session
 
 Once a session is open, the harness lists the commands that are on, in
-an `available_commands_update`. A command is still the text of a prompt, such as [`/chat:create`](../../../../../../../../agent/docs/agents/chat/README.md#manage-history), as it is on every connection, and [Commands](../../commands/README.md) explains each.
+an `available_commands_update`. A command is still the text of a prompt, such as [`/chat:reset`](../../../../../../../../agent/docs/agents/chat/README.md#manage-history), as it is on every connection, and [Commands](../../commands/README.md) explains each.
 
 ## Send a Prompt
 
 A prompt's text blocks are its message. An image block, or an embedded
 resource with its contents in base64 (`blob`) or as `text`, is an image
 or a document of the message, taken as the agent's specification says
-(`[connections] images` and `documents`). A link to a resource, or audio,
-is refused, never dropped.
+(`[connections] images` and `documents`), and an audio block is a voice
+note. A link to a resource, which ACP has every agent take, is a line of
+the message's text naming the link as Markdown, `[notes.md](file:///a/notes.md)`.
 
 ### While a Turn Runs
 
@@ -146,7 +149,8 @@ than it had. A later list narrows the conversation's tools.
 Link Harness answers the agent state of [ASP](../../../../../../../portability/agent-state-protocol/docs/agents/harnesses/more/agent-state-protocol.md)
 for its conversations, and advertises them under `initialize`'s
 `_meta.asp.agentState`. `_asp/state/export` gives each conversation as
-`session/load` replays it; `_asp/state/import` writes each one that
+`session/load` replays it, once the turns running have ended, and is
+refused after two minutes of them; `_asp/state/import` writes each one that
 came in under its thread's name, so `session/list` lists it and it
 goes on. Who the agent is, its skills and its memory are its specification's
 and Link's memory's, which Local Link carries itself, and an import says so of
@@ -161,10 +165,12 @@ Each exported session also carries the local exporter's versioned `evidence` man
 A conversation that went on in another harness comes back to a thread
 that holds its start. The import adds only the turns after what the
 thread holds, when the owner's turns that came in open with the
-thread's, each holding its words. Otherwise the conversation parted,
+thread's, each holding its words, and the answer to its last message
+where the thread has none. Otherwise the conversation parted,
 and goes on a thread beside it named for the harness it came from,
-such as `link:main~hermes`, which [`lnk agent chat list`](../../../../../../../../agent/docs/agents/harnesses/use/README.md#conversations-that-diverged) shows. One that
-names no harness goes on a new thread of its own.
+such as `chat:k7m2p9q4r8s3~hermes`, which [`lnk agent chat show`](../../../../../../../../agent/docs/agents/chat/README.md#manage-history) reads. One that
+names no harness goes on a new thread of its own, under
+that thread's name.
 
 ### Imported conversations
 
@@ -191,7 +197,9 @@ has a prompt's message, before the answer. A webhook's sender is told then.
 `_link/recover` is a request for the answers of turns finished after a
 crash, or whose caller went before the answer. `{"two_phase": true}` gives
 each with its `id`, kept until `{"done": ["<id>"]}` says it was sent. Local
-Link's bridge asks as it starts and every half minute.
+Link's bridge asks as it starts and every half minute. `running` in the
+answer names the conversations a turn runs in, which a chat that joined
+one waits by.
 
 ## Ask a Question from a Shell
 

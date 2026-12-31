@@ -141,8 +141,10 @@ impl Sampler {
 impl Drop for Sampler {
     fn drop(&mut self) {
         drop(self.stop.take());
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+        if let Some(thread) = self.thread.take()
+            && thread.join().is_err()
+        {
+            link_format::aside_failed("wait for a thread in drop", &"it panicked");
         }
     }
 }

@@ -21,8 +21,10 @@ use link_format::{
     Value, Verbatim, Version, WithinExt, cmd, phrase, prose, sentence,
 };
 
+mod changing;
 mod environment;
 mod issue;
+mod label;
 mod locations;
 mod output;
 mod outside;
@@ -30,8 +32,10 @@ mod source;
 mod staging;
 mod uninstall;
 
+mod profile;
 mod registry;
 mod root_programs;
+mod screen;
 use registry::{COMMANDS, GROUPS, MODULES, USES};
 mod account_setup;
 mod installing;
@@ -65,6 +69,21 @@ fn main() -> std::process::ExitCode {
     if let Some(link_spec::entry::Discovery::Upgrade(stage)) = link_spec::entry::discovery() {
         link_core::saved::answer(stage);
     }
+    // Every module asks this as it first reads a name, at each tool call
+    // among others: answered with no settings read and no command line
+    // made. A refusal is reported below, as any command's is.
+    if link_spec::entry::asks(link_cli::HISTORY_FLAG)
+        && let Ok(history) = history_answer()
+    {
+        let mut out = link_format::streams::protocol();
+        return match std::io::Write::write_all(&mut out, history.as_bytes()) {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(why) => {
+                link_format::aside_failed("write the release's history", &why);
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     // Helpers (`tar`, `id`, `systemctl`) are found on the PATH, where an
     // empty entry is the current folder. lnk and every module it runs go
     // without those entries.
@@ -73,6 +92,15 @@ fn main() -> std::process::ExitCode {
         unsafe { std::env::set_var("PATH", link_files::absolute_path(&path)) };
     }
     link_settings::output::run(try_main)
+}
+
+/// The release's history as `--link-history` answers it, a line of JSON,
+/// in the protocol version its asker states.
+fn history_answer() -> anyhow::Result<String> {
+    let asked = link_spec::history::asked().within("answering the history")?;
+    let history = serde_json::to_string(&link_cli::history::release().stating(asked))
+        .within("writing the release's history")?;
+    Ok(format!("{history}\n"))
 }
 
 /// A module, as a value.
@@ -149,10 +177,12 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
         // A module running lnk: its notes are a person's, never in a
         // module's run.
         || std::env::var_os(link_core::LNK_EXE).is_some();
-    if !internal {
-        link_core::update::notice(json);
-    }
     let is_version = flags.version || matches!(command, cli::Command::CoreVersion(_));
+    // What this machine saw of releases is the installed lnk's: one run
+    // where it was built neither reads nor writes it.
+    if !internal && !link_cli::place::in_build_folder() {
+        link_core::update::notice(json, !is_version);
+    }
     // Two lnks on one PATH run different builds by turns, unnoticed: say
     // so, to a person (not to a module running `lnk`, which has LNK_EXE).
     if !is_version
@@ -173,15 +203,7 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
         );
     }
     if flags.link_history {
-        let asked = link_spec::history::asked().within("answering the history")?;
-        out.data(
-            format!(
-                "{}\n",
-                serde_json::to_string(&link_cli::history::release().stating(asked))
-                    .within("writing the release's history")?
-            )
-            .as_bytes(),
-        );
+        out.data(history_answer()?.as_bytes());
         return Ok(Done::shown());
     }
     if flags.link_registry {
@@ -208,14 +230,27 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
         let mut text = format!("lnk {}\n", env!("CARGO_PKG_VERSION"));
         if let Some(trusts) = link_core::BUILD.trusts() {
             text += &format!("  {trusts}\n");
+        } else {
+            text += "  a source build\n";
+            if let Some(commit) = link_core::source::this() {
+                text += &format!("  commit {commit}\n");
+            }
         }
-        if let Ok(exe) = this_lnk() {
-            text += &format!("  {} ({})\n", exe.display(), installed_how(&exe));
-            for other in other_lnks(&exe) {
+        match this_lnk() {
+            Ok(exe) => {
+                text += &format!("  {} ({})\n", exe.display(), installed_how(&exe));
+                for other in other_lnks(&exe) {
+                    text += &format!(
+                        "  also on your PATH: {} ({})\n",
+                        other.display(),
+                        installed_how(&other)
+                    );
+                }
+            }
+            Err(why) => {
                 text += &format!(
-                    "  also on your PATH: {} ({})\n",
-                    other.display(),
-                    installed_how(&other)
+                    "  where it runs from couldn't be found: {}\n",
+                    link_format::clean(&format!("{why:#}"))
                 );
             }
         }
@@ -256,7 +291,7 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
                 );
             }
             if running::reads_control(group) {
-                locations::check(out)?;
+                locations::check(out, false)?;
             }
             return run_module(out, group, rest);
         }
@@ -271,7 +306,19 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
                     | cli::Command::ModuleShow(_)
                     | cli::Command::CoreUpgrade(_)
             ) {
-                locations::check(out)?;
+                locations::check(out, matches!(command, cli::Command::CoreUpgrade(_)))?;
+            }
+            // One that stops the agent whose own tool gave it goes on past
+            // that.
+            let stops_agents = match &command {
+                cli::Command::ModuleAdd(asked) => !asked.dry,
+                cli::Command::CoreUpgrade(asked) => !asked.check,
+                cli::Command::CoreUninstall(asked) => !asked.parts,
+                cli::Command::ModuleRemove(_) => true,
+                _ => false,
+            };
+            if stops_agents && let Some(code) = link_service::apart::again()? {
+                return Ok(Done::passed(code));
             }
             return core(out, command);
         }
@@ -337,7 +384,7 @@ fn core(out: &mut Out, command: cli::Command) -> Result<Done, Report> {
             source::install(out, &source::with_checkout(asked))
         }
         cli::Command::CoreUp(asked) => {
-            locations::check(out)?;
+            locations::check(out, false)?;
             wait(up(out, &asked.uses))
         }
         cli::Command::ModuleList(_) => module_list(out),
@@ -362,6 +409,9 @@ fn core(out: &mut Out, command: cli::Command) -> Result<Done, Report> {
         cli::Command::LocationList(_) => locations::list(out),
         cli::Command::LocationSet(asked) => locations::set(out, &asked.location, &asked.path),
         cli::Command::LocationCreate(_) => locations::create(),
+        cli::Command::LabelList(_) => label::list(out),
+        cli::Command::LabelGet(asked) => label::get(out, asked.label),
+        cli::Command::LabelSet(asked) => label::set(asked.label, &asked.words),
         cli::Command::OutputList(_) => output::list(out),
         cli::Command::OutputGet(asked) => output::get(out, asked.setting),
         cli::Command::OutputSet(asked) => output::set(out, asked.setting, &asked.value),
@@ -378,7 +428,11 @@ fn core(out: &mut Out, command: cli::Command) -> Result<Done, Report> {
                 })?),
                 None => None,
             };
-            wait(upgrade(out, version, asked.yes))
+            // Asked for within a run of Link's, whose agent it may stop.
+            match link_service::apart::Apart::here()?.is_this() {
+                true => wait(upgrading::within::upgrade_here(out, version, asked.yes)),
+                false => wait(upgrade(out, version, asked.yes)),
+            }
         }
         cli::Command::CoreUninstall(asked) if asked.parts => {
             out.reply(&uninstall::parts()?);
@@ -411,6 +465,9 @@ fn wants_json(command: &cli::Command) -> bool {
         C::ModuleRemove(a) => a.json,
         C::ModuleSetup(a) => a.json,
         C::ModuleShow(a) => a.json,
+        C::LabelGet(a) => a.json,
+        C::LabelList(a) => a.json,
+        C::LabelSet(a) => a.json,
         C::OutputGet(a) => a.json,
         C::OutputList(a) => a.json,
         C::OutputSet(a) => a.json,
@@ -443,20 +500,17 @@ const CORE: &[&str] = &[
 /// Each group's commands are its own help (`lnk help <group>`), and the
 /// modules are `lnk module list`.
 fn help(out: &mut Out) -> Done {
-    let help = cli::HELP;
+    let screen = screen::screen();
     out.block(
         Verbatim::new()
             .line(format!(
-                "lnk {}: {}",
+                "Local Link {}: {}",
                 env!("CARGO_PKG_VERSION"),
-                help.about("lnk")
+                screen.about
             ))
             // `--version` is said here, not in a row of its own, so the
             // screen stays one with every group.
-            .line(
-                "Usage: lnk <GROUP> <COMMAND>; lnk help <group> [<command>] for its help, \
-                 lnk --version for where it's installed",
-            ),
+            .line("Usage: lnk <group> <command>, or lnk help <group> for a group's commands"),
     );
     let mut groups = Table::new(["Command", "About"], sentence!("No groups are known."));
     // Link's own groups, which it runs and a person never types, are not offered.
@@ -464,14 +518,17 @@ fn help(out: &mut Out) -> Done {
         .iter()
         .filter(|(group, owner)| !registry::REGISTRY[*owner].commands[*group].hidden)
     {
-        let about = registry::REGISTRY[*owner].commands[*group]
-            .help
-            .split("\n\n")
-            .next()
-            .unwrap_or_default()
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
+        let its_own = || {
+            registry::REGISTRY[*owner].commands[*group]
+                .help
+                .split("\n\n")
+                .next()
+                .unwrap_or_default()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let about = screen.groups.get(*group).cloned().unwrap_or_else(its_own);
         let alias = registry::REGISTRY[*owner].commands[*group].alias.as_deref();
         groups.row([
             Value::from(lnk_command([*group])),
@@ -480,24 +537,18 @@ fn help(out: &mut Out) -> Done {
     }
     out.block(Section::new(phrase!("Groups")).with(groups));
     let mut setting = Table::new(["Command", "About"], sentence!("Nothing is here."));
-    // Each as its declaration says it, a command's description or a
-    // group's resource, as its own help gives it.
     let core = cli::command();
     for c in CORE {
-        let about = core
-            .find_subcommand(c)
-            .and_then(clap::Command::get_about)
-            .map(|about| about.to_string())
-            .unwrap_or_default();
+        let about = &screen.core[*c];
         let alias = core
             .find_subcommand(c)
             .and_then(|group| group.get_visible_aliases().next());
         setting.row([
             Value::from(lnk_command([*c])),
-            Value::from(also(about.trim_end_matches('.'), alias)),
+            Value::from(also(about, alias)),
         ]);
     }
-    out.block(Section::new(phrase!("Setting up lnk")).with(setting));
+    out.block(Section::new(phrase!("Setting up Link")).with(setting));
     Done::shown()
         .next(cmd!("lnk up"), phrase!("set Link up on this computer"))
         .next(
@@ -638,6 +689,12 @@ mod location_tests;
 
 #[cfg(all(test, unix))]
 mod install_script_tests;
+
+#[cfg(all(test, unix))]
+mod installed_tests;
+
+#[cfg(all(test, unix))]
+mod upgrade_tests;
 
 #[cfg(test)]
 link_test_kit::program!(unit);

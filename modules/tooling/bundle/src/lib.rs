@@ -2,6 +2,7 @@
 //! targets into one signed folder in the published release layout, which
 //! `install.sh`, `lnk upgrade` and `lnk box create` already read.
 
+mod archives;
 pub mod cli;
 pub mod compile;
 pub mod constants;

@@ -8,8 +8,7 @@ pub(super) struct Attempt<'a> {
     pub first: &'a Model,
     pub second: Option<&'a crate::fallback::Second>,
     pub prompt: &'a model::Prompt<'a>,
-    pub sources: &'a [Contribution],
-    pub work: Option<link_interactions::WorkRef>,
+    pub shown: &'a model::fitting::Shown<'a>,
     pub phase: Phase,
     pub pieces: &'a mpsc::Sender<String>,
     pub separate: bool,
@@ -22,9 +21,9 @@ impl Harness {
         attempt: Attempt<'_>,
         using: &mut Option<crate::fallback::Why>,
         events: &mut Vec<Event>,
-    ) -> anyhow::Result<Event> {
+    ) -> anyhow::Result<(Event, Vec<model::fitting::Left>)> {
         let events = std::sync::Mutex::new(events);
-        let observer = |model: &Model, prompt: &model::Prompt<'_>| {
+        let observer = |model: &Model, prompt: &model::Prompt<'_>, sources: &[Contribution]| {
             let mut held = events
                 .lock()
                 .map_err(|_| anyhow::anyhow!("model request recorder lock poisoned"))?;
@@ -32,7 +31,7 @@ impl Harness {
                 .requested
                 .digests()
                 .with(turn.agent, turn.thread, |digests| {
-                    projected(attempt.sources, prompt.messages, digests)
+                    projected(sources, prompt.messages, digests)
                 });
             // What changed since the request before, when this process
             // recorded it: a conversation's evidence then grows with its
@@ -57,7 +56,9 @@ impl Harness {
                 evidence: Some(Evidence::new(Record::ModelRequested { request }).into()),
                 ..Event::default()
             };
-            off_runtime(|| self.append_next(turn.agent, turn.thread, &mut event, &mut held))?;
+            off_runtime(|| {
+                self.append_by(turn.agent, turn.thread, turn.begun, &mut event, &mut held)
+            })?;
             self.requested.recorded(
                 turn.agent,
                 turn.thread,
@@ -69,12 +70,12 @@ impl Harness {
             turn.wrote(&event);
             Ok(event.seq)
         };
-        crate::fallback::answer_observed(
+        crate::fallback::answer(
             &self.client,
             attempt.first,
             attempt.second,
             &self.off,
-            attempt.prompt,
+            (attempt.prompt, attempt.shown),
             using,
             attempt.pieces,
             attempt.separate,
@@ -82,6 +83,16 @@ impl Harness {
             Some(&observer),
         )
         .await
+        // Arguments nested past what a conversation keeps are left out
+        // here, so the call is refused as one without an object is.
+        .map(|(mut answer, left)| {
+            for call in &mut answer.calls {
+                if crate::store::depth::deeper(&call.arguments, crate::tools::deepest()) {
+                    call.arguments = crate::store::depth::LEFT_OUT.into();
+                }
+            }
+            (answer, left)
+        })
         // What the model's provider said when it didn't answer, kept in
         // the agent's log: the chat says only what to do.
         .inspect_err(|err| {
@@ -102,8 +113,7 @@ fn described(
 ) -> ModelRequest {
     ModelRequest {
         phase: attempt.phase,
-        attempt: turn.attempt.into(),
-        work: attempt.work.clone(),
+        attempt: turn.begun.name.clone(),
         model: model.named(),
         provider: model.provider.clone(),
         system: digests.of(prompt.system.as_bytes()),
@@ -115,7 +125,6 @@ fn described(
                 declaration: digests.of(&serde_json::to_vec(tool).expect("tool declaration JSON")),
             })
             .collect(),
-        no_calls: prompt.no_calls,
         projection,
         media_delivery: MediaDelivery::CanonicalOnly,
     }

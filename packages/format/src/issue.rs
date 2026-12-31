@@ -115,6 +115,25 @@ impl Issue {
         }
     }
 
+    /// Says each of this issue's names that `scrub` knows for a module of
+    /// Link's ([`Scrub::publishing`]) by its name. What writes the record
+    /// needs no list of them, so there each stood in as any other does.
+    pub fn publish(&mut self, scrub: &Scrub) {
+        for scoped in &mut self.names {
+            if !scrub.published(&scoped.kind, &scoped.name) {
+                continue;
+            }
+            let trace = self
+                .trace
+                .iter_mut()
+                .flat_map(|step| std::iter::once(&mut step.what).chain(step.program.as_mut()));
+            for text in self.happened.iter_mut().chain(&mut self.tail).chain(trace) {
+                *text = text.replace(&scoped.shown, &scoped.name);
+            }
+            scoped.shown.clone_from(&scoped.name);
+        }
+    }
+
     /// `diagnosis` (its module's `--json`) as `name`'s state, scrubbed
     /// with the names this issue numbered.
     pub fn diagnosed(&mut self, name: &Scoped, mut diagnosis: serde_json::Value, scrub: &Scrub) {
@@ -200,17 +219,21 @@ impl Issue {
         let mut link = FORM.to_string();
         for (id, text) in self.fields() {
             if !text.is_empty() && ids.contains(&id) {
-                link += &format!("&{id}={}", encoded(&text));
+                link += &format!("&{id}={}", encoded(text.as_bytes(), b""));
             }
         }
         link
     }
 }
 
-/// `text` for a link's query: every byte but the unreserved percent-encoded.
-fn encoded(text: &str) -> String {
-    text.bytes()
+/// `bytes` for an address: each percent-encoded but the unreserved and
+/// those of `kept`.
+pub(crate) fn encoded(bytes: &[u8], kept: &[u8]) -> String {
+    bytes
+        .iter()
+        .copied()
         .map(|b| match b {
+            b if kept.contains(&b) => (b as char).to_string(),
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
                 (b as char).to_string()
             }
@@ -278,5 +301,31 @@ mod tests {
         );
         let link = issue.link();
         assert!(link.starts_with(FORM) && link.contains("&os=") && !link.contains(' '));
+    }
+
+    /// A record is written where no list of Link's modules is: whoever
+    /// prints its issue has one, and says what they are by their names.
+    #[test]
+    fn an_issue_printed_says_which_published_module_it_was() {
+        let scrub = || Scrub::new(None, None, None);
+        let report = Report::error(sentence!(
+            "Couldn't start {} on {} or {}.",
+            Name::new("agent", "otter"),
+            Name::new("harness", "link"),
+            Name::new("harness", "scout")
+        ))
+        .tail(Tail::last("the link harness: scout is gone", 5));
+        let typed = Command::typed(["lnk".into(), "--harness".into(), "link".into()]);
+        let mut issue = Issue::of(&report, &typed, &scrub());
+        assert_eq!(issue.tail, ["the <harness 1> harness: <harness 2> is gone"]);
+        let scrub = scrub().publishing(["harness".to_string()]);
+        issue.publish(&scrub);
+        assert_eq!(issue.happened[0], "lnk --harness link failed (exit 1).");
+        assert_eq!(
+            issue.happened[1],
+            "Couldn't start <agent 1> on link or <harness 2>."
+        );
+        assert_eq!(issue.tail, ["the link harness: <harness 2> is gone"]);
+        assert_eq!(issue.names[1].shown, "link");
     }
 }

@@ -20,7 +20,7 @@ fn context(dir: &Path) -> Context {
     .unwrap();
     let route: link_sandbox_route::Route = serde_json::from_value(json!({
         "name":"secret","prefix":"/_link/secret","bridge":{"socket":dir.join("secret.sock"),"start":[]},
-        "given":"named-only-sealed-grant", "env":{"QA_TOKEN":"a-placeholder","LNK_SEALED_QA_TOKEN_URL":"{proxy}/_link/secret/qa-token"}
+        "given":"named-only-sealed-grant", "env":{"TEST_TOKEN":"a-placeholder","LNK_SEALED_TEST_TOKEN_URL":"{proxy}/_link/secret/test-token"}
     })).unwrap();
     Context {
         agent: AGENT.into(),
@@ -61,15 +61,15 @@ fn foreground_commands_get_placeholders_without_the_context_or_binding() {
     run.context = Some(Arc::new(context));
     let result = call(
         &run,
-        json!({"command":"printf '%s\\n' \"$QA_TOKEN\" \"$LNK_SEALED_QA_TOKEN_URL\"; test -z \"$LNK_RUN_CONTEXT\"; test ! -e /proc/self/fd/4"}),
+        json!({"command":"printf '%s\\n' \"$TEST_TOKEN\" \"$LNK_SEALED_TEST_TOKEN_URL\"; test -z \"$LNK_RUN_CONTEXT\"; test ! -e /proc/self/fd/4"}),
     );
     assert_eq!(seen(&result)["exit"], 0, "{result}");
     assert_eq!(
         seen(&result)["stdout"],
-        "a-placeholder\nhttp://127.0.0.1:40781/_link/secret/qa-token\n"
+        "a-placeholder\nhttp://127.0.0.1:40781/_link/secret/test-token\n"
     );
     assert!(!result.to_string().contains(KEY));
-    run.env.push(("QA_TOKEN".into(), "override".into()));
+    run.env.push(("TEST_TOKEN".into(), "override".into()));
     assert_eq!(call(&run, json!({"command":":"}))["isError"], true);
 }
 
@@ -167,7 +167,7 @@ fn background_context_crosses_supervisor_and_gate_without_entering_its_record() 
         per_day: 10,
         hops: 8,
     });
-    let result=link_run_tool::answer(&run,&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"command","arguments":{"command":"printf '%s' \"$QA_TOKEN\"; test -z \"$LNK_RUN_CONTEXT\"; test ! -e /proc/self/fd/4","run_in_background":true},"_meta":{"link.local/thread":"test:owner","link.local/hops":1}}}).to_string()).unwrap();
+    let result=link_run_tool::answer(&run,&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"command","arguments":{"command":"printf '%s' \"$TEST_TOKEN\"; test -z \"$LNK_RUN_CONTEXT\"; test ! -e /proc/self/fd/4","run_in_background":true},"_meta":{"link.local/thread":"test:owner","link.local/hops":1}}}).to_string()).unwrap();
     let id = result["result"]["structuredContent"]["id"]
         .as_str()
         .expect("background start");

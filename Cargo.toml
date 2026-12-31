@@ -57,6 +57,8 @@ members = [
     "modules/agents/tools/memory-tool/contract",
     "modules/agents/tools/memory-tool/document-converter",
     "modules/agents/tools/memory-tool/document-converter/contract",
+    "modules/agents/tools/notepad-tool",
+    "modules/agents/tools/notepad-tool/contract",
     "modules/agents/tools/run-tool",
     "modules/agents/tools/run-tool/contract",
     "modules/agents/tools/scheduler-tool",
@@ -98,7 +100,6 @@ members = [
     "packages/artifact",
     "packages/component",
     "packages/component/build",
-    "packages/controls",
     "packages/digest",
     "packages/fetch",
     "packages/files",
@@ -109,6 +110,7 @@ members = [
     "packages/keychain",
     "packages/machine",
     "packages/markdown",
+    "packages/model-stand-in",
     "packages/policy",
     "packages/principal",
     "packages/runtime",
@@ -201,7 +203,6 @@ link-component-build = { path = "packages/component/build" }
 link-connection-contract = { path = "modules/agents/connections/contract" }
 link-connection-fixture = { path = "tests/fixtures/connection" }
 link-connection-policy = { path = "modules/agents/connections/contract/policy" }
-link-controls = { path = "packages/controls" }
 link-core = { path = "core/framework" }
 link-declarations-fixture = { path = "tests/fixtures/declarations" }
 link-deepseek = { path = "interop/agents/harnesses/deepseek" }
@@ -245,6 +246,9 @@ link-memory-tool-contract = { path = "modules/agents/tools/memory-tool/contract"
 link-mini-harness = { path = "modules/agents/harnesses/mini" }
 link-model = { path = "modules/agents/model" }
 link-model-contract = { path = "modules/agents/model/contract" }
+link-model-stand-in = { path = "packages/model-stand-in" }
+link-notepad-tool = { path = "modules/agents/tools/notepad-tool" }
+link-notepad-tool-contract = { path = "modules/agents/tools/notepad-tool/contract" }
 link-openclaw = { path = "interop/agents/harnesses/openclaw" }
 link-policy = { path = "packages/policy" }
 link-principal = { path = "packages/principal" }
@@ -331,11 +335,42 @@ opt-level = 3
 [profile.dev.package.salsa20]
 opt-level = 3
 
+# Release fixtures pack real programs with the production compression settings.
+# Keep zstd's C code optimized so packing stays within their deadlines.
+[profile.dev.package.zstd-sys]
+opt-level = 3
+
+# The docs and repository checks match every line of the workspace against
+# regular expressions, in each session check. Unoptimized, matching took
+# most of their time; the check for credentials takes 3 s now, not 13.
+[profile.dev.package.regex-automata]
+opt-level = 1
+
+[profile.dev.package.regex-syntax]
+opt-level = 1
+
+[profile.dev.package.aho-corasick]
+opt-level = 1
+
+[profile.dev.package.memchr]
+opt-level = 1
+
+# Three of those checks parse every Rust file with syn, and take half as
+# long with it optimized. Version 2 is only built for macros.
+[profile.dev.package."syn@3"]
+opt-level = 1
+
+[profile.dev.package.proc-macro2]
+opt-level = 1
+
 # What a release ships carries no symbol table: about a quarter of each
 # program's bytes on disk. A panic still says its message and where; a
-# backtrace names no functions.
+# backtrace names no functions. Each crate is one codegen unit, which keeps
+# fewer copies of the same code and tables. A process holds its tables in
+# memory of its own, so every process of an idle agent is smaller.
 [profile.release]
 strip = true
+codegen-units = 1
 
 # The copyright notice each generated file header carries: its holder
 # and years, read by `link-docs-check-code`'s file catalogue.
@@ -348,7 +383,6 @@ years = "2026"
 # listed that is at one version again.
 [workspace.metadata.second-versions]
 base64 = "axum asks for 0.22; hyper-util for 0.23"
-bitflags = "serde_with (ACP's schema) locks 1 for jiff's defmt, a feature Link never builds"
 block-buffer = "axum's WebSockets ask for sha1 0.10, on RustCrypto's 0.10 line"
 cpufeatures = "axum's WebSockets ask for sha1 0.10, on RustCrypto's 0.10 line"
 crypto-common = "axum's WebSockets ask for sha1 0.10, on RustCrypto's 0.10 line"

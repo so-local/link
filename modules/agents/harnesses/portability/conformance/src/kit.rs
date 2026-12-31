@@ -4,6 +4,17 @@
 use super::*;
 use link_format::{Note, aside, sentence};
 
+/// An error for `contract` promising one thing that needs another it
+/// doesn't: a harness that narrows a conversation's tools takes a stranger's
+/// messages, so its calls must say truly whose they are.
+fn kept_together(contract: &Contract) -> anyhow::Result<()> {
+    ensure!(
+        contract.vouches || !contract.tools,
+        "its contract says tools without vouches"
+    );
+    Ok(())
+}
+
 impl Kit {
     pub(super) fn new(check: Check) -> anyhow::Result<Self> {
         static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -22,7 +33,10 @@ impl Kit {
                 let port = listener.local_addr()?.port();
                 // Each answer goes out at once, so no check waits on Nagle.
                 let listener = axum::serve::ListenerExt::tap_io(listener, |tcp| {
-                    let _ = tcp.set_nodelay(true);
+                    link_format::Reported::reported(
+                        tcp.set_nodelay(true),
+                        "set a connection's delay",
+                    );
                 });
                 tokio::spawn(async move { axum::serve(listener, app).await });
                 anyhow::Ok(port)
@@ -57,6 +71,7 @@ impl Kit {
 
     /// The environment `lnk-agent` gives an adapter's programs.
     fn env(&self) -> Vec<(String, String)> {
+        use harness::guarding::{SANDBOXED_BY_ENV, SandboxedBy};
         vec![
             ("PATH".into(), std::env::var("PATH").unwrap_or_default()),
             ("HOME".into(), self.home.display().to_string()),
@@ -65,6 +80,7 @@ impl Kit {
             ("LNK_AGENT".into(), AGENT.into()),
             ("LNK_AGENT_ID".into(), AGENT_ID.into()),
             ("LNK_OWNER".into(), "conformance@box".into()),
+            (SANDBOXED_BY_ENV.into(), SandboxedBy::Link.as_str().into()),
             (harness::PORT_ENV.into(), self.port.to_string()),
             // As Link's sandbox gives a harness each tool it may call.
             (
@@ -87,10 +103,21 @@ impl Kit {
 
     /// `adapter <command>`, with `input` on stdin: what it printed, or
     /// an error saying how it failed.
-    #[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
     pub(super) fn run(&self, command: &str, input: Option<&str>) -> anyhow::Result<String> {
+        self.run_with(command, &[], input)
+    }
+
+    /// [`Kit::run`], with the paths `args` after the command.
+    #[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
+    pub(super) fn run_with(
+        &self,
+        command: &str,
+        args: &[&Path],
+        input: Option<&str>,
+    ) -> anyhow::Result<String> {
         let mut child = Command::new(&self.adapter)
             .arg(command)
+            .args(args)
             .env_clear()
             .envs(self.env())
             .envs(match command {
@@ -136,6 +163,7 @@ impl Kit {
             contract.version,
             harness::PROTOCOL.current
         );
+        kept_together(&contract)?;
         Ok(contract)
     }
 
@@ -206,6 +234,43 @@ impl Kit {
     pub(super) fn configure(&self) -> anyhow::Result<()> {
         self.run("configure", Some(&self.settings(true)))?;
         Ok(())
+    }
+
+    /// As its agent leaves Link's sandbox, what nobody declared is gone from
+    /// its home, wherever it was and whatever it is, and its data isn't.
+    /// Then what its adapter installs and writes comes back by itself.
+    pub(super) fn leaves_with_its_data(&self, contract: &Contract) -> anyhow::Result<()> {
+        let declared = &contract.set_aside;
+        let mut planted = vec![self.home.join(".bash_profile")];
+        let mut made: Vec<PathBuf> = Vec::new();
+        for path in &declared.data {
+            let name = path.strip_prefix("~/").context("data outside its home")?;
+            let data = self.home.join(name.replace('*', "kept"));
+            let beside = data.parent().context("data in no folder")?;
+            planted.push(beside.join("nobody-declared/run.sh"));
+            if !data.exists() {
+                std::fs::create_dir_all(beside)?;
+                std::fs::write(&data, "data")?;
+                made.push(data);
+            }
+        }
+        for path in &planted {
+            std::fs::create_dir_all(path.parent().context("in no folder")?)?;
+            std::fs::write(path, "run")?;
+        }
+        for found in declared.undeclared(&self.home, &[])? {
+            harness::set_aside::take(&self.home, &found.path, &self.root.join("aside"))?;
+        }
+        for path in &planted {
+            ensure!(!path.exists(), "{} came along", path.display());
+        }
+        for path in &made {
+            ensure!(path.exists(), "its data {} went", path.display());
+            std::fs::remove_file(path)?;
+        }
+        self.stand_in()?;
+        self.run("install", None)?;
+        self.configure()
     }
 
     /// The harness, in the foreground, in a process group of its own.
@@ -336,5 +401,28 @@ impl Kit {
             .last()
             .map(|a| a["messages"].to_string())
             .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_contract_that_narrows_tools_vouches_for_its_calls() {
+        for (tools, vouches, kept) in [
+            (true, false, false),
+            (true, true, true),
+            (false, false, true),
+            (false, true, true),
+        ] {
+            let contract = Contract {
+                tools,
+                vouches,
+                ..Contract::new(true)
+            };
+            let said = kept_together(&contract);
+            assert_eq!(said.is_ok(), kept, "{tools} {vouches}: {said:?}");
+        }
     }
 }

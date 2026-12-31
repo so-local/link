@@ -7,9 +7,11 @@ include!(concat!(env!("OUT_DIR"), "/core.rs"));
 
 mod arch;
 mod os;
+mod reserved;
 mod thrown;
 mod user;
 
+pub use reserved::{reserved, written_v4};
 pub use thrown::Thrown;
 
 impl Duration {

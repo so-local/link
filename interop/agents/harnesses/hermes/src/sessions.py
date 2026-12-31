@@ -3,7 +3,8 @@ the store `persistence_assembly` opens for the profile Hermes works on.
 
 `export` prints every session, each message its owner or Hermes said;
 `import` takes sessions on stdin, each into a session of ACP's, once,
-and prints each one's new id by its old. An imported session is a plain
+and prints each one's new id by its old, with why Hermes refused any
+other. An imported session is a plain
 `acp` row, with no route or provenance, so Hermes's gateway adopts it as
 the owner's own when ACP's `session/resume` names it: a row carrying
 `origin_json`, as `import_foreign_history` writes, it only shows read-only,
@@ -26,7 +27,10 @@ def message(raw):
     if not result.get("reasoning_content") and raw.get("reasoning"):
         result["reasoning_content"] = raw["reasoning"]
     if isinstance(result.get("tool_calls"), str):
-        result["tool_calls"] = json.loads(result["tool_calls"])
+        try:
+            result["tool_calls"] = json.loads(result["tool_calls"])
+        except ValueError:
+            pass  # Its reader names this session as left, and takes the others.
     result["raw"] = raw
     return result
 
@@ -41,17 +45,28 @@ def mint(session):
     return str(uuid.UUID(bytes=digest[:16], version=4))
 
 
+def say(answer):
+    """Prints `answer`. Half of a character, as text cut in its middle ends
+    with, is no JSON to its reader: it's printed as the sign for one lost."""
+    text = json.dumps(answer, ensure_ascii=False)
+    whole = text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+    sys.stdout.buffer.write(whole.encode())
+
+
 def main():
     with open_persistence(profile_scope()) as store:
         if sys.argv[1] == "export":
-            sessions = []
+            # One at a time, as long as they are together.
+            before = b"["
             for export in store.maintenance.export_all(None, True, True):
                 session = to_legacy_export_dict(export)
                 messages = [message(m) for m in session.get("messages") or []]
-                sessions.append({"id": session["id"], "title": session.get("title"), "messages": messages})
-            json.dump(sessions, sys.stdout)
+                sys.stdout.buffer.write(before)
+                say({"id": session["id"], "title": session.get("title"), "messages": messages})
+                before = b","
+            sys.stdout.buffer.write(b"[]" if before == b"[" else b"]")
         elif sys.argv[1] == "import":
-            taken = {}
+            taken, refused = {}, {}
             for session in json.load(sys.stdin):
                 made = mint(session)
                 title = session.get("title")
@@ -63,9 +78,10 @@ def main():
                     "id": made, "source": "acp", "title": title,
                     "cwd": session["cwd"], "messages": session["messages"],
                 }])
-                if not result.ok:
-                    raise SystemExit(f"Hermes refused session {session['id']}: {list(result.errors)}")
-                taken[session["id"]] = made
-            json.dump(taken, sys.stdout)
+                if result.ok:
+                    taken[session["id"]] = made
+                else:
+                    refused[session["id"]] = str(list(result.errors))
+            say({"taken": taken, "refused": refused})
 
 main()

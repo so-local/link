@@ -5,9 +5,11 @@ A module from outside Link is checked against the maker's key you trusted.
 
 ## Which Program Runs
 
-`lnk <group>` runs `lnk-<module>` from `lnk`'s own folder first, then
-from the PATH, the way `git` does. So whoever can write to a folder on
-the user's PATH can already replace what the command runs. Empty
+`lnk <group>` runs `lnk-<module>` from `lnk`'s own folder. A released
+`lnk` looks nowhere else, so a folder on the PATH can't replace a
+module. An `lnk` built from source looks on the PATH next, the way `git`
+does, so whoever can write to a folder there can replace a module that
+isn't beside it. Empty
 and relative PATH entries, such as the current folder, are skipped:
 `lnk` drops them from the PATH it runs with and hands its modules, so
 neither runs a `tar` or `systemctl` from the folder it was started in.
@@ -57,21 +59,29 @@ what it refuses.
   you install: the harness module asks it what to run, and `lnk` asks
   its version. Link's sandbox confines the harness it installs and
   runs, not the adapter's own answers.
-- On a box, [`lnk agent move`](../../../modules/agents/agent/docs/agents/move/README.md#move-your-agent-to-the-cloud) adds it with `--key`, the key this
+- On a box, [`lnk agent move`](../../../modules/agents/agent/docs/agents/move/README.md#move-your-agent-to-the-cloud) adds it with `--signer`, the key this
   computer pinned, so the box trusts nothing the release offers.
 
 ## Uninstall
 
-An uninstall deletes only inside Link's two folders, and shows what
+An uninstall deletes files only in Link's own folders, and shows what
 goes before it asks.
 
-- [`lnk uninstall`](guide.md#uninstall) deletes only inside `~/.lnk` and `~/Link`. A
+- [`lnk uninstall`](guide.md#uninstall) deletes only inside `~/.lnk`, `~/Link` and
+  what Link made to run: its runtime and temporary folders and its Keychain items. A
   path a module names outside them, with `..` or relative, is left out.
   A path whose folder leads out of them through a link is left out too.
 - Before asking, it lists every path each picked part deletes.
 - Before asking, it runs only Link's own modules. Another program named
   `lnk-*` in `lnk`'s folder is listed, then told to uninstall and
   removed once you say yes. It's never asked to delete a part.
+- [A part you keep](guide.md#keep-a-part) stays though its module was
+  removed or fails to say where the part is. `rest` is kept with it.
+- [A module of Link's that fails to stop what it runs](guide.md#when-something-wont-stop) stays, with
+  `lnk`, until it can, so no service outlives the program that stops it.
+  One from outside Link that fails goes, and `lnk` says so.
+- [A part that can't be deleted](guide.md#when-a-part-cant-be-deleted) stays with `lnk` and the parts it needs, and
+  the uninstall fails, so a key on a box is never forgotten.
 - [`lnk mod remove`](guide.md#add-or-remove-a-module) keeps a module that fails to stop what it runs,
   and shows what the module said, so its services never outlive the
   program that stops them.
@@ -85,6 +95,10 @@ for that version. [Signed Releases](../../../core/framework/docs/more/modules/in
 covers the signer, each program that checks it, downgrades, download
 limits, and the release workflows.
 
+### Staging Builds
+
+A staging core follows the download source embedded by its bundle. Its installer selects an exact candidate version. Staging and production trust their own signers, and a released core refuses to launch a built-in module whose version differs from its own. A source build retains its checkout checks. [Staging Builds](../../../scripts/docs/more/developing/staging.md) describes installation and promotion.
+
 ## Gaps
 
 What these checks don't cover.
@@ -96,7 +110,7 @@ What these checks don't cover.
   refuses a version older than the installed one.
 - An outside module's release without a `VERSION` file, or whose
   `VERSION` says newer than its program does, has its program run
-  (`contract`, then `--version`) before it's refused as older. It is
+  (`--link-describe`, then `--version`) before it's refused as older. It is
   signed by the pinned key, so this runs nothing its maker couldn't
   run already.
 - Link's signer is a GitHub Actions secret; see

@@ -6,12 +6,27 @@
 pub(crate) struct Settings {
     /// How much of a page's text a read returns at once, in bytes.
     pub read_bytes: usize,
+    /// How many lines holding the words a find answers.
+    pub find_lines: usize,
+    /// The most bytes of each line a find answers.
+    pub find_line_bytes: usize,
     call_ms: u64,
     start_ms: u64,
     load_ms: u64,
     settle_ms: u64,
     load_poll_ms: u64,
     download_ms: u64,
+    pub(crate) click_points: Vec<f64>,
+    pub(crate) click_boxes: usize,
+    pub(crate) click_inside: usize,
+    pub(crate) click_tries: usize,
+    pub(crate) click_looks: usize,
+    pub(crate) hears_points: Vec<f64>,
+    pub asked_name_chars: usize,
+    pub copied_chars: usize,
+    pub(crate) told_chars: usize,
+    pub(crate) copied_ms: u64,
+    pub(crate) watched_ms: u64,
     /// How far a scroll moves the page, as a share of the window's height.
     pub scroll_share: f64,
     scroll_ms: u64,
@@ -25,8 +40,12 @@ pub(crate) struct Settings {
     pub height: u32,
     /// The oldest Chromium major version started.
     pub minimum_major: u32,
+    /// The most characters of a page's text a read collects.
+    pub page_chars: usize,
     /// The most bytes of the page's words in one note.
     pub note_bytes: usize,
+    /// The most characters of one option's text said of a drop-down.
+    pub option_chars: usize,
     /// The most bytes of notes in one answer.
     pub notes_bytes: usize,
     /// The most bytes of DevTools events kept unread for one page.
@@ -38,6 +57,12 @@ pub(crate) struct Settings {
     /// The most conversations' pages kept open at once.
     pub pages_max: usize,
     idle_ms: u64,
+    touched_idle_ms: u64,
+    asked_idle_ms: u64,
+    /// The most pages closed for being unused whose addresses are kept.
+    pub left_max: usize,
+    /// The longest address kept of one.
+    pub left_address_bytes: usize,
     /// Your own browsers' profiles, under your home.
     pub own_profiles: Vec<String>,
     /// Chromium's flags that keep it from calling Google's services.
@@ -67,6 +92,10 @@ pub(crate) struct Settings {
     /// fix it ends with, which names a spec's `[commands] allow`.
     pub refused: String,
 
+    /// The most bytes of a profile's preferences read.
+    pub preferences_bytes: u64,
+    /// The preferences the browser's profile is given.
+    pub preferences: serde_json::Map<String, serde_json::Value>,
     /// The keys `key` presses, by name.
     pub keys: std::collections::BTreeMap<String, Key>,
     /// The modifiers a `key` combination holds, by name.
@@ -94,9 +123,23 @@ impl Settings {
         std::time::Duration::from_millis(self.settle_ms)
     }
 
-    /// How long a conversation's page stays open unused.
-    pub fn idle(&self) -> std::time::Duration {
-        std::time::Duration::from_millis(self.idle_ms)
+    /// How long a page has to say what was copied on it.
+    pub fn copied(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.copied_ms)
+    }
+
+    /// How long a conversation's page stays open unused, `touched` since
+    /// it loaded or only read.
+    pub fn idle(&self, touched: bool) -> std::time::Duration {
+        std::time::Duration::from_millis(match touched {
+            true => self.touched_idle_ms,
+            false => self.idle_ms,
+        })
+    }
+
+    /// How long it stays while a person is asked about a call on it.
+    pub fn asked_idle(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.asked_idle_ms)
     }
 
     /// How often a loading page is looked at for its dialogs.
@@ -165,10 +208,16 @@ mod tests {
     fn browser_toml_reads() {
         let settings = super::get();
         assert!(settings.minimum_major > 0);
+        // Each at most six bytes in a message, as `\u0000`.
+        assert!(settings.page_chars * 6 < settings.message_bytes);
         assert!(settings.note_bytes < settings.notes_bytes);
+        assert!(settings.option_chars < settings.note_bytes);
         assert!(settings.notes_bytes < settings.read_bytes);
         assert!(settings.call() <= settings.start());
         assert!(settings.settle() < settings.load());
+        assert!(settings.copied_ms < settings.watched_ms);
+        // Each at most six bytes in an event, as `\u0000`.
+        assert!(settings.told_chars * 6 < settings.events_bytes);
         assert!(settings.load_poll() < settings.load() && settings.download() < settings.call());
         assert!(settings.scroll_share > 0.0 && settings.scroll_share <= 1.0);
         assert!(settings.scroll() < settings.call());

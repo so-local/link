@@ -4,10 +4,9 @@
 # every tool is off, is set here.
 schema = 1
 
-# It thinks with Claude Haiku 5.5, Anthropic's current Haiku: assigning and publishing fits a quick model.
-# lnk agent model set changes it.
+# Recommend low intelligence; the owner chooses the model service.
 [behavior.model]
-default = "anthropic/claude-haiku-5-5"
+level = "low"
 
 
 # It keeps the desk and the briefings as plain files you can read.

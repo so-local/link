@@ -36,6 +36,11 @@ access = ["forward"]
 context = "test"
 
 [[uses]]
+name = "LNK_SANDBOXED_BY"
+access = ["forward"]
+context = "test"
+
+[[uses]]
 name = "LNK_EXE"
 access = ["forward"]
 context = "test"

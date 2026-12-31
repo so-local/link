@@ -27,6 +27,7 @@ use crate::{Locked, Locks};
 
 mod refresh;
 
+pub(crate) use refresh::{answer, client};
 pub use refresh::{refresh, refresh_in};
 
 /// The words of a package's description that say it isn't its service's

@@ -176,6 +176,11 @@ fn dot_files_granted_reach_each_call() {
         dots("[files]\nwrite = [\"work\"]\nwrite_dot_files = [\"work\"]\n"),
         ["/home/u/repo/work"]
     );
+    // One of yours is named as it's written, as its grant to write is.
+    assert_eq!(
+        dots("[files]\nwrite = [\"~/x\"]\nwrite_dot_files = [\"~/x\"]\n"),
+        ["~/x"]
+    );
     assert!(dots("[files]\nwrite = [\".\"]\n").is_empty());
 }
 
@@ -461,6 +466,7 @@ fn each_call_is_sandboxed_as_the_file_says() {
         hide: vec!["/home/me/Link/Teams".into()],
         teams: Vec::new(),
         hosted: Vec::new(),
+        left_out: Vec::new(),
     };
     let file = sandbox_flags(&Sandbox::none(), files, &teams, Reach::Files);
     let mut wanted = vec![
@@ -536,6 +542,7 @@ fn file_s_server_says_the_grants_its_apply_holds() {
     let sandbox =
         Sandbox::parse("schema = 1\n[files]\nwrite = [\".\", \"instructions\"]\n").unwrap();
     let mut serve = link_file_tool_contract::cli::FileToolServeArgs {
+        files: None,
         no_find: false,
         no_diffs: false,
         team_bridge: Vec::new(),
@@ -601,7 +608,11 @@ fn a_desktop_lets_run_start_the_browser_as_typed() {
     let launcher = bin.join("google-chrome");
     let script = format!("#!/bin/sh\nexec {} \"$@\"\n", engine.display());
     link_test_kit::write_program_with_mode(&launcher, script.as_bytes(), 0o755).unwrap();
-    let flags = desktop_browser(None, &bin.display().to_string());
+    let (flags, passed, started) = desktop_browser(None, &bin.display().to_string(), &[]).unwrap();
+    assert!(passed.is_empty(), "{passed:?}");
+    // The program `$BROWSER` names: the engine, which needs none of what
+    // a launcher calls on its way.
+    assert_eq!(started, Some(std::fs::canonicalize(&engine).unwrap()));
     let engine = std::fs::canonicalize(&engine).unwrap();
     let folder = engine.parent().unwrap().display().to_string();
     let pairs: Vec<(&str, &str)> = flags
@@ -620,5 +631,57 @@ fn a_desktop_lets_run_start_the_browser_as_typed() {
         );
     }
     let empty = link_test_kit::TempDir::new("desktop-no-browser");
-    assert!(desktop_browser(None, &empty.display().to_string()).is_empty());
+    let none = desktop_browser(None, &empty.display().to_string(), &[]).unwrap();
+    assert!(none.0.is_empty() && none.1.is_empty());
+    // The launcher in a folder the agent writes opens nothing, least of
+    // all the folder of the program it names; nor does a program there.
+    // Each is given to be said.
+    let (planted, passed, _) =
+        desktop_browser(None, &bin.display().to_string(), std::slice::from_ref(&bin)).unwrap();
+    assert!(planted.is_empty(), "{planted:?}");
+    assert_eq!(passed, [launcher]);
+    let named = engine.display().to_string();
+    let (none, passed, _) = desktop_browser(
+        Some(&named),
+        &empty.display().to_string(),
+        std::slice::from_ref(&engines),
+    )
+    .unwrap();
+    assert!(none.is_empty(), "{none:?}");
+    assert_eq!(passed, [engine]);
+}
+
+/// The folders no browser is taken from are those the agent's programs
+/// are given to write, wherever each is.
+#[test]
+fn the_folders_an_agent_writes_are_those_its_programs_do() {
+    let folder = link_agent_contract::folder::Folder {
+        home: "/srv/otter/home".into(),
+        agent: "/srv/otter/agent".into(),
+        data: "/srv/otter/data".into(),
+    };
+    let teams = settings::TeamReach {
+        write: vec!["/srv/team/drafts".into()],
+        ..Default::default()
+    };
+    for write in [
+        r#"[".", "instructions", "~/Projects", "/srv/sort"]"#,
+        r#"["work"]"#,
+    ] {
+        let text = format!("schema = 1\n[files]\nwrite = {write}\n");
+        let sandbox = Sandbox::parse(&text).unwrap();
+        let mut given: Vec<_> =
+            sandbox_flags(&sandbox, &folder, &teams, Reach::Network { upstream: None })
+                .chunks(2)
+                .filter(|pair| pair[0] == "--files.write")
+                .map(|pair| match pair[1].strip_prefix("~/") {
+                    Some(rest) => link_files::home_dir().join(rest),
+                    None => pair[1].clone().into(),
+                })
+                .collect();
+        let mut written = written(&sandbox, &folder, &teams);
+        given.sort();
+        written.sort();
+        assert_eq!(written, given, "{write}");
+    }
 }

@@ -95,12 +95,18 @@ pub(crate) fn watch_measures() {
     if !link_core::module_present("measure") {
         return;
     }
-    let _ = link_core::lnk()
+    match link_core::lnk()
         .args(["measure", "start", "--quiet"])
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status();
+        .output()
+    {
+        Ok(output) if output.status.success() => {}
+        Ok(output) => link_format::aside_failed(
+            "start the measure watcher",
+            &crate::answered::why_failed(&output),
+        ),
+        Err(err) => link_format::aside_failed("start the measure watcher", &err),
+    }
 }
 
 /// Each agent here's memory in use now and what its model cost over the
@@ -111,15 +117,13 @@ pub(crate) fn measured() -> std::collections::HashMap<String, (Option<f64>, Opti
     if !link_core::module_present("measure") {
         return std::collections::HashMap::new();
     }
-    let last = link_core::lnk()
-        .args(["measure", "--json", "--last"])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok())
-        .unwrap_or_default();
+    let last = crate::answered::json_of::<serde_json::Value>(
+        link_core::lnk()
+            .args(["measure", "--json", "--last"])
+            .stdin(std::process::Stdio::null()),
+        "lnk measure --json --last",
+    )
+    .unwrap_or_default();
     let mut found = std::collections::HashMap::new();
     for unit in last["units"].as_array().into_iter().flatten() {
         if unit["kind"] != "agent" {
@@ -137,9 +141,9 @@ pub(crate) fn measured() -> std::collections::HashMap<String, (Option<f64>, Opti
     found
 }
 
-/// Whether variable `name` goes from here to the bridge service: a
-/// connection module's address or program to use instead of its own
-/// (`LNK_<NAME>_API` or `_CLI`, for tests). Never a secret
+/// Whether variable `name` is a connection module's address or program to
+/// use instead of its own (`LNK_<NAME>_API` or `_CLI`, for tests), which
+/// whatever sends on a connection is given. Never a secret
 /// (a model key, a token): the service's definition is readable.
 pub(crate) fn passed_to_bridge(name: &str) -> bool {
     name.strip_prefix("LNK_").is_some_and(|rest| {
@@ -151,10 +155,17 @@ pub(crate) fn passed_to_bridge(name: &str) -> bool {
         .any(|secret| name.contains(secret))
 }
 
+/// Whether variable `name` goes from here to the bridge service: one that
+/// says where Link's folders are ([`link_service::places`]), or one of
+/// the connections' ([`passed_to_bridge`]).
+fn to_bridge_service(name: &str) -> bool {
+    link_service::places(name) || passed_to_bridge(name)
+}
+
 /// `argv`, run with no sandbox as agent `agent`'s service, through `lnk
 /// agent unsandboxed` ([`unsandboxed`]).
 pub(crate) fn unsandboxed_argv(agent: &str, argv: Vec<String>) -> anyhow::Result<Vec<String>> {
-    let me = std::env::current_exe().within("finding lnk-agent")?;
+    let me = link_secretive::process::program().within("finding lnk-agent")?;
     let mut guarded = vec![
         me.display().to_string(),
         "unsandboxed".into(),
@@ -177,7 +188,7 @@ pub(crate) fn unsandboxed_argv(agent: &str, argv: Vec<String>) -> anyhow::Result
 /// its scheduler: `lnk agent bridge`, with its settings' key and tokens
 /// read there, never in the service's definition.
 pub(crate) fn bridge_job(agent: &str) -> anyhow::Result<Job> {
-    let me = std::env::current_exe().within("finding lnk-agent")?;
+    let me = link_secretive::process::program().within("finding lnk-agent")?;
     let mut env = std::collections::BTreeMap::from([
         (
             "HOME".to_string(),
@@ -186,12 +197,10 @@ pub(crate) fn bridge_job(agent: &str) -> anyhow::Result<Job> {
         ("PATH".into(), "/usr/bin:/bin:/usr/sbin:/sbin".into()),
         ("LANG".into(), "en_US.UTF-8".into()),
     ]);
-    // Where Link's settings are, and the connections' own test addresses and
+    // Where Link's folders are, and the connections' own test addresses and
     // programs, whichever connections there are.
-    if let Ok(value) = std::env::var("XDG_CONFIG_HOME") {
-        env.insert("XDG_CONFIG_HOME".into(), value);
-    }
-    env.extend(link_secretive::process::variables(passed_to_bridge));
+    env.extend(link_secretive::process::variables(to_bridge_service));
+    link_agent::adapter::service_network(&mut env);
     let dir = settings::config_of(agent);
     Ok(Job {
         argv: vec![
@@ -234,7 +243,18 @@ mod tests {
             "LNK_SLACK_BOT_TOKEN",
             "LNK_MATRIX_ENGINE",
         ] {
-            assert!(!passed_to_bridge(kept), "{kept}");
+            assert!(!to_bridge_service(kept), "{kept}");
+        }
+    }
+
+    /// The bridge service looks for Link's folders where the command that
+    /// starts it does. Its way in is in the runtime folder, and what it
+    /// carries is given that path by the command: elsewhere, a background
+    /// command's end reaches nobody.
+    #[test]
+    fn the_bridge_service_finds_links_folders_where_its_starter_does() {
+        for placing in ["HOME", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR"] {
+            assert!(to_bridge_service(placing), "{placing}");
         }
     }
 }

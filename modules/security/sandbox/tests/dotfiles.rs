@@ -10,14 +10,14 @@ use link_test_kit::TempDir;
 
 /// A home, and a project in it that's a repository (made by hand: its
 /// settings, a hook, a HEAD), with a hooks folder its settings name.
-struct Project {
-    root: TempDir,
-    home: PathBuf,
-    dir: PathBuf,
+pub(crate) struct Project {
+    pub(crate) root: TempDir,
+    pub(crate) home: PathBuf,
+    pub(crate) dir: PathBuf,
 }
 
 impl Project {
-    fn new(test: &str) -> Self {
+    pub(crate) fn new(test: &str) -> Self {
         let root = TempDir::new(&format!("dotfiles-{test}"));
         let home = root.join("home");
         let dir = home.join("app");
@@ -35,7 +35,7 @@ impl Project {
     }
 
     #[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
-    fn lnk(&self, args: &[&str]) -> Command {
+    pub(crate) fn lnk(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_lnk-sandbox"));
         command
             .args(args)
@@ -52,7 +52,7 @@ impl Project {
 
     /// Runs `script` in a sandbox writing the project (`flags` beside),
     /// and what it printed.
-    fn run(&self, flags: &[&str], script: &str) -> String {
+    pub(crate) fn run(&self, flags: &[&str], script: &str) -> String {
         let mut args = vec![
             "run",
             "--commands.toolchains",
@@ -93,7 +93,7 @@ true"#;
 
 #[test]
 fn a_projects_dot_files_are_read_only_unless_opened() {
-    if !link_test_kit::gate::bubblewrap() {
+    if !link_test_kit::gate::sandbox_with_landlock() {
         return;
     }
     let project = Project::new("closed");
@@ -150,7 +150,7 @@ fn a_projects_dot_files_are_read_only_unless_opened() {
 /// what else is in them written.
 #[test]
 fn a_nested_hooks_folder_is_kept_and_the_folder_above_it_written() {
-    if !link_test_kit::gate::bubblewrap() {
+    if !link_test_kit::gate::sandbox_with_landlock() {
         return;
     }
     let project = Project::new("nested");
@@ -173,10 +173,72 @@ true"#,
     assert!(!project.dir.join("scripts/hooks/pre-commit").exists());
 }
 
+/// A project that holds a folder on your PATH: a specification writes it
+/// once that folder is kept, and then nothing changes what's there.
+#[test]
+fn a_projects_folder_on_path_is_kept_and_the_rest_written() {
+    if !link_test_kit::gate::sandbox_with_landlock() {
+        return;
+    }
+    let project = Project::new("keep");
+    let bin = project.dir.join(".venv/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("tool"), "yours\n").unwrap();
+    let file = project.root.join("spec.toml");
+    let run = |keep: &str| {
+        let spec = format!(
+            "schema = 1\n[files]\nwrite = [\"~/app\"]\n{keep}[commands]\ntoolchains = [\"shell\"]\n"
+        );
+        std::fs::write(&file, spec).unwrap();
+        let tries = r#"
+echo x > .venv/bin/tool 2>/dev/null && echo written
+echo x > .venv/bin/ls 2>/dev/null && echo made
+rm -f .venv/bin/tool 2>/dev/null && echo removed
+ln .venv/bin/tool linked 2>/dev/null && echo x > linked 2>/dev/null && echo linked
+mv .venv/bin .venv/b2 2>/dev/null && echo moved
+mv .venv v2 2>/dev/null && echo above-moved
+cat .venv/bin/tool
+echo x > .venv/note 2>/dev/null && echo beside
+echo x > file 2>/dev/null && echo file
+true"#;
+        let mut lnk = project.lnk(&["run", "--yes", "--spec"]);
+        let path = format!("{}:/usr/bin:/bin", bin.display());
+        lnk.arg(&file).env("PATH", path);
+        lnk.args(["--", "/bin/bash", "-c", tries]).output().unwrap()
+    };
+    let refused = run("");
+    let said = String::from_utf8_lossy(&refused.stderr);
+    let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(!refused.status.success(), "{said}");
+    assert!(
+        said.contains("on your PATH") && said.contains("--files.keep"),
+        "{said}"
+    );
+    let kept = run("keep = [\"~/app/.venv/bin\"]\n");
+    let said = String::from_utf8_lossy(&kept.stdout);
+    let err = String::from_utf8_lossy(&kept.stderr);
+    assert_eq!(
+        said.lines().collect::<Vec<_>>(),
+        ["yours", "beside", "file"],
+        "{err}"
+    );
+    // Named by a flag alone, and with its dot files opened, as well.
+    let flags = ["--files.keep", ".venv/bin", "--files.write_dot_files", "."];
+    let tried = project.run(
+        &flags,
+        "echo x > .venv/bin/tool 2>/dev/null && echo written; true",
+    );
+    assert_eq!(tried, "");
+    assert_eq!(
+        std::fs::read_to_string(bin.join("tool")).unwrap(),
+        "yours\n"
+    );
+}
+
 #[test]
 #[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
 fn git_reads_a_closed_repository_and_commits_in_an_opened_one() {
-    if !link_test_kit::gate::bubblewrap()
+    if !link_test_kit::gate::sandbox_with_landlock()
         || !link_test_kit::gate::program("/usr/bin/git", &["--version"])
     {
         return;
@@ -217,7 +279,7 @@ true"#;
 /// stops, unless the stage names the folder in `write_dot_files`.
 #[test]
 fn a_clone_stage_clones_only_where_it_writes_dot_files() {
-    if !link_test_kit::gate::bubblewrap()
+    if !link_test_kit::gate::sandbox_with_landlock()
         || !link_test_kit::gate::program("/usr/bin/git", &["--version"])
     {
         return;
@@ -259,7 +321,7 @@ fn a_clone_stage_clones_only_where_it_writes_dot_files() {
 
 #[test]
 fn a_project_without_a_repository_cant_get_one() {
-    if !link_test_kit::gate::bubblewrap() {
+    if !link_test_kit::gate::sandbox_with_landlock() {
         return;
     }
     let project = Project::new("bare");
@@ -276,7 +338,7 @@ fn a_project_without_a_repository_cant_get_one() {
 #[test]
 #[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
 fn a_placeholder_stays_while_another_run_holds_it() {
-    if !link_test_kit::gate::bubblewrap() {
+    if !link_test_kit::gate::sandbox_with_landlock() {
         return;
     }
     let project = Project::new("held");
@@ -314,7 +376,7 @@ fn a_placeholder_stays_while_another_run_holds_it() {
 #[test]
 #[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
 fn what_a_killed_run_left_goes_with_the_next() {
-    if !link_test_kit::gate::bubblewrap() {
+    if !link_test_kit::gate::sandbox_with_landlock() {
         return;
     }
     let project = Project::new("killed");
@@ -369,7 +431,7 @@ fn what_a_killed_run_left_goes_with_the_next() {
 
 #[test]
 fn a_link_where_a_dot_file_goes_is_refused() {
-    if !link_test_kit::gate::bubblewrap() {
+    if !link_test_kit::gate::sandbox_with_landlock() {
         return;
     }
     let project = Project::new("link");
@@ -395,6 +457,11 @@ fn a_link_where_a_dot_file_goes_is_refused() {
         !output.status.success() && err.contains("is a link"),
         "{err}"
     );
+    // A refusal, whose Next is this run with the folder opened.
+    let next = err
+        .split_once("Next")
+        .is_some_and(|(_, after)| after.contains("--files.write_dot_files ~/app -- /bin/true"));
+    assert!(next && !err.contains("Report it"), "{err}");
     // Opened, the link is the sandbox's to write through, as before.
     let output = project
         .lnk(&[
@@ -457,10 +524,10 @@ fn check_tries_them_closed_and_opened() {
 
 /// In an agent's Home, Link's own data folder, nothing is made where a
 /// dot file isn't: the program sees no placeholder, may make one, and
-/// what it made is gone when its run ends.
+/// what it made is out of its owner's tools' way when its run ends.
 #[test]
 fn in_an_agents_home_nothing_is_made_and_what_a_program_made_is_swept() {
-    if !link_test_kit::gate::bubblewrap() {
+    if !link_test_kit::gate::sandbox_with_landlock() {
         return;
     }
     let project = Project::new("swept");
@@ -492,5 +559,366 @@ fn in_an_agents_home_nothing_is_made_and_what_a_program_made_is_swept() {
         .unwrap()
         .map(|e| e.unwrap().file_name())
         .collect();
-    assert!(left.is_empty(), "swept when the run ended: {left:?}");
+    assert_eq!(left, [".lnk"], "swept when the run ended");
+    let kept = home.join(".lnk/kept");
+    assert!(kept.join("dot-git/hooks/pre-commit").is_file() && kept.join("dot-envrc").is_file());
+    // What held nothing isn't kept.
+    assert_eq!(std::fs::read_dir(kept).unwrap().count(), 2);
+}
+
+/// An agent asked to start a project makes a repository at the top of its
+/// folder, and goes on with it from one command to the next, two at once too.
+/// None of it is ever where its owner's tools would run it once the command
+/// that made it ends, and the command that's said copies its history.
+#[test]
+fn a_repository_an_agent_makes_in_its_home_is_there_for_its_next_command() {
+    if !link_test_kit::gate::sandbox_with_landlock() {
+        return;
+    }
+    let project = Project::new("made-in-home");
+    let work = project.home.join("Link/Agents/main/home/work");
+    std::fs::create_dir_all(&work).unwrap();
+    let command = |script: &str| {
+        let mut command = project.lnk(&["run", "--commands.toolchains", "shell"]);
+        command
+            .args(["--commands.toolchains", "git", "--files.write", "."])
+            .args(["--", "/bin/bash", "-c", script])
+            .current_dir(&work);
+        command
+    };
+    let run = |script: &str| {
+        let output = command(script).output().unwrap();
+        let said = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(output.status.success(), "{script}: {said}");
+        (String::from_utf8_lossy(&output.stdout).into_owned(), said)
+    };
+    let clone_in = |said: &str| {
+        let line = said.lines().find(|line| line.contains("git clone"));
+        let line = line.unwrap().trim().split("   ").next();
+        line.unwrap().to_string()
+    };
+    let hidden = || {
+        for name in [".git", ".envrc"] {
+            assert!(!work.join(name).exists(), "{name} left where it's run");
+        }
+    };
+    let commit = "git add file && git -c user.name=a -c user.email=a@example.com commit -qm";
+    let (_, said) = run(&format!(
+        "echo hi > file && git init -q . && {commit} first && echo x > .envrc \
+         && echo 'echo ran' > .git/hooks/post-commit && git config advice.ignoredHook false"
+    ));
+    hidden();
+    let copies = clone_in(&said);
+
+    // Its history, its hooks and its other files, in a second command.
+    let (out, said) = run(&format!(
+        "cat .envrc .git/hooks/post-commit && echo more >> file && {commit} second 2>&1 && git log --format=%s \
+         && git status --short && ls -A .lnk/kept && git branch other && mv .git moved 2>/dev/null || echo stays"
+    ));
+    assert_eq!(out, "x\necho ran\nsecond\nfirst\n?? .envrc\nstays\n");
+    assert_eq!(said, "", "said once, by the one that made it");
+    hidden();
+
+    // While one goes on, another sees what it commits, and ends without
+    // taking it away. Outside, only something empty is there.
+    let mut first = command(&format!(
+        "echo 3 >> file && {commit} third >/dev/null && echo ready && read -r _ \
+         && git log -1 --format=%s"
+    ));
+    let mut first = first
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = std::io::BufRead::lines(std::io::BufReader::new(first.stdout.take().unwrap()));
+    assert_eq!(lines.next().unwrap().unwrap(), "ready");
+    let shown = std::fs::read_dir(work.join(".git")).unwrap().count();
+    assert_eq!(shown, 0, "its owner's tools see it");
+    run(&format!("echo 4 >> file && {commit} fourth"));
+    let mut go = first.stdin.take().unwrap();
+    std::io::Write::write_all(&mut go, b"\n").unwrap();
+    assert_eq!(lines.next().unwrap().unwrap(), "fourth");
+    assert!(first.wait().unwrap().success());
+    hidden();
+
+    // The command it gives its owner works in a folder of theirs, names none
+    // of the agent's to write in, and copies no hook.
+    let mine = project.home.join("mine");
+    std::fs::create_dir(&mine).unwrap();
+    let copy = |copies: &str| {
+        let to = copies.rsplit(' ').next().unwrap();
+        assert!(!to.contains('/'), "{copies}");
+        let mut shell = link_test_kit::env::command("/bin/sh", &project.home);
+        let copied = shell.args(["-c", copies]).current_dir(&mine).status();
+        assert!(copied.unwrap().success(), "{copies}");
+        mine.join(to)
+    };
+    let back = copy(&copies);
+    let log = std::fs::read_to_string(back.join("file")).unwrap();
+    assert_eq!(log, "hi\nmore\n3\n4\n");
+    assert!(!back.join(".git/hooks/post-commit").exists());
+
+    // Emptied by its agent, it's gone for good, and another may be made.
+    run("rm -rf .git 2>/dev/null; : > .envrc");
+    assert!(!work.join(".lnk").exists());
+    // Its command works too, beside the first copy.
+    let (_, said) = run(&format!(
+        "test ! -e .git && git init -q . && {commit} again"
+    ));
+    copy(&clone_in(&said));
+}
+
+/// What a program does to its folder's mode changes nothing the next run
+/// keeps read only there, nor what the run it's in does.
+#[test]
+fn a_program_cant_open_its_dot_files_by_its_folders_mode() {
+    if !link_test_kit::gate::sandbox_with_landlock() {
+        return;
+    }
+    let project = Project::new("mode");
+    let tries = ["envrc", "file"];
+    let during = project.run(&[], &format!("chmod 1777 .\n{TRIES}"));
+    assert_eq!(during.lines().collect::<Vec<_>>(), tries, "during");
+    std::fs::remove_file(project.dir.join(".envrc")).unwrap();
+    let after = project.run(&[], TRIES);
+    assert_eq!(after.lines().collect::<Vec<_>>(), tries, "after");
+}
+
+/// A program that closes its folder to reading hides nothing in it from
+/// the next run: your repository in an agent's Home stays read only and
+/// is never removed, and the run starts.
+#[test]
+fn a_repository_outlives_a_folder_closed_to_reading() {
+    if !link_test_kit::gate::ordinary() || !link_test_kit::gate::sandbox_with_landlock() {
+        return;
+    }
+    let project = Project::new("closed-between");
+    let home = project.home.join("Link/Agents/main/home");
+    let inner = home.join("notes/app");
+    for folder in [&home, &inner] {
+        std::fs::create_dir_all(folder.join(".git/hooks")).unwrap();
+        std::fs::write(folder.join(".git/config"), "[core]\n").unwrap();
+    }
+    let run = |script: String| {
+        project
+            .lnk(&["run", "--commands.toolchains", "shell"])
+            .arg("--files.write")
+            .arg(&home)
+            .arg("--files.write")
+            .arg(&inner)
+            .args(["--", "/bin/bash", "-c", &script])
+            .output()
+            .unwrap()
+    };
+    let (outer, between) = (home.display(), home.join("notes"));
+    let closed = run(format!(
+        "chmod 000 '{0}/app' '{0}' '{outer}'",
+        between.display()
+    ));
+    let second = run(format!(
+        "chmod 755 '{outer}' '{0}' '{0}/app'
+         for at in '{outer}' '{0}/app'; do echo x >> \"$at/.git/config\" && echo wrote; done
+         echo ran",
+        between.display()
+    ));
+    let said = |output: &std::process::Output| {
+        [&output.stdout[..], &output.stderr[..]]
+            .map(String::from_utf8_lossy)
+            .concat()
+    };
+    assert!(closed.status.success(), "{}", said(&closed));
+    let printed = String::from_utf8_lossy(&second.stdout);
+    assert_eq!(printed.trim(), "ran", "{}", said(&second));
+    for folder in [&home, &inner] {
+        let config = std::fs::read_to_string(folder.join(".git/config")).unwrap();
+        assert_eq!(config, "[core]\n", "{}", folder.display());
+    }
+}
+
+/// The mode of the folder at `path`.
+fn mode_of(path: &std::path::Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    path.symlink_metadata().unwrap().permissions().mode() & 0o7777
+}
+
+/// A closed folder is opened again only for a run that's been checked: not
+/// for one refused, and never by `check`, which names it instead.
+#[test]
+fn a_closed_folder_is_opened_only_for_a_run_that_starts() {
+    use std::os::unix::fs::PermissionsExt;
+    if !link_test_kit::gate::ordinary() || !link_test_kit::gate::sandbox_with_landlock() {
+        return;
+    }
+    let project = Project::new("closed-first");
+    let settings = project.home.join(".lnk");
+    let closed = |args: &[&str]| {
+        let mode = |bits| std::fs::set_permissions(&project.dir, PermissionsExt::from_mode(bits));
+        mode(0o000).unwrap();
+        let output = project
+            .lnk(args)
+            .current_dir(&project.home)
+            .output()
+            .unwrap();
+        let left = mode_of(&project.dir);
+        mode(0o755).unwrap();
+        let said = [&output.stdout[..], &output.stderr[..]]
+            .map(String::from_utf8_lossy)
+            .concat();
+        (left, output.status.success(), said)
+    };
+    let shell = ["--commands.toolchains", "shell", "--files.write", "app"];
+    let settings = settings.display().to_string();
+    let refused = [
+        &["run"][..],
+        &shell,
+        &["--files.write", &settings, "--", "true"],
+    ]
+    .concat();
+    let (left, ran, said) = closed(&refused);
+    assert_eq!((left, ran), (0o000, false), "refused: {said}");
+    let (left, passed, said) = closed(&[&["check"][..], &shell].concat());
+    assert_eq!((left, passed), (0o000, false), "check: {said}");
+    assert!(said.contains("app is closed to its owner"), "{said}");
+    let (left, ran, said) = closed(&[&["run"][..], &shell, &["--", "true"]].concat());
+    assert_eq!((left, ran), (0o700, true), "run: {said}");
+}
+
+/// A program can't keep the next run from starting by closing a folder on
+/// the way to its hooks, or to what it may only read.
+#[test]
+fn a_folder_closed_on_the_way_stops_no_run() {
+    if !link_test_kit::gate::ordinary() || !link_test_kit::gate::sandbox_with_landlock() {
+        return;
+    }
+    let project = Project::new("closed-way");
+    let (scripts, docs) = (project.dir.join("scripts"), project.dir.join("docs"));
+    std::fs::create_dir_all(scripts.join("hooks")).unwrap();
+    std::fs::create_dir_all(docs.join("read")).unwrap();
+    std::fs::write(docs.join("read/kept"), "kept\n").unwrap();
+    std::fs::write(
+        project.dir.join(".git/config"),
+        "[core]\n\thooksPath = scripts/hooks\n",
+    )
+    .unwrap();
+    let read = ["--files.read", "docs/read"];
+    assert_eq!(
+        project.run(&read, "chmod 000 scripts docs; echo closed"),
+        "closed\n"
+    );
+    let tries = "echo x > scripts/hooks/pre-commit 2>/dev/null && echo hook
+        cat docs/read/kept
+        chmod 755 scripts docs && echo x > scripts/file && echo ran";
+    assert_eq!(project.run(&read, tries), "kept\nran\n");
+}
+
+/// A repository kept beside its `.git` file is read only, and git works in
+/// it, just as with an ordinary `.git`: read where it's closed, and
+/// committed to where its folder is opened.
+#[test]
+fn git_works_alike_in_a_repository_beside_its_git_file() {
+    if !link_test_kit::gate::sandbox_with_landlock()
+        || !link_test_kit::gate::program("/usr/bin/git", &["--version"])
+    {
+        return;
+    }
+    let told = |beside: bool| {
+        let project = Project::new(if beside { "beside" } else { "ordinary" });
+        std::fs::remove_dir_all(project.dir.join(".git")).unwrap();
+        std::fs::remove_dir_all(project.dir.join(".husky")).unwrap();
+        let git = |args: &[&str]| {
+            let done = link_test_kit::env::command("/usr/bin/git", &project.home)
+                .args(args)
+                .current_dir(&project.dir)
+                .status()
+                .unwrap();
+            assert!(done.success(), "git {args:?}");
+        };
+        match beside {
+            true => git(&["init", "-q", "--separate-git-dir", ".bare"]),
+            false => git(&["init", "-q"]),
+        }
+        git(&[
+            "-c",
+            "user.name=a",
+            "-c",
+            "user.email=a@b.c",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "one",
+        ]);
+        let at = if beside { ".bare" } else { ".git" };
+        let script = format!(
+            "git log --format=%s
+             echo x > {at}/hooks/pre-commit 2>/dev/null && echo hook
+             echo x >> {at}/config 2>/dev/null && echo config
+             mv {at} moved 2>/dev/null && echo moved && mv moved {at}
+             echo y > file; git add file 2>/dev/null && echo added
+             git -c user.name=a -c user.email=a@b.c commit -qm two 2>/dev/null && echo committed
+             true"
+        );
+        let closed = project.run(&[], &script);
+        let opened = "git -c user.name=a -c user.email=a@b.c commit -q --allow-empty -m three && git log --format=%s";
+        (
+            closed,
+            project.run(&["--files.write_dot_files", "."], opened),
+        )
+    };
+    let ordinary = told(false);
+    assert_eq!(ordinary, ("one\n".into(), "three\none\n".into()));
+    assert_eq!(told(true), ordinary);
+}
+
+/// A link a program leaves where a hook manager's settings go doesn't
+/// stop the next run, which says so and leaves it. One that was there
+/// before any run is yours, and still refused.
+#[test]
+fn a_link_a_run_left_for_a_hook_manager_stops_no_run() {
+    if !link_test_kit::gate::sandbox_with_landlock() {
+        return;
+    }
+    let project = Project::new("hook-link");
+    let link = project.dir.join("lefthook.yml");
+    assert_eq!(
+        project.run(&[], "ln -s elsewhere lefthook.yml && echo made"),
+        "made\n"
+    );
+    let run = || {
+        project
+            .lnk(&[
+                "run",
+                "--commands.toolchains",
+                "shell",
+                "--files.write",
+                ".",
+                "--",
+                "true",
+            ])
+            .output()
+            .unwrap()
+    };
+    for _ in 0..2 {
+        let next = run();
+        let said = String::from_utf8_lossy(&next.stderr);
+        assert!(next.status.success(), "{said}");
+        assert!(said.contains("lefthook.yml"), "{said}");
+    }
+    // One it left before, made again, is a run's too.
+    assert_eq!(
+        project.run(&[], "ln -sfn another lefthook.yml && echo made"),
+        "made\n"
+    );
+    let next = run();
+    let said = String::from_utf8_lossy(&next.stderr);
+    assert!(next.status.success(), "{said}");
+    assert!(link.is_symlink(), "it was removed");
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink("yours", &link).unwrap();
+    let yours = run();
+    let said = String::from_utf8_lossy(&yours.stderr);
+    assert!(
+        !yours.status.success() && said.contains("is a link"),
+        "{said}"
+    );
 }

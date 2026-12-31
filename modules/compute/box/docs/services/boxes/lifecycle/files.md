@@ -20,7 +20,7 @@ as them.
 
 ### `~/.lnk/safe/aws/` and `~/.lnk/safe/gcp/`
 
-Mode 700: the AWS CLI and gcloud, when [`lnk cloud connect`](../../../../../../cloud/cloud/docs/services/cloud/guide.md#connect-a-cloud-account) installed
+Mode 700: the AWS CLI and gcloud, when [`lnk cloud connect`](../../../../../../cloud/cloud/docs/services/cloud/README.md#connect-a-cloud-account) installed
 them, for you only and with no administrator rights.
 
 ### `~/.lnk/safe/gcp/credentials/<name>.json`
@@ -35,19 +35,22 @@ gcloud; no private key value is passed as an argument.
 Mode 700: the boxes, Link's SSH key for them (`id_ed25519`), this
 computer's SSH certificate authority (`ssh-ca.pub`, its secret in
 `ssh-ca` off a Mac) and the certificates it signed (`certs/`), their host
-keys (`known_hosts`), and lock files.
+keys (`known_hosts`), and lock files. `holds/<name>.lock` is locked while
+something moves to or from a box, or while the box is deleted. While
+`ssh-keygen` signs, the authority's secret is also in a `signing-*` folder
+there (700); one a stopped command left is removed the next time Link signs.
 
 ### `~/.lnk/safe/boxes/boxes.toml`
 
 Mode 600: this computer's boxes, each with the specification it was made from
-(`lnk box spec show`). A box here also has a `here` table: its `home` and its
+(`lnk box spec show`) and the cloud's own account it's in. A box here also has a `here` table: its `home` and its
 `confinement`, either `{ kind = "sandbox", spec = "..." }` with the
 sandbox specification captured at creation, or `{ kind = "direct" }`.
 
 ### `~/.lnk/safe/boxes/here/<name>.toml`
 
 Mode 600: a box here's captured sandbox specification, written from its record
-for each command [`lnk sandbox run`](../../../../../../security/sandbox/docs/tooling/sandbox/guide.md#sandbox-guide) confines, and removed with the box.
+for each command [`lnk sandbox run`](../../../../../../security/sandbox/docs/tooling/sandbox/README.md#sandbox) confines, and removed with the box.
 
 ### `~/Link/Boxes/<name>/home`
 
@@ -82,14 +85,22 @@ root, it's refused.
 Mode 755, root's: [a user of the box](on-a-box.md#a-boxs-users) (`lnk box user add`): `user.toml`
 (their folder and key), `<name>.toml` (their sandbox's specification, its paths
 absolute) and `authorized_keys` (their key's one line, a forced command
-into their sandbox), each 644.
+into their sandbox), each 644. `<name>.making` beside it is there while
+the user is made.
+
+### `/var/lib/lnk/users/<name>/`
+
+Mode 700, the user's: what [their sessions reached](../../../../../../security/sandbox/docs/tooling/sandbox/security/log/README.md#box-users-calls),
+and whether they're stopped or paused. No sandbox reaches it. Each `lnk
+box user add` makes any that's missing, and `lnk box user remove`
+deletes it.
 
 ### `/usr/local/lib/lnk/`
 
 Mode 755, root's: root's copies of `lnk` and `lnk-sandbox`, which a box
 user's sessions run, refreshed by each `lnk box user add`. Ordinary
 workers also enter through `lnk-sandbox`;
-[Worker Controller Maintenance](../../../../../../security/sandbox/docs/tooling/sandbox/more/workers.md)
+[Worker Maintenance](../../../../../../security/sandbox/docs/tooling/sandbox/more/workers.md)
 explains refreshing that helper after sandbox upgrades.
 
 ### `/etc/ssh/sshd_config.d/60-lnk-users.conf`
@@ -109,7 +120,7 @@ Mode 644, root's: the worker launch mode. `ordinary` records the
 controller's `uid`, `gid` and `groups`; `packed` selects the image's
 existing slot identities. The worker installer selects ordinary mode. A box without these trusted settings refuses work.
 
-### `/var/lib/lnk/workers/`
+### `/var/lib/lnk/sandbox/workers/`
 
 Mode 700, root's: worker account journals and the durable monotonic
 `next-id` counter. Preserve the counter across upgrades; missing or

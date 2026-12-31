@@ -20,6 +20,7 @@ for (const [from, to] of [
   ["/agents/tools/memory/documents-contract", "/agents/tools/memory/documents/more/contract"],
   ["/agents/move-stream", "/agents/more/interface/contract/move-stream"],
   ["/agents/hosting", "/agents/more/interface/contract/hosting"],
+  ["/agents/link", "/agents/harnesses/link"],
   ["/agents/link/more/acp", "/agents/harnesses/link/more/acp"],
   ["/agents/harnesses/link/acp", "/agents/harnesses/link/more/acp"],
   ["/agents/link/commands/decisions?view=full", "/agents/harnesses/link/commands/decisions?view=full"],
@@ -59,7 +60,7 @@ for (const [from, to] of [
   ["/en/agents/models/switch/troubleshooting", "/agents/models/agent/troubleshooting"],
   ["/security/sandbox", "/tooling/sandbox"],
   ["/tooling/sandbox/proxy/connect", "/tooling/sandbox/more/proxy/connect"],
-  ["/en/security/sandbox/guide", "/tooling/sandbox/guide"],
+  ["/en/security/sandbox/guide", "/tooling/sandbox"],
   ["/es/security/sandbox/wall?view=full", "/es/tooling/sandbox/wall?view=full"],
 ]) {
   test(`old documentation address ${from} permanently redirects directly to ${to}`, async () => {
@@ -70,7 +71,7 @@ for (const [from, to] of [
 }
 
 test("new addresses and other harnesses keep their routes", async () => {
-  for (const path of ["/agents/link", "/agents/harnesses/link", "/agents/harnesses/link/more/acp", "/es/agents/link", "/agents/harnesses/hermes", "/agents/harnesses/linkage", "/agents/harnesses/use", "/agents/move", "/agents/models/agent", "/agents/migrate", "/agents/start", "/agents/chat", "/agents/team", "/tooling/sandbox", "/tooling/sandbox/guide", "/tooling/measure"]) {
+  for (const path of ["/agents/harnesses/link", "/agents/harnesses/link/more/acp", "/agents/harnesses/hermes", "/agents/harnesses/linkage", "/agents/harnesses/use", "/agents/move", "/agents/models/agent", "/agents/migrate", "/agents/start", "/agents/chat", "/agents/team", "/tooling/sandbox", "/tooling/measure"]) {
     const response = await unstable_getResponseFromNextConfig({ url: origin + path, nextConfig: docsConfig });
     assert.equal(getRedirectUrl(response), null, path);
   }
@@ -88,6 +89,15 @@ test("docs retains the shared English canonicalization and security headers", as
   assert.equal(response.status, 308);
   assert.equal(getRedirectUrl(response), origin + "/agents/harnesses/hermes");
   assert.equal(response.headers.get("x-frame-options"), "DENY");
+});
+
+// A path that starts with a slash would lead to another site.
+test("an English address leads nowhere but this site", async () => {
+  for (const path of ["/en//example.com", "/en///example.com/more", "/en/%2Fexample.com", "/en/\\example.com", "/en/%5Cexample.com"]) {
+    const response = await unstable_getResponseFromNextConfig({ url: origin + path, nextConfig: docsConfig });
+    const location = response.headers.get("location");
+    if (location !== null) assert.equal(new URL(location, origin + path).origin, origin, `${path} leads to ${location}`);
+  }
 });
 
 test("the shared configuration, which other websites use, has no docs-only relocation", async () => {

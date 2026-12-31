@@ -6,7 +6,7 @@ description = "The search API web uses when both keys are set: brave or tavily"
 
 [defines.LNK_WEB_SEARCH_URL]
 type = "string"
-description = "Where search requests go instead of the provider's API, for tests: read only by a debug build, https or http to loopback"
+description = "The address of a search service of your own, which answers as the provider's API does and is sent its key: https, or http to loopback"
 
 [defines.BRAVE_API_KEY]
 type = "string"

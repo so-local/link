@@ -17,7 +17,6 @@ URL, `LNK_FALLBACK_MODEL_URL`.
 |---|---|---|---|
 | GET | `show` | Optional `?name=<name>` | [Model details](details.md) |
 | GET | `list` | None | Sorted plain model names |
-| GET | `status` | None | `ready`, and plain `loaded` names when known |
 | POST | `chat` | `chat::Chat` | Newline-delimited `chat::Stream` events |
 | POST | `embed` | `texts`, optional `name` | `vectors` |
 | POST | `transcribe` | `name`, `audio` | `text` |
@@ -26,36 +25,145 @@ URL, `LNK_FALLBACK_MODEL_URL`.
 | POST | `context` | Optional `chat` | [Kept chats](../context.md) and one chat's parts |
 
 `show` also includes known numeric `facts`, including answer limits,
-thinking support and price, when available. The types are in `link_model_contract::chat` and `api`. Unknown fields
+thinking support and price, when available.
+
+### What a Chat Takes
+
+The types are in `link_model_contract::chat` and `api`. Unknown fields
 are refused. `chat` takes a system string, messages, optional tools,
-answer and window token limits, and optional thinking settings. A
-message has a `user` or `assistant` role, text, and optional calls,
+answer and window token limits, optional thinking settings, and an
+optional `cache`: `{"lasts": "1h"}` asks the provider's cache to keep
+the prompt that long, `"off"` asks for no cache, and leaving it out
+takes the provider's own lifetime. An optional `data` asks for a
+[data rule](#data-rule).
+
+### What a Message Holds
+
+A message has a `user` or `assistant` role, text, and optional calls,
 tool answers, thinking blocks and media. Media bytes are base64, with
 an explicit MIME type; they are checked before a provider sees them.
 The bridge applies its known price instead of trusting a caller's.
+
+### Data Rule
+
+`data` says what a host may do with this prompt: `no_training`,
+`zero_retention`, or `training_allowed`, as in
+[your policy file](../recommendations/README.md). The stricter of it and
+the owner's rule holds, so a caller tightens the rule and never loosens
+it. Without `data` the owner's rule holds alone.
+
+#### Hosts a Data Rule Reaches
+
+OpenRouter is asked for hosts that keep the rule, and when none does,
+the `refused` message names the rule. A provider that answers itself,
+such as Anthropic, is asked only where its terms, or an agreement your
+policy file names, keep the rule. Otherwise nothing is sent, and the
+chat ends with the `data_rule` failure.
+
+#### Rules Never Ignored
+
+A value the bridge doesn't know is refused. A bridge from a release
+without `data` refuses a request that sends it, so no caller takes a
+rule for kept that wasn't.
 
 ## Streaming
 
 A chat stream contains `text` events followed by one `answer`, or an
 `error` with a closed failure kind. Its completed answer includes tool
-calls, usage and thinking. A truncated stream has no completed answer.
+calls, usage, thinking, and why the model stopped (`stop`), its kind of
+a closed list with the provider's own word. One that stopped at a limit,
+or whose stream closed early, says it's `unfinished`.
+
+### Usage
+
+Usage counts each kind of
+token apart: the prompt past its cache (`uncached`), the cache's reads
+(`cache_read`) and writes by lifetime (`cache_write`), and the answer
+(`output`) apart from its thinking (`thinking`). A kind the provider
+didn't report is left out, never zero.
+
+### Thinking
+
+Thinking is kept exactly as its
+provider returned it: Anthropic's thinking blocks, OpenAI's Responses
+reasoning items with their summary and encrypted content, and
+OpenRouter's reasoning details. A message says who thought it
+(`thought_by`, a provider and the model it was asked by), and only that
+model is sent it back, on the next request of the conversation: Responses its items before what
+the answer said, asking for them encrypted, and OpenRouter its details
+on the answer's message.
+
+### What Else an Answer Keeps
+
+The answer also keeps, each where its
+provider said it, what it refused with (`refusal`), the sources it cited
+(`citations`), the tools its provider ran itself on its behalf, such as
+a web search, a fetch or code run, with what each was asked and gave
+back (`served`), the stop sequence it stopped at (`stop.sequence`), and
+the service tier that served it (`tier`). Its provider's whole response,
+as received, is read as it comes and none of it kept.
+
+### Errors and Cancelling
+
+An `error` that came after the
+provider reported usage carries it as `tokens`, since the provider
+bills the attempt. A truncated stream has no completed answer.
 Cancelling a client request ends its provider request; no inference is
 retried automatically. Unsupported operations, including token
 counting where the provider exposes no tokenizer, return HTTP 501.
-Counts are never guessed. Usage is the calling agent's measured
+
+### What's Counted
+
+Counts are never guessed. A chat, an embedding or a voice note counts
+once it's sent, unless its provider refused it, and is unmetered when its
+usage never came whole: one that failed partway counts what its provider
+said it used, and is unmetered too. Usage is the calling agent's measured
 lifetime total; it does not invent a daily budget or remaining tokens.
+
+#### Counts After the Answer
+
+An answer never waits for its count to be written. A count that can't be
+written is said in the bridge's log, and the answer is given all the
+same. `usage` and `context` wait for each count begun before them, so an
+agent that reads its usage after an answer finds that answer in it.
+Another program that reads the same counts, such as [`lnk measure`](../../../../../../tooling/measure/docs/tooling/measure/README.md#measure), can see
+one a moment later.
 
 ### Failure kinds
 
-A chat that fails says one of five kinds, in Link's own words with what
-shows or fixes it. `unreached` means nothing answered, such as a local
-runtime that isn't running. `too_long` means the prompt is past the
-model's window, and `overloaded` that the model answered 429 or a 5xx.
-`unauthorized` means a hosted provider answered 401 to the key it was
-sent. `refused` means its provider or runtime turned the request down
-for any other reason. The
-[Link Harness](../../../../../harnesses/link/docs/agents/harnesses/link/guide.md)
-falls back to its second model on the first three.
+A chat that fails names one kind, with a message in Link's own words that
+says what shows or fixes it. A kind comes from the provider's status and
+the few fields it documents, never from its prose alone. The
+[Link Harness](../../../../../harnesses/link/docs/agents/harnesses/link/README.md)
+falls back to its second model when another could answer.
+
+#### What each kind means
+
+`unreached` means nothing answered, such as a stopped runtime, and
+`too_long` that the prompt is past the model's window. A 429 is
+`rate_limited`, a 503 or 529 is `overloaded`, and any other 5xx is
+`failing`. `no_credit` means the account behind the key can't pay, and
+`unauthorized` that the key was refused. `model_gone` means the provider
+has no such model for that key. Any other reason is `refused`.
+
+#### Request too large
+
+`too_large` means the request holds more bytes than the model takes at
+once (413), so one with fewer images and documents may be answered. Link
+Harness asks again with fewer until it is.
+
+#### Data rule
+
+`data_rule` means no host of the model keeps your
+[data rule](../recommendations/README.md#keep-prompts-private), so
+nothing was sent. Under `zero_retention`, that is so of a direct
+provider whose terms let it keep your prompts, and of an address whose
+terms Link has not read. The message names it, the way through
+OpenRouter, and the
+[agreement](../recommendations/README.md#confirm-a-zero-retention-agreement)
+or [host](../recommendations/README.md#confirm-a-server-of-your-own) to confirm.
+`embed`, `transcribe` and `count` are refused with the same words and
+status 403.
 
 #### Refused key
 
@@ -69,11 +177,13 @@ the provider's variable holds the right key.
 
 #### Out of credit
 
-A provider that answers 402, payment required, refuses the request
-because the account its key bills is out of credit. Its `refused`
-message says so and names whose account it is, such as OpenRouter's,
-so the owner adds credit there or picks another model with `lnk agent
-model set`.
+A provider that answers 402, or a 429 or 403 that it documents as a spent
+account, refuses because the account its key bills can't pay. The message
+names whose account it is, such as OpenRouter's, and what the owner can
+do. `limited` holds what the provider says of the limit: which one, when
+it works again, and whether adding credit helps. A time more than 32 days
+away isn't believed. Where to add credit comes only from the endpoint's
+own configuration here, never from an answer.
 
 #### Cut short partway
 
@@ -93,6 +203,29 @@ with its status. A 429 or 503 is overloaded, and any other refusal is
 refused. A 502 or 504 is unreached: the sandbox couldn't reach or start
 the model module's bridge, and [`lnk mod list`](../../../../../../../docs/more/modules/guide.md#get-help) is named as the next
 step.
+
+### Why a turn failed
+
+An outside harness passes its provider's refusal on in words of its own,
+and some end the turn as if those words were an answer. So the bridge
+remembers how each chat's last call came out. A route of its own, at
+`LNK_MODEL_REFUSAL_URL`, answers `last?within=<milliseconds>` with what
+ended the agent's work in that time. The answer is empty
+when the refused chats give different reasons, or when another chat's
+call ended after the first refusal, since whose it was can't be told.
+
+### Words a refusal is known by
+
+`known_by` holds the letters and digits each of the refusal's texts starts
+with, so that whoever ran the turn can tell a harness's quote of them from a
+model's answer. They're only compared, and never shown. A refusal that isn't
+JSON has none.
+
+### What else was answered
+
+Beside the refusal, `alone` says that no other chat was answered in that
+time, and `answered` that any call was, one of the refused chat's too.
+The memory is the bridge's own and goes when it stops.
 
 ## Limits
 
@@ -117,9 +250,32 @@ structured requests. The registry generates their discovery names.
 
 `lnk model chat`, `lnk model embed`, `lnk model transcribe`, and `lnk model count` submit the typed request for their action. `lnk agent model chat`, `lnk agent model embed`, `lnk agent model transcribe`, and `lnk agent model count` select a named agent’s model grant instead of requiring the caller’s model endpoint.
 
+### Name Each Request
+
+**Every model request an agent sends has its own ID, so a record of it
+can be matched to the turn that made it.** The Link harness makes an ID
+of `hr-` and 16 hex digits, such as `hr-366c74e8c7594706`, with no
+words of the conversation. It sends the ID in `x-link-request` only to
+an endpoint its settings say reads it (`names_requests`). The
+harness keeps it on the turn's event as `request_id`, beside
+`first_token_ms`, the milliseconds from sending the request to its first
+piece of text. A request answered with no text has no `first_token_ms`.
+
 ### Inspect the Grant
 
-`lnk model usage` reads measured usage, and `lnk model context` reads retained context. `lnk agent model usage`, `lnk agent model context`, `lnk agent model status`, `lnk agent model list`, and `lnk agent model show` inspect those values through the selected agent’s grant. Context details are explained in [Context Reporting](../context.md).
+`lnk model usage` reads measured usage, and `lnk model context` reads retained context. `lnk agent model usage`, `lnk agent model context`, `lnk agent model status`, `lnk agent model list`, and `lnk agent model show` inspect those values through the selected agent’s grant. `lnk agent model show` also names the fields Link [left out of its requests](../security.md#whats-left-out-of-a-request). Context details are explained in [Context Reporting](../context.md).
+
+### When the Harness Holds the Key
+
+An agent set to [hold its own key](../providers/README.md#keep-the-key-outside-the-harness) (`lnk agent secret agent`) asks its provider directly, so Local Link neither sees nor counts its calls, and those commands say so. `lnk agent secret wire` has the agent's proxy add the key, and they answer from the next call on.
+
+### Credits by Cost Class
+
+`lnk agent model usage` also says what the agent's costs took of its owner's
+credits this period, by cost class, when the agent's models come from a
+provider that charges credits. Each class, such as `models` or `storage`, is
+in millionths of a credit. A model on this machine charges nothing, so its
+usage has no credits.
 
 ## Owner Discovery
 

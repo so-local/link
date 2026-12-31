@@ -4,8 +4,9 @@
 # off, is set here.
 schema = 1
 
+# Recommend medium intelligence; the owner chooses the model service.
 [behavior.model]
-default = "anthropic/claude-sonnet-5-5"   # judging a claim against its source is the newsroom's hardest call; Link's default is a small model
+level = "medium"
 
 # It writes its verdicts as plain files.
 [behavior.tool.file]

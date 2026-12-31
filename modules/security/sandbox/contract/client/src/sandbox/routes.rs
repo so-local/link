@@ -3,6 +3,9 @@
 //! page opened in your browser (`/_link/web/open`), each after asking you as
 //! it must, both behind the proxy's URL secret.
 
+use std::path::{Path, PathBuf};
+
+use anyhow::Context as _;
 use serde::{Deserialize, Serialize};
 
 use crate::route::{Bridge, Route, url_of};
@@ -33,8 +36,23 @@ pub fn bridge() -> anyhow::Result<Bridge> {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Asking {
+    /// The agent's name, which its owner's surfaces are present under.
     pub agent: String,
+    /// Its ID, which its questions are kept under.
+    pub id: String,
     pub wait_secs: u64,
+    /// Whether the agent's harness sends no work binding with its calls,
+    /// as its contract says (`Contract::work`), so none is asked for. The
+    /// host says it, never the sandbox. Left out, one is asked for once
+    /// the agent has work.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unbound: bool,
+    /// Whether the agent's harness says truly whose turn each call is from,
+    /// as its contract says (`Contract::vouches`): nothing else in its
+    /// sandbox makes one. The host says it, never the sandbox. Left out, a
+    /// call is held to what Link's side recorded.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub vouches: bool,
 }
 
 /// What the tools route's bridge is given: the tools it may call, and
@@ -43,13 +61,19 @@ pub struct Asking {
 #[serde(deny_unknown_fields)]
 pub struct Tools {
     pub tools: Vec<String>,
+    /// Each tool's ID, by its name, as the sandbox's proxy found it when it
+    /// started: one added under the name later is another tool. Written by
+    /// the proxy ([`identify`]), whatever it's given.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub ids: std::collections::BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub desktop: Vec<(String, String)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asking: Option<Asking>,
     /// How the owner's machine reaches the internet as the sandbox's
-    /// start decided it (`OwnerNetwork`), no login in it: what its tools'
-    /// servers leave through, never what the bridge was started with.
+    /// start decided it (`OwnerNetwork`): what its tools' servers leave
+    /// through, never what the bridge was started with. A login in it is
+    /// only ever one made for this sandbox alone.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub network: std::collections::BTreeMap<String, String>,
 }
@@ -61,6 +85,9 @@ pub struct Tools {
 #[serde(deny_unknown_fields)]
 pub struct Open {
     pub hosts: Vec<String>,
+    /// This machine's ports the sandbox is granted: a page on one opens.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub ports: std::collections::BTreeSet<u16>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub desktop: Vec<(String, String)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -92,6 +119,48 @@ pub fn tools(bridge: Bridge, given: Tools) -> anyhow::Result<Route> {
         env,
         ..Route::default()
     })
+}
+
+/// Where the sandboxes folder `dir` keeps its tools' definitions.
+pub fn tools_dir(dir: &Path) -> PathBuf {
+    dir.join("tools")
+}
+
+/// The file of tool `name` in the sandboxes folder `dir`.
+pub fn tool_file(dir: &Path, name: &str) -> PathBuf {
+    tools_dir(dir).join(format!("{name}.json"))
+}
+
+/// Writes in the tools route of `routes` the ID each of its tools has now,
+/// as their proxy starts. One that isn't defined has none, and is refused
+/// as it's called.
+pub fn identify(routes: &mut [Route]) -> anyhow::Result<()> {
+    #[derive(Deserialize)]
+    struct Identity {
+        id: String,
+    }
+    for route in routes.iter_mut().filter(|route| route.prefix == TOOLS) {
+        let mut tools: Tools = crate::route::given(&route.given)?;
+        tools.ids.clear();
+        // Nothing starts its bridge, so nothing answers its calls.
+        let Some(settings) = route.bridge.settings() else {
+            continue;
+        };
+        let dir = link_files::layout::Hidden::Sandboxes.at(settings);
+        for name in &tools.tools {
+            check_tool_name(name)?;
+            let text = match std::fs::read(tool_file(&dir, name)) {
+                Ok(text) => text,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(err) => return Err(err).context(format!("reading tool {name}")),
+            };
+            let tool: Identity =
+                serde_json::from_slice(&text).context(format!("reading tool {name}"))?;
+            tools.ids.insert(name.clone(), tool.id);
+        }
+        route.given = serde_json::to_string(&tools)?.into();
+    }
+    Ok(())
 }
 
 /// The open route, served by `bridge`: `$BROWSER` is the sandbox's own

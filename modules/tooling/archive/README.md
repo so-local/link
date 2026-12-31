@@ -14,11 +14,15 @@ The archive module, `lnk archive`, exports your things' state to one
 
 ### References
 
-- [Archive Commands](docs/more/reference/modules/tooling/archive.md): Every command the `archive` module offers, from its declarations, in order of the resource each acts on
+- [Archive Commands](docs/more/reference/modules/tooling/archive.md): Look up what each command does and the flags it takes
 
 ### Packages
 
 - [Archive Questions](contract/README.md): `link-archive-contract` holds the questions the archive module asks the modules whose kinds it carries
+
+### More
+
+- [Archives Troubleshooting](docs/tooling/archive/troubleshooting.md): Export and import read and write files, so each refusal names the thing or file at fault
 
 <!-- docs-tree:end -->
 

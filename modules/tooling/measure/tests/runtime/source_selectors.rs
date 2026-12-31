@@ -44,7 +44,7 @@ fn agent_and_pid_views_select_only_the_requested_live_unit() {
             .ends_with(&format!("/{pid}"))
     );
     for args in [
-        vec!["--agent", "qa-no-agent", "--json"],
+        vec!["--agent", "test-no-agent", "--json"],
         vec!["--agent", "a1", "--pid", "0", "--json"],
         vec!["--pid", &pid, "--json"],
     ] {

@@ -2,6 +2,7 @@
 //! a README hub in every package and every folder of packages, and links
 //! that go through those hubs.
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
 use crate::md::{links, split, words};
@@ -12,7 +13,7 @@ pub const RULES: &[Rule] = &[
     Rule {
         id: "crate-page",
         scope: Scope::Every,
-        fix: "every Cargo package has a page in its own docs/ saying what its code is and \
+        fix: "every Cargo package has a page in its own docs/, or its whole's, saying what its code is and \
               does, linked from its README's ## Docs; large-files.toml's undocumented lists \
               only the packages written before this, which may shrink, never grow",
         check: Check::Whole(crate_page),
@@ -351,12 +352,12 @@ fn exempt(packages: &[PathBuf], root: &Path, dir: &Path) -> bool {
 fn readmes(tree: &Tree) -> Vec<Finding> {
     let packages = packages(tree);
     let mut need: Vec<&Path> = packages.iter().map(PathBuf::as_path).collect();
+    let mut below: HashMap<&Path, usize> = HashMap::new();
+    for above in packages.iter().flat_map(|p| p.ancestors().skip(1)) {
+        *below.entry(above).or_default() += 1;
+    }
     for dir in &tree.dirs {
-        let below = packages
-            .iter()
-            .filter(|p| p.starts_with(dir) && *p != dir)
-            .count();
-        if below >= 2 && dir.starts_with(&tree.root) {
+        if below.get(dir.as_path()).is_some_and(|n| *n >= 2) && dir.starts_with(&tree.root) {
             need.push(dir);
         }
     }
@@ -375,25 +376,27 @@ fn readmes(tree: &Tree) -> Vec<Finding> {
 /// the folders of data `large-files.toml` names: each needs a README saying what
 /// its group is.
 fn groups<'a>(tree: &'a Tree, packages: &[PathBuf]) -> Vec<&'a Path> {
-    let npm: Vec<&Path> = tree
+    let npm = tree
         .files
         .iter()
         .filter(|(f, text)| f.ends_with("package.json") && !text.contains("\"workspaces\""))
-        .filter_map(|(f, _)| f.parent())
-        .collect();
+        .filter_map(|(f, _)| f.parent());
+    let packages: HashSet<&Path> = packages.iter().map(PathBuf::as_path).chain(npm).collect();
     let inside = |dir: &Path| {
-        packages.iter().any(|p| dir.starts_with(p) && dir != p)
-            || npm.iter().any(|p| dir.starts_with(p) && dir != *p)
+        dir.ancestors()
+            .skip(1)
+            .any(|above| packages.contains(above))
     };
-    let entries = |dir: &Path| {
-        let files = tree
-            .files
-            .keys()
-            .filter(|f| f.parent() == Some(dir))
-            .count();
-        let dirs = tree.dirs.iter().filter(|d| d.parent() == Some(dir)).count();
-        files + dirs
-    };
+    let mut held: HashMap<&Path, usize> = HashMap::new();
+    for folder in tree
+        .files
+        .keys()
+        .chain(&tree.dirs)
+        .filter_map(|path| path.parent())
+    {
+        *held.entry(folder).or_default() += 1;
+    }
+    let entries = |dir: &Path| held.get(dir).copied().unwrap_or(0);
     tree.dirs
         .iter()
         .filter(|dir| *dir != &tree.root)
@@ -464,10 +467,33 @@ fn through_readmes(tree: &Tree, hub: &Path, text: &str) -> Vec<Finding> {
     found
 }
 
+/// The folder whose `docs/` holds `package`'s page: one with pages and no
+/// manifest, that keeps its parts in `packages/`. Each part is one job of the
+/// whole, and a reader finds them all explained in one place.
+pub(crate) fn whole<'a>(tree: &Tree, package: &'a Path) -> Option<&'a Path> {
+    let parts = package.parent().filter(|p| p.ends_with("packages"))?;
+    let whole = parts.parent()?;
+    let manifest = ["Cargo.toml", "package.json"]
+        .iter()
+        .any(|name| tree.files.contains_key(&whole.join(name)));
+    (!manifest && has_page(tree, whole)).then_some(whole)
+}
+
+fn has_page(tree: &Tree, folder: &Path) -> bool {
+    tree.below(&folder.join("docs"))
+        .any(|(f, _)| f.extension().is_some_and(|e| e == "md"))
+}
+
+/// Whether `package`'s README links a page in the `docs/` of its [`whole`].
+fn page_in_whole(tree: &Tree, package: &Path) -> bool {
+    let readme = tree.files.get(&package.join("README.md"));
+    whole(tree, package).is_some() && readme.is_some_and(|text| text.contains("](../../docs/"))
+}
+
 /// Every package has a page of its own, but a test's fixture: the
 /// packages without one when the rule came in are `undocumented`, and
 /// one leaves once it has a page.
-fn crate_page(tree: &Tree) -> Vec<Finding> {
+pub(crate) fn crate_page(tree: &Tree) -> Vec<Finding> {
     let mut found = Vec::new();
     let mut packages = std::collections::BTreeSet::new();
     for (path, text) in &tree.files {
@@ -483,11 +509,7 @@ fn crate_page(tree: &Tree) -> Vec<Finding> {
             continue;
         }
         packages.insert(shown.clone());
-        let docs = dir.join("docs");
-        let has = tree
-            .files
-            .keys()
-            .any(|f| f.starts_with(&docs) && f.extension().is_some_and(|e| e == "md"));
+        let has = has_page(tree, dir) || page_in_whole(tree, dir);
         match (has, tree.large.undocumented.contains(&shown)) {
             (false, false) => found.push(fail(format!("{shown}: no page in docs/"))),
             (true, true) => found.push(fail(format!(

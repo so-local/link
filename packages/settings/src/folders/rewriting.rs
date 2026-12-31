@@ -10,7 +10,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::{
     ffi::OsStr,
     io::{Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
     sync::LazyLock,
 };
 
@@ -18,6 +18,8 @@ use std::{
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct Format {
     max_text_bytes: u64,
+    max_depth: usize,
+    max_left_bytes: usize,
     database_header: String,
     wal_prefixes: Vec<Vec<u8>>,
     companions: Vec<String>,
@@ -29,6 +31,7 @@ impl Format {
             self.max_text_bytes > 0 && self.max_text_bytes < u64::MAX,
             "a positive bounded rewrite limit"
         );
+        ensure!(self.max_depth > 0, "a positive depth limit");
         ensure!(!self.database_header.is_empty(), "a database has a header");
         ensure!(
             self.wal_prefixes
@@ -57,6 +60,7 @@ fn parent(path: &Path) -> anyhow::Result<Dir> {
     let trust = Trust {
         owners: &[],
         deny_mode: 0,
+        group: None,
         ancestors: true,
         no_link: true,
     };
@@ -127,7 +131,12 @@ struct Stage<'a> {
 }
 impl Drop for Stage<'_> {
     fn drop(&mut self) {
-        let _ = self.dir.remove_file(&self.name);
+        // Gone already once it was renamed into place.
+        if let Err(why) = self.dir.remove_file(&self.name)
+            && why.kind() != std::io::ErrorKind::NotFound
+        {
+            link_format::aside_failed(&format!("remove {}", self.name.to_string_lossy()), &why);
+        }
     }
 }
 
@@ -176,39 +185,80 @@ fn rewrite(dir: &Dir, name: &OsStr, replace: &dyn Fn(&str) -> String) -> anyhow:
     Ok(true)
 }
 
-fn walk(dir: &Dir, replace: &dyn Fn(&str) -> String, depth: usize) -> anyhow::Result<usize> {
-    ensure!(
-        depth <= link_files::nofollow::DEEPEST,
-        "a relocation tree is too deep"
-    );
+/// What a walk does with what it couldn't rewrite, at a path and why: an
+/// error ends it, and `Ok` goes on with the rest.
+type Unreached<'a> = &'a mut dyn FnMut(&Path, anyhow::Error) -> anyhow::Result<()>;
+
+/// Rewrites each text in `dir`, the open folder at `at`: how many changed.
+fn walk(
+    dir: &Dir,
+    at: &Path,
+    replace: &dyn Fn(&Path, &str) -> String,
+    depth: usize,
+    unreached: Unreached<'_>,
+) -> anyhow::Result<usize> {
+    if depth > FORMAT.max_depth {
+        let err = anyhow::anyhow!("more than {} folders deep", FORMAT.max_depth);
+        unreached(at, err)?;
+        return Ok(0);
+    }
+    let names = match dir.names() {
+        Ok(names) => names,
+        Err(error) => {
+            unreached(at, error.into())?;
+            return Ok(0);
+        }
+    };
     let mut changed = 0;
-    for name in dir.names()? {
-        match dir.kind(&name) {
+    for name in names {
+        let path = at.join(&name);
+        let done = match dir.kind(&name) {
             Ok(Kind::Folder) => match dir.folder(&name) {
-                Ok(child) => changed += walk(&child, replace, depth + 1)?,
-                Err(error)
-                    if error.kind() == std::io::ErrorKind::NotFound
-                        || link_files::nofollow::is_link(&error) => {}
-                Err(error) => return Err(error.into()),
+                Ok(child) => {
+                    changed += walk(&child, &path, replace, depth + 1, unreached)?;
+                    Ok(false)
+                }
+                Err(error) => Err(error.into()),
             },
-            Ok(Kind::File) => changed += usize::from(rewrite(dir, &name, replace)?),
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
+            Ok(Kind::File) => rewrite(dir, &name, &|text| replace(&path, text)),
+            Ok(_) => Ok(false),
+            Err(error) => Err(error.into()),
+        };
+        match done {
+            Ok(rewritten) => changed += usize::from(rewritten),
+            // Gone, or a link now, which is never followed.
+            Err(error)
+                if error.downcast_ref::<std::io::Error>().is_some_and(|error| {
+                    error.kind() == std::io::ErrorKind::NotFound
+                        || link_files::nofollow::is_link(error)
+                }) => {}
+            Err(error) => unreached(&path, error)?,
         }
     }
     Ok(changed)
 }
 
-fn tree(path: &Path, replace: &dyn Fn(&str) -> String) -> anyhow::Result<usize> {
+fn tree(
+    path: &Path,
+    replace: &dyn Fn(&Path, &str) -> String,
+    unreached: Unreached<'_>,
+) -> anyhow::Result<usize> {
     // The last component is only a placeholder for opening the directory's
     // checked parent; it is never looked up or created.
     let dir = match parent(&path.join(link_files::layout::temporary_name())) {
         Ok(dir) => dir,
         Err(error) if link_files::fs::missing(&error) => return Ok(0),
-        Err(error) => return Err(error),
+        Err(error) => {
+            unreached(path, error)?;
+            return Ok(0);
+        }
     };
-    walk(&dir, replace, 0)
+    walk(&dir, path, replace, 0, unreached)
+}
+
+/// An [`Unreached`] that ends the walk.
+fn ends(path: &Path, error: anyhow::Error) -> anyhow::Result<()> {
+    Err(error.context(format!("rewriting {}", path.display())))
 }
 
 /// Rewrite one text file while holding its real parent and original file.
@@ -226,23 +276,57 @@ pub fn rewrite_paths(path: &Path, was: &Path, now: &Path) -> anyhow::Result<bool
 
 /// Rewrite bounded text files through no links, preserving their modes.
 pub fn rewrite_tree(path: &Path, was: &Path, now: &Path) -> anyhow::Result<usize> {
-    tree(path, &|text| {
-        super::replace_paths(text, &was.display().to_string(), &now.display().to_string())
-    })
+    tree(path, &moved(was, now), &mut ends)
+}
+
+/// Rewrites each text in the file or folder `path` with `replace`, given
+/// its path too, as [`rewrite_tree`] does, going on past what it can't
+/// read, write or reach: how many files changed, and each path left with
+/// why.
+pub(super) fn rewrite_reachable(
+    path: &Path,
+    replace: &dyn Fn(&Path, &str) -> String,
+) -> anyhow::Result<(usize, Vec<(PathBuf, anyhow::Error)>)> {
+    let mut left = Vec::new();
+    if path.symlink_metadata().is_ok_and(|at| !at.is_dir()) {
+        let name = path.file_name().context("a rewrite file has a name")?;
+        let done = parent(path).and_then(|dir| rewrite(&dir, name, &|text| replace(path, text)));
+        return Ok(match done {
+            Ok(changed) => (usize::from(changed), left),
+            Err(error) => (0, vec![(path.to_path_buf(), error)]),
+        });
+    }
+    let changed = tree(path, replace, &mut |path, error| {
+        left.push((path.to_path_buf(), error));
+        Ok(())
+    })?;
+    Ok((changed, left))
+}
+
+/// The most the paths moves left take in the settings.
+pub(super) fn max_left_bytes() -> usize {
+    FORMAT.max_left_bytes
+}
+
+fn moved(was: &Path, now: &Path) -> impl Fn(&Path, &str) -> String {
+    let (was, now) = (was.display().to_string(), now.display().to_string());
+    move |_, text| super::replace_paths(text, &was, &now)
 }
 
 /// Rewrite every bounded text file under `path` with `replace`, through no
 /// links, preserving their modes: databases and other binaries are left.
 /// How many files changed.
 pub fn rewrite_texts(path: &Path, replace: &dyn Fn(&str) -> String) -> anyhow::Result<usize> {
-    tree(path, replace)
+    tree(path, &|_, text| replace(text), &mut ends)
 }
 
 /// Rewrite transferred-home paths through the same pinned traversal.
 pub fn rewrite_arrived(path: &Path, tail: &str, now: &Path) -> anyhow::Result<usize> {
-    tree(path, &|text| {
-        super::replace_arrived(text, tail, &now.display().to_string())
-    })
+    tree(
+        path,
+        &|_, text| super::replace_arrived(text, tail, &now.display().to_string()),
+        &mut ends,
+    )
 }
 
 #[cfg(test)]

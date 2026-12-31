@@ -106,7 +106,7 @@ async fn answer(
                     format!(
                         "{}\n",
                         serde_json::to_string(&link_model_contract::chat::Stream::Answer {
-                            answer
+                            answer: Box::new(answer)
                         })
                         .unwrap()
                     ),
@@ -237,12 +237,14 @@ async fn native_round_trip(provider: &'static str) {
         tools: &tools,
         pieces: &pieces,
         thread: "example",
+        stop: tokio::sync::watch::channel(false).1,
     };
     let dir = link_test_kit::TempDir::new("mini-model-history");
     let path = conversation_path(&dir, "example").unwrap();
     append_message(&path, &text("user", "Read note.txt.")).unwrap();
     core::run_turn(
         load_conversation(&path).unwrap(),
+        100,
         |messages| {
             let request = &request;
             async move { request.ask_model(&messages).await }
@@ -268,6 +270,7 @@ async fn native_round_trip(provider: &'static str) {
     append_message(&path, &text("user", "What did the note say?")).unwrap();
     core::run_turn(
         load_conversation(&path).unwrap(),
+        100,
         |messages| {
             let request = &request;
             async move { request.ask_model(&messages).await }
@@ -354,6 +357,7 @@ async fn canonical_model_actions_own_provider_mapping() {
         tools: &[],
         pieces: &pieces,
         thread: "example",
+        stop: tokio::sync::watch::channel(false).1,
     };
     let answer = request.ask_model(&[text("user", "Hi")]).await.unwrap();
     assert_eq!(answer.text, "hello");
@@ -376,6 +380,8 @@ async fn tool_discovery_order_does_not_change_the_model_prompt() {
             ("b".into(), server.url.clone()),
             ("a".into(), server.url.clone()),
         ],
+        std::time::Duration::from_secs(5),
+        Default::default(),
     )
     .await;
     let second = Tools::open(
@@ -384,6 +390,8 @@ async fn tool_discovery_order_does_not_change_the_model_prompt() {
             ("a".into(), server.url.clone()),
             ("b".into(), server.url.clone()),
         ],
+        std::time::Duration::from_secs(5),
+        Default::default(),
     )
     .await;
     assert_eq!(first.offered(), second.offered());
@@ -397,6 +405,7 @@ async fn tool_discovery_order_does_not_change_the_model_prompt() {
                 arguments: json!({}),
             },
             &json!({}),
+            &crate::link::agent::Harness::new(false).stoppable("x"),
         )
         .await;
     assert!(result.failed);

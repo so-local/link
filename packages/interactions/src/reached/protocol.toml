@@ -1,0 +1,8 @@
+# The approvals route: how a harness or a scheduler in a sandbox reaches
+# what its agent's owner stopped, through its own proxy. Each request and
+# each answer states the version it's written in, read before the rest
+# ([`crate::reached`]).
+name = "approvals"
+current = 1
+oldest = 1
+upgrade = "lnk upgrade"

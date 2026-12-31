@@ -9,5 +9,5 @@ export { generateMetadata, generateStaticParams } from "@link-web/site/layout";
 export const dynamicParams = false;
 
 export default function Layout(props: LayoutProps<"/[lang]">) {
-  return <SiteLayout {...props} header={<Brand />} analytics={<Analytics counting={COUNTING} />} />;
+  return <SiteLayout {...props} header={<Brand site="docs" />} analytics={<Analytics counting={COUNTING} />} />;
 }

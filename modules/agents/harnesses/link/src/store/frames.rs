@@ -17,6 +17,7 @@ use anyhow::bail;
 use link_format::WithinExt;
 use link_store_contract::store::compact::{self, FRAMES, TAIL, TAIL_MAX};
 
+use super::depth::clipped;
 use super::{Held, Snapshot, last_seq};
 use crate::event::Event;
 use link_files::nofollow::{lock_fd, read_open};
@@ -84,7 +85,7 @@ fn read_snapshot(folder: &Held, first: u64) -> anyhow::Result<Snapshot> {
     };
     let mut events = Vec::new();
     // Only the frames back to the one holding `first` are decoded.
-    for value in compact::read_from(&frames, &tail, first).within(When(&reading))? {
+    for value in compact::read_from(&frames, &clipped(&tail), first).within(When(&reading))? {
         let seq = link_store_contract::store::seq_of(&value).unwrap_or_default();
         let mut event = super::event_of(value).within(When(&reading))?;
         event.seq = seq;
@@ -127,7 +128,7 @@ pub(super) fn last(folder: &Held) -> anyhow::Result<u64> {
         Some(tail) => read_open(tail, TAIL_MAX).within(When(&reading))?,
         None => Vec::new(),
     };
-    compact::last(&frames, &tail).within(When(&reading))
+    compact::last(&frames, &clipped(&tail)).within(When(&reading))
 }
 
 /// `events.zst` in `folder`, whole: none when it isn't there.
@@ -150,12 +151,18 @@ impl compact::Folder for Held {
             path: self.path.clone(),
         })
     }
+
+    /// Without what nests too deeply to be read back.
+    fn framed<'a>(&self, line: &'a [u8]) -> std::borrow::Cow<'a, [u8]> {
+        clipped(line)
+    }
 }
 
 /// Adds `line` (an event's JSON and its line end), numbered `seq`, to the
 /// compact conversation in `folder`, if `seq` is the next; then folds the
-/// tail once it's due ([`compact::appended`]).
-pub(super) fn append(folder: &Held, seq: u64, line: &[u8]) -> anyhow::Result<()> {
+/// tail once it's due ([`compact::appended`]). One that `lasts` is on the
+/// disk first.
+pub(super) fn append(folder: &Held, seq: u64, line: &[u8], lasts: bool) -> anyhow::Result<()> {
     let path = folder.at(TAIL);
     let writing = || format!("writing {}", path.display());
     let mut tail = folder
@@ -184,6 +191,9 @@ pub(super) fn append(folder: &Held, seq: u64, line: &[u8]) -> anyhow::Result<()>
     tail.seek(std::io::SeekFrom::End(0))
         .within(When(&writing))?;
     tail.write_all(line).within(When(&writing))?;
+    if lasts {
+        tail.sync_data().within(When(&writing))?;
+    }
     compact::appended(folder, &mut tail);
     Ok(())
 }
@@ -233,7 +243,7 @@ mod tests {
         assert!(n < FRAME_EVENTS as u64 * compact::FOLD_LOST);
         let before = compact::encoded_here();
         for seq in 1..=n {
-            append(&at, seq, &line(seq)).unwrap();
+            append(&at, seq, &line(seq), false).unwrap();
         }
         assert_eq!(compact::encoded_here(), before, "an append compressed");
         settled();
@@ -244,8 +254,8 @@ mod tests {
         assert_eq!(seqs(&read(&at, 1).unwrap()), (1..=n).collect::<Vec<_>>());
         assert_eq!(seqs(&read(&at, n - 1).unwrap()), [n - 1, n]);
         // Taken, past the next, refused.
-        assert!(append(&at, 3, &line(3)).is_err());
-        assert!(append(&at, n + 2, &line(n + 2)).is_err());
+        assert!(append(&at, 3, &line(3), false).is_err());
+        assert!(append(&at, n + 2, &line(n + 2), false).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -258,10 +268,10 @@ mod tests {
         start(&at, "t").unwrap();
         let n = FRAME_EVENTS as u64;
         for seq in 1..n {
-            append(&at, seq, &line(seq)).unwrap();
+            append(&at, seq, &line(seq), false).unwrap();
         }
         let tail = std::fs::read(dir.join(TAIL)).unwrap();
-        append(&at, n, &line(n)).unwrap();
+        append(&at, n, &line(n), false).unwrap();
         settled();
         // The tail as it was before it was emptied.
         let mut stale = tail.clone();
@@ -269,7 +279,7 @@ mod tests {
         std::fs::write(dir.join(TAIL), &stale).unwrap();
         assert_eq!(seqs(&read(&at, 1).unwrap()), (1..=n).collect::<Vec<_>>());
         for seq in n + 1..=2 * n {
-            append(&at, seq, &line(seq)).unwrap();
+            append(&at, seq, &line(seq), false).unwrap();
         }
         assert_eq!(
             seqs(&read(&at, 1).unwrap()),
@@ -287,7 +297,7 @@ mod tests {
         start(&at, "t").unwrap();
         let n = FRAME_EVENTS as u64;
         for seq in 1..=n {
-            append(&at, seq, &line(seq)).unwrap();
+            append(&at, seq, &line(seq), false).unwrap();
         }
         settled();
         let mut frames = std::fs::OpenOptions::new()
@@ -304,7 +314,7 @@ mod tests {
         tail.write_all(br#"{"seq":33,"ro"#).unwrap();
         assert_eq!(read(&at, 1).unwrap().len(), n as usize);
         for seq in n + 1..=2 * n {
-            append(&at, seq, &line(seq)).unwrap();
+            append(&at, seq, &line(seq), false).unwrap();
         }
         assert_eq!(
             seqs(&read(&at, 1).unwrap()),
@@ -336,7 +346,7 @@ mod tests {
         lost(1, 2 * frame + 3);
         assert_eq!(seqs(&read(&at, 1).unwrap()), all(2 * frame + 3));
         let next = 2 * frame + 4;
-        append(&at, next, &line(next)).unwrap();
+        append(&at, next, &line(next), false).unwrap();
         settled();
         assert_eq!(std::fs::read(dir.join(TAIL)).unwrap(), b"");
         assert_eq!(seqs(&read(&at, 1).unwrap()), all(next));
@@ -344,10 +354,38 @@ mod tests {
         let overdue = next + frame * compact::FOLD_LOST;
         lost(next + 1, overdue - 1);
         let before = compact::encoded_here();
-        append(&at, overdue, &line(overdue)).unwrap();
+        append(&at, overdue, &line(overdue), false).unwrap();
         assert_eq!(compact::encoded_here(), before + 1);
         assert_eq!(std::fs::read(dir.join(TAIL)).unwrap(), b"");
         assert_eq!(seqs(&read(&at, 1).unwrap()), all(overdue));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An append reads the tail once, to know whether a fold is due,
+    /// however long the tail is.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_append_reads_its_tail_once() {
+        let read = || -> u64 {
+            let io = std::fs::read_to_string("/proc/thread-self/io").unwrap();
+            let line = io.lines().find_map(|line| line.strip_prefix("rchar: "));
+            line.unwrap().parse().unwrap()
+        };
+        for kib in [64_usize, 256, 768] {
+            let dir = folder("once");
+            let at = held(&dir);
+            start(&at, "t").unwrap();
+            let long = Event {
+                seq: 1,
+                ..Event::user(&"m".repeat(kib << 10))
+            };
+            append(&at, 1, &link_files::saved::line(&long).unwrap(), false).unwrap();
+            append(&at, 2, &line(2), false).unwrap();
+            let before = read();
+            append(&at, 3, &line(3), false).unwrap();
+            let took = (read() - before) >> 10;
+            // And its end, for its last event's number.
+            assert!(took < kib as u64 + 80, "{took} KiB read of {kib}");
+        }
     }
 }

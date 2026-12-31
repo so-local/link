@@ -2,7 +2,7 @@
 //! the spec's persona, owner and standing instructions in a block of
 //! `dsh`'s user-level `AGENTS.md`, which it reads at each session's start,
 //! and the agent's skills one of the skill folders it scans
-//! ([`skills_row`]). Out of it, what that `AGENTS.md` holds besides and the
+//! ([`crate::patches::skills_config`]). Out of it, what that `AGENTS.md` holds besides and the
 //! skills in its own folder, in ASP's portable forms. It keeps no memory of
 //! its own: Link's memory reaches it as a tool.
 
@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use link_harness_contract::asp;
 use link_harness_contract::asp::methods::NotTaken;
 use link_harness_contract::harness::identity;
-use serde_json::{Value, json};
+use link_harness_contract::harness::transcript::or_left;
 
 use crate::state::LAYOUT;
 
@@ -21,7 +21,7 @@ fn dsh_home(home: &Path) -> PathBuf {
 }
 
 /// Its user-level `AGENTS.md` in home `home`.
-fn instructions(home: &Path) -> PathBuf {
+pub(crate) fn instructions(home: &Path) -> PathBuf {
     dsh_home(home).join(&LAYOUT.instructions)
 }
 
@@ -36,41 +36,37 @@ pub fn configure(
     home: &Path,
     settings: &link_harness_contract::harness::Settings,
 ) -> anyhow::Result<()> {
-    let Some(who) = &settings.identity else {
+    // A team's member is told of it though its spec says nothing of who
+    // it is.
+    let block = identity::block(settings);
+    if settings.identity.is_none() && block.is_none() {
         return Ok(());
-    };
+    }
+    let none = Default::default();
+    let who = settings.identity.as_ref().unwrap_or(&none);
     identity::write_block(
         &instructions(home),
-        who.all().as_deref(),
+        block.as_deref(),
         who.persona.as_deref(),
     )
-}
-
-/// The row of Link's patch layer that adds the skills Link copies into
-/// `home` to the folders `dsh` scans, after its project's and before its
-/// own. The plugin's other settings keep their defaults.
-pub fn skills_row(home: &Path) -> Value {
-    json!({"id": "skill-filesystem", "config": {
-        "customSkillDirs": [home.join(identity::skills_relative())],
-    }})
 }
 
 /// What `dsh` in `home` holds of its own, in ASP's portable forms: its
 /// `AGENTS.md` outside Link's block, and the skills in its own folder,
 /// but those under a folder starting with `.` (its `.system` skills).
 pub fn export(home: &Path) -> anyhow::Result<asp::State> {
-    let text = identity::read(&instructions(home))?
-        .as_deref()
-        .and_then(identity::outside_block)
-        .map(|text| text.trim().to_string())
-        .filter(|text| !text.is_empty());
-    let skills = identity::skill_folders(home, &skills(home), &[])
-        .into_iter()
-        .filter_map(|folder| identity::skill_form(&home.join(folder)))
-        .collect();
+    let mut omissions = Vec::new();
+    let read = identity::read(&instructions(home));
+    let text = or_left(read, asp::Kind::Instructions, "AGENTS.md", &mut omissions)
+        .map(|text| text.as_deref().and_then(identity::outside_block))
+        .map(|text| text.unwrap_or_default().trim().to_string());
+    let folders = identity::skill_folders(home, &skills(home), &[]);
+    let skills = identity::skill_forms(home, &folders, &mut omissions);
     Ok(asp::State {
-        instructions: Some(text.unwrap_or_default()),
+        // None where it can't be read: empty would clear the next's own.
+        instructions: text,
         skills: Some(skills),
+        omissions,
         ..asp::State::default()
     })
 }
@@ -152,16 +148,16 @@ mod tests {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, "Prefer short commits.\n").unwrap();
         let who = Identity {
-            persona: Some("You are qa-persona.".into()),
-            owner: Some("The owner is qa-owner.".into()),
+            persona: Some("You are test-persona.".into()),
+            owner: Some("The owner is test-owner.".into()),
             standing: Some("Answer briefly.".into()),
             ..Identity::default()
         };
         configure(&home, &settings(Some(who))).unwrap();
         let text = std::fs::read_to_string(&file).unwrap();
         for part in [
-            "qa-persona",
-            "qa-owner",
+            "test-persona",
+            "test-owner",
             "Answer briefly.",
             "Prefer short commits.",
         ] {
@@ -181,7 +177,7 @@ mod tests {
         configure(
             &home,
             &settings(Some(Identity {
-                persona: Some("You are qa-persona.".into()),
+                persona: Some("You are test-persona.".into()),
                 ..Identity::default()
             })),
         )
@@ -226,15 +222,38 @@ mod tests {
         );
     }
 
-    /// The skills Link copies are a folder `dsh` scans.
+    /// Instructions that can't be read are named and never given as none,
+    /// which would empty the next harness's own.
     #[test]
-    fn links_skills_are_a_folder_it_scans() {
-        let home = Path::new("/home/agent");
-        let row = skills_row(home);
-        assert_eq!(row["id"], "skill-filesystem");
-        assert_eq!(
-            row["config"]["customSkillDirs"][0],
-            json!(home.join(identity::skills_relative()))
-        );
+    fn instructions_that_cannot_be_read_are_never_given_as_empty() {
+        let home = link_test_kit::TempDir::new("deepseek-unread-instructions");
+        assert_eq!(export(&home).unwrap().instructions.as_deref(), Some(""));
+        std::fs::create_dir_all(instructions(&home)).unwrap();
+        let state = export(&home).unwrap();
+        assert_eq!(state.instructions, None);
+        let [left] = &state.omissions[..] else {
+            panic!("{:?}", state.omissions)
+        };
+        assert_eq!(left.kind, asp::Kind::Instructions);
+    }
+
+    /// A member on a team is told the shared folder by the path its tools
+    /// write: one told no path wrote the team's file into its own home.
+    #[test]
+    fn a_member_is_told_its_teams_folder() {
+        let home = link_test_kit::TempDir::new("deepseek-team-folder");
+        let environment = serde_json::json!({
+            "teams": [{"name": "research", "id": "t", "member": "scout",
+                       "shared": "/srv/research/shared"}],
+            "folders": {"teams": {"research": {"write": ["."]}}},
+        });
+        let settings = link_harness_contract::harness::Settings {
+            environment: Some(serde_json::from_value(environment).unwrap()),
+            ..Default::default()
+        };
+
+        configure(&home, &settings).unwrap();
+        let told = std::fs::read_to_string(instructions(&home)).unwrap();
+        assert!(told.contains("`/srv/research/shared/`"), "{told}");
     }
 }

@@ -1,0 +1,100 @@
+# Every key of `sandbox` in Claude Code's settings, as the types of its
+# pinned release list them (`Settings` in the sdk.d.ts of
+# @anthropic-ai/claude-agent-sdk 0.3.355), and who decides it. A list of
+# objects, or an object of someone's own names, is one key. `sandbox.toml`
+# says the ones that loosen the sandbox, and each other one is here: a key in
+# neither fails the adapter's tests. For a new release, list its keys again.
+
+# The release of claude-agent-acp these are of, which brings those types.
+version = "0.119.2"
+
+keys = [
+    "enabled",
+    "failIfUnavailable",
+    "autoAllowBashIfSandboxed",
+    "allowUnsandboxedCommands",
+    "network.allowedDomains",
+    "network.deniedDomains",
+    "network.strictAllowlist",
+    "network.allowManagedDomainsOnly",
+    "network.allowUnixSockets",
+    "network.allowAllUnixSockets",
+    "network.allowLocalBinding",
+    "network.allowMachLookup",
+    "network.httpProxyPort",
+    "network.socksProxyPort",
+    "network.tlsTerminate",
+    "filesystem.allowWrite",
+    "filesystem.denyWrite",
+    "filesystem.denyRead",
+    "filesystem.allowRead",
+    "filesystem.allowManagedReadPathsOnly",
+    "filesystem.disabled",
+    "credentials.files",
+    "credentials.envVars",
+    "credentials.allowPlaintextInject",
+    "credentials.awsPairs",
+    "credentials.sigv4",
+    "ignoreViolations",
+    "enableWeakerNestedSandbox",
+    "enableWeakerNetworkIsolation",
+    "allowAppleEvents",
+    "excludedCommands",
+    "ripgrep",
+    "bwrapPath",
+    "socatPath",
+    "allowNestedUserNamespaces",
+    "allowNewRepositories",
+    "limits",
+    "credentials.preset",
+    "allowManagedExcludedCommandsOnly",
+    "network.covers",
+    "network.allow",
+    "network.ask",
+    "network.deny",
+    "network.allowLocalPorts",
+    "network.trustGitOverSsh",
+    "filesystem.allow",
+    "filesystem.ask",
+    "filesystem.deny",
+]
+
+# Lists that Claude Code adds up from every place, what has no off and what
+# only holds more: what the agent's owner opens or closes by name in its
+# settings.json.
+owners = [
+    "network.allowedDomains",
+    "network.deniedDomains",
+    "network.allowUnixSockets",
+    "network.allowMachLookup",
+    "network.tlsTerminate",
+    "filesystem.allowWrite",
+    "filesystem.denyWrite",
+    "filesystem.denyRead",
+    "filesystem.allowRead",
+    "credentials.files",
+    "credentials.envVars",
+    "credentials.awsPairs",
+    "credentials.sigv4",
+    "ignoreViolations",
+    "excludedCommands",
+    "ripgrep",
+    "network.covers",
+    "network.allow",
+    "network.ask",
+    "network.deny",
+    "network.allowLocalPorts",
+    "network.trustGitOverSsh",
+    "filesystem.allow",
+    "filesystem.ask",
+    "filesystem.deny",
+]
+
+# Read only from an organization's settings, which the agent can't write.
+managed = [
+    "network.allowManagedDomainsOnly",
+    "filesystem.allowManagedReadPathsOnly",
+    "bwrapPath",
+    "socatPath",
+    "allowManagedExcludedCommandsOnly",
+]

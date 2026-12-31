@@ -9,5 +9,5 @@ skills = "none"
 skills = "2 KB"
 
 [expect]
-values = { "instructions.skills" = "none", "instructions.max.skills" = "2 KB", "instructions.base" = "link" }
+values = { "instructions.skills" = "none", "instructions.max.skills" = "2 KB", "instructions.base" = "none" }
 from = { "instructions.skills" = "yours", "instructions.max.skills" = "yours", "instructions.base" = "link" }

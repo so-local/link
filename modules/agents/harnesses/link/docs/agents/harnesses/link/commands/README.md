@@ -13,7 +13,7 @@ Local built-ins use their agent's `[commands]` switches, such as
 `[commands] create = true`. Route-backed commands also require a grant
 and an available provider. An unavailable command is text for the model.
 A connection sends a command as text, so each works on every connection and
-with [`lnk agent chat send --message "/help"`](../../../../../../../agent/docs/agents/chat/README.md#talk-to-it-here).
+with [`lnk agent chat send --message "/help"`](../../../../../../../agent/docs/agents/chat/README.md#send-one-message-from-a-script).
 
 ### Label command answers
 
@@ -42,8 +42,8 @@ background work is managed through the task namespace with
 
 Common controls also have CLI forms: `compact`, `create`, `export`,
 `goal`, `resume` and `stop` by their own names, `/chat:status` as
-[`lnk agent chat show <chat> --status`](../../../../../../../agent/docs/agents/chat/README.md#talk-to-it-here),
-`/chat:rename` and `/chat:verbose` as [`lnk agent chat set name`](../../../../../../../agent/docs/agents/chat/README.md#manage-history) and
+[`lnk agent chat show <chat> --status`](../../../../../../../agent/docs/agents/chat/README.md#manage-history),
+`/chat:rename` and `/chat:verbose` as [`lnk agent chat set name`](../../../../../../../agent/docs/agents/chat/README.md#chats-and-messages) and
 `set verbose`, and `/chat:ask`, `/chat:queue` and `/chat:steer` as
 `lnk agent chat send` with `--aside`, `--queue` or `--steer`. Give
 `--chat <name>` to select their conversation.
@@ -72,32 +72,32 @@ the model:
 ```text
 Model: claude-haiku-5-5 (anthropic)
 Chat: telegram:42
-Conversation: 6 messages since /chat:create, about 1840 of 128000 tokens
+Conversation: 6 messages since /chat:reset, about 1840 of 128000 tokens
 ```
 
 ### What `/chat:status` Counts
 
 `/chat:status` counts your messages and the agent's answers from the chat's last
-[`/chat:create`](../../../../../../../agent/docs/agents/chat/README.md#manage-history) on, or from its start, and the tokens they take of the window a
+[`/chat:reset`](../../../../../../../agent/docs/agents/chat/README.md#manage-history) on, or from its start, and the tokens they take of the window a
 turn fills.
 
 ## Start a new conversation
 
-Send `/chat:create` on any chat. On the command line, [`lnk agent chat start`](../../../../../../../agent/docs/agents/chat/README.md#threads-and-scripts) opens a fresh conversation instead. The harness answers
+Send `/chat:reset` on any chat. On the command line, [`lnk agent chat start`](../../../../../../../agent/docs/agents/chat/README.md#chats-and-messages) creates a new chat instead. The harness answers
 at once, without asking the model, and your next message starts a
 conversation of its own. The model is sent nothing from before the
-`/chat:create`, not even a summary of it.
+`/chat:reset`, not even a summary of it.
 
 ### The chat stays the same
 
 The chat's folder, its `events.jsonl`, and its `conversation.md` keep
-everything before the `/chat:create`, and memory still searches it. The
-command is kept there too, as `/chat:create`, an event of the role `command`, and in
+everything before the `/chat:reset`, and memory still searches it. The
+command is kept there too, as `/chat:reset`, an event of the role `command`, and in
 `conversation.md` it is yours.
 
 ### Finish an Answer Already Under Way
 
-An answer already being written when you send `/chat:create` finishes as
+An answer already being written when you send `/chat:reset` finishes as
 it began. The next one starts after it.
 
 ## Stop an answer
@@ -105,7 +105,8 @@ it began. The next one starts after it.
 [`/chat:stop`](../../../../../../../agent/docs/agents/chat/README.md#control-a-running-turn) ends the answer being written in the chat it's sent on, at
 once. What it wrote so far is kept, and sent, marked cut short, and any
 call it was making is cancelled. With no answer being written, the command
-says so. The command is `session/cancel` of the [Agent Client Protocol (ACP)](https://agentclientprotocol.com), sent as text, so it works
+says so. A stop ends the chat's goal too, even while no answer is being
+written, and says that it did. The command is `session/cancel` of the [Agent Client Protocol (ACP)](https://agentclientprotocol.com), sent as text, so it works
 on every connection.
 
 ## Pursue a goal
@@ -115,12 +116,20 @@ After each answer the agent's model judges, asked alone, whether it
 holds. While it doesn't, the agent takes another turn on its own, its
 answer sent to the chat as an answer nobody waited for is. It stops
 when the goal holds, when it's judged out of reach, or at its specification's
-`[goals]` limits, `turns` and `tokens`, whichever comes first.
+`[goals]` limits, `turns` and `tokens`, whichever comes first. A turn cut
+off by a restart is finished, and the agent goes on toward the goal after it.
+
+### A goal's tokens within a turn
+
+A turn toward a goal ends once `[goals] tokens` are spent, with at most one
+request past them, and its answer says why. A message about something else
+is answered whole, whatever the goal has spent.
 
 ### `/chat:goal` and `/chat:goal --clear`
 
 `/chat:goal` shows the goal and what it has spent, or how the last one
-ended. `/chat:goal --clear` drops the goal, and `/chat:create` does too. There's no `/chat:goal`
+ended. `/chat:goal --clear` drops the goal, and `/chat:reset` and
+[`/chat:stop`](#stop-an-answer) do too. There's no `/chat:goal`
 where the specification turns off `[commands] goal`, or leaves out `[goals]
 turns`.
 
@@ -135,7 +144,7 @@ The reasons are in [Decisions](decisions.md).
 ### Messages That Count as Text
 
 A message is text, too, when it holds an image or a document, when
-something follows a command that takes nothing after it (`/chat:create
+something follows a command that takes nothing after it (`/chat:reset
 please`), or when no command has its name.
 
 <!-- docs-tree:start -->
@@ -146,7 +155,7 @@ please`), or when no command has its name.
 
 - [Namespace Commands](namespace-commands.md): Namespace commands are the primary names for an agent's actions
 - [Command Aliases](aliases.md): Command aliases let you keep familiar spellings when coming from another harness
-- [Chat Commands](chats.md): Chat commands manage a chat's conversations and what its next turn is sent: the `chat` namespace's actions beyond `/chat:create`, `/chat:stop`, `/chat:status` and `/chat:goal`, which Commands explains
+- [Chat Commands](chats.md): Chat commands manage a chat's conversations and what its next turn is sent: the `chat` namespace's actions beyond `/chat:reset`, `/chat:stop`, `/chat:status` and `/chat:goal`, which Commands explains
 - [Model Commands](models.md): Model commands show and switch the model a conversation runs on, how hard it thinks and whether it's asked fast, without a restart
 - [Skill Commands](skills.md): Skill commands run a skill, a reusable prompt, as a turn of its own, and write new ones from what the agent just did
 - [Task Commands](tasks.md): Task commands list and manage the agent's work through its task namespace: background commands, subagents and schedules

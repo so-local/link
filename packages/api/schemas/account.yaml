@@ -35,12 +35,8 @@ tags:
     description: The account's installations, listed, signed in by another, and signed out.
   - name: tokens
     description: >-
-      Access tokens: short JWTs an installation gets by signing for them with its
-      key, which their audience checks itself with the service's public keys.
-  - name: iam
-    description: >-
-      Who may do what in the account: its audit log, the stop that ends
-      every token at once, and the list of stopped accounts.
+      Access tokens: short JWTs, which their audience checks itself with the
+      service's public keys.
   - name: agents
     description: An installation's agents reported, and what was asked of them in the browser.
   - name: visitors
@@ -145,23 +141,6 @@ paths:
               schema: { $ref: "#/components/schemas/Account" }
         "401": { $ref: "#/components/responses/InvalidToken" }
         "429": { $ref: "#/components/responses/SlowDown" }
-    delete:
-      tags: [sign-in]
-      operationId: deleteAccount
-      security:
-        - accessToken: [installation.admin]
-      summary: Delete the account
-      description: >-
-        The account page's deletion. The token's account is deleted for good: its
-        plan ends at once, with nothing refunded, what the services the
-        account service acts for hold of it is erased, then its sign-in and
-        every installation of it. Asked again after a failure, it goes on from
-        where it stopped; once it's deleted, the token is no one's.
-      responses:
-        "204": { $ref: "#/components/responses/Done" }
-        "401": { $ref: "#/components/responses/InvalidToken" }
-        "429": { $ref: "#/components/responses/SlowDown" }
-        "503": { $ref: "#/components/responses/Unavailable" }
 
   /logout:
     post:
@@ -246,118 +225,27 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
         "429": { $ref: "#/components/responses/SlowDown" }
 
-  /iam/log:
-    get:
-      tags: [iam]
-      operationId: iamLog
-      security:
-        - accessToken: [iam.read]
-      summary: The account's audit log
-      description: >-
-        Each change to who may do what in the token's account
-        (an installation signed in, signed out, the account stopped), newest
-        first, at most 500, kept a year. Never a secret.
-      responses:
-        "200":
-          description: The log.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/AuditLog" }
-        "401": { $ref: "#/components/responses/InvalidToken" }
-        "429": { $ref: "#/components/responses/SlowDown" }
-
-  /iam/stop:
-    post:
-      tags: [iam]
-      operationId: stop
-      security:
-        - accessToken: [iam.admin]
-      summary: Stop everything at once
-      description: >-
-        For a leak: every installation of the token's account but
-        the token's own is signed out, and the account is put on the list of
-        stopped accounts (`GET /stopped`) from now, so Link's relays and
-        services refuse every token of its made before now within 30
-        seconds, not their 5 minutes. Kept in the audit log.
-      responses:
-        "200":
-          description: When it stopped, and how many installations it signed out.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Stopped" }
-        "401": { $ref: "#/components/responses/InvalidToken" }
-        "429": { $ref: "#/components/responses/SlowDown" }
-
   /stopped:
     get:
-      tags: [iam]
+      tags: [tokens]
       operationId: stoppedAccounts
-      security: []
+      security:
+        - serviceToken: []
       summary: The accounts stopped, and when
       description: >-
         Every stopped account, each with when it stopped: a checker refuses
-        an account's token made before then (its `iat`). Link's relays and
-        services fetch it every 30 seconds, keeping the last one when it
-        can't be reached, so this service is never in a request's path.
-        Anyone may ask: it holds account ids and times alone.
+        an account's token made before then (its `iat`). A service fetches
+        it every 30 seconds, keeping the last one when it can't be reached,
+        so this service is never in a request's path. Only a service this
+        service lets read the list may ask, since the list says which
+        accounts stopped and when.
       responses:
         "200":
           description: The stopped accounts.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/StoppedAccounts" }
-
-  /token:
-    post:
-      tags: [tokens]
-      operationId: token
-      summary: An access token, for an assertion the installation signed
-      description: >-
-        Every call of the API: the
-        installation signs a `InstallationAssertion` with its key, good for one request
-        of at most 60 seconds, naming the audience and the scope it wants,
-        and gets an access token signed with the service's Ed25519 key for 5
-        minutes. An assertion is taken once: the same `jti` again is refused.
-        A clock up to 2 minutes off is allowed. The scopes an installation asks for
-        (`Scope`, whose `x-grants` says the grants its token is given for
-        each): `api` for this service's own origin; `tunnel` and `share` for a
-        relay this service signs for (all, when it names none); `identify`
-        for any other service; and `agent` for an agent of the installation, as
-        itself, at any service but this one and a relay, its assertion naming
-        the agent, registered to its account and in the installation's current report, and its grants,
-        none of another account's. Each installation asks 120 times a minute at
-        most, and each address 600.
-      security: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/TokenRequest" }
-      responses:
-        "200":
-          description: The access token.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/AccessToken" }
-        "400":
-          description: >-
-            The assertion isn't one this service takes (`invalid_grant`: its
-            audience or its time, checked before its installation is looked up, or
-            its `jti` seen), or asks for a scope this installation doesn't get
-            there (`invalid_scope`).
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
-        "401":
-          description: >-
-            The installation it names isn't signed in to that account (signed out,
-            or never), or didn't sign it (`invalid_token`): one answer, so
-            none says which installations there are.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
-        "429": { $ref: "#/components/responses/SlowDown" }
-        "503": { $ref: "#/components/responses/Unavailable" }
+        "401": { $ref: "#/components/responses/InvalidToken" }
 
   /keys:
     get:
@@ -513,11 +401,19 @@ components:
       bearerFormat: JWT
       description: >-
         An access token whose audience is this service's origin
-        (`AccessTokenClaims`), from `POST /token`, while its installation is
+        (`AccessTokenClaims`), while its installation is
         signed in, its `scope` granting the action each route names here
         (`installation.read`, `installation.admin`, `agent.admin`). An address that sent 60 tokens no
         installation has in ten minutes has every token refused, 429, until the
         ten minutes pass.
+    serviceToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: >-
+        A service's access token for this service's audience, from the
+        issuer this service trusts, its service allowed to take the
+        route's action. Anyone else's token, or none, is refused, 401.
     browserSession:
       type: apiKey
       in: cookie
@@ -679,19 +575,18 @@ components:
       pattern: "^(https?://)?[a-z0-9.:-]{1,253}$"
     Scope:
       description: >-
-        What an installation asks an access token for, in its assertion. The
-        account service writes the token's grants (`Grants`) for it as
-        `x-grants` says, the one place they're written: link-api and the app
-        generate theirs from it.
+        What an access token is for. The account service writes the token's
+        grants (`Grants`) for it as `x-grants` says, the one place they're
+        written: link-api and the app generate theirs from it.
       type: string
       enum: [tunnel, share, visit, api, identify, agent]
       x-grants:
         tunnel: "tunnel.open@tunnel:*"
         share: "share.make@share:*"
         visit: "tunnel.visit"
-        api: "installation.read installation.admin agent.admin iam.read iam.admin"
+        api: "installation.read installation.admin agent.admin"
         identify: ""
-        # An agent's are its own, as its assertion names them (`grants`).
+        # An agent's are its own (`grants`).
         agent: ""
     Principal:
       description: >-
@@ -760,7 +655,7 @@ components:
         added later, and a checker skips one it doesn't know; what a checker
         asks is one of these, and each route's `security` here names one.
       type: string
-      enum: [tunnel.open, tunnel.visit, share.make, installation.read, installation.admin, agent.admin, installation.remote, iam.read, iam.admin, team.member]
+      enum: [tunnel.open, tunnel.visit, share.make, installation.read, installation.admin, agent.admin, installation.remote, team.member]
     Actor:
       description: >-
         The service acting for a token's principal (RFC 8693's `act`): it
@@ -858,38 +753,6 @@ components:
         account_id: { $ref: "#/components/schemas/AccountId" }
         installation: { $ref: "#/components/schemas/Installation" }
     # Installations.
-    AuditLog:
-      type: object
-      additionalProperties: false
-      required: [entries]
-      properties:
-        entries:
-          type: array
-          maxItems: 500
-          items: { $ref: "#/components/schemas/AuditEntry" }
-    AuditEntry:
-      description: >-
-        One change to who may do what: the principal that made it, the
-        action, the resource it was on, and when; never a secret.
-      type: object
-      additionalProperties: false
-      required: [at, principal, action, resource]
-      properties:
-        at:
-          description: When.
-          type: string
-          format: date-time
-        principal:
-          description: Who made it, as a token's `sub` names one (`user:<id>`).
-          $ref: "#/components/schemas/Principal"
-        action:
-          description: What it did, `<kind>.<verb>`.
-          type: string
-          enum: [installation.signin, installation.signout, account.stop]
-        resource:
-          description: What it was on (`installation:<its id>`, `account`).
-          type: string
-          pattern: "^[A-Za-z0-9._:/-]{1,140}$"
     Stopped:
       type: object
       additionalProperties: false
@@ -961,49 +824,6 @@ components:
           description: The public half of the key pair the new installation made.
           $ref: "#/components/schemas/InstallationPublicKey"
     # Tokens.
-    AgentTokenRequest:
-      description: >-
-        A trusted proxy exchanges an agent-specific assertion, carried as
-        the request's bearer, for an access token. The issuer checks the
-        assertion's current authority and narrows it to these requested
-        grants and service audience. The runtime holds neither credential.
-      type: object
-      additionalProperties: false
-      required: [resource, grants]
-      properties:
-        resource:
-          type: string
-          pattern: "^[A-Za-z0-9.-]+(:[0-9]{1,5})?$"
-          maxLength: 253
-        grants: { $ref: "#/components/schemas/Grants" }
-    TokenRequest:
-      type: object
-      additionalProperties: false
-      required: [assertion]
-      properties:
-        assertion:
-          description: >-
-            An assertion accepted by its issuer. The installation token
-            exchange takes `InstallationAssertionHeader` and
-            `InstallationAssertionClaims`, signed with the installation's key,
-            for one request. A credential.
-          $ref: "#/components/schemas/Jwt"
-          x-secret: true
-    AccessToken:
-      type: object
-      additionalProperties: false
-      required: [access_token, expires_at]
-      properties:
-        access_token:
-          description: An access token (`AccessTokenHeader`, `AccessTokenClaims`). A credential.
-          type: string
-          maxLength: 4096
-          pattern: "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$"
-          x-secret: true
-        expires_at:
-          description: When it expires, in Unix seconds, 5 minutes on.
-          type: integer
-          minimum: 0
     SigningKeys:
       type: object
       additionalProperties: false
@@ -1028,59 +848,6 @@ components:
           description: Its raw 32 bytes, base64url.
           type: string
           pattern: "^[A-Za-z0-9_-]{43}$"
-    InstallationAssertionHeader:
-      description: An installation assertion's header, and nothing else.
-      type: object
-      additionalProperties: false
-      required: [alg, typ]
-      properties:
-        alg: { type: string, const: EdDSA }
-        typ: { type: string, const: installation+jwt }
-    InstallationAssertionClaims:
-      description: What an installation signs with its key for one access token.
-      type: object
-      additionalProperties: false
-      required: [iss, sub, aud, resource, scope, iat, exp, jti]
-      properties:
-        iss:
-          description: The installation's id.
-          $ref: "#/components/schemas/InstallationId"
-        agent:
-          description: >-
-            With the scope `agent` alone, and needed with it: the agent of
-            this installation the token is for, by its id, the token's `sub`
-            `service:<its id>`.
-          $ref: "#/components/schemas/AgentId"
-        grants:
-          description: >-
-            With the scope `agent` alone: the agent's grants at the
-            audience, its token's `scope`, as the installation holds them (its
-            teams' and its roles'), at most 32; none for a token that only
-            says who it is.
-          $ref: "#/components/schemas/Grants"
-        sub:
-          description: The account's id.
-          $ref: "#/components/schemas/Owner"
-        aud:
-          description: The account service's origin.
-          type: string
-          pattern: "^https?://[a-z0-9.:-]{1,253}$"
-        resource:
-          description: The audience of the access token asked for.
-          $ref: "#/components/schemas/Audience"
-        scope: { $ref: "#/components/schemas/Scope" }
-        iat:
-          description: When it was made, in Unix seconds.
-          type: integer
-          minimum: 0
-        exp:
-          description: When it ends, in Unix seconds, at most 60 after `iat`.
-          type: integer
-          minimum: 0
-        jti:
-          description: 16 random bytes, base64url, never sent twice.
-          type: string
-          pattern: "^[A-Za-z0-9_-]{22}$"
     AccessTokenHeader:
       description: An access token's header, and nothing else.
       type: object
@@ -1168,13 +935,6 @@ components:
           description: Whether this installation takes live actions; the report answer carries no queued actions.
           type: boolean
           default: false
-        seal_to:
-          description: >-
-            What a connect's secrets are sealed to for this installation (`Sealed`):
-            the public half of its remote module's sealing key, X-Wing,
-            base64. Sent with `actions: true`, and kept with the installation;
-            until a report has said one, no connect is asked of it.
-          $ref: "#/components/schemas/SealTo"
     ReportedAgent:
       description: >-
         One agent, as `lnk agent show --json` says it. A field it can't say
@@ -1241,60 +1001,6 @@ components:
           type: string
           maxLength: 500
 
-    SealTo:
-      description: An X-Wing public key (X25519 with ML-KEM-768), 1216 bytes, base64.
-      type: string
-      pattern: "^[A-Za-z0-9+/]{1622}==$"
-    Sealed:
-      description: >-
-        Secrets sealed to one installation's `seal_to`, as link-secretive seals them
-        (`Sealed::seal_json`): a JSON object of them, sealed with HPKE (RFC
-        9180) in its base mode, X-Wing, HKDF-SHA256 and
-        ChaCha20-Poly1305, its info `link-secretive sealed`, its additional
-        data `about` and the kind `bytes`. It opens only with that
-        installation's sealing key, and only as what `about` says. Only it
-        crosses; the service keeps nothing else of a connect's secrets.
-      type: object
-      additionalProperties: false
-      required: [about, enc, data]
-      properties:
-        about:
-          description: What it is, sealed with it.
-          type: object
-          additionalProperties: false
-          required: [owner, kind, version]
-          properties:
-            owner:
-              description: >-
-                Whose it is: the receiver's agent it's for, `<receiver>/<agent>`
-                (an installation's: `<installation id>/<agent name>`), so a copy of one
-                receiver's settings elsewhere opens none sealed for another.
-              type: string
-              maxLength: 160
-            kind: { $ref: "#/components/schemas/ConnectKind" }
-            version:
-              description: The version of what's sealed, 1.
-              type: integer
-              minimum: 0
-              maximum: 4294967295
-        enc:
-          description: The sender's encapsulated key, X-Wing's 1120 bytes, base64.
-          type: string
-          pattern: "^[A-Za-z0-9+/]{1494}==$"
-        data:
-          description: The ciphertext and its tag, base64.
-          type: string
-          maxLength: 8192
-          pattern: "^[A-Za-z0-9+/]+={0,2}$"
-
-    ConnectKind:
-      description: >-
-        A connect action's kind, which its secrets are sealed for
-        (`Sealed`'s `about.kind`): the one list every sealer and opener
-        names, and each connect action's `kind`.
-      type: string
-      enum: [connect-telegram, connect-slack, connect-discord]
-
     # Actions: what's asked of an installation in the browser, each kind one `lnk agent` command.
     Actions:
       type: object
@@ -1312,9 +1018,6 @@ components:
         - $ref: "#/components/schemas/ActionBackup"
         - $ref: "#/components/schemas/ActionRestore"
         - $ref: "#/components/schemas/ActionDelete"
-        - $ref: "#/components/schemas/ActionConnectTelegram"
-        - $ref: "#/components/schemas/ActionConnectSlack"
-        - $ref: "#/components/schemas/ActionConnectDiscord"
         - $ref: "#/components/schemas/ActionDisconnect"
         - $ref: "#/components/schemas/ActionModel"
         - $ref: "#/components/schemas/ActionMove"
@@ -1327,9 +1030,6 @@ components:
           backup: "#/components/schemas/ActionBackup"
           restore: "#/components/schemas/ActionRestore"
           delete: "#/components/schemas/ActionDelete"
-          connect-telegram: "#/components/schemas/ActionConnectTelegram"
-          connect-slack: "#/components/schemas/ActionConnectSlack"
-          connect-discord: "#/components/schemas/ActionConnectDiscord"
           disconnect: "#/components/schemas/ActionDisconnect"
           model: "#/components/schemas/ActionModel"
           move: "#/components/schemas/ActionMove"
@@ -1383,44 +1083,6 @@ components:
         id: { $ref: "#/components/schemas/ActionId" }
         kind: { type: string, const: delete }
         agent: { $ref: "#/components/schemas/AgentName" }
-    ActionConnectTelegram:
-      description: >-
-        `lnk agent connect telegram --agent <agent>`, `sealed` holding
-        `{"token"}`, the bot's token as BotFather gives it, opened into
-        `LNK_TELEGRAM_TOKEN`.
-      type: object
-      additionalProperties: false
-      required: [id, kind, agent, sealed]
-      properties:
-        id: { $ref: "#/components/schemas/ActionId" }
-        kind: { type: string, const: connect-telegram }
-        agent: { $ref: "#/components/schemas/AgentName" }
-        sealed: { $ref: "#/components/schemas/Sealed" }
-    ActionConnectSlack:
-      description: >-
-        `lnk agent connect slack --agent <agent>`, `sealed` holding
-        `{"bot_token", "app_token"}`, the app's bot and app-level tokens,
-        opened into `LNK_SLACK_BOT_TOKEN` and `LNK_SLACK_APP_TOKEN`.
-      type: object
-      additionalProperties: false
-      required: [id, kind, agent, sealed]
-      properties:
-        id: { $ref: "#/components/schemas/ActionId" }
-        kind: { type: string, const: connect-slack }
-        agent: { $ref: "#/components/schemas/AgentName" }
-        sealed: { $ref: "#/components/schemas/Sealed" }
-    ActionConnectDiscord:
-      description: >-
-        `lnk agent connect discord --agent <agent>`, `sealed` holding
-        `{"token"}`, the bot's token, opened into `LNK_DISCORD_TOKEN`.
-      type: object
-      additionalProperties: false
-      required: [id, kind, agent, sealed]
-      properties:
-        id: { $ref: "#/components/schemas/ActionId" }
-        kind: { type: string, const: connect-discord }
-        agent: { $ref: "#/components/schemas/AgentName" }
-        sealed: { $ref: "#/components/schemas/Sealed" }
     ActionDisconnect:
       description: "`lnk agent disconnect <connection> --agent <agent>`."
       type: object

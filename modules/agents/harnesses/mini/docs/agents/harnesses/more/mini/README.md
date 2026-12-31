@@ -93,7 +93,7 @@ Mini saves complete typed messages as JSONL, one JSON message per line, under th
 
 ### Recover from Interrupted Work
 
-The call is saved before execution and the answer before the next model request. A storage or model error stops the turn. If a later turn finds a call without its answer, Mini requires a new conversation instead of replaying a possibly completed side effect. Native moves preserve those files, while portable session export carries user and assistant text rather than the complete provider-specific state.
+The call is saved before execution and the answer before the next model request. A storage or model error stops the turn. If a later turn finds a call without its answer, Mini requires a new conversation instead of replaying a possibly completed side effect. Native moves preserve those files, while portable session export carries user and assistant text rather than the complete provider-specific state. A session that comes in is a conversation of its own, and what someone other than you said in it stays marked as theirs.
 
 ## Models and Caching
 
@@ -105,7 +105,11 @@ Caching can reduce repeated input cost, but reuse depends on the provider, model
 
 ## Know Mini's Limits
 
-Mini handles text and MCP tools. It has no skills, persona composition, instruction discovery, planner or slash-command system. Images and binary documents are unsupported. The loop has no hardcoded round cap, so a model can keep requesting tools until it finishes or the running agent is stopped. Tool failures go back to the model as failed answers, while model and storage failures end the turn.
+Mini handles text and MCP tools. It has no skills, persona composition, instruction discovery, planner or slash-command system. Images and binary documents are unsupported. A turn ends when the model finishes, when you stop the answer, or after 100 rounds of tool calls. Mini says so when it ended the turn itself, also when the model's limit cut its answer short.
+
+### Stop or Fail
+
+A stop ends the model's request or the tool's call under way, tells the tool's server, and saves an answer for each call it left open, so the conversation goes on with your next message. Tool failures go back to the model as failed answers, while model and storage failures end the turn.
 
 ## Learn the Harness
 

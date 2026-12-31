@@ -9,12 +9,11 @@ use link_harness::{
     agent::{Agent, Agents, Thread},
     config::Config,
     event::{self, Event},
-    store::{Files, Store, Took},
+    store::{Files, Owing, Store, Took},
     turn::Harness,
 };
 use link_harness_contract::harness::Model;
 use link_test_kit::TempDir;
-use serde_json::json;
 
 /// Conversations, as [`Files`] keeps them, on a disk with no room for
 /// the agent's answers: each assistant event's write fails as a full
@@ -101,20 +100,32 @@ impl Store for Full {
         self.files.lapsed_turns(agent)
     }
 
-    fn set_recovered(&self, agent: &Agent, thread: &Thread, seq: u64) -> anyhow::Result<()> {
-        self.files.set_recovered(agent, thread, seq)
+    fn set_recovered(&self, agent: &Agent, thread: &Thread, kept: Owing) -> anyhow::Result<()> {
+        self.files.set_recovered(agent, thread, kept)
     }
 
-    fn take_recovered(&self, agent: &Agent) -> Vec<(Thread, u64)> {
+    fn take_recovered(&self, agent: &Agent) -> Vec<(Thread, Owing)> {
         self.files.take_recovered(agent)
     }
 
-    fn recovered(&self, agent: &Agent) -> Vec<(Thread, u64)> {
+    fn recovered(&self, agent: &Agent) -> Vec<(Thread, Owing)> {
         self.files.recovered(agent)
     }
 
-    fn drop_recovered(&self, agent: &Agent, thread: &Thread, seq: u64) -> anyhow::Result<()> {
-        self.files.drop_recovered(agent, thread, seq)
+    fn drop_recovered(&self, agent: &Agent, thread: &Thread, kept: Owing) -> anyhow::Result<()> {
+        self.files.drop_recovered(agent, thread, kept)
+    }
+
+    fn mark_waiting(&self, agent: &Agent, thread: &Thread, id: &str) -> anyhow::Result<()> {
+        self.files.mark_waiting(agent, thread, id)
+    }
+
+    fn unmark(&self, agent: &Agent, thread: &Thread, id: &str) -> anyhow::Result<()> {
+        self.files.unmark(agent, thread, id)
+    }
+
+    fn marked(&self, agent: &Agent) -> Vec<(Thread, Vec<String>)> {
+        self.files.marked(agent)
     }
 }
 
@@ -124,14 +135,12 @@ impl Store for Full {
 #[tokio::test]
 async fn an_answer_the_disk_has_no_room_for_is_still_the_turns() {
     let root = TempDir::new("full-disk-answer");
-    let (port, _asked) =
-        common::fake_model_with(axum::Router::new(), std::time::Duration::ZERO, |_, _| {
-            vec![
-                common::delta(json!({"content": "The write failed: "})),
-                common::delta(json!({"content": "no space left."})),
-            ]
-        })
-        .await;
+    let model = common::model(common::Script {
+        otherwise: "The write failed: no space left.".into(),
+        pieces: 2,
+        ..common::Script::default()
+    });
+    let port = model.port();
     let (home, files) = (root.join("home"), root.join("files"));
     std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(&files).unwrap();

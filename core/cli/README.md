@@ -10,16 +10,21 @@ the installed parts.
 
 ### Pages
 
-- [Issues](docs/tooling/issue.md): `lnk issue create` turns the last command that failed into a bug report, scrubbed of what's private, so you can report it in a minute
-- [Locations](docs/config/locations.md): `lnk loc` shows where Local Link keeps each of its locations on this machine, and moves one
-- [Output](docs/config/output.md): `lnk output` shows how Local Link's commands look in a terminal and changes it: color, emphasis, links, symbols, and the line width
-- [Variables](docs/config/variables.md): `lnk variable list` lists the environment variables Local Link's commands read, by name, with the commands that read each and what it's for
-- [Files and Variables](docs/more/architecture/files.md): The files and environment variables every `lnk` program reads, and those of the core and its installer
-- [Shell Completion](docs/more/reference/completion.md): Shell completion lets your shell finish `lnk` commands, their flags, and a flag's values when you press Tab, each shown with its help in zsh
+- [Issues](docs/tooling/issue.md): Issues turn the last command that failed into a bug report, scrubbed of what's private
+- [Locations](docs/config/locations.md): Locations show where Local Link keeps each of its folders and files on this machine
+- [Output](docs/config/output.md): Output controls how Local Link's commands look in a terminal
+- [Variables](docs/config/variables.md): Local Link's commands read environment variables listed by `lnk variable list`
+- [Labels](docs/config/labels.md): Labels are the words Link puts beside text written by other people
+- [Files and Variables](docs/more/architecture/files.md): Look up the files and environment variables every `lnk` program reads
+- [Shell Completion](docs/more/reference/completion.md): Shell completion lets your shell finish `lnk` commands, their flags, and a flag's values when you press Tab
 
 ### References
 
-- [Core Commands](docs/more/reference/modules/core.md): Every command the `core` module offers, from its declarations, in order of the resource each acts on
+- [Core Commands](docs/more/reference/modules/core.md): Look up what each command does and the flags it takes
+
+### More
+
+- [Troubleshooting](docs/tooling/troubleshooting.md): What to do when one of `lnk`'s own commands refuses, symptom by symptom
 
 <!-- docs-tree:end -->
 

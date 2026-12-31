@@ -22,6 +22,9 @@ pub(crate) struct Opened {
     pub(crate) read: Option<link_spec::Read<Spec>>,
     /// What it opens, as its spec says: without what every sandbox hides.
     pub(crate) confinement: spec::Resolved,
+    /// The files and folders its spec names to read or write, through every
+    /// link: none of what its toolchains and programs open.
+    pub(crate) named: Vec<PathBuf>,
 }
 
 /// What `lnk sandbox`'s flags open: the spec and confinement they make.
@@ -67,6 +70,7 @@ impl Makes for Opening {
             for list in [
                 &mut files.write,
                 &mut files.read,
+                &mut files.keep,
                 &mut files.hide,
                 &mut files.write_dot_files,
             ]
@@ -104,7 +108,7 @@ impl Makes for Opening {
         let (spec, read) = self.spec()?;
         let home = link_files::try_home_dir()?;
         // The account's own home, where its tools are, when HOME is an
-        // agent's or a case's.
+        // agent's or a test's.
         let account =
             link_machine::machine::account_home().map(|home| home.canonicalize().unwrap_or(home));
         let dir = match &read {
@@ -115,7 +119,13 @@ impl Makes for Opening {
         // alone are this user's, or Link's own (an agent's memory, in its
         // folder); Link's settings stay closed to both.
         let path = link_files::absolute_path(&std::env::var_os("PATH").unwrap_or_default());
-        let confinement = spec::Resolved::new(Confinement::of(
+        let way = Way::Proxy(ProxyAt {
+            upstream: self.upstream.clone(),
+            dir: link_sandbox::run_proxy_dir()?,
+            ..Default::default()
+        });
+        // What it asks for and can't have is the asker's to change.
+        let confinement = Confinement::of(
             &spec,
             At {
                 name,
@@ -123,24 +133,28 @@ impl Makes for Opening {
                 home: &home,
                 account: account.as_deref(),
                 path: Some(&path),
-                way: Way::Proxy(ProxyAt {
-                    upstream: self.upstream.clone(),
-                    dir: link_sandbox::run_proxy_dir()?,
-                    ..Default::default()
-                }),
+                way,
             },
-        )?)?;
-        if let Some(read) = &read {
-            spec::check(
+        )
+        .and_then(spec::Resolved::new)
+        .map_err(link_format::refused)?;
+        // An agent's tool types no more than a file may ask for.
+        let by_tool = link_sandbox_contract::run_by_an_agents_tool();
+        if read.is_some() || by_tool {
+            let checked = spec::check(
                 &confinement,
                 &spec::Machine {
                     home: &home,
                     settings: &link_files::try_installation_dir()?,
                     hidden: &link_sandbox_contract::hidden_dirs(),
-                    spec: Some(&read.path),
+                    spec: read.as_ref().map(|read| read.path.as_path()),
                     run_path: &path,
                 },
-            )?;
+            );
+            match checked {
+                Err(why) if by_tool => return Err(for_the_owner(why)),
+                checked => checked?,
+            }
         }
         spec::network_here(&confinement, spec::on_cloud())?;
         let mut sandbox = confinement.duplicate();
@@ -149,12 +163,71 @@ impl Makes for Opening {
             &link_sandbox_confine::programs::temp_folders(),
         )?);
         sandbox.hide_more(link_sandbox_contract::hidden_dirs());
+        let files = spec.files.iter();
+        let named = files
+            .flat_map(|files| files.read.iter().chain(&files.write).flatten())
+            .map(|path| {
+                let path = link_spec::path(Path::new(path), &dir, &home)?;
+                Ok(link_sandbox_confine::resolve(&path))
+            })
+            .collect::<anyhow::Result<_>>()?;
         Ok(Opened {
+            named,
             sandbox,
             read,
             confinement,
         })
     }
+}
+
+/// `lnk sandbox describe`: what each specification it's sent opens on
+/// this machine, as a run here would show it, for a caller that asks
+/// about several at once. Runs nothing and remembers nothing; a program
+/// is named as the specification names it, since one may be installed
+/// before the run.
+pub(crate) fn describe(out: &mut Out) -> Result<link_format::Done, Report> {
+    let asked: link_sandbox_contract::opens::Asked =
+        serde_json::from_reader(std::io::stdin().lock()).within("reading the request on stdin")?;
+    let home = link_files::try_home_dir()?;
+    let account =
+        link_machine::machine::account_home().map(|home| home.canonicalize().unwrap_or(home));
+    let path = link_files::absolute_path(&std::env::var_os("PATH").unwrap_or_default());
+    let dir = home.join(&asked.dir);
+    let mut described = link_sandbox_contract::opens::Described::new();
+    for (name, text) in &asked.specs {
+        let opens = (|| {
+            let spec = link_spec::parse_spec::<Spec>(text)?.on(spec::Os::here())?;
+            let confinement = spec::Resolved::new(Confinement::of(
+                &spec,
+                At {
+                    name,
+                    dir: &dir,
+                    home: &home,
+                    account: account.as_deref(),
+                    path: Some(&path),
+                    way: Way::Proxy(ProxyAt::default()),
+                },
+            )?)?;
+            let programs = match &confinement.commands {
+                Programs::Only(programs) => Some(programs.as_slice()),
+                Programs::Any => None,
+            };
+            anyhow::Ok(link_sandbox_contract::opens::Opens {
+                lines: confinement.describe(),
+                opens: confinement.opens(programs),
+            })
+        })()
+        .within(format!(
+            "reading the sandbox specification {}",
+            link_format::clean(name)
+        ))?;
+        described.insert(name.clone(), opens);
+    }
+    // A protocol on stdout: its caller reads this and nothing else.
+    let mut answer = serde_json::to_vec(&described).within("writing what they open")?;
+    answer.push(b'\n');
+    out.data(&answer);
+    Ok(link_format::Done::shown())
 }
 
 /// A confinement as a caller sent it: none with no wall, which has
@@ -171,11 +244,17 @@ pub(crate) fn door(sandbox: Wrap) -> anyhow::Result<Confinement> {
 pub(crate) fn clean_up(policy: &Confinement) {
     link_sandbox_client::forget(&policy.name);
     if let Ok(dir) = link_sandbox_proxy::wire::dir() {
-        let _ = link_sandbox_proxy::wire::resume(&dir, &policy.name);
+        link_format::Reported::reported(
+            link_sandbox_proxy::wire::resume(&dir, &policy.name),
+            "resume the proxy after opening",
+        );
     }
     if let Some(proxy) = link_sandbox::proxy_of(policy) {
-        let _ = std::fs::remove_dir_all(&proxy.dir);
-        let _ = std::fs::remove_dir_all(link_sandbox::etc_dir(&proxy.dir));
+        link_format::aside_unless_missing(&proxy.dir, std::fs::remove_dir_all(&proxy.dir));
+        link_format::aside_unless_missing(
+            AsRef::<std::path::Path>::as_ref(&link_sandbox::etc_dir(&proxy.dir)),
+            std::fs::remove_dir_all(link_sandbox::etc_dir(&proxy.dir)),
+        );
     }
 }
 
@@ -183,7 +262,7 @@ pub(crate) fn clean_up(policy: &Confinement) {
 /// secret (tokens, `SSH_AUTH_SOCK`). `SSL_CERT_FILE` among it, whose file
 /// the sandbox lets it read, so a machine behind a proxy that re-signs
 /// TLS reaches the internet from inside too.
-pub(crate) const KEPT: &[&str] = &[
+const KEPT: &[&str] = &[
     "PATH",
     "HOME",
     "XDG_CONFIG_HOME",
@@ -198,6 +277,25 @@ pub(crate) const KEPT: &[&str] = &[
     "SHELL",
     "SSL_CERT_FILE",
 ];
+
+/// The environment of `policy`'s program, before what the sandbox sets and
+/// what it's given: [`KEPT`], none of this process's secrets, and on a Mac
+/// with the developer tools granted, a `PATH` that finds the real ones.
+pub(crate) fn kept(policy: &Confinement) -> impl Iterator<Item = (String, String)> {
+    let tools = policy
+        .developer_tools
+        .then(link_sandbox_contract::toolchains::DeveloperTools::here)
+        .flatten();
+    link_secretive::process::variables(|key| KEPT.contains(&key)).map(move |(name, value)| {
+        match tools.filter(|_| name == "PATH") {
+            Some(tools) => {
+                let path = tools.on_path(value.as_ref());
+                (name, path.into_string().unwrap_or(value))
+            }
+            None => (name, value),
+        }
+    })
+}
 
 /// What `--with-fd` gives a run, read from that descriptor to its end,
 /// then closed: a pipe its caller wrote.
@@ -248,8 +346,13 @@ pub(crate) fn home_itself(opened: &Opened, instead: link_format::Command) -> Res
 }
 
 /// A report unless `command`'s program is one of `programs`: a run is
-/// refused before it starts, not when its first program is.
-pub(crate) fn listed(programs: &[PathBuf], command: &[String]) -> Result<(), Report> {
+/// refused before it starts, not when its first program is. `lets` adds
+/// what lets that program's file run.
+pub(crate) fn listed(
+    programs: &[PathBuf],
+    command: &[String],
+    lets: impl FnOnce(Report, &Path) -> Report,
+) -> Result<(), Report> {
     let Some(first) = command.first() else {
         return Err(Report::error(sentence!("There's nothing to run."))
             .why(prose!("The command to run goes after --."))
@@ -265,24 +368,73 @@ pub(crate) fn listed(programs: &[PathBuf], command: &[String]) -> Result<(), Rep
     let found = found.map(|p| link_sandbox_confine::resolve(&p));
     match found {
         Some(program) if link_sandbox_confine::programs::listed(programs, &program) => Ok(()),
-        Some(program) => Err(Report::refusal(
-            Refuser::Sandbox,
-            sentence!(
-                "{} ({}) isn't one of the programs it may run.",
-                Foreign::new(first),
-                Shown::new(program)
-            ),
-        )
-        .why(prose!("Its [commands] allow doesn't list it."))
-        .next(
-            cmd!("lnk sandbox learn --spec <file> -- {}", Foreign::new(first)),
-            "see which programs it runs, to list them",
-        )),
+        Some(program) => {
+            let refusal = Report::refusal(
+                Refuser::Sandbox,
+                sentence!(
+                    "{} ({}) isn't one of the programs it may run.",
+                    Foreign::new(first),
+                    Shown::new(&program)
+                ),
+            );
+            Err(lets(refusal, &program))
+        }
         None => Err(
             Report::error(sentence!("{} is not found.", Foreign::new(first)))
                 .exit(link_format::Exit::SandboxNotFound),
         ),
     }
+}
+
+/// `refusal` with why a run under `policy` doesn't start `first`, whose file
+/// is `program`, and what does: a folder it's built in, where the sandbox
+/// writes the one it's in; `typed` again with the toolchain that has it; or
+/// what finds the programs to list in `spec`.
+pub(crate) fn lets_run(
+    refusal: Report,
+    first: &str,
+    program: &Path,
+    policy: &Confinement,
+    spec: Option<&Path>,
+    typed: link_format::Command,
+) -> Report {
+    use link_sandbox_confine::programs::{BUILD_INSTEAD, temp_folders};
+    let temp = temp_folders();
+    if policy
+        .write
+        .iter()
+        .chain(&temp)
+        .any(|at| program.starts_with(at))
+    {
+        return refusal.why(link_format::Sentence::adopt(&format!(
+            "The sandbox may write the folder it's in, so it could replace it: {BUILD_INSTEAD}."
+        )));
+    }
+    let refusal = refusal.why(prose!("Its [commands] allow doesn't list it."));
+    let path = link_files::absolute_path(&std::env::var_os("PATH").unwrap_or_default());
+    let toolchain = Path::new(first)
+        .file_name()
+        .and_then(|name| name.to_str())
+        // A toolchain grants the one of that name on PATH, never another.
+        .filter(|name| {
+            link_files::find_program(name, &path)
+                .is_some_and(|found| link_sandbox_confine::resolve(&found) == program)
+        })
+        .and_then(link_sandbox_contract::toolchains::providing);
+    if let Some((_, word)) = toolchain {
+        return refusal.next(
+            typed.and(&format!("--commands.toolchains {word}")),
+            "grant the toolchain that has it",
+        );
+    }
+    let first = Foreign::new(first);
+    refusal.next(
+        match spec {
+            Some(spec) => cmd!("lnk sandbox learn --spec {} -- {}", Shown::new(spec), first),
+            None => cmd!("lnk sandbox learn -- {}", first),
+        },
+        "see which programs it runs, to list them",
+    )
 }
 
 /// Shows what a spec not run before (or opening something else since:
@@ -319,6 +471,21 @@ pub(crate) fn asked(
         return Err(Report::refusal(Refuser::Person, sentence!("Not run.")));
     }
     Ok(seen.remember(&read.path, &opens)?)
+}
+
+/// Refuses an agent's tool what only the owner asks for, with the command as
+/// typed, for their own terminal.
+fn for_the_owner(why: anyhow::Error) -> anyhow::Error {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "shown back as typed, never parsed"
+    )]
+    let typed: Vec<String> = std::env::args().skip(1).collect();
+    link_format::refused(anyhow::anyhow!(
+        "Only you run that, so nothing ran: {why:#}. To mean it, type lnk sandbox {} in your own \
+         terminal",
+        typed.join(" ")
+    ))
 }
 
 #[cfg(test)]

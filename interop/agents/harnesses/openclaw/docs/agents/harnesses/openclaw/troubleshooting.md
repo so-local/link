@@ -3,10 +3,10 @@
 What to do when [OpenClaw](README.md) doesn't find its model, loses a turn or keeps
 starting outside Link.
 
-## "OpenClaw runs local models through Ollama"
+## "openclaw can't reach a model from a runtime here other than Ollama"
 
-The model is in LM Studio, llama.cpp, vLLM or Jan. Pull it in Ollama,
-or use [Hermes](../../../../../hermes/docs/agents/harnesses/hermes/README.md).
+The model is in LM Studio, llama.cpp, vLLM or Jan. Link says so before
+it installs OpenClaw or changes anything. Pull the model in Ollama, or use [Hermes](../../../../../hermes/docs/agents/harnesses/hermes/README.md).
 
 ## No local model offered
 
@@ -23,13 +23,33 @@ The model's context window was too small. [`lnk agent start`](../../../../../../
 32,768 tokens. A model that can't hold that much needs more memory, or
 a hosted model.
 
-## Something else on your Mac uses port 18789
+## Another program uses one of your agent's ports
 
-Or [the ports after it](security.md#its-ports). Stop it, because
-`main`'s ports are fixed. Another agent's are in its own block, which [`lnk agent list --json`](../../../../../../../../modules/agents/agent/docs/agents/start/show.md#list-your-agents) shows.
+OpenClaw needs [a few ports in a row](security.md#its-ports), which
+[`lnk agent list --json`](../../../../../../../../modules/agents/agent/docs/agents/start/show.md#list-your-agents) shows. Stop the program that took one, then start your agent.
 
 ## An old OpenClaw install keeps starting outside Link
 
 Its own service, from before Link ran it, is still installed outside
 its home. See [Clean up an old OpenClaw
-install](guide.md#clean-up-an-old-openclaw-install).
+install](README.md#clean-up-an-old-install).
+
+## "can't be read, so it's left as it was"
+
+Link changes `openclaw.json` at a start and keeps what else it holds,
+so it stops at one it can't read rather than replace it. Repair the file
+the message names, or move it aside to start with new settings, then run
+the command again. In an agent's home, a link where the file or a folder
+above it goes counts as one it can't read: put the file itself there.
+
+### Move Out of Link
+
+A move out of Link stops only where that file is a link. Any other it
+can't read is set aside whole, as `openclaw.json.unread` in Link's copy of the
+home. The move says so and goes on without it.
+
+### Settings With Comments
+
+Link reads an `openclaw.json` with comments or single quotes as OpenClaw
+does, and writes it back as plain JSON. The settings stay, and the
+comments don't.

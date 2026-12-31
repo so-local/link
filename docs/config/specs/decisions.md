@@ -187,7 +187,7 @@ matching work.
 ### Why is a box a file?
 
 So the same box can be made again, and in another cloud: a box was
-whatever [`lnk box create`](../../../modules/compute/box/docs/services/boxes/guide.md#create-a-box) had in its flags, and `t3.small` means nothing
+whatever [`lnk box create`](../../../modules/compute/box/docs/services/boxes/README.md#create-a-box) had in its flags, and `t3.small` means nothing
 to Google Cloud. A box specification says what machine you rent, as you'd
 describe one at a store, and any box prints the specification that makes it
 again.

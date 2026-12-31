@@ -12,14 +12,13 @@
 
 /// The files this library writes that an upgrade converts, each by its
 /// format.
-pub const SAVED: [fn() -> link_files::upgrade::Saved; 30] = [
+pub const SAVED: [fn() -> link_files::upgrade::Saved; 32] = [
     grants::saved,
     box_teams::saved,
     settings::saved,
     machine_settings::saved,
     journal::saved,
     migrated::saved,
-    hosted_teams::saved,
     hosted::saved,
     moved::saved,
     moved::models::saved_file,
@@ -27,6 +26,7 @@ pub const SAVED: [fn() -> link_files::upgrade::Saved; 30] = [
     settings::paths::saved,
     settings::records::saved_identity,
     settings::records::saved_here,
+    adapter::saved_sandboxed,
     settings::ids::saved,
     pushed::saved,
     pushed::questions::saved,
@@ -38,14 +38,17 @@ pub const SAVED: [fn() -> link_files::upgrade::Saved; 30] = [
     bridge::outbox::saved,
     chat::saved,
     carried::saved,
+    transfer::known::saved,
     transfer::landing::saved,
     service::saved,
+    losses::saved,
     schedules::saved_record,
     schedules::saved_handoff,
     link_sandbox_binding::saved,
 ];
 
 pub mod adapter;
+pub(crate) mod answered;
 pub mod archives;
 pub mod background;
 pub mod box_teams;
@@ -59,22 +62,24 @@ pub mod connections;
 pub mod constants;
 pub mod databases;
 pub mod deleted;
+mod ending;
 pub mod first_agent;
 pub mod grants;
 pub mod home;
 pub mod hosted;
-pub mod hosted_teams;
+pub mod hosted_files;
 pub mod identity;
 pub mod idle;
-pub mod interaction_mcp;
 pub mod journal;
 pub mod kept;
 pub mod layout;
+pub mod losses;
 pub mod machine_settings;
 pub mod migrated;
 pub mod migrating;
 pub mod moved;
 pub mod owners;
+mod picture;
 pub mod programs;
 pub mod pushed;
 pub mod released;
@@ -87,6 +92,7 @@ pub mod team_members;
 pub mod times;
 pub mod traces;
 pub mod transfer;
+pub mod unstarted;
 pub mod waits;
 pub mod webhooks;
 

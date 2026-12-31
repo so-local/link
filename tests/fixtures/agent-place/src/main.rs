@@ -1,21 +1,24 @@
 //! A hosted-agent adapter backed by folders, without running any agents.
 //! Read one request, log it, apply failure controls, dispatch, then reply.
 //! [`host`] owns agent records and backups, [`moves`] implements the sealed
-//! move protocol, and [`chat`] streams a deterministic answer.
+//! move protocol, and [`call`] answers each typed call, a chat streamed as its events.
 //!
 //! The account's `LNK_AGENT_PLACE_FIXTURE` names the fixture folder. A test can write
 //! `fail-<command>` or `fail-<command>-<phase>` there to fail that operation
-//! with the file's contents on stderr. `log` records `<command> <phase>`.
+//! with the file's contents on stderr. `log` records `<command> <phase>`,
+//! a call's action in place of a phase.
 //! This fixture is never shipped and keeps plaintext state for inspection.
 
 use std::{io::Write, path::PathBuf};
 
-use anyhow::{Context, bail};
+use anyhow::{Context, bail, ensure};
 use link_agent_place::{self as cloud, Reply};
 
-mod chat;
+mod call;
+mod files;
 mod host;
 mod moves;
+mod teams;
 
 use host::Host;
 
@@ -54,7 +57,12 @@ fn run() -> anyhow::Result<()> {
     if command == "agent-team" && !dir.join("teams.json").exists() {
         bail!("lnk-agent-place-fixture has no command \"agent-team\"");
     }
-    let phase = request.phase.map(cloud::Phase::name).unwrap_or_default();
+    // A move's phase, or the action a call carries.
+    let phase = match (&request.phase, &request.call) {
+        (Some(phase), _) => phase.name(),
+        (None, Some(call)) => call.action.as_str(),
+        (None, None) => "",
+    };
     let mut log = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -73,22 +81,54 @@ fn run() -> anyhow::Result<()> {
             runs_agents: Some(true),
             ..Reply::default()
         },
-        // Told to, an answer that says nothing of its agents.
-        "agent-list" if host.dir.join("silent-agent-list").exists() => Reply::default(),
-        "agent-list" => host.list(request.owner.as_deref())?,
         "agent-create" => host.create(&request)?,
-        "agent-connect" => host.connect(&request)?,
         "agent-in" => host.move_in(&request)?,
         "agent-out" => host.move_out(&request)?,
         "agent-receive" => host.take(&request, &mut input)?,
-        "agent-send" => return host.give(&request),
-        "agent-chat" => return host.chat(&request),
+        "agent-send" => {
+            held(&host.dir, "agent-asked", phase)?;
+            host.give(&request)?;
+            return held(&host.dir, &command, phase);
+        }
+        "agent-call" => return host.call(&request),
         "agent-left" => host.left(&request)?,
-        "agent-abort" => host.abort(&request)?,
+        "agent-abort" => {
+            let ended = host.abort(&request)?;
+            lost(&host.dir, &command, phase)?;
+            return cloud::reply(&ended);
+        }
         "agent-backup" => host.backup(&request, false)?,
         "agent-restore" => host.backup(&request, true)?,
         "agent-team" => host.team(&request)?,
         other => bail!("lnk-agent-place-fixture has no command {other:?}"),
     };
+    lost(&host.dir, &command, phase)?;
+    held(&host.dir, &command, phase)?;
     cloud::reply(&reply)
+}
+
+/// The answer to `command` never sent, with what it did done, where the
+/// test put a `hold-<command>-<phase>` file: `held` says it's there, and
+/// the test then ends the whole command's process group. A copy that's
+/// sent holds before anything of it goes at `hold-agent-asked-<phase>`.
+fn held(dir: &std::path::Path, command: &str, phase: &str) -> anyhow::Result<()> {
+    if dir.join(format!("hold-{command}-{phase}")).exists() {
+        std::fs::write(dir.join("held"), "")?;
+        loop {
+            std::thread::park();
+        }
+    }
+    Ok(())
+}
+
+/// The answer to `command` lost on its way, with what it did done, where
+/// the test put a `lose-<command>` (or `lose-<command>-<phase>`) file.
+fn lost(dir: &std::path::Path, command: &str, phase: &str) -> anyhow::Result<()> {
+    for lose in [format!("lose-{command}"), format!("lose-{command}-{phase}")] {
+        ensure!(
+            !dir.join(lose).exists(),
+            "the mini host's answer to {command} {phase} was lost"
+        );
+    }
+    Ok(())
 }

@@ -9,8 +9,7 @@ Discord. Your agent runs as a bot of your own, and the bot answers you and the c
 
 ### Pages
 
-- [Discord](docs/agents/connections/discord/README.md): Text your agent on Discord
-  - [Discord Guide](docs/agents/connections/discord/guide.md): Connect a Discord bot, pair your account, and choose which server channels may reach your agent
+- [Discord](docs/agents/connections/discord/README.md): Text your agent on Discord through a bot in a server of yours
   - [Delivery Protocol](docs/agents/connections/discord/more/delivery.md): The Discord adapter’s delivery commands connect a shared hosting process to its native service
 
 ### More

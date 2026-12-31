@@ -40,6 +40,7 @@ impl Kit {
                     }
                     let asked = Export {
                         kinds: vec![Kind::Sessions],
+                        cursor: None,
                     };
                     let exported = cx.send_request(asked).block_task().await?.state;
                     let brought = Session::of_messages(
@@ -54,7 +55,10 @@ impl Kit {
                         sessions: Some(vec![brought]),
                         ..Default::default()
                     };
-                    let imported = cx.send_request(Import { state }).block_task().await?;
+                    let imported = cx
+                        .send_request(Import { state, more: false })
+                        .block_task()
+                        .await?;
                     Ok(Some((exported, imported)))
                 })
                 .await
@@ -179,6 +183,7 @@ impl Kit {
                                     sessions: Some(vec![brought.clone()]),
                                     ..Default::default()
                                 },
+                                more: false,
                             })
                             .block_task()
                             .await?;
@@ -238,6 +243,7 @@ impl Kit {
                         let state = cx
                             .send_request(Export {
                                 kinds: vec![Kind::Sessions],
+                                cursor: None,
                             })
                             .block_task()
                             .await?

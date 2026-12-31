@@ -61,6 +61,8 @@ fn a_programs_remaining_children_end_with_its_proxy_run() {
             }
             std::thread::sleep(Duration::from_millis(10));
         };
+        // A Mac's accepted socket doesn't block where its listener doesn't.
+        connection.set_nonblocking(false).unwrap();
         connection
             .set_read_timeout(Some(Duration::from_secs(3)))
             .unwrap();

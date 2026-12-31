@@ -2,6 +2,7 @@
 //! agents' folders and services, and `~/.lnk`.
 
 use super::*;
+use link_files::fs::Look;
 use link_format::WithinExt;
 
 /// The tool the memory of the agent keyed `key` ([`Settings::key`]) is
@@ -36,13 +37,9 @@ pub fn shared_harness_of(owner: &str) -> PathBuf {
         .join(owner)
 }
 
-/// What the shared harness of `owner`'s agents serves the agent keyed
-/// `key` with, while it does.
-pub fn shared_record_of(owner: &str, key: &str) -> PathBuf {
-    shared_harness_of(owner)
-        .join("agents")
-        .join(format!("{key}.json"))
-}
+/// The folder of a shared harness's ([`shared_harness_of`]) that holds
+/// each agent's record: one no harness has ever written.
+pub const SHARED_RECORDS: &str = "members";
 
 /// Whether `key` is what an agent's services are keyed by
 /// ([`Settings::key`]): its ID (which may start with a digit), or its
@@ -77,31 +74,36 @@ pub fn service_of(name: &str) -> Option<String> {
 }
 
 /// What agent `name`'s services are keyed by ([`Settings::key`]): the ID
-/// its settings here say, read alone (a load reads the secrets too); its name when it has none here. Read once a
+/// its settings here say, read alone (a load reads the secrets too); where they say
+/// none, the one its services here are named by, else its name. Read once a
 /// process while its settings file stays the same file, unchanged: each
 /// of its services' names asks.
 pub fn key_of(name: &str) -> String {
-    use std::os::unix::fs::MetadataExt;
-    type Seen = (u64, u64, u64, i64, i64);
-    static KEYS: std::sync::Mutex<BTreeMap<String, (Seen, String)>> =
+    static KEYS: std::sync::Mutex<BTreeMap<String, (Look, String)>> =
         std::sync::Mutex::new(BTreeMap::new());
     if link_machine::machine::check_name(name).is_err() {
         return name.to_string();
     }
     let path = super::records::identity_path(name);
-    let seen = std::fs::metadata(&path)
-        .ok()
-        .map(|m| (m.dev(), m.ino(), m.len(), m.mtime(), m.mtime_nsec()));
-    if let Some(seen) = seen
-        && let Some((was, key)) = KEYS.lock().ok().and_then(|k| k.get(name).cloned())
+    let seen = Look::at(&path);
+    if let Some((was, key)) = KEYS.lock().ok().and_then(|k| k.get(name).cloned())
         && was == seen
     {
         return key;
     }
-    let key = id_of(name).unwrap_or_else(|| name.to_string());
-    if let Some(seen) = seen
-        && let Ok(mut keys) = KEYS.lock()
-    {
+    // Kept once found: a stop takes away what said it.
+    let held = || {
+        crate::service::held::id_of(name).unwrap_or_else(|why| {
+            link_format::daemon::warn!("the services of {name} aren't known: {why:#}");
+            None
+        })
+    };
+    // One that can't be read says nothing: its name isn't kept for it.
+    let read = super::records::identity(name).is_ok();
+    let id = id_of(name).or_else(held);
+    let known = id.is_some() || (read && seen.found());
+    let key = id.unwrap_or_else(|| name.to_string());
+    if known && let Ok(mut keys) = KEYS.lock() {
         keys.insert(name.to_string(), (seen, key.clone()));
     }
     key
@@ -151,7 +153,7 @@ impl Defaults {
     }
 
     pub fn load() -> anyhow::Result<Self> {
-        let path = Self::path();
+        let path = link_files::layout::Home::AgentDefaults.try_path()?;
         match std::fs::read_to_string(&path) {
             Ok(text) => {
                 link_files::saved::parse(&text).within(format!("reading {}", path.display()))
@@ -181,10 +183,36 @@ pub fn configuration_of(name: &str) -> PathBuf {
     link_files::layout::Home::AgentSettings.path().join(name)
 }
 
+/// [`configuration_of`], an error where Link's folders can't be told: for
+/// what a program that keeps running asks, which goes on past it.
+pub fn try_configuration_of(name: &str) -> anyhow::Result<PathBuf> {
+    Ok(link_files::layout::Home::AgentSettings
+        .try_path()?
+        .join(name))
+}
+
+/// Why Link's folders can't be told now, as while the map of them is
+/// damaged: a program that keeps running leaves everything as it is until
+/// they can.
+pub fn untold() -> Option<anyhow::Error> {
+    try_configuration_of("").err()
+}
+
 /// `~/.lnk/safe/agents`: what this machine keeps for its agents while they
 /// run (logs, sockets), a folder each.
 pub fn agents_config() -> PathBuf {
     link_files::layout::Hidden::Agents.path()
+}
+
+/// [`config_of`], an error where Link's folders can't be told.
+pub fn try_config_of(name: &str) -> anyhow::Result<PathBuf> {
+    Ok(link_files::layout::Hidden::Agents.try_path()?.join(name))
+}
+
+/// [`config_of`], an error where that would stop: a program that keeps
+/// running goes on with where it last was.
+pub(super) fn last_config_of(name: &str) -> anyhow::Result<PathBuf> {
+    Ok(link_files::layout::Hidden::Agents.last_path()?.join(name))
 }
 
 /// `~/.lnk/safe/agents/<name>`: what steers agent `name` on this machine

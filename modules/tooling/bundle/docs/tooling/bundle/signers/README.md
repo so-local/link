@@ -1,7 +1,6 @@
 # Signers
 
-A signer is what signs a bundle. It has a secret that stays on the machine
-that signs, and a line that every machine installing the bundle trusts.
+**A signer is what signs a bundle, with a secret that stays on the machine that signs.** Every machine that installs the bundle trusts a line from the signer.
 Name a signer of your own, and the module makes it the first time. The
 module keeps the signer in Link Safe, where no run reaches it.
 
@@ -17,7 +16,7 @@ name the signer's line first. It refuses a signer you already keep. For
 Local Link's own signers it makes the ML-DSA-65 half alone.
 
 ```sh
-lnk bundle signer create qa
+lnk bundle signer create my-staging
 ```
 
 ## Where Signers Are Kept
@@ -33,7 +32,7 @@ program. A signer never made is an error that names the command that makes
 it.
 
 ```sh
-lnk bundle signer show qa --json
+lnk bundle signer show my-staging --json
 ```
 
 ### Two Signatures
@@ -50,6 +49,12 @@ The signer's folder holds its ML-DSA-65 half beside the rest:
 (`ml-dsa-65 <key> <name>`). A `lnk` compiled to trust a signer requires
 both signatures. A signer kept from before it had an ML-DSA-65 half gets
 one the next time a bundle names it.
+
+#### Signer Given by Variable
+
+A signer given by `--signing-secret-variable` is kept nowhere, so its
+ML-DSA-65 half is given too, as `--ml-dsa-secret`. The bundle trusts both
+halves given, each line made from its secret's public half.
 
 ## Use Local Link's Signers
 

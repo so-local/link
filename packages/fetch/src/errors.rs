@@ -56,6 +56,7 @@ impl fmt::Display for Route {
 pub struct Refusal {
     pub route: Route,
     pub status: u16,
+    /// What it said, the call's own secrets starred out.
     pub(super) body: Vec<u8>,
     pub(super) after: Option<Duration>,
 }
@@ -74,7 +75,8 @@ impl Refusal {
     }
 
     /// What it said, as it may be shown: at most 512 bytes, without a
-    /// relay's `link relay: ` prefix, in [`printable`] text.
+    /// relay's `link relay: ` prefix or the call's own secrets, in
+    /// [`printable`] text.
     pub fn reason(&self) -> String {
         let shown = &self.body[..self.body.len().min(MAX_REASON)];
         let text = String::from_utf8_lossy(shown);

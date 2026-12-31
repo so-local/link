@@ -1,8 +1,11 @@
 # How an action travels over HTTP, derived from its declaration and never
-# written in it: each effect's method and where its inputs go, the formats
-# a body may be in, and each named error's status. The errors' names and
+# written in it: its path, each effect's method and where its inputs go,
+# the formats a body may be in, and each named error's status. The errors' names and
 # shapes are core's (core/types.toml's error); this file
 # gives each name its status, and a test holds the two to the same names.
+
+# Every action is a request to <prefix>/<namespace>/<resource>/<verb>.
+prefix = "/_link"
 
 # Each effect's method, and where its inputs go: a find and a delete take
 # every input as a query parameter and no body; an insert and an update

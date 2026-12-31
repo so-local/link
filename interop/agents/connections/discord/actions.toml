@@ -15,3 +15,94 @@ connection = [
     "connection.connection.receive",
     "connection.connection.hold",
 ]
+
+# Where a cloud hosts the agent, Discord's own actions over the REST API:
+# connecting the owner's own bot, and what an agent's assignment on a
+# channel lets it do there. The host holding the bot's token serves
+# them; this machine's `lnk agent connect` stays the connection protocol's above.
+
+[actions."discord.bot.connect"]
+description = """
+Connect an agent a cloud hosts to the owner's own Discord bot, by the
+secret holding the bot's token
+
+Makes the bot and the owner's direct message with it, gives the host
+that carries its messages the secret's sealed use, keeps the bot's ID so its
+connection is held without reading the token, and assigns the agent to the
+direct message. It answers a single-use code: send it to the bot in a
+direct message, and the bot answers you alone.
+"""
+resource = "agent"
+surfaces = ["rest"]
+output = "connected"
+
+[actions."discord.bot.connect".args]
+agent = { type = "string", format = "link-id", x-link-kind = "agent", description = "The agent, by its ID, agent:<id>", required = true }
+secret = { type = "string", format = "link-id", x-link-kind = "secret", description = "The secret holding the bot's token, by its ID, secret:<id>", required = true }
+
+[actions."discord.bot.disconnect"]
+description = """
+Disconnect a bot from its agent: the agent's assignments on its channels
+and the host's use of its token end at once
+
+The bot stays yours: delete its application at
+https://discord.com/developers/applications.
+"""
+resource = "bot"
+surfaces = ["rest"]
+output = "disconnected"
+
+[actions."discord.bot.disconnect".args]
+bot = { type = "string", format = "link-id", x-link-kind = "discord-bot", description = "The bot, by its ID, discord-bot:<id>", required = true }
+
+[actions."discord.bot.list"]
+description = """
+List each bot you connected, the agent it reaches, and the channels the
+agent talks in, or only one agent's
+
+Only what your own assignments reach, never another account's.
+"""
+resource = "agent"
+surfaces = ["rest"]
+output = "bots"
+
+[actions."discord.bot.list".args]
+agent = { type = "string", format = "link-id", x-link-kind = "agent", description = "Only this agent's bots, by its ID, agent:<id> [default: every agent's]" }
+
+# What an assignment on a channel lets an agent do there, checked by the
+# host on each message, never offered as a command.
+
+[actions."discord.message.list"]
+description = "Receive every message in a channel"
+resource = "channel"
+surfaces = ["service"]
+
+[actions."discord.message.list".args]
+channel = { type = "string", format = "link-id", x-link-kind = "discord-channel", description = "The channel, by its ID, discord-channel:<id>", required = true }
+
+[actions."discord.mention.list"]
+description = "Receive only the messages in a channel that mention the agent"
+resource = "channel"
+surfaces = ["service"]
+
+[actions."discord.mention.list".args]
+channel = { type = "string", format = "link-id", x-link-kind = "discord-channel", description = "The channel, by its ID, discord-channel:<id>", required = true }
+
+[actions."discord.message.create"]
+description = "Post in a channel, or send its person a direct message"
+resource = "channel"
+surfaces = ["service"]
+
+[actions."discord.message.create".args]
+channel = { type = "string", format = "link-id", x-link-kind = "discord-channel", description = "The channel, by its ID, discord-channel:<id>", required = true }
+
+# The roles an agent is given on a channel.
+
+[roles.listener.discord.message]
+list = ["*"]
+
+[roles.responder.discord.mention]
+list = ["*"]
+
+[roles.speaker.discord.message]
+create = ["*"]

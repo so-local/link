@@ -81,8 +81,15 @@ fn export_things(
         .map(Selection::to_string)
         .collect::<Vec<_>>()
         .join(", ");
-    let exported = link_archive::export(roots, &things, owners, &to, &description, None)
-        .map_err(|e| failed(sentence!("Nothing was exported."), e))?;
+    let exported = link_archive::export_without(
+        roots,
+        &things,
+        owners,
+        &to,
+        &description,
+        &export.without.iter().map(Into::into).collect::<Vec<_>>(),
+    )
+    .map_err(|e| failed(sentence!("Nothing was exported."), e))?;
     let mut table = Table::new(["Thing", "Size"], sentence!("It holds nothing."));
     for (thing, bytes) in &exported.things {
         table.row([
@@ -91,14 +98,52 @@ fn export_things(
         ]);
     }
     out.block(table);
-    let mut done = Done::success(sentence!(
-        "Exported to {}. It holds everything of each, its files included.",
-        Where::new(&exported.path)
-    ));
+    let shown = link_archive::limits().listed_files;
+    let mut held = Table::new(["In the archive"], sentence!("It holds no files."));
+    for file in exported.files.iter().take(shown) {
+        held.row([link_format::Value::from(file.clone())]);
+    }
+    out.block(held);
+    if let Some(more) = exported.files.len().checked_sub(shown).filter(|n| *n > 0) {
+        out.block(link_format::Note(sentence!(
+            "And {} more files: {} names every one.",
+            more.to_string(),
+            cmd!("tar -tzf {}", Where::new(&exported.path))
+        )));
+    }
+    if !exported.left_out.is_empty() {
+        let mut left = Table::new(["Thing", "Left out"], sentence!("Nothing was left out."));
+        for (thing, path) in &exported.left_out {
+            left.row([
+                link_format::Value::from(thing.to_string()),
+                path.clone().into(),
+            ]);
+        }
+        out.block(left);
+    }
+    for note in &exported.notes {
+        out.block(link_format::Note(Sentence::adopt(note)));
+    }
+    let mut done = Done::success(match exported.missing || !exported.left_out.is_empty() {
+        true => sentence!("Exported to {}.", Where::new(&exported.path)),
+        false => sentence!(
+            "Exported to {}. It holds everything of each: its files, and an agent's chats and memory.",
+            Where::new(&exported.path)
+        ),
+    });
     done.next.push(
         cmd!("lnk archive import {}", Where::new(&exported.path)),
         phrase!("import it on another machine"),
     );
+    if exported.left_out.is_empty() {
+        done.next.push(
+            cmd!(
+                "lnk archive export --select {} --without <path> --to <file>",
+                description.replace(", ", ",")
+            ),
+            phrase!("leave a private file out of a new one, changing nothing here"),
+        );
+    }
     Ok(done)
 }
 

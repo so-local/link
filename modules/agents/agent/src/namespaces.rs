@@ -39,27 +39,127 @@ fn tool_of(kind: Kind) -> Option<&'static str> {
     }
 }
 
+/// A namespace's call, and whether the agent may make it now.
+pub(crate) struct Offered {
+    pub(crate) name: String,
+    pub(crate) on: bool,
+}
+
+/// `agent`'s namespace as its last start defined it, or none where it
+/// defined none.
+fn defined(agent: &Settings, namespace: &str) -> anyhow::Result<Option<Namespace>> {
+    let file = file(agent, namespace);
+    match std::fs::read(&file) {
+        Ok(bytes) => Ok(Some(
+            link_files::saved::parse_json(&bytes).within(format!("reading {}", file.display()))?,
+        )),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err).within(format!("reading {}", file.display())),
+    }
+}
+
+/// The calls of `agent`'s `namespace`, each on while a tool serving it is:
+/// one that reaches two (`task list`) is taken with the last of them.
+/// `spec`, `sandbox` and `tools`, those its harness reaches, are the
+/// agent's now.
+pub(crate) fn calls(
+    agent: &Settings,
+    spec: &link_agent_spec::Resolved,
+    sandbox: &link_agent::sandbox_file::Sandbox,
+    tools: &[String],
+    namespace: &str,
+) -> anyhow::Result<Vec<Offered>> {
+    let Some(defined) = defined(agent, namespace)? else {
+        return Ok(Vec::new());
+    };
+    let granted: Vec<String> = match DIRECT.contains(&namespace) {
+        true => crate::screens::handed(agent)
+            .into_iter()
+            .filter(|(name, _)| crate::tools::switched_on(agent, spec, sandbox, name))
+            .map(|(_, tool)| tool)
+            .chain(tools.iter().cloned())
+            .collect(),
+        false => Vec::new(),
+    };
+    let on: BTreeMap<&str, bool> = [Kind::Run, Kind::Schedule, Kind::File, Kind::Code]
+        .into_iter()
+        .filter_map(|kind| Some((kind.as_str(), tool_of(kind)?)))
+        .map(|(kind, tool)| (kind, crate::tools::switched_on(agent, spec, sandbox, tool)))
+        .collect();
+    Ok(defined
+        .actions
+        .into_iter()
+        .map(|(name, action)| Offered {
+            name,
+            on: action.targets.iter().any(|(kind, target)| {
+                match DIRECT.contains(&namespace) {
+                    true => granted.contains(&target.server),
+                    // The context's, which every agent has, no tool switches.
+                    false => on.get(kind.as_str()).copied().unwrap_or(true),
+                }
+            }),
+        })
+        .collect())
+}
+
+/// The tool `agent` is granted call `name` of `namespace` as: the
+/// namespace's own, or a direct one's provider. None where its last start
+/// defined no such call.
+pub(crate) fn granted_as(
+    agent: &Settings,
+    namespace: &str,
+    name: &str,
+) -> anyhow::Result<Option<String>> {
+    let Some(action) = defined(agent, namespace)?.and_then(|mut n| n.actions.remove(name)) else {
+        return Ok(None);
+    };
+    Ok(match DIRECT.contains(&namespace) {
+        true => action.targets.into_values().next().map(|t| t.server),
+        false => Some(tool(agent, namespace)),
+    })
+}
+
 /// Why the owner's command `path` (`cron list`) can't reach `agent`'s
 /// namespace, which its start defines only with the tool serving it:
 /// that tool is off, and `lnk agent tool add` adds it, or it's on since
 /// the agent last started, and a restart brings it. None while the
-/// namespace is defined, or for a command no tool serves.
+/// namespace is defined, or for a command no tool serves. A direct one's
+/// calls go straight to its tool, so it's defined here and needs no
+/// restart.
 pub(crate) fn unserved(agent: &Settings, path: &str) -> Option<link_format::Report> {
     use link_format::{Exit, Name, Report, cmd, prose, sentence};
     let (namespace, action) = path.split_once(' ')?;
-    if DIRECT.contains(&namespace) || file(agent, namespace).is_file() {
+    if file(agent, namespace).is_file() {
         return None;
     }
-    let declared = namespaces::declared().get(namespace)?.get(action)?;
-    let tool = declared
-        .targets
-        .iter()
-        .chain(&declared.otherwise)
-        .find_map(|target| tool_of(target.kind))?;
+    let (tool, on) = match DIRECT.contains(&namespace) {
+        true => match define_direct(agent, namespace) {
+            Ok(true) => return None,
+            Ok(false) => (namespace, false),
+            Err(err) => return Some(Report::from(err)),
+        },
+        false => {
+            let declared = namespaces::declared().get(namespace)?.get(action)?;
+            let tool = declared
+                .targets
+                .iter()
+                .chain(&declared.otherwise)
+                .find_map(|target| tool_of(target.kind))?;
+            (tool, crate::tools::has(agent, tool))
+        }
+    };
     let who = Name::new("agent", &agent.name);
-    Some(match crate::tools::has(agent, tool) {
+    Some(match on {
         false => Report::error(sentence!("{}'s {} tool is off.", &who, tool))
-            .why(prose!("This command reaches only an agent with the tool."))
+            .why(match (tool, crate::scheduler::waiting(agent)) {
+                ("scheduler", waiting) if !waiting.is_empty() => {
+                    link_format::Sentence::adopt(&format!(
+                        "Its spec's schedules don't run while it is: {}.",
+                        waiting.join(", ")
+                    ))
+                }
+                _ => sentence!("This command reaches only an agent with the tool."),
+            })
             .next(
                 cmd!("lnk agent tool add {} --agent {}", tool, &who),
                 "add it",
@@ -85,6 +185,11 @@ fn provider(agent: &Settings, kind: Kind) -> Option<String> {
         Kind::Code => run_file::tool(agent, "code"),
         Kind::Context => Some(context(agent)),
     }
+}
+
+/// Whether `tool` is `agent`'s context provider.
+pub(crate) fn serves_context(agent: &Settings, tool: &str) -> bool {
+    context(agent) == tool
 }
 
 fn context(agent: &Settings) -> String {
@@ -154,29 +259,63 @@ fn context_env(names: impl IntoIterator<Item = String>) -> Vec<String> {
         .collect()
 }
 
+/// Defines `agent`'s direct `namespace`, whose tool was added since its
+/// last start: whether it has that tool.
+fn define_direct(agent: &Settings, namespace: &str) -> anyhow::Result<bool> {
+    let actions = actions(agent, namespace);
+    if actions.is_empty() {
+        return Ok(false);
+    }
+    write(agent, namespace, actions, confine::unbound(agent)?)?;
+    Ok(true)
+}
+
+/// Writes the definition of `agent`'s namespace `name` offering `actions`,
+/// and answers its file.
+fn write(
+    agent: &Settings,
+    name: &str,
+    actions: BTreeMap<String, Action>,
+    unbound: bool,
+) -> anyhow::Result<PathBuf> {
+    let file = file(agent, name);
+    let definition = definition(agent, name, actions, unbound)?;
+    definition.check()?;
+    link_files::write_private(&file, &link_files::saved::print_json(&definition)?)?;
+    Ok(file)
+}
+
 /// Register each available namespace before the harness receives its tools.
 pub(crate) fn define(agent: &Settings) -> anyhow::Result<()> {
     let context = context(agent);
+    let serve = [
+        link_secretive::process::program()?.display().to_string(),
+        "--agent".into(),
+        agent.name.clone(),
+        "context-mcp".into(),
+        "--agent-id".into(),
+        agent.key(),
+    ];
+    // Defined at every start: its environment is this one's.
     let output = link_core::lnk()
         .env("LNK_INSTALLATION_DIR", link_files::try_installation_dir()?)
-        .args(["sandbox", "tool", "add", &context, "--ask", "none"])
+        .args(crate::defined::adding(&context))
+        .args(["--ask", "none"])
         .args(context_env(
             link_secretive::process::variables(|_| true).map(|(name, _)| name),
         ))
         .arg("--")
-        .arg(std::env::current_exe()?)
-        .args([
-            "--agent",
-            &agent.name,
-            "context-mcp",
-            "--agent-id",
-            &agent.key(),
-        ])
+        .args(&serve)
         .output()?;
     anyhow::ensure!(
         output.status.success(),
         "registering the agent's context provider failed"
     );
+    // One listed so already is listed the same still.
+    let same = |tool: &crate::defined::DefinedTool| tool.name == context && tool.argv == serve;
+    if !crate::defined::list_tools().is_ok_and(|tools| tools.iter().any(same)) {
+        crate::defined::forget_listed();
+    }
     // Only the context broker uses this definition. Keep the original
     // teammate provider's approval, fingerprints and scheduler caps.
     let peer = file(agent, "agent-peer");
@@ -185,83 +324,72 @@ pub(crate) fn define(agent: &Settings) -> anyhow::Result<()> {
             .then(|| scheduler::tool(agent))
             .flatten()
     });
-    let timeout = agent
-        .spec()?
-        .spec
-        .tools
-        .and_then(|tools| tools.timeout)
-        .within("the agent spec sets no tools.timeout")?;
+    let unbound = confine::unbound(agent)?;
     if peers.is_empty() {
-        let _ = std::fs::remove_file(peer);
+        link_format::aside_unless_missing(&peer, std::fs::remove_file(&peer));
     } else {
-        let definition = Namespace {
-            asking: Some(link_sandbox_client::routes::Asking {
-                agent: agent.name.clone(),
-                wait_secs: question_wait(agent)?.div_ceil(1000),
-            }),
-            name: "agent-peer".into(),
-            dir: link_files::layout::Hidden::Sandboxes.try_path()?,
-            timeout_ms: link_agent_spec::millis(&timeout),
-            actions: peers,
-        };
-        definition.check()?;
-        link_files::write_private(&peer, &link_files::saved::print_json(&definition)?)?;
+        write(agent, "agent-peer", peers, unbound)?;
     }
     for namespace in NAMES.iter().chain(DIRECT) {
         let file = file(agent, namespace);
         let tool = tool(agent, namespace);
         let actions = actions(agent, namespace);
         if actions.is_empty() {
-            let _ = std::fs::remove_file(file);
-            let _ = link_core::lnk()
-                .args(["sandbox", "tool", "remove", &tool])
-                .output();
+            link_format::aside_unless_missing(&file, std::fs::remove_file(&file));
+            crate::defined::remove(&tool);
             continue;
         }
         let program = run_file::program("sandbox")?;
-        let timeout = agent
-            .spec()?
-            .spec
-            .tools
-            .and_then(|tools| tools.timeout)
-            .within("the agent spec sets no tools.timeout")?;
-        let definition = Namespace {
-            asking: Some(link_sandbox_client::routes::Asking {
-                agent: agent.name.clone(),
-                wait_secs: question_wait(agent)?.div_ceil(1000),
-            }),
-            name: namespace.to_string(),
-            dir: link_files::layout::Hidden::Sandboxes.try_path()?,
-            timeout_ms: if *namespace == "question" {
-                // The owner deadline is separate from ordinary tool execution time.
-                question_wait(agent)?.saturating_add(link_agent_spec::millis(&timeout))
-            } else {
-                link_agent_spec::millis(&timeout)
-            },
-            actions,
-        };
-        definition.check()?;
-        link_files::write_private(&file, &link_files::saved::print_json(&definition)?)?;
+        let file = write(agent, namespace, actions, unbound)?;
         if DIRECT.contains(namespace) {
             continue;
         }
         // The namespace does no effects of its own. Its server checks
         // each original provider's approval policy before forwarding.
-        let output = link_core::lnk()
-            .args(["sandbox", "tool", "add", &tool, "--ask", "none", "--"])
-            .arg(&program)
-            .arg("mcp-namespace")
-            .arg(&file)
-            .output()
-            .within("registering a namespace MCP server")?;
-        anyhow::ensure!(
-            output.status.success(),
-            "registering {namespace}: {}",
-            link_format::clean(&String::from_utf8_lossy(&output.stderr))
-        );
+        let serve = [
+            program.display().to_string(),
+            "mcp-namespace".into(),
+            file.display().to_string(),
+            // The bridge that starts it holds each call to its turn first.
+            "--held".into(),
+        ];
+        crate::defined::define_plain(&tool, &serve).within("registering a namespace MCP server")?;
     }
-    confine::forget_defined_tools();
     Ok(())
+}
+
+/// Agent `agent`'s namespace `name`, which offers `actions`.
+fn definition(
+    agent: &Settings,
+    name: &str,
+    actions: BTreeMap<String, Action>,
+    unbound: bool,
+) -> anyhow::Result<Namespace> {
+    let tools = agent.spec()?.spec.tools;
+    let timeout = tools
+        .and_then(|tools| tools.timeout)
+        .within("the agent spec sets no tools.timeout")?;
+    Ok(Namespace {
+        asking: Some(link_sandbox_client::routes::Asking {
+            agent: agent.name.clone(),
+            id: agent.key().to_string(),
+            wait_secs: question_wait(agent)?.div_ceil(1000),
+            unbound,
+            // Whoever starts it says so of each call's route.
+            vouches: false,
+        }),
+        name: name.into(),
+        dir: link_files::layout::Hidden::Sandboxes.try_path()?,
+        timeout_ms: beside_question(agent, link_agent_spec::millis(&timeout))?,
+        actions,
+    })
+}
+
+/// How long a call that may work for `time_ms` has in all: its owner may be
+/// asked first, and has as long to answer as they're told, whatever the
+/// call then takes.
+pub(crate) fn beside_question(agent: &Settings, time_ms: u64) -> anyhow::Result<u64> {
+    Ok(question_wait(agent)?.saturating_add(time_ms))
 }
 
 fn question_wait(agent: &Settings) -> anyhow::Result<u64> {
@@ -287,6 +415,21 @@ fn question_wait(agent: &Settings) -> anyhow::Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The owner has as long to answer as they're told, and a call has its
+    /// whole time after an answer that comes at the last moment.
+    #[test]
+    fn a_namespaces_call_has_its_time_beside_its_owners() {
+        let agent = Settings::new("asks-fixture");
+        let tools = agent.spec().unwrap().spec.tools.unwrap();
+        let working = link_agent_spec::millis(&tools.timeout.unwrap());
+        for name in ["agent-peer", "question", "schedule"] {
+            let definition = definition(&agent, name, BTreeMap::new(), false).unwrap();
+            let told = definition.asking.unwrap().wait_secs * 1000;
+            assert!(told > working, "the wait is what a call's time alone cuts");
+            assert_eq!(definition.timeout_ms, told + working, "{name}");
+        }
+    }
 
     /// The context provider sends the owner's messages on a connection, so
     /// it reaches a connection where the bridge does: a connection's test

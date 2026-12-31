@@ -96,3 +96,24 @@ fn shown_at(shown: &Shown) -> SystemTime {
         Entry::Said { .. } => unreachable!(),
     }
 }
+
+/// A harness writes a record's IDs as it writes its words: neither holds
+/// what a terminal acts on, however short the ID.
+#[test]
+fn a_records_ids_show_no_escapes() {
+    let hostile = "a\x1b[2J:\u{9b}1Ab\u{202e}:\x07c\u{200b}";
+    let ids = Ids::agent(hostile)
+        .chat(hostile)
+        .turn(hostile)
+        .call(hostile);
+    let shown = Shown {
+        entry: Entry::Line(line(Level::Info, "fine", ids)),
+        times: 1,
+    }
+    .render(None, &Ctx::plain());
+    assert!(shown.contains("agent a[2J:1Ab:c"), "{shown:?}");
+    assert!(
+        !shown.contains(|c: char| c.is_control() || crate::invisible(c)),
+        "{shown:?}"
+    );
+}

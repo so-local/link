@@ -15,23 +15,28 @@ properties.owner = { type = "string", description = "`list`: whose boxes, as the
 properties.places = { type = "array", items = { type = "string" }, description = "`list`: where to look (regions); none, everywhere the account may" }
 properties.public_key = { type = "string", description = "`add-key`: the SSH public key to let in" }
 properties.host_keys = { type = "array", items = { type = "string" }, description = "`save-hostkeys`: `<type> <key>` lines" }
-properties.tags = { type = "object", additionalProperties = { type = "string" }, description = "`tag`: the tags to add" }
+properties.tags = { type = "object", additionalProperties = { type = "string" }, description = "`tag`: the tags to add; `remove`: the box's own (`lnk-machine`), to find what would make it again" }
 properties.bucket = { type = "string", description = "`label`, `bucket-credential`, `revoke-key`: the bucket" }
 properties.labels = { type = "object", additionalProperties = { type = "string" }, description = "`label`: the labels to add; `buckets`: the labels to find" }
-properties.image = { type = "string", description = "`image-save`: the new image's name; `launch` and `image-remove`: an image's id, as `image-list` gave it" }
+properties.image = { type = "string", description = "`image-save`: the new image's name; `launch` and `image-remove`: an image's id, as `image-list` gave it, or for `image-remove` a leftover's" }
+properties.leftovers = { type = "boolean", description = "`image-list`: instead of the images, the copies of a disk whose image is gone (state `leftover`), which are still billed; an adapter whose images hold their own copy has none" }
 properties.objects = { type = "array", items = { type = "string" }, maxItems = 1000, description = "`delete-objects`: the objects to delete, by their names in the bucket" }
 
 [reply]
 type = "object"
 description = "One cloud adapter command's output, on its standard output: what it says, by command"
 additionalProperties = false
+properties.cloud_account = { type = "string", description = "`defaults`, `state`, `list`, `buckets`, `revoke-key`: the cloud's own account that answered: an AWS account's number, a Google Cloud project's ID. A box or a bucket's key another one made is unknown to it, never gone. None when the adapter can't tell." }
 properties.attachments = { type = "boolean", description = "`launch`: whether the box's attachments are there" }
 properties.upload = { shape = "upload", description = "`upload-once`: the signed upload" }
 properties.contents = { type = "string", description = "`object-read`: the object's contents" }
 properties.id = { type = "string", description = "`launch`: the machine's id in the cloud" }
 properties.ip = { type = "string", description = "`wait`, `state`: the machine's address" }
-properties.state = { type = "string", description = "`state`: running, stopped, ..." }
+properties.state = { shape = "machine-state", description = "`state`: what the machine is doing" }
 properties.stopped_by_cloud = { type = "boolean", description = "`state`: stopped by its cloud taking a spot machine back, not by a person; none when the adapter can't tell" }
+properties.stops = { type = "boolean", description = "`state`: false for a machine its cloud can't stop, only end; `defaults`: false when a spot box with a deadline would be one. None, it can be stopped." }
+properties.cloud_deadline = { type = "boolean", description = "`defaults`, `start`: the cloud ends a box at its deadline itself, so no timer on the box does; none, the box's own timer is what ends it" }
+properties.partial = { type = "boolean", description = "`list`: its cloud couldn't answer for every place, so a box it doesn't list may still be there" }
 properties.place = { type = "string", description = "`defaults`: the place" }
 properties.size = { type = "string", description = "`defaults`: the machine type" }
 properties.host_keys = { type = "array", items = { type = "string" }, description = "`hostkeys`: `<type> <key>` lines, as in `known_hosts`" }
@@ -76,7 +81,7 @@ required = ["name", "size", "user_data"]
 additionalProperties = false
 properties.attach = "attach"
 properties.self_remove = { type = "boolean", description = "Whether the machine may remove itself when its work ends, as a box a job made does" }
-properties.deadline = { shape = "core.duration", description = "Its maximum lifetime from start, from one second through seven days; shutdown terminates the machine" }
+properties.deadline = { shape = "core.duration", description = "Its maximum lifetime, counted from when it was asked for, one second or more, ending at its `lnk-deadline` tag's time when it has one; shutdown terminates the machine" }
 properties.name = { type = "string", description = "The box's name" }
 properties.id = { type = "string", description = "The box's installation ID, which the adapter names its machine after (`lnk-<id>`): two computers never make the same one" }
 properties.tags = { type = "object", additionalProperties = { type = "string" }, description = "Tags (labels) the machine gets: `lnk-box`, `lnk-machine`, `lnk-owner`" }
@@ -87,7 +92,7 @@ properties.os = { type = "string", default = "ubuntu-24.04", description = "The 
 properties.arch = { type = "string", default = "x86_64", description = "The processor: `x86_64` or `arm64`. An `arm64` box has no GPUs." }
 properties.disk_gb = { type = "integer", minimum = 8, maximum = 16384, default = 20, description = "The disk, in GiB" }
 properties.disk_type = { type = "string", default = "balanced", description = "The disk's type: `balanced` (gp3, pd-balanced, or hyperdisk-balanced on a Google machine that takes only Hyperdisk) or `fast` (io2, pd-ssd)" }
-properties.spot = { type = "boolean", default = false, description = "A spot machine, which the cloud stops (never deletes: its disk stays) when it takes it back" }
+properties.spot = { type = "boolean", default = false, description = "A spot machine, which the cloud stops (never deletes: its disk stays) when it takes it back; with a `deadline`, it deletes it" }
 properties.gpus = { type = "integer", minimum = 0, default = 0, description = "How many GPUs `size` has" }
 properties.gpu_model = { type = "string", description = "Its GPUs' model in Link's words (`nvidia-l4`)" }
 properties.tunnel = { type = "boolean", description = "Reached only through its cloud's tunnel: the adapter lets nothing in" }
@@ -139,7 +144,7 @@ properties.name = { type = "string", description = "Its `lnk-box` tag" }
 properties.machine_id = { type = "string", default = "", description = "Its `lnk-machine` tag; empty on a box made before them" }
 properties.owner = { type = "string", description = "Its `lnk-owner` tag: whose it is (`acct-<id>`); none when the adapter reports none" }
 properties.place = { type = "string", description = "Its region or zone" }
-properties.state = { type = "string", description = "running, stopped, ..." }
+properties.state = { shape = "machine-state", description = "What it is doing" }
 properties.ip = { type = "string", description = "Its address" }
 properties.size = { type = "string", default = "", description = "Its machine type" }
 properties.stopped_by_cloud = { type = "boolean", description = "Stopped by its cloud taking a spot machine back, not by a person; none when the adapter can't tell" }
@@ -166,7 +171,7 @@ additionalProperties = false
 properties.id = { type = "string", description = "Its id in the cloud (`ami-...`, `lnk-web-ready`)" }
 properties.name = { type = "string", description = "Its `lnk-image` tag: what you call it" }
 properties.place = { type = "string", default = "", description = "Its region (AWS); empty where an image is the whole project's (Google Cloud), so a box from it can be anywhere" }
-properties.state = { type = "string", description = "`ready`, `pending` or `failed`; another word the cloud says, as it says it" }
+properties.state = { type = "string", description = "`ready`, `pending`, `failed` or `leftover`; another word the cloud says, as it says it" }
 properties.disk_gb = { type = "integer", minimum = 0, description = "The disk it was saved from, in GiB: a box from it has at least that" }
 properties.arch = { type = "string", description = "`x86_64` or `arm64`, when the cloud says" }
 properties.created = { type = "string", description = "When it was made, as the cloud says it" }
@@ -200,7 +205,11 @@ description = "The resource journal protocol a provider speaks: its version, and
 required = ["version"]
 additionalProperties = false
 properties.version = { type = "integer", minimum = 1, description = "The protocol's version" }
-properties.job_identities = { type = "boolean", description = "Whether it journals the identity and conditional IAM grant a job's box gets" }
+properties.job_identities = { type = "boolean", description = "Whether it journals the identity and conditional provider grant a job's box gets" }
+
+[machine-state]
+description = "What a machine is doing, in Link's words. An adapter says its cloud's own words as one of these, and refuses one it doesn't know: `removing` and `gone` never come back, and `stopped` keeps a disk that's billed."
+enum = ["starting", "running", "stopping", "stopped", "removing", "gone"]
 
 [disk-type]
 description = "How fast a box's disk is: `balanced`, or `fast`"

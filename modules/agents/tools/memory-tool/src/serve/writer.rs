@@ -23,6 +23,12 @@ pub trait Writes: Send + 'static {
 impl Writes for Index {
     fn work(&mut self, pool: &Pool) -> bool {
         self.notice_converter();
+        if let Err(err) = self.fit() {
+            crate::warn(
+                sentence!("The index's memory isn't held to its share."),
+                &err,
+            );
+        }
         if !self.pending()
             && !self.due()
             && !self.common().journal().news()
@@ -125,10 +131,13 @@ impl<T: Writes> Writer<T> {
                 // follow at once never shut it out.
                 {
                     let woken = turns.woken.lock().unwrap_or_else(|e| e.into_inner());
-                    let _ = turns.wake.wait_timeout_while(woken, TURN, |_| {
-                        turns.wanting.load(Ordering::SeqCst) > 0
-                            && !turns.stopped.load(Ordering::SeqCst)
-                    });
+                    link_format::Reported::reported(
+                        turns.wake.wait_timeout_while(woken, TURN, |_| {
+                            turns.wanting.load(Ordering::SeqCst) > 0
+                                && !turns.stopped.load(Ordering::SeqCst)
+                        }),
+                        "wait for the next writer turn",
+                    );
                 }
                 let more = turns
                     .held
@@ -202,8 +211,10 @@ impl<T: Writes> Drop for Writer<T> {
     fn drop(&mut self) {
         self.inner.stopped.store(true, Ordering::SeqCst);
         self.wake();
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+        if let Some(thread) = self.thread.take()
+            && thread.join().is_err()
+        {
+            link_format::aside_failed("wait for a thread in drop", &"it panicked");
         }
     }
 }

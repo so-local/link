@@ -332,12 +332,29 @@ pub const MEASURES: &[Measure] = &[
         "prompt tokens, cached or not",
     ),
     measure(
+        "link.tokens.uncached.sum",
+        "{token}",
+        Sum,
+        Delta,
+        // Its proxy's to count, as cache_written is.
+        Outside,
+        "of the prompt, neither read from the provider's cache nor written to it",
+    ),
+    measure(
         "link.tokens.output.sum",
         "{token}",
         Sum,
         Delta,
         Harness,
-        "answer tokens",
+        "answer tokens that aren't its thinking, its thinking too where the provider doesn't count it apart",
+    ),
+    measure(
+        "link.tokens.thinking.sum",
+        "{token}",
+        Sum,
+        Delta,
+        Harness,
+        "of the answer, its thinking, where the provider counts it apart",
     ),
     measure(
         "link.tokens.cached.sum",
@@ -355,7 +372,23 @@ pub const MEASURES: &[Measure] = &[
         // Its proxy's to count, as no harness reports it: a harness that
         // said it would add to an unmetered agent's spend unchecked.
         Outside,
-        "of the prompt, written to the provider's cache",
+        "of the prompt, written to the provider's cache at a lifetime it didn't say",
+    ),
+    measure(
+        "link.tokens.cache_written_5m.sum",
+        "{token}",
+        Sum,
+        Delta,
+        Outside,
+        "of the prompt, written to the provider's cache to keep five minutes",
+    ),
+    measure(
+        "link.tokens.cache_written_1h.sum",
+        "{token}",
+        Sum,
+        Delta,
+        Outside,
+        "of the prompt, written to the provider's cache to keep an hour",
     ),
     measure(
         "link.requests.model.sum",
@@ -371,7 +404,7 @@ pub const MEASURES: &[Measure] = &[
         Sum,
         Delta,
         Outside,
-        "of them, answers that gave no usage: their tokens aren't counted",
+        "of them, those whose usage never came whole: their tokens are missing or short",
     ),
     measure(
         "link.cost.sum",
@@ -379,7 +412,7 @@ pub const MEASURES: &[Measure] = &[
         Sum,
         Delta,
         Harness,
-        "what the provider charged, in millionths of a dollar",
+        "what the provider charged",
     ),
     measure(
         "link.cost.charged.sum",
@@ -387,7 +420,7 @@ pub const MEASURES: &[Measure] = &[
         Sum,
         Delta,
         Service,
-        "what its owner was charged for its model requests, in millionths of a dollar",
+        "what its owner was charged for its model requests",
     ),
     measure(
         "link.messages.arrived.sum",
@@ -599,6 +632,7 @@ pub const PROGRAMS: &[&str] = &[
     "lnk-harness",
     "lnk-mini-harness",
     "lnk-memory-tool",
+    "lnk-notepad-tool",
     "lnk-run-tool",
     "lnk-scheduler-tool",
     "lnk-web-tool",

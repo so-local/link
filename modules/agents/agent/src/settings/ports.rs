@@ -40,6 +40,20 @@ pub fn ports_of(agent: &str, harness: &str) -> Option<Vec<u16>> {
     (saved.harness == harness).then_some(saved.ports)
 }
 
+/// The harness agent `agent`'s last start here set up, as [`save_ports`]
+/// kept it: none before its first since this machine started.
+pub fn started_on(agent: &str) -> anyhow::Result<Option<String>> {
+    let path = running_of(agent).join("ports.json");
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err).within(format!("reading {}", path.display())),
+    };
+    let saved: Ports =
+        link_files::saved::parse_json(&bytes).within(format!("reading {}", path.display()))?;
+    Ok(Some(saved.harness))
+}
+
 /// Where agents' blocks of ports start, unless this machine says
 /// otherwise ([`first_port`]).
 pub const FIRST_PORT: u16 = 20000;

@@ -11,7 +11,7 @@ and `lnk-storage` send the requests, and an adapter answers them.
 
 ### Pages
 
-- [Cloud Controller Contracts](docs/services/cloud/more/controller-contracts.md): Controllers preserve launch intent before allocation and transfer connected account context through protected subprocess input, with versioned capabilities
+- [Cloud Controller Contracts](docs/services/cloud/more/controller-contracts.md): A controller can record each machine before creating one, so none is lost in a crash
 
 ### More
 

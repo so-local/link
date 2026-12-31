@@ -40,8 +40,8 @@ pub(super) fn run(store: &Store, epoch: &str) -> anyhow::Result<()> {
     let launch = launch();
     let revision = launch.as_ref().ok().map(|launch| launch.revision);
     let result = launch.and_then(|launch| execute(store, epoch, &launch));
-    if result.is_err() {
-        let _ = store.update(|saved| {
+    if let Err(failed) = &result {
+        let recorded = store.update(|saved| {
             let record = saved.as_mut().context("missing failed guest launch")?;
             // A launch a later stop or start revoked failed as it should:
             // its failure isn't the intent now's.
@@ -52,10 +52,21 @@ pub(super) fn run(store: &Store, epoch: &str) -> anyhow::Result<()> {
                     .as_ref()
                     .is_some_and(|id| id.pid == std::process::id())
             {
-                record.error = Some("guest worker failed to start or collect its job".into());
+                record.error = Some(format!(
+                    "guest worker failed to start or collect its job: {failed:#}"
+                ));
             }
             Ok(())
         });
+        // Ending the group ends this too, so what failed is said first, to
+        // the file the supervisor keeps this worker's errors in.
+        link_format::aside_failed("run the guest worker", &format!("{failed:#}"));
+        if let Err(recorded) = recorded {
+            link_format::aside_failed(
+                "record that the guest worker failed",
+                &format!("{recorded:#}"),
+            );
+        }
     }
     end_group(0);
     result
@@ -138,7 +149,11 @@ fn execute(store: &Store, epoch: &str, launch: &Launch) -> anyhow::Result<()> {
             if pump(reader, log, &offset).is_err() {
                 end_group(0);
             }
-            let _ = drained.send(());
+            if drained.send(()).is_err() {
+                link_format::daemon::debug!(
+                    "a guest output reader finished after its worker stopped waiting"
+                );
+            }
         });
     }
     drop(drained);

@@ -76,22 +76,44 @@ impl StandIn {
         .unwrap();
         // The box's own commands: what they were asked, and a home made.
         let log = dir.join("host.log");
-        for program in ["groupadd", "userdel", "systemctl", "chown", "pkill"] {
+        // Each knows only the users `useradd` made, as a machine's do.
+        let logins = dir.join("logins");
+        std::fs::create_dir(&logins).unwrap();
+        for (program, does) in [
+            ("groupadd", ""),
+            ("systemctl", ""),
+            ("pkill", ""),
+            (
+                "chown",
+                "[ ! -e \"$logins/../no-chown\" ] || exit 1\n\
+                 for word; do case $word in 0:*) ;; *:) known \"${word%:}\" ;; esac; done",
+            ),
+            (
+                "userdel",
+                "for name; do :; done; known \"$name\"; rm \"$logins/$name\"",
+            ),
+            (
+                "useradd",
+                "for name; do :; done\n\
+                 [ ! -e \"$logins/$name\" ] || { echo \"$name exists\" >&2; exit 9; }\n\
+                 : > \"$logins/$name\"\n\
+                 while [ $# -gt 0 ]; do [ \"$1\" = --home-dir ] && mkdir -p \"$2\"; shift; done",
+            ),
+        ] {
             link_test_kit::write_program(
                 &bin.join(program),
-                format!("#!/bin/sh\necho \"{program} $*\" >> '{}'\n", log.display()),
+                format!(
+                    "#!/bin/sh\necho \"{program} $*\" >> '{}'\nlogins='{}'\n\
+                     known() {{ [ -e \"$logins/$1\" ] || {{ echo \"no user $1\" >&2; exit 6; }}; }}\n\
+                     {does}\n\
+                     # Whoever asked, killed as this ends.\n\
+                     [ ! -e \"$logins/../kill-{program}\" ] || kill -9 $PPID\nexit 0\n",
+                    log.display(),
+                    logins.display()
+                ),
             )
             .unwrap();
         }
-        link_test_kit::write_program(
-            &bin.join("useradd"),
-            format!(
-                "#!/bin/sh\necho \"useradd $*\" >> '{}'\n\
-                 while [ $# -gt 0 ]; do [ \"$1\" = --home-dir ] && mkdir -p \"$2\"; shift; done\n",
-                log.display()
-            ),
-        )
-        .unwrap();
         keygen(&dir.join("hostkey"));
         for user in users {
             keygen(&dir.join(user));
@@ -116,10 +138,12 @@ impl StandIn {
             format!(
                 "ListenAddress 127.0.0.1\nPort {port}\nHostKey {}\nAuthorizedKeysFile {}\n\
                  StrictModes no\nUsePAM no\nPasswordAuthentication no\nPidFile none\n\
-                 SetEnv HOME={}\n",
+                 SetEnv HOME={} {}={}\n",
                 dir.join("hostkey").display(),
                 keys.join(" "),
                 dir.join("home").display(),
+                box_users::TEST_ROOT,
+                root.display(),
             ),
         )
         .unwrap();
@@ -194,6 +218,30 @@ impl StandIn {
             .unwrap()
     }
 
+    /// `lnk sandbox <args>`, as the box's owner runs it.
+    fn sandbox(&self, args: &[&str]) -> String {
+        let ran =
+            link_test_kit::env::command(programs().join("lnk-sandbox"), &self.dir.join("home"))
+                .args(args)
+                .env(box_users::TEST_ROOT, &self.root)
+                .stdin(Stdio::null())
+                .output()
+                .unwrap();
+        assert!(ran.status.success(), "{args:?}: {}", text(&ran));
+        text(&ran)
+    }
+
+    /// What `user`'s session is told when it asks its proxy for `host`.
+    fn asks_for(&self, user: &str, host: &str) -> String {
+        text(&self.ssh(
+            user,
+            &format!(
+                "at=${{HTTPS_PROXY##*:}}; exec 3<>/dev/tcp/127.0.0.1/${{at%/}}; \
+                 printf 'CONNECT {host}:443 HTTP/1.1\\r\\nHost: {host}\\r\\n\\r\\n' >&3; cat <&3"
+            ),
+        ))
+    }
+
     /// `command` over SSH with `user`'s key.
     #[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
     fn ssh(&self, user: &str, command: &str) -> Output {
@@ -238,6 +286,14 @@ fn each_user_of_a_box_lands_in_their_own_sandbox() {
         return;
     };
     let shared = b.root.join("srv");
+    // The worker launcher's records, made first as `create_private_dir`
+    // makes them: root's alone, and the folder above them too.
+    use std::os::unix::fs::PermissionsExt;
+    let journal = b.root.join("var/lib/lnk/sandbox/workers");
+    std::fs::create_dir_all(b.root.join("var/lib/lnk")).unwrap();
+    for private in [journal.parent().unwrap(), &journal] {
+        link_files::create_private_dir(private).unwrap();
+    }
     for user in [ann, ben] {
         std::fs::create_dir_all(shared.join(user)).unwrap();
         std::fs::write(
@@ -249,7 +305,8 @@ fn each_user_of_a_box_lands_in_their_own_sandbox() {
         std::fs::write(
             &spec,
             format!(
-                "schema = 1\n[files]\nread = [\"{}\"]\n[commands]\ntoolchains = [\"shell\"]\n",
+                "schema = 1\n[files]\nread = [\"{}\"]\n[commands]\ntoolchains = [\"shell\"]\n\
+                 [internet]\nhosts = [\"allowed.invalid\"]\n",
                 shared.join(user).display()
             ),
         )
@@ -288,8 +345,15 @@ fn each_user_of_a_box_lands_in_their_own_sandbox() {
         )),
         "{host}"
     );
+    // Each user reaches their own folder of what they reached.
+    for user in [ann, ben] {
+        let wire = b.places().wire(user);
+        for above in wire.ancestors().skip(1).take_while(|at| *at != b.root) {
+            let mode = std::fs::metadata(above).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o755, "{}: {mode:o}", above.display());
+        }
+    }
     // Each folder theirs alone, whatever useradd's default.
-    use std::os::unix::fs::PermissionsExt;
     for user in [ann, ben] {
         let mode = std::fs::metadata(b.places().home(user))
             .unwrap()
@@ -363,6 +427,34 @@ fn each_user_of_a_box_lands_in_their_own_sandbox() {
         .unwrap();
     assert!(!forwarded.status.success(), "a user forwarded a port");
 
+    // The box's owner sees what their sessions asked for, and stops them,
+    // each alone or all at once; a session's end lifts nothing.
+    let refused = b.asks_for(ann, "elsewhere.example.com");
+    assert!(refused.contains("403"), "{refused}");
+    let log = b.sandbox(&["log", "show", "--json"]);
+    assert!(
+        log.lines()
+            .any(|l| l.contains(ann) && l.contains("elsewhere.example.com")),
+        "{log}"
+    );
+    assert!(b.sandbox(&["list", "--json"]).contains(ann));
+    // A host they may reach is refused only while their wire is closed.
+    let closed = |user: &str| {
+        let answer = b.asks_for(user, "allowed.invalid");
+        assert!(answer.starts_with("HTTP/1.1 "), "{user}: {answer}");
+        answer.contains(" 403 ")
+    };
+    assert!(!closed(ann));
+    b.sandbox(&["stop", ann]);
+    assert!(closed(ann) && closed(ann), "a session's end lifted it");
+    assert!(!closed(ben));
+    b.sandbox(&["start", ann]);
+    assert!(!closed(ann));
+    b.sandbox(&["stop"]);
+    assert!(closed(ann) && closed(ben));
+    b.sandbox(&["start"]);
+    assert!(!closed(ann) && !closed(ben));
+
     // Removed: their key opens nothing; the other's still does.
     let removed = b.user(&["remove", ben]);
     assert!(removed.status.success(), "{}", text(&removed));
@@ -378,12 +470,11 @@ fn each_user_of_a_box_lands_in_their_own_sandbox() {
     let ended = host.find(&format!("pkill -KILL -u {ben}"));
     let deleted = host.find(&format!("userdel {ben}"));
     assert!(ended.zip(deleted).is_some_and(|(e, d)| e < d), "{host}");
-    // Kept as root's alone: a user given ben's ID later owns none of it.
+    // Kept as root's alone before their ID is free: a user given it later
+    // owns none of it, however soon.
     let kept = b.places().home(ben);
-    assert!(
-        host.contains(&format!("chown -R --no-dereference 0:0 {}", kept.display())),
-        "{host}"
-    );
+    let roots = host.find(&format!("chown -R --no-dereference 0:0 {}", kept.display()));
+    assert!(roots.zip(deleted).is_some_and(|(r, d)| r < d), "{host}");
     let mode = std::fs::metadata(&kept).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o700, "{mode:o}");
     // A remove cut short after their key went: removing them again
@@ -391,6 +482,192 @@ fn each_user_of_a_box_lands_in_their_own_sandbox() {
     std::fs::remove_file(b.places().keys(ann)).unwrap();
     let again = b.user(&["remove", ann]);
     assert!(again.status.success(), "{}", text(&again));
+}
+
+/// An add that fails once its Linux user is made takes them away again,
+/// so the same add goes through once what failed is put right.
+#[test]
+fn an_add_that_fails_leaves_no_user() {
+    if !link_test_kit::gate::root() || !crate::landlock() {
+        return;
+    }
+    let ann = "lnk-ann";
+    let Some(b) = StandIn::new(&[ann]) else {
+        return;
+    };
+    let spec = b.dir.join("ann.toml");
+    std::fs::write(&spec, "schema = 1\n[commands]\ntoolchains = [\"shell\"]\n").unwrap();
+    let (key, spec) = (b.dir.join("lnk-ann.pub"), spec.display().to_string());
+    let key = key.display().to_string();
+    let add = || {
+        b.user(&[
+            "add",
+            ann,
+            "--public-key",
+            &key,
+            "--sandbox",
+            &spec,
+            "--yes",
+        ])
+    };
+    std::fs::write(b.dir.join("no-chown"), "").unwrap();
+    let failed = add();
+    assert!(!failed.status.success(), "{}", text(&failed));
+    assert!(!b.dir.join("logins").join(ann).exists(), "left behind");
+    assert!(!b.places().user(ann).exists() && !b.places().wire(ann).exists());
+    std::fs::remove_file(b.dir.join("no-chown")).unwrap();
+    // What a removal cut short left of an older user of that name.
+    std::fs::create_dir_all(b.places().wire(ann).join("safe")).unwrap();
+    let added = add();
+    assert!(added.status.success(), "{}", text(&added));
+    assert!(!b.places().wire(ann).join("safe").exists(), "inherited");
+}
+
+/// An add killed around the moment its Linux user is made leaves nothing
+/// in the way: the same add goes through the next time.
+#[test]
+fn an_add_that_was_killed_is_finished_by_the_next() {
+    if !link_test_kit::gate::root() || !crate::landlock() {
+        return;
+    }
+    let ann = "lnk-ann";
+    let Some(b) = StandIn::new(&[ann]) else {
+        return;
+    };
+    let spec = b.dir.join("ann.toml");
+    std::fs::write(&spec, "schema = 1\n[commands]\ntoolchains = [\"shell\"]\n").unwrap();
+    let (key, spec) = (b.dir.join("lnk-ann.pub"), spec.display().to_string());
+    let key = key.display().to_string();
+    let add = || {
+        b.user(&[
+            "add",
+            ann,
+            "--public-key",
+            &key,
+            "--sandbox",
+            &spec,
+            "--yes",
+        ])
+    };
+    let login = b.dir.join("logins").join(ann);
+    for (program, made) in [("groupadd", false), ("useradd", true)] {
+        let kill = b.dir.join(format!("kill-{program}"));
+        std::fs::write(&kill, "").unwrap();
+        let killed = add();
+        assert_eq!(killed.status.code(), None, "{}", text(&killed));
+        assert_eq!(login.exists(), made, "{program}");
+        assert!(!b.places().keys(ann).exists());
+        std::fs::remove_file(&kill).unwrap();
+    }
+    let added = add();
+    assert!(added.status.success(), "{}", text(&added));
+    assert!(b.ssh(ann, "true").status.success());
+    // Nothing of the killed ones stays to take them away later.
+    let again = add();
+    assert!(again.status.success(), "{}", text(&again));
+    let host = std::fs::read_to_string(b.dir.join("host.log")).unwrap();
+    assert_eq!(host.matches("useradd ").count(), 2, "{host}");
+}
+
+/// A user removed and added again gets the folder that stayed, as theirs
+/// and in use at once; an add that fails leaves it root's, as it was; and
+/// one removed with their folder leaves none, whoever owns it by then.
+#[test]
+fn a_user_added_again_owns_the_folder_that_stayed() {
+    if !link_test_kit::gate::root() || !crate::landlock() {
+        return;
+    }
+    let ann = "lnk-ann";
+    let Some(b) = StandIn::new(&[ann]) else {
+        return;
+    };
+    let spec = b.dir.join("ann.toml");
+    std::fs::write(&spec, "schema = 1\n[commands]\ntoolchains = [\"shell\"]\n").unwrap();
+    let key = b.dir.join("lnk-ann.pub").display().to_string();
+    let spec = spec.display().to_string();
+    let add = || {
+        b.user(&[
+            "add",
+            ann,
+            "--public-key",
+            &key,
+            "--sandbox",
+            &spec,
+            "--yes",
+        ])
+    };
+    let log = || std::fs::read_to_string(b.dir.join("host.log")).unwrap();
+    let home = b.places().home(ann);
+    let given = format!("chown -R --no-dereference {ann}: {}", home.display());
+    let kept = format!("chown -R --no-dereference 0:0 {}", home.display());
+    let added = add();
+    assert!(added.status.success(), "{}", text(&added));
+    std::fs::write(home.join("notes.txt"), "mine").unwrap();
+    assert!(b.user(&["remove", ann]).status.success());
+    assert!(!log().contains(&given), "{}", log());
+
+    std::fs::write(b.dir.join("no-chown"), "").unwrap();
+    std::fs::write(b.dir.join("host.log"), "").unwrap();
+    assert!(!add().status.success());
+    assert!(log().contains(&kept), "{}", log());
+    std::fs::remove_file(b.dir.join("no-chown")).unwrap();
+
+    // A user gone from the machine, whose record stayed, stops no add.
+    std::fs::create_dir_all(b.places().user("lnk-old")).unwrap();
+    let added = add();
+    let said = text(&added);
+    assert!(added.status.success(), "{said}");
+    assert!(said.contains("lnk-old"), "{said}");
+    assert!(
+        said.contains("kept from an older user named lnk-ann"),
+        "{said}"
+    );
+    std::fs::remove_dir(b.places().user("lnk-old")).unwrap();
+    assert!(log().contains(&given), "{}", log());
+    assert_eq!(
+        std::fs::read_to_string(home.join("notes.txt")).unwrap(),
+        "mine"
+    );
+    assert!(b.ssh(ann, "true").status.success());
+
+    // userdel leaves a folder its user doesn't own.
+    let removed = b.user(&["remove", ann, "--delete-folder"]);
+    assert!(removed.status.success(), "{}", text(&removed));
+    assert!(!home.exists(), "{}", text(&removed));
+}
+
+/// A folder of another user's, where a new user's would be, is never
+/// given to them.
+#[test]
+fn a_folder_someone_else_owns_is_never_given_to_a_new_user() {
+    if !link_test_kit::gate::root() || !crate::landlock() {
+        return;
+    }
+    let ann = "lnk-ann";
+    let Some(b) = StandIn::new(&[ann]) else {
+        return;
+    };
+    let home = b.places().home(ann);
+    std::fs::create_dir_all(&home).unwrap();
+    if std::os::unix::fs::chown(&home, Some(65534), None).is_err() {
+        link_test_kit::gate::lacks("a folder another user owns", "chown is refused", None);
+        return;
+    }
+    let spec = b.dir.join("ann.toml");
+    std::fs::write(&spec, "schema = 1\n[commands]\ntoolchains = [\"shell\"]\n").unwrap();
+    let refused = b.user(&[
+        "add",
+        ann,
+        "--public-key",
+        &b.dir.join("lnk-ann.pub").display().to_string(),
+        "--sandbox",
+        &spec.display().to_string(),
+        "--yes",
+    ]);
+    let said = text(&refused);
+    assert!(!refused.status.success(), "{said}");
+    assert!(said.contains("isn't root's"), "{said}");
+    assert!(!b.dir.join("logins").join(ann).exists(), "{said}");
 }
 
 /// Only on a box, and only once per name: a computer has no users of

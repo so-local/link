@@ -62,7 +62,7 @@ fn an_install_is_found_by_its_list_and_planned_step_by_step() {
     assert_eq!(found.agents.len(), 1);
     let own = found.own();
     assert_eq!(own.places.len(), 6);
-    let steps = plan(own, &home, true, &[]).unwrap();
+    let steps = plan(own, &home, true, &[], &[]).unwrap();
     assert_eq!(
         steps,
         [
@@ -77,16 +77,27 @@ fn an_install_is_found_by_its_list_and_planned_step_by_step() {
             },
             Step::Secret {
                 name: "OTTER_KEY".into(),
+                kept: false,
             },
             Step::Secret {
                 name: "BOT_TOKEN".into(),
+                kept: false,
             },
             Step::Connection {
                 name: "TELEGRAM_BOT_TOKEN".into(),
             },
         ]
     );
-    let words = words("otter", own, &steps, "main", &home.join("H"), &home, &[]).join("\n");
+    let words = words(
+        "otter",
+        own,
+        &steps,
+        "main",
+        &home.join("H"),
+        &home,
+        (&[], &[]),
+    )
+    .join("\n");
     for said in [
         "Making the agent main",
         "Leaving OTTER_KEY in the original's settings",
@@ -105,8 +116,8 @@ fn an_install_is_found_by_its_list_and_planned_step_by_step() {
         .collect();
     assert_eq!(values, ["k-1", "t-2", "1:b"]);
     // The bot's token goes to its connection, never a variable of the harness's.
-    assert_eq!(connections(own, &home), ["telegram"]);
-    let tokens = tokens_for("telegram", own, &home);
+    assert_eq!(connections(own, &home, &[]), ["telegram"]);
+    let tokens = tokens_for("telegram", own, &home, &[]);
     assert_eq!(tokens.len(), 1);
     assert_eq!(tokens[0].0, "LNK_TELEGRAM_TOKEN");
 }
@@ -120,14 +131,53 @@ fn stopping_the_original_service_names_the_command_that_turns_it_back_on() {
     install(&home);
     let found = find("otter", &otter(), &home, "501").unwrap();
     let own = found.own();
-    let steps = plan(own, &home, true, &[]).unwrap();
-    let words = words("otter", own, &steps, "main", &home.join("H"), &home, &[]);
+    let steps = plan(own, &home, true, &[], &[]).unwrap();
+    let words = words(
+        "otter",
+        own,
+        &steps,
+        "main",
+        &home.join("H"),
+        &home,
+        (&[], &[]),
+    );
     let said = words
         .iter()
         .find(|w| w.contains("otter.service"))
         .unwrap_or_else(|| panic!("no line says the service: {words:?}"));
     assert!(
         said.contains("the original no longer runs") && said.contains("lnk agent delete main"),
+        "{said}"
+    );
+}
+
+/// A line of the secrets file that assigns nothing is said by its number,
+/// so no key of yours is lost unsaid, and never by what it holds.
+#[test]
+fn a_line_that_was_not_read_is_said_by_its_number() {
+    let home = link_test_kit::TempDir::new("migrating-unread");
+    install(&home);
+    std::fs::write(
+        home.join(".otter/.env"),
+        "# mine\nOTTER_KEY=c2VjcmV0\nbW9yZQ==\n\n  privatewords\nB=2\n",
+    )
+    .unwrap();
+    let found = find("otter", &otter(), &home, "501").unwrap();
+    let own = found.own();
+    let steps = plan(own, &home, true, &[], &[]).unwrap();
+    let said = words(
+        "otter",
+        own,
+        &steps,
+        "main",
+        &home.join("H"),
+        &home,
+        (&[], &[]),
+    )
+    .join("\n");
+    assert!(said.contains("Lines 3 and 5 of "), "{said}");
+    assert!(
+        !said.contains("bW9yZQ") && !said.contains("privatewords"),
         "{said}"
     );
 }
@@ -152,8 +202,8 @@ fn agents_sharing_a_home_are_each_planned() {
     let found = find("otter", &claw(), &home, "501").unwrap();
     let names: Vec<_> = found.agents.iter().map(|a| a.name.as_deref()).collect();
     assert_eq!(names, [None, Some("work")]);
-    let own = plan(&found.agents[0], &home, true, &[]).unwrap();
-    let work = plan(&found.agents[1], &home, false, &[]).unwrap();
+    let own = plan(&found.agents[0], &home, true, &[], &[]).unwrap();
+    let work = plan(&found.agents[1], &home, false, &[], &[]).unwrap();
     assert!(matches!(&own[2], Step::Copy { leaving, .. }
         if *leaving == [rel(".otter/agents/work"), rel(".otter/workspace-work")]));
     assert_eq!(
@@ -190,7 +240,7 @@ fn agents_sharing_a_home_are_each_planned() {
         "work",
         &home.join("H"),
         &home,
-        &[],
+        (&[], &[]),
     )
     .join("\n");
     assert!(
@@ -217,7 +267,7 @@ fn a_profile_is_an_agent_of_its_own() {
     assert_eq!(found.agents[0].leaving, [rel(".otter/profiles/kit")]);
     let kit = &found.agents[1];
     assert_eq!(kit.name.as_deref(), Some("kit"));
-    let steps = plan(kit, &home, false, &[]).unwrap();
+    let steps = plan(kit, &home, false, &[], &[]).unwrap();
     assert_eq!(
         steps,
         [
@@ -229,6 +279,7 @@ fn a_profile_is_an_agent_of_its_own() {
             },
             Step::Secret {
                 name: "KIT_KEY".into(),
+                kept: false,
             },
         ]
     );
@@ -296,7 +347,10 @@ fn a_copys_databases_and_sessions_name_where_they_are() {
     let to = home.join(".lnk/data/agents/main/harnesses/otter/.otter");
     copy_checked(&was, &to, &[]).unwrap();
     assert!(!to.join("state.db-wal").exists());
-    assert_eq!(rewrite(&to, &[(was.clone(), to.clone())]).unwrap(), 2);
+    assert_eq!(
+        rewrite(&to, &[(was.clone(), to.clone())], &[], &[]).unwrap(),
+        2
+    );
     assert_eq!(
         std::fs::read_to_string(
             link_files::state::path(&to, link_files::state::Area::Context).join("original.json")
@@ -406,6 +460,40 @@ fn a_linked_home_is_copied_through_its_link() {
     assert!(!to.join("agents/work").exists());
 }
 
+/// A settings file its owner keeps in a dotfiles folder comes as a file of
+/// the copy's own, so configuring the copy takes it and never writes the
+/// original. A link to another file of the install stays one.
+#[test]
+fn a_linked_settings_file_comes_as_the_copys_own() {
+    let home = link_test_kit::TempDir::new("linked-settings");
+    let (from, to) = (home.join(".otter"), home.join("H/.otter"));
+    std::fs::create_dir_all(from.join("state")).unwrap();
+    std::fs::create_dir_all(home.join("dotfiles")).unwrap();
+    std::fs::write(home.join("dotfiles/otter.json"), "{\"mine\": 1}").unwrap();
+    std::fs::write(from.join("state/memory.md"), "remember").unwrap();
+    for (target, link) in [
+        ("../dotfiles/otter.json", "otter.json"),
+        ("state/memory.md", "latest"),
+        ("../dotfiles/gone", "gone"),
+    ] {
+        std::os::unix::fs::symlink(target, from.join(link)).unwrap();
+    }
+    copy_checked(&from, &to, &[]).unwrap();
+    bring_linked_files(&from, &to).unwrap();
+    let copied = to.join("otter.json");
+    assert!(copied.symlink_metadata().unwrap().is_file());
+    let settings =
+        link_harness_contract::harness::home_files::Kept::in_home(&home.join("H"), &copied);
+    settings.write(b"{}").unwrap();
+    assert_eq!(
+        std::fs::read_to_string(home.join("dotfiles/otter.json")).unwrap(),
+        "{\"mine\": 1}"
+    );
+    for link in ["latest", "gone"] {
+        assert!(to.join(link).symlink_metadata().unwrap().is_symlink());
+    }
+}
+
 /// A hosted model's key is each agent's own model key, never a variable
 /// of its harness's; any other secret is left in the original for its
 /// owner to give sealed, out of every agent's copy.
@@ -422,8 +510,8 @@ fn a_hosted_models_key_is_each_agents_model_key() {
         std::fs::create_dir_all(home.join(".otter").join(dir)).unwrap();
     }
     let found = find("otter", &claw(), &home, "501").unwrap();
-    let own = plan(&found.agents[0], &home, true, &[]).unwrap();
-    let work = plan(&found.agents[1], &home, false, &[]).unwrap();
+    let own = plan(&found.agents[0], &home, true, &[], &[]).unwrap();
+    let work = plan(&found.agents[1], &home, false, &[], &[]).unwrap();
     let secrets = |steps: &[Step]| -> Vec<Step> {
         steps
             .iter()
@@ -435,7 +523,10 @@ fn a_hosted_models_key_is_each_agents_model_key() {
         name: "ANTHROPIC_API_KEY".into(),
     };
     // A provider's variable that holds no key of its is a secret like any.
-    let named = |name: &str| Step::Secret { name: name.into() };
+    let named = |name: &str| Step::Secret {
+        name: name.into(),
+        kept: false,
+    };
     assert_eq!(
         secrets(&own),
         [model.clone(), named("OPENAI_API_KEY"), named("SEARCH_KEY")]
@@ -448,12 +539,13 @@ fn a_hosted_models_key_is_each_agents_model_key() {
         "main",
         &home.join("H"),
         &home,
-        &[],
+        (&[], &[]),
     )
     .join("\n");
     for line in [
         "Making ANTHROPIC_API_KEY main's model key",
-        "lnk secret add SEARCH_KEY --to agent:main --host <its host>",
+        "lnk secret create SEARCH_KEY --internet-host <its host>",
+        "lnk secret add SEARCH_KEY --to agent:main",
         "taken out of the copy's settings",
     ] {
         assert!(said.contains(line), "{line}: {said}");
@@ -473,7 +565,7 @@ fn a_stored_key_is_a_model_key_by_its_value() {
         ("SECOND".to_string(), secret("sk-ant-k2")),
         ("TOKEN".to_string(), secret("plain")),
     ];
-    let made = variables::made_with(&env, &stored);
+    let made = variables::made_with(&env, &stored, &[]);
     assert_eq!(
         made,
         [
@@ -499,4 +591,222 @@ fn a_stored_key_is_a_model_key_by_its_value() {
         variables::made(&env),
         [("LNK_MODEL_CREDENTIAL".to_string(), Made::Left(Why::Unknown))]
     );
+}
+
+/// A running harness's lock and state files in its home are left out of
+/// the home's copy, so a gateway writing them as it runs never stops the
+/// migration (`migrate-through`), and the copy makes them again.
+#[test]
+fn a_running_harness_locks_in_its_home_are_left_out() {
+    let home = link_test_kit::TempDir::new("migrating-locks");
+    install(&home);
+    std::fs::write(home.join(".otter/gateway_state.json"), "{}").unwrap();
+    let mut traces = otter();
+    traces.push(Trace::new(Kind::Lock, "~/.otter/gateway_state.json"));
+    traces.push(Trace::new(Kind::Lock, "~/.otter/gateway.lock"));
+    let found = find("otter", &traces, &home, "501").unwrap();
+    let steps = plan(found.own(), &home, false, &[], &[]).unwrap();
+    assert!(
+        steps.contains(&Step::Copy {
+            from: rel(".otter"),
+            to: rel(".otter"),
+            leaving: vec![rel(".otter/gateway_state.json")],
+        }),
+        "{steps:#?}"
+    );
+}
+
+/// A folder other programs use too is copied into Link, said, and left
+/// where it is for them.
+#[test]
+fn a_shared_folder_is_copied_and_never_removed() {
+    let home = link_test_kit::TempDir::new("migrating-shared");
+    install(&home);
+    std::fs::create_dir_all(home.join(".agents/skills")).unwrap();
+    let mut traces = otter();
+    traces.push(Trace::new(Kind::Shared, "~/.agents"));
+    let found = find("otter", &traces, &home, "501").unwrap();
+    let steps = plan(found.own(), &home, true, &[], &[]).unwrap();
+    assert!(
+        steps.contains(&Step::Copy {
+            from: rel(".agents"),
+            to: rel(".agents"),
+            leaving: vec![],
+        }),
+        "{steps:?}"
+    );
+    let words = words(
+        "otter",
+        found.own(),
+        &steps,
+        "main",
+        &home.join("H"),
+        &home,
+        (&[], &[]),
+    );
+    let words = words.join("\n");
+    assert!(words.contains(".agents is never removed"), "{words}");
+}
+
+/// A bot's token its harness's own store keeps is connected, as one in its
+/// `.env` is.
+#[test]
+fn a_bot_token_in_a_harness_store_is_handed_to_its_connection() {
+    let home = link_test_kit::TempDir::new("migrating-stored-bot");
+    std::fs::create_dir_all(home.join(".otter")).unwrap();
+    let found = find("otter", &otter(), &home, "501").unwrap();
+    let stored = [(
+        "TELEGRAM_BOT_TOKEN".to_string(),
+        link_secretive::Secret::new("1:b".to_string()),
+    )];
+    assert_eq!(connections(found.own(), &home, &stored), ["telegram"]);
+    assert_eq!(tokens_for("telegram", found.own(), &home, &stored).len(), 1);
+}
+
+/// A folder named like a profile, but with nothing the harness writes as
+/// it runs, is a copy its owner kept: it's left alone.
+#[test]
+fn a_kept_copy_named_like_a_profile_is_no_agent() {
+    let home = link_test_kit::TempDir::new("copies");
+    install(&home);
+    let mut traces = otter();
+    traces.push(Trace::profile("~/.otter-{agent}", "sessions"));
+    for folder in [".otter-backup", ".otter-side/sessions"] {
+        std::fs::create_dir_all(home.join(folder)).unwrap();
+    }
+    let found = find("otter", &traces, &home, "501").unwrap();
+    let names: Vec<_> = found.agents.iter().filter_map(|a| a.name.clone()).collect();
+    assert_eq!(names, ["side"]);
+}
+
+/// A link in an install that names what it leads to in full leads to the
+/// copy of that, so it works once the original is gone. One to what isn't
+/// copied, or out of the install, leads where it did.
+#[test]
+fn a_copys_links_lead_to_the_copy() {
+    let home = link_test_kit::TempDir::new("copied-links");
+    let (real, was) = (home.join("dotfiles/otter"), home.join(".otter"));
+    std::fs::create_dir_all(real.join("skills")).unwrap();
+    std::fs::create_dir_all(real.join("agents/other")).unwrap();
+    std::fs::write(home.join("mine.md"), "mine").unwrap();
+    std::os::unix::fs::symlink(&real, &was).unwrap();
+    let to = home.join("copy/.otter");
+    let later = (home.join(".config/otter"), home.join("copy/.config/otter"));
+    let links = [
+        ("named", was.join("skills"), to.join("skills")),
+        ("really", real.join("skills"), to.join("skills")),
+        ("whole", was.clone(), to.clone()),
+        ("beside", "skills".into(), "skills".into()),
+        ("later", later.0.join("a"), later.1.join("a")),
+        ("other", was.join("agents/other"), was.join("agents/other")),
+        ("out", home.join("mine.md"), home.join("mine.md")),
+        ("up", was.join("../mine.md"), was.join("../mine.md")),
+    ];
+    for (name, target, _) in &links {
+        std::os::unix::fs::symlink(target, real.join(name)).unwrap();
+    }
+    copy_checked(&was, &to, &[was.join("agents/other")]).unwrap();
+    assert_eq!(
+        rewrite(&to, &[later, (was, to.clone())], &[], &[]).unwrap(),
+        4
+    );
+    for (name, target, leads) in &links {
+        assert_eq!(&std::fs::read_link(to.join(name)).unwrap(), leads, "{name}");
+        assert_eq!(&std::fs::read_link(real.join(name)).unwrap(), target);
+    }
+}
+
+/// OpenClaw's shape with profiles beside its home, each running its own
+/// service.
+fn claw_and_profiles() -> Vec<Trace> {
+    let mut traces = claw();
+    traces.push(Trace::profile("~/.otter-{agent}", "agents"));
+    traces.push(Trace::new(
+        Kind::Service,
+        "~/.config/systemd/user/otter-{agent}.service",
+    ));
+    traces
+}
+
+fn put(home: &Path, path: &str, text: &str) {
+    let path = home.join(path);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+/// A profile and an agent of one name are two agents; a profile has its own
+/// service, never the install's; its folder's name is made one Link takes;
+/// and a whole copy of the home is no profile.
+#[test]
+fn profiles_beside_a_home_are_agents_of_their_own() {
+    let home = link_test_kit::TempDir::new("profiles-beside");
+    put(&home, ".otter/otter.json", "main");
+    put(&home, ".otter/agents/work/SOUL.md", "in the home");
+    put(&home, ".otter-work/otter.json", "work");
+    put(&home, ".otter-work/agents/main/SOUL.md", "beside it");
+    put(&home, ".otter-Side_2.0/agents/main/SOUL.md", "x");
+    put(&home, ".otter-main/agents/main/SOUL.md", "x");
+    put(&home, ".otter-backup/otter.json", "main");
+    put(&home, ".otter-backup/agents/main/SOUL.md", "x");
+    put(&home, ".config/systemd/user/otter.service", "[Service]");
+    put(
+        &home,
+        ".config/systemd/user/otter-work.service",
+        "[Service]",
+    );
+    let mut traces = claw_and_profiles();
+    traces.push(Trace::new(Kind::Config, "~/.otter/otter.json"));
+    let found = find("otter", &traces, &home, "501").unwrap();
+    let services = |name: Option<&str>| -> Vec<String> {
+        let agent = found.agents.iter().find(|a| a.name.as_deref() == name);
+        let places = agent.unwrap().places.iter();
+        places
+            .filter(|p| p.kind == Kind::Service)
+            .map(|p| p.at.as_str().rsplit('/').next().unwrap().to_string())
+            .collect()
+    };
+    let names: Vec<_> = found.agents.iter().filter_map(|a| a.name.clone()).collect();
+    assert_eq!(names, ["main-profile", "side-2-0", "work", "work-profile"]);
+    assert_eq!(services(None), ["otter.service"]);
+    assert_eq!(services(Some("work")), ["otter.service"]);
+    assert_eq!(services(Some("work-profile")), ["otter-work.service"]);
+    assert_eq!(services(Some("side-2-0")), Vec::<String>::new());
+}
+
+/// What an installer put down in the home is the harness's own program,
+/// which Link installs itself: left out of the copy, and said as that, never
+/// counted among other agents' folders.
+#[test]
+fn the_harnesss_own_program_stays_out_of_the_copy() {
+    let home = link_test_kit::TempDir::new("migrating-package");
+    install(&home);
+    std::fs::create_dir_all(home.join(".otter/otter-code")).unwrap();
+    std::fs::write(home.join(".otter/gateway.lock"), "").unwrap();
+    let mut traces = otter();
+    traces.push(Trace::new(Kind::Package, "~/.otter/otter-code"));
+    traces.push(Trace::new(Kind::Lock, "~/.otter/gateway.lock"));
+    let found = find("otter", &traces, &home, "501").unwrap();
+    let steps = plan(found.own(), &home, true, &[], &[]).unwrap();
+    let left = steps.iter().find_map(|step| match step {
+        Step::Copy { leaving, .. } => Some(leaving.clone()),
+        _ => None,
+    });
+    let mut left = left.expect("its home is copied");
+    left.sort();
+    assert_eq!(left, [rel(".otter/gateway.lock"), rel(".otter/otter-code")]);
+    let said = words(
+        "otter",
+        found.own(),
+        &steps,
+        "main",
+        &home.join("H"),
+        &home,
+        (&[], &[]),
+    )
+    .join("\n");
+    assert!(
+        said.contains("but its own program, which Link installs itself,"),
+        "{said}"
+    );
+    assert!(!said.contains("other agents"), "{said}");
 }

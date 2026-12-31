@@ -79,7 +79,7 @@ function classes(s: look.Surface): string[] {
     `rounded-${s.radius}`,
     `bg-${color(s.fill)}`,
     `text-${s.ink}`,
-    ...(s.ring ? ["ring-1", `ring-${color(s.ring)}`] : []),
+    ...(s.ring ? [`ring-${s.ringWidth ?? 1}`, `ring-${color(s.ring)}`] : []),
     ...(s.shadow ? [`shadow-${s.shadow}`] : []),
     ...(s.shadowColor ? [`shadow-${color(s.shadowColor)}`] : []),
     ...(s.blur ? [`backdrop-blur-${s.blur}`] : []),
@@ -97,10 +97,18 @@ function has(className: string, want: string[], what: string) {
 test("card.ts says each recipe of the look", () => {
   has(card.frost, classes(look.frost), "frost");
   has(card.pill, [...classes(look.pill), `hover:bg-${look.pillHover.fill}`, `hover:text-${look.pillHover.ink}`], "pill");
-  has(card.dark, [...classes(look.current), `hover:bg-${look.currentHover.fill}`], "dark");
+  has(card.dark, [...classes(look.main), `hover:bg-${look.mainHover.fill}`], "dark");
+  has(card.pillSelected, classes(look.pillSelected), "pillSelected");
+  for (const name of ["action", "button", "primary"] as const) {
+    has(card[name], classes(look.main), `${name} contrasts with a light card`);
+    assert.ok(card[name].includes("site-action"), `${name} follows the shared dark appearance`);
+  }
   has(card.field, [...classes(look.field), `text-${look.fieldRoom.size}`, space("x", look.fieldRoom.padX), space("y", look.fieldRoom.padY)], "field");
-  has(card.inset, [...classes(look.inset), `p-${look.insetRoom / 4}`], "inset");
-  has(card.insetPicked, [...classes(look.insetPicked), `p-${look.insetRoom / 4}`], "picked inset");
+  has(card.selected, [`bg-${look.highlighted.fill}`, `text-${look.highlighted.ink}`, `ring-${look.selected.ringWidth}`, `ring-${look.selected.ring}`], "selected");
+  has(card.highlighted, [`hover:bg-${look.highlighted.fill}`, `hover:text-${look.highlighted.ink}`, `focus-visible:bg-${look.highlighted.fill}`], "highlighted");
+  has(card.highlightedInCard, [`hover:bg-${look.highlightedInCard.fill}`, `hover:text-${look.highlightedInCard.ink}`, `focus-visible:bg-${look.highlightedInCard.fill}`], "highlightedInCard");
+  has(card.row, [`rounded-${look.row.radius}`, space("x", look.rowRoom.padX), space("y", look.rowRoom.padY), ...card.highlightedInCard.split(" ")], "row");
+  assert.doesNotMatch(card.row, /\bring-|\bshadow-|\bbg-white\/\d/, "a row at rest is flat: no box inside a card");
   has(card.disabled, [`disabled:opacity-${look.disabled * 100}`], "disabled");
   for (const name of ["card", "cardWide"] as const) assert.ok(card.card.includes(name === "card" ? `p-${look.layout.card / 4}` : `sm:p-${look.layout.cardWide / 4}`), `card padding ${name}`);
   const l = look.layout;
@@ -117,9 +125,11 @@ test("card.ts says each shape and tone", () => {
   for (const [name, t] of Object.entries(look.tones)) has(card.tones[name as look.Tone], [`bg-${color(t.fill)}`, `text-${t.ink}`, `ring-${color(t.ring)}`], `tone ${name}`);
   const shape = [`text-${look.shape.size}`, `font-${look.shape.weight}`, space("x", look.shape.padX), space("y", look.shape.padY)];
   for (const which of ["button", "primary", "tab", "action"] as const) has(card[which], shape, which);
-  const t = look.tag;
-  has(card.tag, [`text-${t.size}`, `font-${t.weight}`, space("x", t.padX), space("y", t.padY), `rounded-${t.radius}`, "ring-1"], "tag");
-  assert.doesNotMatch(card.tag, /shadow/, "a tag is flat: nothing you read looks pressable");
+  for (const name of ["tag", "notice"] as const) {
+    const t = look[name];
+    has(card[name], [`text-${t.size}`, `font-${t.weight}`, space("x", t.padX), space("y", t.padY), `rounded-${t.radius}`, "ring-1"], name);
+    assert.doesNotMatch(card[name], /shadow/, `${name} is flat: nothing you read looks pressable`);
+  }
   for (const [name, w] of Object.entries(look.words)) {
     const want = [`text-${w.size}`, `text-${w.ink}`, ...(w.weight === "normal" ? [] : [`font-${w.weight}`]), ...(w.tight ? ["tracking-tight"] : [])];
     has(card[name as keyof typeof look.words], want, name);
@@ -142,11 +152,70 @@ test("type comes in two sizes: a card's heading, and everything else", () => {
   }
 });
 
+test("selected and highlighted never look the same, and neither is the main action", () => {
+  const pairs = [[look.pillHover, look.pillSelected], [look.rowHover, look.rowSelected], [look.tileHover, look.tileSelected], [look.flatTileHover, look.flatTileSelected]] as const;
+  for (const [lit, picked] of pairs) {
+    assert.notEqual(look.boxShadow({ ...look.row, ...lit }), look.boxShadow({ ...look.row, ...picked }), "a selected thing wears a ring a highlighted one doesn't");
+    assert.equal(picked.ring, look.selected.ring);
+    assert.equal(picked.ringWidth, 2);
+    assert.notEqual((lit as look.Surface).ringWidth, 2, "nothing highlighted wears the selected ring");
+  }
+  assert.equal(look.pillHover.fill, look.highlighted.fill);
+  assert.equal(look.rowHover.fill, look.highlightedInCard.fill, "a row in a card, already on white, highlights faint gray");
+  assert.equal(look.tileHover.fill, look.highlighted.fill);
+  assert.equal(look.flatTileHover.fill, look.highlightedInCard.fill);
+  assert.notEqual(look.highlightedInCard.fill, look.frost.fill, "the gray shows on a card's white");
+  assert.notEqual(look.pillSelected.fill, look.main.fill, "the tab you're on never looks like the main button");
+  assert.equal(look.row.ring, undefined, "a row at rest has no ring");
+  assert.match(look.boxShadow(look.pillSelected)!, /^0 0 0 2px #18181b/);
+});
+
+test("the page grid is the look's, in the websites' CSS and an app's columns", () => {
+  const styles = readFileSync(new URL("./globals.css", import.meta.url), "utf8");
+  const rule = (selector: string) => styles.match(new RegExp(`\\n${selector.replace(/[.:]/g, "\\$&")} \\{([^}]*)\\}`))![1];
+  const g = look.grid;
+  assert.match(rule(".page-grid"), new RegExp(`minmax\\(min\\(100%, ${g.least / 16}rem\\), 1fr\\)`));
+  assert.match(rule(".page-grid"), new RegExp(`gap: ${g.gap / 16}rem;`));
+  assert.match(rule(".page-card-copy"), new RegExp(`padding: ${g.room / 16}rem;`));
+  assert.match(rule(".page-card-intro"), new RegExp(`-webkit-line-clamp: ${g.lines};`));
+  const card = rule(".page-card"), hover = rule(".page-card:hover");
+  const [fill, opacity] = look.tile.fill as readonly [look.Color, number];
+  assert.equal(fill, "white");
+  assert.match(card, new RegExp(`background: rgb\\(255 255 255 / ${opacity}\\);`));
+  assert.match(card, new RegExp(`border-radius: ${look.radius[look.tile.radius] / 16}rem;`));
+  assert.match(card, new RegExp(`backdrop-filter: blur\\(${look.blur[look.tile.blur!]}px\\);`));
+  const shadow = (name: keyof typeof look.shadow) => look.shadow[name].map(([x, y, b, s]) => `${x}${x ? "px" : ""} ${y}px ${b}px ${s}${s ? "px" : ""} rgb(0 0 0 / ${look.shadowOpacity})`).join(", ");
+  assert.match(card, new RegExp(`box-shadow: ${shadow(look.tile.shadow!).replace(/[()/.]/g, "\\$&")};`));
+  assert.match(hover, new RegExp(`background: ${look.tileHover.fill};`));
+  assert.match(hover, new RegExp(`box-shadow: ${shadow(look.tileHover.shadow!).replace(/[()/.]/g, "\\$&")};`));
+  // As a browser lays the auto-fit grid: a phone's column holds one, the widest three.
+  for (const [width, want] of [[295, 1], [464, 2], [644, 2], [704, 3]] as const) assert.equal(look.gridColumns(width), want, `${width} pixels`);
+});
+
+test("a grid inside a card is flat, as a card's list is", () => {
+  for (const flat of [look.row, look.flatTile]) {
+    assert.deepEqual(flat.fill, ["white", 0], "see-through at rest");
+    assert.equal(flat.ring, undefined, "no ring at rest");
+    assert.equal(flat.shadow, undefined, "no shadow at rest");
+    assert.equal(flat.blur, undefined);
+    assert.equal(look.boxShadow(flat), undefined, "no box inside a card");
+  }
+  assert.equal(look.flatTile.radius, look.row.radius);
+  assert.equal(look.flatTileHover.shadow, undefined, "highlighted, it turns white and stays flat");
+});
+
+test("a website's own navigation marks the page you're on selected, never with the dark pill", () => {
+  const nav = readFileSync(new URL("./nav.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(nav, /\bdark\b(?! one)/, "nav uses no dark pill");
+  assert.match(nav, /lit \? pillSelected : pill/, "the tab you're on is the selected pill");
+  assert.equal((nav.match(/\? selected :/g) ?? []).length, 2, "the tree's page you're on is selected");
+});
+
 test("a surface is CSS any renderer reads", () => {
   assert.deepEqual(look.css(look.pill), {
     backgroundColor: "rgba(255, 255, 255, 0.8)",
     color: "#3f3f46",
-    borderRadius: 9999,
+    borderRadius: 24,
     boxShadow: "0 0 0 1px rgba(0, 0, 0, 0.05), 0px 4px 6px -1px rgba(0, 0, 0, 0.15), 0px 2px 4px -2px rgba(0, 0, 0, 0.15)",
     backdropFilter: "blur(12px)",
   });
@@ -161,7 +230,7 @@ test("the wordmark's CSS is the look's", () => {
   assert.match(rule(".site-brand"), new RegExp(`line-height: ${b.line};`));
   assert.match(rule(".site-brand"), new RegExp(`letter-spacing: ${b.tracking}em;`));
   assert.match(rule(".site-brand"), new RegExp(`padding: ${b.top / 16}rem 1rem ${b.below}em;`));
-  assert.match(rule(".site-brand + main"), new RegExp(`padding-top: ${look.layout.top / 16}rem;`));
+  assert.match(rule(".site-main"), new RegExp(`padding-top: ${look.layout.top}px;`));
   assert.match(rule(".site-brand a"), new RegExp(`gap: ${b.gap / 16}rem;`));
   assert.match(rule(".site-brand a"), new RegExp(`color: ${look.palette[b.ink]};`));
   assert.match(rule(".site-brand-flower"), new RegExp(`width: ${b.flower}em;`));

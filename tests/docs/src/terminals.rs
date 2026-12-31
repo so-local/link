@@ -14,7 +14,7 @@ pub const RULES: &[Rule] = &[
         scope: Scope::Every,
         fix: "a terminal block holds commands of the programs limits.toml's [terminal-blocks] \
               names (lnk, curl, cargo, git and the rest) alone, one a line, with no comment: no other \
-              program, pipe, redirect, heredoc or continued line, but the install line \
+              program, pipe, redirect, heredoc or continued line, but an install line, such as \
               `curl -fsSL https://local.link/install.sh | sh`; where the reader picks one of \
               several values, write each command on its own line, one per value, never the \
               values joined by a pipe; show a file as its own fenced block and say in prose \
@@ -30,9 +30,25 @@ pub const RULES: &[Rule] = &[
     },
 ];
 
-/// The one line a terminal block may hold with a pipe: the install, which
-/// runs before `lnk` exists.
+/// The install line, which runs before `lnk` exists.
 pub const INSTALL: &str = "curl -fsSL https://local.link/install.sh | sh";
+
+/// The install from a checkout, which runs before `lnk` exists too.
+const SOURCE_INSTALL: &str = "sh core/cli/install.sh --source";
+
+/// The newest staging version, and its install: a prerelease is never
+/// GitHub's latest release, so its version is looked up first.
+const STAGING_VERSION: &str = "STAGING=$(git ls-remote --tags --refs --sort=version:refname \
+                               https://github.com/so-local/link 'v*-staging.*' | tail -n 1 | \
+                               sed 's|.*/v||')";
+const STAGING_INSTALL: &str = "curl -fsSL \
+                               \"https://github.com/so-local/link/releases/download/v$STAGING/install.sh\" | sh";
+
+/// Whether `line` is one of the few that install `lnk`. No other line may
+/// hold a pipe.
+fn installs(line: &str) -> bool {
+    [INSTALL, SOURCE_INSTALL, STAGING_VERSION, STAGING_INSTALL].contains(&line)
+}
 
 /// Why a word with a pipe inside it, `aws|gcp`, is refused, and what to
 /// write instead.
@@ -111,11 +127,26 @@ fn unquoted(line: &str) -> String {
     out
 }
 
+/// The uninstall in a `line` that passes over one already done, so its
+/// block runs again, or the line as it is.
+pub fn unguarded(line: &str) -> &str {
+    let line = line.trim();
+    line.strip_suffix(" &&")
+        .unwrap_or(line)
+        .strip_prefix("if command -v lnk > /dev/null; then ")
+        .and_then(|rest| rest.strip_suffix("; fi"))
+        .filter(|rest| rest.starts_with("lnk uninstall "))
+        .unwrap_or(line)
+}
+
 /// Why a terminal block's `line` isn't one command of the `programs`, if
 /// it isn't.
 pub fn not_allowed(line: &str, programs: &[String]) -> Option<&'static str> {
     let line = line.trim();
-    if line.is_empty() || line == INSTALL {
+    // Ending in `&&`, the block's next line runs only if this one worked.
+    let line = line.strip_suffix(" &&").unwrap_or(line);
+    let line = unguarded(line);
+    if line.is_empty() || installs(line) {
         return None;
     }
     if line.starts_with('#') {
@@ -251,6 +282,11 @@ mod tests {
             "lnk",
             "curl -fsS https://example.com/health",
             INSTALL,
+            SOURCE_INSTALL,
+            STAGING_VERSION,
+            STAGING_INSTALL,
+            "lnk up agents &&",
+            "if command -v lnk > /dev/null; then lnk uninstall --yes --keep agents; fi &&",
             "",
         ] {
             assert_eq!(not_allowed(kept, &programs), None, "{kept}");
@@ -266,6 +302,10 @@ mod tests {
                 "a command of a program limits.toml doesn't name",
             ),
             ("git status && git push", "another command after it"),
+            (
+                "if command -v lnk > /dev/null; then lnk box list; fi",
+                "a command of a program limits.toml doesn't name",
+            ),
             ("# a comment", "a comment"),
             ("lnk box list  # every box", "a comment"),
             ("lnk box create aws \\", "a line continued with a backslash"),
@@ -281,6 +321,18 @@ mod tests {
             (
                 "curl -fsSL https://local.link/install.sh | bash",
                 "another command after it",
+            ),
+            (
+                "curl -fsSL https://local.link/install.sh | LNK_VERSION=1 sh",
+                "another command after it",
+            ),
+            (
+                "curl -fsSL https://github.com/example/link/releases/download/v1/install.sh | sh",
+                "another command after it",
+            ),
+            (
+                "sh core/cli/install.sh",
+                "a command of a program limits.toml doesn't name",
             ),
             (
                 "curl -o out.json https://example.com/a.json > log",

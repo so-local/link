@@ -22,7 +22,9 @@ identify the work for context reporting rather than authorizing execution.
 
 `Chat` owns the corresponding values for a serialized request and has an
 optional model name. `Chat::prompt` borrows those values without rebuilding
-history or changing the requested limits. Deserialization refuses unknown
+history or changing the requested limits. Its optional `data` is the caller's
+[data rule](../../../../../../docs/agents/models/more/api.md#data-rule), which
+`policy::held` weighs with the owner's, and the stricter holds. Deserialization refuses unknown
 request fields, while `Chat::check` performs the semantic checks below.
 
 ## Validate a Chat
@@ -89,10 +91,11 @@ having received text alone.
 
 ### Failure Kinds
 
-The shared failure vocabulary is `unreached`, `too_long`, `overloaded`,
-`unauthorized`, and `refused`. These distinguish connection or
-initial-response failure, a prompt outside the window, provider capacity
-failure, a key the provider refused (HTTP 401), and other refusals. The caller
+The shared failure vocabulary is `unreached`, `too_long`, `too_large`,
+`overloaded`, `unauthorized`, `data_rule`, and `refused`. These distinguish connection or
+initial-response failure, a prompt outside the window, a request of more bytes
+than its provider takes at once (HTTP 413), provider capacity failure, a key the provider refused (HTTP 401), an owner's data rule no host of the
+model keeps, and other refusals. The caller
 decides whether a fallback or another user action is appropriate.
 
 ### Answers Cut Short
@@ -115,6 +118,18 @@ The client builds Anthropic or OpenAI-compatible request bodies and reads
 their streaming responses into `Answered`. Provider-specific request helpers
 and reply decoders stay beside that client, so a harness can reuse them
 without maintaining another provider protocol implementation.
+
+### Bodies Written From the Prompt
+
+Each request body is a view of its prompt, the client's
+[`view::Json`](../../../../../src/chat/client/view.rs), which borrows the
+prompt's text, arguments, schemas, and thinking blocks rather than copying
+them. The client writes it straight into the request's bytes, so a long
+conversation is never copied into a JSON tree first, and its objects keep
+their keys sorted, so it writes the bytes that tree would. A caller that
+reads the tree, such as the bridge's context report, takes it with
+`Json::into_value`. The model namespace route writes the prompt and the
+model's name the same way.
 
 ### Cancellation and Initial Wait
 

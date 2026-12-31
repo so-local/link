@@ -17,8 +17,8 @@ your money goes and what to change.
 ## What Personal Finance Comes With
 
 Personal Finance runs on Link Harness and stays awake, so its weekly
-check and monthly review fire without you. Its model is Link's default,
-`claude-haiku-5-5` on Anthropic, the current Haiku.
+check and monthly review fire without you. It recommends a low intelligence
+model. You choose its model service at the first start.
 
 - **Tools:** file, scheduler, and run, for Python that totals spending exactly.
 - **Skills:** `import-statement`, which reads a statement and sorts each transaction, `check-budget`, which says where the month stands, and `monthly-review`, which compares a month with its budget and the months before.

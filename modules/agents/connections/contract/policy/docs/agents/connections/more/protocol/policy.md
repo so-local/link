@@ -29,7 +29,8 @@ answers: `mention`, those that mention it or answer one of its
 messages, or `never`, direct messages alone. `images`, `documents` and
 `voice` say whether a message's images, PDF or text documents and voice
 notes reach the agent; left out or false, each is left out and the
-agent told so.
+agent told so. `file_max` is the largest file saved in the agent's `work`
+folder.
 
 ### Durations
 

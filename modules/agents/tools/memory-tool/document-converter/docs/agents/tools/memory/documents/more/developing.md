@@ -8,13 +8,13 @@ Memory runs `lnk-document-converter text show <pdf|docx>` for each document, the
 document on its input and the text, or why there's none, on its output.
 It runs as a child of memory that holds none of memory's secrets and no
 environment, requesting operating-system memory and CPU limits; one that crashes
-or takes over 30 seconds fails that document alone. Memory finds it
+or takes over five minutes fails that document alone. Memory finds it
 beside its own program, and its sandbox reads it where it's installed.
 
 ## Resource Limits
 
 Memory clears the child’s environment, bounds its answer, and kills it
-after a 30-second wall-clock deadline. It also requests a 1 GiB address
+after a five-minute wall-clock deadline. It also requests a 1 GiB address
 space limit and CPU limits from the operating system. A platform that
 does not enforce a requested limit, including the memory limit on macOS,
 still has the separate deadline. The deadline and the memory limit are

@@ -1,1 +1,4 @@
+# The styling Slack keeps around a pasted code: a code alone, or inside one
+# matching pair of these, pairs. How long a code a cloud makes is, the
+# connection contract says (`CLOUD_CODE`).
 wrappers = ["*", "**", "`", "```"]

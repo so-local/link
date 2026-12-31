@@ -2,21 +2,24 @@
 //! and a module that keeps something or runs a service:
 //!
 //! ```text
-//! lnk-<module> uninstall --parts --json
+//! lnk-<module> uninstall --parts --json [--stays]
 //!         prints [`Kept`]: what it keeps, by part (`agents`, `buckets`, ...),
 //!         each part's folders and files and its Keychain accounts, what
 //!         uninstalling stops, what stays the user's elsewhere, and what
 //!         runs its program now (which `lnk upgrade` names to restart)
 //! lnk-<module> uninstall [--delete <part>]...
 //!         stops its background services, then deletes the parts named: run
-//!         for each installed module before its program goes (`lnk module
-//!         remove`: with no part)
+//!         for each installed module before its program goes, first with no
+//!         part, which is all `lnk module remove` runs
 //! ```
 //!
 //! The core knows no module's files: it asks each installed module, merges
 //! parts of one name (the cloud adapters' `clouds`), and deletes what no
-//! module claims (`rest`) itself. A module that doesn't answer keeps
-//! nothing and runs nothing, as far as the core knows.
+//! module claims (`rest`) itself. What a module that doesn't answer keeps
+//! may be in `rest`, so `rest` is kept with any part it's declared to keep,
+//! and it's told to stop all the same. One of Link's that fails to stop, or
+//! to delete a part, stays, with its parts, what those need ([`Part::needs`])
+//! and the core.
 
 use std::path::PathBuf;
 
@@ -34,6 +37,11 @@ pub struct Flags {
     #[arg(long)]
     #[serde(default)]
     pub parts: bool,
+    /// With `--parts`, what stays the user's elsewhere too ([`Kept::stays`]),
+    /// where finding it starts programs: only an uninstall says it.
+    #[arg(long)]
+    #[serde(default)]
+    pub stays: bool,
     #[arg(long)]
     #[serde(default)]
     pub delete: Vec<String>,
@@ -88,12 +96,33 @@ pub struct Part {
     /// How to keep a copy first, said when it's picked (a module-owned backup command).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub first: String,
+    /// The parts, other modules' among them, that deleting this one uses:
+    /// `lnk uninstall` deletes each after it, and keeps each while this one
+    /// couldn't go.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub needs: Vec<String>,
+    /// Whether another program deletes it, never Link itself.
+    /// Where that fails, nothing of Link's is needed to do it later: the
+    /// module says how to by hand, and the uninstall goes on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outside: bool,
+    /// Whether something that isn't Link's works in it, such as a harness's
+    /// own install in the files an agent left it: it's kept unless the
+    /// person says no to keeping it, and what it uses isn't kept for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_use: bool,
     /// Of [`Part::paths`], those that hold keys, logins or a person's
     /// files: what an image of this machine must never carry
     /// (an image exporter must refuse a nonempty path). None,
     /// as from a module that doesn't say: all of them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secrets: Option<Vec<PathBuf>>,
+    /// Exact nonsecret coordination files under this part's secret
+    /// paths. An image may exclude one only while it is a readable,
+    /// empty regular file with one link and no symbolic-link ancestor.
+    /// An omitted list excludes nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub coordination: Vec<PathBuf>,
     /// The credentials it holds, as a credential viewer shows them: what each
     /// is, where it's kept and what it may do, never its value.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -224,6 +253,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn coordination_defaults_to_no_exclusions_and_round_trips_exact_paths() {
+        let mut part: Part = serde_json::from_value(serde_json::json!({
+            "name": "agents", "about": "agents", "paths": ["/home/test/.lnk/safe/agents"]
+        }))
+        .unwrap();
+        assert!(part.coordination.is_empty());
+        part.coordination
+            .push("/home/test/.lnk/safe/agents/credentials/.lock".into());
+        let decoded: Part = serde_json::from_value(serde_json::to_value(&part).unwrap()).unwrap();
+        assert_eq!(decoded, part);
+    }
+
+    #[test]
     fn parts_are_listed_stopped_and_deleted_by_name() {
         let dir = link_test_kit::TempDir::new("uninstall");
         std::fs::create_dir_all(dir.join("keep")).unwrap();
@@ -251,6 +293,7 @@ mod tests {
         run(
             &Flags {
                 parts: false,
+                stays: false,
                 delete: vec!["go".into()],
                 output: Default::default(),
             },
@@ -272,6 +315,7 @@ mod tests {
         run(
             &Flags {
                 parts: false,
+                stays: false,
                 delete: vec![],
                 output: Default::default(),
             },
@@ -285,6 +329,7 @@ mod tests {
             run(
                 &Flags {
                     parts: false,
+                    stays: false,
                     delete: vec!["other".into()],
                     output: Default::default()
                 },

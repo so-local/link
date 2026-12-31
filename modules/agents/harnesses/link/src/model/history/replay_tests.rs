@@ -60,6 +60,7 @@ fn a_replayed_call_is_named_as_it_is_today_and_its_record_is_kept() {
             &events,
             true,
             &unread,
+            Room::default(),
             &|name| renamed().call(name),
             &mut ContentDigest::of,
         );
@@ -77,6 +78,7 @@ fn a_replayed_call_is_named_as_it_is_today_and_its_record_is_kept() {
             &events,
             false,
             &unread,
+            Room::default(),
             &|name| renamed().call(name),
             &mut ContentDigest::of,
         )

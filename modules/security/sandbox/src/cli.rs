@@ -15,11 +15,37 @@ pub enum Invoked {
     Command(Box<link_spec::Parsed<Cli>>),
 }
 
+/// The commands that are parts of a wrapped command, inside its walls and
+/// outside, by their word. Each runs with the `HOME` of the program they
+/// wrap, a folder an agent writes, so none finds anything of this
+/// machine's through it: what one needs is on its command line.
+pub const WRAPPED: &[&str] = &[
+    "confine",
+    "connect",
+    "cover",
+    "dns-socket",
+    "lookup",
+    "loopback",
+    "mcp-remote",
+    "placeholders",
+    "proxy",
+    "proxy-inside",
+    "refusals",
+    "try-exec",
+    "worker",
+];
+
+/// Whether the command `word` is a part of a wrapped command ([`WRAPPED`]).
+pub fn wrapped(word: &str) -> bool {
+    WRAPPED.contains(&word)
+}
+
 /// Reads this process's command line: a browser's page, or a command.
 pub fn parse() -> Invoked {
     let program = Sandbox {
         declared: declared(),
         page: std::sync::OnceLock::new(),
+        wrapped: std::cell::Cell::new(false),
     };
     match link_spec::entry::try_current::<Cli>(&program, |command| command) {
         Ok(parsed) => Invoked::Command(Box::new(parsed)),
@@ -31,10 +57,12 @@ pub fn parse() -> Invoked {
 }
 
 /// The sandbox's program to the entry: a module's, and before parsing,
-/// a browser's page noted, which no command parses.
+/// a browser's page noted, which no command parses. A part of a wrapped
+/// command ([`wrapped`]) has plain help, never this machine's look.
 struct Sandbox {
     declared: link_core::help::Declared,
     page: std::sync::OnceLock<String>,
+    wrapped: std::cell::Cell<bool>,
 }
 
 impl link_spec::Program for Sandbox {
@@ -42,17 +70,29 @@ impl link_spec::Program for Sandbox {
         if let [_, page] = args
             && let Some(page) = page.to_str().filter(|p| crate::bridges::open::is_page(p))
         {
-            let _ = self.page.set(page.to_string());
+            link_format::Reported::reported(
+                self.page.set(page.to_string()),
+                "remember the page being shown",
+            );
         }
+        // Known before parsing, whose help has this machine's look.
+        let word = args.get(1).and_then(|word| word.to_str());
+        self.wrapped.set(word.is_some_and(wrapped));
         self.declared.before(args);
     }
 
     fn styled(&self, command: clap::Command) -> clap::Command {
-        self.declared.styled(command)
+        match self.wrapped.get() {
+            true => command,
+            false => self.declared.styled(command),
+        }
     }
 
     fn helped(&self, command: clap::Command) -> clap::Command {
-        self.declared.helped(command)
+        match self.wrapped.get() {
+            true => command,
+            false => self.declared.helped(command),
+        }
     }
 
     fn history(&self) -> link_spec::history::History {
@@ -133,6 +173,24 @@ mod tests {
         );
     }
 
+    /// `lnk sandbox workers --packed` marks a packed box, one task alone.
+    #[test]
+    fn marking_a_box_packed_is_its_own_task() {
+        let packed = ["lnk-sandbox", "workers", "--packed", "/run/box/slots"];
+        let parsed = super::parse_from(packed.map(Into::into)).unwrap();
+        let super::Command::SandboxWorkers(workers) = parsed.command.command else {
+            panic!("expected workers");
+        };
+        assert_eq!(
+            workers.packed.unwrap(),
+            std::path::Path::new("/run/box/slots")
+        );
+        assert!(!workers.install);
+        let both = packed.iter().chain(&["--install"]);
+        let both = super::parse_from(both.map(Into::into));
+        assert!(both.is_err());
+    }
+
     /// `lnk sandbox workers --install` takes `--yes`, as every command
     /// that may ask does, so a script runs it as it runs the rest.
     #[test]
@@ -170,22 +228,11 @@ mod tests {
                     .map(Into::into),
             )
         };
-        let parsed = args(&[
-            "--wanted",
-            "file",
-            "--wanted",
-            "/p",
-            "--wanted",
-            ".env",
-            "--",
-            "bwrap",
-            "--unknown-to-link",
-        ])
-        .unwrap();
+        let parsed = args(&["--paths", "{}", "--", "bwrap", "--unknown-to-link"]).unwrap();
         let super::Command::SandboxPlaceholders(given) = parsed.command.command else {
             panic!("expected placeholders");
         };
-        assert_eq!(given.wanted, ["file", "/p", ".env"]);
+        assert_eq!(given.paths.as_deref(), Some("{}"));
         assert_eq!(given.command, ["bwrap", "--unknown-to-link"]);
         assert!(args(&["--unknown", "--", "sh"]).is_err());
         assert!(args(&["sh"]).is_err());

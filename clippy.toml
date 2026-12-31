@@ -11,5 +11,6 @@ disallowed-methods = [
     { path = "std::env::args_os", reason = "read process arguments once through link_spec::entry" },
     { path = "std::thread::sleep", reason = "wait for what's needed with `link_test_kit::wait`; a sleep that stays says why" },
     { path = "tokio::time::sleep", reason = "wait for what's needed with `link_test_kit::wait`, or drive a paused clock; a sleep that stays says why" },
+    { path = "std::env::current_exe", reason = "ask `link_secretive::process::program`, which still finds a program replaced while it runs" },
     { path = "std::process::Command::new", reason = "a test's program starts from `link_test_kit::env::command`, Link's from `link_secretive::process::command`" },
 ]

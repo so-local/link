@@ -10,8 +10,8 @@ pub(super) struct Config {
     selection: String,
     generations: String,
     marker: String,
-    python: String,
-    libraries: String,
+    pub python: String,
+    pub libraries: String,
     python_prefix: String,
     site_packages: String,
 }

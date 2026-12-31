@@ -25,7 +25,7 @@ everything in Local Link uses there. Nothing is made in it: `lnk storage create
 machines.
 """
 role = "primary"
-docs = "/services/cloud/guide#connect-a-cloud-account"
+docs = "/services/cloud#connect-a-cloud-account"
 output = "listed"
 next = ["cloud.cloud.list", "storage.storage.create", "box.box.create"]
 fail = ["cloud.cloud.connect"]
@@ -51,9 +51,9 @@ Its buckets and boxes wait until you connect it again: `lnk storage
 disconnect` forgets its buckets.
 """
 role = "primary"
-docs = "/services/cloud/guide#disconnect-an-account"
+docs = "/services/cloud#disconnect-a-cloud-account"
 output = "forgotten"
-next = ["cloud.cloud.connect", "storage.storage.disconnect"]
+next = ["cloud.cloud.connect", "storage.storage.list"]
 fail = ["cloud.cloud.list"]
 
 [actions."cloud.cloud.disconnect".args]
@@ -73,7 +73,7 @@ json = { x-link-cli = { shared = "json" } }
 [actions."cloud.cloud.list"]
 description = "List the cloud accounts you connected"
 role = "secondary"
-docs = "/services/cloud/guide#connect-a-cloud-account"
+docs = "/services/cloud#list-your-cloud-accounts"
 output = "accounts"
 next = ["cloud.cloud.show", "cloud.cloud.connect"]
 fail = ["cloud.cloud.connect"]
@@ -84,7 +84,7 @@ json = { x-link-cli = { shared = "json" } }
 [actions."cloud.cloud.show"]
 description = "Show a cloud account: its kind, place and who it signs in as, without its secret"
 role = "primary"
-docs = "/services/cloud/guide#show-an-account"
+docs = "/services/cloud#show-a-cloud-account"
 output = "listed"
 diagnoses = "account"
 next = ["cloud.cloud.disconnect", "cloud.cloud.list"]

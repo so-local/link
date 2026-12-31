@@ -49,10 +49,12 @@ impl CompactAt {
 /// vocabulary owns it, and the spec names it.
 pub use link_harness_wire::runtime::Busy;
 
-/// `[run] idle_after` and `[connections] compact_after`: never.
+/// `[run] idle_after` and `rest_after`, and `[connections] compact_after`:
+/// never.
 pub const NEVER: &str = "never";
 
 /// `[connections] cache` and `compact_after`: as what it costs chooses.
+/// `[run] idle_after`: as its harness says.
 pub const AUTO: &str = "auto";
 
 /// When a quiet conversation is compacted (`[connections] compact_after`).
@@ -66,10 +68,22 @@ pub enum Quiet {
 }
 
 impl Run {
-    /// How long it may be idle before it stops, as [`Self::idle_after`]
-    /// says: none with [`NEVER`], or when it doesn't say.
-    pub fn idle_after(&self) -> Option<std::time::Duration> {
-        let after = self.idle_after.as_deref().filter(|a| *a != NEVER)?;
+    /// How long it may be idle before it stops: none with [`NEVER`], and
+    /// with [`AUTO`] or nothing said, what its harness says
+    /// (`harness`), none where that says nothing.
+    pub fn idle_after(&self, harness: Option<&str>) -> Option<std::time::Duration> {
+        let said = self.idle_after.as_deref().filter(|a| *a != AUTO);
+        let after = said.or(harness).filter(|a| *a != NEVER)?;
+        duration_ms(after)
+            .ok()
+            .map(std::time::Duration::from_millis)
+    }
+
+    /// How long its gateway's client may be unused before it's ended, as
+    /// [`Self::rest_after`] says: none with [`NEVER`], or when it doesn't
+    /// say.
+    pub fn rest_after(&self) -> Option<std::time::Duration> {
+        let after = self.rest_after.as_deref().filter(|a| *a != NEVER)?;
         duration_ms(after)
             .ok()
             .map(std::time::Duration::from_millis)
@@ -128,7 +142,7 @@ impl Instructions {
             "base" => (&self.base, &max.base),
             "model" => (&None, &max.model),
             "tools" => (&None, &max.tools),
-            "environment" => (&self.environment, &max.environment),
+            "teams" => (&None, &max.teams),
             "repository" => (&self.repository, &max.repository),
             "skills" => (&self.skills, &max.skills),
             "persona" => (&self.persona, &max.persona),
@@ -150,6 +164,22 @@ impl Instructions {
             }),
             most.as_deref().and_then(|m| size(m).ok()),
         )
+    }
+}
+
+impl Model {
+    /// A declared default alias uses its selected service; every other
+    /// default retains the route its complete ID or pinned role names.
+    pub(super) fn default_route(
+        &self,
+        name: &str,
+    ) -> Result<link_model_contract::selection::Route, String> {
+        use link_model_contract::selection::Route;
+        match (self.aliases.get(name), self.service.as_deref()) {
+            (Some(named), Some(service)) => Route::on_provider(named, service),
+            (Some(named), None) => Route::parse(named),
+            (None, _) => Route::parse(name),
+        }
     }
 }
 
@@ -178,14 +208,33 @@ impl Spec {
 
     /// The model's opinions for `provider`: the provider's table over
     /// the default one. `[model] default` names who serves it
-    /// (`openai/gpt-6.1-sol`), so it's this provider's default only when
+    /// (`openai/gpt-6.2-sol`), so it's this provider's default only when
     /// it names this provider, as the id that provider knows it by.
     pub fn model_for(&self, provider: &str) -> Model {
         let mut model = self.model.clone().unwrap_or_default();
-        model.default = model.default.and_then(|name| {
-            let route = link_model_contract::selection::Route::parse(&name).ok()?;
+        model.default = model.default.as_deref().and_then(|name| {
+            let route = model.default_route(name).ok()?;
             route.may_be(provider).then_some(route.id)
         });
+        if model.default.is_none() {
+            // What the level recommends on this service, from Link's own
+            // facts: the one case no owner's file is read.
+            model.default = link_model_contract::resolve::recommend(
+                &link_model_contract::link(),
+                link_model_contract::policy::rules(),
+                &link_model_contract::policy::shipped(),
+                &link_model_contract::resolve::Request {
+                    service: provider,
+                    level: model
+                        .level
+                        .unwrap_or(link_model_contract::policy::Level::Low),
+                    maker: model.maker.as_deref(),
+                    rows: 1,
+                    today: link_model_contract::today_day(),
+                },
+            )
+            .map(|entry| entry.id);
+        }
         let own = match provider {
             "anthropic" => &model.anthropic,
             "openai" => &model.openai,
@@ -205,8 +254,22 @@ impl Spec {
                 ..model
             };
         };
+        // A provider's own default may name a role of Link's roles file,
+        // read as the model it names where that provider serves it.
+        let own_default =
+            own.default
+                .and_then(|name| match link_model_contract::roles::role(&name) {
+                    Some(id) => link_model_contract::selection::Route::parse(id)
+                        .ok()
+                        .filter(|route| route.may_be(provider))
+                        .map(|route| route.id),
+                    None => Some(name),
+                });
         Model {
-            default: own.default.or(model.default),
+            level: model.level,
+            service: model.service,
+            maker: model.maker,
+            default: own_default.or(model.default),
             allow: own.allow.or(model.allow),
             answer: own.answer.or(model.answer),
             thinking: own.thinking.or(model.thinking),
@@ -225,6 +288,25 @@ impl Spec {
             .and_then(|model| model.aliases.get(name))
             .cloned()
             .unwrap_or_else(|| name.to_string())
+    }
+
+    /// Resolve a runtime alias on the selected service. The runtime copy
+    /// already holds its generated level aliases; an absent level is a gap,
+    /// never a literal model ID or a reason to change service.
+    pub fn model_on(&self, name: &str, service: &str) -> anyhow::Result<String> {
+        use link_model_contract::selection::Route;
+        let named = self.model_named(name);
+        let custom = self
+            .model
+            .as_ref()
+            .is_some_and(|model| model.aliases.contains_key(name));
+        anyhow::ensure!(
+            custom || link_model_contract::resolve::level(name).is_none(),
+            "Link has no {name}-level recommendation for this selection through {service}; choose an exact model ID or change the agent's maker"
+        );
+        Route::on_provider(&named, service)
+            .map(|route| route.id)
+            .map_err(|why| link_format::refused(anyhow::Error::msg(why)))
     }
 
     /// The tools a stranger's message may use (`[tools] strangers`): none
@@ -272,6 +354,7 @@ impl Spec {
             fetch: own.fetch,
             hosts: own.hosts,
             program: own.program,
+            idle: own.idle,
             output: own.output,
             background: own.background,
             background_timeout: own.background_timeout,
@@ -302,7 +385,11 @@ impl Spec {
             images: own.images.or(all.images),
             documents: own.documents.or(all.documents),
             voice: own.voice.or(all.voice),
+            file_max: own.file_max.or(all.file_max),
+            at_once: own.at_once.or(all.at_once),
             ask_wait: all.ask_wait,
+            ask_per_day: all.ask_per_day,
+            ask_waiting: all.ask_waiting,
             cache: own.cache.or(all.cache),
             compact_after: own.compact_after.or(all.compact_after),
             pauses: own.pauses.or(all.pauses),

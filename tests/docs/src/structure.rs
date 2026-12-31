@@ -21,9 +21,9 @@ pub const RULES: &[Rule] = &[
     Rule {
         id: "introduced",
         scope: Scope::Site,
-        fix: "a page is introduced in a paragraph of the page above it, its address's parent: \
-              say there why the page exists and link to it. A list, a table or a generated \
-              index is no introduction",
+        fix: "a page is introduced on the page above it, its address's parent: link it there, \
+              in a sentence, a list item or a table row, with a few words on why someone \
+              would open it. A generated index alone is no introduction",
         check: Check::Whole(introduced),
     },
     Rule {
@@ -50,8 +50,8 @@ pub const RULES: &[Rule] = &[
     Rule {
         id: "docs-ratio",
         scope: Scope::Every,
-        fix: "a package's docs grow with its Rust: explain what the thin one does, or move \
-              what the heavy one says to the page that owns it",
+        fix: "a package's docs grow with its Rust, and have a minimum and no maximum: explain \
+              what this one does",
         check: Check::Whole(docs_ratio),
     },
     Rule {
@@ -101,8 +101,6 @@ const HOLDING: &[&str] = &[
     "variable-pages",
     "state-pages",
     "group-pages",
-    "kind-leaves",
-    "module-pages",
 ];
 
 /// Each `[held]` entry names a rule that holds, and a file or folder of
@@ -204,10 +202,50 @@ fn resolve(file: &Path, target: &str, pages: &BTreeSet<&PathBuf>) -> Option<Path
         .find(|p| pages.contains(p))
 }
 
-/// Every page of the websites is introduced in a paragraph of the page at
-/// its parent address, the nearest one that's a page: following those
-/// links from the home page reaches every page, each with a sentence on
-/// why it's there.
+/// The pages `file`'s own words introduce: each it links in a paragraph,
+/// or in a list item or a table row that says something beside its links.
+/// Its generated indexes and inventories introduce none.
+fn introductions(file: &Path, text: &str, pages: &BTreeSet<&PathBuf>) -> BTreeSet<PathBuf> {
+    let text = crate::navigation::explanations(text);
+    let mut found = links_by_block(file, &text, pages).paragraphs;
+    for block in blocks(&text) {
+        let entries: Vec<String> = match block {
+            Block::List(items) => items,
+            Block::Table(rows) => rows.iter().map(|cells| cells.join(" ")).collect(),
+            _ => continue,
+        };
+        for entry in entries.iter().filter(|entry| says_more(entry)) {
+            found.extend(
+                md::links(&[entry.as_str()])
+                    .into_iter()
+                    .filter_map(|target| resolve(file, target, pages)),
+            );
+        }
+    }
+    found
+}
+
+/// Whether `entry` holds a word outside its links.
+fn says_more(entry: &str) -> bool {
+    let mut rest = entry;
+    while let Some(open) = rest.find('[') {
+        let link = rest[open..].find("](").and_then(|middle| {
+            rest[open + middle..]
+                .find(')')
+                .map(|end| open + middle + end)
+        });
+        let Some(end) = link else { break };
+        if rest[..open].contains(char::is_alphabetic) {
+            return true;
+        }
+        rest = &rest[end + 1..];
+    }
+    rest.contains(char::is_alphabetic)
+}
+
+/// Every page of the websites is introduced on the page at its parent
+/// address, the nearest one that's a page: following those links from the
+/// home page reaches every page, each with a few words on why it's there.
 fn introduced(tree: &Tree) -> Vec<Finding> {
     let addresses = addresses(tree);
     let by_address: BTreeMap<&str, &PathBuf> =
@@ -223,12 +261,10 @@ fn introduced(tree: &Tree) -> Vec<Finding> {
             continue;
         };
         let text = tree.text(parent).unwrap_or_default();
-        let ok = links_by_block(parent, text, &pages)
-            .paragraphs
-            .contains(file);
+        let ok = introductions(parent, text, &pages).contains(file);
         found.extend(held(tree, "introduced", &tree.shown(file), ok, || {
             format!(
-                "{}: no paragraph of {} links to it",
+                "{}: {} never links to it with a word on why",
                 tree.shown(file),
                 tree.shown(parent)
             )
@@ -634,6 +670,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_sentence_a_list_or_a_table_introduces_a_page_and_an_index_does_not() {
+        let file = PathBuf::from("/w/docs/README.md");
+        let page = PathBuf::from("/w/docs/disks.md");
+        let pages = BTreeSet::from([&page]);
+        let introduced = |text: &str| introductions(&file, text, &pages).contains(&page);
+        let (start, end) = (crate::navigation::START, crate::navigation::END);
+        assert!(introduced("# Boxes\n\nBoxes keep [disks](disks.md).\n"));
+        assert!(introduced(
+            "# Boxes\n\nParts.\n\n- [Disks](disks.md): add room to a box\n- Keys\n"
+        ));
+        assert!(introduced(
+            "# Boxes\n\nParts.\n\n| You Want | Page |\n|---|---|\n| More room | [Disks](disks.md) |\n"
+        ));
+        assert!(!introduced(
+            "# Boxes\n\nParts.\n\n- [Disks](disks.md)\n- [Keys](keys.md)\n"
+        ));
+        assert!(!introduced(&format!(
+            "# Boxes\n\nParts.\n\n{start}\n\n## Docs\n\n- [Disks](disks.md): add room\n\n{end}\n"
+        )));
+    }
+
+    #[test]
     fn an_address_has_a_parent_and_a_depth() {
         assert_eq!(parent_address("/agents/link"), Some("/agents"));
         assert_eq!(parent_address("/agents"), Some("/"));
@@ -670,7 +728,7 @@ mod tests {
     }
 
     #[test]
-    fn a_ratio_is_off_by_the_same_either_way() {
+    fn a_package_is_short_of_docs_only_below_what_its_rust_predicts() {
         let measure = |rust, docs| Measure {
             package: PathBuf::new(),
             rust,
@@ -678,9 +736,9 @@ mod tests {
             pages: 1,
             ..Measure::default()
         };
-        assert!((measure(10_000, 100).off_by(0.5) - 1.0).abs() < 1e-9);
-        assert!((measure(10_000, 400).off_by(0.5) - 4.0).abs() < 1e-9);
-        assert!((measure(10_000, 25).off_by(0.5) - 4.0).abs() < 1e-9);
-        assert!((measure(10_000, 0).off_by(0.5) - 100.0).abs() < 1e-9);
+        assert!((measure(10_000, 100).short_by(0.5) - 1.0).abs() < 1e-9);
+        assert!((measure(10_000, 400).short_by(0.5) - 1.0).abs() < 1e-9);
+        assert!((measure(10_000, 25).short_by(0.5) - 4.0).abs() < 1e-9);
+        assert!((measure(10_000, 0).short_by(0.5) - 100.0).abs() < 1e-9);
     }
 }

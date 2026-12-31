@@ -40,8 +40,8 @@ does not authorize a new program.
   start in the background at most once a day, reads the latest release's
   `VERSION` only through its signed `SHA256SUMS`, so a notice can't
   name a version Link didn't release. It asks the releases host for
-  three small files and sends nothing but `lnk`'s version, the name it
-  gives the host. `LNK_UPDATE_NOTICE=off` turns it off.
+  three small files. The default public source sends no secret.
+  `LNK_UPDATE_NOTICE=off` turns it off.
 - `install.sh` uses `ssh-keygen`, and refuses to run without it unless
   `LNK_INSECURE=1`.
 
@@ -50,7 +50,8 @@ does not authorize a new program.
 `curl -fsSL https://local.link/install.sh | sh` fetches the bootstrap
 over HTTPS. Its source is `core/cli/install.sh`, and it checks the
 downloaded release against its embedded signer. The first script
-fetched still relies on its host's HTTPS and trusted build.
+fetched still relies on its host's HTTPS and trusted build. A download
+that's sent on to another address goes there over HTTPS alone.
 
 ## Downgrades
 
@@ -59,11 +60,14 @@ you ask for that version.
 
 - `lnk upgrade` refuses a release older than itself unless that version
   is requested, and refuses a version it can't parse.
+- `lnk upgrade --check` says so when the latest release it's offered is
+  older than one it saw at the same place before, and
+  [takes back no advisory](../../../../../../docs/more/vulnerabilities.md#older-releases-still-trusted).
 - `lnk upgrade <version>` installs only that version: the `lnk` it
   downloads must report it, so an older signed release moved under the
   tag is refused.
 - Releases carry a `VERSION` file inside the signed `SHA256SUMS`. A
-  release without one is refused by `lnk upgrade`, [`lnk box create`](../../../../../../modules/compute/box/docs/services/boxes/guide.md#create-a-box) and
+  release without one is refused by `lnk upgrade`, [`lnk box create`](../../../../../../modules/compute/box/docs/services/boxes/README.md#create-a-box) and
   `install.sh` alike ([`lnk mod add`](../../../../../../docs/more/modules/guide.md#add-or-remove-a-module) asks for its own version).
 - `lnk upgrade` checks the `VERSION` file against the version asked for
   and the `lnk` it holds. `lnk mod add` checks it against its own
@@ -72,9 +76,15 @@ you ask for that version.
   install the version it checked.
 - `install.sh` checks the `VERSION` file against `LNK_VERSION`, and the
   `lnk` it installs must report that version. A stamped minimum version
-  also refuses an older `latest`.
+  also refuses an older `latest`, and so does a newer `lnk` already in
+  the folder it installs into. `LNK_VERSION` names the older version to
+  go back to it.
+- Root's copies of `lnk-secret` and `lnk-sandbox` are [never replaced by
+  an older release's](../../../../../../docs/more/modules/guide.md#roots-copies),
+  whatever version you ask for.
 - `lnk mod add` also runs each module's `--version`, which must
-  match, and must answer when a release has no `VERSION` file.
+  match, and must answer when a release has no `VERSION` file. Only an
+  outside module's release may have none.
 
 ## Archives
 
@@ -99,9 +109,13 @@ catches a damaged archive.
 
 ## Download Limits
 
-Downloads give up after 15 s connecting or 60 s without data. They stop
+HTTPS downloads give up after 15 s connecting or 60 s without data. They stop
 past 64 KiB for `SHA256SUMS`, its signature and `VERSION`, and past
 200 MiB for an archive.
+
+### Authenticated GitHub Sources
+
+A `github://<owner>/<repository>` source downloads assets through the official GitHub CLI. Only that CLI receives an existing `GH_TOKEN` or `GITHUB_TOKEN`; otherwise it uses its saved login. Authentication grants access to the repository and never replaces signature verification. Its output has the same byte limits as HTTPS downloads. Network timeouts follow the CLI's settings.
 
 ## Release Workflows
 
@@ -110,7 +124,13 @@ code:
 
 - Workflow actions are pinned to commit hashes.
 - Jobs that run third-party actions get no secrets.
-- Signing and publishing run in separate jobs that use only `actions/*`.
-- Default permissions are read-only.
-- A publish fails if the signature doesn't verify against
-  `scripts/release/link-signers`.
+- Signing and publishing run in separate jobs whose only third-party
+  actions are GitHub's own, `actions/*`. The signing job also builds
+  `lnk-bundle` and the packages it depends on, before the step that's
+  given the secrets.
+- Default permissions are read-only, and no job that can write to the
+  repository builds a package.
+- The signing job fails unless both signatures verify against
+  `scripts/release/link-signers` and `scripts/release/link-ml-dsa`.
+  Publishing takes that job's files as they are, and fails unless their
+  `VERSION` is the version being released.

@@ -8,12 +8,10 @@ schema = 1
 [verbs]
 agent-abort = { description = "Stop a move of an agent that's under way", effect = "delete" }
 agent-backup = { description = "Save a backup of an agent the account hosts", effect = "insert" }
-agent-chat = { description = "Send the owner's message to an agent the account hosts, and stream its answer back", effect = "insert" }
-agent-connect = { description = "Connect a chat app to an agent the account hosts", effect = "insert" }
+agent-call = { description = "Send a typed call of an action to the account's own API, and its outcome back", effect = "insert" }
 agent-create = { description = "Create an agent the account hosts, with the host's defaults", effect = "insert" }
 agent-in = { description = "Start moving an agent into the account", effect = "insert" }
 agent-left = { description = "Say what a move left behind to finish", effect = "find" }
-agent-list = { description = "List the agents the account hosts", effect = "find" }
 agent-out = { description = "Start moving an agent out of the account", effect = "insert" }
 agent-receive = { description = "Take in a moving agent's files, streamed on standard input", effect = "insert" }
 agent-restore = { description = "Restore an agent the account hosts from a backup", effect = "update" }
@@ -25,7 +23,7 @@ agent-team = { description = "Answer a request about a team of agents the accoun
 description = "Answer the agent module's agent-abort request on standard input."
 role = "plumbing"
 stdin = "request"
-output = "reply"
+output = "ended"
 
 [actions."agent-place.agent-place.agent-backup"]
 description = "Answer the agent module's agent-backup request on standard input."
@@ -33,14 +31,8 @@ role = "plumbing"
 stdin = "request"
 output = "reply"
 
-[actions."agent-place.agent-place.agent-chat"]
-description = "Answer the agent module's agent-chat request on standard input."
-role = "plumbing"
-stdin = "request"
-output = "reply"
-
-[actions."agent-place.agent-place.agent-connect"]
-description = "Answer the agent module's agent-connect request on standard input."
+[actions."agent-place.agent-place.agent-call"]
+description = "Answer the agent module's agent-call request on standard input."
 role = "plumbing"
 stdin = "request"
 output = "reply"
@@ -59,12 +51,6 @@ output = "reply"
 
 [actions."agent-place.agent-place.agent-left"]
 description = "Answer the agent module's agent-left request on standard input."
-role = "plumbing"
-stdin = "request"
-output = "reply"
-
-[actions."agent-place.agent-place.agent-list"]
-description = "Answer the agent module's agent-list request on standard input."
 role = "plumbing"
 stdin = "request"
 output = "reply"

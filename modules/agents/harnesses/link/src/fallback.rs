@@ -10,9 +10,14 @@
 //! - **is too small:** the prompt, once its oldest turns have left the
 //!   window, is still past the first's window, so it's never sent what it
 //!   would cut. A refusal of the prompt as too long is the same
-//!   ([`crate::model::TooLong`]); or
+//!   ([`crate::model::TooLong`]);
 //! - **is overloaded:** its provider answers 429 or a 5xx, busy or
-//!   failing ([`crate::model::Overloaded`]).
+//!   failing ([`crate::model::Overloaded`]), or its account can't pay
+//!   ([`crate::model::NoCredit`]); or
+//! - **has no host that keeps the owner's data rule:** OpenRouter finds
+//!   none of the model's hosts that does, or its direct provider's terms
+//!   break it, and nothing is sent
+//!   ([`crate::model::NoHost`]).
 //!
 //! Once it has, the turn's other rounds go to the second too. A first
 //! found off is left alone for [`OFF_FOR`]: the turns in that time go to
@@ -28,13 +33,15 @@ use std::time::{Duration, Instant};
 
 use link_harness_contract::harness::Model;
 use link_model_contract::Price;
+use link_model_contract::chat::client::thought;
 use link_secretive::Duplicate;
 use tokio::sync::mpsc;
 
 use crate::config::Config;
 use crate::event::Event;
 use crate::limits::{self, Reported};
-use crate::model::{self, Overloaded, Prompt, Think, TooLong, Unreached};
+use crate::model::fitting::{self, Left, Observer, Shown, Sizes};
+use crate::model::{NoCredit, NoHost, Overloaded, Prompt, Think, TooLong, Unreached};
 use crate::window;
 
 /// How long the first model has to send anything back, with a second
@@ -47,10 +54,12 @@ pub const FIRST_BYTE: Duration = Duration::from_secs(60);
 /// later, and each try costs up to [`FIRST_BYTE`].
 pub const OFF_FOR: Duration = Duration::from_secs(3 * 60);
 
-/// The first models found off lately, each by when: a harness's, for
-/// every agent it answers.
+/// What was found of the models lately: the first models found off, each
+/// by when, and what each takes in one request. A harness's, for every
+/// agent it answers.
 pub struct Off {
     lasts: Duration,
+    sizes: Sizes,
     since: Mutex<HashMap<String, Instant>>,
 }
 
@@ -59,6 +68,7 @@ impl Off {
     pub fn new(lasts: Duration) -> Self {
         Self {
             lasts,
+            sizes: Sizes::default(),
             since: Mutex::default(),
         }
     }
@@ -71,6 +81,11 @@ impl Off {
             model.base_url.as_deref().unwrap_or_default(),
             model.name.as_deref().unwrap_or_default()
         )
+    }
+
+    /// The room `model` is asked with first in `chat` ([`Sizes::room`]).
+    pub fn room(&self, model: &Model, chat: &str, newest: u64) -> fitting::Room {
+        self.sizes.room(&Self::key(model), chat, newest)
     }
 
     /// Whether `model` was found off within [`Off::new`]'s `lasts`.
@@ -104,8 +119,11 @@ pub enum Why {
     Off,
     /// The prompt was past the first's window.
     Window,
-    /// The first's provider answered 429 or a 5xx.
+    /// The first's provider answered 429 or a 5xx, or its account can't
+    /// pay.
     Overloaded,
+    /// No host of the first model keeps the owner's data rule.
+    NoHost,
 }
 
 impl Why {
@@ -115,6 +133,7 @@ impl Why {
             Why::Off => "off",
             Why::Window => "window",
             Why::Overloaded => "overloaded",
+            Why::NoHost => "no_host",
         }
     }
 }
@@ -129,6 +148,8 @@ pub struct Second {
     pub window: u32,
     pub price: Option<Price>,
     pub above: Vec<link_model_contract::Jump>,
+    /// What its provider's cache offers, which prices its writes.
+    pub offers: Vec<link_model_contract::Offer>,
     pub thinking: Think,
     /// Its own model's section of the prompt in place of the first's,
     /// when they differ ([`crate::prompt::Prompt::swap`]).
@@ -164,6 +185,10 @@ impl Second {
             answer: limits.answer,
             window: limits.window,
             price: limits.price,
+            offers: known
+                .as_ref()
+                .map(|k| k.facts.cache.clone())
+                .unwrap_or_default(),
             above: known.map(|k| k.facts.above).unwrap_or_default(),
             thinking: Think {
                 thinks: limits.thinks,
@@ -181,24 +206,27 @@ impl Second {
             system: prompt.system,
             messages: prompt.messages,
             tools: prompt.tools,
-            no_calls: prompt.no_calls,
             answer: self.answer,
             window: self.window,
             price: self.price,
             above: &self.above,
+            offers: &self.offers,
             thinking: self.thinking,
             fast: prompt.fast,
             chat: prompt.chat,
             spans: prompt.spans,
             parent: prompt.parent,
+            data: prompt.data,
             cache: prompt.cache,
         }
     }
 }
 
-/// Whether `prompt` is past its window: its tokens, counted as the
+/// Whether `prompt`, asked of `model`, is past its window: its tokens, counted as the
 /// window's walk counts them, and its answer's.
-pub fn past_window(prompt: &Prompt<'_>) -> bool {
+pub fn past_window(prompt: &Prompt<'_>, model: &Model) -> bool {
+    // not an error: a model with no name is refused when it's asked
+    let name = model.named().unwrap_or_default();
     let tools: usize = prompt
         .tools
         .iter()
@@ -223,6 +251,7 @@ pub fn past_window(prompt: &Prompt<'_>) -> bool {
                         window::text_tokens(&c.name) + window::text_tokens(&c.arguments.to_string())
                     })
                     .sum::<usize>()
+                + window::thinking_tokens(thought(m, &model.provider, &name))
         })
         .sum();
     let tokens = window::text_tokens(prompt.system) + tools + messages + prompt.answer as usize;
@@ -232,61 +261,54 @@ pub fn past_window(prompt: &Prompt<'_>) -> bool {
 /// Asks `first` to answer `prompt`, or `second` when there is one and
 /// the first can't (above), was found off lately (`off`, which this
 /// keeps), or the turn already fell back (`using`, which this sets when
-/// it does). The answer names the second and why.
+/// it does). The answer names the second and why. Each is sent as many of
+/// the parts of `shown`, `prompt`'s messages, as it takes
+/// ([`fitting::answer`]): with the answer come those left out.
 #[expect(
     clippy::too_many_arguments,
-    reason = "the turn's model call and its fallback's state, each used apart"
+    reason = "the turn's model call, its fallback's state and what records each request"
 )]
 pub async fn answer(
     client: &reqwest::Client,
     first: &Model,
     second: Option<&Second>,
     off: &Off,
-    prompt: &Prompt<'_>,
+    (prompt, shown): (&Prompt<'_>, &Shown<'_>),
     using: &mut Option<Why>,
     pieces: &mpsc::Sender<String>,
     separate: bool,
     cancelled: tokio::sync::watch::Receiver<bool>,
-) -> anyhow::Result<Event> {
-    answer_observed(
-        client, first, second, off, prompt, using, pieces, separate, cancelled, None,
-    )
-    .await
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "fallback model inputs and optional per-attempt observation"
-)]
-pub async fn answer_observed(
-    client: &reqwest::Client,
-    first: &Model,
-    second: Option<&Second>,
-    off: &Off,
-    prompt: &Prompt<'_>,
-    using: &mut Option<Why>,
-    pieces: &mpsc::Sender<String>,
-    separate: bool,
-    cancelled: tokio::sync::watch::Receiver<bool>,
-    observer: Option<&dyn model::RequestObserver>,
-) -> anyhow::Result<Event> {
+    observer: Option<Observer<'_>>,
+) -> anyhow::Result<(Event, Vec<Left>)> {
+    let key = Off::key(first);
     let Some(second) = second else {
-        return model::answer_observed(
-            client, first, prompt, pieces, separate, cancelled, None, observer,
+        return fitting::answer(
+            client,
+            first,
+            (&off.sizes, &key),
+            prompt,
+            shown,
+            pieces,
+            separate,
+            cancelled,
+            None,
+            observer,
         )
         .await;
     };
-    if using.is_none() && past_window(prompt) {
+    if using.is_none() && past_window(prompt, first) {
         *using = Some(Why::Window);
     }
     if using.is_none() && off.lately(first) {
         *using = Some(Why::Off);
     }
     if using.is_none() {
-        let asked = model::answer_observed(
+        let asked = fitting::answer(
             client,
             first,
+            (&off.sizes, &key),
             prompt,
+            shown,
             pieces,
             separate,
             cancelled.clone(),
@@ -300,7 +322,11 @@ pub async fn answer_observed(
                 *using = Some(Why::Off);
             }
             Err(err) if err.is::<TooLong>() => *using = Some(Why::Window),
-            Err(err) if err.is::<Overloaded>() => *using = Some(Why::Overloaded),
+            // Out of credit too: the second may be another account's.
+            Err(err) if err.is::<Overloaded>() || err.is::<NoCredit>() => {
+                *using = Some(Why::Overloaded);
+            }
+            Err(err) if err.is::<NoHost>() => *using = Some(Why::NoHost),
             asked => {
                 if asked.is_ok() {
                     off.found(first, false);
@@ -315,10 +341,12 @@ pub async fn answer_observed(
         system: system.as_deref().unwrap_or(prompt.system),
         ..second.prompt(prompt)
     };
-    let mut answer = model::answer_observed(
+    let (mut answer, left) = fitting::answer(
         client,
         &second.model,
+        (&off.sizes, &Off::key(&second.model)),
         &asked,
+        shown,
         pieces,
         separate,
         cancelled,
@@ -327,7 +355,7 @@ pub async fn answer_observed(
     )
     .await?;
     answer.fallback = Some(why.name().to_string());
-    Ok(answer)
+    Ok((answer, left))
 }
 
 #[cfg(test)]
@@ -344,6 +372,7 @@ mod tests {
             window: 1000,
             price: None,
             above: Default::default(),
+            offers: Default::default(),
             thinking: Think::default(),
             swap: None,
         };
@@ -356,17 +385,18 @@ mod tests {
             system: "s",
             messages: &[],
             tools: &[],
-            no_calls: false,
             answer: 1,
             window: 2,
             price: None,
             above: Default::default(),
+            offers: Default::default(),
             thinking: Think::default(),
             fast: true,
             chat: Some("main"),
             spans: &spans,
             parent: Some("telegram:42"),
-            cache: None,
+            data: None,
+            cache: link_model_contract::chat::Cache::Unasked,
         };
         let asked = second.prompt(&first);
         assert!(asked.fast);

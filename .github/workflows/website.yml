@@ -1,7 +1,7 @@
 # The website, web/, builds from every folder's docs (src/docs.ts
 # reads each folder's docs/), so a change to any of them can
 # break it: lint and build it when one changes, on every pull request into
-# main, as checks.yml runs: this keeps a broken website out of main.
+# staging or main, as checks.yml runs.
 #
 # It uses the runner's own Node (20.9 or newer, as web/package.json asks)
 # and only actions/checkout, pinned to a commit (tag in the comment).
@@ -9,7 +9,7 @@ name: website
 
 on:
   pull_request:
-    branches: [main]
+    branches: [staging, main]
     paths:
       - "README.md"
       - "**/docs/**"

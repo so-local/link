@@ -4,7 +4,7 @@
 //! bridge that serves it, `lnk model bridge`. The models' own routes and
 //! facts are the models module's contract.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -23,14 +23,23 @@ pub fn bridge() -> anyhow::Result<Bridge> {
 #[serde(deny_unknown_fields)]
 pub struct Local {
     pub ports: BTreeSet<u16>,
+    /// The only models a port may be asked for, its caller's own first. A
+    /// port that isn't here may be asked for any.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub only: BTreeMap<u16, Vec<String>>,
 }
 
 /// The local route of this machine's runtimes on `ports`, served by
 /// `bridge`: each reached on its proxy behind its URL secret
 /// (`LNK_LOCAL_MODEL_<port>`), and on Linux at its own port too.
-pub fn local(bridge: Bridge, ports: BTreeSet<u16>) -> anyhow::Result<Route> {
+pub fn local(
+    bridge: Bridge,
+    ports: BTreeSet<u16>,
+    only: BTreeMap<u16, Vec<String>>,
+) -> anyhow::Result<Route> {
     let given = serde_json::to_string(&Local {
         ports: ports.clone(),
+        only,
     })?;
     let env = ports
         .iter()

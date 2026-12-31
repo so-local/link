@@ -8,7 +8,7 @@
 use std::process::{Command, ExitStatus, Stdio};
 
 use anyhow::anyhow;
-use link_format::{Done, Fields, Foreign, Name, Note, Sentence, cmd, sentence};
+use link_format::{Done, Fields, Foreign, Name, Note, Sentence, cmd, prose, sentence};
 
 /// The most lines a quiet program's failure shows of what it said.
 const TAIL_LINES: usize = 20;
@@ -90,6 +90,65 @@ pub(crate) fn warn_once(out: &mut link_format::Out, warnings: &[String]) {
             out.block(link_format::Report::warning(Sentence::adopt(warning)));
         }
     }
+}
+
+/// Says that `count` images and documents sent in `whose` chats stayed
+/// behind, as `why` tells it; nothing where none did.
+pub(crate) fn attachments_left(
+    out: &mut link_format::Out,
+    count: u64,
+    whose: &Name,
+    why: link_format::Prose,
+) {
+    if count == 0 {
+        return;
+    }
+    out.block(
+        link_format::Report::warning(sentence!(
+            "{} sent in {}'s chats stayed behind.",
+            link_format::Count::new(count, "image or document", "images and documents"),
+            whose
+        ))
+        .why(why),
+    );
+}
+
+/// What agent `name` was connected to here, `connections`, which it isn't
+/// at the cloud account it moved to: an account that hosts agents answers
+/// their channels itself, each connected there. Nothing where it had none.
+pub(crate) fn connections_left<'a>(
+    out: &mut link_format::Out,
+    name: &str,
+    place: &str,
+    connections: impl IntoIterator<Item = &'a String>,
+) {
+    let agent = Name::new("agent", name);
+    for connection in connections {
+        out.block(
+            link_format::Report::warning(sentence!(
+                "{} doesn't answer on {} there yet.",
+                &agent,
+                Foreign::new(connection)
+            ))
+            .why(prose!(
+                "{} connects its own agents, so a move leaves the connection here behind.",
+                Foreign::new(place)
+            ))
+            .next(
+                cmd!(
+                    "lnk agent connect {} --agent {}",
+                    Foreign::new(connection),
+                    &agent
+                ),
+                "connect it there",
+            ),
+        );
+    }
+}
+
+/// Why `place`, a cloud account's, left an attachment behind.
+pub(crate) fn messages_alone(place: &str) -> link_format::Prose {
+    prose!("{} keeps their messages alone.", Foreign::new(place))
 }
 
 /// Where a moved agent or team is now.
@@ -237,6 +296,31 @@ pub(crate) fn agent_moved(name: &str, now: &Now, place: &str) -> (Fields, Done) 
     (fields, done)
 }
 
+/// The bytes of the files under `path`, never following a link: each
+/// name read from its folder's handle, and no deeper than
+/// [`link_files::nofollow::DEEPEST`].
+pub(crate) fn folder_size(path: &std::path::Path) -> u64 {
+    use link_files::nofollow::{DEEPEST, Dir, Kind};
+    fn under(dir: &Dir, depth: usize) -> u64 {
+        dir.names()
+            .unwrap_or_default()
+            .iter()
+            .map(|name| match dir.stat(name) {
+                Ok(stat) if stat.kind == Kind::File => stat.size,
+                Ok(stat) if stat.kind == Kind::Folder && depth < DEEPEST => dir
+                    .folder(name)
+                    .map_or(0, |inside| under(&inside, depth + 1)),
+                _ => 0,
+            })
+            .sum()
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => meta.len(),
+        Ok(meta) if meta.is_dir() => Dir::open_unlinked(path).map_or(0, |dir| under(&dir, 1)),
+        _ => 0,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -291,14 +375,14 @@ mod tests {
     fn a_team_on_its_box_says_where_and_leads_back() {
         let members: Vec<String> = ["ceo", "cfo", "cmo"].map(String::from).to_vec();
         let now = Now::Box {
-            name: "qa-company".into(),
+            name: "test-company".into(),
             cloud: Some("gcp".into()),
         };
         let (fields, done) = team_moved("company", &now, &members, None);
         assert_eq!(
             rows(&fields),
             [
-                ("Box".into(), "qa-company".into()),
+                ("Box".into(), "test-company".into()),
                 ("Cloud".into(), "gcp".into()),
                 ("Members".into(), "ceo, cfo, and cmo".into()),
             ]
@@ -306,7 +390,7 @@ mod tests {
         let success = done.success.as_ref().unwrap();
         assert_eq!(
             success.done.to_string(),
-            "Moved team company to box qa-company, every member answering there."
+            "Moved team company to box test-company, every member answering there."
         );
         assert_eq!(
             nexts(&done),
@@ -317,7 +401,7 @@ mod tests {
         );
         declared(
             "agent team move",
-            &cmd!("lnk agent team move company --on qa-company"),
+            &cmd!("lnk agent team move company --on test-company"),
             &done,
         );
     }
@@ -347,7 +431,7 @@ id = "a0a1b2c3d4e7"
         let agents: Vec<String> = ["main", "cfo", "cmo"].map(String::from).to_vec();
         let shown = in_team_order(file, &team, &agents).unwrap();
         assert_eq!(shown, ["cmo", "cfo", "main"]);
-        let (fields, _) = team_moved("company", &Now::Here, &shown, Some("qa-company"));
+        let (fields, _) = team_moved("company", &Now::Here, &shown, Some("test-company"));
         assert_eq!(
             rows(&fields)[1],
             ("Members".into(), "cmo, cfo, and main".into())
@@ -359,7 +443,7 @@ id = "a0a1b2c3d4e7"
     #[test]
     fn a_team_back_here_ends_on_a_next() {
         let members: Vec<String> = ["ceo", "cfo"].map(String::from).to_vec();
-        let (fields, done) = team_moved("company", &Now::Here, &members, Some("qa-company"));
+        let (fields, done) = team_moved("company", &Now::Here, &members, Some("test-company"));
         assert_eq!(
             rows(&fields),
             [
@@ -375,7 +459,7 @@ id = "a0a1b2c3d4e7"
             nexts(&done),
             [
                 "lnk agent chat send --team company --message <message>",
-                "lnk agent team move company --on qa-company"
+                "lnk agent team move company --on test-company"
             ]
         );
         declared(

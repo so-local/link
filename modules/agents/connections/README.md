@@ -9,7 +9,7 @@ Connections are how you reach your agent. This folder holds the webhook module a
 ### Pages
 
 - [Connections](docs/agents/connections/README.md): Text your agent from the apps you already use
-  - [Connections Guide](docs/agents/connections/guide.md): Text your agent from the apps you already use
+  - [In a Chat](docs/agents/connections/in-a-chat.md): Your agent shows its work, trades files with you, and survives a restart
 
 ### Modules
 

@@ -1,0 +1,29 @@
+# Explicit scale benchmark. Source and index growth share the available-space budget.
+seed = 241219
+reserve_bytes = 1073741824
+available_fraction = 0.9
+index_allowance = 2.0
+index_margin = 1.5
+files_per_group = 1000
+passages_per_file = 8
+vocabulary = 128
+long_files = 2
+long_lines = 100000
+repetitions = 3
+embedding_batch = 512
+checkpoints = [0.125, 0.5, 1.0]
+title = "Archive"
+modified = "2026-06-01"
+long_anchor = "## Ledger Batch {id}\n\nThe ledger for batch {id} must be kept for 73 years after final review."
+long_query = "What is the retention rule for ledger batch {id}?"
+long_quote = "kept for 73 years after final review"
+paragraphs = [
+  "The survey crew mapped the layers of the ancient settlement. Pottery fragments were sorted by depth, fabric, and surface treatment. Each excavation square retained its own catalogue and drawing reference.",
+  "The rope workshop compared natural fibers with braided synthetic cord. Knots were inspected after loading and the damaged samples were kept apart. The test ledger recorded abrasion and permanent stretch.",
+  "The ceramics studio tested three glaze recipes on stoneware tiles. Each kiln shelf carried witness cones. The firing log recorded the cooling curve and the color of each finished surface.",
+  "The radio club aligned a receiver using a stable reference signal. Operators compared antenna positions and measured background noise. The station log recorded signal strength and interference.",
+  "The bridge crew inspected bearings, expansion joints, and drainage channels. Survey marks were photographed before maintenance began. The engineering ledger recorded corrosion and movement under load.",
+  "The chamber ensemble rehearsed the slow movement in separate groups. Players marked bowing and breathing choices in their parts. The rehearsal log recorded balance, articulation, and changes of tempo.",
+  "The bakery compared flour blends at the same dough temperature. Each batch used a measured amount of water. The production ledger recorded proofing behavior, crust color, and the weight of finished loaves.",
+  "The observatory aligned the telescope before collecting spectra. Calibration lamps were recorded with the same instrument settings. The observing log recorded cloud cover, exposure duration, and detector noise.",
+]

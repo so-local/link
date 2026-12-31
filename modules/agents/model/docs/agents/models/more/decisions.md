@@ -27,7 +27,7 @@ checksums of its own.
 
 ### Starting the Service
 
-Link starts that service with `systemctl start` only when it isn't
+Link starts the Linux system service with `systemctl start` only when it isn't
 active. The install script already starts it, and a second start asks
 for an authorization that a machine with no one at its terminal refuses,
 so an active service is only waited for until it answers.
@@ -79,11 +79,13 @@ figure past the bound a step at a time.
 ### Current models only
 
 The file describes only the models their providers currently offer.
-When a newer model replaces one in its line, as Claude Opus 5.5 replaced
-Claude Opus 5 and the 4.x Opus models, the older one leaves the file and
-is listed in `retired.toml` beside it, with the model that replaces it.
-Older OpenAI models went the same way: GPT-5, GPT-4.1, and GPT-4o give
-way to GPT-6.1 Sol, and their mini and nano sizes to GPT-6 Luna.
+When a newer model replaces one in its line, as Claude Opus 5.6 replaced
+Claude Opus 5.5, the older one is marked `superseded`: Link recommends it
+no more, and an agent that names it keeps its window, thinking and
+price. One its maker is done with is listed in `retired.toml` beside the
+file, with the model that replaces it: Claude Opus 5 and the 4.x Opus
+models give way to Claude Opus 5.6, GPT-5, GPT-4.1, and GPT-4o to
+GPT-6.2 Sol, and their mini and nano sizes to GPT-6 Luna.
 
 ### Only the current generation enters
 
@@ -92,16 +94,31 @@ and adds a model of Anthropic or OpenAI only as a newer generation of a
 line the file describes. A model's line is its name without its numbers,
 and its generation is the numbers in order, so `claude-sonnet-4-5` and
 `claude-3-5-sonnet` are both older Claude Sonnets than
-`claude-sonnet-5-5`, and `claude-opus-6` would enter as a newer Opus.
+`claude-sonnet-5-6`, and `claude-opus-6` would enter as a newer Opus.
 A first party's new line, which needs how it thinks and its cache
 written by hand, is added by hand. Another vendor's models enter as
 OpenRouter lists them.
 
-### Retired models still run
+### Retired models follow their successor
 
-A retired model can still be named: it reaches its provider while the
-provider serves it, and Link describes it no more, so its window is
-`[window] unknown`'s unless your facts file describes it.
+A retired model is a value a specification holds, not a shape, so it
+has a migration channel of its own. `retired.toml` groups the retired
+models with the release each group starts at, `since`, and the release
+it ends at, `until`. A specification's model fields declare
+`x-link-ref = "model"`, and every read follows them as module names
+follow history: sent to its maker, the old model is read as its
+successor with a notice, and from `until` on it is refused by name.
+
+### A routed retired model is refused
+
+A router spells a model its own way, so Link can't name a retired
+model's successor for it. A retired model named through a router is
+refused at once, naming the successor to spell, whether its ID names
+the router (`openrouter/anthropic/...`) or it stands in the router's
+table (`[model.openrouter] default`), which the follower is told. The
+channel is the
+models module's `retiring` code, and how a person sees it is in
+[Model IDs](../ids.md#retired-models).
 
 ### Yours over it
 
@@ -202,3 +219,52 @@ Its caller's name for it: Link Harness's thread, sent with the typed
 request. An outside harness's requests carry no chat, and every call of
 a conversation repeats its opening message, so that message's
 fingerprint names it without keeping its words.
+
+## How are models named and chosen?
+
+An ID says who serves a model, and Link's own choices name roles, so a
+request never reaches a router its ID doesn't name and a new model is
+one line.
+
+### Why does an ID name its maker?
+
+A model ID used to start with whoever served it, and a name with an
+unknown first part went to OpenRouter, so a typo such as
+`Anthropic/claude-haiku-5-5` billed the wrong account. An ID now says
+who trained the model and, only when one serves it, the router, as
+`[router/]maker/model`. Nothing is inferred, so an ID never reaches a
+router it doesn't name.
+
+#### One place reads an ID
+
+`selection::Route::parse` in the model contract is the one reader. It
+refuses a name with no maker, a maker Link can't reach directly, and a
+part in other letters or a letter or two off, each naming the spelling
+that says where the model goes. Every caller routes by what it returns.
+
+### Why do Link's choices name roles?
+
+Link's own choices follow one rule: the current Sonnet for coding, the
+current Haiku for everything else, and a maker's own current model only
+where that maker is the subject. `models.toml`, beside the facts, names
+each role once, and Link's agent specification and readymade agents
+name a role, so a new model is one line and nothing stale survives. A readymade
+agent's role is chosen for its work instead, as Executive Suite's
+`executive` role names Claude Sonnet.
+
+#### The models lint holds it
+
+One lint, `lint` in the model contract, refuses a retired or misspelled
+model in what Link writes, a model flag or field set to an ID its
+reader refuses (read by `Route::parse` in `[model]`, by its maker in a
+maker's table, and a role in another provider's table), and a model
+typed where a role belongs in Link's own specifications. The
+repository check runs it over every tracked file, listing in
+`model-ids.toml` the tests whose subject is a retired model. A
+customer's choice is never held to it.
+
+#### It reads where each model stands
+
+It reads a file's lines in order, following the TOML table each stands
+in. A router's own spelling is known by the ID's prefix, the router's
+table or the router's key, never by a line merely naming the router.

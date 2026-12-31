@@ -4,16 +4,24 @@
 //! ([`link_scheduler_tool_contract::compaction`]).
 
 use super::*;
+use link_connection_contract::access::{NUMBER_META, OWNERS_META, THREAD_META};
 use link_scheduler_tool_contract::compaction;
 
 impl Toolbox<'_> {
-    /// Keeps `thread`'s compaction due `after` from now, moving the one
-    /// waiting, or with none, takes it away: whether the agent has a
-    /// scheduler to keep it. A session with it is started as a call's
+    /// Whether the agent has a scheduler to keep a compaction.
+    pub fn keeps_compactions(&self) -> bool {
+        let names = compaction::compaction();
+        self.servers.iter().any(|(s, _)| s.name == names.tool)
+    }
+
+    /// Keeps, for `work`, `thread`'s compaction due `after` from now,
+    /// moving the one waiting, or with none, takes it away: whether the
+    /// agent has a scheduler to keep it. A session with it is started as a call's
     /// is, and ends with the turn.
     pub async fn keep_compaction(
         &self,
         thread: &str,
+        work: link_interactions::stops::Work,
         after: Option<std::time::Duration>,
     ) -> anyhow::Result<bool> {
         let names = compaction::compaction();
@@ -23,7 +31,12 @@ impl Toolbox<'_> {
         };
         let mut started = started.lock().await;
         if matches!(*started, Started::Not) {
-            let starting = Session::start_new(&self.client, server, self.limit);
+            let starting = Session::start_new(
+                &self.client,
+                server,
+                self.limit,
+                self.listed.grant(&self.agent, server),
+            );
             *started = match tokio::time::timeout(self.limit, starting).await {
                 Ok(Ok(session)) => Started::Open(Arc::new(session)),
                 Ok(Err(err)) => Started::Failed(format!("{err:#}")),
@@ -41,7 +54,7 @@ impl Toolbox<'_> {
             None => json!({}),
         };
         let params = json!({"name": names.call, "arguments": arguments,
-            "_meta": {"link.local/thread": thread}});
+            "_meta": {THREAD_META: thread, NUMBER_META: work.number, OWNERS_META: work.owners}});
         let called = tokio::time::timeout(
             self.timeout,
             session.request("tools/call", params, &AtomicU64::new(0)),

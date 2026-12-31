@@ -14,6 +14,11 @@ type = "string"
 description = "The bot token (xoxb-...), with the app token or neither, read by connect, which asks for it when it's unset"
 carries = { secret = "slack.bot_token" }
 
+[defines.LNK_SLACK_SIGNING_SECRET]
+type = "string"
+description = "The app's signing secret, which `lnk agent connect slack` reads on an agent a cloud hosts, with the bot token, and asks for when it's unset"
+carries = { secret = "slack.signing_secret" }
+
 [[uses]]
 name = "LNK_SLACK_API"
 access = ["read"]

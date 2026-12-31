@@ -1,15 +1,12 @@
 /* The classes are in this package, outside the app that builds it. */
+@import "./theme.css";
 @source "./";
 
 :root {
   scrollbar-gutter: stable;
-  /* The page is always light text on the dark, photo background
-     (background.tsx). The background color shows only before it paints.
-     The site has one theme, so the browser's own UI (scrollbars) stays
-     light whatever the OS setting. */
   --background: #0a0a0a;
-  --foreground: #f4f4f5;
-  color-scheme: only light;
+  --foreground: #18181b;
+  color-scheme: light;
   /* The light theme's thumb, with no track behind it. */
   scrollbar-color: #c1c1c1 transparent;
 }
@@ -70,9 +67,22 @@ button:not(:disabled) {
   border-radius: 4px;
 }
 
-.site-brand + main {
-  padding-top: 1rem;
-}
+/* The wordmark and Appearance scroll away together; navigation stays pinned. */
+.site-header { position: sticky; top: calc(-1 * var(--site-brand-height, 0px)); z-index: 30; color: var(--flower-ink, #18181b); }
+.site-header-toolbar { position: relative; min-height: 68px; container-type: inline-size; }
+.site-header .site-brand a { color: inherit; }
+.site-header .flower-toolbar { position: absolute; top: 24px; right: 0; }
+.site-header .flower-menu-panel { width: min(300px, 100cqw); }
+@media (max-width: 360px) { .site-header-toolbar { padding-top: 44px; } .site-header .flower-toolbar { top: 8px; } }
+.site-header #site-navigation, [data-header-navigation-fallback] { --site-navigation-gutter: 16px; width: fit-content; max-width: 100%; margin-inline: auto; }
+@media (min-width: 640px) { .site-header #site-navigation, [data-header-navigation-fallback] { --site-navigation-gutter: 40px; } }
+@media (min-width: 1024px) { .site-header #site-navigation, [data-header-navigation-fallback] { --site-navigation-gutter: 24px; } }
+.site-header #site-navigation:not(:empty) { margin-top: 16px; }
+:is(.site-header #site-navigation, [data-header-navigation-fallback]) > nav { position: relative; top: auto; margin: -12px calc(-1 * var(--site-navigation-gutter)); padding: 12px var(--site-navigation-gutter); max-width: calc(100% + 2 * var(--site-navigation-gutter)); }
+:is(.site-header #site-navigation, [data-header-navigation-fallback]) > nav > ul { margin-inline: auto; }
+.site-main { padding-top: 16px; }
+html { scroll-padding-top: calc(var(--site-header-height, 128px) + 16px); }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto !important; } }
 
 /* The README's brand reads as one compact row on the site: a small logo
    beside the title, with the tagline under the title, so the introduction
@@ -107,7 +117,8 @@ button:not(:disabled) {
   color: var(--color-zinc-600);
 }
 
-/* Collection cards use the same formatter in the marketing and documentation sites. */
+/* Collection cards use the same formatter in the marketing and documentation sites,
+   and the page grid's values are look.ts's `grid` and `tile`, which look.test.mts holds. */
 .page-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
@@ -129,7 +140,7 @@ button:not(:disabled) {
   border-radius: 1rem;
   background: rgb(255 255 255 / 0.85);
   color: var(--color-zinc-900);
-  box-shadow: 0 1px 3px rgb(0 0 0 / 0.08);
+  box-shadow: 0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1);
   outline: 1px solid rgb(0 0 0 / 0.05);
   backdrop-filter: blur(12px);
   text-decoration: none;
@@ -137,7 +148,7 @@ button:not(:disabled) {
 }
 .page-card:hover {
   background: white;
-  box-shadow: 0 4px 16px rgb(0 0 0 / 0.12);
+  box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);
 }
 .page-card:focus-visible {
   outline: 3px solid var(--color-zinc-900);
@@ -225,6 +236,18 @@ button:not(:disabled) {
   text-wrap: pretty;
   color: var(--color-zinc-700);
 }
+@media (max-width: 639px) {
+  .landing {
+    --landing-space: 16px;
+    --landing-logo-size: clamp(5.5rem, 11svh, 6rem);
+    padding: 24px 16px;
+  }
+  .landing h1 {
+    max-width: 16ch;
+    font-size: clamp(1.5rem, 10.5cqw, 2.125rem);
+    line-height: 1.12;
+  }
+}
 .landing [data-terminal] {
   max-width: 100%;
   text-align: left;
@@ -307,6 +330,10 @@ summary {
 .prose :is(h2, h3, h4) {
   scroll-margin-top: 5rem;
 }
+/* Under a second row of tabs (nav.tsx), a little further down. */
+html:has([data-subtabs]) .prose :is(h2, h3, h4) {
+  scroll-margin-top: 8rem;
+}
 .prose section {
   border-radius: 0.75rem;
 }
@@ -360,6 +387,9 @@ summary {
   text-decoration: none;
   display: inline-block;
 }
+
+/* Keep a short inline link and its external arrow together in prose. */
+.prose a[data-away]:not([data-button]) { display: inline-block; max-width: 100%; }
 
 /* A table that compares, its first header cell empty: each row's name
    in the first column, set apart. */

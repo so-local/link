@@ -31,24 +31,29 @@ description: Create a schedule for a one-off reminder or a recurring nudge.
    a city by its name. For a morning brief, `prompt` runs the plan-day
    skill and also names each page, such as a weather page's address, and
    the city the brief reads.
-4. Add one line to `reminders.md`: its ID, when it fires and the zone,
-   what it says, its `answer`, and the chat it was set in (the service
-   the head names, and the chat's name if they gave one). A schedule fires in
-   a conversation of its own, whose list sees nothing made here, so this
-   file is the one list of every reminder.
-5. Confirm it with `cron__list`, which shows this chat's schedules, then
-   say it in one line: what, when and the zone, such as "Reminder set:
-   call Ana, Fri 18:00 Europe/Lisbon."
-6. To list reminders, read `reminders.md`. A one-off reminder that has
+4. After `cron__create` returns successfully, call `cron__list` in the
+   same turn. Do not call the list in parallel with the create: it must
+   see the saved schedule. Match its ID, time, and zone in
+   that fresh list before writing `reminders.md` or confirming success.
+   Never answer from `reminders.md` or the create reply alone.
+5. Then add one line to `reminders.md`: its ID, when it fires and the
+   zone, what it says, its `answer`, and the chat it was set in (the
+   service the head names, and the chat's name if they gave one). A
+   schedule fires in a conversation of its own, whose list sees nothing
+   made here, so this file is the one list of every reminder. Say it in
+   one line: what, when and the zone, such as "Reminder set: call Ana,
+   Fri 18:00 Europe/Lisbon."
+6. To list reminders, run `cron__list` for this chat's schedules and read
+   `reminders.md` for the rest. A one-off reminder that has
    fired is gone: remove its line once its time has passed.
 7. To cancel one, read back its ID, cancel it with `cron__delete`,
-   remove its line, and confirm with `cron__list` that no active copy
-   remains. Your owner's reminders are theirs in every chat, so cancel
-   one from whichever chat they ask in. A refusal means it isn't theirs:
-   say so, and keep its line.
+   then confirm with `cron__list` that no active copy remains before
+   removing its line. Your owner's reminders are theirs in every chat,
+   so cancel one from whichever chat they ask in. A refusal means it
+   isn't theirs: say so, and keep its line.
 8. To change a reminder's time, cancel its old ID, create the
-   replacement with the confirmed new time, change its line to the new
-   ID and time, and confirm one active replacement with `cron__list`.
-   The native tool has no update flag.
+   replacement with the confirmed new time, then confirm one active
+   replacement with `cron__list` before changing its line to the new
+   ID and time. The native tool has no update flag.
 
 Never put a secret in a message.

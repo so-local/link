@@ -49,7 +49,13 @@ impl Edited {
         let mut editor = rustyline::DefaultEditor::new().ok()?;
         let printer = Box::new(editor.create_external_printer().ok()?);
         let history = history(agent);
-        let _ = editor.load_history(&history);
+        // None kept yet is the first chat's, nothing to say.
+        if history.exists() {
+            link_format::Reported::reported(
+                editor.load_history(&history),
+                "read the chat's earlier lines",
+            );
+        }
         let (wants, asked) = mpsc::channel();
         std::thread::spawn(move || read(editor, &history, &asked, &typed, &interrupted));
         Some(Edited { wants, printer })
@@ -79,9 +85,15 @@ fn read(
                 Ok(line) => {
                     if !line.trim().is_empty() && editor.add_history_entry(line.as_str()).is_ok() {
                         if let Some(folder) = history.parent() {
-                            let _ = std::fs::create_dir_all(folder);
+                            link_format::Reported::reported(
+                                std::fs::create_dir_all(folder),
+                                "make the chat history's folder",
+                            );
                         }
-                        let _ = editor.append_history(history);
+                        link_format::Reported::reported(
+                            editor.append_history(history),
+                            "keep the chat's lines",
+                        );
                     }
                     if typed.blocking_send(line).is_err() {
                         return;

@@ -131,6 +131,7 @@ pub struct Builder {
     direct: bool,
     #[cfg(unix)]
     socket: Option<std::path::PathBuf>,
+    reaching: Vec<(String, std::net::SocketAddr)>,
     rules: Rules,
 }
 
@@ -143,6 +144,7 @@ impl Default for Builder {
             direct: false,
             #[cfg(unix)]
             socket: None,
+            reaching: Vec::new(),
             rules: Rules::default(),
         }
     }
@@ -196,6 +198,16 @@ impl Builder {
         self
     }
 
+    /// Calls to the name `name` connect to `at` and look it up nowhere,
+    /// its certificate still checked against `name`: for one certificate
+    /// many machines share (a fleet's), each at an address of its own.
+    /// Through no proxy, which would look the name up itself.
+    pub fn reaching(mut self, name: &str, at: std::net::SocketAddr) -> Self {
+        self.reaching.push((name.to_string(), at));
+        self.direct = true;
+        self
+    }
+
     /// Reach a local HTTP service through its Unix socket, preserving the
     /// URL, typed protocol and request limits. No network proxy is used.
     #[cfg(unix)]
@@ -205,10 +217,9 @@ impl Builder {
         self
     }
 
-    /// Plain `http://` beyond this machine too, where its user said so
-    /// (`lnk measure export set --url http://...`, `--allow-http`): what such a call
-    /// carries, its credential too, crosses that network in the clear, as
-    /// they chose. Through no proxy. Names under `localhost` stay this
+    /// Plain `http://` beyond this machine too, for an address its user
+    /// chose so: what such a call carries, its credential too, crosses that
+    /// network in the clear. Through no proxy. Names under `localhost` stay this
     /// machine's.
     pub fn plain_http(mut self) -> Self {
         self.rules.plain = Plain::Said;
@@ -281,6 +292,7 @@ impl Builder {
                     Some(timeout) => self.connect.min(timeout),
                     None => self.connect,
                 })
+                .pool_idle_timeout(crate::IDLE)
                 .redirect(match hops {
                     0 => reqwest::redirect::Policy::none(),
                     hops => reqwest::redirect::Policy::custom(move |attempt| {
@@ -299,17 +311,16 @@ impl Builder {
             if let Some(certs) = &trust {
                 builder = builder.tls_certs_only(certs.clone());
             }
+            for (name, at) in &self.reaching {
+                builder = builder.resolve(name, *at);
+            }
             #[cfg(unix)]
             if let Some(socket) = &self.socket {
                 builder = builder.unix_socket(socket.clone()).no_proxy();
             }
             builder
         };
-        let built = |builder: reqwest::ClientBuilder| {
-            builder
-                .build()
-                .map_err(|e| Error::Setup(e.without_url().to_string()))
-        };
+        let built = |builder: reqwest::ClientBuilder| builder.build().map_err(unmade);
         let mut http = match self.direct {
             true => builder().no_proxy(),
             false => builder(),
@@ -327,6 +338,39 @@ impl Builder {
             rules: self.rules,
         })
     }
+}
+
+/// Why `reqwest` made no client: the file of certificates this process's
+/// environment names, where that's what it couldn't read, else its error
+/// with its causes, whose own words are only "builder error".
+pub fn unmade(error: reqwest::Error) -> Error {
+    let file = std::env::var_os("SSL_CERT_FILE");
+    let why = file.and_then(|file| unread_certificates(std::path::Path::new(&file)));
+    Error::Setup(why.unwrap_or_else(|| {
+        let error = error.without_url();
+        let first: &dyn std::error::Error = &error;
+        std::iter::successors(Some(first), |error| error.source())
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(": ")
+    }))
+}
+
+/// What's wrong with `file`, named by `SSL_CERT_FILE`, where no
+/// certificate can be read from it.
+fn unread_certificates(file: &std::path::Path) -> Option<String> {
+    let why = match std::fs::read(file) {
+        Ok(pem) => match reqwest::Certificate::from_pem_bundle(&pem) {
+            Ok(certs) if !certs.is_empty() => return None,
+            _ => "holds no certificate".to_string(),
+        },
+        Err(error) => format!("can't be read ({error})"),
+    };
+    Some(format!(
+        "the certificate file SSL_CERT_FILE names, {}, {why}: name a PEM file of certificates, \
+         or unset SSL_CERT_FILE",
+        file.display()
+    ))
 }
 
 impl Rules {
@@ -362,6 +406,21 @@ mod tests {
         ] {
             assert!(matches!(builder.build(), Err(Error::Setup(_))));
         }
+    }
+
+    /// The file at fault is named, with why, where its certificates can't
+    /// be read.
+    #[test]
+    fn a_certificate_file_that_cant_be_read_is_named() {
+        let dir = link_test_kit::TempDir::new("fetch-certificates");
+        let missing = dir.join("missing.pem");
+        let said = unread_certificates(&missing).unwrap();
+        assert!(said.contains(&missing.display().to_string()), "{said}");
+        assert!(said.contains("No such file"), "{said}");
+        let words = dir.join("words.pem");
+        std::fs::write(&words, "no certificate\n").unwrap();
+        let said = unread_certificates(&words).unwrap();
+        assert!(said.contains("holds no certificate"), "{said}");
     }
 
     /// Every connection Link makes offers the hybrid post-quantum key

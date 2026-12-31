@@ -51,7 +51,9 @@ root proves nothing for an ordinary user: a root test checks as `nobody`
 or a user of its own. A system user a root test makes is the machine's,
 so each test names its users after itself and removes them however it
 ends. A test killed mid-run leaves its user, and the next run refuses to
-take it over: remove it with `userdel -r lnk-<name>`.
+take it over: remove it with `userdel -r lnk-<name>`. A
+check command, such as `cargo session-check`, started as root runs its
+tests as an ordinary account by itself.
 
 ### What Only Root Sees
 
@@ -74,6 +76,43 @@ than weakening the check. Root in a container may create network
 namespaces yet lack the `sysfs` mount entering one needs, which its
 suite probes and skips through `gate::lacks`.
 
+### Landlock Beside User Namespaces
+
+Bubblewrap can create a user namespace while the same execution mode
+returns `ENOSYS` from the Landlock probe. A test that grants a shell or
+another executable allowlist needs the Landlock gate too. Without that
+gate, a proxy test can fail with empty standard output because the
+sandbox refused to start its target. Record that capability as skipped
+rather than counting the unstarted target as network coverage.
+
+### Procfs Without Task Child Lists
+
+Some Linux procfs implementations omit `/proc/<pid>/task/<tid>/children`
+even when subreaper adoption, parent IDs and `waitpid` work. A cleanup
+timeout there can be missed discovery. Keep the actual adoption and
+system-name evidence: process cleanup uses numeric records with the
+current parent ID as its fallback, after verifying that procfs and the
+caller use the same PID view. A missing task list never proves no child
+remains, and a process with the same name outside that family is untouched.
+
+### Declared Toolchains Need Landlock
+
+`--commands.toolchains` declares an executable allowlist, as
+`--commands.allow` does. A test that launches either uses
+`gate::sandbox_with_landlock`, including tests of network routes, tool
+sessions and run status. Keep assertions about refusals before launch
+ahead of that gate; a plain proxy protocol or a stand-in for bubblewrap
+needs only the capabilities it actually uses.
+
+### Unreaped Process Groups
+
+A container's PID 1 can leave an orphaned process as a zombie after it
+has ended. Its process group still exists, so a group ID alone cannot
+prove a watcher left work running. Observe the group's live members,
+excluding procfs states `Z` and `X`, while retaining the child's signal,
+exit status and output assertions. A process disappearing during that
+observation has ended; another procfs error still fails the test.
+
 ## Folders and Paths
 
 Keep the checkout outside `/tmp`, which a sandbox specification can't
@@ -92,6 +131,12 @@ fixture under a writable `/tmp`, can't give that, so `gate::settings`
 and `gate::trusted_file` skip. Folder-backed box tests need a whole
 Linux UID map, and the environment fixture's `box_identity` gate skips
 inside a user namespace.
+
+### Umask of a Test Program
+
+A test program adds 022 to its umask, so under Ubuntu's 0002 its
+fixtures are its owner's alone. To test another umask, start the program
+under test from a shell that sets it.
 
 ### Paths That Differ
 
@@ -177,6 +222,15 @@ with links to the few system programs the child runs, never `/usr/bin`
 or `/bin`. Otherwise the test passes on one machine and fails on the
 next.
 
+### A User's Systemd
+
+GitHub's Ubuntu runners run a systemd for their user, which a container
+doesn't. A test with a stand-in `systemctl` then fails there alone, with
+`systemd didn't say whether ... still runs`. `env::clean` and
+`env::command` name the child's own runtime folder in
+`LNK_TEST_USER_RUNTIME`, so it never finds the machine's. A test that
+makes its child's environment by hand sets it too.
+
 ### Wrapped System Programs
 
 Some container images put a script in `/usr/local/bin` around a system
@@ -194,6 +248,27 @@ to its own host gives the proxy that host's authority with
 `LNK_TEST_CA`. A request through a proxy doesn't prove the machine
 resolves names or opens direct connections, so raw TCP and SOCKS checks
 probe those apart.
+
+### A Cloud's Machine
+
+A sandbox refuses the host's network on a cloud's machine, which its
+firmware names (`/sys/class/dmi/id`), and nothing makes one not a
+cloud's. Some of GitHub's runners are, changing from run to run. A test
+that opens the host's network skips there, saying it lacks a machine
+that isn't a cloud's. A failure with `isn't taken on a cloud's machine`
+is a test without that gate.
+
+### Socket Guardian Descriptors
+
+Some Linux containers deny `pidfd_getfd` even when a process copies its own descriptor. The socket guardian test probes that operation before installing its filter, and reports the missing capability through `LNK_REQUIRE_SANDBOX_NEW`. A strict profile still fails when the operation is denied.
+
+### Outside Accounts
+
+A test that reaches an outside account is behind a gate its workspace
+[declares for itself](testing-kit.md#a-workspaces-own-gates). Set its
+variable only where the machine holds that account's values and
+reaches it through its network. Elsewhere the test keeps its stand-in for
+that account, saying why.
 
 ### Fixture Rebuilds
 

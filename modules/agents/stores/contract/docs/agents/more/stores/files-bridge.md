@@ -63,6 +63,14 @@ serve-many` through it: a machine that runs agents only while they
 answer, with Home in a bucket, does. An agent's own bridge serves one
 for [the agent's teams](#a-teams-folder-elsewhere) whose folders their services answer.
 
+### What it writes of Home
+
+Each Home its server gives (`Homes::home`) names the folders the agent
+writes, as its sandbox file's `[files] write` does. A write of a file
+in one of them is taken, and any other is refused. Where it writes all
+of Home (`.`), it writes any file but its conversations' (`chats/`),
+a file at Home's top among them, as the agent's file tool lets it.
+
 ## A team's folder
 
 A `read`, `write` or `list` may name a `team`, `<name>` (a team of the
@@ -134,11 +142,10 @@ client meets as the bridge's own conflict.
 ### The member's token
 
 The call carries the member's own access token as `Authorization:
-Bearer`, made outside the sandbox by its machine for the service's host
-with `member_grants(team)`, `team.member@team:<id>`
-(`RemoteTeam::for_agent`, the way the secret bridge makes an agent's
-token). The bridge keeps it until a minute before it ends, and it
-never enters the sandbox.
+Bearer`, for the service's host with `member_grants(team)`,
+`team.member@team:<id>`, and it never enters the sandbox. No machine
+signs one now, so an agent's bridge serves no team folder kept on the
+network.
 
 ### The service's checks
 

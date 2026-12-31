@@ -10,6 +10,11 @@ lowercase SHA-256 digest. Both downloaded and cached bytes must match the
 digest and fit the caller's size bound. A corrupt cached entry is removed
 and downloaded again; an integrity failure never publishes new bytes.
 
+## Retries
+
+A download whose host is busy (429), failing (5xx) or cut off is tried
+three more times, after the wait the host asks for, up to 30 seconds.
+
 ## Cache settings
 
 `LNK_ARTIFACT_CACHE` chooses the directory. Without it, the cache is in

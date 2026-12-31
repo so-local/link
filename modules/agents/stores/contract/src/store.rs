@@ -78,11 +78,16 @@ use link_format::{Done, Exit, Out, Report, WithinExt, sentence};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub use crate::constants::ENDS_WITHIN;
+use crate::constants::SETTLED_EVERY;
+
+mod batch;
 mod bridged;
 mod checking;
 #[cfg(feature = "compact")]
 pub mod compact;
 pub mod context;
+pub mod conversations;
 pub mod copy;
 mod driver;
 pub mod file;
@@ -95,22 +100,26 @@ mod protocol;
 mod serving;
 mod storing;
 pub mod under;
+mod working;
+pub use batch::{BATCH_MAX, Named, Put, Version, answer_by_one, check_puts};
 pub use bridged::{
     ANSWER_MAX, BRIDGE_AGENT_CONNECTIONS, BRIDGE_CONNECTIONS, BRIDGE_DRIVERS, BRIDGE_LIMITS,
-    BRIDGE_READ_WAIT, BRIDGE_WAIT, BridgeAt, Bridged, DriverOf, PlacedDriver, serve_bridge,
-    serve_storage,
+    BRIDGE_READ_WAIT, BRIDGE_WAIT, BridgeAt, Bridged, BridgedAt, DriverOf, PlacedDriver,
+    serve_bridge, serve_storage,
 };
 pub use checking::{check, check_files, check_jobs, check_narrowing};
 pub use driver::{Driver, module_for};
 pub use protocol::{
     AGENT_ENV, Agent, Appended, CALL_TIMEOUT, Contract, DATA_ENV, DIR_ENV, EVENT_MAX,
     FILE_COLLECTIONS, FILE_MAX, FILES_MAX, JOB_ID_MAX, JOB_MAX, Job, Kept, Lease, MEMORY_FILE_MAX,
-    PROTOCOL, Place, Reply, Request, Stored, Took, Written, check_file_path, check_file_size,
-    check_job, check_job_id, check_name, check_tools, file_data, file_max, seq_of,
+    PROTOCOL, Place, Reply, Request, Stored, THREAD_MAX, Took, Written, check_file_path,
+    check_file_size, check_job, check_job_id, check_name, check_thread, check_tools, file_data,
+    file_max, lasts, seq_of,
 };
 use serving::Running;
 pub use serving::{BRIDGE_KEPT, BRIDGE_KEPT_IDLE, Operation, run};
-pub use storing::Store;
+pub use storing::{Attachments, ChatRecords, Store};
+pub use working::settled;
 
 /// Now, in milliseconds since the epoch: when a lease was renewed.
 pub(crate) fn now_ms() -> u64 {

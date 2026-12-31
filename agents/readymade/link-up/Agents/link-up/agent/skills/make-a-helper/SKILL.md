@@ -33,4 +33,9 @@ A helper is an agent of its own, not a note in your files.
    and says it can't find your owner's notes. When the job needs another
    tool, such as web for research, add it the same way,
    `agent tool add <tool> --agent <name>`.
+   Your owner's own MCP program (stdio) that needs a secret is added by your
+   owner, in their own terminal, where `NAME` is exported:
+   `lnk sandbox tool add <tool> --env NAME -- <command>`. It runs outside the
+   sandbox, as them. Never ask for the value in chat. Then add it to the
+   helper the same way, `agent tool add <tool> --agent <name>`.
 6. Tell your owner `lnk agent chat --agent <name>` talks to it.

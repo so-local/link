@@ -1,6 +1,6 @@
 # Our Values
 
-Our values say how we build.
+**Our values are how we take pride in our work and in what we build.** The mission is what we do for the world. Our values are how we do it, and what we see as important when we write open source code. Our four values are Freedom First, Easy to Use, Elegant Design, and Build for Trust.
 
 ## Freedom First
 
@@ -30,8 +30,10 @@ the part they need.
 
 **Trust what runs on your machine.** Every agent runs in a
 [sandbox](../../modules/security/sandbox/docs/tooling/sandbox/README.md)
-that reaches only the folders and hosts you allow. No agent can touch your
+that reaches only the folders and hosts you allow, and nothing in a sandbox can touch your
 [settings and credentials](reference/locations.md#safe-exec-and-data).
+Only an agent you make an administrator, with
+[Link MCP](../../modules/agents/tools/mcp/docs/agents/tools/mcp/README.md), runs `lnk` as you do.
 You always know [where Local Link keeps things](reference/locations.md)
 and [how to remove Local Link](modules/guide.md#uninstall). 
 

@@ -1,9 +1,6 @@
-//! Access tokens and the assertions installations sign for them, as the spec
-//! has them (`InstallationAssertionHeader`, `InstallationAssertionClaims`,
-//! `AccessTokenHeader`, `AccessTokenClaims`): compact JWS, Ed25519 alone.
+//! Access tokens, as the spec has them (`AccessTokenHeader`,
+//! `AccessTokenClaims`): compact JWS, Ed25519 alone.
 //!
-//! - An installation signs an [`assertion`] with its key for each access token
-//!   it asks for: one request, at most [`ASSERTION_LIFE`] seconds.
 //! - Whatever an access token is for checks it with [`check`] and the
 //!   account service's public keys alone ([`Keys`]), never asking the
 //!   service. The header is read first: `alg` `EdDSA` and `typ` `at+jwt`
@@ -21,12 +18,8 @@ use serde::de::DeserializeOwned;
 use serde_json::json;
 
 use crate::types::{
-    AccessTokenClaims, AccessTokenHeader, AgentId, GrantAction, Grants, InstallationId, Owner,
-    PrincipalKind, Scope, SigningKeys,
+    AccessTokenClaims, AccessTokenHeader, GrantAction, Grants, PrincipalKind, SigningKeys,
 };
-
-/// The longest an installation's assertion lasts, from its making.
-pub const ASSERTION_LIFE: u64 = 60;
 
 /// The longest token read: a real one is a few hundred bytes.
 const MAX_TOKEN: usize = 4096;
@@ -38,78 +31,6 @@ pub fn now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
-}
-
-/// An installation signing for an access token: who it is, and its key.
-pub struct Installation<'a> {
-    pub id: &'a InstallationId,
-    pub account: &'a Owner,
-    pub key: &'a SigningSecret,
-}
-
-/// The assertion `installation` signs for an access token of `scope` for
-/// `resource`, from the account service at `service` (its origin), made
-/// at `now`: good for one request, [`ASSERTION_LIFE`] seconds.
-pub fn assertion(
-    installation: &Installation<'_>,
-    service: &str,
-    resource: &str,
-    scope: Scope,
-    now: u64,
-) -> Secret {
-    signed_assertion(installation, service, resource, scope, None, now)
-}
-
-/// The assertion `installation` signs for an access token for its agent
-/// `agent`, as its service (`sub` `service:<its id>`), granted `grants` at
-/// `resource`: the scope `agent`, from the account service at `service`,
-/// made at `now`.
-pub fn agent_assertion(
-    installation: &Installation<'_>,
-    service: &str,
-    resource: &str,
-    agent: &AgentId,
-    grants: &Grants,
-    now: u64,
-) -> Secret {
-    signed_assertion(
-        installation,
-        service,
-        resource,
-        Scope::Agent,
-        Some((agent, grants)),
-        now,
-    )
-}
-
-fn signed_assertion(
-    installation: &Installation<'_>,
-    service: &str,
-    resource: &str,
-    scope: Scope,
-    agent: Option<(&AgentId, &Grants)>,
-    now: u64,
-) -> Secret {
-    let mut jti = [0u8; 16];
-    aws_lc_rs::rand::SecureRandom::fill(&aws_lc_rs::rand::SystemRandom::new(), &mut jti)
-        .expect("the system's random source");
-    let header = json!({ "alg": "EdDSA", "typ": "installation+jwt" });
-    let claims = json!({
-        "iss": installation.id,
-        "sub": installation.account,
-        "aud": service.trim_end_matches('/'),
-        "resource": resource,
-        "scope": scope,
-        "iat": now,
-        "exp": now + ASSERTION_LIFE,
-        "jti": B64.encode(jti),
-    });
-    let mut claims = claims;
-    if let Some((agent, grants)) = agent {
-        claims["agent"] = json!(agent);
-        claims["grants"] = json!(grants);
-    }
-    sign(installation.key, &header, &claims)
 }
 
 /// An access token, signed with `key` of id `kid`: what the account

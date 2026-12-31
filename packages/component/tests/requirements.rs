@@ -144,7 +144,7 @@ fn a_value_its_option_refuses_binds_nothing() {
     .unwrap();
     descriptor.commands.insert("worker start".into(), command);
     for (given, option) in [
-        ("--all=qa-invalid", "all"),
+        ("--all=test-invalid", "all"),
         ("--count=many", "count"),
         ("--mode=wide", "mode"),
     ] {

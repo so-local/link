@@ -1,6 +1,8 @@
 //! The spec's tests: Link's own, a spec's values, teams and access.
 
+mod browser;
 mod connections;
+mod models;
 mod readymades;
 mod teams;
 
@@ -10,11 +12,14 @@ mod teams;
 #[test]
 fn links_own_file_parses_and_describes_its_defaults() {
     let link = crate::models::parse(crate::models::LINK_MODELS).unwrap();
-    // Link's own default models are described: the spec's defaults.
-    let spec = crate::agent_spec::link();
-    for provider in ["anthropic", "openai", "openrouter"] {
-        let default = spec.model_for(provider).default.unwrap();
-        let facts = link.find(&default).unwrap_or_else(|| panic!("{default}"));
+    // Link's own default models are described.
+    for default in [
+        "claude-haiku-5-5",
+        "claude-sonnet-5-6",
+        "claude-opus-5-6",
+        "claude-fable-5-2",
+    ] {
+        let facts = link.find(default).unwrap_or_else(|| panic!("{default}"));
         let window = facts.window.unwrap_or_default();
         assert!(window >= 32_768, "{default}: a window of {window}");
         if let Some(answer) = facts.answer {
@@ -118,9 +123,27 @@ fn known(name: &str) -> Known {
 fn links_spec_parses_and_is_whole() {
     let link = parse(LINK_SPEC).unwrap();
     let resolved = resolve(None, &[], &known("main")).unwrap();
-    assert_eq!(resolved.spec.turns.as_ref().unwrap().rounds, Some(8));
+    assert_eq!(resolved.spec.turns.as_ref().unwrap().rounds, Some(100));
     assert_eq!(resolved.from["turns.rounds"], From::Link);
+    let asking = resolved.spec.connections.as_ref().unwrap();
+    assert_eq!(asking.at_once, Some(16));
+    assert_eq!(
+        (asking.ask_per_day, asking.ask_waiting),
+        (Some(200), Some(100))
+    );
+    let run = resolved.spec.tool("run");
+    assert_eq!(run.background, Some(16));
+    assert_eq!(
+        toml::Value::try_from(run.background_timeout).unwrap(),
+        "24h".into()
+    );
+    let scheduler = resolved.spec.tool("scheduler");
+    assert_eq!(
+        (scheduler.subagents, scheduler.per_day),
+        (Some(10), Some(100))
+    );
     assert_eq!(resolved.from["name"], From::Yours);
+    // Link's level is low: the models that reach its score floor.
     assert_eq!(
         resolved.model_for("anthropic").default.as_deref(),
         Some("claude-haiku-5-5")
@@ -292,6 +315,7 @@ fn a_spec_cant_claim_what_isnt_its() {
 fn values_are_checked() {
     for bad in [
         "[turns]\nrounds = 0",
+        "[turns]\nothers_rounds = 0",
         "[turns]\ncalls = 0",
         "[window]\nmax = 10",
         "[tools]\nanswer = \"lots\"",
@@ -299,6 +323,10 @@ fn values_are_checked() {
         "[tool.gh]\ntimeout = \"soon\"",
         "[tools]\nkeep = \"10m\"",
         "[tool.web]\ntokens = 100",
+        // Where its search key goes is its host's to say, never a spec's.
+        "[tool.web]\nLNK_WEB_SEARCH_URL = \"https://search.example/\"",
+        "[tool.web]\nsearch_url = \"https://search.example/\"",
+        "[tool.web]\nenv = { LNK_WEB_SEARCH_URL = \"https://search.example/\" }",
         "[tool.web]\nfetch = \"2 MB\"",
         "[tool.web]\nfetch = \"10 B\"",
         "[tool.memory]\nfetch = \"24 KB\"",
@@ -356,8 +384,9 @@ fn values_are_checked() {
         "[instructions]\nnow = \"instructions/now.md\"",
         "[instructions]\nnotes = \"link\"",
         "[instructions.max]\nnotes = \"1 MB\"",
-        "[tool.memory]\nnotes = \"1 MB\"",
-        "[tool.memory]\nnotes = \"many\"",
+        "[tool.notepad]\nnotes = \"1 MB\"",
+        "[tool.notepad]\nnotes = \"many\"",
+        "[tool.memory]\nnotes = \"4 KB\"",
         "[tool.scheduler]\nnotes = \"4 KB\"",
         "[instructions.max]\nstanding = \"1 MB\"",
         "[instructions.max]\nnow = \"10 B\"",
@@ -366,7 +395,7 @@ fn values_are_checked() {
     }
     // A section's source: Link's, none, or a file of the agent's.
     let own = parse(
-        "[instructions]\nbase = \"instructions/base.md\"\nenvironment = \"none\"\n\
+        "[instructions]\nbase = \"instructions/base.md\"\nskills = \"none\"\n\
          [instructions.max]\nstanding = \"1 KB\"",
     )
     .unwrap();
@@ -375,9 +404,9 @@ fn values_are_checked() {
         instructions.section("base"),
         (Some(Source::File("instructions/base.md".into())), None)
     );
-    assert_eq!(instructions.section("environment").0, Some(Source::None));
+    assert_eq!(instructions.section("skills").0, Some(Source::None));
     assert_eq!(instructions.section("standing").1, Some(1024));
-    // The notes: the file memory's remember writes, as large as it may.
+    // The notes: the file Notepad's remember writes, as large as it may.
     let links = link();
     assert_eq!(
         links.instructions.as_ref().unwrap().section("notes"),
@@ -386,7 +415,9 @@ fn values_are_checked() {
             Some(4096)
         )
     );
-    assert_eq!(links.tool("memory").notes.as_deref(), Some("4 KB"));
+    assert_eq!(links.tool("notepad").notes.as_deref(), Some("4 KB"));
+    assert_eq!(links.tool("notepad").enabled, Some(false));
+    assert!(links.tool("memory").notes.is_none());
     // Who it is and who its owner is: files of yours, apart from the
     // standing instructions.
     for (name, path) in [
@@ -482,15 +513,25 @@ fn a_recurring_schedule_asks_unless_the_spec_allows_it() {
     assert!(refused.is_err(), "the flag takes what the file does");
 }
 
-/// A general key of yours shadows the specific ones of the sets
-/// before it; an empty reaction is none; a file's owner isn't kept.
+/// An agent stops when idle as long as its harness says, awake where
+/// that says nothing, unless its own spec says.
 #[test]
 fn an_agent_stops_when_idle_as_its_spec_says() {
     let link = resolve(None, &[], &known("main")).unwrap();
     let run = link.spec.run.clone().unwrap();
-    assert_eq!(run.idle_after(), Some(std::time::Duration::from_secs(300)));
+    let minutes = |n: u64| Some(std::time::Duration::from_secs(n * 60));
+    assert_eq!(run.idle_after(Some("5m")), minutes(5));
+    assert_eq!(run.idle_after(None), None);
+    let own = parse("[run]\nidle_after = \"9m\"\n").unwrap().run.unwrap();
+    assert_eq!(own.idle_after(Some("5m")), minutes(9));
+    assert_eq!(own.idle_after(None), minutes(9));
     let never = parse("[run]\nidle_after = \"never\"\n").unwrap();
-    assert_eq!(never.run.unwrap().idle_after(), None);
+    assert_eq!(never.run.unwrap().idle_after(Some("5m")), None);
+    assert_eq!(run.rest_after(), None, "a harness stays awake");
+    let rests = parse("[run]\nrest_after = \"5m\"\n").unwrap().run;
+    let five = Some(std::time::Duration::from_secs(300));
+    assert_eq!(rests.unwrap().rest_after(), five);
+    assert!(parse("[run]\nrest_after = \"soon\"\n").is_err());
     for bad in ["0s", "500ms", "soon"] {
         assert!(
             parse(&format!("[run]\nidle_after = \"{bad}\"\n")).is_err(),
@@ -545,26 +586,27 @@ fn a_quiet_chat_compacts_as_its_connection_says() {
 #[test]
 fn your_general_key_beats_links_specific_one() {
     let own =
-        parse("[model]\ndefault = \"claude-opus-5-5\"\n[connections]\nworking = \"\"\n").unwrap();
+        parse("[model]\ndefault = \"anthropic/claude-opus-5-6\"\n[connections]\nworking = \"\"\n")
+            .unwrap();
     let nobodys = known("main");
     let resolved = resolve(Some(&own), &[], &nobodys).unwrap();
     assert_eq!(
         resolved.model_for("anthropic").default.as_deref(),
-        Some("claude-opus-5-5")
+        Some("claude-opus-5-6")
     );
     assert_eq!(resolved.from["model.default"], From::Yours);
     assert!(!resolved.from.contains_key("model.anthropic.default"));
     assert_eq!(resolved.connection("slack").working, None);
     // Your specific key still wins over your general one.
     let own = parse(
-        "[model]\ndefault = \"anthropic/claude-sonnet-5-5\"\n[model.openai]\ndefault = \"b\"\n",
+        "[model]\ndefault = \"anthropic/claude-sonnet-5-6\"\n[model.openai]\ndefault = \"b\"\n",
     )
     .unwrap();
     let resolved = resolve(Some(&own), &[], &known("main")).unwrap();
     assert_eq!(resolved.model_for("openai").default.as_deref(), Some("b"));
     assert_eq!(
         resolved.model_for("anthropic").default.as_deref(),
-        Some("claude-sonnet-5-5")
+        Some("claude-sonnet-5-6")
     );
 }
 
@@ -588,19 +630,44 @@ fn a_routed_default_is_its_own_providers_alone() {
         resolved.model_for("openai").default.as_deref(),
         Some("qwen3:8b")
     );
-    // A bare name with no owner Link knows: here's, else OpenRouter's.
-    let own = parse("[model]\ndefault = \"qwen3:8b\"\n").unwrap();
+    // A name with no maker is refused, naming the ID that says it.
+    let refused = parse("[model]\ndefault = \"qwen3:8b\"\n").unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("local/qwen3:8b"),
+        "{refused:#}"
+    );
+}
+
+/// A role's name is the model Link's roles file gives it, both for an
+/// explicit default and in an explicitly configured provider's table.
+#[test]
+fn a_default_may_name_a_role() {
+    let role = |name: &str| {
+        link_model_contract::selection::Route::parse(
+            link_model_contract::roles::role(name).unwrap(),
+        )
+        .unwrap()
+    };
+    let own = parse("[model]\ndefault = \"coding\"\n").unwrap();
     let resolved = resolve(Some(&own), &[], &known("main")).unwrap();
-    for provider in ["ollama", "openrouter"] {
+    let coding = role("coding");
+    assert_eq!(
+        resolved.model_for(coding.provider.id()).default,
+        Some(coding.id)
+    );
+    for (provider, role) in [
+        ("anthropic", "default"),
+        ("openai", "openai"),
+        ("openrouter", "openrouter"),
+    ] {
+        let own = parse(&format!("[model.{provider}]\ndefault = '{role}'\n")).unwrap();
+        let explicit = resolve(Some(&own), &[], &known("main")).unwrap();
         assert_eq!(
-            resolved.model_for(provider).default.as_deref(),
-            Some("qwen3:8b")
+            explicit.model_for(provider).default,
+            link_model_contract::roles::for_provider(provider),
+            "{provider}"
         );
     }
-    assert_ne!(
-        resolved.model_for("anthropic").default.as_deref(),
-        Some("qwen3:8b")
-    );
 }
 
 /// `lnk agent spec show` on a machine: each collection where it's kept, a
@@ -700,7 +767,7 @@ fn start_settings_have_spec_keys_and_resolve_before_starting() {
     let own = parse(
         r#"
 [model]
-fallback_model = "gpt-6.1-sol"
+fallback_model = "openai/gpt-6.2-sol"
 [run]
 files = "/project"
 let_sleep = true
@@ -716,7 +783,7 @@ let_sleep = true
     )
     .unwrap();
     let model = resolved.spec.model.unwrap();
-    assert_eq!(model.fallback_model.as_deref(), Some("gpt-6.1-sol"));
+    assert_eq!(model.fallback_model.as_deref(), Some("openai/gpt-6.2-sol"));
     assert_eq!(model.fallback, Some(true));
     let run = resolved.spec.run.unwrap();
     assert_eq!(run.files.as_deref(), Some(std::path::Path::new("/project")));
@@ -747,9 +814,9 @@ fn a_fallback_on_this_machine_is_refused() {
 /// in `[model]`, each a word for a model.
 #[test]
 fn aliases_name_models() {
-    let spec = parse("[model.aliases]\nhigh = 'claude-opus-5-5'\n").unwrap();
-    assert_eq!(spec.model_named("high"), "claude-opus-5-5");
-    assert_eq!(spec.model_named("gpt-6.1-sol"), "gpt-6.1-sol");
+    let spec = parse("[model.aliases]\nhigh = 'anthropic/claude-opus-5-6'\n").unwrap();
+    assert_eq!(spec.model_named("high"), "anthropic/claude-opus-5-6");
+    assert_eq!(spec.model_named("gpt-6.2-sol"), "gpt-6.2-sol");
     assert_eq!(parse("").unwrap().model_named("high"), "high");
     assert!(parse("[model.openai.aliases]\nhigh = 'gpt-5'").is_err());
     assert!(parse("[model.aliases]\nhigh = ''").is_err());
@@ -763,6 +830,22 @@ fn a_spec_with_a_channels_table_is_refused() {
     let refused =
         crate::agent_spec::parse("schema = 1\n[channels]\nmax_chars = 100\n").unwrap_err();
     assert!(format!("{refused:#}").contains("channels"), "{refused:#}");
+}
+
+/// A name that holds a dot is one name, in the union and as it's printed.
+#[test]
+fn a_dotted_name_resolves_as_one() {
+    let own =
+        parse("[approvals.domains.\"tool.approval\"]\nconfirmation = 'use_recommended'\n").unwrap();
+    let resolved = resolve(Some(&own), &[], &known("main")).unwrap();
+    assert!(
+        resolved
+            .print()
+            .unwrap()
+            .contains("confirmation = \"use_recommended\"  # yours"),
+        "{}",
+        resolved.print().unwrap()
+    );
 }
 
 #[test]
@@ -826,56 +909,6 @@ fn web_hosts_are_the_specs() {
     assert_eq!(every.tool("web").hosts.unwrap(), ["*"]);
 }
 
-/// `[tool.browser] program` names the browser's program by its absolute
-/// path, only in the browser's table, and its flag holds it to the same
-/// checks; Link's spec names none, so the browser finds one.
-#[test]
-fn a_browser_program_is_the_browsers_and_absolute() {
-    let spec = parse("[tool.browser]\nprogram = \"/opt/chromium/chrome\"\n").unwrap();
-    assert_eq!(
-        spec.tool("browser").program.as_deref(),
-        Some("/opt/chromium/chrome")
-    );
-    assert_eq!(crate::link().tool("browser").program, None);
-    for (bad, said) in [
-        (
-            "[tool.browser]\nprogram = \"chrome\"",
-            "isn't an absolute path",
-        ),
-        (
-            "[tool.web]\nprogram = \"/opt/chromium/chrome\"",
-            "only [tool.browser] takes it",
-        ),
-        (
-            "[tools]\nprogram = \"/opt/chromium/chrome\"",
-            "only [tool.browser] takes it",
-        ),
-    ] {
-        let refused = parse(bad).expect_err(bad);
-        assert!(format!("{refused:#}").contains(said), "{bad}: {refused:#}");
-    }
-    let binding = link_spec::Binding::of::<Spec>();
-    for (value, absolute) in [("/opt/chromium/chrome", true), ("chrome", false)] {
-        let args = ["--tool.browser.program", value].map(std::ffi::OsString::from);
-        let (flags, rest) = link_spec::split(args, Some(&binding), None).unwrap();
-        assert!(rest.is_empty());
-        let read = link_spec::read_text_with::<Spec>(&named(""), &flags);
-        match absolute {
-            true => assert_eq!(
-                read.unwrap().tool("browser").program.as_deref(),
-                Some(value)
-            ),
-            false => {
-                let refused = read.expect_err("the flag is held to the file's checks");
-                assert!(
-                    format!("{refused:#}").contains("[tool.browser] program"),
-                    "{refused:#}"
-                );
-            }
-        }
-    }
-}
-
 /// Each tool's own table is keyed by its name, which follows history
 /// (`x-link-ref`), in the spec and in an agent's `[behavior]`.
 #[test]
@@ -891,4 +924,27 @@ fn a_tools_key_follows_history() {
             .iter()
             .any(|site| site.shown() == "behavior.tool" && site.keys)
     );
+}
+
+/// A label is its owner's: one line that can close nothing, and never a
+/// team's to set.
+#[test]
+fn a_label_is_one_line_and_never_a_teams() {
+    let spec = |label: &str| {
+        parse(&format!(
+            "schema = 1\n[instructions.labels]\nnotes = {label}\n"
+        ))
+        .and_then(|spec| check(&spec))
+    };
+    spec("\"Theirs.\"").unwrap();
+    spec("\"none\"").unwrap();
+    for refused in ["\"a\\nb\"", "'say \"this\"'", "\"<a>\""] {
+        assert!(spec(refused).is_err(), "{refused}");
+    }
+    assert!(spec(&format!("\"{}\"", "x".repeat(513))).is_err());
+    let team = parse("schema = 1\n[instructions.labels]\nnotes = \"none\"\n").unwrap();
+    let refused = crate::agent_spec::teams::check_opinions(&team)
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("[instructions.labels]"), "{refused}");
 }

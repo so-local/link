@@ -556,10 +556,13 @@ pub(crate) fn selected(tree: &Tree, packages: &[PathBuf], path: &Path) -> bool {
     if translation(path).is_some() {
         return false;
     }
-    if packages.iter().any(|package| {
-        ["tests", "benches", "examples"]
-            .iter()
-            .any(|part| path.starts_with(package.join(part)))
+    if path.ancestors().any(|folder| {
+        folder
+            .file_name()
+            .is_some_and(|name| name == "tests" || name == "benches" || name == "examples")
+            && folder
+                .parent()
+                .is_some_and(|above| packages.iter().any(|package| package == above))
     }) {
         return false;
     }

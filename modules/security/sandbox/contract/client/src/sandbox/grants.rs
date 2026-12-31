@@ -14,14 +14,29 @@ use std::path::{Path, PathBuf};
 use link_core::answers::{Answer, Question};
 use serde::{Deserialize, Serialize};
 
-/// Where a person's own run's binding names it: `run-<name>`, never an
-/// agent's ID, which is lowercase letters and digits alone.
-pub const RUN_PREFIX: &str = "run-";
+pub use crate::route::RUN_PREFIX;
 
 /// The sandbox's bridge's question, at each call, to the modules that
 /// keep agents: what agent [`Asked::agent`] may reach now.
 pub const GRANTS: Question<Asked, Granted> =
     Question::new("sandbox.grants", include_str!("grants.toml"));
+
+/// `lnk sandbox tool remove`'s question to the modules that keep grants,
+/// asked with the tool's name: each takes the tool out of what it granted,
+/// so another tool added under that name later starts with none.
+pub const TOOL_REMOVED: Question<String, Ungranted> =
+    Question::new("sandbox.tool-removed", include_str!("tool-removed.toml"));
+
+/// A module's answer to [`TOOL_REMOVED`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ungranted {
+    /// Who had it granted and no longer does, by the names a person knows
+    /// them by.
+    pub from: Vec<String>,
+    /// Each grant that couldn't be taken back, and why, in a sentence.
+    pub stays: Vec<String>,
+}
 
 /// What [`GRANTS`] asks: the agent a call is proved as, by its ID, and
 /// the sandbox it calls from, `<agent>-<harness>` on its wire.
@@ -53,6 +68,11 @@ pub struct Current {
     /// opens no page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser: Option<Vec<String>>,
+    /// The calls of those tools it may not make now, each `<tool>.<call>`:
+    /// a namespace's whose own tool was turned off, while others it
+    /// serves are on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub without: Vec<String>,
 }
 
 link_files::specification!(Current, include_str!("grants.schema.toml"));
@@ -86,7 +106,7 @@ impl Authority {
             Ok(settings) => kept(&settings, agent),
             Err(_) => Ok(None),
         };
-        Authority::answered(agent, GRANTS.ask(&asked), kept)
+        Authority::answered(agent, GRANTS.ask_leaving_nothing(&asked), kept)
     }
 
     /// The authority the keepers' `answers` say agent `agent` has: the
@@ -128,6 +148,17 @@ impl Authority {
         match self {
             Authority::Run => listed,
             Authority::Agent(current) => listed && current.tools.iter().any(|t| t == name),
+        }
+    }
+
+    /// Whether it may make call `call` of tool `name`, which it may call
+    /// ([`Authority::tool`]).
+    pub fn call(&self, name: &str, call: &str) -> bool {
+        match self {
+            Authority::Run => true,
+            Authority::Agent(current) => !current.without.iter().any(|taken| {
+                taken.strip_prefix(name).and_then(|c| c.strip_prefix('.')) == Some(call)
+            }),
         }
     }
 
@@ -237,6 +268,7 @@ mod tests {
         Granted::Agent(Current {
             tools: tools.iter().map(|t| t.to_string()).collect(),
             browser: browser.map(|b| b.iter().map(|h| h.to_string()).collect()),
+            ..Default::default()
         })
     }
 
@@ -257,7 +289,7 @@ mod tests {
             id,
             &Current {
                 tools: list(&["file-a1b2c3d4e5f6"]),
-                browser: None,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -311,6 +343,21 @@ mod tests {
         assert!(!page_allowed("evil.test", &lists));
         let none = Authority::Agent(Current::default());
         assert_eq!(none.page_hosts(&list(&["*"])), None);
+    }
+
+    /// One call taken from a tool leaves its others, and the same call of
+    /// another tool; a run's calls are its routes'.
+    #[test]
+    fn a_call_taken_from_a_tool_leaves_its_others() {
+        let now = Authority::Agent(Current {
+            tools: list(&["namespace-task", "namespace-file"]),
+            without: list(&["namespace-task.run"]),
+            ..Default::default()
+        });
+        assert!(!now.call("namespace-task", "run"));
+        assert!(now.call("namespace-task", "list"));
+        assert!(now.call("namespace-file", "run"));
+        assert!(Authority::Run.call("namespace-task", "run"));
     }
 
     #[test]

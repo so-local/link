@@ -47,6 +47,27 @@ advisory against a locked version is listed under
 `[workspace.metadata.advisories]` with why, and every listed one still
 applies.
 
+### Lock Files Match Their Manifests
+
+A lock file goes stale when a manifest changes and nobody commits the
+lock a build then writes, so every build rewrites it (`locks::`). How
+the check asks Cargo lives in `locks.toml`.
+
+#### Cargo's Lock
+
+`Cargo.lock` is asked of Cargo, `cargo metadata --locked --offline`,
+which fails when the lock would change. The check skips when a locked
+crate isn't downloaded here, since Cargo can't tell then.
+
+#### npm's Locks
+
+The website's `package-lock.json` is read whole, offline: every package
+in it is required by the root, a workspace or another package, each
+required package is in it, each workspace's record says what its
+`package.json` declares, and no package is recorded twice. Running
+`npm install` in the folder fixes a stale npm lock, since it prunes what
+nothing requires, and `npm ci` never does.
+
 ### When a Lock File Changes
 
 The evidence (owners from crates.io and npm, npm's weekly downloads and
@@ -59,6 +80,17 @@ replaced, or its owner trusted with why. An advisory is fixed by
 upgrading. One no release fixes is listed, and an unmaintained crate
 only when it reads no outside input.
 
+### Before an Upgrade
+
+The upgrades report sorts what every lock could upgrade to by
+`upgrades.toml`. Security fixes come first, at the smallest fixing
+release. Updates within a major version take the newest release older
+than `settle-days`, and major versions are held. Sets such as Expo's
+packages move together. Run `cargo test -p link-repository-check --test
+repository -- --ignored --exact dependencies::upgrades --nocapture` with
+`LNK_TODAY` set to the day. The report changes nothing and ends with
+the commands that apply its settled updates.
+
 ## Boundaries and Releases
 
 The sandbox contract reaches no implementation, the default build no
@@ -67,6 +99,14 @@ harness and HMAC code stay in their owners (`architecture::`). One line
 for Link's signer is everywhere it's trusted, and no committed file
 holds a staging or dev build's key (`release::`). Every member ships,
 and every declared component appears in the registry (`released::`).
+
+### Nothing Tracked Is Ignored
+
+No tracked file is one a `.gitignore` names (`ignored::`), so no pattern
+catches a folder of work and leaves a new file beside it out of git.
+What builds, tools and tests write into the checkout is listed in the
+nearest `.gitignore`, and `cargo session-check` and `cargo full-check`
+fail when a run leaves a file `git status` shows.
 
 ### Private State
 
@@ -124,7 +164,8 @@ each declaration naming a Rust type through `x-link-rust`.
 
 Every command's last word is a lifecycle pair, `list`, `show`, `check`,
 `run` or a word `verbs.toml` allows with its reason, and a banned word
-such as `new` or `cancel` fails (`commands::`). A flag means the same in
+such as `new` or `cancel` fails (`commands::`). A banned verb that also
+names a thing goes in `[[nouns]]`, and passes anywhere but last. A flag means the same in
 every module: one type across every `actions.toml`, and one set of
 values for a choice. A shared type fixes some meanings, such as
 `--cloud` and `--owner` (`flags::`). Each tool name a model can call,
@@ -138,6 +179,13 @@ with `[lints] workspace = true` (`lints::`). A root `Cargo.toml` keeps
 its tables in the order `manifest-order.toml` gives, and every
 `package.json` opens with its name and the workspace's version
 (`manifest_order::`).
+
+### Next Steps Are Declared
+
+A debug build panics where a command ends with a next step its
+`actions.toml` doesn't declare. `nexts` finds one that no command of the
+module declares by reading the source. It doesn't read which command
+gives a step, so it misses one that only another command declares.
 
 ### Expected Errors Are Refusals
 
@@ -200,6 +248,12 @@ names one anyway, such as another program's version written the same
 way, is listed in `versions.toml` with how many lines, and the list
 only shrinks.
 
+#### Historical Folders
+
+The workspace's `versions.toml` may name historical folders in `exclude`.
+Each entry is a path prefix from that workspace's root. The shared
+checker reads those declarations alongside the per-file counts.
+
 ### No Credential Shapes
 
 No tracked file holds another company's credential, not even a made-up
@@ -207,14 +261,52 @@ one for a test (`credentials::`). GitHub's push protection, its scanner
 that refuses a push holding a secret, matches the shape of a token
 rather than whether it works, and it has no list of exceptions. So a
 fake Discord, Slack or Telegram token in a test would stop the
-repository from being published. `credentials.toml` names each
-provider's shape, and a line that matches one fails, naming the file,
-the line and the provider. A test that needs a credential-shaped value
+repository from being published.
+
+#### Shapes in `credentials.toml`
+
+`credentials.toml` names each provider's shape, and those of a private
+key and of a database address with a password in it, which other
+scanners look for. A line that matches one fails, naming the file,
+the line and the provider. A page writes `<password>` in a password's
+place; `password`, `****` and `[YOUR-PASSWORD]` pass too. A test that needs a credential-shaped value
 builds it from parts, so its source never matches:
 
 ```rust
 const TOKEN: &str = concat!("xoxb", "-1234567890-1234567890123-AbCdEfGhIjKlMnOpQrStUvWx");
 ```
+
+An OpenSSH private key is found in parts too, with its lines broken or in
+a string. A test makes its own with `ssh-keygen`; only the keys that sign
+a test's release, named under `[key]`, are kept.
+
+### Current Models Only
+
+No tracked file names a retired model, or a misspelled one sent to its
+maker, no model flag (`--model.default`) or field (`[model] default`)
+is set to an ID its reader refuses, such as a bare `claude-haiku-5-5`,
+and Link's own specifications, its agent specification and the
+readymade agents, set each model by a role (`model_ids::`). The rule
+runs the models module's lint, as [Model IDs](../../../../../../modules/agents/model/docs/agents/models/ids.md)
+explains.
+
+#### A Router's Own Spelling
+
+A router's own spelling is known by the ID's first part, the router's
+table it stands in or the router's key it's the value of. The catalogue's
+`routed` field and exact OpenRouter listing citations in its `listed`
+and `score` source fields also declare native spelling; retirement is
+still checked. A file whose
+subject is a retired, misspelled or misplaced model, such as a test of
+retirement, is listed in `model-ids.toml` with how many lines, and the
+list only shrinks.
+
+#### Headers of a Model's Request
+
+Every header a harness sends with a model's request is in
+`model-headers.toml`, read at the version Link pins (`model_headers::`).
+Each is passed on or left out on purpose, and pinning another version
+fails until its headers are read again.
 
 ## Tests
 
@@ -238,7 +330,19 @@ kit's gates, and a port found free and let go. A test's code is read for
 an `#[ignore]` with no reason, an assertion on `elapsed()`, a loop that
 sleeps, a change to the process's environment, a folder made in `/tmp`
 by hand, a program made runnable by hand, and a child's environment
-cleared with no runtime folder given.
+cleared with no runtime folder given. A folder the test made may have any
+mode.
+
+### Paid Calls Only by Name
+
+**A plain `cargo test` never pays a model provider, whatever the
+environment holds.** A test's file that reads a provider's key, such as
+`ANTHROPIC_API_KEY`, holds a test ignored as paid: `#[ignore = "a paid
+<provider> call: run by name with --ignored"]` (`paid_tests::`). A file
+that only removes a key from a child's environment, or sets a made-up
+one, reads none. The rule's variables, the calls that read one and the
+marker are in `paid-tests.toml`. A paid test runs only when asked for by
+name with `--ignored`.
 
 ### The Lists That Only Shrink
 

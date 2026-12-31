@@ -36,23 +36,25 @@ impl State {
             let Ok(client) = client else {
                 continue;
             };
-            let _ = client.set_nodelay(true);
+            link_format::Reported::reported(client.set_nodelay(true), "set a connection's delay");
             self.touch();
             let number = self.opened.fetch_add(1, Ordering::SeqCst);
             let Ok(held) = client.try_clone() else {
                 continue;
             };
             let exchange = Arc::new(Mutex::new(Exchange::default()));
+            let inside = Arc::new(AtomicBool::new(false));
             self.lock_open().insert(
                 number,
                 Open {
                     client: held,
+                    inside: inside.clone(),
                     exchange: exchange.clone(),
                 },
             );
             let state = self.clone();
             std::thread::spawn(move || {
-                if let Err(err) = state.pass(client, &exchange) {
+                if let Err(err) = state.pass(client, &inside, &exchange) {
                     link_format::daemon::warn!("{}: {err:#}", state.key);
                 }
                 state.touch();
@@ -105,11 +107,17 @@ impl State {
 
     /// Passes `client` into the agent's sandbox, woken first if it's
     /// asleep: through `in.sock`, its port first, as its proxy would.
-    fn pass(&self, client: TcpStream, exchange: &Mutex<Exchange>) -> anyhow::Result<()> {
+    fn pass(
+        self: &Arc<Self>,
+        client: TcpStream,
+        inside: &AtomicBool,
+        exchange: &Mutex<Exchange>,
+    ) -> anyhow::Result<()> {
         self.wake()?;
-        let mut inside = reach_inside(&self.sleep)?;
-        inside.write_all(&self.sleep.port.to_be_bytes())?;
-        self.pipe(client, inside, exchange);
+        inside.store(true, Ordering::SeqCst);
+        let mut harness = reach_inside(&self.sleep)?;
+        harness.write_all(&self.sleep.port.to_be_bytes())?;
+        self.pipe(client, harness, exchange);
         Ok(())
     }
 
@@ -139,10 +147,16 @@ impl State {
         std::thread::scope(|scope| {
             scope.spawn(|| {
                 self.copy(client_in, &inside, |bytes| lock().asked(bytes));
-                let _ = inside.shutdown(std::net::Shutdown::Write);
+                link_format::Reported::reported(
+                    inside.shutdown(std::net::Shutdown::Write),
+                    "shut a stream down",
+                );
             });
             self.copy(inside_in, &client, |bytes| lock().answered(bytes));
-            let _ = client.shutdown(std::net::Shutdown::Write);
+            link_format::Reported::reported(
+                client.shutdown(std::net::Shutdown::Write),
+                "shut a stream down",
+            );
         });
     }
 
@@ -163,19 +177,57 @@ impl State {
         }
     }
 
+    /// Waits until Link's folders can be told, at most `most`: a message is
+    /// held while the map of them is mended, not refused at each try.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "looks again at a map a person mends"
+    )]
+    fn until_told(&self, most: Duration) -> anyhow::Result<()> {
+        let since = Instant::now();
+        while let Some(why) = crate::settings::untold() {
+            if since.elapsed() >= most || self.stop.load(Ordering::Relaxed) {
+                return Err(why.context("it isn't woken while Link's folders can't be told"));
+            }
+            std::thread::sleep(LOOK);
+        }
+        Ok(())
+    }
+
     /// Wakes the agent if it's asleep, and returns once it answers.
     #[expect(
         clippy::disallowed_methods,
         reason = "polls a woken agent until it answers"
     )]
-    fn wake(&self) -> anyhow::Result<()> {
+    fn wake(self: &Arc<Self>) -> anyhow::Result<()> {
+        // Waited for without the lock, which every other message takes.
+        if !*self.asleep.lock().unwrap_or_else(|e| e.into_inner()) {
+            return Ok(());
+        }
+        self.until_told(WAKING)?;
         let mut asleep = self.asleep.lock().unwrap_or_else(|e| e.into_inner());
         if !*asleep {
             return Ok(());
         }
+        anyhow::ensure!(
+            !crate::bridge::paused(&self.sleep.agent),
+            "it's paused, so it isn't woken"
+        );
+        if self.start_anew(anew::For::Message) {
+            return Err(self.started_anew());
+        }
         let woken = Instant::now();
         let deadline = woken + WAKING;
+        let held = (self.may_wake)(&self.name)?;
         start_job(&self.sleep.job)?;
+        // A move's switch may have begun beside it: then it stops again.
+        if held.is_none()
+            && let Err(why) = (self.may_wake)(&self.name)
+        {
+            stop_job(&self.sleep.job)?;
+            return Err(why);
+        }
+        drop(held);
         // Its owner's harness, if it serves it, started once its proxy
         // runs and it's no longer marked asleep, so it's served.
         if let Some(shared) = &self.sleep.shared {
@@ -186,7 +238,32 @@ impl State {
             set_mark(&self.key, false);
             start_shared(shared);
         }
-        while !answers(&self.sleep) {
+        let mut started = Instant::now();
+        let mut looked = None;
+        let opening = loop {
+            // One that was ending as it was asked for is started once it's
+            // gone.
+            if let Some(shared) = &self.sleep.shared
+                && started.elapsed() >= LOOK
+            {
+                started = Instant::now();
+                start_shared(shared);
+            }
+            // Looked for before it's asked, so before anyone could ask it.
+            let due = looked.is_none_or(|at: Instant| at.elapsed() >= LEARN);
+            let standing = due.then(|| {
+                looked = Some(Instant::now());
+                self.helpers_standing()
+            });
+            match asked(&self.sleep) {
+                Asked::Answers => break false,
+                Asked::Starting => {
+                    self.learn(standing.flatten());
+                    break true;
+                }
+                Asked::Nobody => self.learn(standing.flatten()),
+                Asked::Silent => {}
+            }
             if Instant::now() >= deadline {
                 set_mark(&self.key, true);
                 anyhow::bail!(
@@ -195,6 +272,10 @@ impl State {
                 );
             }
             std::thread::sleep(Duration::from_millis(10));
+        };
+        if opening {
+            let learning = self.clone();
+            std::thread::spawn(move || learning.learn_helpers());
         }
         *asleep = false;
         set_mark(&self.key, false);
@@ -210,10 +291,12 @@ impl State {
         let (sweeper, carrying) = (self.sweeper.clone(), self.carrying.clone());
         std::thread::spawn(move || {
             if let Some(argv) = sweeper {
-                let _ = link_secretive::process::command(&argv[0])
-                    .args(&argv[1..])
-                    .stdin(std::process::Stdio::null())
-                    .status();
+                crate::answered::run_noted(
+                    link_secretive::process::command(&argv[0])
+                        .args(&argv[1..])
+                        .stdin(std::process::Stdio::null()),
+                    "sweep what was finished",
+                );
             }
             if let Err(err) = carrying.recover_now() {
                 link_format::daemon::warn!("asking what was finished that nobody took: {err:#}");
@@ -222,15 +305,78 @@ impl State {
         Ok(())
     }
 
+    /// The helpers of its harness that stand now; none, said, where they
+    /// can't be told, which keeps it awake as work does.
+    fn helpers_standing(&self) -> Option<commands::Helpers> {
+        let standing = job_pid(&self.sleep.job).and_then(commands::Helpers::standing);
+        standing
+            .inspect_err(|err| {
+                link_format::daemon::warn!("{}: finding its harness's helpers: {err:#}", self.key);
+            })
+            .ok() // Said above.
+    }
+
+    fn learn(&self, standing: Option<commands::Helpers>) {
+        if let Some(standing) = standing {
+            let mut helpers = self.helpers.lock().unwrap_or_else(|e| e.into_inner());
+            helpers.learn(standing);
+        }
+    }
+
+    /// Learns the helpers its harness starts for itself, while it starts:
+    /// until it listens, and the gateway behind it, if it has one, has
+    /// opened, from when what it runs may be work.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "looks at a starting agent until it listens"
+    )]
+    pub(super) fn learn_helpers(self: Arc<Self>) {
+        let mut deadline = Instant::now() + WAKING;
+        let (mut listened, mut opening) = (false, false);
+        while Instant::now() < deadline && !self.stop.load(Ordering::Relaxed) {
+            if *self.asleep.lock().unwrap_or_else(|e| e.into_inner()) {
+                return;
+            }
+            // Before it's asked, so before anyone could ask it.
+            let standing = self.helpers_standing();
+            match asked(&self.sleep) {
+                Asked::Starting => {
+                    self.learn(standing);
+                    listened = true;
+                    if !std::mem::replace(&mut opening, true) {
+                        deadline = Instant::now() + OPENING;
+                    }
+                }
+                Asked::Nobody if !listened => self.learn(standing),
+                Asked::Answers => return,
+                // It listens, and may have opened, and worked: only its
+                // saying that it hasn't tells.
+                Asked::Silent | Asked::Nobody => listened = true,
+            }
+            std::thread::sleep(LEARN);
+        }
+    }
+
     /// Looks each second whether the agent's been idle long enough, and
     /// puts it to sleep, until the door closes.
     #[expect(clippy::disallowed_methods, reason = "the idle watch's own period")]
     pub(super) fn watch(self: Arc<Self>) {
         let after = Duration::from_millis(self.sleep.after_ms);
+        let mut untold = false;
         let mut was_busy = false;
+        let mut turning = false;
         let mut held = None;
+        let mut asked = Instant::now();
         while !self.stop.load(Ordering::Relaxed) {
             std::thread::sleep(LOOK);
+            // Until Link's folders can be told, it stays as it is.
+            if let Some(why) = crate::settings::untold() {
+                if !std::mem::replace(&mut untold, true) {
+                    link_format::daemon::warn!("{}: left as it is: {why:#}", self.key);
+                }
+                continue;
+            }
+            untold = false;
             // Started without a message (its start, or a restart of its
             // service): awake, so it's stopped once idle. One handed its
             // port is never asleep but by its door.
@@ -239,33 +385,49 @@ impl State {
                 if *asleep && answers(&self.sleep) {
                     *asleep = false;
                     set_mark(&self.key, false);
-                    *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+                    self.touch();
+                    self.take_finished();
                 }
+            }
+            // Its access changed while it sleeps: started anew now, not at
+            // its next message, which would wait for it.
+            if *self.asleep.lock().unwrap_or_else(|e| e.into_inner())
+                && !crate::bridge::paused(&self.sleep.agent)
+            {
+                self.start_anew(anew::For::Itself);
             }
             // A turn ended with no connection: its caller may have gone (a
             // bridge stopped as it answered), so what it finished is asked
             // for now, not left to its next message.
-            let busy = busy(&self.sleep);
+            // Looked for once each look, over every conversation: never
+            // while it's asleep, when nothing of it runs.
+            let asleep = *self.asleep.lock().unwrap_or_else(|e| e.into_inner());
+            // Its port's connections are asked of the system, and its turns
+            // of its harness, which cost more, so a few times in
+            // `idle_after`; a turn once seen, each look, until it ends.
+            let ask = asked.elapsed() >= after / PORT_LOOKS;
+            if ask {
+                asked = Instant::now();
+            }
+            if asleep {
+                turning = false;
+            } else if ask || turning {
+                turning = turns(&self.sleep) != Some(0);
+            }
+            let busy = !asleep && (turning || busy(&self.sleep));
             if was_busy && !busy {
-                let carrying = self.carrying.clone();
-                std::thread::spawn(move || {
-                    if let Err(err) = carrying.recover_now() {
-                        link_format::daemon::warn!(
-                            "asking what was finished that nobody took: {err:#}"
-                        );
-                    }
-                });
+                self.take_finished();
             }
             was_busy = busy;
             // Said when it changes, so an agent that never sleeps says why.
-            let holding = self.holding();
+            let holding = self.holding(asleep, busy, held, ask);
             if holding != held {
                 if let Some(why) = holding.filter(|why| *why != "asleep") {
                     link_format::daemon::info!("{}: not idle: {why}", self.key);
                 }
                 held = holding;
             }
-            if self.idle_for() >= after
+            if self.idle_for(holding) >= after
                 && let Err(err) = self.put_to_sleep()
             {
                 link_format::daemon::warn!("{}: not stopped for being idle: {err:#}", self.key);
@@ -273,12 +435,23 @@ impl State {
         }
     }
 
+    /// Asks for what it finished that nobody took, and sends each where
+    /// it goes, beside everything else.
+    fn take_finished(&self) {
+        let carrying = self.carrying.clone();
+        std::thread::spawn(move || {
+            if let Err(err) = carrying.recover_now() {
+                link_format::daemon::warn!("asking what was finished that nobody took: {err:#}");
+            }
+        });
+    }
+
     /// How long it's had nothing to do: no byte through the door, no
     /// answer coming through it, no turn running, no background command;
     /// zero while it has, or it's asleep. A connection its client keeps
-    /// open, idle, isn't something to do.
-    fn idle_for(&self) -> Duration {
-        if self.holding().is_some() {
+    /// open, idle, isn't something to do. `holding` is what it has to do.
+    fn idle_for(&self, holding: Option<&str>) -> Duration {
+        if holding.is_some() {
             *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
             return Duration::ZERO;
         }
@@ -288,18 +461,74 @@ impl State {
             .elapsed()
     }
 
-    /// What keeps it from being idle now, if anything, in words.
-    fn holding(&self) -> Option<&'static str> {
-        if *self.asleep.lock().unwrap_or_else(|e| e.into_inner()) {
+    /// Whether someone but its harness is connected to its port.
+    fn connected(&self) -> bool {
+        connected(self.sleep.port, || {
+            job_pid(&self.sleep.job).unwrap_or_else(|err| {
+                link_format::daemon::warn!("{}: {err:#}", self.key);
+                None
+            })
+        })
+    }
+
+    /// What keeps it from being idle now, if anything, in words, given
+    /// whether it's `asleep` or `busy`. Whether its port has a connection
+    /// is asked only when `ask` says so, and is taken for what `held` it at
+    /// the last look until then.
+    fn holding(
+        &self,
+        asleep: bool,
+        busy: bool,
+        held: Option<&'static str>,
+        ask: bool,
+    ) -> Option<&'static str> {
+        const CONNECTED: &str = "a connection to its port is open";
+        let connected = || match ask {
+            true => self.connected(),
+            false => held == Some(CONNECTED),
+        };
+        if asleep {
             Some("asleep")
-        } else if self.sleep.handoff && connected(self.sleep.port) {
-            Some("a connection to its port is open")
         } else if self.answering() {
             Some("an answer is still coming through its door")
-        } else if busy(&self.sleep) {
+        } else if busy {
             Some("a turn or a background command is running")
+        } else if self.sleep.handoff && connected() {
+            Some(CONNECTED)
         } else {
             None
+        }
+    }
+
+    /// What keeps it awake that's looked for once, as it's about to sleep,
+    /// since the look costs more than [`Self::holding`]'s each second: why
+    /// it stays awake, if it does. Whatever else must keep it awake and is
+    /// found by a look goes here.
+    fn last_look(&self) -> anyhow::Result<Option<String>> {
+        // A question holds a call of its own, which would end with it.
+        if self.asks()? {
+            return Ok(Some("a question waits for its owner".into()));
+        }
+        let job = job_pid(&self.sleep.job)?;
+        let helpers = self.helpers.lock().unwrap_or_else(|e| e.into_inner());
+        let command = commands::left(job, &helpers)?;
+        drop(helpers);
+        if let Some(command) = command {
+            return Ok(Some(format!("{command} is still running")));
+        }
+        Ok(match turns(&self.sleep) {
+            Some(0) => None,
+            Some(open) => Some(format!("its harness works on {open} messages")),
+            None => Some("its harness doesn't say whether it's working".into()),
+        })
+    }
+
+    /// Whether a question of its waits that holds a call.
+    fn asks(&self) -> anyhow::Result<bool> {
+        let approvals = link_files::layout::Hidden::Approvals.try_path()?;
+        match link_interactions::questions::Questions::if_any(&approvals, &self.key)? {
+            Some(questions) => questions.any_held(),
+            None => Ok(false),
         }
     }
 
@@ -307,14 +536,26 @@ impl State {
     fn put_to_sleep(&self) -> anyhow::Result<()> {
         let mut asleep = self.asleep.lock().unwrap_or_else(|e| e.into_inner());
         let after = Duration::from_millis(self.sleep.after_ms);
-        let quiet = self
-            .last
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .elapsed()
-            >= after;
-        let connected = self.sleep.handoff && connected(self.sleep.port);
-        if *asleep || !quiet || connected || busy(&self.sleep) {
+        let quiet = || {
+            let last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+            last.elapsed() >= after
+        };
+        if *asleep || !quiet() || busy(&self.sleep) {
+            return Ok(());
+        }
+        if self.sleep.handoff && self.connected() {
+            self.touch();
+            return Ok(());
+        }
+        // What's found is looked for again once it's been idle as long
+        // again.
+        if let Some(why) = self.last_look()? {
+            link_format::daemon::info!("{}: not idle: {why}", self.key);
+            self.touch();
+            return Ok(());
+        }
+        // Something came while it looked.
+        if !quiet() || busy(&self.sleep) {
             return Ok(());
         }
         // Its idle connections end: their clients connect anew, which
@@ -323,7 +564,12 @@ impl State {
         if answering(&open) {
             return Ok(());
         }
-        for (number, held) in std::mem::take(&mut *open) {
+        // One come since waits for the sleep to end, and wakes it: kept.
+        let (idle, come): (Vec<_>, Vec<_>) = std::mem::take(&mut *open)
+            .into_iter()
+            .partition(|(_, held)| held.inside.load(Ordering::SeqCst));
+        open.extend(come);
+        for (number, held) in idle {
             // Said, so a connection ended that shouldn't have been says
             // why it was.
             let exchange = held.exchange.lock().unwrap_or_else(|e| e.into_inner());
@@ -334,7 +580,10 @@ impl State {
                 exchange.framed()
             );
             drop(exchange);
-            let _ = held.client.shutdown(std::net::Shutdown::Both);
+            link_format::Reported::reported(
+                held.client.shutdown(std::net::Shutdown::Both),
+                "shut a stream down",
+            );
         }
         drop(open);
         // Marked first, so its owner's harness, if it serves it, keeps it
@@ -370,136 +619,4 @@ impl State {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// An agent whose answer, in chunks, pauses past `idle_after` is
-    /// never stopped before the answer is all through, nor its connection
-    /// cut; then, its client's connection open and idle, it's stopped.
-    #[test]
-    fn an_agent_answering_slowly_is_never_stopped_mid_answer() {
-        answering_slowly(
-            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n6\r\nI see \r\n",
-            b"4\r\nyou.\r\n0\r\n\r\n",
-        );
-    }
-
-    /// The same of an answer of a length.
-    #[test]
-    fn an_agent_answering_slowly_by_length_is_never_stopped_mid_answer() {
-        answering_slowly(
-            b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nI see ",
-            b"you.",
-        );
-    }
-
-    /// A harness whose answer is `first`, then, 2.5 s later (two looks
-    /// past a 300 ms `idle_after`), `rest`, its connection then kept open:
-    /// the answer comes whole, the agent stopped only once it has.
-    #[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
-    fn answering_slowly(first: &'static [u8], rest: &'static [u8]) {
-        let dir = link_test_kit::TempDir::short(&format!("idle-answering-{}", first.len()));
-        let net = dir.join("net");
-        std::fs::create_dir_all(&net).unwrap();
-        // Its proxy runs: it's awake.
-        let _proxy = std::os::unix::net::UnixListener::bind(net.join("out.sock")).unwrap();
-        let harness = std::os::unix::net::UnixListener::bind(net.join("in.sock")).unwrap();
-        // Its start in a terminal, which hears each `sleep` and `wake`.
-        let control = dir.join("control");
-        let listener = std::os::unix::net::UnixListener::bind(&control).unwrap();
-        let told = Arc::new(Mutex::new(Vec::<String>::new()));
-        let hearing = told.clone();
-        std::thread::spawn(move || {
-            for stream in listener.incoming().flatten() {
-                let mut line = String::new();
-                let _ = std::io::BufReader::new(&stream).read_line(&mut line);
-                hearing.lock().unwrap().push(line.trim().to_string());
-                let _ = (&stream).write_all(b"ok\n");
-            }
-        });
-        // The harness: a probe's HEAD answered at once; the ask's answer
-        // in two pieces, 2.5 s apart, its connection then kept open.
-        std::thread::spawn(move || {
-            for mut inside in harness.incoming().flatten() {
-                let mut port = [0u8; 2];
-                inside.read_exact(&mut port).unwrap();
-                let mut head = Vec::new();
-                let mut byte = [0u8; 1];
-                while !head.ends_with(b"\r\n\r\n") && inside.read(&mut byte).unwrap_or(0) == 1 {
-                    head.push(byte[0]);
-                }
-                if head.starts_with(b"HEAD") {
-                    let _ = inside.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
-                    continue;
-                }
-                inside.write_all(first).unwrap();
-                std::thread::sleep(Duration::from_millis(2500));
-                inside.write_all(rest).unwrap();
-                std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_secs(30));
-                    drop(inside);
-                });
-            }
-        });
-        // Bound here and handed over, never let go in between: a port
-        // found free and dropped is another test's to take meanwhile, its
-        // client then talking to whatever listens there.
-        let bound = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port = bound.local_addr().unwrap().port();
-        let key = format!("idle-answering-{}-{}", std::process::id(), first.len());
-        let sleep = Sleep {
-            port,
-            net,
-            after_ms: 300,
-            run: dir.join("run"),
-            conversations: dir.join("chats"),
-            job: Job::Terminal(control),
-            handoff: false,
-            shared: None,
-        };
-        let door = Door::open_on(&key, sleep, Some(bound), Arc::new(Carrying::none()), None);
-        let started = Instant::now();
-        let mut client = loop {
-            match TcpStream::connect(("127.0.0.1", port)) {
-                Ok(client) => break client,
-                Err(_) if started.elapsed() < Duration::from_secs(10) => {
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-                Err(err) => panic!("the door didn't listen: {err}"),
-            }
-        };
-        client
-            .write_all(b"POST /v1/chat/completions HTTP/1.1\r\nContent-Length: 2\r\n\r\nhi")
-            .unwrap();
-        let whole = [first, rest].concat();
-        let mut answer = Vec::new();
-        let mut buffer = [0u8; 1024];
-        while answer.len() < whole.len() {
-            match client.read(&mut buffer) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => answer.extend_from_slice(&buffer[..n]),
-            }
-        }
-        assert_eq!(
-            String::from_utf8_lossy(&answer),
-            String::from_utf8_lossy(&whole),
-            "cut; its start told {:?}",
-            told.lock().unwrap()
-        );
-        assert!(
-            told.lock().unwrap().is_empty(),
-            "stopped mid-answer: {told:?}"
-        );
-        // All through, its connection idle: stopped, the connection ended.
-        let _ = client.set_read_timeout(Some(Duration::from_secs(5)));
-        assert_eq!(client.read(&mut buffer).ok(), Some(0));
-        // Its connections end first, then its job is told.
-        let ended = Instant::now();
-        while told.lock().unwrap().is_empty() && ended.elapsed() < Duration::from_secs(5) {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert_eq!(*told.lock().unwrap(), ["sleep"]);
-        door.close();
-        let _ = std::fs::remove_file(mark_of(&key));
-    }
-}
+mod tests;

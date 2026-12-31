@@ -27,9 +27,9 @@ tunnel's password holds a capability, not a principal.
 
 ## Its id
 
-After the kind, an id of 1 to `ID_MAX`, 128, bytes: ASCII letters,
-digits and `ID_PUNCTUATION`, `._:/-`. It's opaque: a `:` or `/` in it
-is its own, and `Principal::id` gives it back whole.
+After the kind, an id Link minted: twelve lowercase letters and
+digits. Anything else is refused, and `Principal::id` gives the id back
+whole.
 
 ## On the generic
 

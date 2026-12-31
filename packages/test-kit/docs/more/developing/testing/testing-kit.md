@@ -129,7 +129,8 @@ socket adds a hash and a suffix.
 holds sockets, such as an agent's home, since a sandbox refuses `/tmp`.
 It uses a short `LNK_TEST_STATE_DIR` when set, else this user's cache
 folder when a short path fits there, else `/tmp`, which
-`gate::out_of_tmp` then reports. With `LNK_TEST_STATE_DIR`, compact
+`gate::out_of_tmp` then reports. A name over 8 bytes, too long for
+GitHub's runner account, fails the test on every machine. With `LNK_TEST_STATE_DIR`, compact
 process numbers and counters keep suite folders distinct.
 `TempDir::set_mode(mode)` changes a folder's mode for a test of an
 unsafe ancestor.
@@ -142,6 +143,12 @@ ten thousand turns. On Linux it's in `/dev/shm`, a file system held in
 memory (`tmpfs`), where a sync returns at once: such a test takes
 seconds there rather than a minute on a disk. Elsewhere, and with
 `LNK_TEST_STATE_DIR` set, it's the folder `TempDir::new` makes.
+
+### Edits That Hide
+
+`rewrite_unseen(path, text)` writes a file in place and puts its times
+back, for a test that a reader keeping what it read sees the change. Give
+it a text as long as the old one, so the size doesn't tell.
 
 ### Programs
 
@@ -189,6 +196,11 @@ handshake, `interrupt` sends SIGINT, `terminate` SIGTERM, and
 `ChildGroup::spawn_session` starts a fixture in a session of its own,
 without the runner's terminal.
 
+#### A Shell's Own Session
+
+A `/bin/sh` fixture starts one with `process::APART` before the command:
+`setsid`, or on a Mac, which has none, its Python's.
+
 #### Descendants and Reruns
 
 On Linux, `left_under(folder)` lists every running process that names a
@@ -217,15 +229,27 @@ a secret, `LNK_TEST_ONE`, or the user's `USER`, `LOGNAME` or `XDG_*`: a
 program that needs its user asks the system. Variables the test sets
 afterwards are added to these.
 
-#### The Keychain and Users
+#### The Keychain
 
 On a Mac, Link keeps secrets in the login Keychain through Apple's
 `security` tool, and `LNK_SECURITY` names a program to run in its place.
 `env::clean` points it at `keychain::stand_in(dir)`, which keeps each
-item as a file, so no test writes your Keychain. `keychain::refusing(dir)`
-fails every command, as a locked Keychain does. `users::root()`, `me()`
-and `my_group()` replace `geteuid() == 0`, `id -un` and `id -gn`, and
-`users::command_as` runs a program as another user.
+item as a file, so no test writes your Keychain. A command given another
+environment gets `keychain::isolated(home)`. `keychain::refusing(dir)`
+fails every command, as a locked Keychain does.
+
+#### A Fixture's Secret
+
+A fixture that writes a secret as Link keeps it gives it to
+`keychain::keep(home, account, secret)` and reads it with
+`keychain::kept`: on a Mac Link refuses one in a file. Both answer that
+there's no Keychain elsewhere.
+
+#### Users
+
+`users::root()`, `me()` and `my_group()` replace `geteuid() == 0`, `id -un` and `id -gn`, and
+`users::command_as` runs a program as another user. `users::as_ordinary`
+runs a closure as one on a Linux thread, for what a folder's mode refuses.
 
 #### Command Recording
 
@@ -299,8 +323,9 @@ never hides a race.
 
 A gate answers whether a test can run on this machine, and the test
 returns where it can't. A gate is the only way a test skips. Where the
-capability is missing it prints the test, what it lacks and why, which
-`--show-output` shows.
+capability is missing it prints the test, what it lacks and why. A
+system program's runner lists each skip above its result. In any other
+program `--show-output` shows them.
 
 ```text
 proxy::the_listening_proxy_refuses_this_machine: skipping, as it lacks bubblewrap: bwrap: No such file or directory
@@ -309,7 +334,8 @@ proxy::the_listening_proxy_refuses_this_machine: skipping, as it lacks bubblewra
 ### One Gate a Capability
 
 Each capability has one gate: `bubblewrap`, `landlock`,
-`sandbox_with_landlock`, `sshd`, `root`, `out_of_tmp`, `program(name,
+`sandbox_with_landlock`, `sshd`, `root`, `out_of_tmp`, `two_disks(a, b)`
+for folders on two file systems, `program(name,
 args)` for a host program, `installed(name)` for one with no command
 that answers, and `sandbox` for the workspace's built `lnk-sandbox`. A
 suite's own capability goes through `gate::lacks(what, why, variable)`.
@@ -322,7 +348,8 @@ A skip is the machine's, never the code's. A test never skips because
 it is slow, flaky or broken. A workspace program that wasn't built is a
 failure, since `cargo build --workspace --bins` comes first, and so is
 a request the network refuses, since a test answers every name it
-reaches through `LNK_TEST_RESOLVE`.
+reaches through `LNK_TEST_RESOLVE`. Each outside account a test
+reaches is behind a gate its workspace declares for itself.
 
 ### Variables That Require a Capability
 
@@ -338,16 +365,30 @@ leaves them unset, and the tests that need them skip, saying why.
   `python3`, `git`, `ssh`, `Xvfb`, `rust-analyzer` and a Chromium.
 - **`LNK_REQUIRE_GENERATED`:** sources a step outside Cargo generates,
   such as a JavaScript workspace's modules.
+- **`LNK_REQUIRE_ROOT`:** root, for the tests of what only root may do,
+  such as running a program as another user.
 - **`LNK_REQUIRE_SANDBOX_NEW`:** a sandbox's full start from its static
   init: bubblewrap with its own network, the init built for musl and a
   user that isn't root.
 - **`LNK_REQUIRE_CGROUP`:** a cgroup v2 delegated to the test's user,
   its memory, cpu and pids controllers given to its children.
 
+### A Workspace's Own Gates
+
+What only one workspace's tests reach, such as an outside account, is a
+gate that workspace declares in a TOML file of its own, each gate a
+name, its `LNK_REQUIRE_*` variable and what that variable requires.
+`gate::Declared::parse` reads the file and refuses a variable that
+isn't an `LNK_REQUIRE_*` one, is declared twice, or is one of the kit's
+own (`gate::OWN`). A suite asks for its variable by the gate's name
+(`Declared::variable`) and skips through `gate::lacks` with it, so no
+test source names an `LNK_REQUIRE_*` variable but the kit's.
+
 ### Root and Other Systems
 
-Nothing requires root or another OS. A root-only test skips for an
-ordinary user, and code only root runs is run as root before it merges.
+Nothing requires another OS. A root-only test skips for an ordinary
+user, and code only root runs is run as root, with `LNK_REQUIRE_ROOT`
+set, before it merges.
 A Linux-only test skips on macOS through its gate.
 ## More Helpers
 
@@ -360,6 +401,14 @@ or report for a test program with its own `main`.
 outside their form, a bare one or `<kind>:<id>` under a field that
 names no axis, and names where each is. `ids::assert_named_output`
 does the same for one JSON value per line.
+
+### Memory a Test Holds
+
+`allocated::most_held` returns the most bytes the test's own thread held
+while a closure ran, so a test can prove that work streams. The test
+program names `allocated::Counted` its `#[global_allocator]`, and
+`most_held` panics without it.
+
 ### Injected Failures
 
 `fault::FileFault` removes or truncates one file below a test's
@@ -367,6 +416,14 @@ does the same for one JSON value per line.
 recovery. `fault::Once` injects one error around an operation, before
 it runs or after it succeeds, as a lost reply. A test calls
 `assert_injected`, then checks the product's state and retries.
+
+### Names That Swap
+
+`fault::Swapping` keeps exchanging two names, such as a folder and a
+link to another, until it's dropped. It tests that code never follows a
+link put in a file's or a folder's place as it runs: the test calls the
+code many times meanwhile, then checks what the link names is untouched.
+
 ### Custom Test Programs
 
 A test that needs `harness = false` uses `libtest::Selection` for

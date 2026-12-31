@@ -17,7 +17,7 @@ pub struct AgentKey {
     pub id: String,
 }
 
-/// One conversation of one agent: a thread, such as `link:main`.
+/// One conversation of one agent: a thread, such as `chat:k7m2p9q4r8s3`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Conversation {

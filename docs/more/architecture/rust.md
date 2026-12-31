@@ -1,9 +1,7 @@
 # Built in Rust
 
-**Every program in Local Link is written in Rust:** `lnk` and its
-modules, Link Harness, Link's tools and the harness adapters.
-Each comes as a native executable for macOS or Linux, without requiring
-a separate language runtime.
+**Every program in Local Link is a native executable for macOS or Linux.** The programs are `lnk` and its modules, Link Harness, Link's tools and the harness adapters.
+None requires a separate language runtime.
 
 ## Native Executables
 

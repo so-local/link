@@ -357,6 +357,11 @@ fn a_box_prints_the_spec_it_was_made_from() {
     // Showing the box leads to the spec it was made from: a Next its
     // declarations name, or a debug build refuses it.
     world.lnk_box(&["box", "show", "web-1"]);
+    // As JSON its account is a name, which a bug report stands in for.
+    let shown = world.lnk_box(&["box", "show", "web-1", "--json"]);
+    let shown: serde_json::Value = serde_json::from_slice(&shown.stdout).unwrap();
+    let fields = shown["blocks"][0]["fields"].to_string();
+    assert!(fields.contains(r#"{"account":"awsacct"}"#), "{fields}");
     let json = world.lnk_box(&["box", "spec", "show", "web-1", "--json"]);
     let json: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
     assert_eq!(json["machine"]["aws"]["size"], "m-8");

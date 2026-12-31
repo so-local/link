@@ -280,7 +280,7 @@ update changes them together and addresses the new compiler's diagnostics.
 
 ### What does CI cost, and why is it shaped this way?
 
-The public checks run on pull requests into `main` and pushes to `main`.
+The public checks run on pull requests into `staging` or `main` and pushes to `main`.
 Website checks run for their configured paths, and signed releases call
 the reusable checks before building their bundle. Contributors also run
 the documented checks locally so failures can be fixed before review.
@@ -422,7 +422,7 @@ leads to everything.
 
 A person types the common form most, so what a verb acts on is its
 positional and a flag is the strict form of the same argument:
-[`lnk box create aws`](../../../modules/compute/box/docs/services/boxes/guide.md#create-a-box)
+[`lnk box create aws`](../../../modules/compute/box/docs/services/boxes/README.md#create-a-box)
 is `lnk box create --cloud aws`. The harness is set as the model is,
 [`lnk agent harness set hermes`](../../../modules/agents/agent/docs/agents/harnesses/use/README.md#switch-in-one-command) beside [`lnk agent model set`](../../../modules/agents/agent/docs/agents/models/agent/README.md#switch-in-one-command), so one
 pattern teaches both. Only a handful of such short forms exist, and a

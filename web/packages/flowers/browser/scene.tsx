@@ -1,10 +1,13 @@
 "use client";
 
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
-import { createField, createSingle, groundPath, headRadius, pose, resolveFlower, resolveScene, svgNumber as n, type FlowerOptions, type SceneSettings } from "@link-flowers/shared";
+import { backgroundDefaults, createField, createSingle, fieldPanOffset, groundPath, headRadius, pose, resolveBackground, resolveFlower, resolveScene, svgNumber as n, validateObserver, validateSkyTime, visibleBackground, type BackgroundSettings, type FlowerOptions, type ObserverLocation, type SceneSettings } from "@link-flowers/shared";
 import { motionConstants as constants } from "@link-flowers/shared/settings";
 import { animateScene } from "./controller";
 import { SceneArt } from "./art";
+import { BackgroundStyle } from "./background-style";
+import { Stars } from "./stars";
+import { useDarkAppearance } from "./color-scheme";
 
 export interface FlowerProps {
   flower?: FlowerOptions;
@@ -15,11 +18,18 @@ export interface FlowerProps {
   className?: string;
   style?: CSSProperties;
   title?: string;
+  onMotionChange?: (running: boolean) => void;
 }
 export interface SingleFlowerProps extends FlowerProps { framing?: "head" | "full" }
-export interface BackgroundProps extends FlowerProps { fixed?: boolean }
+export interface BackgroundProps extends FlowerProps, Partial<BackgroundSettings> { fixed?: boolean; pauseBelowTop?: boolean; observer?: ObserverLocation; time?: number }
 
-export function FlowerScene({ flower: flowerOptions, settings: sceneOptions, paused = false, interactive = true, pointerTarget, className, style, title, single = false, framing = "full", fixed = false }: SingleFlowerProps & { single?: boolean; fixed?: boolean }) {
+export function FlowerScene({ flower: flowerOptions, settings: sceneOptions, paused = false, pauseBelowTop = true, interactive = true, pointerTarget, className, style, title, single = false, framing = "full", fixed = false, colorScheme = backgroundDefaults.colorScheme, panUp = backgroundDefaults.panUp, showClouds = backgroundDefaults.showClouds, showFlowers = backgroundDefaults.showFlowers, showStars = backgroundDefaults.showStars, observer, time, onMotionChange }: SingleFlowerProps & BackgroundProps & { single?: boolean }) {
+  const background = resolveBackground({ colorScheme, panUp, showClouds, showFlowers, showStars });
+  const dark = useDarkAppearance(colorScheme);
+  const layers = visibleBackground(background, dark && !!observer);
+  if (observer) validateObserver(observer);
+  if (time !== undefined) validateSkyTime(time);
+  const [running, setRunning] = useState(false);
   const flowerKey = JSON.stringify(flowerOptions ?? {}), sceneKey = JSON.stringify(sceneOptions ?? {});
   const flower = useMemo(() => resolveFlower(JSON.parse(flowerKey) as FlowerOptions), [flowerKey]);
   const settings = useMemo(() => resolveScene(JSON.parse(sceneKey) as Partial<SceneSettings>), [sceneKey]);
@@ -27,8 +37,11 @@ export function FlowerScene({ flower: flowerOptions, settings: sceneOptions, pau
   const svg = useRef<SVGSVGElement>(null), clock = useRef({ time: 0 });
   const controller = useRef<ReturnType<typeof animateScene> | null>(null);
   const pausedRef = useRef(paused);
+  const pauseBelowTopRef = useRef(pauseBelowTop);
   const [size, setSize] = useState({ width: constants.initialWidth as number, height: constants.initialHeight as number });
   const plants = useMemo(() => single ? createSingle(flower, settings) : createField(size.width, size.height, settings), [single, flower, settings, size]);
+  // React's initial artwork stays immutable when the controller bends flowers.
+  const animatedPlants = useMemo(() => plants.map(plant => ({ ...plant })), [plants]);
   const ground = useMemo(() => groundPath(plants, size.width, size.height, settings), [plants, size, settings]);
   const radius = headRadius(flower), headOnly = single && (framing === "head" || !flower.stem.enabled);
   const singleViewBox = useMemo(() => {
@@ -48,8 +61,8 @@ export function FlowerScene({ flower: flowerOptions, settings: sceneOptions, pau
 
   // The server can't know the window, so a field's first drawing is at the
   // initial size, hidden. Before the browser paints after hydrating, the
-  // field takes its real size, then fades in once, so no flower is ever
-  // seen stretched or jumping to its place.
+  // scene takes its real size without transitions, then becomes visible
+  // at the saved camera position without an entrance animation.
   const [shown, setShown] = useState(single);
   useLayoutEffect(() => {
     if (single) return;
@@ -75,17 +88,26 @@ export function FlowerScene({ flower: flowerOptions, settings: sceneOptions, pau
   useEffect(() => {
     if (headOnly) return;
     const element = svg.current!;
-    controller.current = animateScene(element, plants, settings, clock.current, interactive && !headOnly, pointerTarget?.current ?? (fixed ? document.documentElement : element), pausedRef.current, fixed);
+    controller.current = animateScene(element, animatedPlants, settings, clock.current, interactive && !headOnly, pointerTarget?.current ?? (fixed ? document.documentElement : element), pausedRef.current, {
+      pauseBelowTop: fixed && pauseBelowTopRef.current, flowers: single || layers.flowers, clouds: !single && layers.clouds,
+      hasMotion: single || layers.flowers || layers.clouds || (layers.stars && time === undefined),
+      onMotionChange: value => { setRunning(value); onMotionChange?.(value); },
+    });
     return () => { controller.current?.dispose(); controller.current = null; };
-  }, [plants, settings, interactive, pointerTarget, fixed, headOnly]);
+  }, [animatedPlants, settings, interactive, pointerTarget, fixed, headOnly, single, layers.flowers, layers.clouds, layers.stars, observer, time, onMotionChange]);
 
   useEffect(() => { pausedRef.current = paused; controller.current?.setPaused(paused); }, [paused]);
+  useEffect(() => { pauseBelowTopRef.current = pauseBelowTop; controller.current?.setPauseBelowTop(fixed && pauseBelowTop); }, [pauseBelowTop, fixed]);
 
-  return <svg ref={svg} xmlns="http://www.w3.org/2000/svg" data-flower-scene={single ? "single" : "field"} className={className}
+  return <svg ref={svg} id={id} xmlns="http://www.w3.org/2000/svg" data-flower-scene={single ? "single" : "field"} data-color-scheme={single ? undefined : background.colorScheme} data-paused={paused} data-initializing={!shown} className={className}
     viewBox={single ? singleViewBox : `0 0 ${size.width} ${size.height}`} preserveAspectRatio={single ? "xMidYMid meet" : "none"} role={title ? "img" : undefined} aria-labelledby={title ? `${id}-title` : undefined} aria-hidden={title ? undefined : true}
-    style={{ display: "block", width: "100%", height: "100%", overflow: "hidden", ...(fixed ? { position: "fixed", top: 0, left: 0, height: "100lvh", zIndex: -10, pointerEvents: "none" } : {}), ...style }}>
+    style={{ display: "block", width: "100%", height: "100%", overflow: "hidden", visibility: shown ? "visible" : "hidden", ...(fixed ? { position: "fixed", top: 0, left: 0, height: "100lvh", zIndex: -10, pointerEvents: "none" } : {}), ...style }}>
     {title && <title id={`${id}-title`}>{title}</title>}
+    {!single && <BackgroundStyle id={id} />}
     <SceneArt id={id} flower={flower} settings={settings} plants={plants} ground={ground} width={size.width} height={size.height} single={single} headOnly={headOnly}
-      fieldStyle={single ? undefined : { opacity: shown ? 1 : 0, transition: `opacity ${constants.revealTime}ms ease-out` }} />
+      showClouds={showClouds} showFlowers={showFlowers}
+      stars={!single ? <Stars key="stars" observer={observer} time={time} width={size.width} height={size.height} running={running && layers.stars} visible={layers.stars} /> : undefined}
+      panOffset={single ? 0 : fieldPanOffset(plants, size.height, settings, background.panUp)}
+      panUp={single ? 0 : background.panUp} />
   </svg>;
 }

@@ -1,5 +1,13 @@
 use super::*;
 
+/// A server's state once it was given file `uri`.
+fn given(uri: &str) -> State {
+    let mut state = State::default();
+    let file = (1, "rust".to_string(), String::new());
+    state.opened.insert(uri.to_string(), file);
+    state
+}
+
 #[test]
 fn a_path_and_its_uri_round_trip() {
     for path in ["/a/b.rs", "/with space/ü.rs", "/odd%name#1?.rs"] {
@@ -66,20 +74,21 @@ fn what_a_server_sends_is_bounded() {
 /// that file's.
 #[test]
 fn a_file_is_one_file_however_its_uri_is_encoded() {
-    let mut state = State::default();
+    let ours = uri_of(Path::new("/w/a b.rs"));
+    let mut state = given(&ours);
     heard(
         &mut state,
         "textDocument/publishDiagnostics",
         json!({"uri": "file:///w/%61%20b.rs", "diagnostics": [{"message": "x"}]}),
     );
-    let ours = uri_of(Path::new("/w/a b.rs"));
     assert_eq!(state.diagnostics[&ours].len(), 1);
     assert_eq!(state.published[&ours], 1);
 }
 
 #[test]
 fn work_in_progress_and_diagnostics_are_followed() {
-    let mut state = State::default();
+    let uri = "file:///a.rs";
+    let mut state = given(uri);
     assert!(heard(
         &mut state,
         "$/progress",
@@ -92,7 +101,6 @@ fn work_in_progress_and_diagnostics_are_followed() {
         json!({"token": 1, "value": {"kind": "end"}}),
     );
     assert!(state.progress.is_empty());
-    let uri = "file:///a.rs";
     heard(
         &mut state,
         "textDocument/publishDiagnostics",
@@ -166,4 +174,37 @@ fn a_server_s_requests_are_answered_as_a_client_offering_its_settings() {
         json!(6),
     );
     assert_eq!(taken["result"], Value::Null);
+}
+
+/// A server can name any number of files it wasn't given: what's kept of
+/// them is bounded, and said not to be all, and a file it was given is kept
+/// whatever they hold.
+#[test]
+fn the_files_a_server_names_are_bounded() {
+    let mut state = State::default();
+    let long = "l".repeat(limits().message_max * 2);
+    let publish = |state: &mut State, uri: &str, count: usize| {
+        let one = json!({"message": long, "source": long, "code": long, "data": long});
+        let params = json!({"uri": uri, "diagnostics": vec![one; count]});
+        assert!(heard(state, "textDocument/publishDiagnostics", params));
+    };
+    let files = limits().diagnostics_kept / limits().diagnostics_max;
+    for n in 0..files {
+        publish(
+            &mut state,
+            &format!("file:///{n}.rs"),
+            limits().diagnostics_max,
+        );
+        assert!(!state.unkept);
+    }
+    publish(&mut state, "file:///past.rs", 1);
+    assert!(state.unkept && !state.diagnostics.contains_key("file:///past.rs"));
+    assert!(state.published.is_empty());
+    state
+        .opened
+        .insert("file:///given.rs".into(), (1, "rust".into(), String::new()));
+    publish(&mut state, "file:///given.rs", 1);
+    assert_eq!(state.published["file:///given.rs"], 1);
+    let kept = state.diagnostics["file:///given.rs"][0].to_string();
+    assert!(kept.len() < limits().message_max + 1000, "{}", kept.len());
 }

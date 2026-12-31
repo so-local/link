@@ -32,6 +32,25 @@ pub type Answer = (&'static str, Value);
 /// How a connection answers the events it answers at once.
 pub type Answering = Box<dyn Fn(&Value) -> Option<Answer> + Send>;
 
+/// The answer to a call was longer than a message may be, and wasn't
+/// kept.
+#[derive(Debug)]
+pub(crate) struct TooLong {
+    method: String,
+}
+
+impl std::fmt::Display for TooLong {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}: the page holds more than the browser can say at once",
+            self.method
+        )
+    }
+}
+
+impl std::error::Error for TooLong {}
+
 /// Which events a connection keeps unread, and how it answers those it
 /// answers at once.
 pub struct Keep {
@@ -40,8 +59,8 @@ pub struct Keep {
     /// The most bytes of one page's events kept unread: past it, its
     /// oldest go, and an event larger is dropped as it comes.
     pub bytes: usize,
-    /// The most bytes one message may hold: a larger one ends the
-    /// connection.
+    /// The most bytes one message may hold: a larger one is passed over,
+    /// and the call it answers fails as [`TooLong`].
     pub message: usize,
     /// The answer an event gets as it comes, if any. The event is kept
     /// too, with the answer's params beside it (`answered`).
@@ -61,7 +80,8 @@ struct Shared {
 
 #[derive(Default)]
 struct State {
-    waiting: HashMap<u64, Sender<Value>>,
+    /// Who waits for each call's answer: none when it was too long.
+    waiting: HashMap<u64, Sender<Option<Value>>>,
     /// Each event kept, its page ([`page_of`]), and its size as it came.
     events: VecDeque<Kept>,
     /// The bytes of the events kept, by page.
@@ -140,7 +160,13 @@ impl Cdp {
         let answer = rx.recv_timeout(timeout);
         self.shared.lock().waiting.remove(&id);
         let answer = match answer {
-            Ok(answer) => answer,
+            Ok(Some(answer)) => answer,
+            Ok(None) => {
+                return Err(TooLong {
+                    method: method.to_string(),
+                }
+                .into());
+            }
             Err(_) => match &self.shared.lock().ended {
                 Some(why) => bail!("the browser ended: {why}"),
                 None => bail!(
@@ -299,24 +325,40 @@ fn read(mut reader: impl BufRead, cdp: &Cdp, keep: &Keep) {
             Ok(_) => {}
         }
         if bytes.last() != Some(&0) {
-            break match bytes.len() > keep.message {
-                true => format!("it sent a message past {} bytes", keep.message),
-                false => "it closed its pipe".to_string(),
-            };
+            if bytes.len() <= keep.message {
+                break "it closed its pipe".to_string();
+            }
+            // Its rest is read and dropped, so what one page holds never
+            // ends the others'.
+            let id = answered(&bytes);
+            drop(bytes);
+            if let Err(err) = reader.skip_until(0) {
+                break format!("reading it: {err}");
+            }
+            match id {
+                Some(id) => hand(shared, id, None),
+                None => {
+                    link_format::aside_failed("keep an event", &"the browser sent one too long")
+                }
+            }
+            continue;
         }
         bytes.pop();
         let Ok(mut message) = serde_json::from_slice::<Value>(&bytes) else {
             continue;
         };
         if let Some(id) = message.get("id").and_then(Value::as_u64) {
-            if let Some(tx) = shared.lock().waiting.remove(&id) {
-                let _ = tx.send(message);
-            }
+            hand(shared, id, Some(message));
             continue;
         }
         if let Some((call, params)) = keep.through.as_ref().and_then(|through| through(&message)) {
             // Its answer is never read: a request gone meanwhile only fails.
-            let _ = cdp.send(call, params, message["sessionId"].as_str());
+            if cdp
+                .send(call, params, message["sessionId"].as_str())
+                .is_err()
+            {
+                link_format::aside_failed("send to a listener", &"nothing is listening");
+            }
             continue;
         }
         let method = message["method"].as_str().unwrap_or_default();
@@ -326,7 +368,9 @@ fn read(mut reader: impl BufRead, cdp: &Cdp, keep: &Keep) {
         if let Some((call, params)) = (keep.answer)(&message) {
             let session = message["sessionId"].as_str().map(str::to_string);
             // Its answer is never read: a page gone meanwhile only fails.
-            let _ = cdp.send(call, params.clone(), session.as_deref());
+            if cdp.send(call, params.clone(), session.as_deref()).is_err() {
+                link_format::aside_failed("send to a listener", &"nothing is listening");
+            }
             message["answered"] = params;
         }
         let mut state = shared.lock();
@@ -338,6 +382,23 @@ fn read(mut reader: impl BufRead, cdp: &Cdp, keep: &Keep) {
     // Each caller waiting hears now, not at its timeout.
     state.waiting.clear();
     shared.changed.notify_all();
+}
+
+/// Hands call `id` its answer, if it still waits.
+fn hand(shared: &Shared, id: u64, answer: Option<Value>) {
+    if let Some(tx) = shared.lock().waiting.remove(&id)
+        && tx.send(answer).is_err()
+    {
+        link_format::aside_failed("send to a listener", &"nothing is listening");
+    }
+}
+
+/// The call a message answers, read from its start, where the browser
+/// writes it: none for an event.
+fn answered(message: &[u8]) -> Option<u64> {
+    let digits = message.strip_prefix(b"{\"id\":")?;
+    let end = digits.iter().position(|b| !b.is_ascii_digit())?;
+    std::str::from_utf8(&digits[..end]).ok()?.parse().ok()
 }
 
 #[cfg(test)]
@@ -497,6 +558,34 @@ mod tests {
         let loaded = cdp.event(soon, |e| e["method"] == "Page.loadEventFired");
         assert!(loaded.is_some());
         assert!(cdp.event(Instant::now(), |_| true).is_none());
+    }
+
+    /// An answer longer than a message may be fails its own call, and the
+    /// next is answered.
+    #[test]
+    fn an_answer_too_long_fails_only_its_call() {
+        let (to_browser_r, to_browser_w) = std::io::pipe().unwrap();
+        let (from_browser_r, mut from_browser_w) = std::io::pipe().unwrap();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(to_browser_r);
+            for long in [true, false] {
+                let mut bytes = Vec::new();
+                reader.read_until(0, &mut bytes).unwrap();
+                bytes.pop();
+                let call: Value = serde_json::from_slice(&bytes).unwrap();
+                let said = "x".repeat(if long { 3 << 20 } else { 1 });
+                let answer = format!("{{\"id\":{},\"result\":\"{said}\"}}\0", call["id"]);
+                from_browser_w.write_all(answer.as_bytes()).unwrap();
+            }
+            // Held open until the browser would end.
+            let _ = reader.read_until(0, &mut Vec::new());
+        });
+        let cdp = Cdp::new(to_browser_w, from_browser_r, keep(1 << 20));
+        let second = Duration::from_secs(5);
+        let call = || cdp.call("Page.getNavigationHistory", json!({}), None, second);
+        let err = call().unwrap_err();
+        assert!(err.is::<TooLong>(), "{err:#}");
+        assert_eq!(call().unwrap(), "x");
     }
 
     #[test]

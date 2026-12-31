@@ -17,7 +17,6 @@ pub(crate) fn agents_on(name: &str) -> Option<Vec<serde_json::Value>> {
             "box", "run", name, "--", "agent", "list", "--json", "--here",
         ])
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
         .output()
         .ok()?;
     if link_core::modules::not_installed(&output.status) {
@@ -50,30 +49,43 @@ pub(crate) fn gone(note: &Note, agents: &[serde_json::Value]) -> bool {
             .is_some_and(crate::moving::journal::under_way)
 }
 
-/// `note` forgotten: the key made for its box to reach the agent's
-/// buckets revoked (`lnk storage revoke`), then the note ends. A key that
-/// won't go keeps the note, and is said, with what revokes it.
+/// `note` forgotten: any key made for its box to reach the agent's
+/// buckets revoked (`lnk storage revoke`), the copies of its own secrets
+/// noted on that box no longer noted (they went with the agent there, or
+/// with the box), then the note ends. A key that won't go keeps the note,
+/// and is said, with what revokes it; so does the storage module gone,
+/// which alone can say there's none, and a move of the agent that hasn't
+/// ended, which may have it answering where it was going.
 pub(crate) fn forget(note: &Note) -> Result<(), String> {
     if let Some(id) = &note.id
-        && link_core::find_module("storage").is_some()
+        && crate::moving::journal::under_way(id)
     {
-        let revoked = link_agent::owners::agent_flag(id).is_ok_and(|owner| {
-            link_core::lnk()
-                .args(["storage", "revoke"])
-                .args(owner)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success())
-        });
-        if !revoked {
-            return Err(format!(
-                "The key {} had to reach {}'s buckets may still work: lnk storage revoke --owner agent:{id} revokes it.",
-                note.to.name, note.name
-            ));
-        }
+        return Err(format!(
+            "A move of your agent {} from {} hasn't ended, so it may run where it was going: \
+             lnk agent move here --agent {} finds it.",
+            note.name, note.to.name, note.name
+        ));
     }
-    note.remove();
+    if let Some(id) = &note.id
+        && let Err(err) = crate::moving::buckets::revoke_now(id)
+    {
+        return Err(format!(
+            "The key {} had to reach {}'s buckets may still work ({err:#}): lnk storage revoke --owner agent:{id} revokes it.",
+            note.to.name, note.name
+        ));
+    }
+    if let Some(service) = &note.service
+        && let Err(err) = link_secret_contract::gone_from(service, &note.to)
+    {
+        return Err(format!(
+            "Your secrets still note copies of {}'s own on {}: {err:#}. lnk secret list names \
+             them, and lnk secret delete removes each.",
+            note.name, note.to.name
+        ));
+    }
+    for kept in note.clone().gone() {
+        link_format::aside(Said(link_format::Sentence::adopt(&kept)));
+    }
     Ok(())
 }
 
@@ -81,11 +93,8 @@ pub(crate) fn forget(note: &Note) -> Result<(), String> {
 /// no more, or as its cloud no longer having it. Unknown (no box module)
 /// is never taken as gone.
 fn box_gone(name: &str) -> bool {
-    crate::moving::machines::boxes(true).is_ok_and(|boxes| {
-        !boxes
-            .iter()
-            .any(|b| b.name == name && b.state != link_cloud_contract::GONE)
-    })
+    crate::moving::machines::boxes(true)
+        .is_ok_and(|boxes| !boxes.iter().any(|b| b.name == name && !b.is_gone()))
 }
 
 /// `lnk agent delete <name>` of agent `name`, which `note` puts on a box:
@@ -125,6 +134,16 @@ pub(crate) fn delete_on_box(
             "start the box if it's stopped",
         ));
     };
+    // A move of it from there that hasn't ended may have it answering
+    // elsewhere, the box gone or not. Let go before the box is asked, which
+    // holds it itself.
+    if let Some(id) = &note.id {
+        drop(crate::launching::holding::to_delete(
+            out,
+            (name, id),
+            Some(&note.to),
+        )?);
+    }
     if lost {
         forgotten(out, note)?;
         return Ok(Done::success(sentence!(

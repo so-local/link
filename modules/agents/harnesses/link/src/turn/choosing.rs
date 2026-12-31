@@ -21,7 +21,17 @@ impl Harness {
         agent: &Agent,
         thread: &Thread,
     ) -> anyhow::Result<(Config, super::Read)> {
-        let mut read = off_runtime(|| self.tail_read(agent, thread))?;
+        let read = off_runtime(|| self.tail_read(agent, thread))?;
+        self.conversing_with(agent, thread, read)
+    }
+
+    /// [`Self::conversing_read`], with what was read of `thread` given.
+    pub(super) fn conversing_with(
+        &self,
+        agent: &Agent,
+        thread: &Thread,
+        mut read: super::Read,
+    ) -> anyhow::Result<(Config, super::Read)> {
         if commands::needs_all(&read.events) {
             read = super::Read {
                 events: off_runtime(|| self.store.read(agent, thread))?,
@@ -44,14 +54,14 @@ impl Harness {
         from: Option<&str>,
     ) -> anyhow::Result<()> {
         let config = self.conversing(agent, thread)?;
-        let model = config.opinions().model_named(model);
+        let model = config.opinions().model_on(model, &config.model.provider)?;
         if config.model.named().as_deref() == Some(model.as_str()) {
             return Ok(());
         }
         // Held to its spec's `[model] allow`, as the proxy holds it.
         if let Some(allow) = config.opinions().model_for(&config.model.provider).allow {
             anyhow::ensure!(
-                allow.contains(&model),
+                link_model_contract::route::models::lists(&allow, &config.model.provider, &model),
                 "{model} isn't one of the models its spec allows"
             );
         }
@@ -126,12 +136,14 @@ impl Harness {
         let current = config.model.named().unwrap_or_default();
         let provider = config.model.provider.clone();
         if let Some(name) = asked.model.take() {
+            let name = match config.opinions().model_on(&name, &provider) {
+                Ok(name) => name,
+                Err(why) => return Ok(Done::refused(why.to_string())),
+            };
             let (current, offered) = match self.offered(&config).await? {
                 Ok(offered) => offered,
                 Err(told) => return Ok(Done::refused(format!("{told}, so it stays."))),
             };
-            let name =
-                commands::models::on_provider(&config.opinions().model_named(&name), &provider);
             let (to, told) = commands::model(&current, &name, &offered, asked.agent);
             let Some(to) = to else {
                 return Ok(match name == current && asked.fast.is_some() {
@@ -199,7 +211,7 @@ impl Harness {
         arguments: &str,
     ) -> anyhow::Result<Done> {
         let config = self.conversing(agent, thread)?;
-        let connection = thread.name().split(':').next().unwrap_or_default();
+        let connection = link_connection_contract::connection_of(thread.name()).unwrap_or_default();
         let now = config.verbose.unwrap_or_else(|| {
             config
                 .opinions()
@@ -236,7 +248,8 @@ impl Harness {
             }
         };
         if let Some(allow) = config.opinions().model_for(&config.model.provider).allow {
-            offered.retain(|m| allow.contains(m));
+            let provider = config.model.provider.as_str();
+            offered.retain(|m| link_model_contract::route::models::lists(&allow, provider, m));
         }
         Ok(Ok((current, offered)))
     }

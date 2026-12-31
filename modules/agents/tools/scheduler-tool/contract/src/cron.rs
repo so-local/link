@@ -22,12 +22,14 @@ pub struct Cron {
     /// ([`Cron::fires`]).
     fixed: bool,
     zone: Option<jiff::tz::TimeZone>,
+    /// `@every`'s interval in seconds, which the fields above can't keep.
+    every: Option<u64>,
 }
 
 /// The offset from UTC, in seconds, of the agent's zone (this process's,
 /// the runner zone) at `secs` since 1970.
 fn local_offset(secs: u64) -> i64 {
-    let time = secs as libc::time_t;
+    let time = secs as _;
     // SAFETY: localtime_r writes only into `tm`, which outlives the call.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     unsafe { libc::localtime_r(&time, &mut tm) };
@@ -80,7 +82,22 @@ fn local(secs: u64) -> (u32, u32, u32, u32, u32) {
 impl Cron {
     /// Reads `expr`: each field `*`, a number, a range `a-b`, a list of
     /// them with `,`, any with a step `/n`.
+    /// Or `@every` and an interval the fields can't keep evenly (`@every
+    /// 7m`, `2d`, `1w`): that long after the time before.
     pub fn parse(expr: &str) -> anyhow::Result<Self> {
+        if let Some(interval) = expr.trim().strip_prefix("@every") {
+            return Ok(Self {
+                minutes: Vec::new(),
+                hours: Vec::new(),
+                days: Vec::new(),
+                months: Vec::new(),
+                weekdays: Vec::new(),
+                either_day: false,
+                fixed: false,
+                zone: None,
+                every: Some(seconds(interval.trim())?),
+            });
+        }
         let fields: Vec<&str> = expr.split_whitespace().collect();
         ensure!(
             fields.len() == 5,
@@ -139,13 +156,22 @@ impl Cron {
             either_day: !fields[2].starts_with('*') && !fields[4].starts_with('*'),
             fixed: !fields[0].starts_with('*') && !fields[1].starts_with('*'),
             zone: None,
+            every: None,
         })
+    }
+
+    /// Its interval in seconds, when it's `@every`'s.
+    pub fn every(&self) -> Option<u64> {
+        self.every
     }
 
     /// The fewest minutes between two of its firings, read from its
     /// minute and hour fields as if it fired every day (the clocks'
     /// changes aside): at most a day.
     pub fn shortest_gap(&self) -> u32 {
+        if let Some(every) = self.every {
+            return u32::try_from(every / 60).unwrap_or(u32::MAX);
+        }
         let times: Vec<u32> = (0..24u32)
             .filter(|h| self.hours[*h as usize])
             .flat_map(|h| {
@@ -228,6 +254,9 @@ impl Cron {
     /// The first minute it fires after `secs`, within about four years;
     /// none if never (the 31st of February).
     pub fn next_after(&self, secs: u64) -> Option<u64> {
+        if let Some(every) = self.every {
+            return secs.checked_add(every);
+        }
         let mut at = (secs / 60).checked_add(1)?.checked_mul(60)?;
         jiff::Timestamp::from_second(i64::try_from(at).ok()?).ok()?;
         let until = at
@@ -258,6 +287,22 @@ impl Cron {
     }
 }
 
+/// `7m`, `5h`, `2d` or `3w` in seconds, four years at the most.
+fn seconds(interval: &str) -> anyhow::Result<u64> {
+    let unit = interval.chars().last();
+    let each = match unit {
+        Some('m') => 60,
+        Some('h') => 3600,
+        Some('d') => 86_400,
+        Some('w') => 7 * 86_400,
+        _ => bail!("@every takes minutes, hours, days or weeks: 7m, 5h, 2d, 1w"),
+    };
+    let n = u64::from(number(&interval[..interval.len() - 1])?);
+    n.checked_mul(each)
+        .filter(|seconds| (1..=4 * 366 * 86_400).contains(seconds))
+        .with_context(|| format!("{interval:?}: at least 1m and at most four years"))
+}
+
 fn number(text: &str) -> anyhow::Result<u32> {
     match text.parse() {
         Ok(n) => Ok(n),
@@ -268,6 +313,26 @@ fn number(text: &str) -> anyhow::Result<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An interval no five fields keep evenly is written `@every`.
+    #[test]
+    fn an_interval_fires_that_long_after() {
+        let seven = Cron::parse("@every 7m").unwrap();
+        assert_eq!(seven.next_after(600), Some(1020));
+        assert_eq!(seven.shortest_gap(), 7);
+        let days = Cron::in_zone("@every 2d", "Europe/Paris").unwrap();
+        assert_eq!(days.next_after(600), Some(173_400));
+        assert_eq!(Cron::parse("@every 1w").unwrap().every(), Some(604_800));
+        for none in [
+            "@every",
+            "@every 0m",
+            "@every 7s",
+            "@every m",
+            "@every 999999999w",
+        ] {
+            assert!(Cron::parse(none).is_err(), "{none}");
+        }
+    }
 
     #[test]
     fn crons_fire_when_they_say() {

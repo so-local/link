@@ -53,6 +53,7 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
         return Ok(Done::shown());
     }
     if let link_aws::flags::Command::AwsConnect(given) = parsed {
+        cloud::connecting(out, "aws")?;
         let account = connect::connect(out, given)?;
         cloud::reply(&account)?;
         return Ok(Done::shown());
@@ -106,6 +107,8 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
                 attachments: request.spec.as_ref().map(|_| true),
                 place: Some(aws.region.clone()),
                 size: Some("t3.small".into()),
+                cloud_account: Some(aws.account_number()?),
+                stops: Some(false),
                 ..Reply::default()
             }
         }
@@ -145,10 +148,12 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
             Reply::default()
         }
         "state" => {
-            let (state, stopped_by_cloud) = aws.state_and_why(id()?)?;
+            let state = aws.state_and_why(id()?)?;
             Reply {
-                state: Some(state),
-                stopped_by_cloud,
+                state: Some(state.name),
+                stopped_by_cloud: state.stopped_by_aws,
+                cloud_account: state.account,
+                stops: (!state.stops).then_some(false),
                 ..Reply::default()
             }
         }
@@ -157,7 +162,7 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
             ..Reply::default()
         },
         "remove" => {
-            aws.remove(id()?)?;
+            aws.remove(id()?, &request.tags)?;
             Reply::default()
         }
         "hostkeys" => Reply {
@@ -192,10 +197,15 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
             Reply::default()
         }
         "list" => {
-            let (boxes, denied) = aws.list(request.owner.as_deref(), request.places())?;
+            let (listed, account) = cli::both(
+                || aws.list(request.owner.as_deref(), request.places()),
+                || aws.account_number(),
+            );
+            let (boxes, denied) = listed?;
             Reply {
                 boxes: cloud::carried(boxes),
                 denied: cloud::carried(denied),
+                cloud_account: Some(account?),
                 ..Reply::default()
             }
         }
@@ -205,6 +215,7 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
         }
         "buckets" => Reply {
             buckets: cloud::carried(aws.buckets(&request.labels)?),
+            cloud_account: Some(aws.account_number()?),
             ..Reply::default()
         },
         "upload-once" => Reply {
@@ -235,8 +246,12 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
             ..Reply::default()
         },
         "revoke-key" => {
+            let account = aws.account_number()?;
             aws.revoke_key(bucket()?)?;
-            Reply::default()
+            Reply {
+                cloud_account: Some(account),
+                ..Reply::default()
+            }
         }
         "image-save" => {
             let name = request
@@ -249,7 +264,13 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
             }
         }
         "image-list" => Reply {
-            images: cloud::carried(aws.images(request.owner.as_deref(), request.places())?),
+            images: cloud::carried(match request.leftovers {
+                Some(true) => aws.leftovers(
+                    request.owner.as_deref().within("no owner in the request")?,
+                    request.places(),
+                ),
+                _ => aws.images(request.owner.as_deref(), request.places()),
+            }?),
             ..Reply::default()
         },
         "image-remove" => {

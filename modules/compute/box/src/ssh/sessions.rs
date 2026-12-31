@@ -128,9 +128,15 @@ fn user_jump(ip: &str) -> anyhow::Result<Option<String>> {
         .arg("--")
         .arg(format!("{USER}@{ip}"))
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
         .output()
         .within("running ssh -G")?;
+    if !output.status.success() {
+        anyhow::bail!(
+            "ssh -G failed ({}): {}",
+            output.status,
+            stderr_tail(&output.stderr)
+        );
+    }
     Ok(jump_of(&String::from_utf8_lossy(&output.stdout)))
 }
 
@@ -177,22 +183,31 @@ fn jump_proxy(ssh: &std::path::Path, jump: &str) -> anyhow::Result<String> {
     Ok(words.join(" "))
 }
 
+/// The last few KB of what ssh said on stderr.
+fn stderr_tail(stderr: &[u8]) -> String {
+    link_format::said_as_written(stderr)
+}
+
 /// Waits (up to `timeout`) until the box at `ip` takes SSH.
 #[expect(clippy::disallowed_methods, reason = "polls a box until it answers")]
 pub fn wait(ip: &str, timeout: Duration) -> anyhow::Result<()> {
     let start = Instant::now();
+    let mut last = String::new();
     while start.elapsed() < timeout {
-        let ok = command(ip, &["-o", "BatchMode=yes"])?
+        match command(ip, &["-o", "BatchMode=yes"])?
             .arg("true")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success());
-        if ok {
-            return Ok(());
+            .output()
+        {
+            Ok(output) if output.status.success() => return Ok(()),
+            Ok(output) => last = stderr_tail(&output.stderr),
+            Err(err) => last = err.to_string(),
         }
         std::thread::sleep(Duration::from_secs(5));
+    }
+    if !last.is_empty() {
+        link_format::aside_failed("reach the box over ssh", &last);
     }
     Err(said(
         Report::error(sentence!(
@@ -245,18 +260,14 @@ pub(super) fn shared(ip: &str) -> Shared {
     let Ok(_lock) = crate::state::lock(&dir.join(format!("{ip}.lock"))) else {
         return Shared::Off;
     };
-    let quiet = |mut command: Command| {
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
-    };
-    let Ok(check) = command(ip, &["-o", &path, "-O", "check"]) else {
+    let Ok(mut check) = command(ip, &["-o", &path, "-O", "check"]) else {
         return Shared::Off;
     };
-    if !quiet(check) {
+    if !check
+        .stdin(Stdio::null())
+        .output()
+        .is_ok_and(|said| said.status.success())
+    {
         // `-f`: back once it's in, with nothing of this one's open, so
         // whoever reads this command's output isn't kept waiting.
         let persist = format!("ControlPersist={PERSIST}");
@@ -277,8 +288,16 @@ pub(super) fn shared(ip: &str) -> Shared {
         ) else {
             return Shared::Off;
         };
-        if !quiet(open) {
-            return Shared::Failed;
+        match opened(ip, &path, open) {
+            Ok(true) => {}
+            Ok(false) => return Shared::Failed,
+            Err(why) => {
+                link_format::aside_failed(
+                    "share one SSH connection to the box",
+                    &format!("{why:#}"),
+                );
+                return Shared::Off;
+            }
         }
     }
     Shared::Open(vec![
@@ -287,6 +306,35 @@ pub(super) fn shared(ip: &str) -> Shared {
         "-o".into(),
         path,
     ])
+}
+
+/// Runs `open`, which opens the shared connection to `ip` whose socket is
+/// `path`: whether SSH got in. The connection is no command's own: an agent
+/// that opened it and stops would cut off another's. So what reaches the
+/// box for it is started apart, and the connection, which makes a session
+/// of its own once it's in, is kept apart too.
+fn opened(ip: &str, path: &str, mut open: Command) -> anyhow::Result<bool> {
+    open.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if !link_service::apart::spawn(&mut open)?.wait()?.success() {
+        return Ok(false);
+    }
+    let said = command(ip, &["-o", path, "-O", "check"])?
+        .stdin(Stdio::null())
+        .output()?;
+    let said = String::from_utf8_lossy(&said.stderr);
+    if let Some(pid) = master(&said) {
+        link_service::apart::made(pid)?;
+    }
+    Ok(true)
+}
+
+/// The process of a shared connection, as `ssh -O check` says it: `Master
+/// running (pid=123)`. None where it closed since.
+fn master(said: &str) -> Option<u32> {
+    let (_, pid) = said.split_once("(pid=")?;
+    pid.split_once(')')?.0.parse().ok()
 }
 
 /// Closes the shared connection to `ip`, if one is open: the box is new
@@ -302,11 +350,14 @@ pub fn close(ip: &str) {
         return;
     };
     if let Ok(mut exit) = command(ip, &["-o", &path, "-O", "exit"]) {
-        let _ = exit
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        match exit.stdin(Stdio::null()).stdout(Stdio::null()).output() {
+            Ok(output) if output.status.success() => {}
+            Ok(output) => link_format::aside_failed(
+                "close the shared SSH connection",
+                &stderr_tail(&output.stderr),
+            ),
+            Err(err) => link_format::aside_failed("close the shared SSH connection", &err),
+        }
     }
 }
 
@@ -384,9 +435,24 @@ pub fn script_output(ip: &str, script: &str) -> anyhow::Result<String> {
         .args(["sh", "-s"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .within("running ssh")?;
+    // Read as it comes, so a chatty ssh never blocks on a full pipe.
+    let errors = child.stderr.take().map(|mut stderr| {
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut kept = Vec::new();
+            let mut chunk = [0u8; 4096];
+            while let Ok(read) = stderr.read(&mut chunk) {
+                if read == 0 {
+                    break;
+                }
+                link_format::keep_said(&mut kept, &chunk[..read]);
+            }
+            kept
+        })
+    });
     child
         .stdin
         .take()
@@ -395,7 +461,16 @@ pub fn script_output(ip: &str, script: &str) -> anyhow::Result<String> {
     let read = capped(child.stdout.take().within("no output from ssh")?);
     let status = child.wait()?;
     let stdout = read.within("reading the script's output")?;
+    let said_by_ssh = match errors.map(|reader| reader.join()) {
+        Some(Ok(kept)) => stderr_tail(&kept),
+        Some(Err(_)) => "its error reader stopped early".to_string(),
+        None => String::new(),
+    };
+
     if !status.success() {
+        if !said_by_ssh.is_empty() {
+            link_format::aside_failed("run the script on the box", &said_by_ssh);
+        }
         return Err(said(
             Report::error(sentence!("Couldn't run the script on the box.")).next(
                 cmd!("lnk box list --refresh"),
@@ -454,25 +529,59 @@ fn shown(mut command: Command, input: Option<&[u8]>) -> anyhow::Result<ExitStatu
     if let Some(from) = child.stdout.take() {
         cleaned(from, passed(Stream::Out))?;
     }
-    if let Some(errors) = errors {
-        let _ = errors.join();
+    if let Some(errors) = errors
+        && errors.join().is_err()
+    {
+        link_format::aside_failed("wait for a thread in shown", &"it panicked");
     }
     child.wait().within("running ssh")
 }
 
-/// Each line of `from` written to `to` clean ([`link_format::clean`]).
+/// Each line of `from` written to `to` clean ([`link_format::clean`]), one
+/// longer than [`crate::constants::MOST_OF_A_LINE`] in parts of that.
 fn cleaned(from: impl std::io::Read, mut to: impl std::io::Write) -> std::io::Result<()> {
-    use std::io::BufRead;
-    for line in std::io::BufReader::new(from).split(b'\n') {
-        let line = line?;
-        writeln!(
-            to,
-            "{}",
-            link_format::clean(&String::from_utf8_lossy(&line))
-        )?;
+    use std::io::{BufRead, Read};
+    let most = crate::constants::MOST_OF_A_LINE;
+    let mut from = std::io::BufReader::new(from);
+    let mut held = Vec::new();
+    // Whether part of the line is shown already.
+    let mut begun = false;
+    loop {
+        let room = (most - held.len()) as u64;
+        let over = from.by_ref().take(room).read_until(b'\n', &mut held)? == 0;
+        let ends = held.last() == Some(&b'\n');
+        if over && held.is_empty() && !begun {
+            return Ok(());
+        }
+        let whole = match (ends, over) {
+            (true, _) => held.len() - 1,
+            (false, true) => held.len(),
+            // Its output ended: the next read says so.
+            (false, false) if held.len() < most => continue,
+            (false, false) => held.len() - cut_short(&held),
+        };
+        let part = link_format::clean(&String::from_utf8_lossy(&held[..whole]));
+        begun = !ends && !over;
+        match begun {
+            true => write!(to, "{part}")?,
+            false => writeln!(to, "{part}")?,
+        }
         to.flush()?;
+        if over {
+            return Ok(());
+        }
+        held.drain(..whole + usize::from(ends));
     }
-    Ok(())
+}
+
+/// How many bytes at the end of `text` start a character the rest of
+/// which hasn't come.
+fn cut_short(text: &[u8]) -> usize {
+    text.utf8_chunks()
+        .last()
+        .map(|chunk| chunk.invalid())
+        .filter(|end| std::str::from_utf8(end).is_err_and(|err| err.error_len().is_none()))
+        .map_or(0, <[u8]>::len)
 }
 
 /// Runs `script` on the box with `sh`, in this terminal.
@@ -543,8 +652,18 @@ pub fn run_lnk(ip: &str, staged: bool, args: &[String]) -> anyhow::Result<ExitSt
         .as_deref()
         .map(|dir| format!("{}=\"$HOME/{dir}\" ", link_format::HAND_UP))
         .unwrap_or_default();
+    // What an agent's tool runs there is still its, which only tightens.
+    let by_tool = std::env::var_os(link_core::CALLER_ID)
+        .map(|id| {
+            format!(
+                "{}={} ",
+                link_core::CALLER_ID,
+                crate::setup::quote(&id.to_string_lossy())
+            )
+        })
+        .unwrap_or_default();
     let mut remote = vec![format!(
-        "{network}{follows}{handing}\"$HOME/.lnk/exec/bin/lnk\""
+        "{network}{follows}{handing}{by_tool}\"$HOME/.lnk/exec/bin/lnk\""
     )];
     remote.extend(args.iter().map(|a| crate::setup::quote(a)));
     let mut options: Vec<String> = match shared(ip) {
@@ -605,13 +724,20 @@ fn hand_up(ip: &str, dir: &str) {
 /// `ssh -R`: the box gets a SOCKS proxy on its loopback, `port`, whose
 /// connections leave from this machine: the one on this machine's
 /// loopback at `to` (never ssh's own, which reaches anything here). Runs
-/// until the connection drops; fails at once if the port is taken there.
-pub fn forward(ip: &str, port: u16, to: u16) -> anyhow::Result<ExitStatus> {
+/// until the connection drops or `until`, a script the box runs over it,
+/// ends; fails at once if the port is taken there. What the script said,
+/// but its empty lines.
+pub fn forward(
+    ip: &str,
+    port: u16,
+    to: u16,
+    until: &str,
+) -> anyhow::Result<(ExitStatus, Vec<String>)> {
     let remote = format!("127.0.0.1:{port}:127.0.0.1:{to}");
-    connection(
+    let mut running = connection(
         ip,
         &[
-            "-N",
+            "-T",
             "-o",
             "BatchMode=yes",
             "-o",
@@ -623,9 +749,43 @@ pub fn forward(ip: &str, port: u16, to: u16) -> anyhow::Result<ExitStatus> {
         ],
         true,
     )?
-    .stdin(std::process::Stdio::null())
-    .status()
-    .within("running ssh")
+    .arg(until)
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .spawn()
+    .within("running ssh")?;
+    let mut said = running.stdout.take().within("no output from ssh")?;
+    // Read as it comes, for as long as it runs: only its last lines, the
+    // empty ones dropped, are kept.
+    let mut kept = Vec::new();
+    let mut some = [0; 4096];
+    let read = loop {
+        match std::io::Read::read(&mut said, &mut some) {
+            Ok(0) => break Ok(()),
+            Ok(n) if (kept.len() + n) as u64 > crate::constants::MOST_OUTPUT => {
+                break Err(anyhow::anyhow!("the box said too much"));
+            }
+            Ok(n) => {
+                kept.extend_from_slice(&some[..n]);
+                if kept.iter().all(|byte| *byte == b'\n') {
+                    kept.clear();
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(err) => break Err(err.into()),
+        }
+    };
+    if read.is_err() {
+        running.kill().within("ending ssh")?;
+    }
+    let status = running.wait().within("running ssh")?;
+    read.within("reading what the box said")?;
+    let lines = String::from_utf8_lossy(&kept)
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect();
+    Ok((status, lines))
 }
 
 /// [`forward`] to a Unix socket on the box, `socket` in its runtime
@@ -732,5 +892,38 @@ mod tests {
         let mut shown = Vec::new();
         cleaned(&b"ok\x1b]0;owned\x07\r\nnext\x1b[2J\n"[..], &mut shown).unwrap();
         assert_eq!(String::from_utf8(shown).unwrap(), "ok]0;owned\nnext[2J\n");
+    }
+
+    /// A line that never ends is shown as it comes, only a part of it
+    /// ever held, and a character on two parts' edge stays whole.
+    #[test]
+    fn a_boxs_endless_line_is_never_held_whole() {
+        use std::cell::Cell;
+        struct Said<'a>(&'a [u8], &'a Cell<usize>);
+        impl std::io::Read for Said<'_> {
+            fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+                let read = self.0.read(into)?;
+                self.1.set(self.1.get() + read);
+                Ok(read)
+            }
+        }
+        /// What's shown, and the most that was read and not shown yet.
+        struct Screen<'a>(Vec<u8>, &'a Cell<usize>, usize);
+        impl std::io::Write for Screen<'_> {
+            fn write(&mut self, some: &[u8]) -> std::io::Result<usize> {
+                self.2 = self.2.max(self.1.get() - self.0.len());
+                self.0.extend_from_slice(some);
+                Ok(some.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let line = format!("x{}", "\u{e9}".repeat(1024 * 1024));
+        let read = Cell::new(0);
+        let mut screen = Screen(Vec::new(), &read, 0);
+        cleaned(Said(line.as_bytes(), &read), &mut screen).unwrap();
+        assert!(screen.2 <= 256 * 1024, "{} bytes held", screen.2);
+        assert!(screen.0 == format!("{line}\n").into_bytes());
     }
 }

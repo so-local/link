@@ -5,7 +5,7 @@ Every function the `memory-tool` module's program offers a model once an agent's
 
 ## Fills and Conditions
 
-A word in braces is a fill, which the program gives when it offers its functions: text in a description, or an argument's choices. This module's fills are `{most}` and `{tokens}`. A function with a condition is offered only while the program says it holds. This module's conditions are `notes`.
+A word in braces is a fill, which the program gives when it offers its functions: text in a description, or an argument's choices. This module's fills are `{tokens}`.
 
 ## `links`
 
@@ -60,7 +60,7 @@ It is always offered. It only reads (`readOnlyHint` true). It stays on the machi
 
 ## `list`
 
-List the documents in memory, changed most recently first, with how many there are in all. With 'since', what changed after it: each document says whether it's 'new' or 'changed', and 'removed' lists what was deleted, so you can catch up at the start of a session. What doesn't fit the size or the limit is left out: it says 'cut', and 'next' is the 'page' that carries on.
+List the documents in memory, changed most recently first, with how many there are in all. With 'since', what changed after it: each document says whether it's 'new' or 'changed', and 'removed' lists what was deleted. 'unknown', when present, says what the list may lack, so an empty one isn't proof nothing changed. What doesn't fit the size or the limit is left out: it says 'cut', and 'next' is the 'page' that carries on.
 
 It is always offered. It only reads (`readOnlyHint` true). It stays on the machine (`openWorldHint` false). Its call's title shows `under`.
 
@@ -70,12 +70,13 @@ It is always offered. It only reads (`readOnlyHint` true). It stays on the machi
 - `since`, string, matching `^(\d+|\d{4}-\d{2}-\d{2}([T ]\d{2}(:\d{2}(:\d{2}(\.\d+)?)?)?Z?)?)$`: Only those changed, or first seen, after this: a date ('2026-09-01'), a date and time in UTC ('2026-09-01T14:30:00Z'), or seconds since 1970 written as digits ('1788000000'), as 'list' gives 'modified'
 - `tokens`, integer, at least 1, at most 6000: At most about this many tokens (four characters each; {tokens} if left out). Where it stops before the end, 'next' says where to carry on
 - `under`, string: Only those in this folder, such as 'memory/taxes' or 'chats/<thread>'
+- `until`, string, matching `^(\d+|\d{4}-\d{2}-\d{2}([T ]\d{2}(:\d{2}(:\d{2}(\.\d+)?)?)?Z?)?)$`: Only those last changed before this, written as 'since' is. With 'since', a span of time, such as the week a question names
 
 <!-- json: link_actions::tools::Offered -->
 ```json
 {
   "name": "list",
-  "description": "List the documents in memory, changed most recently first, with how many there are in all. With 'since', what changed after it: each document says whether it's 'new' or 'changed', and 'removed' lists what was deleted, so you can catch up at the start of a session. What doesn't fit the size or the limit is left out: it says 'cut', and 'next' is the 'page' that carries on.",
+  "description": "List the documents in memory, changed most recently first, with how many there are in all. With 'since', what changed after it: each document says whether it's 'new' or 'changed', and 'removed' lists what was deleted. 'unknown', when present, says what the list may lack, so an empty one isn't proof nothing changed. What doesn't fit the size or the limit is left out: it says 'cut', and 'next' is the 'page' that carries on.",
   "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -110,6 +111,11 @@ It is always offered. It only reads (`readOnlyHint` true). It stays on the machi
       },
       "under": {
         "description": "Only those in this folder, such as 'memory/taxes' or 'chats/<thread>'.",
+        "type": "string"
+      },
+      "until": {
+        "description": "Only those last changed before this, written as 'since' is. With 'since', a span of time, such as the week a question names.",
+        "pattern": "^(\\d+|\\d{4}-\\d{2}-\\d{2}([T ]\\d{2}(:\\d{2}(:\\d{2}(\\.\\d+)?)?)?Z?)?)$",
         "type": "string"
       }
     },
@@ -184,59 +190,26 @@ It is always offered. It only reads (`readOnlyHint` true). It stays on the machi
 }
 ```
 
-## `remember`
-
-Note something for yourself, a line, kept in your notes, which are given to you in your instructions in every conversation from your next message on (they aren't a file you read). With 'replaces', change the note holding that text instead, or forget it if 'note' is empty. Your notes hold at most {most} bytes: past that, change or forget some first.
-
-It is offered only while the program says `notes`. It changes state (`readOnlyHint` false), may overwrite or remove (`destructiveHint` true), and changes nothing more when called again alike (`idempotentHint` true). It stays on the machine (`openWorldHint` false). It takes `note`, string: The note, in a line: what to keep in mind, said plainly. It takes `replaces`, string: Some of the text of the one note to change, or to forget with an empty 'note'.
-
-<!-- json: link_actions::tools::Offered -->
-```json
-{
-  "name": "remember",
-  "description": "Note something for yourself, a line, kept in your notes, which are given to you in your instructions in every conversation from your next message on (they aren't a file you read). With 'replaces', change the note holding that text instead, or forget it if 'note' is empty. Your notes hold at most {most} bytes: past that, change or forget some first.",
-  "inputSchema": {
-    "additionalProperties": false,
-    "properties": {
-      "note": {
-        "description": "The note, in a line: what to keep in mind, said plainly.",
-        "type": "string"
-      },
-      "replaces": {
-        "description": "Some of the text of the one note to change, or to forget with an empty 'note'.",
-        "type": "string"
-      }
-    },
-    "type": "object"
-  },
-  "annotations": {
-    "destructiveHint": true,
-    "idempotentHint": true,
-    "openWorldHint": false,
-    "readOnlyHint": false
-  }
-}
-```
-
 ## `search`
 
-Search memory: the files in its folder and your past conversations, best match first, by the query's words and by its meaning. Each result has its path and the line where it matched (for 'read'), its kind ('file' or 'conversation'), a snippet, and 'matched': 'words', 'meaning' or 'both'. Where there are more, 'next' is the 'page' that carries on; 'stopped' says it stopped ranking at its deadline.
+Search memory: the files in its folder and your past conversations, best match first, by the query's words and by its meaning. Each result has its path and the line where its snippet starts (for 'read'), 'best_line' where another line of it holds most of the query's words, its kind ('file' or 'conversation'), when it last changed ('modified', seconds since 1970), a snippet, and 'matched': 'words', 'meaning' or 'both'. Where there are more, 'next' is the 'page' that carries on; 'stopped' says it stopped ranking at its deadline. 'stale_evidence', when present, counts evidence discarded because its source changed, until it's indexed again.
 
 It is always offered. It only reads (`readOnlyHint` true). It stays on the machine (`openWorldHint` false). Its call's title shows `query`.
 
 - `kind`, one of `file`, `conversation`: Only files you dropped in, or only past conversations; both if left out
 - `limit`, integer, at least 1, at most 50: At most this many results (10 if left out)
 - `page`, string: Where to carry on: the 'next' of the search before
-- `query`, string, required: What to look for: words, or a question in your own words
+- `query`, string, at most 4096 characters, required: What to look for: words, or a question in your own words
 - `since`, string, matching `^(\d+|\d{4}-\d{2}-\d{2}([T ]\d{2}(:\d{2}(:\d{2}(\.\d+)?)?)?Z?)?)$`: Only those changed, or first seen, after this: a date ('2026-09-01'), a date and time in UTC ('2026-09-01T14:30:00Z'), or seconds since 1970 written as digits ('1788000000'), as 'list' gives 'modified'
 - `tokens`, integer, at least 1, at most 6000: At most about this many tokens (four characters each; {tokens} if left out). Where it stops before the end, 'next' says where to carry on
 - `under`, string: Only those in this folder, such as 'memory/taxes' or 'chats/<thread>'
+- `until`, string, matching `^(\d+|\d{4}-\d{2}-\d{2}([T ]\d{2}(:\d{2}(:\d{2}(\.\d+)?)?)?Z?)?)$`: Only those last changed before this, written as 'since' is. With 'since', a span of time, such as the week a question names
 
 <!-- json: link_actions::tools::Offered -->
 ```json
 {
   "name": "search",
-  "description": "Search memory: the files in its folder and your past conversations, best match first, by the query's words and by its meaning. Each result has its path and the line where it matched (for 'read'), its kind ('file' or 'conversation'), a snippet, and 'matched': 'words', 'meaning' or 'both'. Where there are more, 'next' is the 'page' that carries on; 'stopped' says it stopped ranking at its deadline.",
+  "description": "Search memory: the files in its folder and your past conversations, best match first, by the query's words and by its meaning. Each result has its path and the line where its snippet starts (for 'read'), 'best_line' where another line of it holds most of the query's words, its kind ('file' or 'conversation'), when it last changed ('modified', seconds since 1970), a snippet, and 'matched': 'words', 'meaning' or 'both'. Where there are more, 'next' is the 'page' that carries on; 'stopped' says it stopped ranking at its deadline. 'stale_evidence', when present, counts evidence discarded because its source changed, until it's indexed again.",
   "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -260,6 +233,7 @@ It is always offered. It only reads (`readOnlyHint` true). It stays on the machi
       },
       "query": {
         "description": "What to look for: words, or a question in your own words.",
+        "maxLength": 4096,
         "type": "string"
       },
       "since": {
@@ -275,6 +249,11 @@ It is always offered. It only reads (`readOnlyHint` true). It stays on the machi
       },
       "under": {
         "description": "Only those in this folder, such as 'memory/taxes' or 'chats/<thread>'.",
+        "type": "string"
+      },
+      "until": {
+        "description": "Only those last changed before this, written as 'since' is. With 'since', a span of time, such as the week a question names.",
+        "pattern": "^(\\d+|\\d{4}-\\d{2}-\\d{2}([T ]\\d{2}(:\\d{2}(:\\d{2}(\\.\\d+)?)?)?Z?)?)$",
         "type": "string"
       }
     },

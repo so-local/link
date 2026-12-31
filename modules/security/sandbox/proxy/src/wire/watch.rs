@@ -103,16 +103,14 @@ const METADATA_V6: [[u16; 8]; 2] = [
 ];
 
 /// Whether `ip` is a cloud's metadata service's address ([`METADATA_V4`],
-/// [`METADATA_V6`], or IPv4's written as IPv6: mapped, compatible, NAT64,
-/// 6to4).
+/// [`METADATA_V6`], or IPv4's written as IPv6), by any address `ip` may
+/// reach ([`link_sandbox_contract::net::reached`]).
 pub fn is_metadata(ip: std::net::IpAddr) -> bool {
-    let ip = crate::lan::canonical(ip);
-    METADATA_V4
-        .iter()
-        .any(|v4| ip == std::net::IpAddr::from(*v4))
-        || METADATA_V6
-            .iter()
-            .any(|v6| ip == std::net::IpAddr::from(*v6))
+    let one = |ip: std::net::IpAddr| match ip {
+        std::net::IpAddr::V4(v4) => METADATA_V4.contains(&v4.octets()),
+        std::net::IpAddr::V6(v6) => METADATA_V6.contains(&v6.segments()),
+    };
+    link_sandbox_contract::net::reached(ip).into_iter().any(one)
 }
 
 /// Whether `to` (`host:port`) is a cloud's metadata service: by its

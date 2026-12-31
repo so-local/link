@@ -16,6 +16,15 @@ machine, then removes the checkpoint after the agent saves its credentials.
 
 Where an agent's keys are kept, and what a local model reaches.
 
+### Selection and credential binding
+
+Service selection precedes credential lookup. An available or handed key
+never selects a service. OpenRouter uses its own credential for every maker.
+Remote handoff binds a credential to an explicit route or service and sends
+it on private input. Runtime aliases stay within the selected service;
+changing services uses the explicit model-change command. A missing level
+is reported before looking up a credential.
+
 ### Secrets
 
 Where the model provider credential and each connection's token are kept.
@@ -38,7 +47,8 @@ Where the model provider credential and each connection's token are kept.
   `$LNK_SEALED_<NAME>_URL`.
 - A request made at `$LNK_SEALED_<NAME>_URL` with the placeholder in its
   header gets the value, and one made straight to the host goes without
-  it. The agent's prompt names each secret, its host and its header.
+  it, but git's, which Link's settings for the run send there. The agent's
+  run tool names each secret, its host and its header.
 - One kept plain is never given to an agent, and an agent whose harness
   runs without a proxy of its own (no sandbox, or a harness shared with
   your other agents) doesn't start with one.
@@ -55,15 +65,38 @@ Where the model provider credential and each connection's token are kept.
   wire`; behind the proxy), the harness's model settings get a
   placeholder instead of a hosted model's key, and the proxy adds the
   real one outside the sandbox.
-- A model at an HTTPS address of its own, the one a module declares for
-  its provider or a `base_url`, never takes the provider route, which would send its key
-  to OpenAI or another provider. It has a route of its own on the proxy,
-  its fallback another, and the harness gets the proxy's address for it
-  and a placeholder.
-- The proxy adds that key, the agent's own model or fallback key, for
+- A model at the HTTPS address a module declares for its provider never
+  takes the provider route, which would send its key to OpenAI or
+  another provider. It has a route of its own on the proxy, its fallback
+  another, and the harness gets the proxy's address for it and a
+  placeholder.
+- A key goes only to the address it was given for. A `base_url` you set
+  in `agent.toml` names another, so the model there is never sent your
+  provider's key. It's sent [the secret you name for it](README.md#use-a-gateway-of-your-own),
+  or none, and the start and `lnk agent show` say so. A `base_url` on this machine is a local model's.
+- An address over HTTPS that takes no key is still reached through the
+  proxy, so `model.allow` holds there and the agent needs no other way to
+  it. At an address over plain HTTP, or on a port of its own, `allow`
+  holds the agent's settings alone, since its harness reaches it by itself.
+- Of a request's headers, the proxy passes on those Link knows. One that
+  picks who pays, such as `OpenAI-Organization`, a gateway's own route, or
+  says where your repository is, is left out, and Link's log names it once. A compressed request is
+  refused, since what it asks can't be checked.
+- `lnk agent show` names that address beside the provider. An agent that
+  arrives in an archive or a move never brings one, nor an `account_url`:
+  its model is reached at its provider's own address until you set
+  `base_url` here. What arrived says the command that does.
+- A secret named for an address is read from your secrets at each call,
+  and sent only when it's sealed for that same host, over HTTPS, in the
+  header the provider's API takes. Setting it again is used at the next
+  call, and taking it back is refused at the next call. No redirect is
+  followed. A secret sealed for a header of another kind can't be used.
+- The proxy adds the agent's own model or fallback key at a declared address, for
   that one host alone, as the API its provider speaks there, with the
-  same filters as a provider's own below.
-- An address the proxy can't hold a key to (plain HTTP, a port of its
+  same filters as a provider's own below. It adds the key the agent
+  started with, never another that replaced it since, which may be for
+  another address: the call is refused until the agent starts again.
+- An address the proxy can't hold a key or secret to (plain HTTP, a port of its
   own, or an IP address) stops the agent's start rather than send its
   key elsewhere. So does an address speaking OpenAI's API whose path
   doesn't end with its `/v1`, where the proxy couldn't tell inference.
@@ -86,8 +119,8 @@ Where the model provider credential and each connection's token are kept.
   transcription and the models' list; never files, batches or the
   account.
 - The provider's own tools that run on its servers (web search, web
-  fetch, code execution, MCP servers) are removed from each request, and
-  a request asking the provider to fetch a URL, such as an image or a
+  fetch, code execution, MCP servers) are removed from each request, with
+  any field the proxy doesn't know, and a request asking the provider to fetch a URL, such as an image or a
   document, is refused: they would reach the internet for the agent.
 
 ### A local model

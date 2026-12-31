@@ -14,6 +14,13 @@ They're in the box's `~/.lnk/safe/link/installation.toml`, written by `lnk box c
 over SSH before `lnk` first runs there, never in the first boot's
 metadata, and in its tags.
 
+### A machine restored from a copy
+
+Restore a disk image, a clone or a backup of `~/.lnk` onto a second
+machine yourself, and both carry one ID, so Local Link can't tell them
+apart, and no agent moves between them. A box Link makes gets an ID of its
+own, even from an image.
+
 ### That it's a box
 
 `/etc/lnk/kind.toml`, root's, written at its first boot (cloud-init, as
@@ -118,10 +125,10 @@ create` copies it the checked release over SSH, as
 
 ### Before an agent comes
 
-Before [`lnk agent move`](../../../../../../agents/agent/docs/agents/move/README.md#move-your-agent-to-the-cloud) or [`lnk agent create --on`](../../../../../../agents/agent/docs/agents/start/create.md#create-on-a-hosting-account), the harness module
+Before [`lnk agent move`](../../../../../../agents/agent/docs/agents/move/README.md#move-your-agent-to-the-cloud) or [`lnk agent create --on`](../../../../../../agents/agent/docs/agents/start/create.md#name-your-agent), the harness module
 adds itself, the sandbox, the secret module and the model module, which
 serves every model call, there (with the storage module for an agent's
-backups), and [`lnk sandbox check --ready --yes`](../../../../../../security/sandbox/docs/tooling/sandbox/guide.md#sandbox-guide) installs bubblewrap
+backups), and [`lnk sandbox check --ready --yes`](../../../../../../security/sandbox/docs/tooling/sandbox/README.md#sandbox) installs bubblewrap
 with apt if it's missing and adds the AppArmor profile letting it make
 user namespaces, as [`lnk agent start`](../../../../../../agents/agent/docs/agents/README.md#start-your-agent) offers on Ubuntu, through the
 box's `sudo`, which asks nothing.
@@ -177,7 +184,7 @@ newer version of the distribution's mount command.
 
 ### Its numbers
 
-Root journals setup before account mutations in `/var/lib/lnk/workers`.
+Root journals setup before account mutations in `/var/lib/lnk/sandbox/workers`.
 Its `next-id` counter reserves UID/GIDs above automatic account and
 subordinate-ID ranges, skips delegated ranges, and never reuses a retired
 identity. Subordinate allocation uses files, not an external NSS
@@ -213,8 +220,10 @@ so callers use the inspected `openat`.
 
 Setup installs `/etc/lnk/workers.json` and root's
 `/usr/local/lib/lnk/lnk-sandbox`. After upgrading the sandbox module,
-refresh it through [Worker Controller Maintenance](../../../../../../security/sandbox/docs/tooling/sandbox/more/workers.md)
+refresh it through [Worker Maintenance](../../../../../../security/sandbox/docs/tooling/sandbox/more/workers.md)
 as the box controller.
+An uninstall keeping your data keeps the launcher, so the box's agents
+start again once Link is installed again.
 A sudo command default preserves the launcher's explicit descriptors
 and PATH; it grants workers no sudo authorization.
 
@@ -225,14 +234,22 @@ identities, validated against root's user record. When their writable
 folder contains their normal settings, session control files live in a
 private temporary directory outside it and are removed on normal exit.
 Any other user of an ordinary box, root included, is refused a sandbox
-("only the box controller launches work"). Packed machines retain their slot-user boundary and declare that mode
-in root's worker settings.
+("only the box controller launches work"). Packed machines retain their slot-user boundary. Root's worker settings
+declare that mode and the folder their slots are in, which `lnk sandbox workers --packed <slots>` writes as root.
 
 ## A box specification
 
 A specification may be someone else's, so it's checked when it's read, before
-anything is asked of a cloud. A specification has no paths, no scripts and no
-account: nothing runs from it.
+anything is asked of a cloud. It names no script and no account. It can
+name an environment and a sandbox specification by their paths, and an
+environment's stages run on the box.
+
+### What it gives the box
+
+A specification can attach resources your account already has: an identity
+the box acts as, a network, an address, and data disks. It can also set a
+deadline and let the box remove itself. `lnk box create` prints each one
+before it asks.
 
 ### Every value is typed
 
@@ -288,7 +305,7 @@ none of it. A script someone else wrote: read it first.
 ### Stages
 
 Stages are what your script makes them. Each runs in its own sandbox
-specification, started by [`lnk sandbox run --spec`](../../../../../../security/sandbox/docs/tooling/sandbox/guide.md#sandbox-guide)
+specification, started by [`lnk sandbox run --spec`](../../../../../../security/sandbox/docs/tooling/sandbox/README.md#sandbox)
 on the box, and reaches only what its specification opens,
 so a stage installing dependencies can't reach your repository's host,
 and one building reaches no network, as the
@@ -355,4 +372,14 @@ Linux user `lnk box user add` didn't make is refused, as is root: it
 never takes over a user. `lnk box user remove` takes their key away
 first, then their user; their home stays unless `--delete-folder`,
 made root's alone (owner and group root, mode 700), so a user given
-their user ID later owns none of it.
+their user ID later owns none of it. A user added again under that name
+gets it back, with all in it; a folder there that isn't root's is never
+given to them, and the add is refused.
+
+### An add that was stopped
+
+While root makes a new user, `/etc/lnk/users/<name>.making` is there. An
+add that was killed leaves it, and the next add of that name takes away
+what the killed one made, then makes the user. Their key is written
+last, so nobody gets in before the add is done. A Linux user outside
+`lnk-users` is never taken away.

@@ -11,7 +11,9 @@ import { GeistSans } from "geist/font/sans";
 import { GeistMono } from "geist/font/mono";
 import { notFound } from "next/navigation";
 import { isLanguage, languages, locale, site, siteUrl, shareImage, shareTitle, word } from "./docs";
-import { FlowerBackground } from "@link-flowers/browser";
+import { BackgroundInterface, ManagedFlowerBackground } from "@link-flowers/browser/preferences";
+import { SiteBackgroundProvider } from "./background-provider";
+import { BackgroundBootstrap } from "@link-flowers/browser/bootstrap";
 import { action, column } from "./card";
 import { treeScript } from "./tree";
 
@@ -55,15 +57,23 @@ export default async function RootLayout({ children, params, background, header,
       data-scroll-behavior="smooth"
       className={`${GeistSans.variable} ${GeistMono.variable} h-full antialiased`}
     >
+      {/* eslint-disable-next-line @next/next/no-head-element -- This shared App Router root owns the native document head. */}
+      <head><BackgroundBootstrap /></head>
       <body className="min-h-dvh flex flex-col">
+        <SiteBackgroundProvider>
         {/* The tree as the reader left it, before anything below paints (tree.ts). */}
         <script dangerouslySetInnerHTML={{ __html: treeScript }} />
         {analytics}
-        {background ?? <FlowerBackground />}
+        {background ?? <ManagedFlowerBackground />}
+        <BackgroundInterface>
         {/* The first stop for a keyboard: past the tabs and the tree, to the page. */}
         <a href="#content" className={`${action} sr-only focus:not-sr-only focus:fixed focus:top-4 focus:left-4 focus:z-20 focus:px-5 focus:py-2.5`}>{word(site(lang), "Skip to the Page")}</a>
+        </BackgroundInterface>
         {header}
-        <main id="content" tabIndex={-1} className={`${column} outline-none`}>{children}</main>
+        <BackgroundInterface>
+        <main id="content" tabIndex={-1} className={`${column} site-main outline-none`}>{children}</main>
+        </BackgroundInterface>
+        </SiteBackgroundProvider>
       </body>
     </html>
   );

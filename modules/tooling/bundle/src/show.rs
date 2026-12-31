@@ -348,7 +348,7 @@ mod tests {
         for name in ["devbox", "prodbox", "0.0.4-dev.1"] {
             assert!(is_a_name(Path::new(name)), "{name}");
         }
-        for folder in ["./devbox", "bundles/devbox", "/srv/qa/devbox", ".", ".."] {
+        for folder in ["./devbox", "bundles/devbox", "/srv/test/devbox", ".", ".."] {
             assert!(!is_a_name(Path::new(folder)), "{folder}");
         }
     }

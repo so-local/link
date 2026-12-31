@@ -15,7 +15,10 @@
 //! in (`link_secretive::inbound`, Slack's scheme); it answers Slack's
 //! check of the address (`url_verification`) and takes only what the
 //! bridge would answer ([`crate::bridge::owners`]). `take` answers it as
-//! the bridge does.
+//! the bridge does. An app that pairs its owner by a code
+//! ([`pushed::PAIRS`]) takes direct messages alone, each named by its
+//! sender's member ID: a code alone from someone not yet allowed asks to
+//! pair them, and the person allowed is taken.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -169,6 +172,13 @@ fn sift_at(sifting: &Sifting, now: u64) -> Verdict {
             from: None,
         };
     }
+    // An app made but not yet connected (`app.toml`'s `unconnected`):
+    // its signing secret isn't known, so only Slack's check of the
+    // address, made as the app is made, is answered, and nothing reaches
+    // the agent.
+    if sifting.settings["unconnected"] == true {
+        return unconnected(&sifting.body);
+    }
     // Signed with the signing secret (or, while it rolls, the one
     // before), within 300 s of now, as Slack advises, so a push heard on
     // the way can't be sent again later.
@@ -199,6 +209,9 @@ fn sift_at(sifting: &Sifting, now: u64) -> Verdict {
             let Some(dedupe) = envelope["event_id"].as_str().filter(|e| id(e)) else {
                 return Verdict::drop(400);
             };
+            if pushed::pairs(settings) {
+                return paired(settings, &envelope["event"], dedupe, team);
+            }
             match bridge::carried(
                 &envelope["event"],
                 &allowed(settings),
@@ -216,6 +229,68 @@ fn sift_at(sifting: &Sifting, now: u64) -> Verdict {
             }
         }
         _ => Verdict::drop(200),
+    }
+}
+
+/// One event at an app that pairs its owner's direct message by a code
+/// ([`pushed::PAIRS`]), its signature checked: direct messages alone,
+/// each named by its sender's member ID, which the owner's pairing
+/// allows. The owner's message is taken; anyone else's that is a code
+/// alone ([`crate::looks_like_code`]) asks to pair them; anything else,
+/// a mention in a channel among it, is dropped.
+fn paired(settings: &Value, event: &Value, dedupe: &str, team: &str) -> Verdict {
+    if event["type"] != "message" || event["channel_type"] != "im" {
+        return Verdict::drop(200);
+    }
+    let allowed = allowed(settings);
+    let me = text(settings, "bot_user");
+    if let Some(message) = bridge::carried(event, &allowed, &[], me, team) {
+        let Some(user) = event["user"].as_str() else {
+            return Verdict::drop(200);
+        };
+        return Verdict::Take {
+            thread: message.conversation(),
+            chat: user.to_string(),
+            dedupe: dedupe.to_string(),
+            from: None,
+        };
+    }
+    // Not the owner's: a person's code alone, never a bot's, an edit's,
+    // or the app's own.
+    let human =
+        event["bot_id"].is_null() && event["subtype"].is_null() && event["edited"].is_null();
+    match (event["user"].as_str(), event["text"].as_str()) {
+        (Some(user), Some(said)) if human && id(user) && user != me => {
+            match crate::looks_like_code(said) {
+                Some(code) => Verdict::Pair {
+                    chat: user.to_string(),
+                    code,
+                },
+                None => Verdict::drop(200),
+            }
+        }
+        _ => Verdict::drop(200),
+    }
+}
+
+/// What a push at an app not yet connected comes to: Slack's check of
+/// the address answered, a body that isn't JSON refused as a bad request
+/// and said, anything else refused.
+fn unconnected(body: &str) -> Verdict {
+    let envelope: Value = match serde_json::from_str(body) {
+        Ok(envelope) => envelope,
+        Err(err) => {
+            link_connection_contract::warn(&format!(
+                "Slack pushed a body that isn't JSON to an app not yet connected: {err}"
+            ));
+            return Verdict::drop(400);
+        }
+    };
+    match (envelope["type"].as_str(), envelope["challenge"].as_str()) {
+        (Some("url_verification"), Some(challenge)) => {
+            Verdict::json(&json!({"challenge": challenge}))
+        }
+        _ => Verdict::drop(401),
     }
 }
 
@@ -498,6 +573,130 @@ mod tests {
         assert_eq!(sift_at(&unsigned, NOW), Verdict::drop(401));
         unsigned.headers.clear();
         assert_eq!(sift_at(&unsigned, NOW), Verdict::drop(400));
+    }
+
+    /// An app made but not yet connected answers Slack's check of its
+    /// address, unsigned, and nothing else: an owner's message is refused.
+    #[test]
+    fn an_unconnected_app_answers_the_check_alone() {
+        let unconnected = |body: &Value| Sifting {
+            settings: json!({"unconnected": true}),
+            body: body.to_string(),
+            ..Default::default()
+        };
+        let check = json!({"type": "url_verification", "challenge": "3eZbrw1aB"});
+        assert_eq!(
+            sift_at(&unconnected(&check), NOW),
+            Verdict::json(&json!({"challenge": "3eZbrw1aB"}))
+        );
+        assert_eq!(
+            sift_at(&unconnected(&event("U0DANA", "Ev01")), NOW),
+            Verdict::drop(401)
+        );
+    }
+
+    /// A push at an unconnected app that isn't JSON is refused as a bad
+    /// request, never read as an empty envelope.
+    #[test]
+    fn an_unconnected_app_refuses_a_body_that_isnt_json() {
+        let garbled = Sifting {
+            settings: json!({"unconnected": true}),
+            body: "{not json".into(),
+            ..Default::default()
+        };
+        assert_eq!(sift_at(&garbled, NOW), Verdict::drop(400));
+    }
+
+    /// The app a cloud has the owner make pushes mentions and direct
+    /// messages alone to the address it's given, with the design's scopes.
+    #[test]
+    fn the_cloud_app_reads_mentions_and_direct_messages_alone() {
+        let app = link_connection_contract::App::parse(include_str!("app.toml")).unwrap();
+        let manifest = app.manifest("k3m4", "https://relay.example/h/abc");
+        let settings = &manifest["settings"];
+        assert_eq!(settings["socket_mode_enabled"], false);
+        assert_eq!(
+            settings["event_subscriptions"]["request_url"],
+            "https://relay.example/h/abc"
+        );
+        assert_eq!(
+            settings["event_subscriptions"]["bot_events"],
+            json!(["app_mention", "message.im"])
+        );
+        let scopes = manifest["oauth_config"]["scopes"]["bot"]
+            .as_array()
+            .unwrap();
+        assert_eq!(scopes.len(), 10);
+        assert!(scopes.contains(&json!("files:write")));
+        assert!(scopes.contains(&json!("chat:write.customize")));
+        assert_eq!(manifest["display_information"]["name"], "Link k3m4");
+        assert_eq!(app.fields, ["bot_token", "signing_secret"]);
+    }
+
+    /// An app that pairs on a cloud: before pairing, a person's code alone
+    /// in a direct message asks to pair them, named by their member ID,
+    /// styled or not, and anything else of theirs is dropped; once their
+    /// ID is allowed, their direct messages are taken, named by it, and
+    /// another person's, a mention in a channel, and the app's own are
+    /// dropped.
+    #[test]
+    fn an_app_that_pairs_takes_its_owners_direct_messages_alone() {
+        const CODE: &str = "abcdefghijklmnopqrstuvwxyz";
+        let at = |settings: Value, event: Value| {
+            let mut sifting = push(&event, NOW);
+            sifting.settings = settings;
+            sift_at(&sifting, NOW)
+        };
+        let said = |user: &str, text: &str| {
+            let mut event = event(user, "Ev01");
+            event["event"]["text"] = json!(text);
+            event
+        };
+        let unpaired =
+            json!({"allowed_users": [], "pairs": true, "bot_user": "U0BOT", "team": "T0ACME"});
+        let pair = |user: &str| Verdict::Pair {
+            chat: user.into(),
+            code: CODE.into(),
+        };
+        assert_eq!(at(unpaired.clone(), said("U0DANA", CODE)), pair("U0DANA"));
+        assert_eq!(
+            at(unpaired.clone(), said("U0DANA", &format!(" `{CODE}` "))),
+            pair("U0DANA")
+        );
+        assert_eq!(at(unpaired.clone(), said("U0EVE", CODE)), pair("U0EVE"));
+        for text in ["hi", "hello there", &format!("my code is {CODE}"), "short1"] {
+            assert_eq!(
+                at(unpaired.clone(), said("U0DANA", text)),
+                Verdict::drop(200),
+                "{text}"
+            );
+        }
+        let mut edited = said("U0DANA", CODE);
+        edited["event"]["edited"] = json!({"user": "U0DANA", "ts": "1.9"});
+        assert_eq!(at(unpaired.clone(), edited), Verdict::drop(200));
+        let mut bots = said("U0OTHERBOT", CODE);
+        bots["event"]["bot_id"] = json!("B02");
+        assert_eq!(at(unpaired.clone(), bots), Verdict::drop(200));
+        assert_eq!(
+            at(unpaired.clone(), said("U0BOT", CODE)),
+            Verdict::drop(200)
+        );
+
+        let paired = json!({"allowed_users": ["U0DANA"], "pairs": true, "bot_user": "U0BOT", "team": "T0ACME"});
+        assert_eq!(
+            at(paired.clone(), said("U0DANA", "hi")),
+            Verdict::Take {
+                thread: "slack:D0DANA".into(),
+                chat: "U0DANA".into(),
+                dedupe: "Ev01".into(),
+                from: None,
+            }
+        );
+        assert_eq!(at(paired.clone(), said("U0EVE", "hi")), Verdict::drop(200));
+        let mention = json!({"type": "event_callback", "team_id": "T0ACME", "event_id": "Ev07",
+            "event": {"type": "app_mention", "user": "U0DANA", "channel": "C0GENERAL",
+                "ts": "1.3", "text": "<@U0BOT> hi"}});
+        assert_eq!(at(paired, mention), Verdict::drop(200));
     }
 
     #[test]

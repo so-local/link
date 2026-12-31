@@ -38,11 +38,22 @@ pub struct Boxed {
     /// folder, whichever harness runs it.
     pub teams: settings::TeamReach,
     pub sandbox: bool,
+    /// Whether all its home holds but data, and what the harness would load
+    /// from the agent's files, is set aside before anything of the harness
+    /// runs ([`Self::set_aside`]):
+    /// it runs with no sandbox, and ran in one before.
+    pub(super) waits: bool,
+    /// Whether its agent's files folder is one its person chose, not the
+    /// one Link makes.
+    pub(super) chosen: bool,
     /// The localhost ports it may connect to (its own, a local model's).
     pub ports: BTreeSet<u16>,
     /// Of `ports`, a local model's: behind a proxy, reached for inference
     /// only, never its admin API.
     pub models: BTreeSet<u16>,
+    /// The programs of the stores that keep its agent's conversations,
+    /// which the harness itself reads and runs.
+    pub stores: Vec<PathBuf>,
     /// Its agent's base port (`LNK_PORT`); none before this machine gave
     /// it a block.
     pub port: Option<u16>,
@@ -78,6 +89,7 @@ impl Boxed {
             profile: "main-h".into(),
             folders: None,
             teams: Default::default(),
+            stores: Vec::new(),
             port: None,
             block: settings::PORT_BLOCK,
             dir: "/nonexistent/home/h".into(),
@@ -87,6 +99,8 @@ impl Boxed {
                 data: "/nonexistent/data".into(),
             },
             sandbox: true,
+            waits: false,
+            chosen: false,
             ports: BTreeSet::new(),
             models: BTreeSet::new(),
             path: String::new(),
@@ -140,10 +154,11 @@ impl Boxed {
         // Granted the network, through its proxy or as it is: each setup
         // step behind a proxy of its own.
         let wires = (sandbox && spec.internet.is_some()).then(|| net.clone());
+        // Before it's there: whether anything of the agent's ran here.
+        set_aside::new_here(&agent.name, &dir)?;
         // Only the user's: other users of this machine can't look in.
-        link_files::create_private_dir(&dir.join("tmp"))
-            .and_then(|()| link_files::create_private_dir(&dir))
-            .within(format!("creating {}", dir.display()))?;
+        make_home(&dir)?;
+        let waits = !sandbox && set_aside::waits(&agent.name, name, &agent.folder().home)?;
         let mut path = path(developer_tools);
         if cfg!(target_os = "macos") && sandbox {
             let shims = write_shims(&link_files::try_installation_dir()?)?;
@@ -152,13 +167,14 @@ impl Boxed {
         let mut boxed = Self {
             name: name.to_string(),
             agent: agent.name.clone(),
-            identity: agent
-                .agent_id()
-                .map(str::to_string)
-                .zip(agent.owner.clone()),
+            identity: match agent.agent_id() {
+                Some(id) => Some((id.to_string(), agent.owner()?)),
+                None => None,
+            },
             service: agent.service.clone(),
             programs: None,
             profile: agent.profile(name),
+            stores: Vec::new(),
             port: agent.port,
             block: agent.block(),
             dir,
@@ -166,6 +182,8 @@ impl Boxed {
             folders: None,
             teams: agent.team_reach(),
             sandbox,
+            waits,
+            chosen: agent.files() != agent.home(),
             // The ports its spec names.
             ports: numbered(&spec).collect(),
             models: agent.model_port().into_iter().collect(),
@@ -182,11 +200,16 @@ impl Boxed {
             Ok(adapter) => Some(programs::directory(&adapter, &boxed)?),
             Err(_) => None,
         };
+        // Kept before anything of it runs, however its start goes.
+        if sandbox {
+            boxed.sandboxed()?;
+        }
         Ok(boxed)
     }
 
     /// The whole environment its programs get: Link's own.
     pub fn env(&self) -> BTreeMap<String, String> {
+        use link_harness_contract::harness::guarding::{SANDBOXED_BY_ENV, SandboxedBy};
         let mut env = BTreeMap::from([
             ("PATH".into(), self.path.clone()),
             ("HOME".into(), self.dir.display().to_string()),
@@ -202,6 +225,10 @@ impl Boxed {
                 self.folder.data.display().to_string(),
             ),
             (AGENT_ENV.into(), self.agent.clone()),
+            (
+                SANDBOXED_BY_ENV.into(),
+                SandboxedBy::of(self.sandbox).as_str().into(),
+            ),
         ]);
         if let Some(programs) = &self.programs {
             env.insert(
@@ -235,21 +262,25 @@ impl Boxed {
             link_measure_contract::client::ENV.into(),
             measures_of(&self.dir).display().to_string(),
         );
-        // Unsandboxed, it reaches Link's settings, so it hosts its work in
-        // the machine's interaction store, which its tools' sources check
-        // ([`link_interactions::Host`]); no sandbox reaches them.
-        if !self.sandbox
-            && let Ok(store) = link_interactions::Store::machine()
-        {
-            env.insert(
-                link_interactions::STORE_VAR.into(),
-                store.dir().display().to_string(),
-            );
+        // Unsandboxed, it reads the machine's stops where they're kept. No
+        // sandbox reaches them, so a sandboxed one asks through its
+        // proxy's work route (lnk-agent's `action_routes::work`).
+        if !self.sandbox {
+            match link_files::layout::Hidden::Approvals.try_path() {
+                Ok(approvals) => {
+                    let approvals = approvals.display().to_string();
+                    env.insert(link_interactions::STORE_VAR.into(), approvals);
+                }
+                Err(err) => {
+                    link_format::daemon::warn!("its harness can't look at its stops: {err:#}");
+                }
+            }
         }
         env
     }
 
-    /// `argv` wrapped in the sandbox (unless it's off), by the sandbox
+    /// `argv` wrapped in the sandbox (unless it's off, once what ran in one
+    /// left is set aside: [`Boxed::set_aside`]), by the sandbox
     /// module (`lnk sandbox wrap`), with no proxy of its own
     /// ([`Boxed::unproxied`]), running what it writes in `runs`
     /// ([`run_written`]). `profile` names its rules file, which the
@@ -264,6 +295,7 @@ impl Boxed {
         runs: &[PathBuf],
     ) -> anyhow::Result<Vec<String>> {
         if !self.sandbox {
+            self.set_aside()?;
             return Ok(argv.to_vec());
         }
         let (spec, way) = self.unproxied(profile);
@@ -307,7 +339,9 @@ impl Boxed {
         // The dot files it's granted at the top of its files folder, which
         // the harness's confinement writes ([`Boxed::confinement`]).
         let dots = spec.files.as_ref().and_then(|f| f.write_dot_files.clone());
+        let kept = spec.files.as_ref().and_then(|f| f.keep.clone());
         spec.files = (read_home || dots.is_some()).then(|| Files {
+            keep: kept,
             read: (!yours.is_empty()).then_some(yours),
             write: (!written.is_empty()).then_some(written),
             write_dot_files: dots,
@@ -491,6 +525,10 @@ impl Boxed {
         if with_files {
             all_write.extend(self.teams.write.iter().cloned());
             all_read.extend(self.teams.read.iter().cloned());
+            all_read.extend(self.stores.iter().cloned());
+            if let link_sandbox_client::Programs::Only(programs) = &mut confinement.commands {
+                programs.extend(self.stores.iter().cloned());
+            }
         }
         confinement.write = all_write;
         confinement.read = all_read;
@@ -550,6 +588,18 @@ impl Boxed {
         write.push(self.folder.exports().display().to_string());
         (write, read)
     }
+}
+
+/// Makes harness home `dir`, and its programs' temporary folder in it,
+/// each only this user's. The harness writes its home, so `tmp` is made
+/// from the home's handle, and anything else it left there goes, never
+/// followed, so nothing it leaves stops its next start.
+pub(super) fn make_home(dir: &Path) -> anyhow::Result<()> {
+    link_files::create_private_dir(dir)
+        .and_then(|()| link_files::nofollow::Dir::open_unlinked(dir))
+        .and_then(|home| crate::layout::own_folder(&home, "tmp"))
+        .map(drop)
+        .within(format!("creating {}", dir.join("tmp").display()))
 }
 
 /// The ports `spec` names by number on this machine's loopback.

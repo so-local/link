@@ -10,7 +10,7 @@ use link_agent::{
     settings::{self, Settings},
 };
 use link_format::{
-    Done, Exit, Fields, Name, Note, Out, Question, Refuser, Report, Sentence, Table, Text, Value,
+    Done, Fields, Name, Note, Out, Question, Refuser, Report, Sentence, Table, Text, Value,
     WithinExt, cmd, prose, sentence, states,
 };
 use link_sandbox_client::Spec;
@@ -61,7 +61,11 @@ pub(crate) fn layers(sandbox: &Sandbox, grants: &Grants) -> Vec<Granted> {
         .map(|item| Granted {
             flag: link_sandbox_client::flags::shown(item),
             yours: yours.covers(item, here).unwrap_or(false),
-            harness: needed.covers(item, here).unwrap_or(false),
+            // One that only narrows (`[files] keep`) is covered by any.
+            harness: match Spec::default().covers(item, here).unwrap_or(false) {
+                true => needed.items().contains(item),
+                false => needed.covers(item, here).unwrap_or(false),
+            },
             beyond: !link.covers(item, here).unwrap_or(false),
         })
         .collect()
@@ -74,7 +78,7 @@ pub(crate) fn permissions(out: &mut Out, settings: &Settings, name: &str) -> Res
     let agent = &settings.name;
     let shown = Name::new("agent", agent);
     let harness = Name::new("harness", name);
-    let sandbox = sandbox_file::load_or_warn(agent);
+    let sandbox = sandbox_file::or_warn(agent, sandbox_file::load(agent));
     let grants = Grants::load_or_warn(name);
     out.block(Text(prose!(
         "What {} may do beyond the home and the own localhost ports of {}, while it runs it, \
@@ -108,7 +112,7 @@ pub(crate) fn permissions(out: &mut Out, settings: &Settings, name: &str) -> Res
     out.block(table);
     // Whether it runs behind its proxy as its start decides: its route
     // (`lnk agent route`), else its spec.
-    let proxied = settings.sandbox && settings.proxy_of(name).is_some();
+    let proxied = settings.behind_proxy(name);
     let mut fields = Fields::new().row(
         "Its proxy",
         match proxied {
@@ -120,8 +124,8 @@ pub(crate) fn permissions(out: &mut Out, settings: &Settings, name: &str) -> Res
                 None => "it reaches the internet through it, as the hosts above say".to_string(),
             },
             false => format!(
-                "{name} runs it without one (no --internet.hosts, --network.mode host, or no \
-                 sandbox)"
+                "beside {name}, serving its tools and memory, while its own traffic reaches the \
+                 network as it is (--network.mode host, or no sandbox)"
             ),
         },
     );
@@ -218,6 +222,20 @@ pub(crate) fn harness_permissions(out: &mut Out, name: &str) -> Result<Done, Rep
         ))
 }
 
+/// Grant `flag` as a start says it: one of the agent's whole home folder,
+/// `.` there, with which folder that is and what it may do in it.
+fn in_words(flag: &str, home: &Path) -> String {
+    let does = match flag {
+        "--files.write ." => "change any file",
+        "--files.read ." => "read any file",
+        _ => return flag.to_string(),
+    };
+    format!(
+        "{flag} (it may {does} in its home folder, {})",
+        link_settings::folders::tilde(home)
+    )
+}
+
 /// The lines a start prints when agent `settings` runs on harness `name`
 /// with more than Link's defaults: what you granted it, and what `name`
 /// needs; each with how to take it back.
@@ -226,15 +244,17 @@ pub(crate) fn beyond_lines(settings: &Settings, name: &str) -> anyhow::Result<Ve
     let grants = Grants::load(name)?;
     let mut lines = Vec::new();
     let agent = &settings.name;
+    let home = settings.folder().home;
     match sandbox_file::beyond_defaults(&sandbox).as_slice() {
         [] => {}
         [one] => lines.push(format!(
-            "{agent} runs with {one}, beyond Link's defaults (lnk agent permission remove {one})"
+            "{agent} runs with {}, beyond Link's defaults (lnk agent permission remove {one})",
+            in_words(one, &home)
         )),
         many => lines.push(format!(
             "{agent} runs with {}, beyond Link's defaults (lnk agent permission remove <flags> takes them \
              back)",
-            and_list(many)
+            and_list(&many.iter().map(|one| in_words(one, &home)).collect::<Vec<_>>())
         )),
     }
     let had = sandbox.spec.join(&Sandbox::link().spec);
@@ -306,14 +326,14 @@ pub(crate) fn answer_needs(
     // What it said with the settings it was asked with, before what's
     // granted now changes them (the network as it is takes its proxy away).
     let needs = adapter.needs(settings)?;
-    let (ask, offers, mut grants) = pending_needs(settings, name, adapter)?;
+    let (ask, offers, mut answered) = pending_needs(settings, name, adapter)?;
     if !ask.is_empty() {
         ask_needs(out, name, &keyed(&ask), None)?;
     }
     if !offers.is_empty() {
-        offer_risks(out, name, &offers, &mut grants)?;
+        offer_risks(out, name, &offers, &mut answered)?;
     }
-    grant_needs(name, grants, &ask)?;
+    grant_needs(name, answered, &ask)?;
     Ok(needs)
 }
 
@@ -325,18 +345,19 @@ fn may_ask() -> bool {
 
 /// What harness `name` needs (`lnk-<name> needs`, given `settings`) and
 /// hasn't been answered here, each as `deny` names it with why; the risks
-/// it runs without (`without`), unanswered; and its grants, with a need
-/// it has already remembered as answered, unasked, so taking it back
-/// later isn't asked about again. What the agent has of its own
+/// it runs without (`without`), unanswered; and what [`grant_needs`] adds
+/// to its grants: a need it has already, remembered as answered, unasked,
+/// so taking it back later isn't asked about again. What the agent has of its own
 /// (`lnk agent permission add`) is had, and asks nothing. No sandbox at all is
-/// never asked: a harness that needs it runs only for an agent started
-/// `--no-sandbox`, and is refused for any other.
+/// never asked: it's the person's own choice (`--no-sandbox`), the same
+/// for every harness.
 pub(crate) fn pending_needs(
     settings: &Settings,
     name: &str,
     adapter: &Adapter,
 ) -> Result<(Asks, Vec<link_harness_contract::harness::Risk>, Grants), Report> {
-    let mut grants = Grants::load(name)?;
+    let grants = Grants::load(name)?;
+    let mut answered = Grants::default();
     let own = sandbox_file::load(&settings.name)?.spec;
     let needs = adapter.needs(settings)?;
     let checked = needs.checked().within(format!("what lnk-{name} needs"))?;
@@ -348,7 +369,7 @@ pub(crate) fn pending_needs(
             continue;
         }
         match covered(&grants.spec) {
-            true => grants.asked = grants.asked.join(&spec),
+            true => answered.asked = answered.asked.join(&spec),
             false => ask.push(Ask {
                 key: link_sandbox_client::flags::shown(&spec),
                 why,
@@ -356,31 +377,13 @@ pub(crate) fn pending_needs(
             }),
         }
     }
-    if let Some(unsandboxed) = &needs.unsandboxed
-        && settings.sandbox
-    {
-        let agent = Name::new("agent", &settings.name);
-        return Err(Report::error(sentence!(
-            "{} runs only with no sandbox.",
-            Name::new("harness", name)
-        ))
-        .why(Sentence::adopt(&format!(
-            "It says: {}",
-            link_format::clean(&unsandboxed.why)
-        )))
-        .exit(Exit::Usage)
-        .next(
-            cmd!("lnk agent start --agent {} --no-sandbox", &agent),
-            "run the agent without one, until --sandbox",
-        ));
-    }
     let mut offers = Vec::new();
     for risk in needs.risks {
         if grants.answered.contains(&risk.name) {
             continue;
         }
         if grants.risks.contains(&risk.name) {
-            grants.answered.insert(risk.name);
+            answered.answered.insert(risk.name);
             continue;
         }
         match risk.without {
@@ -392,7 +395,7 @@ pub(crate) fn pending_needs(
             }),
         }
     }
-    Ok((ask, offers, grants))
+    Ok((ask, offers, answered))
 }
 
 /// The warning that harness `name`, its home `dir`, runs with no sandbox.
@@ -434,13 +437,13 @@ pub(crate) fn keyed(asks: &[Ask]) -> Vec<(String, String)> {
 
 /// Shows the risks harness `name` runs without unless they're allowed
 /// (`offers`, from [`pending_needs`]), and in a terminal asks; the answer,
-/// either way, is kept in `grants`. Without a terminal, or with `--yes`,
+/// either way, is added to `learned`. Without a terminal, or with `--yes`,
 /// they stay off, unanswered, and it says how to allow one.
 pub(crate) fn offer_risks(
     out: &mut Out,
     name: &str,
     offers: &[link_harness_contract::harness::Risk],
-    grants: &mut Grants,
+    answered: &mut Grants,
 ) -> Result<(), Report> {
     let harness = Name::new("harness", name);
     let (it, these) = match offers {
@@ -492,9 +495,9 @@ pub(crate) fn offer_risks(
     )?;
     for risk in offers {
         if allowed {
-            grants.risks.insert(risk.name.clone());
+            answered.risks.insert(risk.name.clone());
         }
-        grants.answered.insert(risk.name.clone());
+        answered.answered.insert(risk.name.clone());
     }
     if !allowed {
         out.block(Note(sentence!("Left off: {} allows it later.", allow)));
@@ -527,18 +530,22 @@ impl Line {
 /// harness says. A change to the programs it may run is said again,
 /// plainly, after them: it's what the sandbox holds it to.
 pub(crate) fn print_lines(out: &mut Out, name: &str, lines: &[Line]) {
-    let mut table = Table::new(["Grant", "It opens", "Why"], sentence!("Nothing."));
+    // A column only where the harness gives a reason for one.
+    let reasons = lines.iter().any(|line| line.why.is_some());
+    let mut table = match reasons {
+        true => Table::new(["Grant", "It opens", "Why"], sentence!("Nothing.")),
+        false => Table::new(["Grant", "It opens"], sentence!("Nothing.")),
+    };
     for line in lines {
-        table.row([
+        let mut row = vec![
             Value::from(line.key.clone()),
             Value::from(line.about.clone()),
-            Value::from(
-                line.why
-                    .as_ref()
-                    .map(|why| format!("{name} says: {why}"))
-                    .unwrap_or_default(),
-            ),
-        ]);
+        ];
+        if reasons {
+            let why = line.why.as_ref().map(|why| format!("{name} says: {why}"));
+            row.push(Value::from(why.unwrap_or_else(|| "it gives none".into())));
+        }
+        table.row(row);
     }
     out.now(table);
     // What it would run, each named: a program, or a toolchain's.
@@ -681,7 +688,10 @@ pub(crate) fn confirm(
             Sentence::adopt(&format!(
                 "{what}: answer in a terminal, or add --yes to allow it"
             )),
-            sentence!("Nothing changed."),
+            match asking {
+                Asking::Needs => sentence!("Nothing was allowed."),
+                Asking::Switch { .. } => sentence!("Nothing changed."),
+            },
         )
         .next(out.typed().and("--yes"), "allow it"));
     }
@@ -746,7 +756,8 @@ pub(crate) fn confirm_switch(
     name: &str,
     adapter: &Adapter,
 ) -> Result<(), Report> {
-    let (ask, offers, mut grants) = pending_needs(settings, name, adapter)?;
+    let (ask, offers, mut answered) = pending_needs(settings, name, adapter)?;
+    let grants = Grants::load(name)?;
     let old = Grants::of(from);
     let own = sandbox_file::of(&settings.name).spec;
     // What it asks for now, then what its grants already open beyond the
@@ -794,9 +805,9 @@ pub(crate) fn confirm_switch(
         )));
     }
     if !offers.is_empty() {
-        offer_risks(out, name, &offers, &mut grants)?;
+        offer_risks(out, name, &offers, &mut answered)?;
     }
-    Ok(grant_needs(name, grants, &ask)?)
+    Ok(grant_needs(name, answered, &ask)?)
 }
 
 /// The agents here whose harness is `name`.
@@ -836,17 +847,14 @@ pub(crate) fn whom_runs(running: &[String]) -> String {
 }
 
 /// Grants harness `name` what was allowed (`allowed`, as [`pending_needs`]
-/// names them) and remembers them as answered, saving `grants` when that
-/// or [`pending_needs`] changed them.
-pub(crate) fn grant_needs(name: &str, mut grants: Grants, allowed: &[Ask]) -> anyhow::Result<()> {
-    let before = Grants::load(name)?;
+/// names them) and remembers them as answered, with what else was
+/// `answered`: added to what it has now, whatever changed as you were
+/// asked.
+pub(crate) fn grant_needs(name: &str, mut answered: Grants, allowed: &[Ask]) -> anyhow::Result<()> {
     for need in allowed {
-        grant(&mut grants, need);
+        grant(&mut answered, need);
     }
-    if grants != before {
-        grants.save(name)?;
-    }
-    Ok(())
+    Grants::add(name, &answered)
 }
 
 /// Grants `need` in `grants`, remembered as answered.
@@ -887,6 +895,17 @@ mod tests {
             ["'/a b/it'\\''s/'"]
         );
         assert!(programs_in("--network.mode host").is_empty());
+    }
+
+    /// `.` says nothing to who reads it: the folder it is does.
+    #[test]
+    fn a_grant_of_its_home_names_the_folder_in_words() {
+        let home = Path::new("/srv/agents/main/home");
+        assert_eq!(
+            in_words("--files.write .", home),
+            "--files.write . (it may change any file in its home folder, /srv/agents/main/home)"
+        );
+        assert_eq!(in_words("--files.write '~'", home), "--files.write '~'");
     }
 
     #[test]

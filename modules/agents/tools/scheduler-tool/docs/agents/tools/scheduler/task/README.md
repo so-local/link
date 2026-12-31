@@ -4,7 +4,7 @@ Use `lnk agent task` to delegate work or run a command through an agent’s enab
 
 ## Supply a Request
 
-Pass the action’s JSON arguments in a file with `--request <file>`, or on standard input. `--agent work` selects another agent, and `--json` requests machine-readable output. Conversation-scoped work also needs its `thread` in the JSON request, such as `"thread": "link:main"`. A terminal action has no ambient chat. Enabling a provider is a separate step in [Scheduler](../README.md) or [Run](../../../../../../run-tool/docs/agents/tools/run/README.md).
+Pass the action’s JSON arguments in a file with `--request <file>`, or on standard input. `--agent work` selects another agent, and `--json` requests machine-readable output. Conversation-scoped work also needs its `thread` in the JSON request, such as `"thread": "chat:k7m2p9q4r8s3"`. A terminal action has no ambient chat. Enabling a provider is a separate step in [Scheduler](../README.md) or [Run](../../../../../../run-tool/docs/agents/tools/run/README.md).
 
 ## Delegate Work
 
@@ -19,6 +19,14 @@ the current chat. Read about delegated work's limits, conversation ownership, an
 
 In Link Harness, `/task:list`, `/task:read`, and `/task:stop` invoke these
 operations in the current chat. `lnk agent task list`, `lnk agent task read`, and `lnk agent task stop` inspect or stop work from the current conversation. When both providers are available, `kind = "run"` selects command work and `kind = "schedule"` selects scheduler work. A combined list can include both. Reading or stopping an ambiguous identifier requires the kind.
+
+### With Only One of the Two
+
+Each part of `task` goes with its own tool. With Run on and Scheduler off,
+`lnk agent task run` works, the others see commands alone, and `lnk agent
+task agent` is refused. With Scheduler on and Run off, `lnk agent task run`
+is refused, and the others still list, read and stop commands started
+before.
 
 ### Every Conversation's Work
 

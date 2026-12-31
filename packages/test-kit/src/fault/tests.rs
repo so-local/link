@@ -94,3 +94,27 @@ fn symlinks_and_shared_files_cannot_damage_another_fixture() {
     }
     assert_eq!(std::fs::read(other.join("kept")).unwrap(), b"another owner");
 }
+
+/// Each name is there at every moment, as the one or the other, and both
+/// end where they began.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn swapped_names_are_never_missing_and_end_as_they_were() {
+    let dir = TempDir::new("fault-swapping");
+    let (one, other) = (dir.join("one"), dir.join("other"));
+    std::fs::write(&one, "one").unwrap();
+    std::fs::write(&other, "other").unwrap();
+    let swapping = Swapping::start(&one, &other);
+    let mut seen = std::collections::BTreeSet::new();
+    crate::eventually(
+        "both files at one name",
+        std::time::Duration::from_secs(20),
+        || {
+            seen.insert(std::fs::read_to_string(&one).unwrap());
+            seen.len() == 2
+        },
+    );
+    drop(swapping);
+    assert_eq!(std::fs::read_to_string(&one).unwrap(), "one");
+    assert_eq!(std::fs::read_to_string(&other).unwrap(), "other");
+}

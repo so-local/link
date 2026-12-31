@@ -2,7 +2,7 @@
 //! kept in or forgotten from the boxes this machine knows.
 
 use super::*;
-use link_format::{Count, Path};
+use link_format::{Count, Detail, Path};
 
 /// The first folder on the way to `file` that is a link: below `home`
 /// any, elsewhere one root doesn't own (the system's own, `/var` on a
@@ -30,8 +30,11 @@ fn linked_folder(file: &std::path::Path, home: &std::path::Path) -> Option<std::
     None
 }
 
-/// `lnk box copy <name> <files> <dest>`: each file to folder `dest` on
-/// the box, over its SSH.
+/// At most this many of the files a copy leaves behind are named.
+const LEFT_SHOWN: usize = 10;
+
+/// `lnk box copy <name> <files> <dest>`: each file or folder to folder
+/// `dest` on the box, over its SSH.
 pub(super) fn copy(
     out: &mut Out,
     name: &str,
@@ -44,7 +47,7 @@ pub(super) fn copy(
     for file in files {
         let shown = Path::new(file);
         let named = file.file_name().map(|n| n.to_os_string());
-        if !named.is_some_and(|n| names.insert(n)) {
+        if named.is_some_and(|n| !names.insert(n)) {
             return Err(refuse(
                 sentence!("Couldn't copy {}.", shown),
                 prose!("It is named like another file given, and each keeps its name there."),
@@ -71,41 +74,52 @@ pub(super) fn copy(
                 ),
             ));
         }
-        if !meta.is_some_and(|m| m.is_file()) {
+        if !meta.is_some_and(|m| m.is_file() || m.is_dir()) {
             return Err(refuse(
                 sentence!("Couldn't copy {}.", shown),
-                prose!(
-                    "It isn't a file, and lnk box copy copies files, so tar a folder first and copy that."
-                ),
+                prose!("It isn't a file or a folder, which is all lnk box copy copies."),
             ));
         }
     }
+    let listing = ssh::listing(files)?;
+    for (path, why) in listing.left.iter().take(LEFT_SHOWN) {
+        out.block(Note(sentence!(
+            "Left out {}: {}.",
+            Path::new(path),
+            Detail::new("reason", *why)
+        )));
+    }
+    if listing.left.len() > LEFT_SHOWN {
+        out.block(Note(sentence!(
+            "Left out {} more.",
+            Count::new((listing.left.len() - LEFT_SHOWN) as u64, "file", "files")
+        )));
+    }
+    let count = Count::new(listing.files() as u64, "file", "files");
     if let Some(machine) = link_box::native::find(name)? {
-        link_box::native::copy(&machine, files, dest)?;
+        link_box::native::copy(&machine, &listing, dest)?;
+        let (next, why) = link_box::native::use_it(&machine);
         return Ok(Done::success(sentence!(
             "Copied {} to {} in {}.",
-            Count::new(files.len() as u64, "file", "files"),
+            count,
             Path::new(dest),
             Name::new("box", name)
         ))
-        .next(
-            cmd!("lnk box ssh {}", Name::new("box", name)),
-            "open a shell in it",
-        ));
+        .next(next, why));
     }
     ssh::remote_folder(dest)?;
     let ip = reachable(out, Some(name))?;
     out.block(Note(sentence!(
         "Copying {} to {} on {}.",
-        Count::new(files.len() as u64, "file", "files"),
+        count,
         Path::new(dest),
         Name::new("box", name)
     )));
     out.hand_over();
-    ssh::copy(&ip, files, dest)?;
+    ssh::send(&ip, &listing, dest)?;
     Ok(Done::success(sentence!(
         "Copied {} to {} on {}.",
-        Count::new(files.len() as u64, "file", "files"),
+        count,
         Path::new(dest),
         Name::new("box", name)
     ))
@@ -149,6 +163,9 @@ pub(super) fn reachable(out: &mut Out, name: Option<&str>) -> anyhow::Result<Str
     if machine.from_cloud || !machine.certified {
         reach(out, &mut machine, &ip)?;
         keep(&machine)?;
+    } else if machine.host_keys.is_empty() {
+        link_box::pin_keys(out, &mut machine, &ip)?;
+        keep(&machine)?;
     }
     Ok(ip)
 }
@@ -164,11 +181,26 @@ pub(super) fn refuse_gone(name: &str) -> anyhow::Result<()> {
     if machine.id.is_empty() || link_box::machine::is_here(name) {
         return Ok(());
     }
-    let state = call(&machine, "state").ok().and_then(|reply| reply.state);
-    if state.as_deref() != Some(link_cloud_contract::GONE) {
+    // One just made, which its cloud may not know yet, isn't gone.
+    if link_box::settling(&machine).is_some() {
         return Ok(());
     }
-    machine.seen(link_cloud_contract::GONE.into(), None);
+    let state = match call(&machine, "state") {
+        Ok(reply) => reply.state,
+        // What SSH said is the caller's to say; this is why it isn't known
+        // whether the box is still there.
+        Err(err) => {
+            link_format::aside_failed(
+                &format!("ask {name}'s cloud whether it is still there"),
+                &format!("{err:#}"),
+            );
+            return Ok(());
+        }
+    };
+    if state != Some(MachineState::Gone) {
+        return Ok(());
+    }
+    machine.seen(MachineState::Gone, None);
     keep(&machine)?;
     Err(gone(name))
 }
@@ -202,6 +234,7 @@ pub(super) fn restart(out: &mut Out, name: &str) -> anyhow::Result<String> {
             link_box::machine::bootstrap(&selector)?;
             link_box::machine::prepare(&selector, environment, false, true, false)?;
         }
+        crate::removing::kept(name)?;
         return Ok(format!("{}{name}", link_box::machine::PREFIX));
     }
     let mut machine = Boxes::load()?.pick(Some(name))?.clone();
@@ -222,10 +255,36 @@ pub(super) fn restart(out: &mut Out, name: &str) -> anyhow::Result<String> {
             .exit(Exit::Usage),
         ));
     }
+    refuse_past(out, &mut machine)?;
     let starting = out.activity(phrase!("Starting {}", &shown));
-    let ip = call(&machine, "start")?
-        .ip
-        .within("the adapter didn't say the box's address")?;
+    let untimed = |err: anyhow::Error| {
+        said(
+            link_box::said::despite(
+                sentence!("{} may be running with no deadline.", &shown),
+                err,
+            )
+            .next(
+                cmd!("lnk box start {}", &shown),
+                "put its deadline back once it can be reached",
+            )
+            .next(cmd!("lnk box stop {}", &shown), "or stop it"),
+        )
+    };
+    // One its cloud took may run though its answer was lost: only a
+    // refusal says it doesn't.
+    let started = call(&machine, "start").and_then(|reply| {
+        let ip = reply
+            .ip
+            .within("the adapter didn't say the box's address")?;
+        Ok((ip, reply.cloud_deadline == Some(true)))
+    });
+    let (ip, by_cloud) = started.map_err(|err| {
+        let refused = err.chain().any(|c| c.is::<link_format::Refused>());
+        match machine.timer_off && !refused {
+            true => untimed(err),
+            false => err,
+        }
+    })?;
     machine.ip = Some(ip.clone());
     machine.state = "running".into();
     machine.stopped_by_cloud = false;
@@ -233,21 +292,12 @@ pub(super) fn restart(out: &mut Out, name: &str) -> anyhow::Result<String> {
     // Its address may be new; its host keys aren't. Kept first, so the
     // box at that address is this one, whose name they're pinned under.
     keep(&machine)?;
-    if !machine.host_keys.is_empty() {
-        ssh::pin(&ip, &machine.host_keys)?;
-    }
-    if machine.from_cloud {
-        reach(out, &mut machine, &ip)?;
-        keep(&machine)?;
-    }
-    ssh::wait(&ip, Duration::from_secs(300))?;
+    up(out, &mut machine, &ip, by_cloud).map_err(|err| match machine.timer_off {
+        true => untimed(err),
+        false => err,
+    })?;
     drop(starting);
-    // Up, with this computer's key: a box made before certificates is
-    // given them now.
-    if !machine.certified {
-        reach(out, &mut machine, &ip)?;
-        keep(&machine)?;
-    }
+    crate::removing::kept(name)?;
     // Its environment's services and stages at every start run again,
     // from the files captured when it was made.
     if let Some(environment) = &machine.environment {
@@ -256,6 +306,126 @@ pub(super) fn restart(out: &mut Out, name: &str) -> anyhow::Result<String> {
         link_env_contract::remote::start_on(name, &env, given).map_err(said)?;
     }
     Ok(ip)
+}
+
+/// `machine`, just started at `ip`, once it takes SSH. A timer that isn't
+/// on it goes back first, since until then nothing ends it: whichever
+/// computer took it out for an image, or found it never set up. Where its
+/// deadline is kept `by_cloud`, it has none to put back.
+fn up(out: &mut Out, machine: &mut Machine, ip: &str, by_cloud: bool) -> anyhow::Result<()> {
+    link_box::pin_keys(out, machine, ip)?;
+    keep(machine)?;
+    if machine.from_cloud {
+        reach(out, machine, ip)?;
+        keep(machine)?;
+    }
+    ssh::wait(ip, Duration::from_secs(300))?;
+    if !by_cloud && !machine.timer_off && machine.deadline.is_some() {
+        let set = ssh::script_output(ip, link_box::setup::DEADLINE_SET)
+            .within("reading whether the box has its deadline")?;
+        if set.trim() != "timed" {
+            machine.timer_off = true;
+            keep(machine)?;
+        }
+    }
+    timer_back(machine, ip)?;
+    // Up, with this computer's key: a box made before certificates is
+    // given them now.
+    if !machine.certified {
+        reach(out, machine, ip)?;
+        keep(machine)?;
+    }
+    Ok(())
+}
+
+/// Refused when `machine` is past its deadline, as its cloud has it, and
+/// so would end as soon as it ran: with what it's doing now, as its cloud
+/// says that too. Refused as gone when its cloud has none.
+fn refuse_past(out: &mut Out, machine: &mut Machine) -> anyhow::Result<()> {
+    let shown = Name::new("box", &machine.name);
+    let state = match link_box::listed(machine, |found| found.id == machine.id) {
+        Ok(Some(found)) => {
+            machine.deadline = found.deadline.or(machine.deadline);
+            Some(found.state)
+        }
+        Ok(None) => link_box::state_of(machine)?,
+        Err(err) => {
+            // What this computer keeps of it is gone by, then.
+            out.block(
+                Report::warning(sentence!("Couldn't ask {}'s cloud about it.", &shown))
+                    .why(words(&err)),
+            );
+            None
+        }
+    };
+    if state == Some(MachineState::Gone) {
+        machine.seen(MachineState::Gone, None);
+        keep(machine)?;
+        return Err(gone(&machine.name));
+    }
+    if machine.deadline.is_none_or(|until| until > now()) {
+        return Ok(());
+    }
+    let why = match state {
+        Some(state) if link_box::state::stopped(state.as_str()) => prose!(
+            "It would end as soon as it ran. It is only stopped, so its disk is still billed."
+        ),
+        Some(_) => prose!("It still runs, and is billed, since nothing ended it."),
+        None => prose!("It would end as soon as it ran. Its disk is billed until it's deleted."),
+    };
+    Err(said(
+        Report::error(sentence!(
+            "Couldn't start {}, whose deadline has passed.",
+            &shown
+        ))
+        .why(why)
+        .next(cmd!("lnk box delete {}", &shown), "delete it and its disk")
+        .exit(Exit::Usage),
+    ))
+}
+
+/// Refused when `machine`'s cloud can only end it, never stop it: `verb`
+/// is what needed it stopped. Only a box with a deadline can be one.
+pub(super) fn refuse_unstoppable(machine: &Machine, verb: &str) -> anyhow::Result<()> {
+    if machine.deadline.is_none() || call(machine, "state")?.stops != Some(false) {
+        return Ok(());
+    }
+    let shown = Name::new("box", &machine.name);
+    Err(said(unstoppable(verb, &shown.clone().into()).next(
+        cmd!("lnk box delete {}", &shown),
+        "delete it and its disk, once what matters on it is saved elsewhere",
+    )))
+}
+
+/// What says `shown` can't be stopped, which `verb` needed.
+pub(super) fn unstoppable(verb: &str, shown: &Value) -> Report {
+    Report::error(sentence!("Couldn't {} {}.", verb, shown))
+        .why(prose!(
+            "A spot machine with a deadline can't be stopped on this cloud, only ended, with its disk."
+        ))
+        .exit(Exit::Usage)
+}
+
+/// Puts back the timer that ends `machine`, running at `ip`, at its
+/// deadline, when an image saved from it took it out, or its first boot
+/// may not have set it up.
+pub(super) fn timer_back(machine: &mut Machine, ip: &str) -> anyhow::Result<()> {
+    if !machine.timer_off {
+        return Ok(());
+    }
+    if let Some(until) = machine.deadline {
+        ssh::script_output(ip, &link_cloud_contract::first_boot::deadline_script(until))
+            .within("putting the box's deadline back")?;
+    }
+    machine.timer_off = false;
+    keep(machine)
+}
+
+/// Now, in seconds since 1970.
+pub(super) fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
 }
 
 /// Saves `machine` as it is now, unless another command removed it (or
@@ -268,6 +438,22 @@ pub(super) fn keep(machine: &Machine) -> anyhow::Result<()> {
         {
             boxes.put(machine.clone());
         }
+    })
+}
+
+/// `machine`, kept with no ID in its cloud, now known to be `id` there:
+/// saved as that, and as what another command found it to be meanwhile.
+pub(super) fn adopt(mut machine: Machine, id: String) -> anyhow::Result<Machine> {
+    machine.id = id;
+    Boxes::update(|boxes| match boxes.get_mut(&machine.name) {
+        Some(saved) if saved.machine_id == machine.machine_id => {
+            if saved.id.is_empty() {
+                saved.id.clone_from(&machine.id);
+            }
+            saved.clone()
+        }
+        // Forgotten or renamed meanwhile: its machine is still there.
+        _ => machine.clone(),
     })
 }
 
@@ -299,7 +485,7 @@ fn address(machine: &Machine) -> anyhow::Result<String> {
             "Its cloud took the spot machine back; starting it says when its cloud starts it again itself."
         ))),
         (_, "stopped") => Err(stopped(prose!("It was stopped, not removed."))),
-        (_, state) if state == link_cloud_contract::GONE => Err(gone(&machine.name)),
+        (_, state) if state == MachineState::Gone.as_str() => Err(gone(&machine.name)),
         (Some(ip), _) => Ok(ip.clone()),
         (None, _) => Err(said(
             Report::error(sentence!(

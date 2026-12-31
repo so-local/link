@@ -15,7 +15,7 @@ gives them only where you grant them.
 
 ### References
 
-- [Secret Commands](docs/more/reference/modules/security/secret.md): Every command the `secret` module offers, from its declarations, in order of the resource each acts on
+- [Secret Commands](docs/more/reference/modules/security/secret.md): Look up what each command does and the flags it takes
 
 ### Packages
 

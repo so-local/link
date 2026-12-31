@@ -166,8 +166,8 @@ mod tests {
         assert_eq!(status.signal(), Some(libc::SIGTERM));
         // The sleep it started, in its group, ended with it.
         #[cfg(target_os = "linux")]
-        link_test_kit::wait::eventually("its group to empty", Duration::from_secs(10), || {
-            only_leader(group).then_some(())
+        link_test_kit::wait::eventually("its group to end", Duration::from_secs(10), || {
+            group_ended(group).then_some(())
         });
         let _ = group;
     }
@@ -199,8 +199,8 @@ mod tests {
             });
         assert!(status.success());
         #[cfg(target_os = "linux")]
-        link_test_kit::wait::eventually("its watcher to leave", Duration::from_secs(10), || {
-            only_leader(group).then_some(())
+        link_test_kit::wait::eventually("its watcher to end", Duration::from_secs(10), || {
+            group_ended(group).then_some(())
         });
         let _ = group;
     }
@@ -241,12 +241,12 @@ mod tests {
         assert_eq!(status.signal(), Some(libc::SIGTERM));
     }
 
-    /// Whether every process in `group` but its leader, ended and
-    /// unreaped, has left it.
+    /// Whether every process in `group` has ended. An unreaped zombie
+    /// remains in its group but can no longer do work.
     #[cfg(target_os = "linux")]
-    fn only_leader(group: libc::pid_t) -> bool {
+    fn group_ended(group: libc::pid_t) -> bool {
         let found = std::fs::read_dir("/proc").unwrap();
-        !found.flatten().any(|entry| {
+        !found.map(Result::unwrap).any(|entry| {
             let Some(pid) = entry
                 .file_name()
                 .to_str()
@@ -255,7 +255,35 @@ mod tests {
                 return false;
             };
             // SAFETY: getpgid reads another process's group.
-            pid != group && unsafe { libc::getpgid(pid) } == group
+            let observed = unsafe { libc::getpgid(pid) };
+            if observed == -1 {
+                let why = std::io::Error::last_os_error();
+                assert_eq!(
+                    why.raw_os_error(),
+                    Some(libc::ESRCH),
+                    "reading process {pid}'s group: {why}"
+                );
+                // A process disappearing during observation has ended.
+                return false;
+            }
+            if observed != group {
+                return false;
+            }
+            let stat = match std::fs::read_to_string(entry.path().join("stat")) {
+                Ok(stat) => stat,
+                Err(why)
+                    if why.kind() == std::io::ErrorKind::NotFound
+                        || why.raw_os_error() == Some(libc::ESRCH) =>
+                {
+                    // The process ended between the group and state reads.
+                    return false;
+                }
+                Err(why) => panic!("reading process {pid}'s state: {why}"),
+            };
+            let (_, state) = stat
+                .rsplit_once(')')
+                .expect("a process state follows its name");
+            !state.trim_start().starts_with(['Z', 'X'])
         })
     }
 }

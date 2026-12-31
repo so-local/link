@@ -156,7 +156,7 @@ impl Gcp {
         check_bucket(bucket)?;
         let email = self.account_email(bucket)?;
         let gone = |err: &anyhow::Error| {
-            let text = err.to_string();
+            let text = format!("{err:#}");
             text.contains("NOT_FOUND")
                 || text.contains("not found")
                 || text.contains("does not exist")
@@ -190,7 +190,7 @@ impl Gcp {
     /// project doesn't have: IAM refuses a deleted account as it refuses
     /// a missing permission, so the project's accounts say which it is.
     fn no_account(&self, email: &str, err: &anyhow::Error) -> bool {
-        crate::cli::unknown_account(&err.to_string())
+        crate::cli::unknown_account(&format!("{err:#}"))
             && self
                 .cli
                 .json(&[
@@ -245,7 +245,7 @@ impl Gcp {
     ) -> anyhow::Result<link_cloud_contract::upload::Upload> {
         check_bucket(bucket)?;
         link_cloud_contract::upload::check_object(object)?;
-        link_cloud_contract::deadline::check(expires)
+        link_cloud_contract::deadline::check_upload(expires)
             .map_err(|_| anyhow::anyhow!("an upload lasts at most seven days"))?;
         let object = format!("gs://{bucket}/{object}");
         let duration = format!("--duration={}s", expires.get().as_secs());
@@ -287,14 +287,19 @@ impl Gcp {
         })
     }
 
+    /// Object `object` of `bucket`, none when there's none: read up to one
+    /// byte past the limit, so a larger one is refused, never held whole.
     pub fn object_read(&self, bucket: &str, object: &str) -> anyhow::Result<Option<String>> {
+        use link_cloud_contract::upload;
         check_bucket(bucket)?;
-        link_cloud_contract::upload::check_object(object)?;
-        match self
-            .cli
-            .run(&["storage", "cat", &format!("gs://{bucket}/{object}")])
-        {
-            Ok(bytes) => Ok(Some(String::from_utf8(bytes)?)),
+        upload::check_object(object)?;
+        match self.cli.run(&[
+            "storage",
+            "cat",
+            &format!("--range=0-{}", upload::READ_LIMIT),
+            &format!("gs://{bucket}/{object}"),
+        ]) {
+            Ok(bytes) => upload::contents(object, bytes).map(Some),
             Err(err) if missing(&err.to_string()) => Ok(None),
             Err(err) => Err(err),
         }
@@ -318,7 +323,7 @@ mod tests {
     fn an_object_not_there_is_none() {
         assert!(super::missing(
             "ERROR: (gcloud.storage.cat) The following URLs matched no objects or files:\
-             gs://b/qa/1/record.json"
+             gs://b/test/1/record.json"
         ));
         assert!(super::missing("No URLs matched: gs://b/x"));
         assert!(!super::missing("AccessDenied"));

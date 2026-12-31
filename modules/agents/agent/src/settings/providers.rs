@@ -31,10 +31,24 @@ pub fn key_var(provider: &str) -> Option<&'static str> {
         .map(|(_, var)| *var)
 }
 
-/// Hosted provider `provider`'s key, without asking: its own variable's,
+/// Hosted provider `provider`'s key, without asking: the stand-in's
+/// placeholder where its models answer from the stand-in (`lnk model
+/// provider set`), which is never sent anywhere; else its own variable's,
 /// else the key saved with a model of that provider. Never another
 /// provider's, since a model's name says whom it's sent to.
 pub fn key_for_provider(provider: &str, saved: Option<&Model>) -> Option<Secret> {
+    use link_model_contract::stand_in;
+    let stood_in = match stand_in::stood_in(provider) {
+        Ok(stood_in) => stood_in,
+        // No key, rather than a real one where its stand-in may answer.
+        Err(err) => {
+            link_format::aside_failed("find its key", &format!("{err:#}"));
+            return None;
+        }
+    };
+    if stood_in && let Some(placeholder) = stand_in::placeholder(provider) {
+        return Some(Secret::from(placeholder.to_string()));
+    }
     key_for_provider_in(provider, saved, |var| {
         Secret::from_env(var).map(Secret::into_exposed)
     })

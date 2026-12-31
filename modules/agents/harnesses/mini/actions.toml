@@ -12,6 +12,7 @@ harness-contract = [
     "harness-contract.harness-contract.endpoint",
     "harness-contract.harness-contract.needs",
     "harness-contract.harness-contract.connections",
+    "harness-contract.harness-contract.logins",
     "harness-contract.harness-contract.traces",
     "harness-contract.harness-contract.serve",
     "harness-contract.harness-contract.acp",

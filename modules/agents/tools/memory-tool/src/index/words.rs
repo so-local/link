@@ -10,7 +10,7 @@
 //! leaves Tantivy a generation behind, found at the next start and set
 //! right ([`Words::reconcile`]).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -370,7 +370,7 @@ impl Words {
             if disk_full(&err) {
                 self.filled();
             }
-            let _ = writer.rollback();
+            link_format::Reported::reported(writer.rollback(), "roll back the index's words");
             crate::warn(
                 link_format::sentence!("The index's words aren't committed."),
                 &err.into(),
@@ -394,16 +394,12 @@ impl Words {
         // Tantivy's passages, as a set of IDs.
         let mut held = Bits::default();
         for segment in searcher.segment_readers() {
-            let ids = segment.fast_fields().u64("passage")?;
             let alive = segment.alive_bitset();
-            for doc in 0..segment.max_doc() {
-                if alive.is_some_and(|a| a.is_deleted(doc)) {
-                    continue;
-                }
-                if let Some(id) = ids.first(doc) {
+            each_id(segment, "passage", |doc, id| {
+                if !alive.is_some_and(|a| a.is_deleted(doc)) {
                     held.set(id);
                 }
-            }
+            })?;
         }
         let tx = db.transaction()?;
         let mut changes = Changes::default();
@@ -482,10 +478,11 @@ impl Words {
     pub(crate) fn terms(&self, query: &str) -> Vec<String> {
         let mut analyzer = self.analyzer.clone();
         let mut stream = analyzer.token_stream(query);
+        let mut seen = HashSet::new();
         let mut terms: Vec<String> = Vec::new();
         while stream.advance() {
             let text = &stream.token().text;
-            if !terms.contains(text) {
+            if seen.insert(text.clone()) {
                 terms.push(text.clone());
             }
         }
@@ -576,7 +573,7 @@ impl Words {
         let mut tries = 0;
         loop {
             tries += 1;
-            let _ = std::fs::remove_dir_all(to);
+            link_format::aside_unless_missing(to, std::fs::remove_dir_all(to));
             link_files::create_private_dir(to)?;
             match link_files_in(&self.folder, to).and_then(|()| {
                 let (schema, _) = schema();
@@ -589,7 +586,7 @@ impl Words {
             }) {
                 Ok(()) => return also(),
                 Err(err) if tries >= SNAPSHOT_TRIES => {
-                    let _ = std::fs::remove_dir_all(to);
+                    link_format::aside_unless_missing(to, std::fs::remove_dir_all(to));
                     return Err(err.context("copying the index's words"));
                 }
                 Err(_) => {}
@@ -700,8 +697,28 @@ pub(crate) fn open_index(folder: &Path, schema: &Schema) -> Result<Index> {
     Ok(index)
 }
 
+/// Each ID in `segment`'s column `name`, with its document in the segment.
+/// One past any an index makes is an error, read before it's used: what's
+/// kept for each ID up to it would take the memory every agent shares. The
+/// column's own largest isn't asked, which its file only claims.
+fn each_id(
+    segment: &tantivy::SegmentReader,
+    name: &str,
+    mut take: impl FnMut(tantivy::DocId, u64),
+) -> Result<()> {
+    let most = crate::limits::limits().copy_id_max as u64;
+    let ids = segment.fast_fields().u64(name)?;
+    for doc in 0..segment.max_doc() {
+        for id in ids.values_for_doc(doc) {
+            anyhow::ensure!(id <= most, "the index's words name a {name} past {most}");
+            take(doc, id);
+        }
+    }
+    Ok(())
+}
+
 /// Whether the words in `folder` are memory's and whole: of its schema,
-/// every file as its checksum says.
+/// every file as its checksum says, and no ID past any an index makes.
 pub(crate) fn check_copy(folder: &Path) -> Result<()> {
     let (schema, _) = schema();
     let index = open_index(folder, &schema)?;
@@ -711,6 +728,11 @@ pub(crate) fn check_copy(folder: &Path) -> Result<()> {
         "the index's words aren't whole: {} files differ from their checksums",
         damaged.len()
     );
+    for segment in index.reader()?.searcher().segment_readers() {
+        for ids in ["passage", "document"] {
+            each_id(segment, ids, |_, _| ())?;
+        }
+    }
     Ok(())
 }
 
@@ -730,7 +752,7 @@ pub(crate) fn set_aside(folder: &Path) -> Result<()> {
     std::fs::rename(folder, &aside)
         .with_context(|| format!("moving {} aside", folder.display()))?;
     std::thread::spawn(move || {
-        let _ = std::fs::remove_dir_all(aside);
+        link_format::aside_unless_missing(&aside, std::fs::remove_dir_all(&aside));
     });
     Ok(())
 }

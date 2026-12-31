@@ -44,14 +44,21 @@ pub fn machine() -> Machine {
 
 /// This machine's folder of records, `~/.lnk/data/logs`, without
 /// creating it: Local Link's own, never in the Link folder, which holds
-/// only what a person reads.
+/// only what a person reads. None where it can't be told, as when the map
+/// can't be read: every command starts here, and the one that needs the
+/// map says why itself.
 pub fn records() -> Option<std::path::PathBuf> {
-    Some(link_files::layout::Hidden::Logs.at(&crate::folders::try_installation_dir().ok()?))
+    link_files::layout::Hidden::Logs.try_path().ok() // said by the command that needs the map
 }
 
 /// Makes the folder of records, only the user's, as the first record is
-/// written.
+/// written. One that is a link is refused, and what it leads to unchanged.
 fn prepare_records(dir: &std::path::Path) -> anyhow::Result<()> {
+    if let Err(err) = link_files::nofollow::Dir::open_unlinked(dir)
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(err.into());
+    }
     link_files::create_private_dir(dir)?;
     Ok(())
 }
@@ -60,6 +67,23 @@ fn prepare_records(dir: &std::path::Path) -> anyhow::Result<()> {
 mod tests {
     use super::*;
     use link_files::layout::{Hidden, Home};
+
+    /// A linked folder of records is refused before its permissions are
+    /// set, so what the link leads to keeps its own.
+    #[test]
+    fn a_linked_folder_of_records_is_left_as_it_is() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let user = link_test_kit::TempDir::new("linked-records");
+        let elsewhere = user.join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        let theirs = std::fs::Permissions::from_mode(0o750);
+        std::fs::set_permissions(&elsewhere, theirs).unwrap();
+        let logs = user.join("logs");
+        symlink(&elsewhere, &logs).unwrap();
+        assert!(prepare_records(&logs).is_err());
+        let mode = std::fs::metadata(&elsewhere).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o750);
+    }
 
     /// The first failure's record is written in this machine's folder of
     /// records, made then, and nothing is made in the Link folder.

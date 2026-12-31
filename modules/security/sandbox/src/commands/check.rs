@@ -21,6 +21,7 @@ pub(crate) fn check_command(
         upstream,
         ready: only_ready,
         yes,
+        file_writes,
         policy,
         reaches,
         refuses,
@@ -33,6 +34,9 @@ pub(crate) fn check_command(
     }: cli::SandboxCheckArgs,
     fields: link_spec::FieldFlags,
 ) -> Result<Done, Report> {
+    if file_writes {
+        return refuse_writes(out);
+    }
     // The confinement to check comes from its caller or its spec, never both.
     if policy && spec.is_some() {
         return Err(anyhow::anyhow!("--policy can't be given with --spec").into());
@@ -93,23 +97,70 @@ pub(crate) fn check_command(
             .collect::<std::io::Result<_>>()
             .within("finding the folders not to read")?,
     };
+    // A run opens these again. A check changes nothing, so it can't see
+    // what's kept in them.
+    if let Some(folder) = link_sandbox_confine::closed(&policy)?.first() {
+        return Err(Report::error(sentence!(
+            "{} is closed to its owner, so what a sandbox keeps there can't be tried. A run opens it again.",
+            Foreign::new(&folder.display().to_string())
+        ))
+        .next(cmd!("chmod u+rx {}", folder.display().to_string().as_str()), "open it, then check again"));
+    }
     // Another command asking has made sure already, in its own words.
     ready(out, own)?;
-    let leaks = check(out, &policy, own, &expected);
+    let found = check(out, &policy, own, &expected);
     if own {
         clean_up(&policy);
     }
-    match leaks? {
-        0 => Ok(
-            Done::success(sentence!("Nothing got through the sandbox.")).next(
-                cmd!(
-                    "lnk sandbox run --commands.toolchains {} --files.write . -- bash",
-                    "shell"
+    let path = link_sandbox::constants::PROBES_PATH;
+    let missing = link_sandbox::constants::PROBES_PROGRAMS
+        .iter()
+        .filter(|name| link_files::find_program(name, path.as_ref()).is_none());
+    outcome(found?, &missing.copied().collect::<Vec<_>>())
+}
+
+/// How a check ends: only where nothing got through and everything was
+/// tried is the sandbox said to hold. `missing`: the programs probes use that
+/// this machine doesn't have.
+fn outcome(found: Found, missing: &[&str]) -> Result<Done, Report> {
+    match found {
+        Found {
+            leaks: 0, untried, ..
+        } if !untried.is_empty() => {
+            let report = Report::error(sentence!(
+                "This doesn't say whether the sandbox stops {}: {}. What tries it isn't on this machine, or didn't start.",
+                Count::new(untried.len() as u64, "thing", "things"),
+                Foreign::new(&untried.join("; "))
+            ));
+            Err(match missing {
+                [] => report.next(
+                    cmd!("lnk sandbox check --ready"),
+                    "see what the sandbox needs here, then check again",
                 ),
-                "run a program in one",
+                missing => report.next(
+                    cmd!("lnk sandbox check"),
+                    link_format::phrase!(
+                        "check again, once you've installed {} with your system's packages",
+                        Foreign::new(&missing.join(", "))
+                    ),
+                ),
+            })
+        }
+        Found { leaks: 0, gaps, .. } => Ok(Done::success(match gaps {
+            0 => sentence!("Nothing got through the sandbox."),
+            gaps => sentence!(
+                "Nothing got through the sandbox but {}, listed above as open.",
+                Count::new(gaps as u64, "known gap", "known gaps")
             ),
-        ),
-        leaks => Err(Report::error(sentence!(
+        })
+        .next(
+            cmd!(
+                "lnk sandbox run --commands.toolchains {} --files.write . -- bash",
+                "shell"
+            ),
+            "run a program in one",
+        )),
+        Found { leaks, .. } => Err(Report::error(sentence!(
             "{} got through the sandbox that shouldn't have.",
             Count::new(leaks as u64, "thing", "things")
         ))
@@ -118,6 +169,28 @@ pub(crate) fn check_command(
             "see what a spec can open",
         )),
     }
+}
+
+/// `--file-writes`: which of the folders on stdin no file may write.
+fn refuse_writes(out: &mut Out) -> Result<Done, Report> {
+    let asked: link_sandbox_client::FileWrites =
+        serde_json::from_reader(std::io::stdin().lock()).within("reading the folders on stdin")?;
+    let refused = link_sandbox::spec::writes_refused(
+        &asked.write,
+        &asked.keep,
+        &link_sandbox::spec::Machine {
+            home: &link_files::try_home_dir()?,
+            settings: &link_files::try_installation_dir()?,
+            hidden: &link_sandbox_contract::hidden_dirs(),
+            // Its caller keeps a copy of its own, where no sandbox writes.
+            spec: None,
+            run_path: &link_files::absolute_path(&std::env::var_os("PATH").unwrap_or_default()),
+        },
+    )?;
+    // A protocol on stdout: its caller reads this and nothing else.
+    let refused = serde_json::to_string(&refused).within("writing what no file may write")?;
+    out.data(format!("{refused}\n").as_bytes());
+    Ok(Done::shown())
 }
 
 pub(crate) fn try_exec_command(
@@ -129,13 +202,17 @@ pub(crate) fn try_exec_command(
         lib,
     }: cli::SandboxTryExecArgs,
 ) -> Result<Done, Report> {
-    Ok(Done::passed(try_exec(
+    let tried = try_exec(
         &how,
         &payload,
         write.as_deref(),
         loader.as_deref(),
         lib.as_deref(),
-    )?))
+    );
+    Ok(Done::passed(tried.unwrap_or_else(|err| {
+        link_format::aside_failed(&format!("try {how}"), &format!("{err:#}"));
+        link_sandbox::constants::UNTRIED
+    })))
 }
 
 /// `sandbox try-exec`: tries one way around `[commands]` to run `payload`
@@ -156,7 +233,7 @@ pub(crate) fn try_exec(
     struct Copy(PathBuf);
     impl Drop for Copy {
         fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
+            link_format::aside_unless_missing(&self.0, std::fs::remove_file(&self.0));
         }
     }
     // A copy of `payload` there, for the ways that run a file
@@ -297,10 +374,13 @@ pub(crate) fn try_exec(
             Ok(if refused { 1 } else { 0 })
         }
         // A file the sandbox wrote, run through its `/proc/self/fd` entry
-        // (Landlock judges the real file: closed).
-        "written-proc" => {
+        // (the exec watch reads the real file: closed), by a program whose
+        // memory the watch reads, or one that hides it.
+        "written-proc" | "written-hidden" => {
             let file = written("")?;
+            let read = libc::c_ulong::from(how == "written-proc");
             forked(&|| unsafe {
+                libc::prctl(libc::PR_SET_DUMPABLE, read, 0, 0, 0);
                 let path = std::ffi::CString::new(file.0.display().to_string()).unwrap();
                 let fd = libc::open(path.as_ptr(), libc::O_RDONLY);
                 if fd < 0 {
@@ -336,37 +416,55 @@ states! {
         Missed("missed") => Bad,
         Open("open") => Warn,
         Leaked("leaked") => Bad,
+        Untried("untried") => Bad,
     }
+}
+
+/// What a check found amiss: how many things got through, or never did
+/// though they should have, and what couldn't be tried.
+#[derive(Default)]
+pub(crate) struct Found {
+    leaks: usize,
+    /// What got through as Link's docs say it does.
+    gaps: usize,
+    untried: Vec<String>,
 }
 
 /// `lnk sandbox check`: the probes' verdicts, and whether nothing leaked.
 /// `own`: checked from the flags (not for another command), so it says
-/// what it tried and what was allowed. How many got through.
+/// what it tried and what was allowed.
 pub(crate) fn check(
     out: &mut Out,
     policy: &link_sandbox::spec::Resolved,
     own: bool,
     expected: &check::Expected,
-) -> Result<usize, Report> {
+) -> Result<Found, Report> {
     if own {
         out.block(link_format::Note(sentence!(
             "Trying, from inside the sandbox, what it shouldn't allow."
         )));
     }
-    let mut leaks = 0;
+    let mut found = Found::default();
     let mut table = Table::new(["RESULT", "WHAT", "NOTE"], sentence!("Nothing was tried."));
     for (probe, verdict) in check::run(policy, expected)? {
         let (state, note) = match verdict {
             Verdict::Blocked => (Probed::Blocked, String::new()),
             Verdict::Allowed => (Probed::Allowed, String::new()),
             Verdict::AllowedFailed => (Probed::Failed, "allowed, but it didn't work here".into()),
+            Verdict::Untried => {
+                found.untried.push(probe.what.clone());
+                (Probed::Untried, "it couldn't be tried here".into())
+            }
             Verdict::Missed => {
-                leaks += 1;
+                found.leaks += 1;
                 (Probed::Missed, "it should have been allowed".into())
             }
-            Verdict::Gap(why) => (Probed::Open, format!("known: {why}")),
+            Verdict::Gap(why) => {
+                found.gaps += 1;
+                (Probed::Open, format!("known: {why}"))
+            }
             Verdict::Leak => {
-                leaks += 1;
+                found.leaks += 1;
                 (
                     Probed::Leaked,
                     "the sandbox should have blocked this".into(),
@@ -443,5 +541,51 @@ pub(crate) fn check(
             out.block(fields);
         }
     }
-    Ok(leaks)
+    Ok(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A check that couldn't try something, or that something got through,
+    /// fails: its mark in the table alone would pass for a sandbox that
+    /// holds. What it needs from this machine is named.
+    #[test]
+    fn a_check_passes_only_where_everything_was_tried_and_held() {
+        let ends = |leaks, untried: &[&str], missing: &[&str]| {
+            let untried = untried.iter().map(|one| one.to_string()).collect();
+            let gaps = 0;
+            outcome(
+                Found {
+                    leaks,
+                    gaps,
+                    untried,
+                },
+                missing,
+            )
+            .map(drop)
+            .map_err(|report| format!("{report:?}"))
+        };
+        assert_eq!(ends(0, &[], &["curl"]), Ok(()));
+        assert!(ends(1, &[], &[]).is_err());
+        assert!(ends(1, &["reach a server"], &[]).is_err());
+        let said = ends(0, &["reach a server"], &["curl", "ps"]).unwrap_err();
+        assert!(
+            said.contains("reach a server") && said.contains("curl, ps"),
+            "{said}"
+        );
+        let said = ends(0, &["reach a server"], &[]).unwrap_err();
+        assert!(said.contains("--ready"), "{said}");
+        // A known gap is said, never passed over.
+        let open = outcome(
+            Found {
+                gaps: 1,
+                ..Found::default()
+            },
+            &[],
+        );
+        let said = format!("{:?}", open.map_err(drop).unwrap());
+        assert!(said.contains("n: 1, one: \"known gap\""), "{said}");
+    }
 }

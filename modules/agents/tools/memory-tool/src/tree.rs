@@ -9,8 +9,8 @@
 //! - [`Bridged`]: Home kept in a bucket, reached through the files
 //!   bridge ([`link_store_contract::files`]) as the agent, with its proof; its
 //!   conversations through the store bridge ([`link_store_contract::store`]). It
-//!   lists only when told something changed ([`Tree::on_change`]), never
-//!   on every call.
+//!   lists when told something changed and before a call answers, never
+//!   by the clock ([`Tree::on_change`]).
 
 use link_format::{Foreign, sentence};
 use std::collections::BTreeMap;
@@ -22,6 +22,15 @@ use link_store_contract::files::HOME;
 use link_store_contract::store::Agent;
 
 use crate::{CONVERSATIONS, Kind, copies, extract, folder};
+
+mod passed;
+pub use passed::Passed;
+pub(crate) use passed::{NAMED, more, short};
+
+/// The deepest memory is indexed: fewer folders than a walk may go
+/// ([`link_files::nofollow::DEEPEST`]), since one service holds many
+/// agents' memories and a walk holds a handle for each folder.
+pub(crate) const DEEPEST: usize = 32;
 
 /// A file to index, as a listing found it.
 #[derive(Clone, Debug)]
@@ -134,6 +143,10 @@ pub trait Tree: Send {
         &mut self,
         known: &dyn Fn(&str) -> Option<(i64, i64)>,
     ) -> Result<BTreeMap<String, Found>>;
+    /// What the last [`Tree::list`] passed over.
+    fn passed(&self) -> std::sync::Arc<Passed> {
+        std::sync::Arc::default()
+    }
     /// The bytes of `path` as [`Tree::list`] found it; none when it went
     /// or grew past what's read since. A conversation's copy memory makes
     /// is made from all its events ([`copies::since`]).
@@ -147,8 +160,9 @@ pub trait Tree: Send {
     }
     /// What reads its files, shared with every call.
     fn files(&self) -> std::sync::Arc<dyn Files>;
-    /// Whether it's listed again only when told something changed
-    /// ([`crate::Index::changed`]), not before each call.
+    /// Whether it's listed again when told something changed
+    /// ([`crate::Index::changed`]) and before each call, never by the
+    /// clock: nothing here watches it.
     fn on_change(&self) -> bool {
         false
     }
@@ -177,6 +191,11 @@ pub trait Tree: Send {
     ) -> Option<crate::index::Watch> {
         None
     }
+}
+
+/// How deep a folder is, from its path: 0 for `memory` itself.
+pub(crate) fn depth(rel: &str) -> usize {
+    rel.matches('/').count()
 }
 
 /// What reads the agent's files for any call: an indexed file's bytes,
@@ -349,6 +368,8 @@ pub struct Folder {
     /// a driver) is found.
     data_root: Option<folder::Dir>,
     drivers: Option<copies::Drivers>,
+    /// What the last `list` passed over.
+    passed: std::sync::Arc<Passed>,
     /// The store driver its spec keeps conversations by, the only one
     /// run ([`link_memory_tool_contract::DRIVER_ENV`]): none, none is.
     driver: Option<String>,
@@ -370,6 +391,7 @@ impl Folder {
             own_root: None,
             data_root: None,
             drivers: None,
+            passed: std::sync::Arc::default(),
             driver: None,
             conversations: None,
             opinions: crate::opinions::Opinions::default(),
@@ -411,8 +433,9 @@ impl Tree for Folder {
         let root =
             folder::Dir::open(home).with_context(|| format!("reading {}", home.display()))?;
         // Its own folder and its data: not there yet, each holds nothing.
-        let own_root = folder::Dir::search(&self.folder.agent).ok();
-        let data_root = folder::Dir::search(&self.folder.data).ok();
+        let mut passed = Passed::default();
+        let own_root = passed.reach(CONVERSATIONS, folder::Dir::search(&self.folder.agent));
+        let data_root = passed.reach(CONVERSATIONS, folder::Dir::search(&self.folder.data));
         // Only its documents and its conversations: the rest of the folder
         // is read through `file`, never indexed. Its conversations kept
         // elsewhere, through the storage bridge alone.
@@ -429,8 +452,8 @@ impl Tree for Folder {
                 true => own_root.as_ref(),
                 false => Some(&root),
             };
-            if let Some(inner) = at.and_then(|at| at.folder(top).ok()) {
-                walk(&inner, top, self.opinions.file, &mut found)?;
+            if let Some(inner) = at.and_then(|at| passed.reach(top, at.folder(top))) {
+                walk(&inner, top, self.opinions.file, &mut found, &mut passed);
             }
         }
         // A conversation kept without a copy: found by its events, in its
@@ -439,9 +462,15 @@ impl Tree for Folder {
             && self.conversations.is_none()
             && let Some(inner) = data_root
                 .as_ref()
-                .and_then(|at| at.folder(CONVERSATIONS).ok())
+                .and_then(|at| passed.reach(CONVERSATIONS, at.folder(CONVERSATIONS)))
         {
-            walk(&inner, CONVERSATIONS, self.opinions.file, &mut found)?;
+            walk(
+                &inner,
+                CONVERSATIONS,
+                self.opinions.file,
+                &mut found,
+                &mut passed,
+            );
         }
         if let Some(conversations) = self.conversations.as_ref().filter(|_| chats) {
             conversations.list(&mut found)?;
@@ -485,7 +514,12 @@ impl Tree for Folder {
         self.own_root = own_root;
         self.data_root = data_root;
         self.drivers = Some(drivers);
+        self.passed = std::sync::Arc::new(passed);
         Ok(found)
+    }
+
+    fn passed(&self) -> std::sync::Arc<Passed> {
+        self.passed.clone()
     }
 
     fn read(&mut self, path: &str, file: &Found) -> Result<Option<Read>> {
@@ -501,12 +535,10 @@ impl Tree for Folder {
             Kind::Conversation => crate::limits::limits().source_max_bytes,
         };
         Ok(match (&file.copy, &file.thread, &self.drivers) {
-            (None, _, _) if file.kind == Kind::Conversation => root
-                .read(path, max)
-                .ok()
-                .flatten()
-                .map(|bytes| Read::grown(bytes, 0)),
-            (None, _, _) => root.read(path, max).ok().flatten().map(Read::whole),
+            (None, _, _) if file.kind == Kind::Conversation => {
+                root.read(path, max)?.map(|bytes| Read::grown(bytes, 0))
+            }
+            (None, _, _) => root.read(path, max)?.map(Read::whole),
             (Some(copies::Kept::Compact), _, _) => match copies::compact(root, rel, 0) {
                 Ok(copy) => copy.map(Read::made),
                 // There, but its events don't read: kept by its name, with
@@ -514,11 +546,11 @@ impl Tree for Folder {
                 Err(err) => Some(Read::unreadable(format!("{err:#}"))),
             },
             (Some(copies::Kept::Driver(name)), Some(thread), Some(drivers)) => {
-                drivers.copy(name, thread, 0).ok().flatten().map(Read::made)
+                drivers.copy(name, thread, 0)?.map(Read::made)
             }
             (Some(copies::Kept::Driver(_)), _, _) => None,
             (Some(copies::Kept::Stored), Some(thread), _) => match &self.conversations {
-                Some(conversations) => conversations.read(thread, 0).ok().flatten().map(Read::made),
+                Some(conversations) => conversations.read(thread, 0)?.map(Read::made),
                 None => None,
             },
             (Some(copies::Kept::Stored), None, _) => None,
@@ -618,17 +650,18 @@ impl Tree for Folder {
         // Its copy's folder, and its events' in its data: each opened from
         // its parent's handle, a link refused, and one that's gone, a link
         // or not a folder holding nothing to index.
-        let mut found = BTreeMap::new();
+        let (mut found, mut passed) = (BTreeMap::new(), Passed::default());
         for at in [Some(root), self.data_root.as_ref()].into_iter().flatten() {
-            let Ok(dir) = at
+            let dir = at
                 .folder(CONVERSATIONS)
-                .and_then(|chats| chats.folder(thread))
-            else {
-                continue;
-            };
-            if let Err(err) = walk(&dir, &rel, self.opinions.file, &mut found) {
-                return Some(Err(err));
+                .and_then(|chats| chats.folder(thread));
+            if let Some(dir) = passed.reach(&rel, dir) {
+                walk(&dir, &rel, self.opinions.file, &mut found, &mut passed);
             }
+        }
+        // Not read now: a walk says so, and keeps what was indexed.
+        if !passed.whole() {
+            return None;
         }
         match found.remove(path) {
             Some(file) if matches!(file.copy, Some(copies::Kept::Driver(_))) => None,
@@ -677,22 +710,31 @@ fn in_own(path: &str) -> bool {
 
 /// Adds the files to index in `dir` (`rel` from the folder) to `found`:
 /// no hidden names, no symbolic links, nothing too large. Each folder is
-/// opened from its parent's handle, never followed if it's a link.
+/// opened from its parent's handle, never followed if it's a link. One
+/// nested deeper than [`DEEPEST`], since each level holds a handle, and
+/// one that can't be read are passed over, and noted in `passed`.
 fn walk(
     dir: &folder::Dir,
     rel: &str,
     most: u64,
     found: &mut BTreeMap<String, Found>,
-) -> Result<()> {
-    let entries = match dir.entries() {
-        Ok(entries) => entries,
-        // A folder may go meanwhile.
-        Err(_) => return Ok(()),
+    passed: &mut Passed,
+) {
+    let Some((entries, unlooked)) = passed.reach(rel, dir.entries()) else {
+        return;
     };
     // A conversation's folder: one without a copy gets memory's own.
     let conversation = rel
         .strip_prefix(&format!("{CONVERSATIONS}/"))
         .is_some_and(|rest| !rest.is_empty() && !rest.contains('/'));
+    for (name, why) in &unlooked {
+        // A conversation is made of its files: without one, it's as it was.
+        match conversation {
+            true => return passed.pass(rel, why),
+            false if name.starts_with('.') => {}
+            false => passed.pass(&format!("{rel}/{name}"), why),
+        }
+    }
     if conversation {
         let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
         if let Some(kept) = copies::kept(&names) {
@@ -726,9 +768,13 @@ fn walk(
         }
         let path = format!("{rel}/{name}");
         if entry.kind == folder::Kind::Folder {
-            // Gone, or swapped for a link, since it was listed: skipped.
-            if let Ok(inner) = dir.folder(&name) {
-                walk(&inner, &path, most, found)?;
+            if depth(&path) > DEEPEST {
+                passed.deep.1 += 1;
+                if passed.deep.0.len() < NAMED {
+                    passed.deep.0.push(path);
+                }
+            } else if let Some(inner) = passed.reach(&path, dir.folder(&name)) {
+                walk(&inner, &path, most, found, passed);
             }
             continue;
         }
@@ -749,7 +795,6 @@ fn walk(
             },
         );
     }
-    Ok(())
 }
 
 /// Home kept in a bucket, through the files bridge, and conversations

@@ -72,9 +72,10 @@ fn read(path: &Path) -> String {
 }
 
 mod commands;
+mod compiled;
 mod confined;
 mod hidden;
-mod secrets;
+pub(crate) mod secrets;
 mod stops;
 mod watch;
 

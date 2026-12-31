@@ -44,6 +44,7 @@ if (!site.startsWith(join(process.cwd(), "../.."))) {
 
 // Keep the concrete settings type when another app extends this config.
 const config = {
+  devIndicators: false as const,
   // This package's TypeScript, built by the app.
   transpilePackages: ["@link-web/site", "@link-flowers/browser", "@link-flowers/shared"],
   turbopack: { root, resolveAlias: alias },
@@ -72,8 +73,9 @@ const config = {
   async redirects() {
     return [
       { source: "/en", destination: "/", permanent: true },
-      // The share image keeps its /en address, which metadata names.
-      { source: "/en/:path((?!opengraph-image/).*)", destination: "/:path", permanent: true },
+      // The share image keeps its /en address, which metadata names. A
+      // path that starts with a slash would lead to another site.
+      { source: "/en/:path((?![/\\\\]|opengraph-image/).*)", destination: "/:path", permanent: true },
     ];
   },
   async rewrites() {

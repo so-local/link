@@ -136,3 +136,56 @@ fn a_hosted_teams_folder_is_reached_through_the_bridge_never_here() {
     );
     assert!(reach.write.contains(&dir.join("local/notes")), "{reach:?}");
 }
+
+/// A team's file naming a shared folder over a team's own, where Link
+/// keeps what it knows of the team, or in another's, grants nothing; the
+/// one Link makes in it is granted.
+#[test]
+fn a_shared_folder_over_a_teams_own_grants_nothing() {
+    let member = "k3m4n5p6q7r8";
+    let teams = link_agent_contract::teams_dir();
+    let grants = std::collections::BTreeMap::from([("research".to_string(), folders(&["."], &[]))]);
+    let reach = |shared: &Path| {
+        let team = local_team(shared, "research", member);
+        reach_of(member, vec![team], &[], &grants)
+    };
+    let own = teams.join("research/shared");
+    assert_eq!(reach(&own).write, [own]);
+    for over in [
+        teams.join("research"),
+        teams.join("research/memory"),
+        teams.join("finance/shared"),
+        teams.clone(),
+        teams.parent().unwrap().to_path_buf(),
+    ] {
+        let reach = reach(&over);
+        assert!(
+            reach.write.is_empty() && reach.teams.is_empty(),
+            "{}: {reach:?}",
+            over.display()
+        );
+    }
+}
+
+/// A granted folder replaced with a link, or with a file, is left out,
+/// and its path kept to say so; the others are granted, one not made yet
+/// among them.
+#[test]
+fn a_granted_folder_that_is_no_folder_is_left_out() {
+    let dir = link_test_kit::TempDir::new("team-reach-linked");
+    let shared = dir.join("shared");
+    for folder in ["notes", "plans"] {
+        std::fs::create_dir_all(shared.join(folder)).unwrap();
+    }
+    std::os::unix::fs::symlink(shared.join("notes"), shared.join("drafts")).unwrap();
+    std::fs::write(shared.join("references"), "x").unwrap();
+    let member = "k3m4n5p6q7r8";
+    let grants = std::collections::BTreeMap::from([(
+        "research".to_string(),
+        folders(&["drafts", "notes", "new"], &["plans", "references"]),
+    )]);
+    let team = local_team(&shared, "research", member);
+    let reach = reach_of(member, vec![team], &[], &grants);
+    assert_eq!(reach.write, [shared.join("notes"), shared.join("new")]);
+    assert_eq!(reach.read, [shared.join("plans")]);
+}

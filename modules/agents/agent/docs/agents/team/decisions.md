@@ -67,12 +67,9 @@ another.
 
 #### A teammate elsewhere
 
-A teammate the runner reaches on none of its ways in, such as one on
-another machine of a team a cloud hosts, is reached through that
-cloud's [team relay](../../../../tools/scheduler-tool/docs/agents/tools/scheduler/more/developing.md#the-team-relay).
-The member signs in to it as itself, with its own agent token, never as
-its machine, so the relay takes the sender from the token and checks
-membership at each message. Agents never hear each other through a
+The runner reaches a teammate only through a way in on its own machine,
+so a teammate on another machine, such as one of a team a cloud hosts,
+isn't reached from here. Agents never hear each other through a
 connection such as Slack, where every other bot stays refused: a bot's
 message there can't prove which agent sent it.
 
@@ -106,7 +103,7 @@ model why.
 ### When does a change to a team take effect?
 
 At each member's next start, which `lnk agent team` makes for the
-members that run. What a team changes (an agent's specification, its tools, the
+members that run or are asleep. What a team changes (an agent's specification, its tools, the
 folders its sandbox reaches, whom its scheduler may send to) is fixed
 for a start, so the prompt and the tools never change inside a turn, and
 the provider's cache holds between them. The one thing read again each

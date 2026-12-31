@@ -1,7 +1,11 @@
 //! A [`Page`] written as markdown: headings, paragraphs, lists, links,
 //! emphasis, code, block quotes and tables, each link whole.
 
+use std::cell::Cell;
+use std::time::Instant;
+
 use super::*;
+use crate::converting::Within;
 use crate::page::{DOCUMENT, Kind, Page};
 
 /// The tags left out of a page's markdown: what runs, what's drawn, and
@@ -39,19 +43,38 @@ const BLOCKS: &[&str] = &[
     "summary",
 ];
 
-/// `page` as markdown, each link made whole against `base`. Written by
+/// `page` as markdown, each link made whole against `base`, and why it's
+/// only the start, where `within`'s most or its time passed. Written by
 /// recursion, so `page` must nest no deeper than the stack holds.
-pub(super) fn write(page: &Page, base: &Url) -> String {
-    Writer { page, base }.children(DOCUMENT)
+pub(super) fn write(page: &Page, base: &Url, within: &Within) -> (String, Option<Cut>) {
+    let writer = Writer {
+        page,
+        base,
+        until: within.until,
+        cut: Cell::new(None),
+    };
+    let text = writer.children(DOCUMENT, within.markdown);
+    (text, writer.cut.get())
 }
 
 /// `page`'s text alone, its spaces made one, what [`write`] leaves out
 /// left out here too: walked without recursion, for a page nested too
-/// deep to write as markdown.
-pub(super) fn text(page: &Page) -> String {
+/// deep to write as markdown; and why it's only the start, as [`write`]
+/// says it.
+pub(super) fn text(page: &Page, within: &Within) -> (String, Option<Cut>) {
     let mut words = String::new();
     let mut stack = vec![DOCUMENT];
+    let mut cut = None;
     while let Some(id) = stack.pop() {
+        if words.len() > within.markdown {
+            cut = Some(Cut::Made);
+        } else if Instant::now() >= within.until {
+            cut = Some(Cut::Time);
+        }
+        if cut.is_some() {
+            words.truncate(words.floor_char_boundary(within.markdown));
+            break;
+        }
         match &page.nodes[id].kind {
             Kind::Text(text) => {
                 words.push_str(text);
@@ -67,37 +90,72 @@ pub(super) fn text(page: &Page) -> String {
         // Children last first, so the first is popped first.
         stack.extend(page.nodes[id].children.iter().rev());
     }
-    words.split_whitespace().collect::<Vec<_>>().join(" ")
+    let text = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    (text, cut)
 }
 
 struct Writer<'a> {
     page: &'a Page,
     base: &'a Url,
+    /// When it's to be done.
+    until: Instant,
+    /// Why what's written stopped, at the most or at `until`: nothing
+    /// after it is written, so the markdown is always the page's start.
+    cut: Cell<Option<Cut>>,
 }
 
+/// Each writes at most `room` bytes: what's left of the most once what's
+/// around it is counted.
 impl Writer<'_> {
     /// Node `id`'s children, written one after another.
-    fn children(&self, id: usize) -> String {
+    fn children(&self, id: usize, room: usize) -> String {
         let mut out = String::new();
         for child in &self.page.nodes[id].children {
-            join(&mut out, &self.node(*child));
+            if self.done() {
+                break;
+            }
+            let piece = self.node(*child, room - out.len());
+            join(&mut out, &piece);
         }
         out
     }
 
+    /// Whether to write no more: the most is written, or the time is up.
+    fn done(&self) -> bool {
+        if self.cut.get().is_none() && Instant::now() >= self.until {
+            self.cut.set(Some(Cut::Time));
+        }
+        self.cut.get().is_some()
+    }
+
+    /// `text` within `room`, what's past it dropped and the markdown said
+    /// to be cut there.
+    fn fit(&self, mut text: String, room: usize) -> String {
+        if text.len() > room {
+            text.truncate(text.floor_char_boundary(room));
+            self.cut.set(self.cut.get().or(Some(Cut::Made)));
+        }
+        text
+    }
+
     /// Node `id` as markdown: a block starts and ends with a blank line,
     /// inline text has its spaces made one.
-    fn node(&self, id: usize) -> String {
+    fn node(&self, id: usize, room: usize) -> String {
+        self.fit(self.written(id, room), room)
+    }
+
+    /// [`Writer::node`], its own marks not yet counted.
+    fn written(&self, id: usize, room: usize) -> String {
         let name = match &self.page.nodes[id].kind {
             Kind::Element { name, .. } => &*name.local,
             Kind::Text(text) => return collapse(text),
-            Kind::Document => return self.children(id),
+            Kind::Document => return self.children(id, room),
             Kind::Other => return String::new(),
         };
         match name {
             _ if SKIPPED.contains(&name) || self.page.hidden(id) => String::new(),
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
-                let text = squash(&self.children(id));
+                let text = squash(&self.children(id, room));
                 match text.is_empty() {
                     true => String::new(),
                     false => block(&format!(
@@ -108,39 +166,37 @@ impl Writer<'_> {
             }
             "br" => "\n".into(),
             "hr" => block("---"),
-            "strong" | "b" => self.around(id, "**"),
-            "em" | "i" => self.around(id, "*"),
-            "s" | "del" | "strike" => self.around(id, "~~"),
+            "strong" | "b" => self.around(id, "**", room),
+            "em" | "i" => self.around(id, "*", room),
+            "s" | "del" | "strike" => self.around(id, "~~", room),
             "code" | "kbd" | "samp" | "tt" => code_span(collapse(&self.text(id)).trim()),
             "pre" => self.code_block(id),
-            "a" => self.link(id),
-            "ul" | "ol" => self.list(id, name == "ol"),
+            "a" => self.link(id, room),
+            "ul" | "ol" => self.list(id, name == "ol", room),
             "blockquote" => {
-                let inner = compact(&self.children(id));
-                let lines = inner.trim_matches([' ', '\n']).lines();
-                block(
-                    &lines
-                        .map(|l| {
-                            if l.is_empty() {
-                                ">".into()
-                            } else {
-                                format!("> {l}")
-                            }
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n"),
-                )
+                let inner = compact(&self.children(id, room));
+                let mut quote = String::new();
+                for line in inner.trim_matches([' ', '\n']).lines() {
+                    // Its last line's own end is the block's to trim.
+                    if quote.len() > room {
+                        break;
+                    }
+                    quote.push_str(if line.is_empty() { ">" } else { "> " });
+                    quote.push_str(line);
+                    quote.push('\n');
+                }
+                block(&quote)
             }
-            "table" => self.table(id),
-            _ if BLOCKS.contains(&name) => block(&self.children(id)),
-            _ => self.children(id),
+            "table" => self.table(id, room),
+            _ if BLOCKS.contains(&name) => block(&self.children(id, room)),
+            _ => self.children(id, room),
         }
     }
 
     /// Element `id`'s text, marked on both sides by `mark`, its spaces
     /// kept outside the marks.
-    fn around(&self, id: usize, mark: &str) -> String {
-        let inner = self.children(id);
+    fn around(&self, id: usize, mark: &str, room: usize) -> String {
+        let inner = self.children(id, room);
         let text = squash(&inner);
         spaced(
             &inner,
@@ -154,9 +210,12 @@ impl Writer<'_> {
 
     /// A link, made whole against the page; one that isn't the web's
     /// (`javascript:`) is its text alone, and one with no text is left out.
-    fn link(&self, id: usize) -> String {
-        let inner = self.children(id);
+    fn link(&self, id: usize, room: usize) -> String {
+        let inner = self.children(id, room);
         let text = squash(&inner);
+        if text.is_empty() {
+            return spaced(&inner, text);
+        }
         let whole = self
             .page
             .attr(id, "href")
@@ -164,7 +223,6 @@ impl Writer<'_> {
             .filter(|u| matches!(u.scheme(), "http" | "https" | "mailto"))
             .map(String::from);
         let made = match whole {
-            _ if text.is_empty() => text,
             None => text,
             Some(url) if url.contains(['(', ')', ' ']) => format!("[{text}](<{url}>)"),
             Some(url) => format!("[{text}]({url})"),
@@ -174,8 +232,8 @@ impl Writer<'_> {
 
     /// A list, each item's marker on its first line and the rest
     /// indented under it.
-    fn list(&self, id: usize, ordered: bool) -> String {
-        let mut number = match ordered {
+    fn list(&self, id: usize, ordered: bool, room: usize) -> String {
+        let mut number: i64 = match ordered {
             true => self
                 .page
                 .attr(id, "start")
@@ -183,11 +241,15 @@ impl Writer<'_> {
                 .unwrap_or(1),
             false => 0,
         };
-        let mut items = Vec::new();
+        let mut items = String::new();
         for child in &self.page.nodes[id].children {
+            if self.done() || items.len() > room {
+                break;
+            }
+            let left = room - items.len();
             let content = match self.page.name(*child) {
-                Some("li") => self.children(*child),
-                _ => self.node(*child),
+                Some("li") => self.children(*child, left),
+                _ => self.node(*child, left),
             };
             let content = tighten(content.trim_matches([' ', '\n']));
             if content.is_empty() {
@@ -197,21 +259,22 @@ impl Writer<'_> {
                 true => format!("{number}. "),
                 false => "- ".into(),
             };
-            number += 1;
+            number = number.saturating_add(1);
             let indent = " ".repeat(marker.len());
-            let mut item = String::new();
             for (i, line) in content.lines().enumerate() {
-                match i {
-                    0 => item.push_str(&marker),
-                    _ if line.is_empty() => {}
-                    _ => item.push_str(&indent),
+                if items.len() > room {
+                    break;
                 }
-                item.push_str(line);
-                item.push('\n');
+                match i {
+                    0 => items.push_str(&marker),
+                    _ if line.is_empty() => {}
+                    _ => items.push_str(&indent),
+                }
+                items.push_str(line);
+                items.push('\n');
             }
-            items.push(item);
         }
-        block(&items.concat())
+        block(&items)
     }
 
     /// A `<pre>` as a fenced code block, in the language its `<code>`'s
@@ -238,25 +301,40 @@ impl Writer<'_> {
         block(&format!("{fence}{language}\n{code}\n{fence}"))
     }
 
-    /// A table: its first row the header, a cell's `|` escaped.
-    fn table(&self, id: usize) -> String {
+    /// A table: its first row the header, as wide as the widest, and each
+    /// other ended at its own last cell, which reads the same; a cell's
+    /// `|` escaped.
+    fn table(&self, id: usize, room: usize) -> String {
         let page = self.page;
         let mut caption = String::new();
-        let mut rows = Vec::new();
+        let mut rows: Vec<Vec<String>> = Vec::new();
+        // What its cells hold, without the marks around them.
+        let mut held = 0;
         let mut stack: Vec<usize> = page.nodes[id].children.iter().rev().copied().collect();
         while let Some(node) = stack.pop() {
+            if self.done() {
+                break;
+            }
             match page.name(node) {
-                Some("caption") => caption = squash(&self.children(node)),
+                Some("caption") => caption = squash(&self.children(node, room)),
                 Some("thead" | "tbody" | "tfoot") => {
                     stack.extend(page.nodes[node].children.iter().rev())
                 }
                 Some("tr") => {
-                    let cells: Vec<String> = page.nodes[node]
-                        .children
-                        .iter()
-                        .filter(|c| matches!(page.name(**c), Some("td" | "th")))
-                        .map(|c| squash(&self.children(*c)).replace('|', "\\|"))
-                        .collect();
+                    let mut cells = Vec::new();
+                    for cell in &page.nodes[node].children {
+                        if !matches!(page.name(*cell), Some("td" | "th")) {
+                            continue;
+                        }
+                        if self.done() {
+                            break;
+                        }
+                        let left = room - held;
+                        let cell = squash(&self.children(*cell, left)).replace('|', "\\|");
+                        let cell = self.fit(cell, left);
+                        held += cell.len();
+                        cells.push(cell);
+                    }
                     if !cells.is_empty() {
                         rows.push(cells);
                     }
@@ -267,28 +345,34 @@ impl Writer<'_> {
         let Some(width) = rows.iter().map(Vec::len).max() else {
             return block(&caption);
         };
-        let line = |cells: &[String]| {
-            let mut line = String::from("|");
-            for i in 0..width {
-                line.push(' ');
-                line.push_str(cells.get(i).map_or("", String::as_str));
-                line.push_str(" |");
-            }
-            line
+        let mut table = match caption.is_empty() {
+            true => caption,
+            false => format!("{caption}\n\n"),
         };
-        let mut lines = vec![line(&rows[0]), line(&vec!["---".to_string(); width])];
-        lines.extend(rows[1..].iter().map(|row| line(row)));
-        let table = lines.join("\n");
-        match caption.is_empty() {
-            true => block(&table),
-            false => block(&format!("{caption}\n\n{table}")),
+        rows[0].resize(width, String::new());
+        let rule = vec!["---".to_string(); width];
+        for row in [&rows[0], &rule].into_iter().chain(&rows[1..]) {
+            table.push('|');
+            for cell in row {
+                table.push(' ');
+                table.push_str(cell);
+                table.push_str(" |");
+            }
+            table.push('\n');
         }
+        block(&table)
     }
 
-    /// Node `id`'s text as it stands, a `<br>` a new line.
+    /// Node `id`'s text as it stands, a `<br>` a new line, what's left out
+    /// of a page left out of it too.
     fn text(&self, id: usize) -> String {
         match &self.page.nodes[id].kind {
             Kind::Text(text) => text.clone(),
+            Kind::Element { name, .. }
+                if SKIPPED.contains(&&*name.local) || self.page.hidden(id) =>
+            {
+                String::new()
+            }
             _ if self.page.name(id) == Some("br") => "\n".into(),
             _ => self.page.nodes[id]
                 .children
@@ -425,10 +509,18 @@ mod tests {
     use super::*;
 
     fn md(body: &str) -> String {
-        markdown(
+        let within = Within {
+            markdown: 10_000,
+            tree: 10_000,
+            until: Instant::now() + Duration::from_secs(60),
+        };
+        let (text, cut) = markdown(
             &format!("<html><body>{body}</body></html>"),
             &Url::parse("https://example.com/docs/page.html").unwrap(),
-        )
+            &within,
+        );
+        assert!(cut.is_none(), "{text}");
+        text
     }
 
     #[test]
@@ -492,7 +584,7 @@ mod tests {
             <tbody><tr><td>a|b</td><td><b>1</b></td></tr><tr><td>c</td></tr></tbody></table>";
         assert_eq!(
             md(html),
-            "> said\n>\n> twice\n>\n> > inner\n\nPrices\n\n| Item | Cost |\n| --- | --- |\n| a\\|b | **1** |\n| c |  |"
+            "> said\n>\n> twice\n>\n> > inner\n\nPrices\n\n| Item | Cost |\n| --- | --- |\n| a\\|b | **1** |\n| c |"
         );
     }
 }

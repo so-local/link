@@ -8,6 +8,14 @@ description = "The provider's own key variable, read by `lnk agent start`, `crea
 type = "string"
 description = "Certificates curl trusts, which a harness's installer is given."
 
+[defines.LNK_AFTER_TURN]
+type = "string"
+description = "An agent's stop count and name, set by `lnk agent` for the restart an agent asked of itself while it answers: that restart waits for the turn to end."
+
+[defines.LNK_STOPS_SEEN]
+type = "integer"
+description = "How many times an agent's owner had stopped it when it asked for its own restart, set by `lnk agent` on that restart: a stop since ends it."
+
 [defines.LNK_AGENT]
 type = "string"
 description = "The agent's name, for harness programs."
@@ -48,6 +56,14 @@ description = "The agent's owner, for harness programs."
 type = "string"
 description = "The agent's base port, for harness programs: every agent's own."
 
+[defines.LNK_SANDBOXED_BY]
+type = "string"
+description = "Which sandbox is around the agent, for harness programs: `link` for Link's, or `harness` when `lnk agent start --no-sandbox` leaves it to the harness's own, where it has one."
+
+[defines.LNK_STORAGE]
+type = "string"
+description = "Set to `stdin` for a harness's command that reads or moves conversations: the storage bridge it reaches those kept off this machine through, and the key to prove its calls with, are on its stdin."
+
 [defines.LNK_TEST_BRIDGE_NONE_FOR_MS]
 type = "string"
 description = "Debug builds only: milliseconds an empty shared bridge waits before it stops."
@@ -55,6 +71,10 @@ description = "Debug builds only: milliseconds an empty shared bridge waits befo
 [defines.LNK_TEST_MIGRATE_STOP]
 type = "string"
 description = "Debug builds only: stop migration before this numbered step so recovery can be tested."
+
+[defines.LNK_TEST_MOVE_STOP]
+type = "string"
+description = "Debug builds only: end the program before this numbered step of putting a moved or deleted agent's folders aside, back or in place, so a stop there can be tested."
 
 [defines.OPENAI_API_KEY]
 type = "string"
@@ -163,6 +183,11 @@ access = ["read", "forward"]
 context = "runtime"
 
 [[uses]]
+name = "LNK_WEB_SEARCH_URL"
+access = ["read", "forward"]
+context = "runtime"
+
+[[uses]]
 name = "BRAVE_API_KEY"
 access = ["read"]
 context = "runtime"
@@ -178,15 +203,16 @@ access = ["read"]
 context = "runtime"
 
 [readers]
+"tools::search_key" = "The search key Web is set up with, BRAVE_API_KEY or TAVILY_API_KEY."
 "shared::run" = "The variables a shared server is given, from its box."
 "run_file::add_with_env" = "The variables a run file's command is given, as its caller names them."
 "memory::engine::run" = "The variables the memory engine is given, from its launch."
 "machine::forward" = "The model credentials' variables (`settings::key_vars`), removed from a command forwarded to another machine."
-"launching::launch_after" = "The variables a launched harness is given, from its box."
+"launching::set_up" = "The variables a launched harness is given, from its box."
 "idle::jobs::run_in_terminal" = "The variables a scheduled job's terminal run is given, from its box."
 "creating::new_on" = "The model credentials' variables (`settings::key_vars`), never handed to the command making a new agent."
 "confine::run_inside" = "The variables a confined run is given, from its box."
-"adapter::of_files" = "The variables an adapter is given as it reads its files: its box's, and the harness's port (`PORT_ENV`)."
+"adapter::of_files_whole" = "The variables an adapter is given as it reads its files: its box's, and the harness's port (`PORT_ENV`)."
 "adapter::install" = "The variables an adapter's installer is given: where it installs (`exec_variable`) and its box's."
 "adapter::command" = "The variables an adapter's command is given: its harness's, from the box it runs in."
 "adapter::step::command" = "The variables an adapter's step runs with, and no others: its sandbox's, its harness's and its home's."
@@ -199,6 +225,21 @@ context = "runtime"
 
 [[uses]]
 name = "LNK_SANDBOX_CALLER"
+access = ["set"]
+context = "runtime"
+
+[[uses]]
+name = "LNK_SANDBOX_CALLER_ID"
+access = ["set", "read"]
+context = "runtime"
+
+[[uses]]
+name = "LNK_SANDBOX_CALLER_START"
+access = ["set"]
+context = "runtime"
+
+[[uses]]
+name = "LNK_SANDBOX_TOOL"
 access = ["set"]
 context = "runtime"
 

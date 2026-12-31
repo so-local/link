@@ -474,7 +474,7 @@ impl<'a> At<'a> {
             return format!("{TICK}true{TICK} or {TICK}false{TICK}");
         }
         if let Some(element) = self.element() {
-            return format!("a list, each {}", element.described());
+            return format!("a list of {}", element.described());
         }
         let words: Vec<String> = self
             .nodes
@@ -517,7 +517,7 @@ impl<'a> At<'a> {
         if types.contains("object") {
             forms.push(match self.free_at() {
                 Some(free) if self.keys().is_empty() => {
-                    format!("a table by name, each {}", free.described())
+                    format!("a table giving each name {}", free.described())
                 }
                 _ => "a table".into(),
             });

@@ -20,7 +20,7 @@ while True:
 
 #[test]
 fn a_stop_reaches_the_program_inside_and_nothing_outside() {
-    if !link_test_kit::gate::bubblewrap() {
+    if !link_test_kit::gate::sandbox_with_landlock() {
         return;
     }
     let world = World::new("stops");

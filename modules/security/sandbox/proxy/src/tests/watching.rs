@@ -4,6 +4,43 @@
 use super::*;
 
 #[tokio::test]
+async fn a_plain_http_metadata_call_pauses_even_when_lan_lists_it() {
+    for lan in [false, true] {
+        let dir = link_test_kit::TempDir::new("proxy-http-metadata");
+        let rules = Filter::new(Upstream::Direct)
+            .with_lan(
+                if lan {
+                    vec!["169.254.169.254".into()]
+                } else {
+                    vec![]
+                },
+                !lan,
+            )
+            .on(crate::wire::Wire::new(
+                "run-metadata",
+                dir.path().to_path_buf(),
+            ));
+        let answer = through(
+            rules,
+            "GET http://169.254.169.254/latest/meta-data/ HTTP/1.1\r\nHost: 169.254.169.254\r\n\r\n",
+        )
+        .await;
+        assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+        link_test_kit::wait::eventually_async(
+            "the metadata refusal pauses its wire",
+            std::time::Duration::from_secs(5),
+            || !crate::wire::paused(dir.path()).is_empty(),
+        )
+        .await;
+        assert!(
+            crate::wire::read(dir.path())
+                .iter()
+                .any(|entry| { entry.verb == "pause" && entry.to.contains("169.254.169.254:80") })
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_wire_over_its_calls_a_minute_answers_429() {
     let target = echo().await;
     let dir = std::env::temp_dir().join(format!("lnk-proxy-limit-{}", std::process::id()));

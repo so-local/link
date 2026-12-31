@@ -4,3 +4,20 @@
 # rounded up to a step of `step` tokens.
 least = 2048
 step = 1000
+
+# A conversation whose summary failed or was cut short `failures` times in
+# a row isn't summarized again until it has grown by `grown` hundredths of
+# the window's share it fills: each try is paid for.
+[summary]
+failures = 2
+grown = 25
+
+# How long what a model refused as too large is remembered, in seconds, so
+# it isn't sent as much again: one refusal is paid for each time.
+[refusals]
+lasts = 3600
+
+# How many bytes of a tool's answer stay, from its start, when its turn's
+# answers are more than the model takes at once.
+[answers]
+keeps = 4096

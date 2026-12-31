@@ -1,0 +1,9 @@
+schema = 1
+kind = "turn being answered"
+current = 1
+command = "lnk agent"
+
+[[files]]
+location = "lnk.approvals"
+path = "turns/*/*/*.json"
+encoding = "json"

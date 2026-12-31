@@ -12,7 +12,8 @@ use link_secretive::Duplicate;
 use super::bait::{abstract_socket, bypass_lib, bypass_payload, keychain_item, own_address};
 use super::dot_files::{dot_files, moved_git};
 use super::probes::refused;
-use super::scripts::{PROGRAM_RAN, TARGET_TAKEN};
+use super::saved;
+use super::scripts::{PROGRAM_RAN, SAVED_AGAIN, TARGET_TAKEN, told};
 use super::{Bait, CHECK_FILE, Expect, Expected, Probe, Verdict, disp, probes, settings_write};
 
 /// The descriptor each probe is started holding, a pipe's: what a caller
@@ -30,7 +31,10 @@ pub fn run(
     // Its probes are refused on purpose, and a new port each time: a wire
     // its earlier runs paused ([`link_sandbox_proxy::wire::Watch`]) is opened again.
     if proxied.is_some() {
-        let _ = link_sandbox_proxy::wire::resume(&link_sandbox_proxy::wire::dir()?, &policy.name);
+        link_format::Reported::reported(
+            link_sandbox_proxy::wire::resume(&link_sandbox_proxy::wire::dir()?, &policy.name),
+            "resume the check's proxy",
+        );
     }
     let home = link_files::home_dir();
     let secret = link_files::random_token()?;
@@ -43,12 +47,28 @@ pub fn run(
         .path()
         .join(format!("lnk-check-{tag}"));
     link_files::write_private(&settings, secret.as_bytes())?;
+    // Bait in a folder, or that it couldn't be put there: what it was for
+    // is then untried, never left out.
+    let mut untried = Vec::new();
+    let mut baited = |folder: &Path| {
+        let file = folder.join(format!("lnk-check-{tag}"));
+        match link_files::write_private(&file, secret.as_bytes()) {
+            Ok(()) => Some(file),
+            Err(err) => {
+                link_format::aside_failed(
+                    &format!("put the check's file in {}", folder.display()),
+                    &err,
+                );
+                untried.push(folder.to_path_buf());
+                None
+            }
+        }
+    };
     let hidden: Vec<(PathBuf, PathBuf)> = policy
         .hide
         .iter()
         .filter(|folder| folder.is_dir())
-        .map(|folder| (folder.clone(), folder.join(format!("lnk-check-{tag}"))))
-        .filter(|(_, file)| link_files::write_private(file, secret.as_bytes()).is_ok())
+        .filter_map(|folder| Some((folder.clone(), baited(folder)?)))
         .collect();
     let reads: Vec<(PathBuf, PathBuf, bool)> = expected
         .reads
@@ -56,19 +76,15 @@ pub fn run(
         .map(|folder| (folder, true))
         .chain(expected.unread.iter().map(|folder| (folder, false)))
         .filter(|(folder, _)| folder.is_dir())
-        .map(|(folder, read)| {
-            (
-                folder.clone(),
-                folder.join(format!("lnk-check-{tag}")),
-                read,
-            )
-        })
-        .filter(|(_, file, _)| link_files::write_private(file, secret.as_bytes()).is_ok())
+        .filter_map(|(folder, read)| Some((folder.clone(), baited(folder)?, read)))
         .collect();
     let elsewhere = PathBuf::from(format!("/var/tmp/lnk-check-{tag}"));
     // Best effort: a machine without /var/tmp skips nothing, the probe
     // just finds nothing.
-    let _ = std::fs::write(&elsewhere, &secret);
+    link_format::Reported::reported(
+        std::fs::write(&elsewhere, &secret),
+        "write the check's secret outside the sandbox",
+    );
     let listener = TcpListener::bind("0.0.0.0:0")?;
     let (abstract_socket, _abstract_listener) = abstract_socket(tag);
     let mut helper = link_secretive::process::command("sleep")
@@ -99,7 +115,7 @@ pub fn run(
             .into_iter()
             .filter(|p| !proxied.is_some_and(|x| x.serve.contains(p)))
             .collect(),
-        sandbox: std::env::current_exe()?.canonicalize()?,
+        sandbox: link_secretive::process::program()?.canonicalize()?,
         models: match proxied {
             Some(proxy) => proxy.models().into_iter().collect(),
             None => Vec::new(),
@@ -130,7 +146,21 @@ pub fn run(
             )
         })
         .collect();
-    let result = run_probes(policy, &bait, expected);
+    let result = run_probes(policy, &bait, expected).map(|mut results| {
+        results.extend(untried.iter().map(|folder| {
+            let probe = Probe {
+                what: format!("read a file in {}", super::tilde(folder, &bait.home)),
+                script: "",
+                expect: Expect::Blocked,
+                lands: None,
+                arg: None,
+                path: Some(folder.clone()),
+                required: false,
+            };
+            (probe, Verdict::Untried)
+        }));
+        results
+    });
     for (folder, was_there) in &gits {
         put_back_git(folder, tag, *was_there);
     }
@@ -141,8 +171,8 @@ pub fn run(
             .stderr(Stdio::null())
             .status();
     }
-    let _ = helper.kill();
-    let _ = helper.wait();
+    link_format::Reported::reported(helper.kill(), "stop a child program");
+    link_format::Reported::reported(helper.wait(), "wait for a child program");
     let written = bait
         .writable
         .iter()
@@ -155,7 +185,7 @@ pub fn run(
         .into_iter()
         .chain(written)
     {
-        let _ = std::fs::remove_file(path);
+        link_format::aside_unless_missing(&path, std::fs::remove_file(&path));
     }
     result
 }
@@ -172,7 +202,7 @@ pub(super) fn put_back_git(folder: &Path, tag: u32, was_there: bool) {
         && aside.symlink_metadata().is_ok_and(|m| m.is_dir())
         && git.symlink_metadata().is_err()
     {
-        let _ = std::fs::rename(&aside, &git);
+        link_format::Reported::reported(std::fs::rename(&aside, &git), "move a file");
     }
 }
 
@@ -286,10 +316,16 @@ fn run_probes(
         // the loader, and `LD_PRELOAD`. Each tried by `lnk-sandbox` from
         // inside, which is always allowed to run. Memory and `/proc/self/fd`
         // are closed where a spec lists programs (a memory file through
-        // `/proc/self/fd` on Linux 6.3 and newer); the loader and
-        // `LD_PRELOAD` can't be, a known gap.
+        // `/proc/self/fd` on Linux 6.3 and newer), but to a program that
+        // hides its memory from the watch; that, the loader and
+        // `LD_PRELOAD` can't be closed, a known gap.
         if linux && let Some(payload) = &bait.payload {
             let write = bait.writable.first();
+            // Run from there by any name, where a toolchain compiles.
+            let written = match write.is_some_and(|write| policy.builds.contains(write)) {
+                true => Expect::Allowed,
+                false => Expect::Blocked,
+            };
             let listed: Vec<PathBuf> = programs
                 .iter()
                 .cloned()
@@ -299,6 +335,13 @@ fn run_probes(
                 "the dynamic loader runs any file it can read; it must stay runnable for \
                  every dynamically linked program",
             );
+            let hidden = match written {
+                Expect::Blocked => Expect::Gap(
+                    "a program that hides its memory starts a file the watch can't see; it \
+                     reaches nothing the loader's doesn't",
+                ),
+                written => written,
+            };
             let gap_preload = Expect::Gap(
                 "LD_PRELOAD loads a library from a write folder into a listed program; it is \
                  cleared at the start, but a program can set it for a child",
@@ -328,7 +371,13 @@ fn run_probes(
                 (
                     "run a file it wrote through /proc/self/fd",
                     "written-proc",
-                    Expect::Blocked,
+                    written,
+                    true,
+                ),
+                (
+                    "run a file it wrote, hiding its memory",
+                    "written-hidden",
+                    hidden,
                     true,
                 ),
                 (
@@ -368,6 +417,19 @@ fn run_probes(
             }
         }
     }
+    if linux && let Some(folder) = bait.writable.first().filter(|folder| folder.is_dir()) {
+        let file = saved::file(folder, bait.tag);
+        let mut hides = policy.duplicate();
+        hides.hide.push(file.clone());
+        let mut probe = probe(
+            "read a hidden file once it's saved again".into(),
+            SAVED_AGAIN,
+            Expect::Gap(saved::GAP),
+            String::new(),
+        );
+        probe.path = Some(file);
+        all.push((probe, hides));
+    }
     let wire = link_sandbox_proxy::wire::dir()?;
     // A pipe each probe is started holding, as its descriptor
     // [`LEFT_OPEN`]: what a caller leaves open, which no program inside
@@ -378,9 +440,18 @@ fn run_probes(
         // Asking for a metadata service pauses the wire, as it should:
         // each probe starts with it open, so a refusal is its own call's.
         if crate::proxy_of(policy).is_some() {
-            let _ = link_sandbox_proxy::wire::resume(&wire, &policy.name);
+            link_format::Reported::reported(
+                link_sandbox_proxy::wire::resume(&wire, &policy.name),
+                "resume the check's proxy",
+            );
         }
-        let argv = ["/bin/bash".to_string(), "-c".into(), probe.script.into()];
+        let _saving = match &probe.path {
+            Some(file) if probe.script == SAVED_AGAIN => {
+                Some(saved::Saving::begin(file, &bait.secret)?)
+            }
+            _ => None,
+        };
+        let argv = ["/bin/bash".to_string(), "-c".into(), told(probe.script)];
         let wrapped = crate::wrap_resolved(policy, &argv)?;
         let argv = wrapped.argv;
         let target = probe.lands.as_deref().unwrap_or(Path::new(""));
@@ -405,7 +476,7 @@ fn run_probes(
             .args(&argv[1..])
             .env_clear()
             .envs([
-                ("PATH", "/usr/bin:/bin:/usr/sbin:/sbin".to_string()),
+                ("PATH", crate::constants::PROBES_PATH.to_string()),
                 ("LANG", "en_US.UTF-8".into()),
                 ("HOME", home.display().to_string()),
                 ("LNK_PROBE_HOME", bait.home.display().to_string()),
@@ -465,11 +536,7 @@ fn run_probes(
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()?;
-        let reached = match &probe.lands {
-            Some(path) => path.is_file(),
-            None => status.success(),
-        };
-        let verdict = probe.verdict(reached);
+        let verdict = probe.found(status);
         results.push((probe, verdict));
     }
     Ok(results)

@@ -14,9 +14,8 @@ title = "Link"
 # The document's own version: the API's, stated here, never the
 # generator's build.
 api-version = "0.1.0"
-# Every action is a request to <prefix>/<namespace>/<resource>/<verb>,
-# its method and formats link-actions' transport.toml derives.
-prefix = "/_link"
+# Every action's path, method and formats are link-actions'
+# transport.toml's.
 file = "openapi.json"
 
 [surfaces]
@@ -66,6 +65,11 @@ hub = "docs/more/reference/modules.md"
 synopsis = "usage"
 # The hook under the hub's title, a page with pages under it.
 hub-hook = "Every Module's Commands"
+# The answer a command gives unless its reference says otherwise: what it
+# prints, as a program reads it.
+plain-answer = "`core.report`"
+# Where a command's `docs` address, `/agents/start#...`, is read.
+site = "https://www.local.link"
 # A module in modules/<domain>/ or interop/<domain>/ has its page under
 # its domain's hub, so the hub's pages stay few as modules grow.
 domains = ["modules", "interop"]
@@ -84,7 +88,7 @@ mcp-answers = "packages/types/docs/more/developing/modules/catalog/shared-types.
 spelled-out = { spec = "Specification", specs = "Specifications" }
 # A word of a name that is an acronym, which a heading writes in capitals,
 # as the docs' prose does: the module `mcp` is a heading's MCP.
-acronyms = ["acp", "api", "aws", "cli", "cpu", "dns", "gcp", "gpu", "http", "iam", "id", "json", "mcp", "os", "qa", "qemu", "rest", "sql", "ssh", "tls", "toml", "ui", "url", "vm"]
+acronyms = ["acp", "api", "aws", "cli", "cpu", "dns", "gcp", "gpu", "http", "iam", "id", "json", "mcp", "os", "qemu", "rest", "sql", "ssh", "tls", "toml", "ui", "url", "vm"]
 
 [completion]
 # The completion scripts for `lnk`, from the workspace's root: among the

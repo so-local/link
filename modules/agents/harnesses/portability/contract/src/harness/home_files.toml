@@ -1,0 +1,3 @@
+# The largest file of settings, variables or records read from a harness's
+# home, in bytes.
+file_max = 16777216

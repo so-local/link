@@ -9,12 +9,13 @@ use tokio::sync::mpsc;
 use super::Server;
 use crate::agent::{Agent, Thread};
 use crate::event::{Event, Media};
-use crate::turn::Asked;
+use crate::store::Owing;
+use crate::turn::{Asked, Harness, Heard, Telling};
 
 /// The owner's, or `from`'s, message on `thread`: `text`, with `media`
 /// its spec takes (`[connections] images`, `documents` and `voice`) kept
 /// beside the conversation's events before its event names them, each
-/// voice note's words heard before its text; what isn't taken, couldn't
+/// voice note's words heard, after its text; what isn't taken, couldn't
 /// be heard or couldn't be kept is said in its text.
 #[expect(
     clippy::too_many_arguments,
@@ -56,7 +57,7 @@ pub async fn message(
     let text = match heard.is_empty() {
         true => text,
         false if text.is_empty() => heard.join("\n"),
-        false => format!("{}\n\n{text}", heard.join("\n")),
+        false => format!("{text}\n\n{}", heard.join("\n")),
     };
     let text = match left {
         Some(left) if text.is_empty() => left,
@@ -77,6 +78,10 @@ pub enum Started {
     /// Steered into a turn already running, whose answer, on the message
     /// that started it, answers this one too.
     Steered,
+    /// It was handed over before, and nothing answers it now.
+    Repeated,
+    /// None now, and why.
+    NotStarted(link_connection_contract::acp::NotStarted),
     /// A turn of its own, its reply to read, and what keeps its answer
     /// should nobody take it.
     Running(Box<Reply>, Untaken),
@@ -96,6 +101,8 @@ pub async fn start(
     let (pieces, received) = mpsc::channel::<String>(64);
     let (begun, begins) = tokio::sync::oneshot::channel();
     let (told, answer) = tokio::sync::oneshot::channel();
+    let heard = Heard::default();
+    let telling = Telling::new(told, heard.clone());
     let mut turn = tokio::spawn({
         let (server, agent, thread) = (server.clone(), agent.clone(), thread.clone());
         async move {
@@ -107,7 +114,7 @@ pub async fn start(
                     message,
                     pieces,
                     Some(begun),
-                    Some(told),
+                    Some(telling),
                     busy,
                 )
                 .await
@@ -120,6 +127,8 @@ pub async fn start(
     let turn = match steered {
         None => turn,
         Some(Ok(Ok(Asked::Steered))) => return Started::Steered,
+        Some(Ok(Ok(Asked::Repeated))) => return Started::Repeated,
+        Some(Ok(Ok(Asked::NotStarted(why)))) => return Started::NotStarted(why),
         Some(ended) => tokio::spawn(async move { ended.map_err(anyhow::Error::from)? }),
     };
     let reply = Reply {
@@ -132,34 +141,79 @@ pub async fn start(
         server: server.clone(),
         agent: agent.clone(),
         thread: thread.clone(),
+        heard,
     };
     Started::Running(Box::new(reply), untaken)
 }
 
-/// Keeps a turn's answer whose caller went before it was told it (its
-/// bridge stopped), for the bridge to send when it's back.
+/// Keeps the answers of a turn whose caller went before it had them all
+/// (its bridge stopped), for the bridge to send when it's back.
 pub struct Untaken {
     server: Arc<Server>,
     agent: Agent,
     thread: Thread,
+    heard: Heard,
 }
 
 impl Untaken {
-    /// `ended`'s answer kept as untaken: a command's reply is no answer
-    /// to keep.
-    pub fn keep(&self, ended: &Ended) {
-        if let Ok(Ok(Asked::Answered(answer))) = ended
-            && answer.is_answer()
-        {
-            let (server, agent, thread, seq) = (
-                self.server.clone(),
-                self.agent.clone(),
-                self.thread.clone(),
-                answer.seq,
-            );
-            tokio::task::spawn_blocking(move || server.harness.untaken(&agent, &thread, seq));
-        }
+    /// The answers its caller heard and was never given, kept: each that
+    /// it didn't hear was as it was written.
+    pub fn keep_unheard(self) {
+        let heard = self.heard.take();
+        tokio::task::spawn_blocking(move || {
+            for kept in heard {
+                self.server.harness.untaken(&self.agent, &self.thread, kept);
+            }
+        });
     }
+}
+
+impl Untaken {
+    /// Keeps each answer its caller heard, but `cut`, until it says it went
+    /// where it goes: the ids they're let go by, in order.
+    pub fn receipts(&self, cut: Option<u64>) -> Vec<String> {
+        let keep = |kept: Owing| {
+            self.server.harness.untaken(&self.agent, &self.thread, kept);
+            kept.id(&self.thread)
+        };
+        self.heard.takes(cut).into_iter().map(keep).collect()
+    }
+
+    /// Where its chat is shown some of the answers its caller heard, as the
+    /// answers to other messages, the text of the rest, `last` the one
+    /// that ended the turn ([`own`]).
+    pub fn own(&self, last: &Event) -> Option<String> {
+        let harness = &self.server.harness;
+        own(&self.heard.so_far(), last, |kept| {
+            harness.texts_of(&self.agent, &self.thread, &[kept]).pop()
+        })
+    }
+
+    /// Whether the turn's answer is for the chat too, wherever its
+    /// caller's goes: it read a person's message.
+    pub fn is_for_chat(&self) -> bool {
+        self.heard.is_for_chat()
+    }
+}
+
+/// Of the answers `heard`, the text of those their chat isn't shown as the
+/// answers to other messages; none where it's shown none of them. `last`'s
+/// words are at hand, few or none where it was cut off; another that `read`
+/// can't give leaves the whole: shown twice, never lost.
+fn own(heard: &[Owing], last: &Event, read: impl Fn(Owing) -> Option<String>) -> Option<String> {
+    if !heard.iter().any(|kept| kept.along()) {
+        return None;
+    }
+    let its = heard.iter().filter(|kept| !kept.along());
+    let texts: Option<Vec<_>> = its
+        .map(|kept| match kept.seq == last.seq {
+            true => Some(last.text.trim().to_string()),
+            false => read(*kept),
+        })
+        .collect();
+    let mut texts = texts?;
+    texts.retain(|text| !text.is_empty());
+    Some(texts.join("\n\n"))
 }
 
 /// How a turn ended.
@@ -199,6 +253,12 @@ impl Reply {
         }
     }
 
+    /// Whoever it was read for has gone: the turn keeps each answer from
+    /// here on for the chat.
+    pub fn unheard(&mut self) {
+        self.received.close();
+    }
+
     /// How it ended: told, or the turn's own end.
     pub async fn end(self) -> Ended {
         match self.told {
@@ -214,8 +274,7 @@ impl Reply {
 /// for its chat as an answer nobody waited for is, which its bridge
 /// sends. One at a time on a chat; it ends the goal, saying why, when
 /// it holds, can't be reached, or its limits are reached.
-pub async fn pursue(server: Arc<Server>, agent: Agent, thread: Thread) {
-    let harness = &server.harness;
+pub async fn pursue(harness: Arc<Harness>, agent: Agent, thread: Thread) {
     let Some(_pursuing) = harness.pursuing(&agent, &thread) else {
         return;
     };
@@ -228,9 +287,7 @@ pub async fn pursue(server: Arc<Server>, agent: Agent, thread: Thread) {
         let Ok(config) = harness.config(&agent) else {
             return;
         };
-        let opinions = config.opinions();
-        let on = opinions.commands.as_ref().and_then(|c| c.goal) == Some(true);
-        let Some(limits) = opinions.goals.filter(|g| on && g.turns.is_some()) else {
+        let Some(limits) = crate::goal::limits(&config.opinions()) else {
             return;
         };
         // Found from what the turn added, never by reading the chat whole
@@ -238,8 +295,31 @@ pub async fn pursue(server: Arc<Server>, agent: Agent, thread: Thread) {
         let Ok(Some((goal, answer))) = harness.pursued(&agent, &thread) else {
             return;
         };
+        // Under the number it was set: a stop above that ends it. Paused,
+        // it goes on once its chat is resumed.
+        harness
+            .stops_known(&agent, std::slice::from_ref(&thread))
+            .await;
+        let message = Event {
+            number: goal.number,
+            ..Event::user(&crate::goal::going_on(&goal))
+        };
+        match harness.holds(&agent, &thread, message.work()) {
+            None => {}
+            Some(holds) if holds.for_good() => return end("you stopped it".into()),
+            Some(_) => return,
+        }
         let answer = answer.as_deref().unwrap_or("(none yet)");
-        let (verdict, why) = match harness.judged(&agent, &thread, &goal, answer).await {
+        let judged = harness.judged(&agent, &thread, &goal, answer).await;
+        // Stopped, cleared or set anew while it was judged: what was judged
+        // says nothing of what the chat pursues now.
+        match harness.pursued(&agent, &thread) {
+            Ok(Some((now, _))) if now.condition == goal.condition => {}
+            Ok(Some(_)) => continue,
+            Ok(None) => return,
+            Err(err) => return end(format!("it couldn't be read: {err:#}")),
+        }
+        let (verdict, why) = match judged {
             Ok(judged) => judged,
             Err(err) => return end(format!("it couldn't be judged: {err:#}")),
         };
@@ -248,24 +328,55 @@ pub async fn pursue(server: Arc<Server>, agent: Agent, thread: Thread) {
             crate::goal::Verdict::Impossible => {
                 return end(format!("it can't be reached: {why}"));
             }
-            crate::goal::Verdict::Going => {}
+            crate::goal::Verdict::Going => {
+                crate::note!(crate::said::in_chat(&agent, &thread) => "its goal goes on: {why}");
+            }
         }
         if let Some(spent) = crate::goal::spent(&goal, &limits) {
             return end(spent);
         }
         // Nobody reads it as it's written: its answer is kept for its chat.
-        let (pieces, mut unread) = mpsc::channel::<String>(64);
-        tokio::spawn(async move { while unread.recv().await.is_some() {} });
-        let message = Event::user(&crate::goal::going_on(&goal, &why));
+        let (pieces, _) = mpsc::channel::<String>(1);
         match harness
             .ask_told(&agent, &thread, message, pieces, None, None, None)
             .await
         {
-            Ok(Asked::Answered(answer)) if answer.is_answer() => {
-                harness.untaken(&agent, &thread, answer.seq);
-            }
             Ok(_) => {}
+            // Stopped as it failed, it ended already.
+            Err(err) if matches!(harness.pursued(&agent, &thread), Ok(None)) => {
+                return link_format::aside_failed("take a turn toward a goal that ended", &err);
+            }
             Err(err) => return end(format!("its turn failed: {err:#}")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Part;
+
+    /// A schedule's turn that answered its owner's message too, then was
+    /// stopped before a word of its own answer, or after a few: the chat
+    /// isn't shown the owner's again.
+    #[test]
+    fn an_answer_cut_off_never_shows_the_owners_again() {
+        let heard = [(3, Part::Firing), (6, Part::Whole)].map(|(seq, part)| Owing { seq, part });
+        for words in ["", "So far"] {
+            let cut = Event {
+                seq: 6,
+                interrupted: true,
+                text: words.into(),
+                ..Event::default()
+            };
+            // Neither can be read.
+            assert_eq!(own(&heard, &cut, |_| None).as_deref(), Some(words));
+        }
+        // One of its own before the last that can't be: the whole is shown.
+        let last = Event {
+            seq: 9,
+            ..Event::default()
+        };
+        assert_eq!(own(&heard, &last, |_| None), None);
     }
 }

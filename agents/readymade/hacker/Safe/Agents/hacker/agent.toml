@@ -4,8 +4,9 @@
 # defaults, where every tool is off, is set here.
 schema = 1
 
+# Recommend medium intelligence; the owner chooses the model service.
 [behavior.model]
-default = "anthropic/claude-sonnet-5-5"   # a probe is a short program to write and its output to read; Link's default is a small model
+level = "medium"
 
 # It writes each day's attempts as plain files you can read.
 [behavior.tool.file]

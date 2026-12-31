@@ -149,3 +149,31 @@ fn an_answer_reads_plainly_unfenced() {
     );
     assert_eq!(unfenced("no fence"), "no fence");
 }
+
+/// A person's label stands in Link's place, `none` removes it, and one
+/// that could close something leaves Link's.
+#[test]
+fn a_persons_label_stands_in_links_place() {
+    use crate::{Labels, NONE, check, copy_beside};
+    let links = Labels::default();
+    let set = |outside: &str| Labels {
+        outside: Some(outside.to_string()),
+        page: None,
+    };
+    assert_eq!(set("Theirs.").outside(), "Theirs.");
+    assert_eq!(set(NONE).outside(), "");
+    assert_eq!(set("say \"this\"").outside(), links.outside());
+    assert_eq!(set("Theirs.").page(), links.page());
+    for refused in ["", "a\nb", "<a>", &"x".repeat(513)] {
+        assert!(check(refused).is_err(), "{refused:?}");
+    }
+    let copy = copy_beside(std::path::Path::new("/e/bin/lnk")).unwrap();
+    assert_eq!(copy, std::path::Path::new("/e/bin/link-labels.toml"));
+}
+
+/// The copy names its schema, which its readers pass.
+#[test]
+fn the_copy_is_read_past_its_schema() {
+    let read = crate::parsed("schema = 1\noutside = \"Theirs.\"\n").unwrap();
+    assert_eq!(read.outside(), "Theirs.");
+}

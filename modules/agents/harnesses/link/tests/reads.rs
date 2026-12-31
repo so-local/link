@@ -14,7 +14,6 @@ use link_harness::{
 };
 use link_harness_contract::harness::Model;
 use link_test_kit::TempDir;
-use serde_json::json;
 
 /// A long conversation, its window holding all of it: each model request
 /// writes a record listing every message before it, so the log grows
@@ -24,14 +23,16 @@ use serde_json::json;
 #[tokio::test]
 async fn a_turn_parses_only_what_was_added() {
     let root = TempDir::new("reads-added");
-    let (port, _asked) = common::fake_model(|_, n| {
-        vec![
-            common::delta(json!({"content": format!("Answer {n}")})),
-            json!({"id": "gen-1", "choices": [],
-                "usage": {"prompt_tokens": 12, "completion_tokens": 2}}),
-        ]
-    })
-    .await;
+    let _asked = common::model(common::Script {
+        otherwise: "Answer {n}".into(),
+        usage: common::Usage {
+            input: Some(12),
+            output: Some(2),
+            ..common::Usage::default()
+        },
+        ..common::Script::default()
+    });
+    let port = _asked.port();
     let (home, files) = (root.join("home"), root.join("files"));
     std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(&files).unwrap();
@@ -98,14 +99,16 @@ async fn a_turn_adds_the_same_however_full_its_window() {
         index::{Located, index},
     };
     let root = TempDir::new("reads-same");
-    let (port, asked) = common::fake_model(|_, n| {
-        vec![
-            common::delta(json!({"content": format!("Answer {n}")})),
-            json!({"id": "gen-1", "choices": [],
-                "usage": {"prompt_tokens": 12, "completion_tokens": 2}}),
-        ]
-    })
-    .await;
+    let asked = common::model(common::Script {
+        otherwise: "Answer {n}".into(),
+        usage: common::Usage {
+            input: Some(12),
+            output: Some(2),
+            ..common::Usage::default()
+        },
+        ..common::Script::default()
+    });
+    let port = asked.port();
     let (home, files) = (root.join("home"), root.join("files"));
     std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(&files).unwrap();
@@ -168,7 +171,7 @@ async fn a_turn_adds_the_same_however_full_its_window() {
         .collect();
     assert_eq!(requests.len(), 60);
     let last = trace.projection(*requests.last().unwrap()).unwrap();
-    let sent = asked.lock().unwrap().last().unwrap()["messages"]
+    let sent = asked.asked().last().unwrap()["messages"]
         .as_array()
         .unwrap()
         .clone();
@@ -196,14 +199,16 @@ async fn a_turn_reads_only_what_was_added_however_kept() {
     crate::storage::with_sqlite();
     for way in ["compact", "sqlite"] {
         let root = TempDir::new(&format!("reads-kept-{way}"));
-        let (port, _asked) = common::fake_model(|_, n| {
-            vec![
-                common::delta(json!({"content": format!("Answer {n}")})),
-                json!({"id": "gen-1", "choices": [],
-                    "usage": {"prompt_tokens": 12, "completion_tokens": 2}}),
-            ]
-        })
-        .await;
+        let _asked = common::model(common::Script {
+            otherwise: "Answer {n}".into(),
+            usage: common::Usage {
+                input: Some(12),
+                output: Some(2),
+                ..common::Usage::default()
+            },
+            ..common::Script::default()
+        });
+        let port = _asked.port();
         let (home, files) = (root.join("home"), root.join("files"));
         std::fs::create_dir_all(&home).unwrap();
         std::fs::create_dir_all(&files).unwrap();
@@ -249,12 +254,142 @@ async fn a_turn_reads_only_what_was_added_however_kept() {
         }
         let early = fetched[15] - fetched[5];
         let late = fetched[40] - fetched[30];
+        // Its window read again once, such as by a slow machine's store, is
+        // about 40 events; the chat read whole each turn is over a thousand.
         assert!(
-            late <= 2 * early,
+            late <= 2 * early.max(50),
             "{way}: turns 6 to 15 read {early} events, turns 31 to 40 {late}"
         );
         let thread = Thread::new("long").unwrap();
         let events = link_harness::store::Store::read(&*store, &agent, &thread).unwrap();
         assert!(events.len() > 100, "{way}: {} events", events.len());
     }
+}
+
+/// A turn of many calls writes more events after its window's mark than
+/// a turn looks through for one. A message that comes then, or a harness
+/// started then, looks further back for the mark, and never reads the
+/// whole log.
+#[test]
+fn a_mark_far_back_is_found_without_reading_the_whole_log() {
+    use link_harness::{
+        event::{self, Event},
+        store::{MARK_EVENTS, Store as _},
+        window::Mark,
+    };
+    let root = TempDir::new("reads-far-mark");
+    let (home, files) = (root.join("home"), root.join("files"));
+    let agent = Agent::new("main").unwrap();
+    let mut agents = Agents::default();
+    agents.add(agent.clone(), home, common::flat(files.clone()));
+    let thread = Thread::new("telegram:42").unwrap();
+    let writer = Files::new(agents.clone());
+    let marked = 20 * MARK_EVENTS;
+    let mut events: Vec<Event> = Vec::new();
+    for seq in 1..=marked + 2 * MARK_EVENTS {
+        let event = Event {
+            seq,
+            at: event::now(),
+            window: (seq == marked).then(|| Mark::at(&events[0], 1000)),
+            ..Event::user("words words words")
+        };
+        writer.append(&agent, &thread, &event, &events).unwrap();
+        events.push(event);
+    }
+    let log = std::fs::metadata(files.join("chats/telegram-42/events.jsonl"))
+        .unwrap()
+        .len();
+    let reader = Files::new(agents);
+    let mark = reader.mark(&agent, &thread);
+    assert_eq!(mark, events[marked as usize - 1].window);
+    assert!(
+        reader.parsed() < log / 2,
+        "parsed {} bytes of a {log}-byte log",
+        reader.parsed()
+    );
+}
+
+/// Writes `count` of its owner's messages as `agent`'s conversation with
+/// no window mark, as one brought from elsewhere is, kept at `files`: its
+/// log's length.
+fn unmarked(agents: &Agents, agent: &Agent, files: &std::path::Path, count: u64) -> u64 {
+    use link_harness::{
+        event::{self, Event},
+        store::Store as _,
+    };
+    use std::io::Write as _;
+    let thread = Thread::new("telegram:42").unwrap();
+    let said = |seq| Event {
+        seq,
+        at: event::now(),
+        ..Event::user("words words words")
+    };
+    Files::new(agents.clone())
+        .append(agent, &thread, &said(1), &[])
+        .unwrap();
+    let path = files.join("chats/telegram-42/events.jsonl");
+    let first: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let schema = first["schema"].clone();
+    let mut lines = Vec::new();
+    for seq in 2..=count {
+        let mut line = serde_json::to_value(said(seq)).unwrap();
+        line["schema"] = schema.clone();
+        serde_json::to_writer(&mut lines, &line).unwrap();
+        lines.push(b'\n');
+    }
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .write_all(&lines)
+        .unwrap();
+    std::fs::metadata(&path).unwrap().len()
+}
+
+/// A long log no answer of which kept a mark is read about once to find
+/// that out, never again and again, each time further back.
+#[test]
+fn a_log_with_no_mark_is_looked_through_about_once() {
+    use link_harness::store::Store as _;
+    let root = TempDir::new("reads-no-mark");
+    let (home, files) = (root.join("home"), root.join("files"));
+    let agent = Agent::new("main").unwrap();
+    let mut agents = Agents::default();
+    agents.add(agent.clone(), home, common::flat(files.clone()));
+    let thread = Thread::new("telegram:42").unwrap();
+    let log = unmarked(&agents, &agent, &files, 20_000);
+    let reader = Files::new(agents);
+    let last = reader.last_events(&agent, &thread, 1).unwrap();
+    assert_eq!(last[0].seq, 20_000);
+    assert_eq!(reader.mark(&agent, &thread), None);
+    assert!(
+        reader.parsed() < log + log / 5,
+        "parsed {} bytes of a {log}-byte log",
+        reader.parsed()
+    );
+}
+
+/// Two that read one conversation at once, as a turn and what shows its
+/// settings do, parse its log once between them.
+#[test]
+fn two_readers_at_once_parse_a_log_once() {
+    use link_harness::store::Store as _;
+    let root = TempDir::new("reads-at-once");
+    let (home, files) = (root.join("home"), root.join("files"));
+    let agent = Agent::new("main").unwrap();
+    let mut agents = Agents::default();
+    agents.add(agent.clone(), home, common::flat(files.clone()));
+    let thread = Thread::new("telegram:42").unwrap();
+    let log = unmarked(&agents, &agent, &files, 20_000);
+    let reader = Files::new(agents);
+    let start = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| {
+                start.wait();
+                assert_eq!(reader.read_from(&agent, &thread, 1).unwrap().len(), 20_000);
+            });
+        }
+    });
+    assert_eq!(reader.parsed(), log);
 }

@@ -1,0 +1,17 @@
+# How Hermes delivers a job's answer (`cron/scheduler_delivery.py`), and
+# where Link can send one.
+
+# The platforms Link has a connection for.
+link_platforms = ["telegram", "discord", "slack", "signal"]
+
+# The order Hermes looks for a home chat in, for a job that names none.
+home_order = [
+  "matrix", "telegram", "discord", "slack", "signal", "mattermost", "sms", "email",
+  "dingtalk", "feishu", "wecom", "weixin", "bluebubbles", "qqbot", "whatsapp", "whatsapp_cloud",
+]
+
+# The variable of `.env` naming a platform's home chat, where it isn't
+# `<PLATFORM>_HOME_CHANNEL`.
+[home_variables]
+matrix = "MATRIX_HOME_ROOM"
+email = "EMAIL_HOME_ADDRESS"

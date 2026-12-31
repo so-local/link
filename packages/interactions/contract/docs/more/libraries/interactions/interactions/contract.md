@@ -8,7 +8,7 @@ Requests, items, choices, deliveries and response events have distinct identifie
 
 ## Authority and Control
 
-A bound operation identifies its source, schema, payload, review, scope and execution generation. Reply-only answers cannot mint it. Input and control envelopes carry their own IDs and owner-authenticated targets. Work references wrap host-issued session, task and attempt identities. Desired restrictions, observed execution and ordered receipts are separate data. Rule libraries validate transitions and the coordinator commits them.
+A bound operation identifies its source, schema, payload, review, scope and execution generation. Reply-only answers cannot mint it. Input and control envelopes carry their own IDs and owner-authenticated targets. Work references wrap host-issued session, task and attempt identities. Desired restrictions, observed execution and ordered receipts are separate data. Rule libraries validate transitions and the caller keeps them.
 
 ## Schedule Identity
 
@@ -23,13 +23,13 @@ scheduled Unix instant of one firing. A delivery retry retains those
 values, even when its retry deadline changes. Later recurrences and
 changed definition revisions have distinct occurrence references.
 
-## Versioned Envelopes
+## Protocol Version
 
-`delivery::Envelope` wraps a question, response candidate, owner input, or work
-control with the protocol version. Its custom reader reads the version first,
-through the interaction protocol its `protocol.toml` declares, and refuses an
-older or a newer one by name before it reads the payload. Typed records reject unknown fields,
-so an adapter must agree on a shape rather than guess at extra authority.
+Each question states the protocol version that its `protocol.toml`
+declares. A reader checks the version before it takes the question, and
+refuses an older or a newer one by name. Typed records reject unknown
+fields, so an adapter must agree on a shape rather than guess at extra
+authority.
 
 ## Delivery Boundaries
 
@@ -41,9 +41,7 @@ of presenting the frozen question rather than truncating its review silently.
 ### Owner Response Codes
 
 `DeliveryEnvelope` carries the response code only to an owner surface. Source
-and model snapshots must not receive it. `ContextAnchor` binds inline controls
-to a container, optional element, and content revision so a changed message
-cannot retain authority from an obsolete presentation.
+and model snapshots must not receive it.
 
 ## Work and Receipt Records
 
@@ -61,8 +59,7 @@ successful delivery cannot imply execution or authority.
 
 ## Callers
 
-The [interaction engine](../../../../../../docs/more/libraries/interactions/interactions.md)
-coordinates these records. [Control Rules](../../../../../../../controls/docs/more/libraries/interactions/controls.md)
-validates input admission and transitions, while [Approvals](../../../../../../../approvals/docs/more/libraries/interactions/approvals.md)
+The [interaction library](../../../../../../docs/more/libraries/interactions/interactions.md)
+keeps the questions. [Approvals](../../../../../../../approvals/docs/more/libraries/interactions/approvals.md)
 validates bound effects. The contract itself performs no dispatch and persists
 no question or task state.

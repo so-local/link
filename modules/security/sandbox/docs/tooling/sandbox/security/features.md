@@ -27,7 +27,7 @@ keys, anything named `private`, and writing any of it.
 | Feature | Lets through | Refuses | Key, flag | Where | Row |
 |---|---|---|---|---|---|
 | Closed by default | The system's programs and libraries, read only | Every folder of yours no grant names, your home among them | none | both | `files.closed` |
-| Folder it writes | Reading and writing in the folder, and below it | Writing beside it, in another folder of your home | `[files] write`, `--files.write` | both | `files.write` |
+| Folder it writes | Reading and writing in the folder, and below it | Writing beside it; renaming, removing, or replacing it | `[files] write`, `--files.write` | both | `files.write` |
 | Folder it reads | Reading in the folder | Writing in it | `[files] read`, `--files.read` | both | `files.read` |
 | Your whole home, read | Reading every folder of your home | Link's settings, agents' folders, writing | `read = ["~"]`, `--files.read '~'` | both | `files.home` |
 | Folder hidden | The `write` and `read` folders inside it | Everything else in it, even under `--files.read '~'` | `[files] hide`, `--files.hide` | both | `files.hide` |
@@ -35,7 +35,8 @@ keys, anything named `private`, and writing any of it.
 | Link's settings closed | Link's programs by their file; a harness's own home | Link Safe; a grant in it, a write holding it | none | both | `files.settings` |
 | Project's dot files read only | Reading them at the top of a folder it writes | Writing, renaming or removing them | none | both | `files.dot` |
 | Project's dot files written | Writing them in a folder of `write` it names | Naming a folder that isn't in `write` | `[files] write_dot_files`, `--files.write_dot_files` | both | `files.dot-write` |
-| No grant through a link | A link root owns, such as the system's own | A grant through a link another user owns | none | both | `files.links` |
+| Folder kept read only | Reading it, and writing beside it | Writing in it; renaming it or a folder above it | `[files] keep`, `--files.keep` | both | `files.keep` |
+| No grant through a link | A link of root's, where no sandbox of root's writes | A grant through any other link | none | both | `files.links` |
 | Temporary folders of its own | `/tmp`, `/var/tmp` and `/dev/shm`, empty and its own | Seeing what another program left there | none | Linux | `files.tmp` |
 | Short `/etc` | What programs read to load, name users and check TLS | `shadow`, SSH's host keys, `private`, any write | none | Linux | `files.etc` |
 | Descriptors closed | stdin, stdout and stderr | Every other descriptor what started the sandbox left open | none | Linux | `files.descriptors` |
@@ -43,15 +44,18 @@ keys, anything named `private`, and writing any of it.
 ## Programs
 
 Which programs it may run: with no specification, any the files grant; with
-one, those its `[commands]` lists, and never one it could write.
+one, those its `[commands]` lists, and one it could write only where a
+toolchain builds it.
 
 | Feature | Lets through | Refuses | Key, flag | Where | Row |
 |---|---|---|---|---|---|
 | Toolchains | A toolchain's programs and its builds' | Every program it doesn't name | `[commands] toolchains`, `--commands.toolchains` | both | `programs.toolchains` |
+| Compiled programs | Any program in a folder it writes | One in `/tmp`, or in a folder it only reads | `toolchains` with `c`, `go` or `rust` | both | `programs.compiled` |
+| Scripts by name | A script in a folder it writes, by its interpreter | A compiled program there, any in `/tmp` | none | Linux | `programs.scripts` |
 | Programs it may run | The programs, paths and folders it lists | Every other, with "Permission denied", named by the sandbox | `[commands] allow`, `--commands.allow` | both | `programs.allow` |
 | Specification without `[commands]` | Nothing | Every program, the one `run` starts too, before it starts | none | both | `programs.none` |
-| Any program | Every program, `"*"` alone in `allow` | Nothing more: files and network still hold | `allow = ["*"]` | both | `programs.star` |
-| No program it can write | A program in a folder it only reads | An entry in a folder it writes, or in `/tmp` | `[commands] allow` | both | `programs.writable` |
+| Any program | Every program, `"*"` in `allow`, whatever is beside it | Nothing more: files and network still hold | `allow = ["*"]` | both | `programs.star` |
+| No program it can write | A program in a folder it only reads | An entry in `/tmp`, or in a folder it writes | `[commands] allow` | both | `programs.writable` |
 | No code run from a descriptor | Running a file by its path | `execveat` of a descriptor, a memory file made executable | none | Linux | `programs.descriptor` |
 | Learning a command's programs | Running every program once, under the other grants | Writing anything: it prints the entries | [`lnk sandbox learn`](../../../../confine/docs/tooling/sandbox/wall/README.md#naming-a-refused-program) | both | `programs.learn` |
 | Xcode's programs | Reading the developer tools | Writing them | `developer_tools`, `--commands.developer_tools` | macOS | `programs.developer-tools` |
@@ -131,7 +135,7 @@ or its network.
 |---|---|---|---|---|---|
 | Tools it may call | The tools listed, at `$LNK_TOOL_<NAME>` | Every other tool | `[tools] names`, `--tools.names` | both | `tools.named` |
 | Calls that don't ask | The calls the tool's `--add` names | Every other call, asked, refused with no one to ask | `lnk sandbox tool add --add` | both | `tools.allow` |
-| Tool taken away | Nothing once removed | The next call of a running session | `lnk sandbox tool remove` | both | `tools.remove` |
+| Tool taken away | Nothing, nor a new tool of its name, until granted | The next call of a running session | `lnk sandbox tool remove` | both | `tools.remove` |
 | One server for every sandbox | Each session its own answers | One session's answers to another | `lnk sandbox tool add --shared` | both | `tools.shared` |
 | Answering a question | `lnk sandbox answer` yes, once | No, two minutes of silence, a second answer | `lnk sandbox question list` | both | `asks.answer` |
 | Pages it may open | An `https://` page on a host listed, asked first | Another host or scheme, an app, a file, this machine | `[browser] hosts`, `--browser.hosts` | both | `browser.hosts` |

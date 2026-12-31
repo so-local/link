@@ -27,7 +27,7 @@ owner = "modules/agents/model"
 "root" = "docs"
 
 ["removal"]
-"parts" = ["models", "ollama"]
+"parts" = ["runtimes"]
 
 [pins.ollama]
 file = "externals.json"

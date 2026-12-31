@@ -3,6 +3,42 @@
 
 use super::*;
 
+/// Each program in `dir` that `history` says is another module of
+/// `incoming` now, with that module, and each of a module it says was
+/// removed. A module added from outside Link, one of `pinned`, keeps its
+/// name whatever Link's history says of it.
+pub(super) fn retired(
+    history: &link_spec::history::Wire,
+    incoming: &std::collections::BTreeMap<String, link_component::Resolved>,
+    dir: &Path,
+    pinned: Option<&outside::Pinned>,
+) -> anyhow::Result<Retired> {
+    let names: Vec<&str> = incoming
+        .keys()
+        .chain(pinned.into_iter().flat_map(|pinned| pinned.modules.keys()))
+        .map(String::as_str)
+        .collect();
+    let renamed = history
+        .renamed_in(dir, &names)?
+        .into_iter()
+        .filter(|(_, now)| incoming.contains_key(*now))
+        .map(|(program, now)| (program, now.to_string()))
+        .collect();
+    let removed = history
+        .removed_in(dir, &names)
+        .into_iter()
+        .map(|(program, removed)| (program, removed.clone()))
+        .collect();
+    Ok((renamed, removed))
+}
+
+/// Each program to retire: renamed, with the module it is now, and
+/// removed, with why.
+pub(super) type Retired = (
+    Vec<(String, String)>,
+    Vec<(String, link_spec::history::WireRemoved)>,
+);
+
 /// Removes from `dir` each program `renamed` names, once its new name,
 /// by `incoming`, is in place, and each program `removed` names, saying
 /// why. Each is stopped first, through `lnk module remove`'s own path, so
@@ -131,5 +167,58 @@ fn unasked(_: &Path) -> anyhow::Result<crate::installing::Stopped> {
     Ok(crate::installing::Stopped {
         kept: Vec::new(),
         stops: String::new(),
+        stops_again: String::new(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A name a module from outside Link has is never retired, whichever
+    /// way the history retires it, nor is a program taken for the older
+    /// name of one from outside.
+    #[test]
+    fn a_module_from_outside_link_keeps_a_retired_name() {
+        let dir = link_test_kit::TempDir::new("retired-names");
+        for module in ["gone", "was", "ours-gone", "ours-was", "ours-old"] {
+            std::fs::write(dir.join(format!("lnk-{module}")), "").unwrap();
+        }
+        let removed = |module: &str| {
+            format!(
+                "[[removed]]\nmodule = \"{module}\"\nwhy = \"Unused.\"\nsince = \"0.0.4\"\nuntil = \"0.0.6\"\n"
+            )
+        };
+        let renamed = |module: &str, now: &str| {
+            format!(
+                "[[renamed]]\nmodule = \"{module}\"\nnow = \"{now}\"\nsince = \"0.0.4\"\nuntil = \"0.0.6\"\n"
+            )
+        };
+        let history = [
+            removed("gone"),
+            removed("ours-gone"),
+            renamed("was", "storage"),
+            renamed("ours-was", "storage"),
+            renamed("ours-old", "other"),
+        ];
+        let history = link_spec::history::History::parse(&history.concat()).unwrap();
+        let source = outside::Source {
+            source: "https://github.com/someone/module".into(),
+            signer: "ssh-ed25519 key".into(),
+        };
+        let pinned = outside::Pinned {
+            modules: ["gone", "was", "other"]
+                .map(|name| (name.to_string(), source.clone()))
+                .into(),
+            noted: Vec::new(),
+        };
+        let (renamed, removed) =
+            retired(&history.wire(), link_cli::registry(), &dir, Some(&pinned)).unwrap();
+        assert_eq!(renamed, [("lnk-ours-was".into(), "storage".into())]);
+        let removed: Vec<_> = removed
+            .iter()
+            .map(|(program, _)| program.as_str())
+            .collect();
+        assert_eq!(removed, ["lnk-ours-gone"]);
+    }
 }

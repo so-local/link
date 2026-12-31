@@ -18,11 +18,14 @@ use link_files::layout::map::{self, Entry};
 /// The shared Home and Hidden roots.
 pub use link_files::layout::Root as Folder;
 
+mod moves;
 mod rewriting;
+pub use moves::{Moving, follow, moving, unmoved};
 pub use rewriting::{is_database, rewrite_arrived, rewrite_paths, rewrite_texts, rewrite_tree};
 
 /// `text` with each path in folder `was`, whole (`/a/b` in `/a/b/c`, not
-/// in `/a/bc`), in folder `now` instead.
+/// in `/a/bc`), in folder `now` instead. A path in `now` already stays,
+/// though `now` is in `was`, so doing it again changes nothing.
 pub fn replace_paths(text: &str, was: &str, now: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -33,6 +36,11 @@ pub fn replace_paths(text: &str, was: &str, now: &str) -> String {
             .next()
             .is_none_or(|c| !c.is_alphanumeric() && c != '-' && c != '_' && c != '.');
         out.push_str(&rest[..at]);
+        if whole && now.starts_with(was) && rest[at..].starts_with(now) {
+            out.push_str(now);
+            rest = &rest[at + now.len()..];
+            continue;
+        }
         out.push_str(if whole { now } else { was });
         rest = after;
     }
@@ -92,8 +100,8 @@ use link_files::layout::{Hidden, Home, LAYOUT, Marker};
 pub use link_files::{INSTALLATION_DIR_VAR, installation_dir, try_installation_dir};
 
 /// The Link folder: `~/Link`, or where this machine's settings say it
-/// went. Without an absolute `HOME`, `./Link`: code that deletes or
-/// trusts the folder uses [`try_link_dir`] instead.
+/// went. It stops where that can't be told: code that can take the error
+/// uses [`try_link_dir`] instead.
 pub fn link_dir() -> PathBuf {
     Folder::Home.path()
 }
@@ -125,10 +133,18 @@ pub struct Settings {
     /// outside, which `lnk upgrade` has said once how to keep updated.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub noted: Vec<String>,
+    /// Each move of a location that some of agents' files still have to
+    /// follow, in the order they were made ([`follow`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moving: Vec<Moving>,
     /// How output looks: `[output]`, each key also a variable
     /// (`LNK_OUTPUT_COLOR`).
     #[serde(default, skip_serializing_if = "is_default")]
     pub output: link_format::look::Settings,
+    /// Link's labels on other people's text, where changed: `[labels]`,
+    /// copied beside the programs for sandboxed runs to read.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub labels: link_untrusted::Labels,
 }
 
 fn is_default<T: Default + PartialEq>(value: &T) -> bool {
@@ -153,6 +169,8 @@ struct MachineSettings {
     id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     noted: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    moving: Vec<Moving>,
 }
 
 link_files::specification!(MachineSettings, include_str!("folders/machine.schema.toml"));
@@ -175,6 +193,8 @@ struct Preferences {
     modules: BTreeMap<String, ModuleSource>,
     #[serde(default, skip_serializing_if = "is_default")]
     output: link_format::look::Settings,
+    #[serde(default, skip_serializing_if = "is_default")]
+    labels: link_untrusted::Labels,
 }
 
 impl Settings {
@@ -192,27 +212,29 @@ impl Settings {
     pub fn files() -> anyhow::Result<Vec<PathBuf>> {
         let (home, machine) = (link_files::try_home_dir()?, try_installation_dir()?);
         Ok(vec![
-            Self::path_in(&machine),
-            Home::Settings.at(&link_dir_in(&home, &machine)?),
+            Self::path_in(&machine)?,
+            Home::Settings.try_at(&link_dir_in(&home, &machine)?)?,
             Hidden::Map.at_default(&machine),
         ])
     }
 
-    fn path_in(machine: &Path) -> PathBuf {
-        Hidden::Settings.at(machine)
+    fn path_in(machine: &Path) -> anyhow::Result<PathBuf> {
+        Hidden::Settings.try_at(machine)
     }
 
     fn load_at(machine: &Path, dir: &Path) -> anyhow::Result<Self> {
         fn read<T: link_files::schema::Specification + Default>(path: &Path) -> anyhow::Result<T> {
             link_files::saved::read(path)
         }
-        let machine: MachineSettings = read(&Self::path_in(machine))?;
-        let preferences: Preferences = read(&Home::Settings.at(dir))?;
+        let machine: MachineSettings = read(&Self::path_in(machine)?)?;
+        let preferences: Preferences = read(&Home::Settings.try_at(dir)?)?;
         Ok(Self {
             id: machine.id,
             noted: machine.noted,
+            moving: machine.moving,
             modules: preferences.modules,
             output: preferences.output,
+            labels: preferences.labels,
         })
     }
 
@@ -220,23 +242,41 @@ impl Settings {
         Self::load_at(machine, &link_dir_in(user_home, machine)?)
     }
 
+    /// What of these settings is this machine's own.
+    fn of_machine(&self) -> MachineSettings {
+        MachineSettings {
+            id: self.id.clone(),
+            noted: self.noted.clone(),
+            moving: self.moving.clone(),
+        }
+    }
+
+    /// An error where this machine's settings would be too long to read,
+    /// which would stop every command.
+    fn check_length(&self, machine: &Path) -> anyhow::Result<()> {
+        link_files::settings::check_length(
+            &link_files::saved::print(&self.of_machine())?,
+            &Self::path_in(machine)?,
+        )
+    }
+
     fn save_in(&self, user_home: &Path, machine: &Path) -> anyhow::Result<()> {
+        // Checked before anything is written.
+        self.check_length(machine)?;
+        let machine_settings = self.of_machine();
         map::pin(user_home, machine)?;
         let dir = link_dir_in(user_home, machine)?;
         let preferences = Preferences {
             modules: self.modules.clone(),
             output: self.output,
+            labels: self.labels.clone(),
         };
-        let path = Home::Settings.at(&dir);
+        let path = Home::Settings.try_at(&dir)?;
         if preferences != Preferences::default() || path.exists() {
             link_files::saved::write(&path, &preferences)?;
         }
-        let machine_settings = MachineSettings {
-            id: self.id.clone(),
-            noted: self.noted.clone(),
-        };
-        link_files::saved::write(&Self::path_in(machine), &machine_settings)
-            .within(format!("writing {}", Self::path_in(machine).display()))
+        link_files::saved::write(&Self::path_in(machine)?, &machine_settings)
+            .within(format!("writing {}", Self::path_in(machine)?.display()))
     }
 }
 
@@ -283,7 +323,7 @@ enum Judged {
 /// read is that error, never a folder that moved.
 fn judge(dir: &Path, known: Option<&str>) -> anyhow::Result<Judged> {
     let marker = link_files::layout::read_marker(dir)
-        .within(format!("reading {}", Home::Marker.at(dir).display()))?
+        .within(format!("reading {}'s marker", dir.display()))?
         .map(|marker| marker.id);
     Ok(match (known, marker) {
         (None, marker) => Judged::Unmarked(marker),
@@ -349,7 +389,7 @@ fn find_in(home: &Path, machine: &Path) -> anyhow::Result<Found> {
 /// every first-use caller, so readers never see a partially written marker
 /// or a temporary second hard link to it.
 fn mark(dir: &Path) -> anyhow::Result<String> {
-    let path = Home::Marker.at(dir);
+    let path = Home::Marker.try_at(dir)?;
     let lock = link_files::settings::lock(&path)?;
     if let Some(marker) = link_files::layout::read_marker(dir)? {
         return Ok(marker.id);
@@ -367,15 +407,62 @@ pub fn point_at(dir: &Path) -> anyhow::Result<PathBuf> {
     point_in(&link_files::try_home_dir()?, &try_installation_dir()?, dir)
 }
 
+/// A place the Link folder can't be at: it stays in the home folder.
+#[derive(Debug)]
+pub struct OutsideHome(PathBuf);
+
+impl std::fmt::Display for OutsideHome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} isn't in your home folder", self.0.display())
+    }
+}
+
+impl std::error::Error for OutsideHome {}
+
+/// [`OutsideHome`] where `dir`, its links followed, isn't in the home
+/// folder.
+fn in_home(home: &Path, dir: &Path) -> anyhow::Result<()> {
+    match dir.starts_with(home) {
+        true => Ok(()),
+        false => Err(OutsideHome(dir.to_path_buf()).into()),
+    }
+}
+
+/// Moves the Link folder to `dir`, with its links followed, and points
+/// this machine at it there, once [`moving`] found it may be. A folder
+/// that can't be used once it's there goes back, or the error says where
+/// it is.
+pub fn move_to(dir: &Path) -> anyhow::Result<PathBuf> {
+    move_in(&link_files::try_home_dir()?, &try_installation_dir()?, dir)
+}
+
+fn move_in(home: &Path, machine: &Path, dir: &Path) -> anyhow::Result<PathBuf> {
+    let was = link_dir_in(home, machine)?;
+    let moves = was.try_exists()? && !dir.try_exists()?;
+    map::set(home, machine, Entry::Link, dir)?;
+    point_in(home, machine, dir).map_err(|err| {
+        // Files already at `dir` are where the person put them: only the
+        // map goes back.
+        let back = match moves {
+            true => map::set(home, machine, Entry::Link, &was),
+            false => map::point(home, machine, Entry::Link, &was),
+        };
+        match back {
+            Ok(_) => err,
+            Err(back) => anyhow!(
+                "{err:#}. The Link folder is at {} now, and couldn't be moved back to {}: {back:#}",
+                dir.display(),
+                was.display()
+            ),
+        }
+    })
+}
+
 fn point_in(home: &Path, machine: &Path, dir: &Path) -> anyhow::Result<PathBuf> {
     let dir = dir
         .canonicalize()
         .within(format!("finding {}", dir.display()))?;
-    anyhow::ensure!(
-        dir.starts_with(home),
-        "{} isn't in your home folder",
-        dir.display()
-    );
+    in_home(home, &dir)?;
     // Read with its error kept: a folder on the way others may write is
     // refused as untrusted, never taken for a missing marker.
     let id = match link_files::layout::read_marker(&dir)? {
@@ -383,7 +470,7 @@ fn point_in(home: &Path, machine: &Path, dir: &Path) -> anyhow::Result<PathBuf> 
         None => mark(&dir)?,
     };
     let mut settings = Settings::load_at(machine, &dir)?;
-    map::set(home, machine, Entry::Link, &dir)?;
+    map::point(home, machine, Entry::Link, &dir)?;
     settings.id = Some(id);
     settings.save_in(home, machine)?;
     Ok(dir)
@@ -404,10 +491,11 @@ fn make_new_in(home: &Path, machine: &Path) -> anyhow::Result<PathBuf> {
             dir.display()
         )));
     }
+    // Asked first: where the map can't be read, nothing is made.
+    let was = link_dir_in(home, machine)?;
     link_files::create_private_dir(&dir)?;
     let id = mark(&dir)?;
     let mut settings = Settings::load_in(home, machine)?;
-    let was = link_dir_in(home, machine)?;
     if was != dir {
         map::set(home, machine, Entry::Link, &dir)?;
     }

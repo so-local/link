@@ -133,6 +133,11 @@ impl Terminal {
             .map(Terminal)
     }
 
+    /// `terminal`, already open, for a program that holds one of its own.
+    pub fn over(terminal: File) -> Terminal {
+        Terminal(terminal)
+    }
+
     /// Runs `asking` with this process's group in front of the terminal,
     /// the one group the kernel lets read it: a program that put a child
     /// of its own in front (a sandbox's proxy running its harness) is

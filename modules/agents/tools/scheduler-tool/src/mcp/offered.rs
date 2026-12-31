@@ -27,12 +27,15 @@ fn names(teams: &Teams) -> Vec<String> {
 
 /// The tools offered, from `actions.toml`: `send` only to an agent on a
 /// team, its choices whom it may send to, and `schedule`'s answer one of
-/// where it may go.
+/// where it may go, `zone`'s default the agent's own time zone.
 pub(super) fn offered(tool: &Tool) -> anyhow::Result<Value> {
     use link_actions::tools::{Fill, Fills};
     let teams = &tool.teams;
     let on_team = !teams.teammates.is_empty();
-    let mut values = std::collections::BTreeMap::from([("answers", Fill::Words(tool.answers()))]);
+    let mut values = std::collections::BTreeMap::from([
+        ("answers", Fill::Words(tool.answers())),
+        ("zone", Fill::Text(crate::zone_said(now()))),
+    ]);
     // Off a team there's no `send`, and no one to send to.
     if on_team {
         values.insert("teammates", Fill::Words(names(teams)));

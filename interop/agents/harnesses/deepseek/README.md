@@ -11,7 +11,6 @@ Client Protocol (ACP) to Link's connections through the harness hub.
 ### Pages
 
 - [DeepSeek Harness](docs/agents/harnesses/deepseek/README.md): DeepSeek Harness is DeepSeek's open-source agent
-  - [DeepSeek Harness Guide](docs/agents/harnesses/deepseek/guide.md): Run DeepSeek Harness with your chosen provider or local runtime, then connect it to your chats
   - [Runtime](docs/agents/harnesses/deepseek/more/runtime.md): The deepseek adapter installs, configures, and runs the native harness for Link
 
 ### More

@@ -38,6 +38,8 @@ fn a_request_with_a_root_stage_and_a_sealed_secret_is_refused_there() {
     };
     let request = Request {
         workdir: None,
+        run: None,
+        owner: Default::default(),
         name: "ci".into(),
         file: None,
         action: Action::Run {
@@ -134,7 +136,7 @@ fn an_approval_is_given_listed_and_taken_back() {
         "{}",
         text(&unasked.stderr)
     );
-    let unknown = world.run(&["env", "approval", "add", "QA_TOKEN", "--spec", &spec]);
+    let unknown = world.run(&["env", "approval", "add", "TEST_TOKEN", "--spec", &spec]);
     assert!(!unknown.status.success());
     let shown = world.run(&[
         "env",

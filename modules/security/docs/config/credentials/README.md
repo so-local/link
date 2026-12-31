@@ -2,7 +2,7 @@
 
 > Credentials Prove Who May Do What
 
-A credential is a secret that authenticates: it proves who is asking.
+**A credential is a secret that proves who is asking.**
 Each is named by whose it is, such as this computer's credential for a
 box it reaches. This page is the
 security reference for developers, and it builds on
@@ -75,8 +75,9 @@ and authority rather than trusting a display name supplied by the caller.
 
 ### Machine
 
-Its [signing secret](installation.md#installation-signer), signing for [access
-tokens](access-token.md), proves it to the account service, then to an audience that accepts those access tokens.
+Its login to the account service, approved by a person with a [device
+code](installation.md#device-code), is traded for [access
+tokens](access-token.md), which prove it to an audience that accepts them.
 
 ### Agent and Service
 
@@ -95,7 +96,8 @@ each saying its own, and none reads another's files.
 ### Accounts, Harness, and Cloud
 
 The harness module lists each agent's binding credential while it is bound,
-and the cloud module lists each cloud account's credentials. Each owner
+and the cloud module lists each cloud account's credentials, or its
+adapter does when it keeps them in a file of its own. Each owner
 reports only its own records rather than inspecting another owner's files.
 
 ### Box, Bucket, and Measure
@@ -163,12 +165,10 @@ signed post and distinguishes its possible refusals.
 - [An access token (`access-token`)](access-token.md)
 - [An agent's key (`agent-key`)](agent.md#an-agents-key)
 - [An export's header (`export-header`)](held.md#an-exports-headers)
-- [An installation assertion (`installation-assertion`)](installation.md#installation-assertion)
 - [Link's SSH key for boxes (`box-ssh-key`)](held.md#links-ssh-key-for-boxes)
 - [Secrets you keep, unreadable (`unreadable-secrets`)](held.md#when-saved-secrets-cannot-be-read)
 - [The box SSH secret (`box-ssh-secret`)](held.md#the-box-ssh-secret)
 - [This installation's sealing secret (`installation-sealing-key`)](installation.md#sealing-secret)
-- [This installation's signing secret (`installation-key`)](installation.md#installation-signer)
 
 <!-- inventory:credentials:end -->
 
@@ -186,7 +186,6 @@ and an agent's bridges, where a dash means nothing there.
 
 | Credential | Account service | A service | A bridge |
 |---|---|---|---|
-| Machine key | Access tokens, by assertion | — | — |
 | Access token, `api` | Its API, as the machine | — | — |
 | Access token, `identify` | — | Say who it is, to its audience alone | — |
 | Agent key | — | — | Its agent's calls |
@@ -195,10 +194,10 @@ and an agent's bridges, where a dash means nothing there.
 
 ## Docs
 
-- [Held Credentials](held.md): The credentials you hold for other services, such as a model provider's API key or a cloud account's keys, which Local Link keeps and uses but never mints
-- [Agent Credentials](agent.md): What proves a call comes from an agent, and what keeps another program from acting as it: its key, its memory's embedding proof and its sandbox proxy's secret
+- [Held Credentials](held.md): Held credentials are the credentials you hold for other services, such as a model provider's API key
+- [Agent Credentials](agent.md): Agent credentials prove a call comes from an agent, and keep another program from acting as the agent
 - [Installation Credentials](installation.md): Installation credentials prove which installation is asking
-- [Access Tokens](access-token.md): An access token identifies a principal and the authority it may exercise at one audience until an expiry time
-- [Webhook Secrets](webhook.md): What proves a post from outside comes from the sender that holds the secret, and the one way every receiver of Link's checks it
+- [Access Tokens](access-token.md): An access token proves who is calling, which service the caller may reach, and until when
+- [Webhook Secrets](webhook.md): A webhook secret proves a post from outside comes from the sender that holds the secret
 
 <!-- docs-tree:end -->

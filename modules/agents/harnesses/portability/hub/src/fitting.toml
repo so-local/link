@@ -1,0 +1,7 @@
+# The longest text file a message passes on to its harness, in bytes: the
+# text itself, which every harness reads, takes the model's window.
+text_most = 200000
+
+# The most characters of a file's name that are said, when it's left out or
+# before its text.
+name_most = 120

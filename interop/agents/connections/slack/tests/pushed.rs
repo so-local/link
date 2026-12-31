@@ -19,6 +19,7 @@ use axum::{
 };
 use link_connection_contract::{
     Bridge,
+    acp::fake::Turn,
     pushed::{Hooking, Taking, Unhooking},
 };
 use link_secretive::Duplicate;
@@ -26,6 +27,7 @@ use link_slack as slack;
 use serde_json::{Value, json};
 
 const BOT: &str = concat!("xoxb", "-1234567890-1234567890123-AbCdEfGhIjKlMnOpQrStUvWx");
+const EXPIRED: &str = "xoxb-expired";
 const CONFIG: &str = concat!("xoxe.xoxp", "-1-Mi0yLTEyMzQ1Njc4OTAtMTIzNDU2Nzg5MA");
 const URL: &str = "https://push.example/h/abc";
 
@@ -38,6 +40,20 @@ struct Fake {
     /// The threads and texts the endpoint was asked.
     asked: Arc<Mutex<Vec<(String, String)>>>,
     speakers: Arc<Mutex<Vec<(String, String)>>>,
+    /// What happened in [`SLOW`], in order.
+    slow: Arc<Mutex<Vec<String>>>,
+}
+
+/// A conversation where Slack takes 2 seconds to show a reaction.
+const SLOW: &str = "D0SLOW";
+
+/// How long that is.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a stand-in that is slow, which nothing waits for"
+)]
+async fn slowly() {
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
 }
 
 async fn api(
@@ -77,13 +93,34 @@ async fn api(
         ("chat.postMessage", BOT) if field("channel") == "D0BUSY" => {
             Json(json!({"ok": false, "error": "ratelimited"}))
         }
+        ("chat.postMessage", BOT) if field("channel") == "D0MANY" => {
+            Json(json!({"ok": false, "error": "a_name_of_next_year"}))
+        }
+        ("chat.postMessage", BOT) if field("channel") == "D0MOVING" => {
+            Json(json!({"ok": false, "error": "org_login_required"}))
+        }
+        ("chat.postMessage", EXPIRED) => Json(json!({"ok": false, "error": "token_expired"})),
+        // One it takes no edit in.
+        ("chat.update", BOT) if field("channel") == "D0STUCK" => {
+            Json(json!({"ok": false, "error": "internal_error"}))
+        }
         ("chat.postMessage", BOT) => {
+            if field("channel") == SLOW {
+                fake.slow.lock().unwrap().push("answer".into());
+            }
             let mut posted = fake.posted.lock().unwrap();
             posted.push((field("channel"), field("text")));
             ok(json!({"ts": format!("2.{}", posted.len())}))
         }
         ("users.info", BOT) => ok(json!({"user": {"profile": {"display_name": "Alice"}}})),
-        ("reactions.add" | "reactions.remove", BOT) => ok(json!({})),
+        ("reactions.add" | "reactions.remove", BOT) => {
+            if field("channel") == SLOW {
+                fake.slow.lock().unwrap().push(method.clone());
+                slowly().await;
+                fake.slow.lock().unwrap().push(format!("{method} shown"));
+            }
+            ok(json!({}))
+        }
         _ => Json(json!({"ok": false, "error": "invalid_auth"})),
     }
 }
@@ -172,6 +209,8 @@ async fn pushed_messages() {
     without_a_signing_secret_hook_switches_nothing().await;
     without_a_configuration_token_hook_gives_the_steps().await;
     take_answers_the_owners_message_and_posts_it().await;
+    an_answer_cut_short_is_a_failure().await;
+    a_slow_reaction_never_holds_an_answer().await;
     shared_members_keep_their_identity_at_the_endpoint().await;
 }
 
@@ -304,10 +343,35 @@ async fn take_answers_the_owners_message_and_posts_it() {
             .contains(&("D0DANA".into(), "hello &lt;you&gt;".into()))
     );
 
+    // A bare `/stop` with a file stops, and says the file was left out.
+    let mut stop = envelope.clone();
+    stop["event"]["text"] = json!("/stop");
+    stop["event"]["files"] = json!([{"name": "a.pdf", "mimetype": "application/pdf",
+        "size": 6, "url_private_download": "https://files.slack.com/a.pdf"}]);
+    slack::pushed::take(Taking {
+        bridge: bridge.duplicate(),
+        update: stop,
+    })
+    .await
+    .unwrap();
+    let asked = fake.asked.lock().unwrap().last().cloned();
+    assert_eq!(asked, Some(("slack:D0DANA".into(), "/stop".into())));
+    let left = "I left out the file you sent with it.";
+    let posted = fake.posted.lock().unwrap().clone();
+    assert!(
+        posted.contains(&("D0DANA".into(), left.into())),
+        "{posted:?}"
+    );
+
     // An answer Slack refuses (its conversation gone): `take` fails as
     // the answer refused, so it exits `REPLY_REFUSED`; one it only said
     // to wait for isn't.
-    for (connection, refused) in [("D0GONE", true), ("D0BUSY", false)] {
+    for (connection, refused) in [
+        ("D0GONE", true),
+        ("D0BUSY", false),
+        ("D0MANY", false),
+        ("D0MOVING", false),
+    ] {
         let mut gone = envelope.clone();
         gone["event"]["channel"] = json!(connection);
         let err = slack::pushed::take(Taking {
@@ -342,6 +406,15 @@ async fn take_answers_the_owners_message_and_posts_it() {
     // A token Slack refuses: `take` and `send` fail as refused, so they
     // exit `TOKEN_REFUSED`.
     let mut token = settings(None);
+    token["bot_token"] = json!(EXPIRED);
+    let expired = Bridge {
+        settings: token.clone().into(),
+        ..revoked.duplicate()
+    };
+    let err = slack::bridge::send(expired, "D0DANA".into(), "hello".into())
+        .await
+        .unwrap_err();
+    assert!(link_connection_contract::token_refused(&err), "{err:#}");
     token["bot_token"] = json!("xoxb-revoked");
     let revoked = Bridge {
         settings: token.into(),
@@ -359,6 +432,99 @@ async fn take_answers_the_owners_message_and_posts_it() {
         .await
         .unwrap_err();
     assert!(link_connection_contract::token_refused(&err), "{err:#}");
+}
+
+/// An answer whose last words Slack never took is a failure, for the log.
+async fn an_answer_cut_short_is_a_failure() {
+    let (fake, _) = fake();
+    // It goes on once its first words are posted.
+    let posted = fake.posted.clone();
+    let harness = link_connection_contract::acp::fake::serve_script(
+        move |_| {
+            let posted = posted.clone();
+            Turn::twice("The tide ".into(), async move {
+                link_test_kit::wait::eventually_async(
+                    "its first words posted",
+                    std::time::Duration::from_secs(20),
+                    || {
+                        let posted = posted.lock().unwrap();
+                        posted.iter().any(|(channel, _)| channel == "D0STUCK")
+                    },
+                )
+                .await;
+                "turns at six.".to_string()
+            })
+        },
+        |_| Vec::new(),
+        |_| {},
+    )
+    .await;
+    let taken = slack::pushed::take(Taking {
+        bridge: Bridge {
+            agent: "main".into(),
+            endpoint: harness.endpoint.clone(),
+            settings: settings(None).into(),
+            ..Bridge::default()
+        },
+        update: json!({"type": "event_callback", "team_id": "T0ACME", "event_id": "Ev0STUCK",
+            "event": {"type": "message", "user": "U0DANA", "channel": "D0STUCK",
+                "channel_type": "im", "ts": "1.4", "text": "hi"}}),
+    })
+    .await;
+    let err = taken.expect_err("its last words were never shown");
+    assert!(!link_connection_contract::reply_refused(&err), "{err:#}");
+}
+
+/// Slack takes 2 seconds to show a reaction: the agent is asked and its
+/// answer posted before then, and the reaction goes once it was there.
+async fn a_slow_reaction_never_holds_an_answer() {
+    let (fake, _) = fake();
+    // It answers once Slack was asked for the reaction.
+    let hinted = fake.slow.clone();
+    let harness = link_connection_contract::acp::fake::serve_script(
+        move |_| {
+            let hinted = hinted.clone();
+            Turn::once(async move {
+                link_test_kit::wait::eventually_async(
+                    "a reaction asked for",
+                    std::time::Duration::from_secs(20),
+                    || !hinted.lock().unwrap().is_empty(),
+                )
+                .await;
+                "hello".to_string()
+            })
+        },
+        |_| Vec::new(),
+        |_| {},
+    )
+    .await;
+    slack::pushed::take(Taking {
+        bridge: Bridge {
+            agent: "main".into(),
+            endpoint: harness.endpoint.clone(),
+            settings: settings(None).into(),
+            spec: Some(link_connection_contract::policy::Connection {
+                working: Some("eyes".into()),
+                ..Default::default()
+            }),
+            ..Bridge::default()
+        },
+        update: json!({"type": "event_callback", "team_id": "T0ACME", "event_id": "Ev0SLOW",
+            "event": {"type": "message", "user": "U0DANA", "channel": SLOW,
+                "channel_type": "im", "ts": "1.3", "text": "hi"}}),
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        fake.slow.lock().unwrap().clone(),
+        [
+            "reactions.add",
+            "answer",
+            "reactions.add shown",
+            "reactions.remove",
+            "reactions.remove shown"
+        ]
+    );
 }
 
 async fn shared_members_keep_their_identity_at_the_endpoint() {
@@ -384,6 +550,29 @@ async fn shared_members_keep_their_identity_at_the_endpoint() {
             .unwrap()
             .contains(&("member:slack:T0ACME/U0ALICE".into(), "Alice".into()))
     );
+    // With `groups = "never"`, nobody is answered there.
+    let mut never = bridge.duplicate();
+    never.spec = Some(link_connection_contract::policy::Connection {
+        groups: Some(link_connection_contract::policy::Groups::Never),
+        ..Default::default()
+    });
+    let take = |user: &str, text: &str| {
+        let mut update = update.clone();
+        update["event"]["user"] = json!(user);
+        update["event"]["text"] = json!(format!("<@U0BOT> {text}"));
+        slack::pushed::take(Taking {
+            bridge: never.duplicate(),
+            update,
+        })
+    };
+    let asked = |text: &str| {
+        let asked = fake.asked.lock().unwrap();
+        asked.iter().any(|(_, said)| said == text)
+    };
+    take("U0ALICE", "from a member").await.unwrap();
+    assert!(!asked("from a member"));
+    take("U0DANA", "from the owner").await.unwrap();
+    assert!(!asked("from the owner"));
     let before = fake.asked.lock().unwrap().len();
     bridge.shared.clear();
     assert!(

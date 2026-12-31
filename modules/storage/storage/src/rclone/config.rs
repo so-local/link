@@ -2,7 +2,28 @@
 //! removed, and on a Mac the secret settings kept in the Keychain.
 
 use super::*;
+use crate::constants::UNMARKED_SECRETS;
 use link_format::WithinExt;
+
+/// One of rclone's storage types.
+#[derive(Debug, Clone)]
+pub struct Provider {
+    pub name: String,
+    /// What its settings' variables start with, after `RCLONE_`.
+    prefix: String,
+    /// The settings that are secret or sensitive (passwords, keys, account
+    /// ids), as rclone marks them or [`UNMARKED_SECRETS`] says.
+    pub secret: Vec<String>,
+}
+
+impl Provider {
+    /// The variable rclone reads setting `name` from.
+    pub(super) fn variable(&self, name: &str) -> String {
+        format!("RCLONE_{}_{name}", self.prefix)
+            .replace([' ', '-'], "_")
+            .to_uppercase()
+    }
+}
 
 impl Rclone {
     /// Adds (or replaces) the config section `name` with `settings`.
@@ -16,41 +37,44 @@ impl Rclone {
         remove_section(&self.config, name)
     }
 
-    /// Runs rclone's own setup for `name`, of rclone type `kind`, in this
-    /// terminal: `settings` as given, a browser sign-in where the type has
-    /// one, and with `ask`, rclone's questions for the rest.
-    pub fn create_interactive(
+    /// Runs rclone's own setup, `args`, in this terminal ([`Rclone::set_up_with`]).
+    pub(super) fn set_up(&self, args: &[&str]) -> anyhow::Result<std::process::ExitStatus> {
+        self.set_up_with(|copy| {
+            self.command_on(args, Some(copy), None)?
+                .status()
+                .within("running rclone")
+        })
+    }
+
+    /// Runs `setup` on a copy of the config file, and saves the sections it
+    /// changed once it ends: a person may take minutes in a browser, and no
+    /// other command waits.
+    pub(super) fn set_up_with<T>(
         &self,
-        name: &str,
-        kind: &str,
-        settings: &[(&str, &str)],
-        ask: bool,
-    ) -> anyhow::Result<()> {
-        let mut command = self.command(&["config", "create", name, kind])?;
-        for (key, value) in settings {
-            command.arg(format!("{key}={value}"));
-        }
-        if ask {
-            command.arg("--all");
-        }
+        setup: impl FnOnce(&Path) -> anyhow::Result<T>,
+    ) -> anyhow::Result<T> {
+        let before = std::fs::read_to_string(&self.config)
+            .within(format!("reading {}", self.config.display()))?;
+        let copy = self.run_path("conf")?;
+        link_files::write_private(&copy, before.as_bytes())?;
+        let done = setup(&copy).and_then(|done| {
+            let after =
+                std::fs::read_to_string(&copy).within("reading the settings rclone wrote")?;
+            merging::merge(&self.config, &before, &after)?;
+            Ok(done)
+        });
         self.changed();
-        let status = command.status().within("running rclone")?;
-        ensure!(status.success(), "setting up {name} didn't finish");
-        Ok(())
+        link_format::aside_unless_missing(&copy, std::fs::remove_file(&copy));
+        done
     }
 
     /// The storage types rclone knows (`s3`, `b2`, `drive`, ...).
     pub fn backends(&self) -> anyhow::Result<Vec<String>> {
-        Ok(self
-            .providers()?
-            .into_iter()
-            .map(|(name, _)| name)
-            .collect())
+        Ok(self.providers()?.into_iter().map(|p| p.name).collect())
     }
 
-    /// Each storage type, with the settings rclone treats as secret or
-    /// sensitive (passwords, keys, account ids).
-    pub fn providers(&self) -> anyhow::Result<Vec<(String, Vec<String>)>> {
+    /// Each storage type.
+    pub fn providers(&self) -> anyhow::Result<Vec<Provider>> {
         let output = self.run(&["config", "providers"])?;
         let providers: Vec<serde_json::Value> =
             serde_json::from_slice(&output.stdout).within("reading rclone's providers")?;
@@ -65,10 +89,18 @@ impl Rclone {
                     .filter(|o| {
                         o["IsPassword"].as_bool().unwrap_or(false)
                             || o["Sensitive"].as_bool().unwrap_or(false)
+                            || o["Name"]
+                                .as_str()
+                                .is_some_and(|n| UNMARKED_SECRETS.contains(&n))
                     })
                     .filter_map(|o| o["Name"].as_str().map(str::to_string))
                     .collect();
-                Some((name, secret))
+                let prefix = p["Prefix"].as_str().unwrap_or(&name).to_string();
+                Some(Provider {
+                    name,
+                    prefix,
+                    secret,
+                })
             })
             .collect())
     }
@@ -87,7 +119,14 @@ impl Rclone {
     /// exit code.
     pub fn passthrough(&self, args: &[String]) -> anyhow::Result<i32> {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let status = self.command(&args)?.status().within("running rclone")?;
+        let status = match args.as_slice() {
+            // Those that only read it say where it is, too.
+            ["config", asked, ..] if SHOWS.contains(asked) => self.command(&args)?.status(),
+            // rclone's own setup reads the config file and writes it back.
+            ["config", ..] => Ok(self.set_up(&args)?),
+            _ => self.command(&args)?.status(),
+        }
+        .within("running rclone")?;
         Ok(status.code().unwrap_or(1))
     }
 
@@ -112,14 +151,56 @@ impl Rclone {
     }
 }
 
+/// The commands of `rclone config` that change nothing.
+const SHOWS: [&str; 8] = [
+    "dump",
+    "file",
+    "help",
+    "paths",
+    "providers",
+    "redacted",
+    "show",
+    "string",
+];
+
+/// The sections of `text`, an rclone config, by name.
+pub(super) fn section_names(text: &str) -> impl Iterator<Item = &str> {
+    text.lines()
+        .filter_map(|line| line.trim().strip_prefix('[')?.strip_suffix(']'))
+}
+
+/// Adds section `name` with `settings` at the end of `text`.
+pub(super) fn add_section(text: &mut String, name: &str, settings: &[(String, String)]) {
+    if !text.is_empty() && !text.ends_with("\n\n") {
+        text.push('\n');
+    }
+    *text += &format!("[{name}]\n");
+    for (key, value) in settings {
+        *text += &format!("{key} = {value}\n");
+    }
+}
+
 /// The config file in the module's folder `dir`.
 pub fn config_in(dir: &Path) -> PathBuf {
     dir.join("rclone.conf")
 }
 
+/// Held while the config file `config`, or the list of what's in the
+/// Keychain beside it, is read, changed and written back, so no writer
+/// loses another's section. Its own lock, taken after
+/// [`crate::files::config_lock`] where a command holds that: a run that
+/// ends saves what rclone changed whether or not one does. What a setup
+/// that stopped left between two names in the Keychain is settled first.
+pub(super) fn locked(config: &Path) -> anyhow::Result<std::fs::File> {
+    let held = crate::files::waited_lock(&config.with_file_name("lock-rclone"))?;
+    merging::settle(config)?;
+    Ok(held)
+}
+
 /// Deletes the section `name` from the config file `config`, if there;
 /// needs no engine installed.
 pub fn remove_section(config: &Path, name: &str) -> anyhow::Result<()> {
+    let _held = locked(config)?;
     let text = match std::fs::read_to_string(config) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -129,41 +210,162 @@ pub fn remove_section(config: &Path, name: &str) -> anyhow::Result<()> {
     forget_keychain(config, name)
 }
 
+/// [`put_section`] where section `name` is still there: one removed since
+/// it was read never comes back.
+pub(super) fn update_section(
+    config: &Path,
+    name: &str,
+    settings: &[(&str, &str)],
+) -> anyhow::Result<()> {
+    let _held = locked(config)?;
+    match file_section(config, name)? {
+        Some(_) => write_section(config, name, settings),
+        None => Ok(()),
+    }
+}
+
 /// Writes section `name` of `config` with `settings`, replacing it; on a
-/// Mac the secret ones go to the Keychain.
+/// Mac the secret ones go to the Keychain, before any it had goes. On any
+/// error the section, its secrets among it, is put back as it was.
 pub(super) fn put_section(
     config: &Path,
     name: &str,
     settings: &[(&str, &str)],
 ) -> anyhow::Result<()> {
+    let _held = locked(config)?;
+    write_section(config, name, settings)
+}
+
+/// [`put_section`], its lock held. The Keychain's new values are kept
+/// before an old one goes, each listed first, so a stop at any point
+/// loses none and leaves none unlisted.
+fn write_section(config: &Path, name: &str, settings: &[(&str, &str)]) -> anyhow::Result<()> {
     for (key, value) in settings {
         ensure!(
             !key.contains(['\n', '\r', '=']) && !value.contains(['\n', '\r']),
             "a setting can't span lines"
         );
     }
-    forget_keychain(config, name)?;
-    let mut moved = Vec::new();
-    let mut text = without_section(&std::fs::read_to_string(config)?, name);
-    if !text.is_empty() && !text.ends_with("\n\n") {
-        text.push('\n');
+    let in_keychain = keychain(config);
+    let secrets: Vec<(&str, link_secretive::Secret)> = settings
+        .iter()
+        .filter(|(key, _)| in_keychain && SECRET_KEYS.contains(key))
+        .map(|(key, value)| (*key, (*value).to_string().into()))
+        .collect();
+    let mut before = Before {
+        config,
+        text: std::fs::read_to_string(config)?,
+        listed: keychain_list(config)?,
+        secrets: Vec::new(),
+        list_saved: false,
+        text_saved: false,
+    };
+    replace_section(&mut before, name, settings, &secrets).map_err(|why| match before.put_back() {
+        Ok(()) => why,
+        Err(left) => why.context(format!(
+            "{name} may have some of its new settings beside its old ones, so connect it \
+                 again: its old settings couldn't all be put back ({left:#})"
+        )),
+    })
+}
+
+/// What a change to a section has replaced so far, to put back when it
+/// fails.
+struct Before<'a> {
+    config: &'a Path,
+    text: String,
+    listed: BTreeMap<String, Vec<String>>,
+    /// Each secret changed, by its account: none where there was none.
+    secrets: Vec<(String, Option<link_secretive::Secret>)>,
+    list_saved: bool,
+    text_saved: bool,
+}
+
+impl Before<'_> {
+    /// Keeps `account`'s secret, which is about to change.
+    fn keep(&mut self, account: &str) -> anyhow::Result<()> {
+        let had = link_keychain::fetch(account, None)?;
+        self.secrets.push((account.to_string(), had));
+        Ok(())
     }
-    text += &format!("[{name}]\n");
-    for (key, value) in settings {
-        if keychain(config) && SECRET_KEYS.contains(key) {
-            link_keychain::stash(&key_account(name, key), Some(&(*value).to_string().into()))?;
-            moved.push(key.to_string());
-            continue;
+
+    /// Everything as it was, as far as it goes: an error is all that
+    /// couldn't be.
+    fn put_back(&self) -> anyhow::Result<()> {
+        let mut left = Vec::new();
+        for (account, had) in &self.secrets {
+            // One the Keychain refused to change may refuse this too.
+            if link_keychain::fetch(account, None).is_ok_and(|now| now == *had) {
+                continue;
+            }
+            if let Err(why) = link_keychain::stash(account, had.as_ref()) {
+                left.push(format!("{account}: {why:#}"));
+            }
         }
-        text += &format!("{key} = {value}\n");
+        // One that stays in the Keychain stays listed, as the list is now.
+        if self.list_saved
+            && left.is_empty()
+            && let Err(why) = save_keychain_list(self.config, &self.listed)
+        {
+            left.push(format!("{why:#}"));
+        }
+        if self.text_saved
+            && let Err(why) = link_files::write_private(self.config, self.text.as_bytes())
+        {
+            left.push(format!("{}: {why}", self.config.display()));
+        }
+        ensure!(left.is_empty(), "{}", left.join("; "));
+        Ok(())
     }
-    if !moved.is_empty() {
-        let mut listed = keychain_list(config)?;
-        listed.insert(name.to_string(), moved);
+}
+
+/// [`put_section`]'s writes, each noted in `before` as it's made.
+fn replace_section(
+    before: &mut Before,
+    name: &str,
+    settings: &[(&str, &str)],
+    secrets: &[(&str, link_secretive::Secret)],
+) -> anyhow::Result<()> {
+    let config = before.config;
+    let mut text = without_section(&before.text, name);
+    let plain: Vec<(String, String)> = settings
+        .iter()
+        .filter(|(key, _)| !secrets.iter().any(|(secret, _)| secret == key))
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .collect();
+    let mut listed = before.listed.clone();
+    let old = listed.get(name).cloned().unwrap_or_default();
+    let new: Vec<String> = secrets.iter().map(|(key, _)| key.to_string()).collect();
+    let (stale, mut all): (Vec<String>, Vec<String>) =
+        old.iter().cloned().partition(|key| !new.contains(key));
+    all.extend(new.iter().filter(|key| !old.contains(key)).cloned());
+    if all.len() + stale.len() > old.len() {
+        listed.insert(name.into(), [all.clone(), stale.clone()].concat());
+        before.list_saved = true;
         save_keychain_list(config, &listed)?;
     }
+    for (key, secret) in secrets {
+        let account = key_account(name, key);
+        before.keep(&account)?;
+        link_keychain::stash(&account, Some(secret))?;
+    }
+    add_section(&mut text, name, &plain);
+    before.text_saved = true;
     link_files::write_private(config, text.as_bytes())?;
-    Ok(())
+    if stale.is_empty() {
+        return Ok(());
+    }
+    for key in stale {
+        let account = key_account(name, &key);
+        before.keep(&account)?;
+        link_keychain::delete(&account)?;
+    }
+    match all.is_empty() {
+        true => listed.remove(name),
+        false => listed.insert(name.into(), all),
+    };
+    before.list_saved = true;
+    save_keychain_list(config, &listed)
 }
 
 /// The settings rclone reads that Link writes and that are secret: cloud
@@ -183,7 +385,7 @@ pub(super) fn keychain(config: &Path) -> bool {
         && crate::files::config_dir().is_ok_and(|dir| config_in(&dir) == config)
 }
 
-fn key_account(section: &str, key: &str) -> String {
+pub(super) fn key_account(section: &str, key: &str) -> String {
     format!("storage/{section}/{key}")
 }
 
@@ -284,10 +486,16 @@ pub(super) fn keychain_list_path(config: &Path) -> PathBuf {
 /// its `schema`.
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct KeychainList {
+pub(super) struct KeychainList {
+    /// The change a setup is making to them, until it's whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) change: Option<merging::Change>,
     #[serde(default)]
-    sections: std::collections::BTreeMap<String, Vec<String>>,
+    pub(super) sections: Sections,
 }
+
+/// Which settings each section has in the Keychain, by its name.
+pub(super) type Sections = BTreeMap<String, Vec<String>>;
 
 link_files::specification!(KeychainList, include_str!("keychain.schema.toml"));
 
@@ -299,28 +507,34 @@ pub fn keychain_saved() -> link_files::upgrade::Saved {
 /// The list: empty only when its file is missing. One that can't be read
 /// is refused by name, never read as empty, since the next save would
 /// drop what it lists and orphan those Keychain settings.
-fn keychain_list(config: &Path) -> anyhow::Result<std::collections::BTreeMap<String, Vec<String>>> {
-    let path = keychain_list_path(config);
-    Ok(link_files::saved::read_optional::<KeychainList>(&path)?
-        .unwrap_or_default()
-        .sections)
+pub(super) fn keychain_list(config: &Path) -> anyhow::Result<Sections> {
+    Ok(saved_list(config)?.sections)
 }
 
-fn save_keychain_list(
-    config: &Path,
-    listed: &std::collections::BTreeMap<String, Vec<String>>,
-) -> anyhow::Result<()> {
+/// The list's file, [`keychain_list`] and any change under way.
+pub(super) fn saved_list(config: &Path) -> anyhow::Result<KeychainList> {
     let path = keychain_list_path(config);
-    if listed.is_empty() {
+    Ok(link_files::saved::read_optional::<KeychainList>(&path)?.unwrap_or_default())
+}
+
+fn save_keychain_list(config: &Path, listed: &Sections) -> anyhow::Result<()> {
+    let list = KeychainList {
+        change: None,
+        sections: listed.clone(),
+    };
+    save_list(config, &list)
+}
+
+/// Saves the list's file: none when it lists nothing.
+pub(super) fn save_list(config: &Path, list: &KeychainList) -> anyhow::Result<()> {
+    let path = keychain_list_path(config);
+    if list.sections.is_empty() && list.change.is_none() {
         match std::fs::remove_file(&path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
             _ => return Ok(()),
         }
     }
-    let listed = KeychainList {
-        sections: listed.clone(),
-    };
-    link_files::write_private(&path, link_files::saved::print(&listed)?.as_bytes())?;
+    link_files::write_private(&path, link_files::saved::print(list)?.as_bytes())?;
     Ok(())
 }
 
@@ -342,6 +556,7 @@ pub(super) fn keychain_settings(config: &Path) -> anyhow::Result<Vec<(String, St
     if !keychain(config) {
         return Ok(Vec::new());
     }
+    merging::settled(config)?;
     let mut found = Vec::new();
     for (section, keys) in keychain_list(config)? {
         for key in keys {
@@ -360,6 +575,7 @@ pub fn section(config: &Path, name: &str) -> anyhow::Result<Option<Vec<(String, 
     if let Some(settings) = found.as_mut()
         && keychain(config)
     {
+        merging::settled(config)?;
         for key in keychain_list(config)?.remove(name).unwrap_or_default() {
             // Back among the section's settings, as rclone reads them.
             if let Some(value) = link_keychain::fetch(&key_account(name, &key), None)? {
@@ -372,7 +588,7 @@ pub fn section(config: &Path, name: &str) -> anyhow::Result<Option<Vec<(String, 
 
 /// The settings of section `name` as the file `config` holds them, in
 /// order, none of the Keychain's; none when it isn't there.
-pub(super) fn file_section(
+pub(crate) fn file_section(
     config: &Path,
     name: &str,
 ) -> anyhow::Result<Option<Vec<(String, String)>>> {
@@ -381,6 +597,11 @@ pub(super) fn file_section(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     };
+    Ok(section_of(&text, name))
+}
+
+/// The settings of section `name` in `text`, an rclone config, in order.
+pub(super) fn section_of(text: &str, name: &str) -> Option<Vec<(String, String)>> {
     let header = format!("[{name}]");
     let mut found = None;
     for line in text.lines() {
@@ -398,11 +619,11 @@ pub(super) fn file_section(
             settings.push((key.trim().to_string(), value.trim().to_string()));
         }
     }
-    Ok(found)
+    found
 }
 
 /// `text` (an rclone config) without the section `name`.
-fn without_section(text: &str, name: &str) -> String {
+pub(super) fn without_section(text: &str, name: &str) -> String {
     let header = format!("[{name}]");
     let mut out = String::new();
     let mut skipping = false;
@@ -431,6 +652,111 @@ mod tests {
         );
         assert_eq!(without_section(text, "b"), "[a]\ntype = s3\n\n");
         assert_eq!(without_section(text, "c"), text);
+    }
+
+    /// A section removed while a run that read it goes on stays removed,
+    /// its token refreshed or not.
+    #[test]
+    fn a_section_removed_during_a_run_stays_removed() {
+        let dir = link_test_kit::TempDir::new("rclone-removed-meanwhile");
+        let program = dir.join("rclone");
+        link_test_kit::write_program(
+            &program,
+            "#!/bin/sh\nwhile [ $# -gt 0 ]; do\n  \
+             if [ \"$1\" = --config ]; then echo 'token = fresh' >> \"$2\"; fi\n  \
+             shift\ndone\necho x\n",
+        )
+        .unwrap();
+        let config = config_in(&dir);
+        std::fs::write(&config, "[box]\ntype = drive\ntoken = old\n").unwrap();
+        let rclone = Rclone::with(program, &dir).unwrap();
+        rclone.object_get("box:x", 10).unwrap();
+        remove_section(&config, "box").unwrap();
+        drop(rclone);
+        assert_eq!(file_section(&config, "box").unwrap(), None);
+    }
+
+    /// rclone's own setup, which waits on a person, keeps no other command
+    /// waiting, and loses nothing one saved meanwhile.
+    #[test]
+    fn a_setup_waiting_on_a_person_holds_up_no_other_command() {
+        let dir = link_test_kit::TempDir::new("rclone-setup-waits");
+        let program = dir.join("rclone");
+        let (asking, answered) = (dir.join("asking"), dir.join("answered"));
+        link_test_kit::write_program(
+            &program,
+            format!(
+                "#!/bin/sh\n[ \"$1\" = --config ] || exit 1\n: > '{}'\n\
+                 while [ ! -e '{}' ]; do sleep 0.05; done\n\
+                 printf '[mine]\\ntype = drive\\ntoken = made-up\\n' >> \"$2\"\n",
+                asking.display(),
+                answered.display()
+            ),
+        )
+        .unwrap();
+        let config = config_in(&dir);
+        std::fs::write(&config, "[old]\ntype = s3\n\n").unwrap();
+        let limit = std::time::Duration::from_secs(20);
+        std::thread::scope(|scope| {
+            let setup = scope.spawn(|| {
+                Rclone::with(program, &dir)
+                    .unwrap()
+                    .create_interactive("mine", "drive", &[], None)
+                    .unwrap();
+            });
+            link_test_kit::wait::appears("the setup asking", &asking, limit);
+            let free = std::fs::File::options()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(dir.join("lock-rclone"))
+                .unwrap()
+                .try_lock()
+                .is_ok();
+            if free {
+                put_section(&config, "other", &[("type", "b2")]).unwrap();
+                put_section(&config, "old", &[("type", "s3"), ("region", "x")]).unwrap();
+            }
+            std::fs::write(&answered, "").unwrap();
+            setup.join().unwrap();
+            assert!(free, "the setup held the lock");
+        });
+        for (name, settings) in [("mine", 2), ("other", 1), ("old", 2)] {
+            let found = file_section(&config, name).unwrap().unwrap_or_default();
+            assert_eq!(found.len(), settings, "{name}: {found:?}");
+        }
+        let left = std::fs::read_dir(dir.join("runs")).unwrap().count();
+        assert_eq!(left, 0, "the copy it worked on stays");
+        // Settings rclone encrypted would read as none.
+        let sealed = "# Encrypted rclone configuration File\n\nRCLONE_ENCRYPT_V0:\nAAAA\n";
+        let text = std::fs::read_to_string(&config).unwrap();
+        assert!(merging::merge(&config, &text, sealed).is_err());
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), text);
+    }
+
+    /// Two commands that change sections at once each keep the other's.
+    #[test]
+    fn two_writers_at_once_lose_no_section() {
+        let dir = link_test_kit::TempDir::new("rclone-two-writers");
+        let config = dir.join("rclone.conf");
+        std::fs::write(&config, "").unwrap();
+        std::thread::scope(|scope| {
+            for writer in ["a", "b"] {
+                let config = &config;
+                scope.spawn(move || {
+                    for n in 0..100 {
+                        put_section(config, &format!("{writer}{n}"), &[("type", "crypt")]).unwrap();
+                        put_section(config, writer, &[("token", &n.to_string())]).unwrap();
+                    }
+                });
+            }
+        });
+        for writer in ["a", "b"] {
+            for n in 0..100 {
+                let name = format!("{writer}{n}");
+                assert!(file_section(&config, &name).unwrap().is_some(), "{name}");
+            }
+        }
     }
 
     /// The list names its schema, and a section named `schema` is one

@@ -2,7 +2,7 @@ schema = 1
 title = "Vibe Coder"
 description = "A coding agent that explores, plans, tests, reviews and commits its own changes."
 job = "Work"
-needs = ["Anthropic", "Toolchains", "Browser"]
+needs = ["Model", "Toolchains", "Browser"]
 picture = "Agents/vibe-coder/agent/picture.svg"
 
 [map]

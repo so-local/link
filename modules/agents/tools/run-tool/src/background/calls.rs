@@ -15,8 +15,11 @@ pub struct Starting {
     pub path: String,
     /// The files folder its output goes in.
     pub files: PathBuf,
-    /// The conversation that started it, and the call's hops.
+    /// The conversation that started it, the standing and the number of the
+    /// message it answered, and the call's hops.
     pub thread: String,
+    pub standing: Standing,
+    pub number: Number,
     pub hops: u32,
     /// How much of its output's end its ending says.
     pub tail: u64,
@@ -24,6 +27,7 @@ pub struct Starting {
 
 /// Starts `starting` under a supervisor, refused past the caps. Its id.
 pub fn start(background: &Background, starting: Starting) -> anyhow::Result<String> {
+    use std::os::unix::process::CommandExt;
     let Starting {
         context,
         command,
@@ -32,6 +36,8 @@ pub fn start(background: &Background, starting: Starting) -> anyhow::Result<Stri
         path,
         files,
         thread,
+        standing,
+        number,
         hops,
         tail,
     } = starting;
@@ -40,9 +46,15 @@ pub fn start(background: &Background, starting: Starting) -> anyhow::Result<Stri
         "background commands are off for you ([tool.run] background is 0)"
     );
     ensure!(
+        hops != link_harness_contract::connection::access::NO_TURN_HOPS,
+        "this call is from no conversation you're answering, so nothing says who asked for it: \
+         run it again while you answer a message: {}",
+        link_harness_contract::connection::access::NO_TURN_NEXT
+    );
+    ensure!(
         hops < background.hops,
-        "this conversation is {hops} messages down a chain, the most there may be: no \
-         background command starts here"
+        "this conversation is {hops} messages down a chain, the most there may be \
+         ([tool.scheduler] hops): no background command starts here"
     );
     link_files::create_private_dir(&background.state)
         .with_context(|| format!("making {}", background.state.display()))?;
@@ -54,18 +66,17 @@ pub fn start(background: &Background, starting: Starting) -> anyhow::Result<Stri
         .iter()
         .filter(|r| r.state.running())
         .count();
-    ensure!(
-        (running as u32) < background.at_once,
-        "{running} background commands run already, the most you may run at once: wait for \
-         one to end, or stop one (task__stop)"
-    );
+    let free = link_measure_contract::client::machine::Snapshot::capture(&[])
+        .memory
+        .available_bytes;
+    room(running as u32, background.at_once, free)?;
     // Each one's ending starts a turn: a day's, counted once it started,
     // all under the start's lock, so two starts never both take the last.
     let started = started_today(&background.state)?;
     ensure!(
         (started.len() as u32) < background.per_day,
-        "{} background commands started in the last day, the most you may start in one: \
-         no more until a day after the first of them",
+        "{} background commands started in the last day, the most you may start in one \
+         ([tool.run] background_per_day): no more until a day after the first of them",
         started.len()
     );
     let id = link_id::candidate()?;
@@ -76,6 +87,8 @@ pub fn start(background: &Background, starting: Starting) -> anyhow::Result<Stri
         path,
         files,
         thread,
+        standing,
+        number,
         hops,
         way_in: background.way_in.clone(),
         caller: background.caller.clone(),
@@ -96,6 +109,8 @@ pub fn start(background: &Background, starting: Starting) -> anyhow::Result<Stri
         dropped: 0,
         output_file: 0,
         told: false,
+        unkept: None,
+        told_error: None,
     };
     // Counted before it starts, still under the start's lock: a start
     // whose count can't be written is refused, never left uncounted.
@@ -117,9 +132,14 @@ pub fn start(background: &Background, starting: Starting) -> anyhow::Result<Stri
             }
             .argv(),
         )
+        // In a group of its own: ending its server's ends whatever the
+        // server started, and this outlives the server. An agent's stop
+        // finds it by its record ([`stop_all`]).
+        .process_group(0)
         .stdin(lock)
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
+        // Its warnings are the tool server's, in its log.
+        .stderr(std::process::Stdio::inherit());
     let handoff = match context
         .as_ref()
         .map(|context| context.hand_to(&mut command, crate::CONTEXT_FD))
@@ -127,8 +147,14 @@ pub fn start(background: &Background, starting: Starting) -> anyhow::Result<Stri
     {
         Ok(handoff) => handoff,
         Err(error) => {
-            let _ = std::fs::remove_file(record_path(&background.state, &id));
-            let _ = std::fs::remove_file(lock_path(&background.state, &id));
+            link_format::aside_unless_missing(
+                AsRef::<std::path::Path>::as_ref(&record_path(&background.state, &id)),
+                std::fs::remove_file(record_path(&background.state, &id)),
+            );
+            link_format::aside_unless_missing(
+                AsRef::<std::path::Path>::as_ref(&lock_path(&background.state, &id)),
+                std::fs::remove_file(lock_path(&background.state, &id)),
+            );
             return Err(error);
         }
     };
@@ -136,18 +162,30 @@ pub fn start(background: &Background, starting: Starting) -> anyhow::Result<Stri
     let mut child = match child {
         Ok(child) => child,
         Err(err) => {
-            let _ = std::fs::remove_file(record_path(&background.state, &id));
-            let _ = std::fs::remove_file(lock_path(&background.state, &id));
+            link_format::aside_unless_missing(
+                AsRef::<std::path::Path>::as_ref(&record_path(&background.state, &id)),
+                std::fs::remove_file(record_path(&background.state, &id)),
+            );
+            link_format::aside_unless_missing(
+                AsRef::<std::path::Path>::as_ref(&lock_path(&background.state, &id)),
+                std::fs::remove_file(lock_path(&background.state, &id)),
+            );
             bail!("starting its supervisor: {err}");
         }
     };
     if let Some(handoff) = handoff
         && let Err(error) = handoff.send()
     {
-        let _ = child.kill();
-        let _ = child.wait();
-        let _ = std::fs::remove_file(record_path(&background.state, &id));
-        let _ = std::fs::remove_file(lock_path(&background.state, &id));
+        link_format::Reported::reported(child.kill(), "stop a child program");
+        link_format::Reported::reported(child.wait(), "wait for a child program");
+        link_format::aside_unless_missing(
+            AsRef::<std::path::Path>::as_ref(&record_path(&background.state, &id)),
+            std::fs::remove_file(record_path(&background.state, &id)),
+        );
+        link_format::aside_unless_missing(
+            AsRef::<std::path::Path>::as_ref(&lock_path(&background.state, &id)),
+            std::fs::remove_file(lock_path(&background.state, &id)),
+        );
         return Err(error);
     }
     // Waited on, so it's never left a zombie while this server runs.
@@ -240,6 +278,9 @@ pub fn list(state: &Path, thread: Option<&str>) -> (Value, String) {
     )
 }
 
+/// Why a command asked to stop is lost where its end couldn't be saved.
+pub(super) const UNSAVED: &str = "how it ended couldn't be saved";
+
 /// Asks command `id`'s supervisor to stop it, and waits until it's
 /// recorded ended. Its record.
 pub fn stop(state: &Path, id: &str) -> anyhow::Result<Record> {
@@ -266,6 +307,17 @@ pub(super) fn stop_for(state: &Path, id: &str, why: &str) -> anyhow::Result<Reco
         if !record.state.running() {
             return Ok(record);
         }
+        if let Some(_lock) = take_lock(state, id) {
+            // Its supervisor is gone, and how it ended couldn't be saved,
+            // as on a full disk: a sweep saves it once it can be.
+            let mut record = load(state, id)?;
+            if record.state.running() {
+                record.state = State::Lost;
+                record.why = Some(UNSAVED.into());
+                record.ended = Some(now());
+            }
+            return Ok(record);
+        }
         ensure!(
             Instant::now() < deadline,
             "{id} didn't stop within {}s",
@@ -275,9 +327,42 @@ pub(super) fn stop_for(state: &Path, id: &str, why: &str) -> anyhow::Result<Reco
     }
 }
 
+/// Whether another background command may start beside `running`: within
+/// `at_once`, and past the first few only while the machine has memory
+/// `free` for it.
+fn room(running: u32, at_once: u32, free: Option<u64>) -> anyhow::Result<()> {
+    ensure!(
+        running < at_once,
+        "{running} background commands run already, the most you may run at once \
+         ([tool.run] background): wait for one to end, or stop one (task__stop)"
+    );
+    let limits = link_run_tool_contract::limits();
+    ensure!(
+        running < limits.background_roomy || free.is_none_or(|free| free >= limits.background_free),
+        "{running} background commands run already, and this machine has under {} MB of \
+         memory free: wait for one to end, or stop one (task__stop)",
+        limits.background_free >> 20
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Past the first few, a command starts only where the machine has
+    /// memory for it, and each refusal names what would let it.
+    #[test]
+    fn a_background_command_starts_where_there_is_room() {
+        let free = link_run_tool_contract::limits().background_free;
+        room(4, 16, Some(free)).unwrap();
+        room(15, 16, None).unwrap();
+        room(3, 16, Some(0)).unwrap();
+        let crowded = format!("{}", room(4, 16, Some(free - 1)).unwrap_err());
+        assert!(crowded.contains("memory free"), "{crowded}");
+        let most = format!("{}", room(16, 16, None).unwrap_err());
+        assert!(most.contains("[tool.run] background"), "{most}");
+    }
 
     /// A start whose count can't be read or written is refused, before
     /// anything starts: the day's cap never fails open.
@@ -302,7 +387,7 @@ mod tests {
             per_day: 10,
             hops: 4,
         };
-        let starting = Starting {
+        let starting = |hops| Starting {
             context: None,
             command: "true".into(),
             argv: vec!["true".into()],
@@ -310,11 +395,19 @@ mod tests {
             path: String::new(),
             files: place.to_path_buf(),
             thread: "test:1".into(),
-            hops: 0,
+            standing: Standing::Owner,
+            number: Number::default(),
+            hops,
             tail: 512,
         };
-        let refused = start(&background, starting).unwrap_err();
+        let refused = start(&background, starting(0)).unwrap_err();
         assert!(format!("{refused:#}").contains("started"), "{refused:#}");
+        // From no turn, it's refused as that, not as a chain's length.
+        let none = link_harness_contract::connection::access::NO_TURN_HOPS;
+        let refused = format!("{:#}", start(&background, starting(none)).unwrap_err());
+        assert!(refused.contains("no conversation"), "{refused}");
+        let next = link_harness_contract::connection::access::NO_TURN_NEXT;
+        assert!(refused.contains(next), "{refused}");
         assert!(records(&state).is_empty(), "a record of an uncounted start");
     }
 }

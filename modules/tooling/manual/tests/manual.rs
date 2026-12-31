@@ -81,8 +81,11 @@ fn installed_content_comes_from_its_owner_and_shared_guides_work_offline() {
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
+    let front = String::from_utf8_lossy(&result.stdout);
+    assert!(front.starts_with("# Local Link\n"), "{front}");
     assert!(
-        String::from_utf8_lossy(&result.stdout).starts_with(include_str!("../../../../README.md"))
+        !front.contains("<img") && !front.contains("<!--"),
+        "{front}"
     );
     let result = read(&dir, &["more/developing/testing/testing-kit"]);
     assert!(result.status.success());
@@ -109,6 +112,23 @@ fn an_unknown_topic_is_a_usage_failure_that_suggests_the_list() {
     assert_eq!(result.status.code(), Some(2));
     assert!(result.stdout.is_empty());
     assert!(String::from_utf8_lossy(&result.stderr).contains("lnk manual"));
+}
+
+/// A word that names no topic (`lnk manual usage`) leads to the topics
+/// named for it, else to those that say it, before the whole list.
+#[test]
+fn an_unknown_topic_leads_to_the_topics_about_it() {
+    let dir = fixture("manual-near");
+    let named = read(&dir, &["testing-kit"]);
+    assert_eq!(named.status.code(), Some(2));
+    let named = String::from_utf8(named.stderr).unwrap();
+    assert!(
+        named.contains("lnk manual more/developing/testing/testing-kit "),
+        "{named}"
+    );
+    let said = String::from_utf8(read(&dir, &["toolchain"]).stderr).unwrap();
+    let suggested = said.matches("  lnk manual ").count();
+    assert!((2..=4).contains(&suggested), "{said}");
 }
 
 /// A command named with no topic, as an agent's manual tool may call it,

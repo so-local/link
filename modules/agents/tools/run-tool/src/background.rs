@@ -20,7 +20,8 @@
 //! - **When it ends**, the agent is told through its bridge's way in, in
 //!   the conversation that started it, as from `run:<id>`: at most once,
 //!   marked before it's handed over, unmarked only when the way in can't
-//!   be reached.
+//!   be reached. The message stands at most as the one whose turn started
+//!   the command, which its record keeps ([`standing_of`]).
 //! - **A sweep** ([`sweep`]) finds a command whose supervisor is gone (its
 //!   lock is free): marked lost, what's left of its process group killed
 //!   when it's surely its own, and told. It also removes what ended and
@@ -36,6 +37,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail, ensure};
+use link_connection_contract::Number;
+use link_connection_contract::access::{STANDING_META, Standing};
 use link_files::nofollow::Dir;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -45,9 +48,11 @@ mod keeping;
 mod output;
 mod supervisor;
 mod sweeping;
-use calls::stop_for;
 pub use calls::{Starting, ended_within, list, start, stop};
-pub use keeping::{Record, State, boot, load, now, output_name, records, save, started_at};
+use calls::{UNSAVED, stop_for};
+pub use keeping::{
+    Record, State, boot, load, now, output_name, records, save, standing_of, started_at,
+};
 use keeping::{kill_left, lock_path, open_lock, record_path, stop_path, take_lock, took};
 pub use output::{Cutting, Read, read_output};
 use output::{Output, output_size, remove_output};

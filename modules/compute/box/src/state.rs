@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use link_cloud_contract::MachineState;
 use link_format::{Exit, Name, Report, Value, WithinExt, cmd, prose, sentence};
 use serde::{Deserialize, Serialize};
 
@@ -13,6 +14,11 @@ pub struct Machine {
     pub price: Option<link_cloud_contract::prices::Price>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deadline: Option<u64>,
+    /// Whether the timer that ends it at its deadline isn't known to be on
+    /// its disk: taken out for an image saved from it, or not set up yet.
+    /// The next start puts it back, however the save or the making ended.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub timer_off: bool,
     /// Its name, as you type it (`aws-1`) and as its `lnk-box` tag says.
     pub name: String,
     /// Its installation ID (its `installation.toml` there, its `lnk-machine` tag):
@@ -22,6 +28,12 @@ pub struct Machine {
     pub machine_id: String,
     /// The cloud account it's in (`lnk cloud list`).
     pub account: String,
+    /// The cloud's own account it's in, as its adapter says: an AWS
+    /// account's number, a Google Cloud project's ID. The account
+    /// connected under [`Machine::account`]'s name can become another of
+    /// them, which never had this box and so can't say it's gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_account: Option<String>,
     /// `aws` or `gcp`.
     pub kind: String,
     /// Its region (aws) or zone (gcp).
@@ -111,10 +123,11 @@ pub enum Confinement {
     Direct,
 }
 
-/// Whether a cloud's `state` is a machine that's stopped (Google Cloud
-/// says `terminated`).
+/// Whether `state`, as a box's is kept, is a machine that's stopped.
 pub fn stopped(state: &str) -> bool {
-    matches!(state, "stopped" | "stopping" | "terminated" | "suspended")
+    [MachineState::Stopped, MachineState::Stopping]
+        .iter()
+        .any(|stopped| stopped.as_str() == state)
 }
 
 impl Machine {
@@ -123,8 +136,8 @@ impl Machine {
     /// say, a spot box that ran when last seen and is found stopped is
     /// guessed stopped by its cloud: another computer's `lnk box stop`
     /// looks the same.
-    pub fn seen(&mut self, state: String, by_cloud: Option<bool>) {
-        match (stopped(&state), by_cloud) {
+    pub fn seen(&mut self, state: MachineState, by_cloud: Option<bool>) {
+        match (stopped(state.as_str()), by_cloud) {
             (false, _) => (self.stopped_by_cloud, self.stop_guessed) = (false, false),
             (true, Some(said)) => (self.stopped_by_cloud, self.stop_guessed) = (said, false),
             (true, None) => {
@@ -133,7 +146,7 @@ impl Machine {
                 }
             }
         }
-        self.state = state;
+        self.state = state.as_str().into();
     }
 }
 
@@ -282,6 +295,51 @@ impl Boxes {
     }
 }
 
+/// A machine its cloud is being asked to make, held by the `lnk box
+/// create` that asks: taken ahead of its record, until its ID there is
+/// saved or it's forgotten. It ends with that process, whatever
+/// started it, so a record with no ID is never forgotten under it.
+pub struct Launch {
+    path: PathBuf,
+    _held: std::fs::File,
+}
+
+impl Launch {
+    /// The launch of the box with ID `machine_id`, a new one.
+    pub fn begin(machine_id: &str) -> anyhow::Result<Launch> {
+        let file = Self::file(machine_id)?;
+        Ok(Launch {
+            path: link_files::lock_path(&file)?,
+            _held: lock(&file)?,
+        })
+    }
+
+    /// Waits for the launch of the box with ID `machine_id` to end, if one
+    /// is under way, saying `say` first.
+    pub fn wait(machine_id: &str, say: impl FnOnce() + Send) -> anyhow::Result<()> {
+        let file = Self::file(machine_id)?;
+        let ended = Launch {
+            path: link_files::lock_path(&file)?,
+            _held: link_files::lock_of_saying(&file, say)?,
+        };
+        drop(ended);
+        Ok(())
+    }
+
+    fn file(machine_id: &str) -> anyhow::Result<PathBuf> {
+        link_machine::machine::check_id(machine_id)?;
+        Ok(Boxes::path()?.with_file_name(format!("launching-{machine_id}")))
+    }
+}
+
+impl Drop for Launch {
+    /// Its lock's file goes too: an ID is one box's, launched once, so no
+    /// other launch ever asks for it.
+    fn drop(&mut self) {
+        link_format::aside_unless_missing(&self.path, std::fs::remove_file(&self.path));
+    }
+}
+
 /// Holds the lock of `path`, the file it guards, until the returned file
 /// is dropped: the next `lnk box` command to ask waits.
 pub fn lock(path: &Path) -> anyhow::Result<std::fs::File> {
@@ -316,9 +374,11 @@ mod tests {
         Machine {
             price: None,
             deadline: None,
+            timer_off: false,
             name: name.into(),
             machine_id: String::new(),
             account: "aws".into(),
+            cloud_account: None,
             kind: "aws".into(),
             place: "us-east-2".into(),
             id: id.into(),
@@ -378,19 +438,19 @@ mod tests {
         let mut m = machine("a", "i-1");
         m.spot = true;
         // Said by the adapter: a person stopped it, here or elsewhere.
-        m.seen("stopped".into(), Some(false));
+        m.seen(MachineState::Stopped, Some(false));
         assert!(!m.stopped_by_cloud);
-        m.seen("running".into(), None);
-        m.seen("stopped".into(), Some(true));
+        m.seen(MachineState::Running, None);
+        m.seen(MachineState::Stopped, Some(true));
         assert!(m.stopped_by_cloud && !m.stop_guessed);
-        m.seen("running".into(), None);
+        m.seen(MachineState::Running, None);
         assert!(!m.stopped_by_cloud);
         // Not said: guessed, and known as a guess.
-        m.seen("terminated".into(), None);
+        m.seen(MachineState::Stopped, None);
         assert!(m.stopped_by_cloud && m.stop_guessed);
         // Not spot: never the cloud's.
         let mut m = machine("b", "i-2");
-        m.seen("stopped".into(), None);
+        m.seen(MachineState::Stopped, None);
         assert!(!m.stopped_by_cloud);
     }
 

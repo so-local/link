@@ -9,29 +9,13 @@ use serde::Deserialize;
 
 use crate::{Check, Finding, Rule, Scope, Tree, fail};
 
-pub const RULES: &[Rule] = &[
-    Rule {
-        id: "group-pages",
-        scope: Scope::Site,
-        fix: "a page with pages under it holds at least the limit's: fold the few into it, or \
+pub const RULES: &[Rule] = &[Rule {
+    id: "group-pages",
+    scope: Scope::Site,
+    fix: "a page with pages under it holds at least the limit's: fold the few into it, or \
               move them beside it",
-        check: Check::Whole(group_pages),
-    },
-    Rule {
-        id: "kind-leaves",
-        scope: Scope::Site,
-        fix: "a guide, decisions, security or troubleshooting page holds no pages: what it \
-              holds is one page's subject, so move the others beside it",
-        check: Check::Whole(kind_leaves),
-    },
-    Rule {
-        id: "module-pages",
-        scope: Scope::Site,
-        fix: "a module with commands of its own has a guide.md, the page a reader starts \
-              from, and a troubleshooting.md in its docs",
-        check: Check::Whole(module_pages),
-    },
-];
+    check: Check::Whole(group_pages),
+}];
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -50,9 +34,10 @@ pub struct Kind {
     /// Whether a generated reference is this kind.
     #[serde(default)]
     generated: bool,
-    /// Whether a page of this kind holds no pages.
-    #[serde(default)]
-    pub leaf: bool,
+    /// Whether a page of this kind counts toward a page limit: a kind
+    /// every section repeats counts toward none.
+    #[serde(default = "yes")]
+    pub counts: bool,
     /// Whether a page of this kind may name Rust source (`rust-names`).
     #[serde(default)]
     pub names_rust: bool,
@@ -63,6 +48,15 @@ pub struct Kind {
 
 /// The headings a README's index lists pages under.
 pub const INDEXES: [&str; 3] = ["Pages", "References", "More"];
+
+fn yes() -> bool {
+    true
+}
+
+/// Whether `file`, a page, counts toward a page limit (`counts`).
+pub fn counted(tree: &Tree, file: &Path) -> bool {
+    of(file, tree.text(file).unwrap_or_default()).1.counts
+}
 
 fn pages() -> String {
     INDEXES[0].to_string()
@@ -151,14 +145,17 @@ fn outline(tree: &Tree) -> Vec<(PathBuf, Vec<Option<PathBuf>>)> {
     out
 }
 
-/// A page with pages under it holds at least the limit's: fewer is a
-/// level the reader opens for one or two pages.
+/// A page with pages under it holds at least the limit's, or a page of
+/// a kind every section repeats: fewer is a level the reader opens for
+/// one or two pages.
 fn group_pages(tree: &Tree) -> Vec<Finding> {
     let least = tree.limits.of("group-pages");
     outline(tree)
         .into_iter()
         .filter(|(page, children)| {
-            children.len() < least && !tree.large.holds("group-pages", &tree.shown(page))
+            // A kind page every section repeats already opens the level.
+            let kind = children.iter().flatten().any(|file| !counted(tree, file));
+            children.len() < least && !kind && !tree.large.holds("group-pages", &tree.shown(page))
         })
         .map(|(page, children)| {
             fail(format!(
@@ -168,65 +165,6 @@ fn group_pages(tree: &Tree) -> Vec<Finding> {
             ))
         })
         .collect()
-}
-
-/// A guide or a catch-all page holds no pages.
-fn kind_leaves(tree: &Tree) -> Vec<Finding> {
-    outline(tree)
-        .into_iter()
-        .filter(|(page, _)| {
-            of(page, tree.text(page).unwrap_or_default()).1.leaf
-                && !tree.large.holds("kind-leaves", &tree.shown(page))
-        })
-        .map(|(page, children)| {
-            fail(format!(
-                "{}: a {} page holding {} pages",
-                tree.shown(&page),
-                of(&page, tree.text(&page).unwrap_or_default()).1.id,
-                children.len()
-            ))
-        })
-        .collect()
-}
-
-/// A module with commands of its own, so a generated command reference
-/// in its `docs/`, has a guide and a troubleshooting page there too.
-fn module_pages(tree: &Tree) -> Vec<Finding> {
-    let mut found = Vec::new();
-    for path in tree.files.keys() {
-        let Some(module) = path
-            .file_name()
-            .is_some_and(|n| n == "module.toml")
-            .then(|| path.parent())
-            .flatten()
-        else {
-            continue;
-        };
-        let docs = module.join("docs");
-        let own = |name: &str| {
-            tree.files.iter().any(|(file, text)| {
-                file.starts_with(&docs)
-                    && file.file_name().is_some_and(|n| n == name)
-                    && !crate::generated_reference(text)
-            })
-        };
-        let commands = tree.files.iter().any(|(file, text)| {
-            file.starts_with(docs.join("more/reference/modules"))
-                && crate::generated_reference(text)
-        });
-        let shown = tree.shown(module);
-        if !commands || tree.large.holds("module-pages", &shown) {
-            continue;
-        }
-        let missing: Vec<&str> = ["guide.md", "troubleshooting.md"]
-            .into_iter()
-            .filter(|name| !own(name))
-            .collect();
-        if !missing.is_empty() {
-            found.push(fail(format!("{shown}: no {}", missing.join(" or "))));
-        }
-    }
-    found
 }
 
 #[cfg(test)]

@@ -170,9 +170,18 @@ pub fn proxied_inside_as_asked(args: &SandboxProxyInsideArgs) -> Result<(), Stri
 
 /// `lnk sandbox workers`: one task a run.
 pub fn one_task(args: &SandboxWorkersArgs) -> Result<(), String> {
-    apart(args.install, "install", args.configure, "configure")?;
-    apart(args.install, "install", args.reap, "reap")?;
-    apart(args.configure, "configure", args.reap, "reap")
+    let tasks = [
+        (args.install, "install"),
+        (args.configure, "configure"),
+        (args.reap, "reap"),
+        (args.packed.is_some(), "packed"),
+    ];
+    for (i, (a, a_name)) in tasks.iter().enumerate() {
+        for (b, b_name) in &tasks[i + 1..] {
+            apart(*a, a_name, *b, b_name)?;
+        }
+    }
+    Ok(())
 }
 
 /// `lnk sandbox tool add`: a server's command or its URL, and a URL's

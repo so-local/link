@@ -220,6 +220,7 @@ fn a_toolchain_here_is_what_this_machine_has() {
     std::fs::create_dir_all(&other).unwrap();
     std::fs::write(project.join("Cargo.toml"), "").unwrap();
     let toolchain = super::Declared {
+        runs_written: false,
         identity: None,
         developer_tools: false,
         homes: Default::default(),
@@ -259,6 +260,7 @@ fn a_toolchain_in_the_home_folder_is_read_where_it_is() {
     link_test_kit::write_program(&bin.join("rustup"), "#!/bin/sh\n").unwrap();
     std::os::unix::fs::symlink("rustup", bin.join("cargo")).unwrap();
     let toolchain = super::Declared {
+        runs_written: false,
         identity: None,
         developer_tools: false,
         installs: vec![],
@@ -281,8 +283,8 @@ fn a_toolchain_in_the_home_folder_is_read_where_it_is() {
 
 /// A program in a macOS framework, as Homebrew links `python3` into
 /// its Cellar's `Python.framework`, runs its whole version, which
-/// holds the `Python.app` it runs, read and run. QA: Finance's imports,
-/// Vibe Coder and Hacker on a Mac, refused running Homebrew's Python.
+/// holds the `Python.app` it runs, read and run. On a Mac, Personal
+/// Finance, Vibe Coder and Hacker were once refused Homebrew's Python.
 #[cfg(unix)]
 #[test]
 fn a_framework_s_program_runs_its_whole_version() {
@@ -305,12 +307,12 @@ fn a_framework_s_program_runs_its_whole_version() {
     );
 }
 
-/// An agent, or a QA case, runs with a home of its own, while the
+/// An agent, or a test, runs with a home of its own, while the
 /// owner's uv Python stays in the account's home: `python3` on its
 /// PATH, a link in `~/.local/bin` through uv's link to its version,
-/// is found and read there, and uv's Pythons are its folder. QA:
-/// agents' "Python won't run in my sandbox", and
-/// `mac-seatbelt-default-profile` refused executing `python3`.
+/// is found and read there, and uv's Pythons are its folder. Once
+/// agents said "Python won't run in my sandbox", and a
+/// Mac's default Seatbelt profile refused executing `python3`.
 #[cfg(unix)]
 #[test]
 fn a_python_in_the_account_s_home_runs_from_another_home() {
@@ -342,9 +344,9 @@ fn a_python_in_the_account_s_home_runs_from_another_home() {
 /// rustup in the account's home, while the run has a home of its own:
 /// its proxy finds its settings and toolchains through `RUSTUP_HOME`
 /// and `CARGO_HOME`, set to the account's, each read whole, never
-/// written; one found nowhere in a home sets neither. QA:
-/// `nothing-remains-macos`, whose rust-analyzer proxy couldn't make
-/// `.rustup` in the case's home.
+/// written; one found nowhere in a home sets neither. On a
+/// Mac, rust-analyzer's proxy once couldn't make `.rustup` in a run's
+/// own home.
 #[cfg(unix)]
 #[test]
 fn rustup_in_the_account_s_home_is_pointed_at_its_homes() {
@@ -376,15 +378,22 @@ fn rustup_in_the_account_s_home_is_pointed_at_its_homes() {
         Some(&root.join("none").into_os_string()),
         &[],
     );
-    assert!(elsewhere.values.is_empty(), "{elsewhere:?}");
+    assert!(
+        !elsewhere.values.contains_key("RUSTUP_HOME"),
+        "{elsewhere:?}"
+    );
+    assert!(
+        !elsewhere.values.contains_key("CARGO_HOME"),
+        "{elsewhere:?}"
+    );
 }
 
 /// A Rust installed outside every home, as its standalone installer
 /// puts it in `/usr/local`, finds Cargo's home in `HOME`, as it does
 /// outside a sandbox, so a crate's dependencies `cargo fetch`
 /// downloaded there build in the sandbox, its proc macros and build
-/// scripts with them. QA: strict-default-builds on Google Cloud, where
-/// rust-analyzer couldn't build serde's derive.
+/// scripts with them. On a Google Cloud box, rust-analyzer once
+/// couldn't build serde's derive.
 #[cfg(unix)]
 #[test]
 fn a_rust_outside_every_home_finds_cargo_s_home_in_home() {
@@ -453,8 +462,8 @@ fn cargo_s_credentials_are_never_read() {
 }
 
 /// The toolchains whose programs on a Mac are the developer tools'
-/// grant them: `/usr/bin/git` runs the Command Line Tools' git. QA:
-/// Vibe Coder's and Hacker's git on a Mac, stepping into Xcode.
+/// grant them: `/usr/bin/git` runs the Command Line Tools' git, as
+/// Vibe Coder's and Hacker's git on a Mac does, stepping into Xcode.
 #[test]
 fn git_and_python_grant_the_developer_tools() {
     for toolchain in [
@@ -502,7 +511,11 @@ fn a_project_below_the_folder_written_has_its_build() {
     );
     assert_eq!(
         here.builds,
-        [home.join("ledger/target/"), home.join("work/books/target/")]
+        [
+            home.join("ledger/target/"),
+            home.join("work/books/target/"),
+            home.to_path_buf()
+        ]
     );
 }
 
@@ -517,6 +530,7 @@ fn a_program_is_found_where_its_toolchain_installs_it() {
     std::fs::create_dir_all(&bin).unwrap();
     link_test_kit::write_program(&bin.join("go"), "#!/bin/sh\n").unwrap();
     let toolchain = super::Declared {
+        runs_written: false,
         identity: None,
         developer_tools: false,
         installs: vec![format!("{}/", bin.display()), "/no/such/install/".into()],
@@ -545,6 +559,22 @@ fn a_program_is_found_where_its_toolchain_installs_it() {
     assert!(found.iter().all(|f| f.is_dir()));
 }
 
+/// A program that's a script in front of the system's own of that name runs it:
+/// a toolchain grants both.
+#[test]
+fn a_program_and_the_one_behind_it_are_granted() {
+    let root = link_test_kit::TempDir::new("toolchain-behind");
+    let front = root.join("sh");
+    link_test_kit::write_program(&front, "#!/bin/sh\nexec /bin/sh \"$@\"\n").unwrap();
+    let path = format!("{}:/bin", root.display());
+    let shell = super::named(super::Toolchain::Shell);
+    let here = shell.here(&[std::path::Path::new("/home/x")], Some(path.as_ref()), &[]);
+    for program in [&front, std::path::Path::new("/bin/sh")] {
+        let program = program.canonicalize().unwrap();
+        assert!(here.programs.contains(&program), "{}", program.display());
+    }
+}
+
 /// Go keeps no build folder: a Go project's scratch, where `go test`
 /// links the test it runs, is pointed into a build folder beside its
 /// `go.mod` (`GOTMPDIR`), which the sandbox runs programs from, never
@@ -567,13 +597,21 @@ fn a_go_project_keeps_its_scratch_in_its_build_folder() {
     );
     assert_eq!(
         here.builds,
-        [first.join(".go-build/"), second.join(".go-build/")]
+        [
+            first.join(".go-build/"),
+            second.join(".go-build/"),
+            root.to_path_buf()
+        ]
     );
     let scratch = here.variables.get("GOTMPDIR").expect("GOTMPDIR is set");
     assert!(scratch.starts_with(&here.builds[0]), "{scratch:?}");
-    let none = go.here(&[std::path::Path::new("/home/x")], None, &[other]);
+    let none = go.here(
+        &[std::path::Path::new("/home/x")],
+        None,
+        std::slice::from_ref(&other),
+    );
     assert!(
-        none.builds.is_empty() && none.variables.is_empty(),
+        none.builds == [other] && none.variables.is_empty(),
         "{none:?}"
     );
 }
@@ -603,4 +641,29 @@ fn a_developer_toolchain_runs_the_developer_tools_on_macos() {
     assert!(super::developer_tools_on(Some(&granted), true));
     assert!(super::developer_tools_on(Some(&granted), false));
     assert!(!super::developer_tools_on(None, true));
+}
+
+/// A toolchain that compiles to programs of the machine's own runs what's
+/// made in each folder written, there yet or not, but for a file, and for
+/// what is or holds a temporary folder every program shares. No other does.
+#[test]
+fn a_compiler_runs_what_is_made_in_the_folders_written() {
+    use super::Toolchain::{C, Go, Rust};
+    let root = link_test_kit::TempDir::new("toolchain-written");
+    let (app, later, file) = (
+        root.join("app"),
+        root.join("later"),
+        root.join("state.json"),
+    );
+    std::fs::create_dir(&app).unwrap();
+    std::fs::write(&file, "{}").unwrap();
+    let mut writes = vec![app.clone(), later.clone(), file, "/var".into()];
+    writes.extend(super::temporary());
+    for (name, toolchain) in super::all() {
+        let here = toolchain.here(&[std::path::Path::new("/home/x")], None, &writes);
+        match [C, Go, Rust].contains(name) {
+            true => assert_eq!(here.builds, [app.clone(), later.clone()], "{name:?}"),
+            false => assert!(here.builds.is_empty(), "{name:?}: {:?}", here.builds),
+        }
+    }
 }

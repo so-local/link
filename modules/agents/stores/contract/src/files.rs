@@ -46,8 +46,6 @@
 //! `serve`, `Homes`, `DirStore` and `Crypt`, is the `files-bridge`
 //! feature's, for whatever serves it.
 
-#[cfg(feature = "files-bridge")]
-mod approvals;
 mod client;
 #[cfg(feature = "files-bridge")]
 pub mod crypt;
@@ -58,8 +56,6 @@ mod encrypted;
 mod objects;
 mod remote;
 #[cfg(feature = "files-bridge")]
-pub use approvals::PreparedWrite;
-#[cfg(feature = "files-bridge")]
 mod serving;
 mod wire;
 pub use crate::constants::TEAM_FILES_ROUTE;
@@ -69,7 +65,8 @@ pub use dir::DirStore;
 #[cfg(feature = "files-bridge")]
 pub use encrypted::Crypt;
 pub use objects::{
-    Capacity, Conflict, Expect, Object, Store, Version, check_name, is_conflict, spool,
+    Capacity, Conflict, Damaged, Expect, Fetched, Object, Store, Version, check_name, is_conflict,
+    is_damaged, spool,
 };
 #[cfg(feature = "files-bridge")]
 pub use remote::{OnTeam, RemoteTeam, RemoteTeams, TokenSource};
@@ -158,8 +155,8 @@ const ACTION_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 const WRITE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// What a files bridge takes at once and waits for
-/// ([`crate::bridge::serve`]): before the proof, as every bridge, 4
-/// connections of one peer's, room kept for [`PEERS`] peers.
+/// ([`crate::bridge::serve`]): before the proof, as every bridge, room
+/// kept for [`PEERS`] peers.
 #[cfg(feature = "files-bridge")]
 pub const LIMITS: crate::bridge::Limits = crate::bridge::Limits {
     name: "the files bridge",

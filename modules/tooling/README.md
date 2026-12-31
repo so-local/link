@@ -10,7 +10,7 @@ Link's programs.
 
 ### Pages
 
-- [Tooling](docs/tooling/README.md): Tooling is what developers use around Local Link to make it easier to use
+- [Tooling](docs/tooling/README.md): Tooling is the sandbox and the programs you use around Local Link
 
 ### Modules
 

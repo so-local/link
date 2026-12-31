@@ -58,7 +58,7 @@ pub fn keep(bwrap: &str, name: &str, answer: &str) {
 /// Forgets every answer kept: the next asks again (`lnk sandbox check --ready`).
 pub fn forget() {
     if let Some(file) = file() {
-        let _ = std::fs::remove_file(file);
+        link_format::aside_unless_missing(&file, std::fs::remove_file(&file));
     }
 }
 
@@ -125,7 +125,10 @@ fn keep_in(file: &Path, machine: &str, name: &str, answer: &str) {
     if let Some(folder) = file.parent()
         && link_files::create_private_dir(folder).is_ok()
     {
-        let _ = link_files::write_private(file, text.as_bytes());
+        link_format::Reported::reported(
+            link_files::write_private(file, text.as_bytes()),
+            "save the confinement's record",
+        );
     }
 }
 
@@ -142,7 +145,7 @@ pub fn machine(bwrap: &str) -> Option<String> {
     };
     // Absent where the kernel has no such setting: that, too, is kept.
     let setting = |path: &str| read(path).unwrap_or_else(|| "-".into());
-    let exe = std::env::current_exe().ok()?;
+    let exe = link_secretive::process::program().ok()?;
     // SAFETY: geteuid can't fail.
     let me = unsafe { libc::geteuid() };
     let key = [

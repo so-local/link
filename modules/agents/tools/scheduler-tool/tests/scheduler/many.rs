@@ -174,7 +174,7 @@ fn one_runner_fires_each_agents_jobs_through_its_own_way_in() {
     );
     let file = dir.join("agents.json");
     let list = |agents: &[link_scheduler_tool::cli::Flags]| {
-        std::fs::write(&file, listing(agents)).unwrap();
+        link_files::write_private(&file, &listing(agents)).unwrap();
     };
     // Cleo is in another time zone: not this runner's to fire.
     list(&[
@@ -234,6 +234,166 @@ fn one_runner_fires_each_agents_jobs_through_its_own_way_in() {
         || run.try_status().unwrap(),
     );
     assert!(status.success(), "{status}");
+}
+
+/// An agent whose scheduler couldn't start is tried again, its line in
+/// the list the same, and one whose schedules changed takes them up.
+#[test]
+fn one_runner_tries_a_failed_agent_again_and_takes_up_its_changed_schedules() {
+    let dir = TempDir::new("again");
+    let (ada, bea) = (dir.join("ada"), dir.join("bea"));
+    let sockets = [dir.join("ada.sock"), dir.join("bea.sock")];
+    let (to_ada, to_bea) = (way_in(&sockets[0]), way_in(&sockets[1]));
+    let due = link_scheduler_tool::now();
+    let schedule = |text: &str, revision: u64| {
+        json!({"schema": 1, "schedules": [{"id": "spec:inbox", "name": "Inbox",
+            "when": {"kind": "at", "at": due}, "message": text,
+            "to": {"kind": "owner"}, "enabled": true, "revision": revision}]})
+        .to_string()
+    };
+    let definitions = dir.join("portable.json");
+    let publish = |text: &str| {
+        let aside = dir.join("portable.new");
+        std::fs::write(&aside, text).unwrap();
+        std::fs::rename(&aside, &definitions).unwrap();
+    };
+    publish(&schedule("The first text.", 1));
+    let mut with_definitions = listed(&ada, &sockets[0], "local");
+    with_definitions.definitions = Some(definitions.clone());
+    // Bea's state can't be made: a file is in its place.
+    std::fs::write(&bea, "in the way").unwrap();
+    let file = dir.join("agents.json");
+    std::fs::write(
+        &file,
+        listing(&[with_definitions, listed(&bea, &sockets[1], "local")]),
+    )
+    .unwrap();
+    let mut command = link_test_kit::env::command(PROGRAM, &dir);
+    command
+        .args(["run", "--agents"])
+        .arg(&file)
+        .args(["--time-zone", "local"])
+        .stderr(std::fs::File::create(dir.join("runner.log")).unwrap());
+    let _run = link_test_kit::ChildGroup::spawn(&mut command).unwrap();
+    fired(&to_ada, "The first text.");
+    // It says beside the list that Bea's are down, tried again.
+    let health = link_scheduler_tool_contract::health::beside(&file);
+    link_test_kit::eventually("Bea said to be down", Duration::from_secs(20), || {
+        use link_scheduler_tool_contract::health::{Health, Runs};
+        let said = std::fs::read(&health).map_err(|err| err.to_string())?;
+        let said = link_files::saved::parse_json::<Health>(&said).map_err(|e| format!("{e:#}"))?;
+        match said.agents.as_slice() {
+            [one] if one.state == bea && matches!(one.runs, Runs::Down { tries: 2.., .. }) => {
+                Ok(())
+            }
+            _ => Err(format!("{said:?}")),
+        }
+    });
+    // Its state is free again: started, with no change to the list.
+    std::fs::remove_file(&bea).unwrap();
+    task(&bea, "Bea's errand.");
+    fired(&to_bea, "Bea's errand.");
+    publish(&schedule("The second text.", 2));
+    fired(&to_ada, "The second text.");
+    assert_eq!(texts(&to_ada), ["The first text.", "The second text."]);
+}
+
+/// A change that couldn't be taken up is said as a runner that's down is,
+/// and taken up once it can be, with no new change to its schedules.
+#[test]
+fn a_change_that_couldnt_be_taken_up_is_tried_again() {
+    use link_scheduler_tool_contract::health::{Health, Runs, beside};
+    let dir = TempDir::new("kept-owed");
+    let (ada, socket) = (dir.join("ada"), dir.join("ada.sock"));
+    let to_ada = way_in(&socket);
+    let due = link_scheduler_tool::now();
+    let definitions = dir.join("portable.json");
+    let publish = |text: &str, revision: u64| {
+        let schedules = json!({"schema": 1, "schedules": [{"id": "spec:inbox", "name": "Inbox",
+            "when": {"kind": "at", "at": due}, "message": text,
+            "to": {"kind": "owner"}, "enabled": true, "revision": revision}]});
+        link_files::write_private(&definitions, schedules.to_string().as_bytes()).unwrap();
+    };
+    publish("The first text.", 1);
+    let file = dir.join("agents.json");
+    let mut listed = listed(&ada, &socket, "local");
+    listed.definitions = Some(definitions.clone());
+    link_files::write_private(&file, &listing(&[listed])).unwrap();
+    let mut command = link_test_kit::env::command(PROGRAM, &dir);
+    command
+        .args(["run", "--agents"])
+        .arg(&file)
+        .args(["--time-zone", "local"])
+        .stderr(std::fs::File::create(dir.join("runner.log")).unwrap());
+    let _run = link_test_kit::ChildGroup::spawn(&mut command).unwrap();
+    fired(&to_ada, "The first text.");
+    // A folder where its lock is: nothing can be taken up.
+    let lock = ada.join("definitions.lock");
+    std::fs::remove_file(&lock).unwrap();
+    std::fs::create_dir(&lock).unwrap();
+    publish("The second text.", 2);
+    link_test_kit::eventually("Ada said to be down", Duration::from_secs(20), || {
+        let said = std::fs::read(beside(&file)).map_err(|err| err.to_string())?;
+        let said = link_files::saved::parse_json::<Health>(&said).map_err(|e| format!("{e:#}"))?;
+        match said.agents.as_slice() {
+            [one] if matches!(one.runs, Runs::Down { .. }) => Ok(()),
+            _ => Err(format!("{said:?}")),
+        }
+    });
+    std::fs::remove_dir(&lock).unwrap();
+    fired(&to_ada, "The second text.");
+}
+
+/// A schedule changed while another fires is taken up at once: nothing
+/// waits for that firing to end.
+#[test]
+fn a_changed_schedule_never_waits_for_anothers_firing() {
+    let dir = TempDir::new("changed");
+    let (ada, socket, keys) = (dir.join("ada"), dir.join("ada.sock"), dir.join("keys"));
+    link_store_contract::testing::bound(&keys, "ada");
+    let (fired, seen) = std::sync::mpsc::channel();
+    let (end, ended) = std::sync::mpsc::channel::<()>();
+    let (fired, ended) = (Mutex::new(fired), Mutex::new(ended));
+    link_agent_contract::testing::stand_in_bridge(&socket, &keys, move |_, firing: Value| {
+        let text = firing["text"].as_str().unwrap().to_string();
+        fired.lock().unwrap().send(text.clone()).unwrap();
+        if text == "Slow." {
+            // Held until the test has seen the other, or gave up.
+            let _ = ended.lock().unwrap().recv();
+        }
+        json!({"answer": ""})
+    });
+    let due = link_scheduler_tool::now();
+    let definitions = dir.join("portable.json");
+    let publish = |text: &str, at: u64, revision: u64| {
+        let schedule = |name: &str, text: &str, at: u64, revision: u64| {
+            json!({"id": format!("spec:{name}"), "name": name,
+                "when": {"kind": "at", "at": at}, "message": text,
+                "to": {"kind": "owner"}, "enabled": true, "revision": revision})
+        };
+        let schedules = json!({"schema": 1, "schedules": [
+            schedule("slow", "Slow.", due, 1), schedule("other", text, at, revision)]});
+        link_files::write_private(&definitions, schedules.to_string().as_bytes()).unwrap();
+    };
+    publish("Later.", due + 86_400, 1);
+    let file = dir.join("agents.json");
+    let mut listed = listed(&ada, &socket, "local");
+    listed.definitions = Some(definitions.clone());
+    listed.timeout = Some(link_actions::value::Duration::seconds(300));
+    link_files::write_private(&file, &listing(&[listed])).unwrap();
+    let mut command = link_test_kit::env::command(PROGRAM, &dir);
+    command
+        .args(["run", "--agents"])
+        .arg(&file)
+        .args(["--time-zone", "local"])
+        .stderr(std::fs::File::create(dir.join("runner.log")).unwrap());
+    let _run = link_test_kit::ChildGroup::spawn(&mut command).unwrap();
+    let next = || seen.recv_timeout(Duration::from_secs(20));
+    assert_eq!(next().unwrap(), "Slow.");
+    publish("Now.", due, 2);
+    let other = next();
+    end.send(()).unwrap();
+    assert_eq!(other.unwrap(), "Now.");
 }
 
 /// Starts `run` with `args` from a shell that leaves it behind a moment

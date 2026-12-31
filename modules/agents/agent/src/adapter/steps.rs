@@ -142,6 +142,16 @@ pub fn service_network(env: &mut BTreeMap<String, String>) {
     env.extend([owner.carried()]);
 }
 
+/// [`service_network`], for an agent's harness. One with no sandbox carries
+/// it on to what it runs too, under a name nothing goes out by: a command
+/// that starts its agent again goes on with it once its own proxy ended.
+pub fn harness_network(env: &mut BTreeMap<String, String>, sandbox: bool) {
+    service_network(env);
+    if !sandbox && let Some(network) = env.get(OwnerNetwork::carried_name()).cloned() {
+        env.insert(link_service::apart::NETWORK_AROUND.into(), network);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -229,12 +239,15 @@ mod tests {
     fn a_step_reaches_no_more_than_its_harness() {
         let boxed = Boxed {
             name: "h".into(),
+            waits: false,
+            chosen: false,
             agent: "main".into(),
             identity: None,
             service: None,
             programs: None,
             profile: "main-h".into(),
             folders: None,
+            stores: Vec::new(),
             teams: Default::default(),
             port: None,
             block: settings::PORT_BLOCK,

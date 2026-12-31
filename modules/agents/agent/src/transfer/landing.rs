@@ -25,6 +25,9 @@ pub struct Record {
     pub move_id: String,
     /// When that copy came, in Unix seconds.
     pub at: u64,
+    /// That move is over: nothing it still brings is put in place.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub over: bool,
 }
 
 link_files::specification!(Record, include_str!("landing/record.schema.toml"));
@@ -36,6 +39,41 @@ pub(crate) fn saved() -> link_files::upgrade::Saved {
 
 /// The record in a staging folder.
 pub const RECORD: &str = "move.json";
+
+/// Notes that move `move_id` of agent `id` is over, where a copy of it came:
+/// what it still brings is refused ([`Incoming::check_current`]). The
+/// caller holds what a receive puts an agent in place under.
+pub fn over(id: &str, move_id: &str) -> anyhow::Result<()> {
+    let staging = staging_of(id)?;
+    let Some(record) = record_of(&staging).filter(|record| record.move_id == move_id) else {
+        return Ok(());
+    };
+    let record = Record {
+        over: true,
+        ..record
+    };
+    link_files::write_private(
+        &staging.join(RECORD),
+        &link_files::saved::print_json(&record)?,
+    )?;
+    Ok(())
+}
+
+impl Incoming {
+    /// Refused once the move it came by is [`over`], or another's copy took
+    /// its place in staging since: asked just before it's put in place.
+    pub fn check_current(&self) -> anyhow::Result<()> {
+        match record_of(&self.staging) {
+            Some(record) if record.over || record.move_id != self.manifest.move_id => {
+                Err(link_format::refused(anyhow::anyhow!(
+                    "{} isn't put in place here: that move is over",
+                    self.manifest.agent.name
+                )))
+            }
+            _ => Ok(()),
+        }
+    }
+}
 
 /// The record of staging folder `staging`, if it has one.
 pub fn record_of(staging: &Path) -> Option<Record> {

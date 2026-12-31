@@ -2,7 +2,9 @@
 
 A machine that packs agents has a connection's messages pushed to it
 over HTTPS, or held for it, instead of a bridge polling them. Five
-commands do it, none of them run by `lnk` itself.
+commands do it, none of them run by `lnk` itself. Every line each reads
+is one line of the protocol, stating its [version](README.md#its-version)
+beside its own keys, and a line that states none is refused.
 
 ## `lnk-<connection> hook`
 
@@ -15,7 +17,7 @@ each carrying `secret`. Runs outside every sandbox, where the token is.
 ### Each connection's secret
 
 Telegram's secret is its `secret_token`. Slack signs with its own
-signing secret, in `settings`, which [`lnk agent connect slack`](../../../../../../../agent/docs/agents/connections/connect/README.md#choose-an-app) doesn't
+signing secret, in `settings`, which [`lnk agent connect slack`](../../../../../../docs/agents/connections/README.md#connect-an-app) doesn't
 keep: the caller adds `signing_secret`, and `config_token` to switch the
 app itself, used and never kept. Without the signing secret, Slack's
 `hook` fails and switches nothing.
@@ -53,7 +55,8 @@ A line is `{"settings", "secret", "previous"?, "headers", "body",
 "shared"?}`, the headers' names in lowercase, or `{"settings", "say":
 {"chat", "text"}}`. `previous` is the secret before `secret` while it
 rolls, taken beside it and sent only then (`Sifting::secrets`, for
-`link_secretive::inbound`).
+`link_secretive::inbound`). A line it can't read, one stating no
+`protocol` among them, is dropped with 400.
 
 ### The chats it's shared with
 
@@ -79,6 +82,28 @@ response, as Telegram's `sendMessage`.
 agent: its `Link-Thread`, its chat, and the connection's id for the
 push, the same on a retry. For a `say`, the machine sends it with
 `send`.
+
+### A Bot Every Owner Shares
+
+A bot many owners share, each pairing their own direct message with it,
+says so in its `settings` as `"pairs": true` (`pushed::PAIRS`). Its
+`sift` takes every direct message, whoever sent it, and drops every
+message in a group. It reads two more verdicts. `{"pair": {"chat", "code"}}` says
+the chat asked to pair by the single-use code its owner was given, as
+Telegram's `/start <code>` does. `{"unpair": {"chat"}}` says the chat
+ended its pairing, by asking in it, as Telegram's `/stop` does, or by
+blocking the bot.
+
+### Checking a Taken Chat
+
+The machine holds the pairings, and `sift` doesn't, so the machine checks
+each taken message's `chat` against them and wakes no agent for a chat no
+pairing names.
+
+### A Connection That Doesn't Pair
+
+A connection that doesn't pair never writes either, and a machine that
+pairs no chat answers either 200 and wakes nothing.
 
 ### Who a message is from
 

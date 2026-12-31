@@ -1,5 +1,6 @@
 //! Embeds the module's declarations, and writes its command line from
-//! them: its own commands, and the memory protocol's, whose shapes are
+//! them, including its explicit evaluation shapes: its own commands,
+//! and the memory protocol's, whose shapes are
 //! the contract's.
 
 fn main() -> anyhow::Result<()> {

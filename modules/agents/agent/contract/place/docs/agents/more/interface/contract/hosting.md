@@ -4,7 +4,8 @@ The commands an adapter (`lnk-<kind>`) answers when its account hosts
 agents. This package's `actions.toml` declares each, `agent-abort` to
 `agent-team`, and an adapter whose account hosts agents lists them under
 `[implements]`. Each reads one request as JSON on stdin and prints one
-reply, as every adapter command does.
+reply, as every adapter command does, but `agent-call`, which prints
+lines.
 
 ## Requests and Replies
 
@@ -15,10 +16,10 @@ is left out, and an empty `have` reads as one left out. `lnk` and its
 adapters are released together, so the commands carry no protocol version of
 their own.
 
-## Whether it runs agents and which
+## Whether It Runs Agents, and Every Action on One
 
-The two commands [`lnk agent`](../../../../../../../docs/agents/README.md#agents) asks of every account: whether it runs
-agents, and which.
+The commands [`lnk agent`](../../../../../../../docs/agents/README.md#agents) asks of every account: whether it runs
+agents, a typed call of any other action on one there, and creating one.
 
 ### `lnk-<kind> agent-runs`
 
@@ -29,40 +30,79 @@ box, and answers the commands below. An adapter without it (`has no command`) ru
 
 `lnk agent` asks each account once, and again once it's connected as
 another, and keeps the answer (`~/.lnk/safe/agents/places/runs-agents.toml`): `lnk agent
-list` asks `agent-list` only of an account that runs agents.
+list` lists the agents only of an account that runs agents.
 
-### `lnk-<kind> agent-list`
+### `lnk-<kind> agent-call`
 
-Reads `owner`; `{"agents": [{"id", "name", "owner"?, "state"}]}`, the
-agents it hosts for that owner, `state` in lowercase words (`running`,
-`paused`). A reply without `agents` says nothing of which it hosts, and
-is never taken as none.
+Reads `call: {"action", "args", "spec"?, "resource"?}`, a typed call
+(`link_actions::Call`) of one action: its ID (`agent.chat.send`), the
+runtime arguments given by their declared names, the specification it
+reads where its action binds one, and what it acts on (`agent:<id>`).
+
+### Where a Call Goes
+
+The adapter builds the request from the action's declaration, placing
+each part where the actions' transport (`link_actions::transport`) says,
+and sends it to
+its account's own API, as the account's customer. Every action on a
+hosted agent but the moves goes this way, listing the agents an
+account hosts (`agent.agent.list`), chatting with one
+(`agent.chat.send`) and connecting one to a chat app
+(`agent.agent.connect`, naming its bot token's secret by ID) among
+them.
+
+### Hosted Agent Files
+
+So do [`lnk storage push`](../../../../../../../../../storage/storage/docs/services/storage/README.md#back-up-a-folder) and `pull` of a hosted agent's folders:
+`agent.agent.show` names its Home's, instructions' and skills' folders
+by their IDs, and `storage.file.list`, `storage.file.read` and
+`storage.file.write` reach each file of them, each call on its
+`folder:<id>`. A file's text travels in the call and its answer, which
+`lnk` reads up to `link_agent_place::CALLED_MAX`. A listed file may
+have `sha256`, its bytes' SHA-256 in hex, and `lnk` compares by it, so
+it reads only a file whose listing has none.
+
+### Its lines
+
+`agent-call` writes JSON lines on stdout (`link_agent_place::Called`),
+each told apart by its `kind`: `{"kind": "event", "event"}` for each
+event of a streamed answer as it comes, as its action declares its
+events, then one last line, `{"kind": "ended", "outcome"}`, the call's
+outcome (`link_actions::Outcome`: completed with its output, or
+refused, failed or interrupted, each with why).
+
+### Calls Refused for Now
+
+A call the account can't take now, but can at a known time, ends with
+`{"kind": "later", "why", "retry_at"}` in place of its outcome.
+Nothing was taken, and `retry_at` is when it may be sent again, in Unix
+seconds, to wherever its agent is then. An agent moving to or from the
+account is the usual reason. [`lnk agent chat send`](../../../../../../../docs/agents/chat/README.md#send-one-message-from-a-script) waits until that
+time and sends the message again, as [Chat During the
+Switch](../../../../../../../docs/agents/move/how-it-works.md#chat-during-the-switch)
+says. Any other command shows why and stops.
+
+### Calls Never Sent
+
+A call the account's
+API can't carry, its action not offered there or an argument it
+doesn't take, writes `{"kind": "unsent", "why"}` alone, naming the
+action or the argument, and nothing is sent. Together the lines are
+at most 64 MB. `link_agent_place::send` runs it, and kills the adapter
+when its caller stops waiting (Ctrl-C).
 
 ### Who reads it
 
-[`lnk agent list`](../../../../../../../docs/agents/start/show.md#list-your-agents), [`lnk agent move`](../../../../../../../docs/agents/move/README.md#move-your-agent-to-the-cloud) (finding an agent there), and `lnk
-secret delete` (signed in as the owner a move took an agent there as:
-listed no longer, the agent took its keys with it, and the account is
-no longer named).
-
-## Create and Connect Hosted Agents
-
-A host can create a blank agent with its defaults and connect its bot
-without first creating that agent on this machine.
+`lnk agent` sends every command on an agent a cloud account hosts as
+one call, the agent named by its ID: [`lnk agent list`](../../../../../../../docs/agents/start/show.md#list-your-agents), [`lnk agent chat send`](../../../../../../../docs/agents/chat/README.md#talk-in-your-terminal) and the rest. A command whose call comes back `unsent` is
+refused by name, pointing to a machine of yours or a box.
 
 ### `lnk-<kind> agent-create`
 
-Reads `create: {"name"}` and the account; returns `agent: {"id",
+Reads `create: {"name", "from"?}` and the account; returns `agent: {"id",
 "name", "owner"?, "state"}`. The host supplies the harness and model,
 without creating an agent on this machine. `lnk agent create <name>
---on <account>` uses it only for an account answering `runs_agents: true`.
-
-### `lnk-<kind> agent-connect`
-
-Reads `agent` and `connect: {"connection", "token", "user"?}`; returns
-`{"message"}` after the host saves the connection. Telegram is the
-supported connection: `token` is its bot token and `user` its owner's
-Telegram user ID when needed for pairing. The token travels on stdin.
+--cloud <account>` uses it only for an account answering `runs_agents: true`.
 
 ## Moving an agent there and back
 
@@ -74,7 +114,7 @@ Stream](../../../../../../docs/agents/more/interface/contract/move-stream.md).
 Reads `agent` (`{"id", "name", "owner"?}`) and `size` (its Home's and
 memory index's bytes, when the machine it's on knows them); `{"move",
 "have", "seal_to"}`, the move it starts and what it holds of the agent
-already. Read by `lnk agent move <account>`.
+already. Read by [`lnk agent move <account>`](../../../../../../../docs/agents/move/README.md#move-your-agent-to-the-cloud).
 
 ### Models supplied by the host
 
@@ -108,20 +148,24 @@ Reads its request as one line (`move`, `phase`), then a format-4 stream
 of that phase on stdin, each file checked against its hash. A copy
 answers `{"have"}`, what it holds then; a switch puts the agent in place
 and answers `{"answers": true, "machine"}`, the agent running there, on
-that machine. Read by `lnk agent move`, [`lnk storage push`](../../../../../../../../../storage/storage/docs/services/storage/guide.md#back-up).
+that machine. Where the account keeps a conversation's messages alone,
+`attachments_left` counts the images and documents that stayed behind,
+for the agent or for a whole team, and `lnk agent move` says so. Read by `lnk agent move`, [`lnk storage push`](../../../../../../../../../storage/storage/docs/services/storage/README.md#back-up-a-folder).
 
 ### Phase `files`
 
-With phase `files` and `agent` instead of a move, Home alone: it prints
-Home's `{"have"}` as one line first, then reads a stream of
-`files/...`, then prints `{}`.
+With phase `files` and a team's folder (`team`) instead of a move, the
+folder alone: it prints the folder's `{"have"}` as one line first, then
+reads a stream of `files/...`, then prints `{}`. A hosted agent's
+folders go through `agent-call` instead.
 
 ### A conversation in a stream
 
 A conversation is its folder, `files/chats/<folder>/`, as
 `link_store_contract::store::folder` reads and writes it at every end:
-`events.jsonl`, `conversation.md`, and `tools.json`, the tools it was
-narrowed to, when a list narrowed it.
+`events.jsonl`, `conversation.md`, `tools.json`, the tools it was
+narrowed to, when a list narrowed it, and `chat.json`, an owner's chat's
+record. A record naming another chat than its folder's is refused.
 
 ### Narrowed before its first event
 
@@ -142,7 +186,7 @@ tells it from one never narrowed.
 Reads `move`, `phase`, `have` and, for a switch, `seal_to` (the key the
 receiving `lnk agent receive` said); writes a format-4 stream of that
 phase on stdout, but what `have` holds the same. With phase `files` and
-`agent`, Home alone. Read by `lnk agent move`, [`lnk storage pull`](../../../../../../../../../storage/storage/docs/services/storage/guide.md#get-files-back).
+a team's folder, the folder alone. Read by `lnk agent move`, [`lnk storage pull`](../../../../../../../../../storage/storage/docs/services/storage/README.md#restore-files).
 
 ### A switch
 
@@ -158,21 +202,42 @@ preparation instead aborts its move and resumes the source.
 
 ### `lnk-<kind> agent-left`
 
-Reads `move`; `{"held": [{"connection", "chat", "from", "text"}]}` once its
+Reads `move`; `{"held": [{"id", "connection", "chat", "from", "text"}]}` once its
 copy of the agent is deleted: the messages that came while it was
 paused there, which `lnk agent deliver` gives it where it went. Read by
 `lnk agent move`, once the agent answers where it went.
 
+### A lost answer to `agent-left`
+
+It's safe to repeat, since its answer can be lost: a move an earlier call
+ended answers with the same `held`, or `team_held`, and deletes nothing
+more, though the agent may be back there since by another move. Each
+message keeps its `id` in every answer, so `lnk` gives it once. So the
+account keeps those messages with the move, as long as it answers for it.
+
+### Limits of what `agent-left` keeps
+
+One move keeps the newest 8 MiB of messages. Deleting the agent in the
+account drops the messages kept for it, so a later ask answers with none.
+
 ### `lnk-<kind> agent-abort`
 
-Reads `move`; `{}` once a move in's copy is removed, or a move out's
-agent answers there again. Read by `lnk agent move`, after any failure
-before the other end answers.
+Reads `move`, a move in or out, and answers how it ended. It's safe to
+repeat: a move an earlier call ended answers the same. Read by `lnk
+agent move`, after any failure before the other end answers.
 
-## Backups and chats
+- `{"ended": "undone"}`: it's taken back. A move in's copy is removed, or
+  a move out's agent answers there again, and the agent isn't at the end
+  the move was going to.
+- `{"ended": "switched", "machine": "<name>"}`: it had switched already,
+  and the agent answers at that end. `lnk` shows `machine` to a person
+  and never follows it.
+- An error, for a move the account doesn't have too: how it ended is
+  unknown, so `lnk` keeps the agent stopped where it's stopped.
 
-The optional commands for an agent the account runs: its backups, and
-a chat with it.
+## Backups
+
+The optional commands for an agent the account runs: its backups.
 
 ### `lnk-<kind> agent-backup`
 
@@ -187,52 +252,23 @@ Reads `agent`; `{"at"}` once its last backup there is restored (its
 conversations stay). Read by the agent module's internal `lnk agent restore` of a hosted agent.
 Optional, as `agent-backup` is.
 
-### `lnk-<kind> agent-chat`
-
-Reads `agent`, `thread` (a `link` thread, `link:<name>`) and `text` (the
-owner's message, at most a megabyte); writes JSON lines on stdout as the
-answer comes (`link_agent_place::Chatting`). Read by [`lnk agent chat send`](../../../../../../../docs/agents/chat/README.md#talk-to-it-here)
-of a hosted agent, which kills the adapter when it stops waiting
-(Ctrl-C). Optional: an adapter without it hosts agents `lnk agent chat send`
-doesn't reach.
-
-### Its lines
-
-`{"piece": "..."}` for each piece of it, then one end: `{"answer":
-"..."}`, the answer whole (at most 16 MB), `"steered"`, the message
-joined a turn already running, whose answer goes where that turn's
-does, or `{"refused": {"why"}}`. An answer nobody waited for isn't kept
-for the next chat: it's in the agent's conversation.
-
 ## Hosted teams
 
 A hosting adapter may answer `agent-team`, taking `Request.team`
-(`link_agent_place::teams::Action`) and returning `Reply.team`.
-Unsupported operations fail as any optional adapter command does.
+(`link_agent_place::teams::Action`) and returning `Reply.team`, for a
+team's move alone. Every other command on a hosted team, its chat
+among them, is one typed call through `agent-call`, as a hosted agent's
+is, the team named by its ID, `group:<id>`. Unsupported operations fail
+as any optional adapter command does.
 
 ### Its operations
 
-[`teams::Action`](../../../../../src/teams.rs) defines `list`, `get`,
-`put`, `apply`, `start`, `stop`, `delete`, `invites`, `join`, `leave`,
-`begin-in`, `begin-out`, `backup`, `restore`, and `folder`. `put` carries
-the team ID, complete file, and version read; `apply` carries the desired
-file and version for lifecycle application. The typed replies, invitation,
-and movement descriptors live beside that action type. The `chat` action
-uses the streaming command below.
-
-### What a reply shows
-
-An invitation exposes only the requesting agent's row. The owner's team
-file reply also says which outside principals joined.
-
-### A team message
-
-`agent-chat` also accepts `Request.team` with operation `chat`, a team ID
-and an optional member name, instead of `Request.agent`. The host resolves
-the current lead when the member is omitted. Thread, text and streaming
-answers use the same personal-chat fields and protocol. Unknown members
-and a team with no selected lead are refused. This is owner chat with the
-owner's agents; outside members retain their separate consent and scope.
+[`teams::Action`](../../../../../src/teams.rs) defines `begin-in`,
+`begin-out`, and `folder`, a team's move and its folder's stream, and
+`list` and `get`, the teams the account hosts and one team's file,
+which a member's own move checks a team by. The typed replies and the
+movement descriptor live beside that action type. The team file reply
+also says which outside principals joined.
 
 ### A team movement
 
@@ -266,8 +302,8 @@ member's restored source key. Explicit secret removal still revokes it.
 ### A team's folder
 
 With phase `files`, `Request.team` set to `folder` and a permanent team
-ID selects that team's folder instead of `Request.agent`. Push and pull
-keep the existing Home-stream contract.
+ID selects that team's folder. Push and pull work as
+[Phase `files`](#phase-files) says.
 
 ## Team Relay
 
@@ -289,12 +325,12 @@ its hops and its text, never who sent it. The relay takes the sender
 from the token, checks it is on the team at each message, and answers
 `Sent`. A member pulls what was kept for it with `GET` on the same
 route and `?after=<seq>`, its `Mailbox` holding at most 64 `Mail`,
-oldest first. The relay lets go what it kept through `after`. The
-scheduler is [this contract's client](../../../../../../../../tools/scheduler-tool/docs/agents/tools/scheduler/more/developing.md#the-team-relay).
+oldest first. The relay lets go what it kept through `after`.
 
 ### Where it is
 
-`agent-team list` gives each `HostedTeam` its owner's account (`owner`)
-and its relay's address (`relay`), each optional, so a host without a
-relay leaves them out. The agent module starts a member's runner with
-the relay of the first of its teams that has both.
+`agent-team list` gives each `HostedTeam` its owner's account (`owner`),
+optional, so a host that doesn't say leaves it out. A listing names no
+relay, so no member moves alone to a machine for one. Link scheduler
+sends nothing through a relay: it reaches only teammates with a way in
+on its own machine.

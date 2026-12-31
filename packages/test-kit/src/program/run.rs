@@ -142,7 +142,7 @@ pub fn one_named() -> bool {
 /// answers the exit code libtest would: 0 when none failed, else 101.
 pub fn run() -> i32 {
     let args = arguments();
-    let program = match std::env::current_exe() {
+    let program = match link_secretive::process::program() {
         Ok(program) => program,
         Err(error) => {
             eprintln!("error: this test program can't name itself: {error}");
@@ -226,9 +226,40 @@ pub fn run() -> i32 {
     if !options.nocapture {
         section(&mut out, "failures", &failures);
     }
+    skips(&mut out, &successes);
     let _ = writeln!(out, "\n{}\n", counts.summary(started.elapsed()));
     let _ = out.flush();
     if counts.failed == 0 { 0 } else { 101 }
+}
+
+/// Says each of `passed` that a gate skipped, and why, so a run on a
+/// machine that lacks what they need never looks whole.
+fn skips(out: &mut impl Write, passed: &[Outcome]) {
+    let skipped: Vec<Vec<&str>> = passed
+        .iter()
+        .map(|outcome| {
+            let said = outcome.said.lines();
+            said.filter(|line| line.contains(crate::gate::SKIPPING))
+                .collect()
+        })
+        .filter(|lines: &Vec<&str>| !lines.is_empty())
+        .collect();
+    if skipped.is_empty() {
+        return;
+    }
+    let (tests, they) = match skipped.len() {
+        1 => ("test", "it"),
+        _ => ("tests", "they"),
+    };
+    let need = if skipped.len() == 1 { "needs" } else { "need" };
+    let _ = writeln!(
+        out,
+        "\n{} {tests} passed without what {they} {need} here, so {they} checked nothing that needs it:",
+        skipped.len()
+    );
+    for line in skipped.iter().flatten() {
+        let _ = writeln!(out, "  {line}");
+    }
 }
 
 /// How many system tests run at once when `--test-threads` doesn't say:
@@ -303,7 +334,11 @@ fn run_all(
         outcomes.push(outcome);
     }
     for worker in workers {
-        let _ = worker.join();
+        // A worker that panicked ran no more tests: said, never a run that
+        // looks whole.
+        worker
+            .join()
+            .expect("a test worker panicked, so the tests it didn't run are unknown");
     }
     outcomes
 }
@@ -392,9 +427,7 @@ fn one(program: &Path, name: &str) -> Outcome {
     let raw = std::mem::take(&mut *said.lock().unwrap_or_else(|e| e.into_inner()));
     drop(home);
     let raw = String::from_utf8_lossy(&raw);
-    let ran = raw
-        .lines()
-        .any(|line| line.starts_with("test result: ") && line.contains(" 1 passed"));
+    let ran = one_passed(&raw);
     let said = own_words(&raw, name);
     let succeeded = status.is_some_and(|status| status.success());
     if note.is_none() && succeeded && !ran {
@@ -415,6 +448,14 @@ fn one(program: &Path, name: &str) -> Outcome {
         note,
         seconds: began.elapsed().as_secs_f64(),
     }
+}
+
+/// Whether libtest said its one test passed. It writes the count whole,
+/// but the words before it on their own, so what a thread still says may
+/// land between them.
+fn one_passed(raw: &str) -> bool {
+    raw.lines()
+        .any(|line| line.contains(" 1 passed; 0 failed; "))
 }
 
 /// What a test's process printed, less libtest's own lines around it: its
@@ -615,6 +656,17 @@ mod tests {
         let error = parse(&["--bench"]).unwrap_err();
         assert!(error.contains("--bench"), "{error}");
         assert!(parse(&["--test-threads", "0"]).is_err());
+    }
+
+    #[test]
+    fn a_passed_test_counts_though_a_thread_spoke_in_its_result() {
+        let count = "ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out\n";
+        assert!(super::one_passed(&format!("test result: {count}")));
+        assert!(super::one_passed(&format!(
+            "test result: ! a note\n{count}"
+        )));
+        let none = count.replace("1 passed", "0 passed");
+        assert!(!super::one_passed(&format!("test result: {none}")));
     }
 
     #[test]

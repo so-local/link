@@ -7,8 +7,12 @@ use std::io::Read;
 /// A missing agent namespace is expected CLI usage, never a Link bug.
 pub fn missing_context() -> link_format::Report {
     use link_format::{Exit, Report, cmd, sentence};
-    Report::error(sentence!("This command needs an agent's model context."))
+    Report::error(sentence!("An agent runs this command, for its own model."))
         .exit(Exit::Usage)
+        .next(
+            cmd!("lnk measure list"),
+            "see what each of your agents uses and costs",
+        )
         .next(cmd!("lnk agent model status"), "inspect your agent's model")
         .next(cmd!("lnk model list"), "list models running here")
 }
@@ -117,7 +121,9 @@ pub async fn request(
                     live.piece("\n");
                 }
             }
-            serde_json::to_value(chat::Stream::Answer { answer })?
+            serde_json::to_value(chat::Stream::Answer {
+                answer: Box::new(answer),
+            })?
         }
         _ => anyhow::bail!("unknown request action"),
     })
@@ -175,5 +181,12 @@ mod tests {
         let report = super::missing_context();
         assert!(!report.is_bug());
         assert_eq!(report.exit, link_format::Exit::Usage);
+        // A person looking for what they spent has a way to it.
+        let shown = link_format::render::block(
+            &link_format::Block::from(report),
+            &link_format::render::Ctx::plain(),
+        );
+        assert!(shown.contains("lnk measure list "), "{shown}");
+        assert!(!shown.contains("context"), "{shown}");
     }
 }

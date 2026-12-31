@@ -1,5 +1,9 @@
 schema = 1
 
+[defines.LNK_ENV_INPUTS]
+type = "string"
+description = "In a stage's or service's environment: the folder holding the environment's file and the inputs it names."
+
 [defines.LNK_JOB_OUT]
 type = "string"
 description = "In a job's environment: the folder whose files go to its bucket with `--out`."

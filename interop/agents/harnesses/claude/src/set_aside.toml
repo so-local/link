@@ -1,0 +1,52 @@
+# Where it keeps instructions and skills of its own.
+instructions = [
+    "~/.lnk/data/harnesses/claude/claude/CLAUDE.md",
+    "~/.lnk/data/harnesses/claude/claude/skills",
+    "~/.lnk/data/harnesses/claude/claude/agents",
+    "~/.lnk/data/harnesses/claude/claude/commands",
+    "~/.lnk/data/harnesses/claude/claude/rules",
+    "~/.lnk/data/harnesses/claude/claude/output-styles",
+    "~/.lnk/data/harnesses/claude/claude/workflows",
+]
+
+# What stays in Claude Code's home as its agent leaves Link's sandbox; all
+# else there goes aside, its settings too, which Link writes again. Its
+# folder is `CLAUDE_CONFIG_DIR`. Its skills, agents and commands aren't
+# here: each can run commands as it's read, and name hooks.
+data = [
+    "~/.lnk/data/harnesses/claude/threads.json",
+    # Its conversations, and its memory of each folder.
+    "~/.lnk/data/harnesses/claude/claude/projects",
+    "~/.lnk/data/harnesses/claude/claude/CLAUDE.md",
+    "~/.lnk/data/harnesses/claude/claude/agent-memory",
+    "~/.lnk/data/harnesses/claude/claude/plans",
+]
+
+# What it reads from the agent's files folder that runs a program or loosens
+# its own sandbox, as its pages on settings, hooks, skills and permissions
+# say.
+[[files]]
+what = "Skills, agents, commands or workflows of Claude Code's, which can run commands as they're read"
+paths = [
+    # It finds a skill in any folder it works in.
+    "./**/.claude/skills",
+    "./.claude/agents",
+    "./.claude/commands",
+    "./.claude/workflows",
+]
+
+[[files]]
+what = "The folder's settings for Claude Code, and the hooks they name"
+paths = [
+    "./.claude/settings.json",
+    "./.claude/settings.local.json",
+    "./.claude/hooks",
+]
+
+[[files]]
+what = "Jobs Claude Code runs at their times"
+paths = ["./.claude/scheduled_tasks.json"]
+
+[[files]]
+what = "Tool servers Claude Code starts, each a command"
+paths = ["./.mcp.json"]

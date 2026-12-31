@@ -2,7 +2,7 @@
 
 > Import Each Capability from Its Owner
 
-Choose the library that supplies the behavior your caller needs. These
+**Choose the library that supplies the behavior your caller needs.** These
 references explain public entry points, their guarantees, and the code
 to read next. Each package keeps its own documentation and implementation.
 
@@ -34,9 +34,9 @@ keep interaction separate from the operation under control.
 
 ## Docs
 
-- [Files and Secrets](files/README.md): Files supplies filesystem and location primitives
-- [Questions and Effects](interactions/README.md): Interactions coordinates questions, answers, and their effects through its shared contract
-- [Runtime and Communication](runtime/README.md): Runtime provides an asynchronous runtime to synchronous entry points
+- [Files and Secrets](files/README.md): Files reads and writes Local Link's files safely, and says where each one lives
+- [Questions and Effects](interactions/README.md): Interactions asks a person a question and acts on the answer, through a shared contract
+- [Runtime and Communication](runtime/README.md): Runtime lets an ordinary function run async code
 - [Types and Boundaries](types/README.md): Build an interface from typed declarations before adding callers
 
 <!-- docs-tree:end -->

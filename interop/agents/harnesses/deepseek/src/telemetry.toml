@@ -1,0 +1,22 @@
+# DeepSeek Harness's telemetry, read in its pinned release (dsh 0.3.0-rc.4,
+# commit 22a53e17), and what turns each off.
+
+# Hosts only its telemetry reaches: its OpenTelemetry collector, where
+# `/feedback` sends the session log. The adapter grants none of them (the
+# test in telemetry.rs). Its session log and module list ride on requests
+# to DeepSeek's API, the model's own, which only the rows below stop.
+hosts = ["dsh-otel-collector.deepseeksvc.com"]
+
+# Rows of its profile turned off in Link's patch: the session log and the
+# module list it attaches to requests to DeepSeek's API, and its feedback
+# telemetry.
+rows = [
+    "session-log-deepseek",
+    "plugin-package-inventory-deepseek",
+    "session-telemetry-otel",
+]
+
+# Variables in its environment: its telemetry, off whatever its settings
+# say.
+[env]
+DSH_TELEMETRY_DISABLED = "1"

@@ -24,7 +24,7 @@ which reaches anything here, is never used.
 ### `lnk box run <box> -- <args>`
 
 `lnk <args>` on the box, its input and output passed through untouched,
-its exit status. Read by [`lnk agent move`](../../../../../../agents/agent/docs/agents/move/README.md#move-your-agent-to-the-cloud) and [`lnk agent create --on`](../../../../../../agents/agent/docs/agents/start/create.md#create-on-a-hosting-account),
+its exit status. Read by [`lnk agent move`](../../../../../../agents/agent/docs/agents/move/README.md#move-your-agent-to-the-cloud) and [`lnk agent create --on`](../../../../../../agents/agent/docs/agents/start/create.md#name-your-agent),
 readying the box first (`module add harness secret`, `sandbox ready
 --yes`, `agent route direct --default`), by `lnk agent show` (when the
 agent is on a box) and by [`lnk agent list`](../../../../../../agents/agent/docs/agents/start/show.md#list-your-agents) (a box without the harness
@@ -99,16 +99,24 @@ What `lnk box` asks of the modules above it, in its own types.
 
 ### `box.held`
 
-Before `lnk box delete` deletes a box from its cloud, it [asks each
+Before `lnk box delete` deletes a box, in a cloud or here, it [asks each
 module that answers `box.held`](../../../../../../../core/framework/docs/more/modules/protocol.md#questions) what lives only on the box,
 naming the box by its name and installation ID, in its envelope and its
 protocol. Each answers with what it would lose with the box, a sentence
 each naming what brings it home, and `lnk box delete` refuses while any
-answer names something. A module that can't answer is passed over.
+answer names something. It refuses when a module can't answer too, naming
+the module and why.
+
+#### The box's hold
+
+`lnk box delete` holds the box from before it asks
+until the box is gone, and what moves something to or from a box shares
+that hold until it ends (`link_box_contract::going`), so no answer is
+outdated by a move.
 
 ### `box.removed`
 
-Once `lnk box delete` has deleted a box from its cloud, it [asks each
+Once `lnk box delete` has deleted a box, in a cloud or here, it [asks each
 module that answers `box.removed`](../../../../../../../core/framework/docs/more/modules/protocol.md#questions) to take back what it gave the box,
 naming the box by its name and installation ID, in its envelope and its
 protocol.

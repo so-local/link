@@ -5,3 +5,11 @@
 # (`vectors.rs`). Qwen3 Embedding's model card says it supports any output
 # size from 32 dimensions, by cutting its vectors (MRL).
 cut = ["qwen3-embedding"]
+
+# What memory puts before a query it embeds, for a model trained with
+# one: documents are embedded as they are. Qwen3 Embedding's model card
+# asks for `Instruct: <task>\nQuery:` and says leaving it out costs 1% to
+# 5% of retrieval quality. Memory's benchmarks measure the gain
+# (`docs/agents/tools/memory/benchmarks.md`).
+[queries]
+qwen3-embedding = "Instruct: Given a question, retrieve notes and past conversations that answer it\nQuery:"

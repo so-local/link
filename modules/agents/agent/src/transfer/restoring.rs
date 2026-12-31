@@ -24,6 +24,16 @@ pub fn replace_state(
     state: &State,
     links: Links,
 ) -> anyhow::Result<()> {
+    replace_states([(archive, dir, state, links)], || Ok(()))
+}
+
+/// [`replace_state`] of several homes, each by its archive: every archive is
+/// unpacked, then `begun` runs, before anything any home holds goes, so one
+/// broken archive leaves them all as they were.
+pub fn replace_states<'a, R: Read>(
+    states: impl IntoIterator<Item = (R, &'a Path, &'a State, Links)>,
+    begun: impl FnOnce() -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
     let agents = link_files::layout::Hidden::Restoring.path();
     // Where missing, made as an agent's folder makes it: only the user's.
     std::os::unix::fs::DirBuilderExt::mode(std::fs::DirBuilder::new().recursive(true), 0o700)
@@ -40,10 +50,21 @@ pub fn replace_state(
     ))?;
     let staging = agents.join(name);
     let replaced = (|| -> anyhow::Result<()> {
-        unpack_in(archive, &staging, links).within("unpacking the backup")?;
-        put_state(&staging, dir, state)
+        let mut unpacked = Vec::new();
+        for (n, (archive, dir, state, links)) in states.into_iter().enumerate() {
+            let from = staging.join(n.to_string());
+            link_files::create_private_dir(&from)?;
+            unpack_in(archive, &from, links)
+                .within(format!("unpacking the backup of {}", dir.display()))?;
+            unpacked.push((from, dir, state));
+        }
+        begun()?;
+        for (from, dir, state) in unpacked {
+            put_state(&from, dir, state)?;
+        }
+        Ok(())
     })();
-    let _ = top.remove_all(name);
+    link_format::Reported::reported(top.remove_all(name), "remove the replaced state");
     replaced
 }
 
@@ -72,7 +93,7 @@ pub(super) fn remove_stale_restores(agents: &Dir, age: std::time::Duration) {
             .stat(&name)
             .is_ok_and(|stat| stat.kind == Kind::Folder && stat.mtime < before.as_secs())
         {
-            let _ = agents.remove_all(&name);
+            link_format::Reported::reported(agents.remove_all(&name), "remove a stale restore");
         }
     }
 }
@@ -209,7 +230,14 @@ fn move_at(
         let source = from.folder(name).within(moving())?;
         move_in(&source, from_path, &target, to_path, keep)?;
         // Gone once empty; one holding what stays, stays.
-        let _ = from.remove_folder(name);
+        match from.remove_folder(name) {
+            Err(err)
+                if err.kind() == std::io::ErrorKind::DirectoryNotEmpty
+                    && keep.iter().any(|k| k.starts_with(from_path)) => {}
+            removed => {
+                link_format::Reported::reported(removed, "remove the folder that was moved");
+            }
+        }
         return Ok(());
     }
     match there {

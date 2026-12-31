@@ -13,12 +13,27 @@ organization's adapter, `codex-acp`, which keeps many sessions in one
 process; [adapter endpoint](more/runtime.md) is its endpoint, the harness hub relaying
 Link's ACP to it over stdio.
 
+## Why Does Link's Sandbox Replace Codex's?
+
+Because Link guards every harness the same way, so an agent is as safe
+on Codex as on any other harness, and one sandbox at a time is all a
+machine can run. A Mac's Seatbelt sandbox can't start inside another, so
+Codex's own sandbox can't run inside Link's. Link turns Codex's off and
+runs it in Link's, the sandbox Link builds and tests for every harness,
+which bounds its home, the files folder, and the network through Link's
+proxy. With [`lnk agent start --no-sandbox`](../../../../../../../../modules/agents/agent/docs/agents/README.md#start-your-agent), Link's sandbox is off, so
+Codex's own comes back on for every command it runs.
+
 ## Why Does Codex Never Ask?
 
-Because Link's sandbox guards the machine, and nobody is there to
-approve at a prompt. Codex runs with its approvals set to never and its
-own sandbox off, which can't nest inside Link's, inside Link's sandbox:
-its home and the files folder, and the network through Link's proxy.
+Because nobody is there to approve at a prompt, and a sandbox, not a
+prompt, is what bounds it. `codex-acp` sets each turn's sandbox and
+approvals from its session's mode, whatever `config.toml` says, so Link
+starts every session in the mode its sandbox needs. In Link's sandbox
+that is full access, never asking. In its own sandbox no mode pairs the
+sandbox with never asking, and Link answers yes to every ask, so Link
+picks the mode whose asks go to Codex's own reviewer instead, which
+keeps the sandbox the boundary.
 
 ## Why Does Codex Get a Separate Folder?
 
@@ -31,7 +46,8 @@ removes only what's Link's.
 
 Because an API key is a credential Link's secrets and proxy can hold for
 it. Signing in with a ChatGPT plan keeps a login in Codex's own files
-instead, which Link doesn't carry.
+instead, which Link doesn't carry. Such a login sends no prompt: Codex's
+model provider is Link's address, with its own key.
 
 ## What Does the Adapter Leave to Codex?
 

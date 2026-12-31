@@ -1,0 +1,9 @@
+schema = 1
+kind = "bucket keys made"
+current = 1
+command = "lnk storage"
+
+[[files]]
+location = "lnk.storage"
+path = "keys-made.toml"
+encoding = "toml"

@@ -27,6 +27,40 @@ fn with_no_terminal_a_login_is_refused_naming_the_credential_file() {
     );
 }
 
+/// Run by itself, not by `lnk cloud connect`, it describes no account: it
+/// names the command that keeps one, with what was given.
+#[test]
+fn an_account_is_described_to_lnk_cloud_alone() {
+    let dir = TempDir::new("gcp-connect-alone");
+    std::fs::create_dir_all(dir.join("home")).unwrap();
+    let gcloud = fake(&dir);
+    let output = lnk_gcp(&dir, &gcloud)
+        .env_remove(link_cloud_contract::CONNECTING)
+        .args(["connect", "--name", "work", "--machine"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{said}");
+    assert!(output.stdout.is_empty(), "{said}");
+    let again = "lnk cloud connect gcp --name work --machine";
+    assert!(said.contains(again), "{said}");
+    // Nor to a terminal, whatever ran it.
+    let mut terminal = link_test_kit::terminal::Terminal::open().unwrap();
+    let output = lnk_gcp(&dir, &gcloud)
+        .args(["connect", "--name", "work", "--machine"])
+        .stdin(Stdio::null())
+        .stdout(terminal.stdio().unwrap())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains(again), "{said}");
+    let shown = terminal.said(std::time::Duration::from_secs(30));
+    assert!(shown.is_empty(), "{shown}");
+}
+
 /// The sign-in for buckets is Link's own: the person's application
 /// default credentials, in their gcloud folder, stay as they were.
 #[test]

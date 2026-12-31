@@ -32,6 +32,28 @@ fn the_model_is_at_the_proxy_with_its_key_out_of_the_settings() {
     assert!(own["env"].get("ANTHROPIC_BASE_URL").is_none());
 }
 
+/// Claude Code asks for a login where its key is empty, and a runtime on
+/// this machine has none: it's given one that says so. A hosted model
+/// with no key is still given none.
+#[test]
+fn a_model_here_needs_no_login() {
+    let keyless = |provider: &str| {
+        let mut settings = anthropic(Some("http://127.0.0.1:9"));
+        settings.model.provider = provider.into();
+        settings.model.name = Some("qwen3:8b".into());
+        settings.model.api_key = String::new().into();
+        own_settings(&settings).unwrap().1
+    };
+    for here in ["local", "ollama"] {
+        assert_eq!(
+            keyless(here),
+            link_secretive::Secret::from("none".to_string()),
+            "{here}"
+        );
+    }
+    assert!(keyless("anthropic").is_empty());
+}
+
 #[test]
 fn a_model_not_anthropic_s_is_refused() {
     let mut settings = anthropic(None);
@@ -54,7 +76,7 @@ fn settings_keep_the_owner_s_own_keys() {
     )
     .unwrap();
     let (own, _) = own_settings(&anthropic(None)).unwrap();
-    merge_json(&path, own).unwrap();
+    merge_json(&Kept::in_home(&dir, &path), own).unwrap();
     let file: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(file["theme"], "dark");
     assert_eq!(file["env"]["MINE"], "1");
@@ -63,6 +85,21 @@ fn settings_keep_the_owner_s_own_keys() {
     assert_eq!(file["permissions"]["defaultMode"], "bypassPermissions");
     let mode = std::fs::metadata(&path).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
+}
+
+/// Claude Code defers tools only for Anthropic's models: a runtime on this
+/// machine is handed each one whole, and a switch back says so again.
+#[test]
+fn tools_are_deferred_only_for_anthropic_s_models() {
+    let search = |settings: &Settings| {
+        let (own, _) = own_settings(settings).unwrap();
+        own["env"]["ENABLE_TOOL_SEARCH"].clone()
+    };
+    let mut settings = anthropic(None);
+    assert_eq!(search(&settings), "true");
+    settings.model.provider = "ollama".into();
+    settings.model.name = Some("made-up:8b".into());
+    assert_eq!(search(&settings), "false");
 }
 
 /// What its owner wrote in `CLAUDE.md` comes out as the persona; Link's
@@ -121,7 +158,6 @@ fn its_claude_md_names_its_team_and_teammates() {
     let text = std::fs::read_to_string(folder.join("CLAUDE.md")).unwrap();
     for said in [
         "You're coder on team pair. Your teammates:\n- lead (agent iyb8n7ls34cg)\n",
-        "agent__send",
         "you may change `/home/me/Link/Teams/pair/shared/`",
         "Be brief.",
     ] {
@@ -194,4 +230,70 @@ fn node_is_unpacked_beside_where_it_goes() {
     // A rename across file systems fails (EXDEV), and the programs' folder
     // may be on another than the root.
     assert_eq!(node_aside().parent(), node_dir().parent());
+}
+
+/// The model it asks for by itself is one its contract names, which an
+/// agent's list can hold, and on this machine the agent's own.
+#[test]
+fn its_small_model_is_the_one_its_contract_names() {
+    let small = |settings: &Settings| {
+        let (own, _) = own_settings(settings).unwrap();
+        own["env"]["ANTHROPIC_DEFAULT_HAIKU_MODEL"].clone()
+    };
+    let mut settings = anthropic(None);
+    assert_eq!(
+        contract().small_models,
+        [format!("anthropic/{}", small(&settings).as_str().unwrap())]
+    );
+    settings.model.provider = "ollama".into();
+    settings.model.name = Some("made-up:8b".into());
+    assert_eq!(small(&settings), "made-up:8b");
+}
+
+/// Claude Code waits for a tool as long as Link does: neither its limit on
+/// a request nor its limit on a quiet call ends one sooner.
+#[test]
+fn a_tool_s_own_limit_ends_its_call() {
+    let (own, _) = own_settings(&anthropic(None)).unwrap();
+    let patience = harness::tool_limits::PATIENCE.as_millis().to_string();
+    assert_eq!(own["env"]["MCP_TOOL_TIMEOUT"], patience);
+    assert_eq!(own["env"]["CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT"], "0");
+}
+
+/// A login of its own reaches nothing past Link: every model request goes
+/// to the address Link sets, which each wired configure writes.
+#[test]
+fn a_login_of_its_own_reaches_no_provider_past_link() {
+    assert!(contract().logins);
+    assert_eq!(logins(), harness::logins::Logins::default());
+    let settings = Settings {
+        model: harness::Model {
+            provider: "anthropic".into(),
+            base_url: Some("http://127.0.0.1:9/proxied".into()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let (own, _) = own_settings(&settings).unwrap();
+    assert_eq!(
+        own["env"]["ANTHROPIC_BASE_URL"],
+        "http://127.0.0.1:9/proxied"
+    );
+}
+
+/// A session whose file is there isn't lost, whatever claude-agent-acp says
+/// when Claude Code ends before it starts.
+#[test]
+fn a_session_is_there_while_its_file_is() {
+    let claude = link_test_kit::TempDir::new("claude-sessions");
+    assert!(!has_session(&claude, "one"));
+    let project = claude.join("projects/-agent");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("one.jsonl"), "{}\n").unwrap();
+    assert!(has_session(&claude, "one"));
+    assert!(!has_session(&claude, "two"));
+    // What isn't a folder can't be looked through.
+    std::fs::remove_dir_all(claude.join("projects")).unwrap();
+    std::fs::write(claude.join("projects"), "").unwrap();
+    assert!(has_session(&claude, "one"));
 }

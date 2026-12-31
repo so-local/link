@@ -1,6 +1,6 @@
 # Runtime
 
-The Claude Code adapter installs, configures, and runs the native harness for Link. This page describes the process and configuration boundary behind the [agent workflow](../guide.md).
+The Claude Code adapter installs, configures, and runs the native harness for Link. This page describes the process and configuration boundary behind the [agent workflow](../README.md).
 
 ## What Link does
 
@@ -17,10 +17,48 @@ The harness receives that tree read-only.
 ### Give Claude Code Settings
 
 Claude Code's own folder is `~/.lnk/data/harnesses/claude/claude`, never your
-`~/.claude`. Link sets its model and address, its mode that never asks
-and no updates in `settings.json`, keeping every other key you set
-there. Your tools and memory go with each conversation, as its MCP
-servers, never into `.claude.json`.
+`~/.claude`. Link sets its model and address, its sandbox and its
+permission mode, and no updates or telemetry in `settings.json`, keeping
+every other key you set there until the agent leaves Link's sandbox, when
+[a changed file is set aside](../../../../../../../../../modules/agents/agent/docs/agents/more/security.md#set-aside-at-the-switch). Your tools and memory go with each
+conversation, as its MCP servers, never into `.claude.json`.
+
+### Claude Code's Wait for a Tool
+
+Claude Code would give up on a tool that says nothing for five minutes,
+which one waiting for your yes may do. Link sets `MCP_TOOL_TIMEOUT` to a
+week and `CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT` to 0 in the `env` of
+`settings.json`, so the tool's own limit ends a call.
+
+### Claude Code's Sandbox and Mode
+
+In Link's sandbox, Claude Code's own `sandbox` is off and its mode is
+`bypassPermissions`, with `IS_SANDBOX=1` in its environment, as Link's
+sandbox replaces its own. With [`lnk agent start --no-sandbox`](../../../../../../../../../modules/agents/agent/docs/agents/README.md#start-your-agent), its own
+`sandbox` is on, no command leaves it because the model asks, it reaches no
+host nobody listed, and its mode is `acceptEdits`. The endpoint goes by
+what [`lnk agent`](../../../../../../../../../modules/agents/agent/docs/agents/README.md#agents) tells it at each start (`LNK_SANDBOXED_BY`).
+
+### What `settings.json` Can't Change
+
+Claude Code reads `settings.json` again whenever it changes, and the agent
+can write it. So the endpoint also gives each conversation its sandbox
+settings directly, which Claude Code puts above that file's, and says
+whether `bypassPermissions` may be used at all. With `--no-sandbox` it may
+not, whatever the file says. The other modes, and what else the file
+lists, such as commands and hosts of your own you put back after the
+switch, still come from the file.
+
+### Switches Link States for Claude Code
+
+With `--no-sandbox`, each conversation is told that files stay bounded
+(`filesystem.disabled`), and that `allowAppleEvents`,
+`enableWeakerNestedSandbox`, `enableWeakerNetworkIsolation`,
+`network.allowAllUnixSockets`, `network.allowLocalBinding` and
+`credentials.allowPlaintextInject` are off, whatever the file says. A
+proxy of your own (`network.httpProxyPort` and `socksProxyPort`) would
+replace the one that refuses unlisted hosts, and Claude Code has no value
+for none, so Link takes both out of the file each time Claude Code starts.
 
 ### Write Who the Agent Is
 
@@ -39,6 +77,14 @@ with one `claude-agent-acp` behind it that it starts again if it stops.
 The hub keeps multiple saved sessions and runs their foreground opens,
 loads and prompts one at a time across chats. Explicit session opens
 save their native bindings before answering, including before a first prompt.
+
+### Claude Code's Tool Search
+
+With an Anthropic model, Claude Code leaves most tools' definitions out of
+a request, Link's among them, until the model asks for one by name. A model
+on this machine gets each tool whole, since it can't read what the search
+sends. Link sets `ENABLE_TOOL_SEARCH` in the `env` of `settings.json` to say
+which.
 
 ## Files Claude Code Keeps
 

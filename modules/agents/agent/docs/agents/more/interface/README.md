@@ -11,10 +11,11 @@ The commands other programs read, each for its JSON or its exit status.
 ### Module removal
 
 Before removing the agent module, core calls `lnk-agent uninstall`.
-It stops each agent running in a terminal through its foreground lock,
-then removes its background services. A failed stop keeps the module
-installed. Agent files and settings stay unless uninstall explicitly
-deletes the `agents` part.
+A foreground stop waits for its run lock to be released and for the same
+terminal owner to exit. Uninstall also removes background services, those
+of an agent with no files left here too. A
+failed stop keeps the module installed. Agent files and settings stay
+unless uninstall explicitly deletes the `agents` part.
 
 ### `lnk agent list --json`
 
@@ -51,6 +52,11 @@ the box).
 a cloud account that runs agents (`account`), and `home`, the folder
 here its Home is pushed from and pulled to.
 
+##### `installation`
+
+It adds `installation` too, `installation:<id>`, the installation that
+answers, with agents or none. A move compares it at both ends.
+
 #### `processes`
 
 Each agent here also has `processes`, `{"pids", "group", "groups"}`:
@@ -77,7 +83,7 @@ its starts' and stops' times to (`~/.lnk/data/agents/<name>/logs/times.jsonl`,
 `lnk agent list` on another machine (`--here`); `lnk agent connect
 <connection>` (a bot or app another agent runs: `bots`, or from an older
 `lnk`, the connection's own field); this module's answers below (`--here`,
-and `in_clouds`: the Homes [`lnk storage push`](../../../../../../storage/storage/docs/services/storage/guide.md#back-up) and `pull` reach through the
+and `in_clouds`: the agents whose folders [`lnk storage push`](../../../../../../storage/storage/docs/services/storage/README.md#back-up-a-folder) and `pull` reach through the
 account; whether a cloud account that hosts an agent answered without
 it, so a secret's copy there went with it); and a browser-control client (your
 agents, to post them to your account; `--here` between looks at the
@@ -151,12 +157,12 @@ the box says it), name, the machine it went to (`{"resource":
 `cloud` for a cloud account), `location` that machine's name, and
 `null` for the rest.
 
-### `lnk agent chat send [--chat <name>] --message <text> --json`
+### `lnk agent chat send [--chat <chat>] --message <text> --json`
 
-`{"kind": "answered", "thread", "answer", "held"}` (`chat-answered`, the last event `--stream-json` prints):
-the message sent to the agent `--agent` names in thread `link:<name>`
-(`link:main` unless named; a name is 1 to 64 letters, digits, `-`, `_`
-and `.`, or a copy's, `main~hermes`), as a connection's bridge sends one to its harness's
+`{"kind": "answered", "chat", "message", "answer", "held"}` (`chat-answered`, the last event `--stream-json` prints; `message` only where the harness names it):
+the message sent to the agent `--agent` names in the chat `--chat` names, by
+its ID, `chat:<id>`, or its title, or in a new chat when it names none,
+as a connection's bridge sends one to its harness's
 `endpoint`, and its answer. With no `--message`, the message is stdin.
 Read by scripts and checks.
 
@@ -183,8 +189,8 @@ stopped waiting.
 
 For an agent on a box, it runs there (`lnk box run <box> -- agent chat
 ...`), the message on its stdin. For an agent a cloud account hosts, it
-goes through that account's adapter (`agent-chat`), and `held` is
-always empty.
+goes through that account's adapter as a typed call of
+`agent.chat.send` (`agent-call`), and `held` is always empty.
 
 ### `lnk agent start --agent <agent> --yes --run.files <dir>`
 
@@ -212,72 +218,15 @@ machine, and what a move reads of a box and of [`lnk storage`](../../../../../..
 
 ### `lnk-agent --link-answer <question>`
 
-Hidden, and run by the asking module directly, never through `lnk`. The
-questions of the modules below this one it answers, as its manifest's
-`answers` lists them, [each asked and answered in its envelope](../../../../../../../core/framework/docs/more/modules/protocol.md#questions), in the
-asker's types and its protocol.
-
-#### `secret.copies`
-
-For [`lnk secret delete`](../../../../../../security/secret/docs/config/secrets/README.md#an-agent-that-leaves): each copy of a secret a move gave, reached. On a box, it's removed there with [`lnk box run <box> -- secret delete <name> --here --service service:<id> --own <use>`](../../../../../../compute/box/docs/services/boxes/ssh.md#run-lnk-on-a-box), or gone with a box that's no longer yours; on a cloud account, gone once the account answers without the agent, else held with it.
-
-#### `box.held`
-
-For [`lnk box delete`](../../../../../../compute/box/docs/services/boxes/lifecycle/delete.md#what-deletion-does), before it deletes: each agent this computer's note puts on the box lives only there, said with `lnk agent move here --agent <name>`, which brings it home first. An agent the box answers it no longer lists, deleted there, doesn't live there, and a box that doesn't answer keeps all its agents.
-
-#### `box.removed`
-
-For [`lnk box delete`](../../../../../../compute/box/docs/services/boxes/lifecycle/delete.md#what-deletion-does): each agent this computer's note puts on the deleted box went with it, so the key made for that box to reach the agent's buckets is revoked (`lnk storage revoke`) and the note ends. A key that won't go keeps its note, and the answer says it, with the command that revokes it.
-
-#### `secret.grantee` and `secret.token`
-
-For [`lnk secret add --to agent:<name>`](../../../../../../security/secret/docs/config/secrets/README.md#grant-access-to-a-secret): where the agent is: `here`, by `agent:<its ID>` and its principal, `service:<id>`, with `again`, `lnk agent restart --agent <name>`, while it runs; `unstarted`, with the command that gives it an ID; `on` another machine; `none` by that name; or `unkept`, a kind this module doesn't keep; for the secret bridge, an agent's own token for a host.
-
-#### `storage.folders`
-
-For `lnk storage`, which backs up each owner's folder by the owner's ID:
-this machine's agents' files folders, each owned by `agent:<its ID>`;
-each one's Home on a cloud account that hosts it, with that account; and
-each hosted team's folder (`~/Link/Teams/<team>/shared`), owned by its
-group, `group:<its ID>`, with its account. `lnk storage` treats these
-kinds as data; only this module knows what they mean.
-
-#### `storage.home`
-
-For `lnk storage push` and `pull`: an owned folder with its account, a
-hosted agent's Home (`agent:<id>`) or a hosted team's folder
-(`group:<id>`), pushed from or pulled to its folder here, through the
-cloud account that hosts it (`agent-receive` and `agent-send` with phase
-`files`). Only what the other end doesn't hold the same goes, and what
-went and how many were the same already is the answer.
-
-#### `storage.owner`
-
-For [`lnk storage connect --owner <kind>:<name>`](../../../../../../storage/storage/docs/services/storage/guide.md#use-a-bucket-from-another-machine): the ID of the agent
-(`agent:<name>`), or of the hosted team's group (`group:<name>`), of
-that name, or whose ID's id the name is. An agent with no ID yet is
-unstarted, a name none has is none, and any other kind is unkept. A
-storage command this module runs itself names the agent by its ID,
-`--owner agent:<id>`, and never asks.
-
-#### `measure.agents`
-
-For [`lnk measure`](../../../../../../tooling/measure/docs/tooling/measure/README.md#measure): the agents running here, their processes, folders
-and where their harnesses report. Its existing shape remains compatible
-with older readers.
-
-#### `measure.inventory`
-
-The agents plus `traffic` entries naming each provider and its private
-snapshot directory, in the measurement contract's types. Measure prefers this
-answer, falling back to `measure.agents` for an older or unavailable provider.
-The sandbox source uses existing per-PID files, without taking over cleanup.
+The questions other modules ask of `lnk agent`, and what each answer
+holds, are in [Answers to Other Modules](answers.md).
 
 ### `lnk agent route (--socks <address> | --http <address> | --direct | --none) [--default]`
 
 Hidden. On the machine the agent runs on: its proxy's upstream, or none
 for no route of its own (`direct`, unless the harness has `[network]
-mode = "host"`); restarts it if running. Read by `lnk agent move` and
+mode = "host"`); restarts it if running, or stops it where it can't
+restart. Read by `lnk agent move` and
 `lnk agent create --on` readying a box (`route --direct --default`). With `--default`, it's the route of every
 agent made here, and of one a move brings here without a route.
 
@@ -330,6 +279,7 @@ are test controls, not configuration for an installed release.
 - [Action Namespaces](namespaces.md): An agent's actions have the same names across its surfaces: a command is `/task:run`, a tool is `task__run`, and a route is `/_link/task/run`
 - [Agent Bridge](bridge.md): What `lnk agent` runs beside an agent's harness to carry its connections and serve Link's tools, as the connection contract types them
 - [Owner Questions](questions/README.md): Your agent can stop and ask you something before it goes on
+- [Answers to Other Modules](answers.md): `lnk-agent --link-answer <question>` answers what other modules ask of `lnk agent`
 - [Moving an Agent](moving.md): Moving an agent between machines uses `lnk agent move` and `restore`, and most of the commands below are hidden from `--help`
 
 ### More

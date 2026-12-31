@@ -1,9 +1,10 @@
-//! Hermes 0.23.0 through 0.23.6 select source-install dependencies by the checkout's absolute
+//! Hermes 0.23.0 through 1.0.8 select source-install dependencies by the checkout's absolute
 //! path and mutable HERMES_HOME. Seal its staged selection before publication,
 //! with its catalogue, hosted metadata and gateway fixes ([`model_catalog`])
 //! applied while the payload is still private staging. Remove each
 //! adapter-local workaround when the pinned release supports it.
 
+mod bytecode;
 mod constants;
 mod manager;
 pub(crate) mod model_catalog;
@@ -33,6 +34,9 @@ pub(super) struct Config {
     runtime_remove: Vec<String>,
     pub installer_folders: std::collections::BTreeMap<String, String>,
     manager: manager::Config,
+    bytecode: bytecode::Config,
+    /// The machine's own libraries its programs load.
+    pub libraries: Vec<link_harness_contract::harness::Library>,
     sources: Sources,
 }
 
@@ -113,6 +117,7 @@ impl Config {
             );
         }
         self.manager.validate()?;
+        self.bytecode.validate()?;
         Ok(())
     }
 }
@@ -123,6 +128,7 @@ fn read(path: &Path) -> anyhow::Result<Vec<u8>> {
         link_files::fs::Trust {
             owners: &[],
             deny_mode: 0,
+            group: None,
             ancestors: true,
             no_link: true,
         },
@@ -330,6 +336,8 @@ pub(super) fn seal(root: &Path) -> anyhow::Result<()> {
         link_files::write_private(&path, text.as_bytes())?;
     }
     manager::stage(root, &install_state(root)?)?;
+    // Last, once no source changes any more.
+    bytecode::compile(root, &root.join(&manifest.venv))?;
     link_files::write_private(
         &root.join(&CONFIG.manifest),
         &serde_json::to_vec(&manifest)?,

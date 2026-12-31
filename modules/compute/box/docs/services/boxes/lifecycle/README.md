@@ -2,8 +2,7 @@
 
 > Every Box From First Boot to Final Delete
 
-A box lives from `lnk box create` until `lnk box delete`, and this page
-follows it through each stage. It covers what Local Link makes, what
+**A box lives from `lnk box create` until `lnk box delete`.** This page follows the box through each stage. It covers what Local Link makes, what
 runs and is installed on the box, the files and records it keeps, and
 how a deleted box is confirmed gone.
 
@@ -19,17 +18,20 @@ box here follows the same stages with a folder in place of a machine.
 saw it, one of these.
 
 - **Running:** the machine is up and takes SSH.
-- **Pending, starting, stopping:** the cloud is changing the machine's state.
+- **Starting, stopping:** the cloud is changing the machine's state.
 - **Stopped:** you stopped it, its disk kept and billed.
 - **Stopped by its cloud:** the cloud took a spot machine back, its disk kept.
 - **Stopped elsewhere:** found stopped on Google Cloud, by its cloud or by another computer.
-- **Terminated, gone:** the cloud no longer has the machine.
+- **Removing:** the cloud is deleting the machine.
+- **Gone:** the cloud no longer has the machine.
 
 ## Create a Box
 
-[`lnk box create`](../guide.md#create-a-box) makes the box, and asks before
+[`lnk box create`](../README.md#create-a-box) makes the box, and asks before
 anything is billed. The steps below happen in order. When the cloud
 can't make the machine, Local Link removes what it made for boxes there.
+When the cloud's answer is lost, the machine may still have been made, so
+the box's name stays for [`lnk box delete`](delete.md#boxes-whose-creation-was-cut-off) to find it.
 A machine made but not set up stays, and
 [Troubleshooting](../troubleshooting.md#made--but-couldnt-set-it-up) says
 what to do with it.
@@ -58,7 +60,7 @@ explains each of these.
 `lnk box create here` makes no machine. It makes a home folder,
 `~/Link/Boxes/<name>/home`, captures the box's sandbox specification,
 and keeps a record in `~/.lnk/safe/boxes/boxes.toml`, as
-[Boxes Here](../guide.md#boxes-here) describes.
+[Boxes Here](../README.md#make-a-box-on-this-computer) describes.
 
 ## Use an Environment on a Box
 
@@ -132,6 +134,19 @@ its environment's services, and its home stays as it is.
 lnk box stop aws-1
 ```
 
+### Stop by Cloud ID
+
+A machine this computer doesn't know, such as one another installation
+made, stops by its cloud's ID with `--id`, its cloud account with
+`--cloud` and its zone with `--zone`, as `lnk box list --tag` lists
+them. Its disk stays, as any stopped box's does. Only a machine Link made
+is stopped, and only in the zone it's in: another zone, or a machine that
+isn't there, is refused.
+
+```sh
+lnk box stop --id i-0abc123 --cloud aws --zone eu-west-2
+```
+
 ## Start a Box
 
 `lnk box start` starts a stopped box again. The box usually comes back
@@ -148,7 +163,8 @@ lnk box start aws-1
 
 A spot box is cheaper, and its cloud may take the machine back. The
 cloud stops it, never deletes it, so its disk stays and is billed, and
-`lnk box list` says the cloud stopped it. On AWS the box starts again by
+`lnk box list` says the cloud stopped it. A spot box with a deadline is
+the exception, [deleted with its disk](../../../config/specs/guides/box.md#spot-with-a-deadline). On AWS the box starts again by
 itself once AWS has room. On Google Cloud, `lnk box start` starts it,
 as the [box specification guide](../../../config/specs/guides/box.md#spot)
 explains.
@@ -156,9 +172,18 @@ explains.
 ### Deadlines
 
 A box made with a deadline, such as `deadline = "4h"` in its
-specification or `--deadline 4h`, ends itself then, at most seven days
-after it was made, as the [box specification guide](../../../config/specs/guides/box.md#deadline)
-describes.
+specification or `--deadline 4h`, ends itself then, however long that is
+after `lnk box create` asked for it, as the [box specification guide](../../../config/specs/guides/box.md#deadline)
+describes. A stopped box doesn't end by itself. Past its deadline it can't
+be started again, and its disk is billed until you delete it, so `lnk box
+list` marks it.
+
+#### Deadlines That Aren't Set
+
+On AWS the box ends itself, by a timer on it. If Link can't tell that the
+timer is there, because the box's setup failed or a start was cut off, it
+says that the box may be running with no deadline. `lnk box start` checks
+the timer and puts it back, on a box that's running too.
 
 ## Delete a Box
 

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::ActionId;
 
 /// One call of an action: which, its runtime arguments, the spec it
-/// reads and who asks. The caller is the principal IAM checked, never one
+/// reads and who asks. The caller is the authenticated principal, never one
 /// the arguments name.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

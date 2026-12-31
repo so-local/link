@@ -215,7 +215,10 @@ impl Store {
                     continue;
                 };
                 if start + span + keep < now {
-                    let _ = std::fs::remove_file(entry.path());
+                    link_format::aside_unless_missing(
+                        AsRef::<std::path::Path>::as_ref(&entry.path()),
+                        std::fs::remove_file(entry.path()),
+                    );
                 } else if open
                     && start + span <= now
                     && let Err(err) = close(&entry.path())

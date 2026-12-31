@@ -137,3 +137,42 @@ fn an_account_naming_no_credential_must_connect_again() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+/// A suspended machine is a stopped box, and starting it resumes it:
+/// Google starts only one that was stopped.
+#[test]
+fn a_suspended_machine_is_resumed_when_started() {
+    for (status, verb, other) in [
+        ("SUSPENDED", "resume", "start"),
+        ("TERMINATED", "start", "resume"),
+    ] {
+        let dir = TempDir::new("gcp-suspended");
+        std::fs::create_dir_all(dir.join("home")).unwrap();
+        let gcloud = fake(&dir);
+        let script = std::fs::read_to_string(&gcloud).unwrap().replace(
+            r#"  "compute instances describe lnk-gpu-1 "*"#,
+            &format!(
+                r#"  "compute instances describe lnk-asleep "*)
+    if grep -Eq 'instances (start|resume) lnk-asleep' "{log}"; then status=RUNNING; else status={status}; fi
+    echo '{{"status": "'$status'", "networkInterfaces": [{{"network": "https://x/networks/default", "accessConfigs": [{{"natIP": "198.51.100.7"}}]}}]}}' ;;
+  "compute instances start lnk-asleep "*|"compute instances resume lnk-asleep "*) ;;
+  "compute instances describe lnk-gpu-1 "*"#,
+                log = dir.join("gcloud.log").display()
+            ),
+        );
+        link_test_kit::write_program(&gcloud, script).unwrap();
+        let request = serde_json::json!({
+            "account": machine_account(), "id": "lnk-asleep", "place": "us-central1-a"
+        });
+        call(&dir, &gcloud, "start", request);
+        let log = std::fs::read_to_string(dir.join("gcloud.log")).unwrap();
+        assert!(
+            log.contains(&format!("instances {verb} lnk-asleep")),
+            "{log}"
+        );
+        assert!(
+            !log.contains(&format!("instances {other} lnk-asleep")),
+            "{log}"
+        );
+    }
+}

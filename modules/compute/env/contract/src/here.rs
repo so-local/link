@@ -8,13 +8,19 @@ use std::{collections::BTreeMap, path::PathBuf};
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
-    /// The environment's name: its files are in [`files_dir`]. A run with
-    /// none has its own name here.
+    /// The environment's name. A run with none has its own name here.
     pub name: String,
+    /// Who it runs for on that machine, when it isn't the machine's own.
+    #[serde(default, skip_serializing_if = "Owner::is_machine")]
+    pub owner: Owner,
     /// The file, in that folder; none for a run with no environment, on
     /// the machine as it is.
     #[serde(default)]
     pub file: Option<PathBuf>,
+    /// The run whose own copy of the files that folder is ([`run_dir`]),
+    /// removed at its end; left out, the environment's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
     /// An explicit private working directory beneath this machine's home.
     /// Absent preserves the environment's existing working directory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -70,6 +76,9 @@ pub enum Action {
     Reset { service: String },
     /// The services a start started as background services, stopped.
     Stop,
+    /// [`Action::Stop`], then the services' logs and the environment's
+    /// files here removed: an owner's, once it's deleted.
+    Remove,
 }
 
 /// The folder a [`Action::Run`]'s stages leave files in: made new, written
@@ -84,13 +93,90 @@ pub struct Out {
     pub variable: String,
 }
 
-/// Where an environment's files are on a machine: in Link's settings,
-/// which no sandbox reads or writes.
-pub fn files_dir(name: &str) -> PathBuf {
+/// Who an environment runs for on a machine that may run it for several:
+/// each has its files, services and logs apart, so one starting,
+/// stopping or changing its own never touches another's.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Owner {
+    /// The machine itself: a cloud box's own, or `lnk env setup here`.
+    #[default]
+    Machine,
+    /// An agent here, by its name.
+    Agent(String),
+    /// A box here, by its name.
+    Box(String),
+}
+
+impl Owner {
+    /// Whether it's the machine itself.
+    pub fn is_machine(&self) -> bool {
+        *self == Self::Machine
+    }
+
+    /// An error unless its name can be an agent's or a box's.
+    pub fn check(&self) -> anyhow::Result<()> {
+        match self {
+            Self::Machine => Ok(()),
+            Self::Agent(name) | Self::Box(name) => link_machine::machine::check_name(name),
+        }
+    }
+}
+
+/// What names environment `name` of `owner` on a machine: its folder, and
+/// the start of its services' and logs' names. Neither name has a dot, so
+/// no two make one key.
+pub fn key(name: &str, owner: &Owner) -> String {
+    match owner {
+        Owner::Machine => name.to_string(),
+        Owner::Agent(agent) => format!("agent-{agent}.{name}"),
+        Owner::Box(of) => format!("box-{of}.{name}"),
+    }
+}
+
+/// Where the environment `key` ([`key`]) has its files on a machine: in
+/// Link's settings, which no sandbox reads or writes.
+pub fn files_dir(key: &str) -> PathBuf {
     link_files::layout::Hidden::Envs
         .path()
         .join("envs")
-        .join(name)
+        .join(key)
+}
+
+/// Where the run `id` ([`check_run`]) has its own copy of an environment's
+/// files on a machine, beside every environment's.
+pub fn run_dir(id: &str) -> PathBuf {
+    link_files::layout::Hidden::Envs
+        .path()
+        .join("copies")
+        .join(id)
+}
+
+/// The same, from the home folder, as `lnk box copy` is given it.
+pub fn run_dir_from_home(id: &str) -> String {
+    link_files::layout::Hidden::Envs
+        .relative_to_home()
+        .join("copies")
+        .join(id)
+        .display()
+        .to_string()
+}
+
+/// An error unless `id` can name a run's folder: letters and digits.
+pub fn check_run(id: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        (1..=32).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric()),
+        "{:?} isn't a run's ID",
+        link_format::clean(id)
+    );
+    Ok(())
+}
+
+/// Where service `service` of the environment `key` ([`key`]) logs.
+pub fn log_path(key: &str, service: &str) -> PathBuf {
+    link_files::layout::Hidden::EnvLogs
+        .path()
+        .join(format!("{key}.{service}.log"))
 }
 
 /// The same, from the home folder, as `lnk box copy` is given it.
@@ -117,12 +203,12 @@ pub const LABEL_PREFIX: &str = "link.env.";
 /// What every environment service's systemd unit starts with.
 pub const UNIT_PREFIX: &str = "lnk-env-";
 
-/// A service's launchd label and systemd unit: its environment's and
-/// its own name.
-pub fn service_names(env: &str, service: &str) -> (String, String) {
+/// A service's launchd label and systemd unit: its environment's key
+/// ([`key`]) and its own name.
+pub fn service_names(key: &str, service: &str) -> (String, String) {
     (
-        format!("{LABEL_PREFIX}{env}.{service}"),
-        format!("{UNIT_PREFIX}{env}-{service}.service"),
+        format!("{LABEL_PREFIX}{key}.{service}"),
+        format!("{UNIT_PREFIX}{key}.{service}.service"),
     )
 }
 

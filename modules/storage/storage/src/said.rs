@@ -4,7 +4,7 @@
 //! and an error a command must answer with its own words or Next is a
 //! [`Said`] a command downcasts to its report ([`report`]).
 
-use link_format::{Note, Prose, Report, Sentence, aside};
+use link_format::{Command, Note, Phrase, Prose, Report, Sentence, aside};
 
 /// A report a library function returns as an error, for the command to
 /// show as it is.
@@ -44,6 +44,21 @@ pub fn failed(headline: Sentence, err: anyhow::Error) -> Report {
 /// error's own words.
 pub fn warn(headline: Sentence, err: &anyhow::Error) {
     aside(Report::warning(headline).why(Prose::from(Sentence::adopt(&format!("{err:#}")))));
+}
+
+/// [`warn`], with a `command` the person can run by hand to put right what
+/// the warning is about.
+pub fn warn_next(
+    headline: Sentence,
+    err: &anyhow::Error,
+    command: Command,
+    why: impl Into<Phrase>,
+) {
+    aside(
+        Report::warning(headline)
+            .why(Prose::from(Sentence::adopt(&format!("{err:#}"))))
+            .next(command, why),
+    );
 }
 
 /// A line along the way from code that holds no `Out`.

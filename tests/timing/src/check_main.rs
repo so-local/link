@@ -23,6 +23,9 @@ enum Check {
         #[arg(long = "package", short = 'p')]
         packages: Vec<String>,
     },
+    /// Whether a release of this commit would pass: what it runs, soonest
+    /// failure first, stopping at the first stage that isn't green.
+    Green,
     /// One test run as many copies at once, to find a flake again or
     /// prove its fix.
     Copies {
@@ -35,6 +38,10 @@ enum Check {
         #[arg(long)]
         copies: Option<usize>,
     },
+    /// What a check started again as an ordinary account runs first.
+    #[cfg(target_os = "linux")]
+    #[command(hide = true)]
+    Enter(link_test_timing::ordinary::Enter),
 }
 
 fn main() -> std::process::ExitCode {
@@ -50,20 +57,50 @@ fn main() -> std::process::ExitCode {
 
 fn run() -> Result<bool, Box<dyn std::error::Error>> {
     let given: Cli = link_spec::entry::plain();
+    #[cfg(target_os = "linux")]
+    if let Check::Enter(enter) = &given.check {
+        match link_test_timing::ordinary::enter(enter)? {}
+    }
     let root = workspace()?;
+    #[cfg(target_os = "linux")]
+    if let Some(passed) = as_ordinary(&root)? {
+        return Ok(passed);
+    }
     let checks = Checks::parse(&std::fs::read_to_string(root.join(".cargo/checks.toml"))?)?;
     let (name, steps, packages) = match given.check {
         Check::Full => ("full", &checks.full, Vec::new()),
         Check::Session { packages } => ("session", &checks.session, packages),
+        Check::Green if checks.green.is_empty() => {
+            return Err(format!(
+                "{} declares no green steps in .cargo/checks.toml: run it in the workspace that does",
+                root.display()
+            )
+            .into());
+        }
+        Check::Green => ("green", &checks.green, Vec::new()),
         Check::Copies {
             package,
             test,
             copies,
         } => return copies_of(&root, &package, &test, copies.unwrap_or(checks.copies)),
+        #[cfg(target_os = "linux")]
+        Check::Enter(_) => return Err("enter runs before a check's workspace is read".into()),
     };
+    let green = name == "green";
+    // A green check is of a commit, so nothing uncommitted may stand in it.
+    let commit = if green { Some(committed(&root)?) } else { None };
     println!("{name} check of {}", root.display());
+    if let Some(commit) = &commit {
+        println!("commit {commit}");
+    }
     let started = Instant::now();
-    let done = checks::run(&root, steps, &packages);
+    let before = link_test_timing::left::status(&root);
+    let mut done = if green {
+        checks::staged(steps, |stage| checks::run(&root, stage, &packages))
+    } else {
+        checks::run(&root, steps, &packages)
+    };
+    done.push(left(&root, before));
     let elapsed = started.elapsed().as_secs_f64();
     let failed = done
         .iter()
@@ -101,21 +138,110 @@ fn run() -> Result<bool, Box<dyn std::error::Error>> {
             Verdict::Failed(code) => *code,
             _ => 0,
         };
-        timing(
-            &root,
-            &step.name,
-            status,
-            seconds,
-            phases,
-            checks.flakes.as_deref(),
-        )?;
+        // A release runs its flakes too, so a green check excuses none.
+        let flakes = checks.flakes.as_deref().filter(|_| !green);
+        timing(&root, step, status, seconds, phases, flakes)?;
     }
     println!(
         "\n{name} check: {} passed, {failed} failed, {skipped} skipped, in {:.0}s",
         done.len() - failed - skipped,
         elapsed
     );
-    Ok(failed == 0)
+    let Some(commit) = commit else {
+        return Ok(failed == 0);
+    };
+    let now = committed(&root)?;
+    if now != commit {
+        println!("NOT GREEN: the checkout moved to {now} during the run");
+        return Ok(false);
+    }
+    // The run's own last step, `git-status`, is no declared step.
+    let unrun = steps.len() + 1 - done.len();
+    if failed + skipped + unrun > 0 {
+        println!("NOT GREEN: {commit}, with {unrun} steps not started");
+        return Ok(false);
+    }
+    println!("GREEN: {commit}, but for what only the release can prove:");
+    for unproven in &checks.unproven {
+        println!("  {unproven}");
+    }
+    Ok(true)
+}
+
+/// The commit checked out at `root`, refused while a tracked file differs
+/// from it or an untracked one stands beside it.
+fn committed(root: &Path) -> Result<String, Box<dyn std::error::Error>> {
+    let git = |args: &[&str]| -> Result<String, Box<dyn std::error::Error>> {
+        let said = checks::program("git")
+            .args(args)
+            .current_dir(root)
+            .output()?;
+        if !said.status.success() {
+            return Err(String::from_utf8_lossy(&said.stderr).trim().into());
+        }
+        Ok(String::from_utf8(said.stdout)?.trim().to_string())
+    };
+    let changed = git(&["status", "--porcelain"])?;
+    if !changed.is_empty() {
+        return Err(
+            format!("a green check is of a commit, so commit these first:\n{changed}").into(),
+        );
+    }
+    git(&["rev-parse", "HEAD"])
+}
+
+/// Where this process is root, the whole command run again as an ordinary
+/// account, and whether it passed. A machine that can't goes on as root,
+/// saying what that hides.
+#[cfg(target_os = "linux")]
+fn as_ordinary(root: &Path) -> Result<Option<bool>, Box<dyn std::error::Error>> {
+    match link_test_timing::ordinary::Ordinary::here(root) {
+        Ok(None) => Ok(None),
+        Ok(Some(ordinary)) => {
+            println!("running as {}, since root hides failures", ordinary.name());
+            Ok(Some(ordinary.again()? == 0))
+        }
+        Err(why) => {
+            println!("running as root, which hides tests that fail for anyone else: {why}");
+            Ok(None)
+        }
+    }
+}
+
+/// The last step, `git-status`: whether the run left the checkout as it
+/// found it, but for what a `.gitignore` names. A file the run wrote that
+/// no `.gitignore` names, or a tracked file it changed, fails it, with the
+/// list; what the person had changed before the run never does.
+fn left(
+    root: &Path,
+    before: Result<link_test_timing::left::Status, String>,
+) -> (String, Verdict, f64) {
+    let name = "git-status".to_string();
+    let after = link_test_timing::left::status(root);
+    let verdict = match (before, after) {
+        (Ok(before), Ok(after)) => {
+            let left = link_test_timing::left::left(&before, &after);
+            if left.is_empty() {
+                Verdict::Passed
+            } else {
+                println!(
+                    "{name:<14} FAILED  the run left what git shows: list each in the nearest \
+                     .gitignore, or stop the run writing it"
+                );
+                for path in &left {
+                    println!("  | {path}");
+                }
+                return (name, Verdict::Failed(1), 0.0);
+            }
+        }
+        (Err(why), _) | (_, Err(why)) => Verdict::Skipped(why),
+    };
+    match &verdict {
+        Verdict::Passed => println!("{name:<14} ok"),
+        Verdict::Skipped(why) => println!("{name:<14} skipped           {why}"),
+        Verdict::Failed(_) => {}
+    }
+    (name, verdict, 0.0)
 }
 
 /// Runs `test` as `copies` copies at once and says how many failed.
@@ -147,16 +273,21 @@ fn copies_of(
 /// whose each failure is.
 fn timing(
     root: &Path,
-    step: &str,
+    step: &checks::Step,
     status: i32,
     seconds: f64,
     phases: PhaseMeasurements,
     flakes: Option<&Path>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let log = std::fs::read_to_string(root.join("target/check").join(format!("{step}.log")))?;
+    let log =
+        std::fs::read_to_string(root.join("target/check").join(format!("{}.log", step.name)))?;
+    let built = step
+        .dir
+        .as_ref()
+        .map_or(root.to_path_buf(), |dir| root.join(dir));
     let metadata = checks::program("cargo")
         .args(["metadata", "--no-deps", "--format-version", "1"])
-        .current_dir(root)
+        .current_dir(built)
         .output()?;
     let metadata: Metadata = serde_json::from_slice(&metadata.stdout)?;
     let revision = checks::program("git")

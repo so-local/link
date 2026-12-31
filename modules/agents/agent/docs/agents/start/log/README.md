@@ -1,6 +1,6 @@
 # Agent Log
 
-Your agent's log is what its harness and Local Link wrote while it ran. It says what
+**Your agent's log is what its harness and Local Link wrote while the agent ran.** It says what
 the agent answered on, which tool failed, and why the agent stopped. Read the log when the
 agent doesn't answer or answers slowly. [Check Your
 Agent](../show.md#check-whether-an-agent-runs) says first whether the agent runs.
@@ -18,7 +18,7 @@ written several times in a row shows once, with how many times.
 ```text
 14:05:11   Link Harness answering on 127.0.0.1:31062
 14:05:40 ! tool browser left out of this turn: it failed to start  ×3
-14:05:41 ! Tool agent__send failed: tool agent answered 502 Bad Gateway  chat link:3e75d6ac… · call toolu_01…
+14:05:41 ! Tool agent__send failed: no whole answer came. The chat holds its answer, 35 bytes.  chat link:3e75d6ac… · call toolu_01…
 ```
 
 `--follow` keeps printing lines as they're written. `--json` prints each
@@ -30,7 +30,7 @@ lnk agent log show --json
 
 <!-- json: link_format::log::Line -->
 ```json
-{"at":"2026-11-09T14:05:41.042Z","level":"warning","agent":"3e75d6ac33d355c208c3e1140708b8a9","chat":"link:3e75d6ac33d355c208c3e1140708b8a9","call":"toolu_01ABCDEFGH","text":"Tool agent__send failed: tool agent answered 502 Bad Gateway"}
+{"at":"2026-11-09T14:05:41.042Z","level":"warning","agent":"3e75d6ac33d355c208c3e1140708b8a9","chat":"link:3e75d6ac33d355c208c3e1140708b8a9","call":"toolu_01ABCDEFGH","text":"Tool agent__send failed: no whole answer came. The chat holds its answer, 35 bytes."}
 ```
 
 A harness other than Link Harness writes its own lines. In a terminal,

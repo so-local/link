@@ -1,5 +1,6 @@
 <!--
-Pull requests go into `main`. Describe what changes and why, and keep
+Pull requests go into `staging`. Reviewed candidates are promoted into
+`main`. Describe what changes and why, and keep
 docs changing with the code, in the same pull request.
 -->
 

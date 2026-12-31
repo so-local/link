@@ -11,6 +11,6 @@ kept as a folder, with a README beside its `archive.toml`.
 
 ## Docs
 
-- [Readymade Agents](docs/agents/readymade/README.md): Anyone can make an agent, and anyone can share one
+- [Readymade Agents](docs/agents/readymade/README.md): Readymade agents are starting points you build on by starting, changing, and sharing
 
 <!-- docs-tree:end -->

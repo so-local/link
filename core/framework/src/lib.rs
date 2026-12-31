@@ -4,9 +4,11 @@
 //! declared commands. This crate owns discovery, signed releases, installation,
 //! updates and removal. Shared libraries are independent dependencies.
 
+pub mod anew;
 pub mod answers;
 pub mod descriptor;
 pub mod help;
+pub mod matching;
 pub mod modules;
 mod named;
 pub mod owner;
@@ -131,9 +133,10 @@ impl Checkout {
     }
 }
 
-/// `lnk-<module>` next to this program, else on the PATH, when it's
-/// built from this program's sources ([`source::check`]): one that isn't
-/// is said aside, once, and isn't there. [`locate`] is the same, the
+/// `lnk-<module>` next to this program, else, for a build from source, on
+/// the PATH, when it's built from this program's sources
+/// ([`source::check`]): one that isn't is said aside, once, and isn't
+/// there. [`locate`] is the same, the
 /// mismatch its error.
 pub fn find_module(module: &str) -> Option<PathBuf> {
     locate(module).unwrap_or_else(|skew| {
@@ -142,8 +145,9 @@ pub fn find_module(module: &str) -> Option<PathBuf> {
     })
 }
 
-/// `lnk-<module>` next to this program, else on the PATH, refused when
-/// it was built from other sources than this program ([`source::Skew`]).
+/// `lnk-<module>` next to this program, else, for a build from source, on
+/// the PATH ([`first_found`]), refused when it was built from other
+/// sources than this program ([`source::Skew`]).
 pub fn locate(module: &str) -> Result<Option<PathBuf>, source::Skew> {
     match found(module) {
         Some(path) => source::check(module, &path).map(|()| Some(path)),
@@ -151,7 +155,7 @@ pub fn locate(module: &str) -> Result<Option<PathBuf>, source::Skew> {
     }
 }
 
-/// Whether `lnk-<module>` is next to this program or on the PATH. Its
+/// Whether `lnk-<module>` is where [`find_module`] looks. Its
 /// sources aren't asked, so nothing runs: listing every module starts
 /// none of them.
 pub fn module_present(module: &str) -> bool {
@@ -174,21 +178,38 @@ pub fn installed_module(module: &str) -> Option<PathBuf> {
     }
 }
 
-/// `lnk-<module>` next to this program, else on the PATH, as it is.
+/// `lnk-<module>` next to this program, else, for a build from source,
+/// on the PATH ([`first_found`]), as it is.
 fn found(module: &str) -> Option<PathBuf> {
-    let name = program_file(module);
-    beside(module)
+    first_found(
+        beside(module),
+        &program_file(module),
+        BUILD,
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )
+}
+
+/// `name` at `beside`, else, for a build from source, in an absolute
+/// folder on `path` (a PATH): the first that's a file. A release build
+/// runs only the modules installed beside its `lnk`, in `~/.lnk/exec/bin`,
+/// never another install's left on the PATH, such as an old `cargo
+/// install`'s in `~/.cargo/bin`: one missing there is installed.
+fn first_found(
+    beside: Option<PathBuf>,
+    name: &str,
+    build: Build,
+    path: &std::ffi::OsStr,
+) -> Option<PathBuf> {
+    let searched = matches!(build, Build::Source).then_some(path);
+    beside
         .into_iter()
-        .chain(on_path(
-            &name,
-            &std::env::var_os("PATH").unwrap_or_default(),
-        ))
+        .chain(searched.into_iter().flat_map(|path| on_path(name, path)))
         .find(|p| p.is_file())
 }
 
 /// Where `lnk-<module>` goes in this program's own folder, there or not.
 fn beside(module: &str) -> Option<PathBuf> {
-    std::env::current_exe()
+    link_secretive::process::program()
         .ok()
         .map(|exe| exe.canonicalize().unwrap_or(exe))
         .and_then(|exe| exe.parent().map(|dir| dir.join(program_file(module))))
@@ -219,30 +240,33 @@ pub fn lnk_with<'a>(
 }
 
 /// A command that runs module `module`'s program directly, as `lnk` would
-/// run it: `lnk-<module>` beside the `lnk` that [`lnk`] runs, else on the
-/// PATH, where `lnk` finds one too ([`find_module`]), told that `lnk`
+/// run it: `lnk-<module>` beside the `lnk` that [`lnk`] runs, else, for a
+/// build from source, on the PATH, as `lnk` finds one ([`find_module`]),
+/// told that `lnk`
 /// ([`LNK_EXE`]), so what it runs of `lnk` is the same core. How a module
 /// asks another a question ([`answers`]).
 pub fn module_program(module: &str) -> std::process::Command {
     let lnk = lnk_program();
     let path = std::env::var_os("PATH").unwrap_or_default();
-    let program = module_beside(&lnk, module, &path);
+    let program = module_beside(&lnk, module, BUILD, &path);
     let mut command = ours(program, []);
     command.env(LNK_EXE, lnk);
     command
 }
 
-/// `lnk-<module>` beside `lnk`, else in an absolute folder on `path` (a
-/// PATH), else where it would be beside `lnk`, so running it fails there.
-fn module_beside(lnk: &std::path::Path, module: &str, path: &std::ffi::OsStr) -> PathBuf {
+/// `lnk-<module>` beside `lnk`, else where [`first_found`] finds it, else
+/// where it would be beside `lnk`, so running it fails there.
+fn module_beside(
+    lnk: &std::path::Path,
+    module: &str,
+    build: Build,
+    path: &std::ffi::OsStr,
+) -> PathBuf {
     let name = program_file(module);
     let beside = lnk
         .parent()
         .map_or_else(|| PathBuf::from(&name), |dir| dir.join(&name));
-    std::iter::once(beside.clone())
-        .chain(on_path(&name, path))
-        .find(|path| path.is_file())
-        .unwrap_or(beside)
+    first_found(Some(beside.clone()), &name, build, path).unwrap_or(beside)
 }
 
 /// `name` in each absolute folder on `path` (a PATH), in order.
@@ -257,7 +281,7 @@ fn on_path(name: &str, path: &std::ffi::OsStr) -> impl Iterator<Item = PathBuf> 
 /// next to this binary, else one in an absolute folder on the PATH.
 fn lnk_program() -> PathBuf {
     let name = format!("lnk{}", std::env::consts::EXE_SUFFIX);
-    let sibling = std::env::current_exe()
+    let sibling = link_secretive::process::program()
         .ok()
         .and_then(|exe| exe.parent().map(|dir| dir.join(&name)))
         .filter(|path| path.is_file());
@@ -285,8 +309,23 @@ fn ours<'a>(
         |records| link_format::inner::folder(&records).into_os_string(),
     );
     command.env(link_format::INNER, inner);
+    // Link's own further command, not the one an agent's tool typed.
+    command.env_remove(CALLER_ID);
     command
 }
+
+/// [`lnk`], for what this command was asked to pass on: still an agent's
+/// tool's where one typed this.
+pub fn lnk_for_caller() -> std::process::Command {
+    let mut command = lnk();
+    if let Some(caller) = std::env::var_os(CALLER_ID) {
+        command.env(CALLER_ID, caller);
+    }
+    command
+}
+
+/// Set on what an agent's tool types, which may give no owner's yes.
+pub const CALLER_ID: &str = "LNK_SANDBOX_CALLER_ID";
 
 /// What a child program, here or over SSH, said to seal its secrets to on
 /// `stdout` ([`link_secretive::Recipient::announce`]), and what's left of
@@ -307,7 +346,9 @@ pub fn announced(
         let got = link_secretive::SealTo::read_announced(&mut reader, |line| {
             format::aside(format::Tail::last(line, 1));
         });
-        let _ = tx.send(got.map(|to| (to, reader)));
+        if tx.send(got.map(|to| (to, reader))).is_err() {
+            link_format::daemon::debug!("what to seal to was said after its wait ended");
+        }
     });
     match rx.recv_timeout(std::time::Duration::from_secs(120)) {
         Ok(got) => anyhow::Context::context(got, "it didn't say what to seal its secrets to"),
@@ -329,9 +370,9 @@ mod tests {
         assert!(link_files::path_dirs(std::ffi::OsStr::new("::")).is_empty());
     }
 
-    /// A module asks another beside its `lnk`, else on the PATH, as `lnk`
-    /// finds modules: a build whose modules are in two folders on the
-    /// PATH runs them all.
+    /// A module asks another beside its `lnk`, else, built from source, on
+    /// the PATH, as `lnk` finds modules: a checkout's build whose modules
+    /// are in two folders on the PATH runs them all.
     #[test]
     fn a_module_is_beside_lnk_else_on_the_path() {
         let root = link_test_kit::TempDir::new("module-beside");
@@ -347,11 +388,58 @@ mod tests {
         };
         let path = std::env::join_paths([&other, &core]).unwrap();
         let here = file(&other, "here");
-        assert_eq!(module_beside(&lnk, "here", &path), here);
+        assert_eq!(module_beside(&lnk, "here", Build::Source, &path), here);
         let near = file(&core, "here");
-        assert_eq!(module_beside(&lnk, "here", &path), near, "beside lnk first");
+        assert_eq!(
+            module_beside(&lnk, "here", Build::Source, &path),
+            near,
+            "beside lnk first"
+        );
         let none = core.join(program_file("none"));
-        assert_eq!(module_beside(&lnk, "none", &path), none);
+        assert_eq!(module_beside(&lnk, "none", Build::Source, &path), none);
+    }
+
+    /// A release build runs only the modules installed beside its `lnk`:
+    /// one elsewhere on the PATH, such as an old `cargo install`'s in
+    /// `~/.cargo/bin`, is never found, so `lnk` installs its own. A build
+    /// from source still finds a checkout's on the PATH.
+    #[test]
+    fn a_release_build_never_runs_a_module_from_the_path() {
+        let root = link_test_kit::TempDir::new("module-release");
+        let (core, other) = (root.path().join("core"), root.path().join("other"));
+        for dir in [&core, &other] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let lnk = core.join(format!("lnk{}", std::env::consts::EXE_SUFFIX));
+        let name = program_file("mcp");
+        let stray = other.join(&name);
+        std::fs::write(&stray, "").unwrap();
+        let path = std::env::join_paths([&other, &core]).unwrap();
+        let installed = core.join(&name);
+        for build in [Build::Dev, Build::Staging, Build::Prod] {
+            assert_eq!(
+                first_found(Some(installed.clone()), &name, build, &path),
+                None,
+                "{build:?} found a module only on the PATH"
+            );
+            assert_eq!(
+                module_beside(&lnk, "mcp", build, &path),
+                installed,
+                "{build:?} runs a module from the PATH"
+            );
+        }
+        assert_eq!(
+            first_found(Some(installed.clone()), &name, Build::Source, &path),
+            Some(stray)
+        );
+        std::fs::write(&installed, "").unwrap();
+        for build in [Build::Source, Build::Dev, Build::Staging, Build::Prod] {
+            assert_eq!(
+                first_found(Some(installed.clone()), &name, build, &path),
+                Some(installed.clone()),
+                "{build:?} skips the module beside lnk"
+            );
+        }
     }
 
     /// A source build knows its checkout, the workspace holding this crate;

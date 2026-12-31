@@ -51,6 +51,19 @@ impl FileRecord {
     }
 }
 
+/// The most bytes a removed file's mark is.
+fn removed_max() -> anyhow::Result<u64> {
+    use link_files::schema::Specification;
+    let mut format = FileRecord::format().clone();
+    format.current = u32::MAX;
+    Ok(format
+        .print_json(&FileRecord {
+            revision: u64::MAX,
+            data: None,
+        })?
+        .len() as u64)
+}
+
 /// Most bytes in a canonical stored file record with this payload cap.
 /// Object backends use the same bound as the typed reader: base64 plus
 /// the serializer's largest metadata envelope, including a tombstone.
@@ -95,6 +108,30 @@ impl<S: Store> Objects<S> {
             return Ok(None);
         };
         Ok(record.payload(path)?.map(|bytes| (bytes, record.revision)))
+    }
+
+    /// The files under `prefix`, in order, a removed one's mark left out.
+    /// A mark holds no more than [`removed_max`], so only what's as small
+    /// is read to tell, all at once.
+    pub(super) fn files_in(&self, prefix: &str) -> anyhow::Result<Vec<String>> {
+        let most = removed_max()?;
+        let (mut files, mut small) = (Vec::new(), Vec::new());
+        for object in self.store.list(prefix)? {
+            super::super::check_file_path(&object.path, false)?;
+            match object.size <= most {
+                true => small.push(object.path),
+                false => files.push(object.path),
+            }
+        }
+        if !small.is_empty() {
+            for (path, (bytes, _)) in self.store.get_many(prefix, &small)? {
+                if FileRecord::read(&path, &bytes)?.data.is_some() {
+                    files.push(path);
+                }
+            }
+        }
+        files.sort();
+        Ok(files)
     }
 
     pub(super) fn write(&self, path: &str, data: &[u8], expected: u64) -> anyhow::Result<Reply> {

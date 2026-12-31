@@ -1,0 +1,12 @@
+# The files dropping an error's causes when `chain-dropped` came in
+# (No Error Is Thrown Away, docs-rules.md), with their sites then: each
+# `Display` of an `anyhow::Error` or `Within` (`err.to_string()`, `{err}`)
+# and each refusal's name said with no message near it, outside tests
+# and comments. A file here may shrink, never grow, and no file joins
+# it: lower its number as it drops, and take it out at none. Each
+# entry says why its sites are deliberate.
+
+[files]
+# The headline of an error a command wrote no report for, and the
+# headline over its first cause: the whole chain is kept beside it.
+"packages/format/src/report.rs" = 2

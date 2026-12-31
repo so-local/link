@@ -90,3 +90,12 @@ default-features = false
 
 [dependencies.zstd]
 workspace = true
+
+# The question shapes `types.toml` declares (`lnk.account`), checked as
+# they are read.
+[dependencies.link-actions]
+workspace = true
+
+[build-dependencies]
+link-actions-build.workspace = true
+anyhow.workspace = true

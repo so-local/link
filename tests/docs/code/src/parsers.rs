@@ -38,6 +38,7 @@ pub fn declared() -> Vec<(&'static str, clap::Command)> {
         ("memory-tool", link_memory_tool::cli::command()),
         ("mini-harness", link_mini_harness::cli::command()),
         ("model", link_model::cli::command()),
+        ("notepad-tool", link_notepad_tool::cli::command()),
         ("openclaw", link_openclaw::cli::command()),
         ("run-tool", link_run_tool::cli::command()),
         ("sandbox", link_sandbox::cli::command()),

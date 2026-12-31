@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Command, Next};
+use crate::{Block, Command, Done, Next, Out, Report};
 
 /// The Nexts one command declares, each as `cmd!` writes it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,6 +81,18 @@ fn fits(template: &Command, given: &Command) -> bool {
     same && (!more || placeholder)
 }
 
+/// Whether `given` is `typed` with one flag after it for the person to
+/// fill in: `lnk agent stop --agent <name>`, for `lnk agent stop`. A flag
+/// that says yes (`--yes`) is a choice, which a refusal declares.
+fn completes(given: &Command, typed: &Command) -> bool {
+    let (given, typed) = (given.words(), typed.words());
+    given.starts_with(typed)
+        && matches!(
+            &given[typed.len()..],
+            [crate::Word::Fixed(flag), crate::Word::Placeholder(_)] if flag.starts_with("--")
+        )
+}
+
 /// In a debug build, a panic for a Next `typed` gives that its command
 /// doesn't declare, when it declares any: Next's graph must hold every
 /// Next a person can be given.
@@ -100,6 +112,11 @@ pub(crate) fn check(next: &Next, failed: bool, typed: &Command) {
     };
     for suggestion in &next.0 {
         let given = &suggestion.command;
+        // A refusal's own command with the flag it lacked is no other
+        // command, so nothing declares it.
+        if failed && completes(given, typed) {
+            continue;
+        }
         if given.is_lnk() && !declares(templates, given, typed) {
             panic!(
                 "{} gives {} {}, not declared in its module's actions.toml {}",
@@ -109,6 +126,43 @@ pub(crate) fn check(next: &Next, failed: bool, typed: &Command) {
                 if failed { "fail" } else { "next" },
             );
         }
+    }
+}
+
+/// What makes each Next a command gives the one a person is shown.
+pub(crate) type As = Box<dyn Fn(&Command) -> Command + Send>;
+
+impl Out {
+    /// Each Next from here on is what `shown` makes of it, a warning's as
+    /// much as the end's: one naming whom the command acts on, or run
+    /// where that is. The last call stands.
+    pub fn nexts_as(&mut self, shown: impl Fn(&Command) -> Command + Send + 'static) {
+        self.nexts_as = Some(Box::new(shown));
+    }
+
+    fn shown_as(&self, next: &mut Next) {
+        if let Some(shown) = &self.nexts_as {
+            for suggestion in &mut next.0 {
+                suggestion.command = shown(&suggestion.command);
+            }
+        }
+    }
+
+    pub(crate) fn with_nexts_as(&self, mut block: Block) -> Block {
+        match &mut block {
+            Block::Report(report) => self.shown_as(&mut report.next),
+            Block::Next(next) => self.shown_as(next),
+            _ => {}
+        }
+        block
+    }
+
+    pub(crate) fn ended_as(&self, mut result: Result<Done, Report>) -> Result<Done, Report> {
+        match &mut result {
+            Ok(done) => self.shown_as(&mut done.next),
+            Err(report) => self.shown_as(&mut report.next),
+        }
+        result
     }
 }
 
@@ -134,6 +188,16 @@ mod tests {
         assert!(declares(&declared, &typed, &typed));
         assert!(!declares(&declared, &cmd!("lnk agent show"), &typed));
         assert!(!declares(&declared[..1], &typed, &typed));
+    }
+
+    #[test]
+    fn a_refused_command_with_its_missing_flag_is_the_same_command() {
+        let typed = Command::typed(["lnk", "agent", "stop"].map(str::to_owned));
+        assert!(completes(&typed.clone().and("--agent <name>"), &typed));
+        assert!(!completes(&typed, &typed));
+        assert!(!completes(&typed.clone().and("--yes"), &typed));
+        assert!(!completes(&cmd!("lnk agent stop work"), &typed));
+        assert!(!completes(&cmd!("lnk agent start --agent <name>"), &typed));
     }
 
     #[test]
@@ -175,5 +239,22 @@ mod tests {
             !declares(&declared, &typed, &typed),
             "an exact retry still needs retry"
         );
+    }
+
+    /// A warning's Next is shown as the end's is, and what's declared is
+    /// what the command gave.
+    #[test]
+    fn each_next_is_shown_as_asked() {
+        for json in [false, true] {
+            let (mut out, said) = Out::capture(json, &["agent", "start"]);
+            out.nexts_as(|next| next.clone().and("--agent beta"));
+            let warned = Report::warning(crate::sentence!("Left out."));
+            out.block(warned.next(cmd!("lnk agent connect"), "connect it"));
+            out.finish(Ok(Done::shown().next(cmd!("lnk agent chat"), "talk")));
+            let said = format!("{}{}", said.stdout(), said.stderr()).replace("\",\"", " ");
+            for next in ["agent connect --agent beta", "agent chat --agent beta"] {
+                assert!(said.contains(next), "{said}");
+            }
+        }
     }
 }

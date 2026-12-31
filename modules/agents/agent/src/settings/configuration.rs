@@ -150,6 +150,15 @@ pub fn with_behavior(text: &str, behavior: &str) -> anyhow::Result<String> {
     stamped(&doc.to_string())
 }
 
+/// Agent settings `text` with `files` as the folder its specification
+/// works in (`[behavior.run] files`), which it names already; the rest of
+/// it, comments too, as it was.
+pub fn with_workspace(text: &str, files: &Path) -> anyhow::Result<String> {
+    let mut doc: DocumentMut = text.parse()?;
+    doc["behavior"]["run"]["files"] = toml_edit::value(files.display().to_string());
+    stamped(&doc.to_string())
+}
+
 /// Save current setup while retaining owner-written behavior and comments.
 pub fn with_setup(text: &str, setup: &toml::Value) -> anyhow::Result<String> {
     let mut doc: DocumentMut = text.parse()?;

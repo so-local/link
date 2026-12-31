@@ -79,7 +79,7 @@ impl Reader {
             return Ok(None);
         };
         let body = String::from_utf8_lossy(&bytes);
-        let title = title(path, Kind::File, &body, refreshing::Titled::ByHeading);
+        let title = title(path, Kind::File, &body, titles::Titled::ByHeading);
         Ok(Some(slice(
             path,
             Kind::File,
@@ -259,10 +259,15 @@ impl Reader {
         after: Option<(i64, &str)>,
         limit: usize,
     ) -> Result<Listing> {
-        let (kind, under, since) = (filter.kind(), filter.under(), filter.since());
+        let (kind, under, since, until) = (
+            filter.kind(),
+            filter.under(),
+            filter.since(),
+            filter.until(),
+        );
         let total: i64 = self.db.query_row(
             &format!("SELECT count(*) FROM documents d WHERE {}", Filter::SQL),
-            named_params! {":kind": kind, ":under": under, ":since": since},
+            named_params! {":kind": kind, ":under": under, ":since": since, ":until": until},
             |row| row.get(0),
         )?;
         let mut statement = self.db.prepare(&format!(
@@ -276,7 +281,7 @@ impl Reader {
         let (after, path) = after.unzip();
         let mut documents: Vec<Entry> = statement
             .query_map(
-                named_params! {":kind": kind, ":under": under, ":since": since,
+                named_params! {":kind": kind, ":under": under, ":since": since, ":until": until,
                 ":after": after, ":path": path, ":limit": limit.saturating_add(1) as i64},
                 |row| {
                     let added: i64 = row.get(5)?;
@@ -439,10 +444,10 @@ fn prefix_bytes(source: &[u8], characters: usize) -> usize {
 #[cfg(test)]
 mod receipts;
 
-/// A time as `since` takes it, in seconds since 1970: a number of them
+/// A time as `since` and `until` take it, in seconds since 1970: a number of them
 /// (as `list` gives `modified`), a date (`2026-09-01`, the start of that
 /// day) or a date and time (`2026-09-01T14:30:00Z`), in UTC.
-pub fn parse_since(since: &str) -> Result<i64> {
+pub fn parse_time(since: &str) -> Result<i64> {
     let since = since.trim();
     if let Ok(seconds) = since.parse::<i64>() {
         return Ok(seconds);
@@ -496,13 +501,13 @@ mod tests {
 
     #[test]
     fn since_takes_seconds_a_date_or_a_date_and_time() {
-        assert_eq!(parse_since("1790690587").unwrap(), 1_790_690_587);
-        assert_eq!(parse_since("1970-01-01").unwrap(), 0);
-        assert_eq!(parse_since("2000-02-29").unwrap(), 951_782_400);
-        assert_eq!(parse_since("2026-09-29T14:03:07Z").unwrap(), 1_790_690_587);
-        assert_eq!(parse_since("2026-09-29 14:03").unwrap(), 1_790_690_580);
+        assert_eq!(parse_time("1790690587").unwrap(), 1_790_690_587);
+        assert_eq!(parse_time("1970-01-01").unwrap(), 0);
+        assert_eq!(parse_time("2000-02-29").unwrap(), 951_782_400);
+        assert_eq!(parse_time("2026-09-29T14:03:07Z").unwrap(), 1_790_690_587);
+        assert_eq!(parse_time("2026-09-29 14:03").unwrap(), 1_790_690_580);
         for bad in ["yesterday", "2026-13-01", "2026-09", "2026-09-01T25:00", ""] {
-            assert!(parse_since(bad).is_err(), "{bad}");
+            assert!(parse_time(bad).is_err(), "{bad}");
         }
     }
 }

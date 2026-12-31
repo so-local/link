@@ -197,7 +197,8 @@ reach the internet for the program, so a program limited to its model
 would get around its hosts through them. They are removed by
 allow-list unless the specification allows them (`server_tools`): tools the
 program runs itself, a function or Anthropic's bash, text editor,
-computer and memory, stay, and any other type goes. A URL the provider
+computer and memory, stay, and any other type goes, as does a
+request's field no list names. A URL the provider
 would fetch, such as an image or a document, is refused rather than
 removed, so the program learns why.
 
@@ -257,7 +258,7 @@ the placeholder the sandbox was given, but a tool or a local model has
 no key to tag, so their URLs carry a secret of the agent's instead:
 `/_link/url/<secret>/mcp/<name>`, `/_link/url/<secret>/here/<port>`. The
 harness module keeps it in the agent's settings, so the harness's
-configuration and its proxy agree across starts; [`lnk sandbox run`](../../../../../../docs/tooling/sandbox/guide.md#sandbox-guide)
+configuration and its proxy agree across starts; [`lnk sandbox run`](../../../../../../docs/tooling/sandbox/README.md#sandbox)
 makes one per run.
 
 ### In the path
@@ -307,7 +308,7 @@ call and every second while one is open. There is no process to reach,
 no signal to send, and nothing a sandbox can undo. `stop` then stops
 the agents, since a sandbox with `[network] mode = "host"` has no
 proxy to close: each
-agent's start registers [`lnk agent stop`](../../../../../../../../agents/agent/docs/agents/harnesses/use/README.md#one-running-in-a-terminal) for it (`lnk sandbox on-stop`),
+agent's start registers [`lnk agent stop`](../../../../../../../../agents/agent/docs/agents/harnesses/use/how-it-works.md#one-running-in-a-terminal) for it (`lnk sandbox on-stop`),
 and `stop` runs what's registered. The sandbox names no harness, and
 anything else running sandboxed in the background can register the
 same way.
@@ -324,7 +325,7 @@ the pause outside, so nothing in the sandbox can undo it.
 
 ### How does a wire say it's paused on a box?
 
-[`lnk agent show`](../../../../../../../../agents/agent/docs/agents/models/agent/README.md#set-its-model-and-how-hard-it-thinks) asks [`lnk sandbox list --paused --json`](../../../../../../docs/tooling/sandbox/guide.md#stop-a-sandbox), and shows its
+[`lnk agent show`](../../../../../../../../agents/agent/docs/agents/models/agent/README.md#set-its-model-and-how-hard-it-thinks) asks [`lnk sandbox list --paused --json`](../../../../../../docs/tooling/sandbox/README.md#stop-a-sandbox), and shows its
 harness's wire closed and why, as `wire` in `--json` too. On a box
 there's no desktop to show a notification, and `status` is where you
 look at your agent first. The pause itself is a file only Link writes, so reading it is all

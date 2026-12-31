@@ -31,6 +31,18 @@ fetch-max-bytes = 1048576
 # never ends.
 page-max-bytes = 5242880
 
+# The most markdown it makes of a page, in bytes, counted as it's written:
+# quotes and tables can grow far past the page they're in.
+markdown-max-bytes = 5242880
+# The most a page's tree may hold as it's parsed, its elements, their
+# attributes and its texts counted together: a browser's rules copy
+# unclosed elements, so a small page can ask for any number.
+tree-max = 1048576
+# The most attributes one element holds before a tag repeated after it,
+# such as a second `<body>`, adds no more: each is looked for among all
+# those before it.
+attributes-max = 1024
+
 # The most redirects it follows for one page, as browsers do.
 redirects = 10
 
@@ -43,6 +55,10 @@ connect-seconds = 10
 # How long looking a name up here may take when the page is fetched
 # through its owner's proxy, which resolves it itself, in seconds.
 lookup-seconds = 3
+
+# How much is read of a proxy's answer when it's asked why it refused a
+# page, in bytes: its status and its headers.
+proxy-head-bytes = 4096
 
 # How many results a search gives when not asked; the most is `search`'s
 # declared `count` maximum (`actions.toml`).
@@ -60,13 +76,23 @@ page-kept-seconds = 300
 calls = 16
 
 # How many pages are made markdown at once: a page's tree and its
-# markdown take up to about 18 times the page, 90 MB for one of 5 MB, so
-# the rest wait their turn.
+# markdown take many times the page, so the rest wait their turn.
 conversions = 2
 
 # The deepest a page's elements may nest for its markdown: far past any
 # page of content, well within the stack. A deeper page is read as text.
 depth-max = 512
+
+# The most it repeats of what a server said in an error, in bytes.
+said-max-bytes = 500
+# The types and encodings an error names in the tool's own words. Any
+# other is the server's to say, so it's fenced as a page's words are.
+known-types = [
+    "application/gzip", "application/octet-stream", "application/pdf",
+    "application/zip", "audio/mpeg", "image/gif", "image/jpeg", "image/png",
+    "image/webp", "video/mp4",
+]
+known-encodings = ["br", "compress", "zstd"]
 
 # The most hosts a pages client keeps pinned to the addresses they were
 # checked at: past it, the next fetch makes a new client, with none.
@@ -76,6 +102,10 @@ pinned-max = 1024
 # 403: a 422 whose error carries one of these codes.
 brave-key-refused-status = 422
 brave-key-refused-codes = ["SUBSCRIPTION_TOKEN_INVALID"]
+
+# The statuses whose answer may say why a search was refused: out of
+# credit, too many, and out of service.
+reason-statuses = [402, 429, 503]
 
 # The search APIs' addresses, by the name `LNK_WEB_SEARCH` takes.
 [addresses]

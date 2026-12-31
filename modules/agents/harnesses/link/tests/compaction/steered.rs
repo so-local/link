@@ -1,40 +1,20 @@
-//! A summary after an answer, with a message steered in while the model
-//! writes it: the agent's work coordinated by an interactions store, as
-//! an agent's is, where a steer moves the work's control revision.
+//! A summary after an answer, with a message sent while the model writes
+//! it.
 
 use super::*;
-use link_harness::turn::Asked;
+use link_harness::turn::{Asked, Telling};
 
-/// [`world_paused`], its work coordinated by an interactions store of
-/// its own.
-async fn world_coordinated(name: &str, hold: common::Hold) -> World {
-    let World {
-        root,
-        agent,
-        harness,
-        asked,
-    } = world_paused(name, "", vec![], 600, hold).await;
-    let interactions = link_interactions::Store::at(root.join("interactions"));
-    let harness = harness.with_interactions(link_interactions::Host::shared(interactions));
-    World {
-        root,
-        agent,
-        harness,
-        asked,
-    }
-}
-
-/// A message steered in while the turn summarizes after its answer: the
-/// summary the model answered is kept, asked once, and the steered
-/// message is answered next, by the same turn.
+/// A message sent while the turn summarizes after its answer: the summary
+/// the model answered is kept, asked once, and the message is answered
+/// next.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_summary_answered_while_a_message_is_steered_in_is_kept() {
-    let (let_go, hold) = common::LetGo::new();
-    let world = world_coordinated("steered", hold).await;
+    let world = world_paused("steered", "", vec![], 600, common::Hold::Until).await;
+    let let_go = &world.asked.stand_in;
     let thread = Thread::new("telegram:42").unwrap();
     let folder = world.folder("telegram-42");
     let say = |n: usize| event::Event::user(&format!("Message {n}: {}", "word ".repeat(80)));
-    let_go.all();
+    let_go.let_go();
     // Message 5 is the first whose turn compacts.
     for n in 1..=4 {
         let (pieces, _heard) = tokio::sync::mpsc::channel(64);
@@ -47,14 +27,11 @@ async fn a_summary_answered_while_a_message_is_steered_in_is_kept() {
     assert!(summaries(&folder).is_empty());
     // Its answer let go, its summary held.
     let before = world.asked().len();
-    let_go.up_to(before + 1);
+    let_go.let_go_only(before + 1);
     let (pieces, _heard) = tokio::sync::mpsc::channel(64);
     let turn = world
         .harness
         .ask(&world.agent, &thread, say(5), pieces, None);
-    // The outbox keeps receipts for a subscriber, as the owner's bridge is.
-    let interactions = link_interactions::Store::at(world.root.join("interactions"));
-    interactions.subscribe("owner-delivery:main").unwrap();
     let steer = async {
         link_test_kit::wait::eventually_async(
             "message 5's summary asked",
@@ -68,25 +45,21 @@ async fn a_summary_answered_while_a_message_is_steered_in_is_kept() {
             .ask(&world.agent, &thread, say(6), pieces, None);
         let admitted = async {
             link_test_kit::wait::eventually_async(
-                "message 6 admitted to the running work",
+                "message 6 kept",
                 std::time::Duration::from_secs(10),
                 || {
-                    interactions.events(0).unwrap().iter().any(|e| {
-                        e.receipt.as_ref().is_some_and(|r| {
-                            r.stage == link_interactions::control::ReceiptStage::Accepted
-                        })
-                    })
+                    let events = world.harness.events(&world.agent, &thread).unwrap();
+                    events.iter().any(|e| e.text.starts_with("Message 6:"))
                 },
             )
             .await;
-            let_go.all();
+            let_go.let_go();
         };
         let (steered, ()) = tokio::join!(steered, admitted);
         steered.unwrap()
     };
     let (answered, steered) = tokio::join!(turn, steer);
-    // Steered in: the running turn takes it, and its sender waits for the
-    // answer that read it.
+    // It waits for a turn of its own, which answers it.
     let Asked::Answered(steered) = steered else {
         panic!("message 6 wasn't answered: {steered:?}");
     };
@@ -118,13 +91,20 @@ async fn a_summary_answered_while_a_message_is_steered_in_is_kept() {
 /// the answer it told, and that later answer is kept for the chat.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_steered_into_a_told_turns_last_round_is_answered() {
-    let (let_go, hold) = common::LetGo::new();
-    let world = world_paused("told", "[turns]\nrounds = 1\n", vec![], 600, hold).await;
+    let world = world_paused(
+        "told",
+        "[turns]\nrounds = 1\n",
+        vec![],
+        600,
+        common::Hold::Until,
+    )
+    .await;
+    let let_go = &world.asked.stand_in;
     let world = &world;
     let thread = Thread::new("telegram:42").unwrap();
     let say = |n: usize| event::Event::user(&format!("Message {n}: {}", "word ".repeat(80)));
     let short = |n: usize| event::Event::user(&format!("Message {n}: and this."));
-    let_go.all();
+    let_go.let_go();
     // Message 5 is the first whose turn compacts.
     for n in 1..=4 {
         let (pieces, _heard) = tokio::sync::mpsc::channel(64);
@@ -135,7 +115,7 @@ async fn a_message_steered_into_a_told_turns_last_round_is_answered() {
             .unwrap();
     }
     let before = world.asked().len();
-    let_go.up_to(before);
+    let_go.let_go_only(before);
     let asked_times = |n: usize| {
         link_test_kit::wait::eventually_async(
             "the model asked",
@@ -154,7 +134,7 @@ async fn a_message_steered_into_a_told_turns_last_round_is_answered() {
         say(5),
         pieces,
         None,
-        Some(told),
+        Some(Telling::new(told, Default::default())),
         None,
     );
     let steer = async {
@@ -168,9 +148,9 @@ async fn a_message_steered_into_a_told_turns_last_round_is_answered() {
                 .await
                 .unwrap();
             assert_eq!(steered, Asked::Steered, "message {n}");
-            let_go.up_to(held);
+            let_go.let_go_only(held);
         }
-        let_go.all();
+        let_go.let_go();
         answer.await.expect("message 5's turn tells its answer")
     };
     let (ended, told) = tokio::join!(turn, steer);
@@ -196,5 +176,68 @@ async fn a_message_steered_into_a_told_turns_last_round_is_answered() {
     // Kept for the chat: its caller went with the answer it told.
     let kept = std::fs::read(world.folder("telegram-42").join("turn.recovered")).unwrap();
     let kept: Value = serde_json::from_slice(&kept).unwrap();
-    assert_eq!(kept["seq"], ended.seq, "{kept}");
+    assert_eq!(kept["kept"], json!([{"seq": ended.seq}]), "{kept}");
+}
+
+/// A note that a turn saves as it summarizes answers no message, so one
+/// the owner writes meanwhile doesn't hold it back: what leaves the window
+/// is in the notes, and the message gets its own answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_while_it_saves_its_notes_loses_no_note() {
+    let (notepad, calls) = fake_notepad().await;
+    let env = vec![("LNK_TOOL_NOTEPAD".into(), notepad)];
+    let world = world_paused("saving", "", env, 600, common::Hold::Until).await;
+    let let_go = &world.asked.stand_in;
+    let thread = Thread::new("telegram:42").unwrap();
+    let_go.let_go();
+    // Message 5 is the first whose turn compacts.
+    world.say(&thread, 1, 4).await;
+    let before = world.asked().len();
+    // Its answer is let go, and its save is held.
+    let_go.let_go_only(before + 1);
+    let say = |n: usize| event::Event::user(&format!("Message {n}: {}", "word ".repeat(80)));
+    let (pieces, _heard) = tokio::sync::mpsc::channel(64);
+    let (told, answer) = tokio::sync::oneshot::channel();
+    let turn = world.harness.ask_told(
+        &world.agent,
+        &thread,
+        say(5),
+        pieces,
+        None,
+        Some(Telling::new(told, Default::default())),
+        None,
+    );
+    let next = async {
+        answer.await.expect("message 5's turn compacts");
+        let (pieces, _heard) = tokio::sync::mpsc::channel(64);
+        let asked = world
+            .harness
+            .ask(&world.agent, &thread, say(6), pieces, None);
+        let folder = world.folder("telegram-42");
+        let release = async {
+            let limit = link_test_kit::wait::scaled(std::time::Duration::from_secs(10));
+            link_test_kit::wait::eventually_async("message 6 kept", limit, || {
+                common::events(&folder).iter().any(|e| {
+                    e["text"]
+                        .as_str()
+                        .is_some_and(|t| t.starts_with("Message 6"))
+                })
+            })
+            .await;
+            assert_eq!(world.asked().len(), before + 2, "its save is asked for");
+            assert!(calls.lock().unwrap().is_empty(), "and isn't made yet");
+            let_go.let_go();
+        };
+        tokio::join!(asked, release).0
+    };
+    let (first, second) = tokio::join!(turn, next);
+    first.unwrap();
+    assert!(matches!(second.unwrap(), Asked::Answered(_)));
+    let saved = calls.lock().unwrap().clone();
+    assert_eq!(
+        saved.first().map(|call| &call["name"]),
+        Some(&json!("remember"))
+    );
+    let summaries = summaries(&world.folder("telegram-42"));
+    assert_eq!(summaries[0]["calls"][0]["name"], "notepad__remember");
 }

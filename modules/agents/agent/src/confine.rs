@@ -13,13 +13,14 @@ use link_agent::{
     sandbox_file, service,
     settings::{self, Settings},
 };
+use link_sandbox_contract::toolchains::without_given_tools;
 
 use crate::connecting::connection_module;
 use crate::shared;
 mod tools;
 pub(crate) use tools::{
-    LeftOut, defined_tools, forget_defined_tools, gather_left_out, hand_grants, left_out,
-    memory_env, reach_now, say_gone_once, team_tools, tools_for,
+    LeftOut, defined_tools, gather_left_out, hand_grants, left_out, memory_env, say_gone_once,
+    team_tools, tools_for,
 };
 
 mod bound;
@@ -111,15 +112,17 @@ pub(crate) fn proxy_secrets(
 /// module's bridge, and its secrets ([`proxy_secrets`]), on the secret
 /// module's; and who calls them, the agent, by its binding in this
 /// machine's keyring, which its start made, or a harness run's
-/// ([`bound::RunBinding`]).
+/// ([`bound::RunBinding`]). `vouches` as its actions' routes say it
+/// ([`crate::action_routes::routes`]).
 pub(crate) fn proxy_routes(
     settings: &Settings,
     harness: &str,
+    vouches: bool,
 ) -> anyhow::Result<(
     Vec<link_sandbox_route::Route>,
     Option<link_sandbox_binding::Binding>,
 )> {
-    let mut routes = crate::action_routes::routes(settings)?;
+    let mut routes = Vec::new();
     // Its hosted model's key, and each at an address of its own, every
     // one on the model route's bridge, inference alone.
     for key in settings
@@ -129,6 +132,11 @@ pub(crate) fn proxy_routes(
     {
         let bridge = link_model_contract::route::bridge()?;
         routes.push(link_model_contract::route::hosted(bridge, key)?);
+    }
+    // What runs the harness asks its models' bridge why a turn failed.
+    if !routes.is_empty() {
+        let bridge = link_model_contract::route::bridge()?;
+        routes.push(link_model_contract::route::refusal::route(bridge));
     }
     for (model, fallback) in [
         (settings.model.as_ref(), false),
@@ -145,6 +153,7 @@ pub(crate) fn proxy_routes(
             )?);
         }
     }
+    routes.extend(crate::action_routes::routes(settings, vouches)?);
     // By name: its bridge reads each from your secrets, granted to the
     // agent, at each call.
     let secrets: Vec<_> = proxy_secrets(settings, harness)?
@@ -166,13 +175,24 @@ pub(crate) fn proxy_routes(
 /// What the harness is told of each sealed secret granted to the agent:
 /// `$<NAME>`, its placeholder, and
 /// `$LNK_SEALED_<NAME>_URL`, its service's root on the proxy at `port`.
-/// Never the secret.
+/// Never the secret. And git's settings for each one's host.
 pub(crate) fn sealed_env(
     settings: &Settings,
     port: u16,
     env: &mut std::collections::BTreeMap<String, String>,
 ) -> anyhow::Result<()> {
-    for (name, secret) in settings.sealed_variables()? {
+    let sealed = settings.sealed_variables()?;
+    let git: Vec<_> = sealed
+        .iter()
+        .map(|(_, secret)| link_secret_contract::route::ForGit {
+            rule: &secret.named.rule,
+            url: link_secret_contract::route::url(port, &secret.named.name),
+            placeholder: &secret.named.placeholder,
+        })
+        .filter(link_secret_contract::route::ForGit::basic)
+        .collect();
+    env.extend(link_secret_contract::route::git_variables(&git));
+    for (name, secret) in sealed {
         env.insert(
             link_secret_contract::sealed_url_var(&name),
             link_secret_contract::route::url(port, &secret.named.name),
@@ -183,8 +203,8 @@ pub(crate) fn sealed_env(
 }
 
 /// Fails when the agent has sealed secrets granted and its harness runs
-/// without its own proxy here (no sandbox, or one shared with other
-/// agents), where none could be added for it alone.
+/// without its own proxy here (one shared with other agents), where none
+/// could be added for it alone.
 pub(crate) fn sealed_need_proxy(settings: &Settings, why: &str) -> anyhow::Result<()> {
     let sealed = settings.sealed_variables()?;
     if let Some((name, _)) = sealed.first() {
@@ -275,6 +295,15 @@ pub(crate) fn run_inside(
     }
     let profile = format!("{}-run", boxed.profile);
     let mut env = boxed.env();
+    // Known to run until it ends, whatever is started meanwhile.
+    let _inside = match boxed.sandbox {
+        true => {
+            let lock = link_agent::service::inside_lock(&settings.name)?;
+            lock.lock_shared()?;
+            Some(lock)
+        }
+        false => None,
+    };
     if !boxed.sandbox {
         aside(
             Report::warning(sentence!(
@@ -301,41 +330,41 @@ pub(crate) fn run_inside(
     let mut held = None;
     // Its proxy's routes, which may hold credentials, handed to it as it
     // starts, at once: never written to a file, as nothing starts it again.
-    let mut handed = link_sandbox_client::Handed::default();
+    let handed;
     // Who its proxy's calls are proved as, held until the command ends.
     let mut _bound = None;
-    let argv = match settings
-        .proxy_of(name)
-        .map(|upstream| link_sandbox_contract::net::owner_if_direct(&upstream))
-    {
-        None => {
-            sealed_need_proxy(settings, "it runs without its proxy here")?;
-            boxed.wrap(command, &profile, &[], &[], true, &[])?
-        }
-        // No sandbox: a proxy of its own beside it, on a free port of
-        // this machine's loopback, the agent's own holding its port.
-        Some(upstream) if !boxed.sandbox => {
+    let upstream = link_sandbox_contract::net::owner_if_direct(&settings.proxy_upstream());
+    let argv = match settings.behind_proxy(name) {
+        // Its proxy beside it, on a free port of this machine's loopback,
+        // the agent's own holding its port: with no sandbox, the command
+        // as it is; on the network as it is, in its sandbox, which
+        // reaches that port.
+        false => {
             let port = held.insert(link_sandbox_client::HeldPort::new()?).port()?;
             _bound = Some(bound::RunBinding::of(
                 &link_sandbox_binding::Keyring::here(),
                 settings,
             )?);
-            let (routes, caller) = proxy_routes(settings, name)?;
+            boxed.ports.insert(port);
+            let command = boxed.wrap(command, &profile, &[], &[], true, &[])?;
+            let (routes, caller) = proxy_routes(settings, name, false)?;
             let at = link_sandbox_client::ProxyAt {
                 upstream,
                 listen: Some(port),
                 routes,
                 caller,
                 secret: Some(settings.url_secret()?.into()),
+                local_models: settings.local_models()?,
                 ..Default::default()
             };
-            let (wrapped, unwalled) = unwalled_wrap(&boxed, settings, &profile, at, command, true)?;
+            let (wrapped, unwalled) =
+                unwalled_wrap(&boxed, settings, &profile, at, &command, true)?;
             handed = wrapped.handed;
             env.extend(wrapped.wrapped.env);
             behind_proxy_env(settings, Some(&unwalled.proxy), port, &mut env)?;
             wrapped.wrapped.argv
         }
-        Some(upstream) => {
+        true => {
             // On Linux in the sandbox's own network, where no other
             // program is.
             let port = if cfg!(target_os = "macos") {
@@ -347,7 +376,7 @@ pub(crate) fn run_inside(
                 &link_sandbox_binding::Keyring::here(),
                 settings,
             )?);
-            let (routes, caller) = proxy_routes(settings, name)?;
+            let (routes, caller) = proxy_routes(settings, name, false)?;
             let at = link_sandbox_client::ProxyAt {
                 upstream,
                 dir: settings.net_dir(&format!("{name}-run")),
@@ -355,6 +384,7 @@ pub(crate) fn run_inside(
                 routes,
                 caller,
                 secret: Some(settings.url_secret()?.into()),
+                local_models: settings.local_models()?,
                 ..Default::default()
             };
             let confinement = boxed.confinement(
@@ -368,7 +398,7 @@ pub(crate) fn run_inside(
             )?;
             let wrapped = link_sandbox_client::wrap_handing(&confinement, command)?;
             handed = wrapped.handed;
-            env.extend(wrapped.wrapped.env);
+            env.extend(without_given_tools(wrapped.wrapped.env, &env));
             behind_proxy_env(settings, proxy_in(&confinement), port, &mut env)?;
             wrapped.wrapped.argv
         }
@@ -458,11 +488,11 @@ pub(crate) fn ports_free(name: &str, ports: &[u16]) -> anyhow::Result<()> {
 }
 
 /// Whether agent `name` runs here now, as a service, in a terminal, or
-/// carried by this machine's one bridge (which holds an idle agent's
-/// port): then a port of its block taken is likely its own.
+/// carried by its own bridge or this machine's one for all (each holds an
+/// idle agent's port): then a port of its block taken is likely its own.
 pub(crate) fn runs_here(name: &str) -> bool {
-    service::status(name).running
-        || service::foreground_running(name)
+    service::running_anywhere(name)
+        || service::bridge_running(name)
         || bridges::record_of(&settings::key_of(name)).exists()
 }
 
@@ -480,7 +510,12 @@ pub(crate) fn isolated(
 ) -> anyhow::Result<(Vec<String>, link_sandbox_client::Confinement)> {
     // A hosted model's key and its connections' secrets, added outside
     // (`lnk agent secret wire`), each a route of its bind.
-    let (routes, caller) = proxy_routes(settings, &boxed.name)?;
+    let asking = asking(settings)?;
+    let vouches = asking.as_ref().is_some_and(|asking| asking.vouches);
+    let (mut routes, caller) = proxy_routes(settings, &boxed.name, vouches)?;
+    // Its way to the machine's interaction store, which no sandbox
+    // reaches: its work, bound there, is what its tools' sources check.
+    routes.push(crate::action_routes::work(settings)?);
     let at = link_sandbox_client::ProxyAt {
         // Alone, for its owner's one harness here ([`shared`]).
         hold,
@@ -499,9 +534,10 @@ pub(crate) fn isolated(
         caller,
         // What its tool and local model URLs carry.
         secret: Some(settings.url_secret()?.into()),
+        local_models: settings.local_models()?,
         // Its questions asked on its owner's chats too, as long as its
         // spec's `[connections] ask_wait`.
-        asking: asking(settings),
+        asking,
     };
     let mut spec = with_tools(boxed.spec(true), tools_for(settings, &boxed.name));
     let own = own_inside(launch, front, cfg!(target_os = "macos"));
@@ -528,17 +564,19 @@ pub(crate) fn isolated(
         link_sandbox_client::Way::Proxy(at),
     )?;
     let wrapped = link_sandbox_client::wrap(&confinement, &launch.argv)?;
-    env.extend(wrapped.env);
+    env.extend(without_given_tools(wrapped.env, env));
     behind_proxy_env(settings, proxy_in(&confinement), settings.proxy_port(), env)?;
     Ok((wrapped.argv, confinement))
 }
 
-/// With no sandbox (`sandbox = false`): `launch`'s program as it is,
-/// under its proxy on its port of this machine's loopback, which it's
-/// pointed at and reaches its tools, model and secrets on, and its
-/// environment beside it. Nothing holds it there: the proxy is advice
-/// it may ignore. Never through an exit, which only a sandbox keeps a
-/// harness to.
+/// Its proxy beside it, not behind it ([`Settings::behind_proxy`]):
+/// `launch`'s program under its proxy on its port of this machine's
+/// loopback, which it reaches its tools, memory, model and secrets on,
+/// and its environment beside it. With no sandbox (`sandbox = false`)
+/// as it is, pointed at the proxy, which is advice it may ignore; in its
+/// sandbox on the network as it is (`[network] mode = "host"`), which
+/// reaches that port, pointed at none. Never through an exit, which only
+/// a proxy behind it keeps a harness to.
 pub(crate) fn unwalled(
     boxed: &Boxed,
     settings: &Settings,
@@ -546,16 +584,26 @@ pub(crate) fn unwalled(
     upstream: &str,
     env: &mut std::collections::BTreeMap<String, String>,
 ) -> anyhow::Result<Vec<String>> {
-    let (routes, caller) = proxy_routes(settings, &boxed.name)?;
+    // Others reach its port: nothing says a call is its harness's.
+    let (routes, caller) = proxy_routes(settings, &boxed.name, false)?;
     let at = link_sandbox_client::ProxyAt {
         upstream: upstream.to_string(),
         listen: Some(settings.proxy_port()),
         routes,
         caller,
         secret: Some(settings.url_secret()?.into()),
+        local_models: settings.local_models()?,
         ..Default::default()
     };
-    let wrapped = unwalled_wrap(boxed, settings, &boxed.profile, at, &launch.argv, false)?;
+    let argv = boxed.wrap(
+        &launch.argv,
+        &boxed.profile,
+        &launch.write,
+        &launch.read,
+        true,
+        &[],
+    )?;
+    let wrapped = unwalled_wrap(boxed, settings, &boxed.profile, at, &argv, false)?;
     let wrapped = (wrapped.0.wrapped, wrapped.1);
     env.extend(wrapped.0.env);
     behind_proxy_env(settings, Some(&wrapped.1.proxy), settings.proxy_port(), env)?;
@@ -639,16 +687,17 @@ pub(crate) fn proxy_in(
 }
 
 /// How agent `settings` is stopped when idle and woken at its next
-/// message, if it can be: this machine's one bridge carries it (`plan`),
-/// its harness speaks none of its connections itself (`speaks`: it would
-/// stop hearing them), and its spec's `[run] idle_after` isn't `never`;
+/// message, if it can be: a bridge carries it, its own or this machine's
+/// one, and it stops at all (`carried`: its plan, and how long it's idle
+/// first), and its harness speaks none of its connections itself
+/// (`speaks`: it would stop hearing them);
 /// its job a service, or its start in a terminal (`foreground`); served
 /// by its owner's harness if it `shares`. On Linux behind its proxy
 /// (`proxied`), the bridge serves its port through the proxy's folder;
 /// else it hands the port over as it wakes.
 pub(crate) fn sleep_of(
     settings: &Settings,
-    plan: Option<&bridge::Plan>,
+    carried: Option<(&bridge::Plan, std::time::Duration)>,
     speaks: &[String],
     proxied: bool,
     boxed: &Boxed,
@@ -656,19 +705,13 @@ pub(crate) fn sleep_of(
     shares: bool,
 ) -> anyhow::Result<Option<link_agent::idle::Sleep>> {
     use link_agent::idle;
-    let Some(plan) = plan else {
+    let Some((plan, after)) = carried else {
         return Ok(None);
     };
-    if plan.endpoint.is_empty()
-        || !bridges::sharing()?
-        || settings.connections().iter().any(|c| speaks.contains(c))
-    {
+    if plan.endpoint.is_empty() || settings.connections().iter().any(|c| speaks.contains(c)) {
         return Ok(None);
     }
     let inside = cfg!(target_os = "linux") && boxed.sandbox && proxied;
-    let Some(after) = settings.spec()?.spec.run.unwrap_or_default().idle_after() else {
-        return Ok(None);
-    };
     let job = match (foreground, link_service::managed()) {
         (true, _) => idle::Job::Terminal(settings.wires().join("sleep.sock")),
         (false, true) => idle::Job::Service {
@@ -681,7 +724,7 @@ pub(crate) fn sleep_of(
     let shared = match shares {
         true => {
             let dir = settings::shared_harness_of(&settings.owner()?);
-            let program = std::env::current_exe().within("finding lnk-agent")?;
+            let program = link_secretive::process::program().within("finding lnk-agent")?;
             Some(idle::Shared {
                 argv: vec![
                     program.display().to_string(),
@@ -695,6 +738,8 @@ pub(crate) fn sleep_of(
         false => None,
     };
     Ok(Some(idle::Sleep {
+        agent: settings.name.clone(),
+        access: idle::access(&settings.name),
         port: link_harness_contract::harness::endpoint_port(&plan.endpoint)?,
         net: settings.net_dir(&boxed.name),
         after_ms: after.as_millis() as u64,
@@ -711,13 +756,13 @@ pub(crate) fn sleep_of(
 /// Makes sure the sandbox can run on this machine (`lnk sandbox check --ready`,
 /// which offers, in a terminal, what it needs): checked once a process,
 /// however many starts ask, so a team's start and each of its members'
-/// say it once.
-pub(crate) fn sandbox_can_run() -> Result<(), Report> {
+/// say it once. `without`: the command that runs what was asked with none.
+pub(crate) fn sandbox_can_run(without: link_format::Command) -> Result<(), Report> {
     use std::sync::atomic::Ordering;
     if SANDBOX_READY.load(Ordering::Relaxed) {
         return Ok(());
     }
-    link_sandbox_client::ready().map_err(|_| sandbox_cant_run())?;
+    link_sandbox_client::ready().map_err(|_| sandbox_cant_run(without))?;
     SANDBOX_READY.store(true, Ordering::Relaxed);
     Ok(())
 }
@@ -726,30 +771,58 @@ pub(crate) fn sandbox_can_run() -> Result<(), Report> {
 static SANDBOX_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// What failed, and running without it the way on.
-fn sandbox_cant_run() -> Report {
-    Report::error(sentence!("The sandbox can't run on this machine.")).next(
-        cmd!("lnk agent start --no-sandbox"),
-        "run without it, with a warning",
+fn sandbox_cant_run(without: link_format::Command) -> Report {
+    Report::error(sentence!("The sandbox can't run on this machine."))
+        .next(without, "run without it, with a warning")
+}
+
+/// Agent `name`'s start with no sandbox.
+pub(crate) fn start_without(name: &str) -> link_format::Command {
+    cmd!(
+        "lnk agent start --no-sandbox --agent {}",
+        Name::new("agent", name)
     )
 }
 
 /// Whom agent `settings`'s harness's questions are asked for, and how
 /// long each waits: its spec's `[connections] ask_wait`; None when its spec
 /// doesn't resolve, and then its sandbox asks you alone, on this machine.
-fn asking(settings: &Settings) -> Option<link_sandbox_client::routes::Asking> {
-    let spec = settings.spec().ok()?;
-    let wait = spec.spec.connections.as_ref()?.ask_wait?;
-    Some(link_sandbox_client::routes::Asking {
+fn asking(settings: &Settings) -> anyhow::Result<Option<link_sandbox_client::routes::Asking>> {
+    let wait = settings
+        .spec()
+        .ok()
+        .and_then(|spec| spec.spec.connections.as_ref()?.ask_wait)
+        .and_then(|wait| u64::try_from(wait.get().as_millis()).ok());
+    let Some(wait) = wait else {
+        return Ok(None);
+    };
+    Ok(Some(link_sandbox_client::routes::Asking {
         agent: settings.name.clone(),
-        wait_secs: u64::try_from(wait.get().as_millis()).ok()?.div_ceil(1000),
-    })
+        id: settings.key().to_string(),
+        wait_secs: wait.div_ceil(1000),
+        unbound: unbound(settings)?,
+        vouches: vouches(settings)?,
+    }))
+}
+
+/// Whether agent `settings`'s harness sends its tool calls with no work
+/// binding, as its adapter's contract says: then none is asked for.
+pub(crate) fn unbound(settings: &Settings) -> anyhow::Result<bool> {
+    Ok(!Adapter::find(settings.harness())?.contract()?.work)
+}
+
+/// Whether agent `settings`'s harness says truly whose turn each of its
+/// calls is from, as its adapter's contract says: of its own launch, behind
+/// its proxy, where nothing else makes one.
+fn vouches(settings: &Settings) -> anyhow::Result<bool> {
+    Ok(Adapter::find(settings.harness())?.contract()?.vouches)
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
     fn a_sandbox_that_cant_run_says_so_and_offers_going_without() {
-        let report = super::sandbox_cant_run();
+        let report = super::sandbox_cant_run(super::start_without("main"));
         assert_eq!(
             report.headline.to_string(),
             "The sandbox can't run on this machine."

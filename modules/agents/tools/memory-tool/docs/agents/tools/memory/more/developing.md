@@ -10,18 +10,15 @@ and why it works the way it does:
 
 It speaks Link's memory engine contract (`link_memory_tool_contract`),
 whose `install`, `launch show` and `serve-many` its `actions.toml` lists
-under `[implements]`, and any harness reaches it as a tool. It reads only its folder, writes only the
-agent's notes there when Link names them (`--notes`), and never follows
-a link out of it.
+under `[implements]`, and any harness reaches it as a tool. It reads only its folder, writes only its
+own index, and never follows a link out of it.
 
 ### What its command prints
 
 Its `launch show` prints a `serve` line of its own. Its embedding model and
 the most a search gives are the agent's specification's, from `LNK_MEMORY_SPEC`,
 else `qwen3-embedding` and 6000 tokens, and `none` searches by words
-only, with no model served. Where `LNK_MEMORY_NOTES` names the notes,
-the line serves them too, as large as the specification's `notes`, else 4096
-bytes, with `remember` among the allowed calls.
+only, with no model served.
 
 ## Build and test
 
@@ -37,7 +34,105 @@ cargo test -p link-memory-tool --test memory index::
 
 `tests/agent.rs` drives it through Link's own [`lnk agent memory start`](../../../../../../../agent/docs/agents/state/files.md#lnksafesandboxestoolsmemory-idjson-600),
 `tests/reads_conversations.rs` reads a conversation folder as Link
-Harness keeps one, and `tests/notes.rs` writes the notes.
+Harness keeps one.
+
+### Search Evaluation
+
+The quality test measures useful sources, document ordering, and shown
+evidence. Its ordinary baseline uses words without an embedding model.
+From the public workspace, run the tests and show their report.
+
+```sh
+cargo test --locked -p link-memory-tool --test memory quality:: -- --nocapture
+```
+
+### Evaluation Data
+
+`tests/quality/baseline.toml` holds sources, fixed dates, questions,
+filters, and graded judgments. A judgment names a source and its
+evidence quote. `types.toml` declares those shapes
+and the report. The original first result floor and copy assertions
+remain enforced. Additional queries report quality without assuming
+the present algorithm answers them well. A ranking change that improves
+the regression set raises `minimum_first` in the same change. A snippet
+improvement raises `minimum_evidence`, which counts regression queries
+showing their judged quote within the cutoff.
+
+### Engine Candidates
+
+The JSON report keeps each engine's rank, score, passage identity,
+indexed source version, and byte range. Word candidates are anchored
+before calling the meaning engine. Shared passages retain both
+contributions. An engine votes once per document. `selected` identifies
+the evidence actually shown. `words_recall` and `meaning_recall` measure
+retrieved sources, `union_recall` their union, and `result_recall` the
+result cutoff. Raw scores are comparable only inside their engine.
+
+### Ranking and Evidence
+
+`ndcg` measures graded relevance at the cutoff, using gain
+`2^grade - 1` discounted by `log2(rank + 1)`. `reciprocal_rank`
+measures how soon the first useful source appears across the returned
+ranking. Exact copies contribute relevance once. `evidence_recall`
+measures relevant sources whose snippets show their judged quote,
+ignoring highlighting, case, and whitespace.
+
+### Missing Answers and Engines
+
+A query with no relevant source has no relevance metrics. Its
+`unexpected_results` records how many results appeared within the
+cutoff. An unavailable or failed meaning engine has no meaning recall.
+Its state, model name when configured, and any error remain explicit.
+`stopped` and `beyond` identify incomplete ranking or bounded coverage.
+`stale_evidence` counts source entries discarded during validation.
+
+### Independent Comparisons
+
+Regression questions keep existing gates. Development questions select
+parameters. Previously exposed questions become development evidence.
+Fresh held out questions evaluate the frozen choice. The algorithm
+matrices retain identical engine candidates. Context expansion is measured
+separately from original candidate evidence. `candidate_evidence_recall`
+and `expanded_evidence_recall` distinguish those stages from shown evidence.
+`combine_ns` excludes source reads and inference. `src/algorithm.toml`
+declares the default.
+
+```toml
+# modules/agents/tools/memory-tool/src/algorithm.toml
+rank_offset = 60.0
+words_weight = 1.0
+meaning_weight = 1.0
+evidence = "words-first"
+
+[recency]
+words = 0.1
+meaning = 0.0
+
+[context]
+passages = 1
+bytes = 4096
+```
+
+### Observed Search
+
+`Reader::search_observed` retains the ordinary pipeline's engine
+candidates. Tool calls retain no diagnostic copy. Tests compare
+results, snippets, copies, and continuation positions.
+`elapsed_us` includes the observed search and its source reads.
+[Scale Run](scale-run.md#retrieval-method) records the
+corpus, hit limits, and inference path for the scale measurements.
+Diagnostic timing alone does not establish a production latency budget.
+
+### Recorded Models
+
+A recording replays pinned Qwen outputs offline: `recording.json`
+holds the provenance, inputs, and model calls, and `recording.f32` a
+row of little-endian floats an input, as many as the index keeps. A
+query is recorded as memory sends it, after its model's instruction.
+`LNK_TEST_MEMORY_EMBEDDINGS` selects another recording. The ignored
+capture reads the settings `LNK_TEST_MEMORY_CAPTURE` names, reuses
+`reuse_recording`'s vectors where only the query prefix differs, and
+keeps only the inputs its tests ask for.
 
 ### PDF and Word text
 
@@ -98,17 +193,28 @@ specification, and Link's specification's where neither says
 
 A session's message is at most 1 MiB: past it, that session ends. At
 most 256 sessions are served at once, and one more is refused, saying
-so. A compact conversation's frames are read to 64 MiB, so a file an
+so. An agent past 64 of them is refused once only 64 places are left, so
+others still get in. A compact conversation's frames are read to 64 MiB, so a file an
 agent wrote can't take the shared service's memory, and decoded only
 back to the frame holding the last event indexed.
 
 ### When It Ends
 
 The service ends 5 s after its last session ends, once no index it holds
-has indexing left or documents' text being extracted, so what it began
-is finished rather than begun again. A bound agent's index is written
-back first. Embedding left holds up no end: the next service embeds from
-the queue's front, where this one stopped.
+has indexing left, documents' text being extracted or passages being
+embedded, so what it began is finished rather than begun again. A bound
+agent's index is written back first. Embedding holds up its end only
+while the model answers and no newer service listens beside it, which
+embeds the rest from the queue's front.
+
+### Once Its Agents Are Stopped
+
+With `--until-input-ends`, as Link starts it, it ends within 10 s of its
+input closing too, so it never outlives the program that started it,
+killed or not. Link closes its input within about 10 s of the last agent
+it serves being stopped, and the rest waits in the queue for the next
+start. While another agent it serves runs, a stopped one's notes are still
+embedded.
 
 ### Opening each index
 
@@ -116,7 +222,8 @@ Each agent's index is opened at its first session, under
 a lock of its own, so one agent slow to open holds up no other, and two
 sessions arriving at once open it once. Opening reads nothing of the
 index's contents: the session is welcomed once the file is open,
-whether the index is empty, half built or complete.
+whether the index is empty, half built or complete. [Memory's
+Index](index.md#closing-an-unused-index) says when it's closed.
 
 ### One Writer, Many Readers
 
@@ -156,7 +263,7 @@ says.
 ## Kept off the folder
 
 Where an agent's machine keeps what memory reads off its folder (its
-conversations, its notes or its memory, in SQLite, a bucket or a box's
+conversations or its memory, in SQLite, a bucket or a box's
 store, as `~/.lnk/safe/agents/policy.toml`'s `[storage]` says), or its Home in a bucket
 on a machine that runs agents only while they answer, the session's
 first line binds the agent (`link_memory_tool_contract`'s `Hello` with
@@ -169,7 +276,7 @@ the same ID.
 On a computer, `lnk agent memory connect` binds it so, with the key
 this machine's keyring holds, and `lnk agent memory service` runs the
 service with `--bridges <runtime>/lnk/agent/memory/<owner digest>` and
-`--peer <its own user>`: the service runs in [`lnk sandbox run`](../../../../../../../../security/sandbox/docs/tooling/sandbox/guide.md#sandbox-guide), which on a Link box runs
+`--peer <its own user>`: the service runs in [`lnk sandbox run`](../../../../../../../../security/sandbox/docs/tooling/sandbox/README.md#sandbox), which on a Link box runs
 its controller's work as a fresh worker user, so the user its agents'
 sessions come from is named, not taken to be its own. The worker's view
 of the service's folder shows its files as the controller's, so the
@@ -195,9 +302,12 @@ process holds two agents' memories.
 - **Keywords alone.** It searches by words, so it needs no embedding
   model.
 - **Its index.** A cache, in `--cache`, of the copy beside Home: fetched
-  when it starts, its `memory/` listed again then and once a minute,
-  written back once a minute while it changes and when its input closes.
-  The machine deletes the cache with the wake.
+  when it starts, while it already says what tools it offers, so only a
+  call waits, and written back once a minute while it changes and when
+  its input closes. The machine deletes the cache with the wake.
+- **What changed while it slept.** Its `memory/` is listed as it opens
+  and once a minute. The first call waits up to 2 seconds for that
+  (`walk-wait-millis`), so it finds a file put there meanwhile.
 - **A team's memory.** `--team <id> --team-name <name>` serves the
   agent's session of that team's memory instead, written back only with
   `--team-writes`.
@@ -221,12 +331,6 @@ the files bridge says something under `memory/` changed
 (`Control::Changed`), never on every call. A skill's file, never
 indexed, is read by its path from either (`Tree::read_unindexed`), when
 `read` finds nothing indexed there.
-
-### Notes kept elsewhere
-
-`remember` writes its notes through the storage bridge where its
-memory collection is kept elsewhere (`notes.rs`'s `Notes::stored`), each a
-write that names the version it read.
 
 ### A team's memory, bound
 
@@ -256,7 +360,7 @@ attempt. The engine supplies neither payer nor spending allowance.
 
 ### Ended with its agent
 
-It writes no notes and reads no conversations. The agent's `Flush`
+It reads no conversations. The agent's `Flush`
 writes its teams' indexes back with its own, and its `End` ends them; a
 `Changed` naming the team lists that folder again.
 
@@ -302,7 +406,8 @@ its index at each wake, so an index kept off the machine has a ceiling
 (`[tool.memory] kept_off`, Link's specification sets `"2 GB"`), which
 its parts count toward with its SQLite file. Past it, memory writes
 nothing back, stops embedding, and searches by words, its status saying
-why (`an_index_past_its_ceiling_isnt_written_back`).
+why (`an_index_past_its_ceiling_isnt_written_back`). The index stays in
+the machine's cache, and is measured again only once it changes.
 
 ### Fetching the copy
 
@@ -310,17 +415,18 @@ A cache with no copy fetches it, each segment checked against its hash
 as it's unpacked. An entry the archive holds that no part names, or one
 that isn't a plain file, refuses the copy. The copy is the owner's to
 change, so its SQLite file is then checked whole (SQLite's
-`quick_check`) and for memory's own schema alone (no table, index,
-trigger or view of its own), and one that fails, or misses a segment,
-is made again and written back. Every index is opened in SQLite's
-defensive mode with its schema untrusted.
+`quick_check`), for memory's own schema alone (no table, index, trigger
+or view of its own), and for its numbers (no passage longer than one of
+memory's is, and no count, place or line out of range). One that fails,
+or misses a segment, is made again and written back.
 
 ### Its Words, Checked
 
 The copy's words are checked for memory's schema and each file against
 its checksum. Words that fail are left out, and memory makes them again
 from the files, as it does [after a crash between two
-commits](index.md#words-and-sqlite-in-agreement).
+commits](index.md#words-and-sqlite-in-agreement). Every index is opened in
+SQLite's defensive mode with its schema untrusted.
 
 ### The machine's own bridges
 
@@ -329,13 +435,17 @@ The bridges a binding names must be the machine's own
 `<folder>/<agent>/storage.sock` in `--bridges <folder>`), else it's
 refused before its key goes anywhere. A binding is served, even from a
 cache already there, only once one of them takes its key, and a cache
-is used only while it's of the copy there now.
+is used only while it's of the copy there now, or while there's no copy
+and it never had one.
 
 ### Writing it back
 
-A changed index is written back at most once a minute, and at
-`Control::Flush`, which the machine sends before the agent sleeps,
-after embedding what's waiting for up to 20 seconds. A write back
+A changed index is written back at most once a minute, when it's closed,
+and at `Control::Flush`, which the machine sends before the agent sleeps,
+after embedding what's waiting for up to 20 seconds. After each write
+back the next waits a minute for each 4 MiB it sent
+(`write-back-minute-bytes`), so a large index isn't sent whole for each
+note. A write back
 refused for its version drops the cache, fetches the copy again and
 indexes what it lacks.
 

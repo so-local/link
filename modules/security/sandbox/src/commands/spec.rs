@@ -28,7 +28,7 @@ pub(crate) fn show(
     };
     let home = link_files::try_home_dir()?;
     // The account's own home, where its tools are, when HOME is an
-    // agent's or a case's.
+    // agent's or a test's.
     let account =
         link_machine::machine::account_home().map(|home| home.canonicalize().unwrap_or(home));
     // Checked as a run would, but for finding its programs,

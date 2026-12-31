@@ -25,7 +25,7 @@ fn a_box_is_an_instance_in_the_default_vpc() {
     );
     assert_eq!(
         defaults,
-        serde_json::json!({"place": "eu-west-1", "size": "t3.small"})
+        serde_json::json!({"place": "eu-west-1", "size": "t3.small", "cloud_account": "111122223333", "stops": false})
     );
     let launched = call(
         &dir,
@@ -216,7 +216,7 @@ fn a_tunnel_box_lets_nothing_in() {
     let log = std::fs::read_to_string(dir.join("aws.log")).unwrap();
     for part in [
         "create-security-group --group-name lnk-box-tunnel",
-        "Name=group-name,Values=lnk-box Name=vpc-id",
+        "Name=group-name,Values=lnk-box,lnk-box-* Name=vpc-id",
         "delete-security-group --group-id sg-1",
     ] {
         assert!(log.contains(part), "{part}: {log}");
@@ -301,7 +301,7 @@ fn cleanup_goes_on_past_spot_requests() {
             r#"  "ec2 describe-spot-instance-requests "*) echo 'An error occurred (UnauthorizedOperation)' >&2; exit 254; echo"#,
         ),
     );
-    std::fs::write(dir.join("group"), "").unwrap();
+    keeps_group(&dir, "lnk-box", "sg-1", true, &[]);
     let account =
         serde_json::json!({"name": "aws", "kind": "aws", "place": "eu-west-1", "env": {}});
     let spec = serde_json::json!({"name": "a", "size": "t3.small", "user_data": "", "public_key": "ssh-ed25519 AAAA"});
@@ -337,7 +337,7 @@ fn cleanup_goes_on_past_spot_requests() {
 #[test]
 fn an_attached_disk_and_address_survive_replacement() {
     let dir = TempDir::new("attached");
-    std::fs::write(dir.join("group"), "").unwrap();
+    keeps_group(&dir, "lnk-box", "sg-1", true, &[]);
     let extras = r#"case "$*" in
 "ec2 describe-subnets "*) echo '{"Subnets":[{"SubnetId":"subnet-1","VpcId":"vpc-1","AvailabilityZone":"eu-west-1a"}]}';exit 0;;
 "iam get-instance-profile "*) echo '{"InstanceProfile":{"InstanceProfileName":"service"}}';exit 0;;

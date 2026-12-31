@@ -41,16 +41,40 @@ fn behind_its_proxy_the_harness_is_handed_its_memory() {
             agent.url_secret().unwrap()
         ))
     );
-    // Without its proxy, the harness can't reach it: sandboxed on the
-    // network as it is.
-    agent.sandbox = true;
+}
+
+/// A sandboxed harness on the network as it is (`--network.mode host`)
+/// keeps Link's tools as one with no sandbox does: its proxy beside it,
+/// on its own port of this machine's loopback, serves its memory, which
+/// it's handed at that address. Its own traffic isn't pointed there.
+#[test]
+fn on_the_network_as_it_is_the_harness_is_handed_its_memory_beside_its_proxy() {
+    if !own_config() {
+        return;
+    }
+    let mut agent = Settings::new("main");
+    agent.model = Some(Model {
+        provider: "anthropic".into(),
+        api_key: "sk-ant-api03-secret".to_string().into(),
+        ..Model::default()
+    });
+    agent.memory = Some(DEFAULT_MEMORY.into());
+    agent.port = Some(4000);
     Grants {
         spec: link_spec::parse("[network]\nmode = \"host\"\n").unwrap(),
         ..Grants::default()
     }
     .save(agent.harness())
     .unwrap();
-    assert_eq!(agent.for_harness(&Rules::new()).unwrap().memory, None);
+    assert!(agent.sandbox);
+    let port = agent.proxy_port();
+    assert_eq!(port, 4000 + agent.block() - 1);
+    let memory = Some(format!(
+        "http://127.0.0.1:{port}/_link/url/{}/mcp/memory-main",
+        agent.url_secret().unwrap()
+    ));
+    assert_eq!(agent.memory_url(), memory);
+    assert_eq!(agent.for_harness(&Rules::new()).unwrap().memory, memory);
 }
 
 #[test]
@@ -131,7 +155,7 @@ fn behind_its_proxy_the_harness_gets_the_proxys_addresses() {
         Some(format!("http://127.0.0.1:{port}/_link/model"))
     );
     // With no route of its own, still behind its proxy; on the network
-    // as it is, not.
+    // as it is, its proxy beside it holds the key all the same.
     agent.upstream = None;
     assert_eq!(
         agent.for_harness(&Rules::new()).unwrap().model.api_key,
@@ -148,7 +172,10 @@ fn behind_its_proxy_the_harness_gets_the_proxys_addresses() {
     .unwrap();
     assert_eq!(
         agent.for_harness(&Rules::new()).unwrap().model.api_key,
-        link_secretive::Secret::from("sk-ant-api03-secret".to_string())
+        link_model_contract::route::placeholder(
+            &agent.placeholders().unwrap(),
+            &"sk-ant-api03-secret".to_string().into()
+        )
     );
 }
 
@@ -328,9 +355,8 @@ fn with_keys_on_the_wire_the_harness_holds_a_placeholder_bot_token() {
         telegram.bot_token,
         link_secretive::Secret::from("123456:AAH-secret".to_string())
     );
-    // The agent's own choice, or the network as it is: the harness
-    // holds it, and no
-    // rule is needed.
+    // The agent's own choice: the harness holds it, and no rule is
+    // needed.
     agent.wire_keys = Some(false);
     let telegram = agent.for_harness(&Rules::new()).unwrap().telegram.unwrap();
     assert_eq!(
@@ -339,6 +365,7 @@ fn with_keys_on_the_wire_the_harness_holds_a_placeholder_bot_token() {
     );
     assert_eq!(telegram.api_root, None);
     assert!(agent.wire_secrets(&rules, &[]).unwrap().is_empty());
+    // On the network as it is, its proxy beside it adds it as before.
     agent.wire_keys = None;
     Grants {
         spec: link_spec::parse("[network]\nmode = \"host\"\n").unwrap(),
@@ -346,7 +373,7 @@ fn with_keys_on_the_wire_the_harness_holds_a_placeholder_bot_token() {
     }
     .save(DEFAULT_HARNESS)
     .unwrap();
-    assert!(agent.wire_secrets(&rules, &[]).unwrap().is_empty());
+    assert!(!agent.wire_secrets(&rules, &[]).unwrap().is_empty());
 }
 
 /// Telegram's rule, as `lnk-telegram rule --json` gives it.
@@ -373,39 +400,41 @@ fn every_sandboxed_harness_with_network_is_behind_its_proxy() {
     }
     let mut agent = Settings::new("main");
     let harness = DEFAULT_HARNESS;
-    assert_eq!(agent.proxy_of(harness).as_deref(), Some("direct"));
-    // With its harness's need of the network as it is, no proxy.
+    assert!(agent.behind_proxy(harness));
+    assert_eq!(agent.proxy_upstream(), "direct");
+    // With its harness's need of the network as it is, its proxy beside
+    // it, not behind it.
     Grants {
         spec: link_spec::parse("[network]\nmode = \"host\"\n").unwrap(),
         ..Grants::default()
     }
     .save(harness)
     .unwrap();
-    assert_eq!(agent.proxy_of(harness), None);
-    // Without network, which you took from the agent: its proxy still,
-    // reaching no host, which serves its harness's own port and carries
-    // Link's ways in, so it starts.
+    assert!(!agent.behind_proxy(harness));
+    assert_eq!(agent.proxy_upstream(), "direct");
+    // Without network, which you took from the agent: behind its proxy
+    // still, reaching no host, which serves its harness's own port and
+    // carries Link's ways in, so it starts.
     Grants::default().save(harness).unwrap();
     let only_tools =
         Sandbox::parse("schema = 1\n[commands.macos]\ndeveloper_tools = true\n").unwrap();
-    crate::sandbox_file::save("main", &only_tools).unwrap();
-    assert_eq!(agent.proxy_of(harness).as_deref(), Some("direct"));
+    crate::sandbox_file::replace("main", &only_tools).unwrap();
+    assert!(agent.behind_proxy(harness));
     // The agent's own network as it is: the same, on any harness.
     let host =
         Sandbox::parse("schema = 1\n[network]\nmode = \"host\"\n[internet]\nhosts = [\"*\"]\n")
             .unwrap();
-    crate::sandbox_file::save("main", &host).unwrap();
-    assert_eq!(agent.proxy_of("other"), None);
-    // A route (an exit) always keeps it to its proxy.
+    crate::sandbox_file::replace("main", &host).unwrap();
+    assert!(!agent.behind_proxy("other"));
+    // A route (an exit) always keeps it behind its proxy.
     agent.upstream = Some("socks5://127.0.0.1:1080".into());
-    assert_eq!(
-        agent.proxy_of(harness).as_deref(),
-        Some("socks5://127.0.0.1:1080")
-    );
-    // No sandbox: a proxy beside it, whatever its spec, never an exit.
+    assert!(agent.behind_proxy(harness));
+    assert_eq!(agent.proxy_upstream(), "socks5://127.0.0.1:1080");
+    // No sandbox: a proxy beside it, whatever its spec.
     let mut open = Settings::new("main");
     open.sandbox = false;
-    assert_eq!(open.proxy_of(harness).as_deref(), Some("direct"));
+    assert!(!open.behind_proxy(harness));
+    assert_eq!(open.proxy_upstream(), "direct");
     assert!(open.keys_wired().unwrap());
 }
 
@@ -427,4 +456,89 @@ fn each_start_makes_its_urls_secret_new() {
     assert_eq!(agent.url_secret().unwrap(), new);
     let now = agent.memory_url().unwrap();
     assert!(now.contains(&new) && !read.contains(&new), "{read} {now}");
+}
+
+#[test]
+fn a_harness_holding_the_openrouter_key_is_refused_under_the_data_rule() {
+    if !own_config() {
+        return;
+    }
+    let mut agent = Settings::new("main");
+    agent.model = Some(Model {
+        provider: "openrouter".into(),
+        name: Some("moonshotai/kimi-k3.1-pro".into()),
+        api_key: "sk-or-secret".to_string().into(),
+        ..Model::default()
+    });
+    // The proxy holds the key and puts the rule in each request.
+    agent.wire_keys = Some(true);
+    agent.data_rule_kept().unwrap();
+    // The harness holds it: its requests go round the proxy.
+    agent.wire_keys = Some(false);
+    let said = format!("{:#}", agent.data_rule_kept().unwrap_err());
+    assert!(said.contains("lnk agent secret wire"), "{said}");
+    assert!(said.contains("training_allowed"), "{said}");
+    // Another provider has no such route.
+    agent.model.as_mut().unwrap().provider = "anthropic".into();
+    agent.data_rule_kept().unwrap();
+}
+
+/// A harness holding a direct provider's key sends its prompts itself, so
+/// one whose terms break the owner's rule isn't started, its fallback's
+/// provider the same, until its agreement is confirmed. With the proxy
+/// holding the key, each request is judged there.
+#[test]
+fn a_harness_holding_a_direct_providers_key_is_refused_under_zero_retention() {
+    if !own_config() {
+        return;
+    }
+    let model = |provider: &str| Model {
+        provider: provider.into(),
+        name: Some("m".into()),
+        api_key: "sk-secret".to_string().into(),
+        ..Model::default()
+    };
+    let rule = |agreed: &str| {
+        let path = link_files::layout::Hidden::ModelPolicy.try_path().unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let filter = format!("data = \"zero_retention\"\nzero_retention_agreements = [{agreed}]");
+        std::fs::write(path, format!("schema = 1\n[filter]\n{filter}\n")).unwrap();
+    };
+    let mut agent = Settings::new("main");
+    agent.wire_keys = Some(false);
+    agent.model = Some(model("anthropic"));
+    agent.fallback = Some(model("openai"));
+    agent.data_rule_kept().unwrap();
+    rule("");
+    let said = format!("{:#}", agent.data_rule_kept().unwrap_err());
+    assert!(said.contains("[\"anthropic\"]"), "{said}");
+    rule("\"anthropic\"");
+    let said = format!("{:#}", agent.data_rule_kept().unwrap_err());
+    assert!(said.contains("[\"anthropic\", \"openai\"]"), "{said}");
+    rule("\"anthropic\", \"openai\"");
+    agent.data_rule_kept().unwrap();
+    // A gateway of the owner's own is confirmed by its host.
+    agent.fallback = None;
+    agent.model.as_mut().unwrap().base_url = Some("https://gw.example/v1".into());
+    let said = format!("{:#}", agent.data_rule_kept().unwrap_err());
+    assert!(said.contains("\"gw.example\"]"), "{said}");
+    rule("\"gw.example\"");
+    agent.data_rule_kept().unwrap();
+    // Wired, the proxy judges each request to an address it has a route to.
+    agent.wire_keys = Some(true);
+    let mut at = |url: &str| {
+        agent.model.as_mut().unwrap().base_url = Some(url.into());
+        agent.data_rule_kept()
+    };
+    rule("");
+    at("https://gw.example").unwrap();
+    // Its harness reaches one with no route by itself: over plain HTTP, or
+    // where Anthropic's clients would add a second /v1.
+    for url in ["http://gw.example", "https://gw.example/v1"] {
+        rule("");
+        let said = format!("{:#}", at(url).unwrap_err());
+        assert!(said.contains("\"gw.example\"]"), "{url}: {said}");
+        rule("\"gw.example\"");
+        at(url).unwrap();
+    }
 }

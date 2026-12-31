@@ -153,7 +153,7 @@ impl DirStore {
             std::fs::File::open(&self.root)?.sync_all()?;
             Ok(())
         })();
-        let _ = std::fs::remove_file(aside);
+        link_format::aside_unless_missing(&aside, std::fs::remove_file(&aside));
         result
     }
 }

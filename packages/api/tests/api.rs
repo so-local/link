@@ -13,7 +13,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use link_api::types::{
-    ErrorCode, GrantInstallation, InstallationId, PollDevice, Report, StartDevice, TokenRequest,
+    ErrorCode, GrantInstallation, InstallationId, PollDevice, Report, StartDevice,
 };
 use link_api::{Api, Error, refused};
 use link_secretive::Secret;
@@ -40,10 +40,6 @@ fn account() -> Value {
         "account_id": ACCOUNT,
         "installation": {"id": INSTALLATION, "name": "ada's mac"},
     })
-}
-
-fn access_token() -> Value {
-    json!({"access_token": TOKEN, "expires_at": 1_800_000_000})
 }
 
 /// The answers the spec gives each route, a success each.
@@ -84,7 +80,6 @@ fn answers() -> Vec<(&'static str, &'static str, u16, Value)> {
             204,
             Value::Null,
         ),
-        ("POST", "/api/v1/token", 200, access_token()),
         (
             "GET",
             "/api/v1/keys",
@@ -209,14 +204,6 @@ async fn every_route_is_called_as_the_spec_says() {
     api.sign_out_installation(&token(), &installation)
         .await
         .unwrap();
-    let traded = api
-        .token(&TokenRequest {
-            assertion: Secret::new("a.b.c".into()),
-        })
-        .await
-        .unwrap();
-    assert_eq!(traded.expires_at, 1_800_000_000);
-    assert_eq!(traded.access_token.expose(), TOKEN);
     assert_eq!(api.keys().await.unwrap().keys[0].kid.as_str(), "k1");
     let report: Report = serde_json::from_value(json!({
         "agents": [{"workload": "agent:a1", "name": "ada", "harness": "link", "model": null,
@@ -252,7 +239,6 @@ async fn every_route_is_called_as_the_spec_says() {
                 "/api/v1/installations/0bb1b2c3-0000-4000-8000-000000000002",
                 true
             ),
-            ("POST", "/api/v1/token", false),
             ("GET", "/api/v1/keys", false),
             ("POST", "/api/v1/agents", true),
         ]
@@ -268,9 +254,8 @@ async fn every_route_is_called_as_the_spec_says() {
         *bodies[5],
         json!({"name": "box-2", "public_key": PUBLIC_KEY})
     );
-    assert_eq!(*bodies[7], json!({"assertion": "a.b.c"}));
-    assert_eq!(bodies[9]["actions"], true);
-    assert_eq!(bodies[9]["agents"][0]["connections"], json!(["telegram"]));
+    assert_eq!(bodies[8]["actions"], true);
+    assert_eq!(bodies[8]["agents"][0]["connections"], json!(["telegram"]));
 }
 
 /// An answer with a field the spec doesn't name, or a value its pattern
@@ -325,7 +310,7 @@ async fn a_refusal_says_what_it_is() {
             400,
             json!({"error": "authorization_pending"}),
         ),
-        ("POST", "/api/v1/token", 429, json!({"error": "slow_down"})),
+        ("GET", "/api/v1/keys", 429, json!({"error": "slow_down"})),
         (
             "DELETE",
             "/api/v1/installations/0bb1b2c3-0000-4000-8000-000000000002",
@@ -343,10 +328,7 @@ async fn a_refusal_says_what_it_is() {
     let err = api.poll_device(&poll).await.unwrap_err();
     assert_eq!(err.status(), Some(400));
     assert_eq!(refused(&err), Some(ErrorCode::AuthorizationPending));
-    let asked = TokenRequest {
-        assertion: Secret::new("a.b.c".into()),
-    };
-    let err = api.token(&asked).await.unwrap_err();
+    let err = api.keys().await.unwrap_err();
     assert!(matches!(err, Error::Later(_)), "{err:?}");
     let installation: InstallationId = "0bb1b2c3-0000-4000-8000-000000000002".parse().unwrap();
     let err = api
@@ -402,42 +384,17 @@ async fn the_reports_answer_is_read_action_by_action() {
 /// A credential is a secret in every type that holds one: never printed.
 #[test]
 fn a_credential_is_never_printed() {
-    let made: link_api::types::AccessToken = serde_json::from_value(access_token()).unwrap();
-    let shown = format!("{made:?}");
-    assert!(!shown.contains(TOKEN), "{shown}");
-    // Written whole, as the route hands it over.
-    assert_eq!(serde_json::to_value(&made).unwrap()["access_token"], TOKEN);
-    let asked = TokenRequest {
-        assertion: Secret::new(TOKEN.into()),
+    let code = "d".repeat(64);
+    let poll = PollDevice {
+        device_code: Secret::new(code.clone()),
     };
-    assert!(!format!("{asked:?}").contains(TOKEN));
+    let shown = format!("{poll:?}");
+    assert!(!shown.contains(&code), "{shown}");
+    // Written whole, as the route takes it.
+    assert_eq!(serde_json::to_value(&poll).unwrap()["device_code"], code);
     let started: link_api::types::DeviceLogin =
         serde_json::from_value(answers().remove(0).3).unwrap();
     assert!(!format!("{started:?}").contains(&"d".repeat(64)));
-    // A connect's token is never the API's plain: only sealed, which
-    // holds nothing readable.
-    let telegram = format!("123456:{}", "A".repeat(35));
-    let plain = serde_json::from_value::<link_api::types::Action>(json!({
-        "id": "7d0c4b1e-5b8f-4e2a-9c3d-2a1b0c9d8e7f", "kind": "connect-telegram",
-        "agent": "ada", "token": telegram,
-    }));
-    assert!(plain.is_err());
-    let to = link_secretive::Recipient::new();
-    let about = link_secretive::About {
-        owner: "ada".into(),
-        kind: "connect-telegram".into(),
-        version: 1,
-    };
-    let sealed =
-        link_secretive::Sealed::seal_json(&json!({"token": telegram}), to.seal_to(), about)
-            .unwrap();
-    let action: link_api::types::Action = serde_json::from_value(json!({
-        "id": "7d0c4b1e-5b8f-4e2a-9c3d-2a1b0c9d8e7f", "kind": "connect-telegram",
-        "agent": "ada", "sealed": sealed,
-    }))
-    .unwrap();
-    let shown = format!("{action:?}{}", serde_json::to_string(&action).unwrap());
-    assert!(!shown.contains(&telegram), "{shown}");
 }
 
 /// An action is the kind its `kind` says, closed: one with a field of
@@ -450,6 +407,7 @@ fn an_action_is_its_kind() {
     assert!(matches!(stop, link_api::types::Action::Stop(_)));
     for refused in [
         json!({"id": id, "kind": "run", "agent": "ada"}),
+        json!({"id": id, "kind": "connect-telegram", "agent": "ada", "token": "x"}),
         json!({"id": id, "kind": "stop", "agent": "--all"}),
         json!({"id": id, "kind": "move", "agent": "ada"}),
         json!({"id": id, "kind": "stop", "agent": "ada", "to": "aws"}),
@@ -508,44 +466,6 @@ fn one_function_a_route() {
             source.contains(&format!("/// `{method} {path}`")),
             "{method} {path}"
         );
-    }
-}
-
-/// `ConnectKind` is the one list of connects: each kind in the actions'
-/// discriminator that's a connect is one of it, and each of it is one
-/// action whose `kind` is it. The generated type reads each as the spec
-/// writes it.
-#[test]
-fn every_connect_is_a_connect_kind() {
-    let spec = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("schemas/account.yaml"),
-    )
-    .unwrap();
-    let spec: Value = serde_norway::from_str(&spec).unwrap();
-    let schemas = &spec["components"]["schemas"];
-    let kinds: Vec<&str> = schemas["ConnectKind"]["enum"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|k| k.as_str().unwrap())
-        .collect();
-    let mapping = schemas["Action"]["discriminator"]["mapping"]
-        .as_object()
-        .unwrap();
-    let mut connects: Vec<&str> = mapping
-        .keys()
-        .map(String::as_str)
-        .filter(|k| k.starts_with("connect"))
-        .collect();
-    let mut sorted = kinds.clone();
-    sorted.sort();
-    connects.sort();
-    assert_eq!(connects, sorted);
-    for kind in kinds {
-        let schema = mapping[kind].as_str().unwrap().rsplit('/').next().unwrap();
-        assert_eq!(schemas[schema]["properties"]["kind"]["const"], kind);
-        let typed: link_api::types::ConnectKind = kind.parse().unwrap();
-        assert_eq!(typed.to_string(), kind);
     }
 }
 

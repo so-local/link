@@ -7,7 +7,7 @@ const MOVE: &str = "0123456789abcdef0123456789abcdef";
 
 /// A manifest of `phase` for agent main on harness `fake`, whose state
 /// is `~/.fake` but its install, with Signal's link.
-fn manifest_for(phase: Phase) -> Manifest {
+pub(super) fn manifest_for(phase: Phase) -> Manifest {
     let switch = phase == Phase::Switch;
     Manifest {
         format: PROTOCOL.current,
@@ -23,6 +23,7 @@ fn manifest_for(phase: Phase) -> Manifest {
             teams: Vec::new(),
         },
         harness: "fake".into(),
+        picture: None,
         model: None,
         fallback: None,
         connected: BTreeMap::new(),
@@ -30,6 +31,8 @@ fn manifest_for(phase: Phase) -> Manifest {
         memory: None,
         spec: None,
         schedules: Vec::new(),
+        stops: None,
+        activations: Vec::new(),
         state: match switch {
             true => State {
                 include: vec!["~/.fake".into()],
@@ -47,7 +50,7 @@ fn manifest_for(phase: Phase) -> Manifest {
 
 /// An agent on this machine, in `dir`: its harness's home, Signal's
 /// folder, its Home, a conversation in its data, and memory's index.
-fn an_agent(dir: &Path) -> Parts {
+pub(super) fn an_agent(dir: &Path) -> Parts {
     let write = |path: PathBuf, text: &str| {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
@@ -60,6 +63,9 @@ fn an_agent(dir: &Path) -> Parts {
     write(signal_dir.join(".signal-cli/account"), "+15557654321");
     write(files.join("notes/a.md"), "note a");
     write(files.join("b.txt"), "UNCHANGED-B");
+    // A repository the agent made at the top of its work folder, as its
+    // sandbox keeps it between commands.
+    write(files.join("work/.lnk/kept/dot-git/HEAD"), "ref: main");
     let own = dir.join("agent");
     write(
         dir.join("data/chats/c1/events.jsonl"),
@@ -79,8 +85,16 @@ fn an_agent(dir: &Path) -> Parts {
         "words",
     );
     write(dir.join("memory/link/index.sqlite.words/.lock"), "its own");
-    let index = index_from(&dir.join("memory/link"), "link", &dir.join("spool")).unwrap();
+    let index = index_from(
+        &dir.join("memory/link"),
+        "link",
+        &dir.join("spool"),
+        |live, to| crate::databases::backup(live, to).map(|()| true),
+    )
+    .unwrap();
     Parts {
+        held: Vec::new(),
+        owed: dir.join("owed"),
         harness: home,
         connections: BTreeMap::from([("signal".to_string(), signal_dir)]),
         folder: link_agent_contract::folder::Folder {
@@ -95,7 +109,7 @@ fn an_agent(dir: &Path) -> Parts {
 
 /// A stream of `phase`, unsealed whatever its phase: as a hostile sender
 /// would write a switch, which `write` never does.
-fn stream_of(phase: Phase, parts: &Parts, have: &Have) -> Vec<u8> {
+pub(super) fn stream_of(phase: Phase, parts: &Parts, have: &Have) -> Vec<u8> {
     let mut out = Vec::new();
     write_tar(&mut out, manifest_for(phase), parts, have, None).unwrap();
     out
@@ -174,7 +188,12 @@ fn a_switchs_secrets_cross_only_sealed_to_its_receiver() {
     for damaged in [&sealed[..sealed.len() - 1], &altered_final[..]] {
         staging_of();
         assert!(receive_in(&moving, damaged, Some(&receiver), |_| Ok(()), false).is_err());
-        assert!(!moving.join("a1b2c3d4e5f6").exists());
+        // Nothing it sealed stays, only the files copied before it.
+        let staging = moving.join("a1b2c3d4e5f6");
+        assert!(staging.join("files/b.txt").exists());
+        for sealed in ["harness", "connections"] {
+            assert!(!staging.join(sealed).exists());
+        }
     }
     staging_of();
     let received = receive_in(
@@ -245,6 +264,7 @@ fn a_copy_then_a_switch_round_trips_an_agent() {
     let read = |p: &str| std::fs::read_to_string(staging.join(p)).unwrap();
     assert_eq!(read("files/b.txt"), "UNCHANGED-B");
     assert_eq!(read("files/new.txt"), "NEW-FILE");
+    assert_eq!(read("files/work/.lnk/kept/dot-git/HEAD"), "ref: main");
     assert!(read("files/chats/c1/events.jsonl").contains("\"event\":2"));
     assert!(!staging.join("files/notes/a.md").exists());
     assert_eq!(
@@ -274,8 +294,55 @@ fn a_copy_then_a_switch_round_trips_an_agent() {
     assert!(!memory.join("link/index.sqlite.small").exists());
 }
 
-/// A file changed on the way is refused, its stream with it; a switch
-/// refused leaves the other end with nothing of the agent.
+/// A switch that fails, cut off or refused once it's here, leaves the
+/// files its copy brought for the next try, and nothing else that came.
+#[test]
+fn a_failed_switch_keeps_the_files_it_copied_and_no_secret() {
+    for cut in [true, false] {
+        let dir = temp(&format!("failed-switch-{cut}"));
+        let parts = an_agent(&dir.join("from"));
+        let moving = dir.join("moving");
+        let copy = stream_of(Phase::Copy, &parts, &Have::new());
+        let copied = receive_in(&moving, copy.as_slice(), None, |_| Ok(()), false).unwrap();
+        let Received::Copied { have, .. } = copied else {
+            panic!("a copy is copied")
+        };
+        let mut switch = stream_of(Phase::Switch, &parts, &have);
+        if cut {
+            switch.truncate(switch.len() - 1536);
+        }
+        match receive_in(&moving, switch.as_slice(), None, |_| Ok(()), false) {
+            Ok(Received::Switched(incoming)) => {
+                assert!(!cut);
+                assert!(incoming.staging.join("connections").exists());
+                incoming.discard();
+            }
+            Ok(Received::Copied { .. }) => panic!("a switch is switched"),
+            Err(err) => assert!(cut, "{err:#}"),
+        }
+        let staging = moving.join("a1b2c3d4e5f6");
+        let kept: Vec<String> = held(&staging).unwrap().into_keys().collect();
+        let files: Vec<String> = have
+            .into_keys()
+            .filter(|path| {
+                let canonical = ["files/instructions/", "files/skills/", "files/chats/"];
+                !path.starts_with("harness/")
+                    && !canonical.iter().any(|folder| path.starts_with(folder))
+            })
+            .collect();
+        assert!(files.len() >= 3, "{files:?}");
+        assert_eq!(kept, files);
+        let mut left: Vec<_> = std::fs::read_dir(&staging)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["files", "memory", RECORD]);
+    }
+}
+
+/// A file changed on the way is refused, its stream with it, and what a
+/// refused switch leaves holds nothing of that file.
 #[test]
 fn a_tampered_entry_is_refused() {
     let dir = temp("tampered");
@@ -301,7 +368,7 @@ fn a_tampered_entry_is_refused() {
         .err()
         .unwrap();
     assert!(format!("{err:#}").contains("SHA-256 differs"), "{err:#}");
-    assert!(!staging.exists(), "a switch refused left its copy");
+    assert!(!staging.join("harness").exists());
 }
 
 /// A stream that names another agent than it should is refused;
@@ -495,6 +562,28 @@ fn a_switch_carries_its_schedules_identities() {
     let read = read_manifest(serde_json::to_value(&manifest).unwrap()).unwrap();
     assert_eq!(read.schedules, std::slice::from_ref(&kept));
     assert!(!read.spec.unwrap().contains("revision"));
+    // One past any count of edits is refused, before a newer one overflows.
+    manifest.schedules[0].revision = u64::MAX;
+    let read_again = |manifest: &Manifest| read_manifest(serde_json::to_value(manifest).unwrap());
+    let err = read_again(&manifest).unwrap_err();
+    assert!(format!("{err:#}").contains("revision"), "{err:#}");
+    manifest.schedules.clear();
+    manifest.activations = vec![link_scheduler_tool_contract::definitions::Activation {
+        definition: kept
+            .definition
+            .with(kept.id.clone(), u64::MAX, kept.origin.clone()),
+        ready: true,
+    }];
+    let err = read_again(&manifest).unwrap_err();
+    assert!(format!("{err:#}").contains("revision"), "{err:#}");
+    crate::schedules::put_record(
+        "main",
+        &[crate::schedules::Kept {
+            revision: u64::MAX,
+            ..kept.clone()
+        }],
+    )
+    .unwrap_err();
     // Where it lands, the record holds them as they were.
     crate::schedules::put_record("main", &read.schedules).unwrap();
     let mut settings = Settings::new("main");
@@ -698,6 +787,36 @@ fn a_stream_never_opens_this_machine() {
     assert_eq!(settle_sandbox(None, None, None, none), (None, vec![]));
 }
 
+/// A folder of this machine's owner is one by its absolute path as by
+/// `~`: a stream alone grants neither, to read or to write, and each is
+/// said. Home's own folders stay.
+#[test]
+fn a_stream_never_grants_a_folder_of_yours() {
+    let came = Sandbox::parse(
+        "schema = 1\n[files]\nread = [\"notes\", \"/srv/docs\", \"~/Documents\"]\n\
+         write = [\"work\", \"/home/me/.config\", \"/srv/proj\"]\n\
+         write_dot_files = [\"work\", \"/srv/proj\"]\n",
+    )
+    .unwrap();
+    let (kept, left_out) = settle_sandbox(None, None, Some(&came), &|_, _, _| None);
+    let kept = kept.unwrap();
+    kept.check().unwrap();
+    let files = kept.spec.files.unwrap();
+    assert_eq!(files.read.unwrap(), ["notes"]);
+    assert_eq!(files.write.unwrap(), ["work"]);
+    assert_eq!(files.write_dot_files.unwrap(), ["work"]);
+    assert_eq!(
+        left_out,
+        [
+            "--files.write /home/me/.config",
+            "--files.write /srv/proj",
+            "--files.read /srv/docs",
+            "--files.read '~/Documents'",
+            "--files.write_dot_files /srv/proj",
+        ]
+    );
+}
+
 /// A team's folder is derived again where the agent arrives, never copied:
 /// kept only for a team that machine keeps it a member of, as that
 /// machine derives it, whether the machine running the move gave it or a
@@ -762,16 +881,39 @@ fn a_failed_receive_leaves_no_staging() {
 }
 
 /// A stream naming no service keeps the one here, whose secrets are kept
-/// by it; one naming its service brings it.
+/// by it; one naming its service brings it; naming none to an agent new
+/// here, it acts as one minted, and only then.
 #[test]
 fn a_stream_without_a_service_keeps_the_local_one() {
-    let here = Some("service:abcdef123456".to_string());
-    assert_eq!(service_after(None, &here), here);
+    let here = Some("abcdef123456".to_string());
+    let never = || -> anyhow::Result<String> { panic!("minted beside a service") };
+    assert_eq!(service_after(None, &here, never).unwrap(), "abcdef123456");
     assert_eq!(
-        service_after(Some("service:fedcba654321"), &here).as_deref(),
-        Some("service:fedcba654321")
+        service_after(Some("fedcba654321"), &here, never).unwrap(),
+        "fedcba654321"
     );
-    assert_eq!(service_after(None, &None), None);
+    let minted = || Ok("m1m2m3m4m5m6".to_string());
+    assert_eq!(service_after(None, &None, minted).unwrap(), "m1m2m3m4m5m6");
+}
+
+/// An agent new here whose stream names no service, as a cloud that
+/// hosts agents may send it, acts as one as it lands: what's kept of it
+/// next (its records, its secrets) is kept by it, never by nothing.
+#[test]
+fn an_agent_arriving_new_without_a_service_acts_as_one() {
+    if !crate::settings::tests::own_config() {
+        return;
+    }
+    let mut manifest = manifest_for(Phase::Switch);
+    manifest.agent.service = None;
+    let mut settings = Settings::new("main");
+    receiving::take_settings(&mut settings, &manifest).unwrap();
+    settings.service_id().unwrap();
+    // One that has a service here keeps it.
+    let mut here = Settings::new("main");
+    here.service = Some("h1h2h3h4h5h6".into());
+    receiving::take_settings(&mut here, &manifest).unwrap();
+    assert_eq!(here.service.as_deref(), Some("h1h2h3h4h5h6"));
 }
 
 /// Its memory engine crosses with a switch, and the agent where it lands
@@ -789,4 +931,19 @@ fn a_switch_carries_its_memory_engine() {
     none.memory = Some("link".into());
     receiving::take_settings(&mut none, &manifest_for(Phase::Switch)).unwrap();
     assert_eq!(none.memory, None);
+}
+
+/// An index memory keeps writing leaves a copy without it, its parts too,
+/// and nothing in the spool: the switch carries it.
+#[test]
+fn a_copy_goes_without_an_index_that_keeps_changing() {
+    let dir = temp("switch-busy-index");
+    let live = dir.join("memory/link");
+    std::fs::create_dir_all(&live).unwrap();
+    std::fs::write(live.join(INDEX), "busy").unwrap();
+    std::fs::write(live.join("index.sqlite.codes"), "codes").unwrap();
+    let spool = dir.join("spool");
+    let index = index_from(&live, "link", &spool, |_, _| Ok(false)).unwrap();
+    assert!(index.is_none());
+    assert_eq!(std::fs::read_dir(&spool).unwrap().count(), 0);
 }

@@ -182,6 +182,7 @@ async fn only_the_hosts_listed_are_reached() {
         routes: &crate::routes::NO_ROUTES,
         calling: None,
         url_secret: None,
+        quiet: None,
         proxy_secret: None,
         lan: &[],
         internet: true,

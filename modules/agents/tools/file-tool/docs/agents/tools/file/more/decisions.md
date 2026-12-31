@@ -59,8 +59,8 @@ remains the owner's way to search across conversations.
 
 A person editing a file while the agent works, or two conversations
 writing one file, would otherwise lose a change silently. The server
-keeps the SHA-256 of what each file held when the session last read or
-wrote it, and the next `write` or `edit` names it: an edit whose text
+keeps the SHA-256 of what each file held when each conversation last read
+or wrote it, and the next `write` or `edit` names it: an edit whose text
 is still there would otherwise land on a file whose other lines changed
 unseen. The sandbox refuses the call
 when the file differs, as the files bridge refuses a stale version. The

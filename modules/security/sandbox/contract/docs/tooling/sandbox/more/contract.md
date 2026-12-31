@@ -78,7 +78,7 @@ or are read outside it) or holds the user's keys.
 ## Variables a caller can't give
 
 `check_given_variable` refuses a variable a caller can't give a
-sandboxed program: those [`lnk sandbox run`](../../../../../docs/tooling/sandbox/guide.md#sandbox-guide) keeps or sets itself, the
+sandboxed program: those [`lnk sandbox run`](../../../../../docs/tooling/sandbox/README.md#sandbox) keeps or sets itself, the
 dynamic loader's (`LD_*`, `DYLD_*`) and a proxy's. Startup hooks and
 interpreter search paths are refused too: an environment grant must not
 install code before the requested command starts.
@@ -134,6 +134,22 @@ The root-owned helper: only an already authorized controller can ask
 sudo, and no sudo rule is given to a worker. It keeps explicitly
 inherited descriptors (the proxy's namespace handshake), and the child's
 given environment.
+
+### A packed box's slots
+
+`Settings::Packed` names `slots`, the folder a packed box keeps its
+slots in. `slots()` reads it on Linux and gives nothing on any other
+machine. Only root's settings name that folder, so no specification,
+which an agent may shape, can open it.
+
+### Where a packed box may keep them
+
+`check_slots` refuses the folder unless it's inside one of the box's own
+in `/run` or `/srv`, such as `/srv/<name>/slots`: never `/run` itself, a
+service's folder there or anywhere else. Each folder on the way must be
+root's, writable by no one else and no link, so nobody can put another
+in its place. A folder that isn't there yet passes, since a box is
+marked before the service that makes its slots starts.
 
 ## Client and Route Interfaces
 

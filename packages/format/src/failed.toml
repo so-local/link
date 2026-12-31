@@ -1,0 +1,5 @@
+# What an error carries of a child's own errors, read once (`failed.rs`).
+
+# The most of a child's stderr an error carries, its last bytes: enough
+# for the lines that say why, never a whole log.
+said-bytes = 2048

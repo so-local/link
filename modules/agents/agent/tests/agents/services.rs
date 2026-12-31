@@ -8,13 +8,21 @@ use super::*;
 #[test]
 fn a_deleted_agents_services_leave_the_failed_list() {
     let world = World::new("forget");
-    link_test_kit::write_program(&world.bin.join("systemctl"), SYSTEMCTL).unwrap();
+    // It says whether what carries its connections was paused first, so
+    // whoever waits is told nothing is kept for them.
+    let paused = "case \"$*\" in *disable*) \
+                  [ -e \"$HOME/.lnk/safe/agents/work/paused\" ] && echo paused >> \
+                  \"$(dirname \"$0\")/systemctl.log\" ;; esac\n";
+    let systemctl = SYSTEMCTL.replace("case \"$*\" in\n", &format!("{paused}case \"$*\" in\n"));
+    link_test_kit::write_program(&world.bin.join("systemctl"), systemctl).unwrap();
     let files = world.agent("work").join("home").display().to_string();
     ok(&world.lnk(&[
         "create",
         "work",
         "--harness",
         "fake",
+        "--model.service",
+        "anthropic",
         "--no-sandbox",
         "--run.files",
         &files,
@@ -24,6 +32,7 @@ fn a_deleted_agents_services_leave_the_failed_list() {
     std::fs::write(&log, "").unwrap();
     ok(&world.lnk(&["delete", "work", "--yes"]));
     let calls = read(&log);
+    assert!(calls.lines().any(|line| line == "paused"), "{calls}");
     for unit in [
         format!("lnk-agent-{id}.service"),
         format!("lnk-bridge-{id}.service"),
@@ -48,6 +57,8 @@ fn a_started_agent_starts_again_after_a_boot_and_a_stopped_one_doesnt() {
         "work",
         "--harness",
         "fake",
+        "--model.service",
+        "anthropic",
         "--no-sandbox",
         "--run.files",
         &files,
@@ -60,9 +71,7 @@ fn a_started_agent_starts_again_after_a_boot_and_a_stopped_one_doesnt() {
     assert!(unit.contains("Type=oneshot"), "{unit}");
     assert!(unit.contains("WantedBy=default.target"), "{unit}");
     assert!(
-        unit.contains(&format!(
-            "\"agent\" \"start\" \"--agent\" \"agent:{id}\" \"--yes\""
-        )),
+        unit.contains(&format!("\"agent\" \"start\" \"--agent\" \"agent:{id}\"\n")),
         "{unit}"
     );
     let log = world.bin.join("systemctl.log");

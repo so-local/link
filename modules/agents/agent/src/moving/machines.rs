@@ -127,14 +127,61 @@ pub fn reach(name: &str) -> anyhow::Result<()> {
         .rfind(|line| !line.trim().is_empty())
         .unwrap_or_default();
     // What its cloud says of it now, not what this computer last saw.
-    let state = boxes(false)
+    let listed = boxes(false)
         .ok()
-        .and_then(|listed| listed.into_iter().find(|b| b.name == name))
-        .map(|b| b.state);
+        .and_then(|listed| listed.into_iter().find(|b| b.name == name));
+    // One on this computer has no lnk of its own, only this one's.
+    if let Some(b) = &listed
+        && b.kind == "here"
+        && b.state == "running"
+    {
+        return Err(link_format::refused(anyhow!(
+            "your box {name} is on this computer and can't run lnk, so it can't hold an agent: lnk box create <cloud> makes one that can"
+        )));
+    }
+    let state = listed.map(|b| b.state);
     Err(link_format::refused(anyhow!(
         "{}",
         unreachable(name, state.as_deref(), &said)
     )))
+}
+
+/// Box `name` kept from being deleted while something is taken to or from
+/// it, refused while `lnk box delete` has it, or began to delete it and was
+/// cut off, its cloud perhaps still at it.
+pub(crate) fn stays(name: &str) -> anyhow::Result<link_box_contract::going::Hold> {
+    let hold = waits(name)?;
+    if cut_off(name, &hold)? {
+        return Err(refused(anyhow!(
+            "a deletion of your box {name} was cut off, and its cloud may still be at it, so \
+             nothing goes there or leaves it: lnk box start {name} keeps the box, if it's still \
+             there, and lnk box delete {name} finishes deleting it, with all that's on it"
+        )));
+    }
+    Ok(hold)
+}
+
+/// Box `name` as [`stays`] keeps it, a deletion of it that was cut off or
+/// not: for what takes nothing there or from there.
+pub(crate) fn waits(name: &str) -> anyhow::Result<link_box_contract::going::Hold> {
+    link_box_contract::going::stays(name)?.ok_or_else(|| {
+        refused(anyhow!(
+            "your box {name} is being deleted, so nothing goes there or leaves it: lnk box list \
+             shows it once that's over"
+        ))
+    })
+}
+
+/// Whether a deletion of box `name`, held by `hold`, was cut off. Another
+/// machine of its name since isn't the one being deleted, and one its cloud
+/// no longer has holds nothing up.
+pub(crate) fn cut_off(name: &str, hold: &link_box_contract::going::Hold) -> anyhow::Result<bool> {
+    let Some(id) = hold.begun()? else {
+        return Ok(false);
+    };
+    Ok(boxes(true)?
+        .iter()
+        .any(|b| b.name == name && b.id == id && !b.is_gone()))
 }
 
 /// Why box `name` didn't answer, in words a person acts on: from its
@@ -188,6 +235,8 @@ pub(crate) fn bucket_credentials(id: &str) -> Option<link_secretive::Secret<link
     let printed = link_secretive::Secret::new(output.stdout);
     let keys: link_secretive::Secret<link_secretive::Json> =
         serde_json::from_slice(printed.expose()).ok()?;
+    // It replaced the one before only in the clouds that made one, so a key
+    // still to revoke stays noted.
     keys.expose()
         .as_object()
         .is_some_and(|k| !k.is_empty())
@@ -426,7 +475,7 @@ fn connect_steps(report: Report, name: &str) -> Report {
                     Name::new("cloud", name)
                 ),
                 phrase!(
-                    "connect a {} account called {}, then move again",
+                    "connect your {} account as {}, then move again",
                     Foreign::new(what),
                     Name::new("cloud", name)
                 ),
@@ -510,6 +559,10 @@ pub(crate) fn clouds() -> anyhow::Result<Vec<String>> {
     struct Account {
         name: String,
     }
+    // With no cloud module there is no account to list.
+    if !link_core::module_present("cloud") {
+        return Ok(Vec::new());
+    }
     // Its reason, on this terminal as it says it.
     let output = link_core::lnk()
         .args(["cloud", "list", "--json"])
@@ -556,6 +609,23 @@ pub(crate) fn start_box(
             cmd!("lnk box create {}", Name::new("cloud", account))
         ),
     }));
+    // Ctrl-C reaches `lnk box create` too, which keeps what it made so far:
+    // the move outlives it, then deletes that box, rather than ending first
+    // and leaving it billing.
+    let stopping = out.on_stop(
+        Report::warning(sentence!("Ctrl-C: stopping the move.")).why(prose!(
+            "The agent stays where it was, and the box being made for the move is deleted once {} \
+             ends. Ctrl-C again quits at once, leaving the box billing.",
+            cmd!("lnk box create")
+        )),
+        Report::warning(sentence!(
+            "Quit before the box made for the move was deleted."
+        ))
+        .next(
+            cmd!("lnk box list"),
+            "find the box, which bills while it's there",
+        ),
+    );
     out.hand_over();
     let mine = |listed: Vec<Listed>| -> Vec<String> {
         listed
@@ -573,41 +643,63 @@ pub(crate) fn start_box(
         .within("running lnk box create")?;
     if !started.success() {
         // One it made but couldn't set up bills all the same: deleted, as
-        // a box made for a move that didn't finish is.
-        let made = left_made(&before, &mine(boxes(true).unwrap_or_default()));
+        // a box made for a move that didn't finish is. Its cloud is asked,
+        // since a create cut off may not have kept its instance here yet.
+        let after = boxes(false).or_else(|_| boxes(true)).unwrap_or_default();
+        let made = left_made(&before, &after, account);
         for name in &made {
             let mut deleted = MadeBox::default();
             deleted.made(name.clone());
             drop(deleted);
         }
-        return Err(match made.is_empty() {
-            true => refused(anyhow!(
+        let stopped = link_format::stopping();
+        drop(stopping);
+        return Err(match (made.is_empty(), stopped) {
+            (_, true) => refused(anyhow!(
+                "the move stopped (Ctrl-C) as its box was made in {account}, so the agent stayed \
+                 where it was"
+            )),
+            (true, false) => refused(anyhow!(
                 "no box made in {account}, so the agent stayed where it was (lnk agent move --yes \
                  makes one without asking)"
             )),
-            false => refused(anyhow!(
+            (false, false) => refused(anyhow!(
                 "the box made in {account} couldn't be set up (above), so the agent stayed where \
                  it was"
             )),
         });
     }
     // The newest there: the one just made.
-    boxes(true)?
+    let made = boxes(true)?
         .into_iter()
         .filter(|b| b.account == account)
         .max_by_key(|b| b.created)
         .map(|b| b.name)
         // Not a refusal: lnk box create succeeded yet left no box to find.
-        .within(format!("lnk box create {account} made no box there"))
+        .within(format!("lnk box create {account} made no box there"))?;
+    // Ctrl-C came as it finished: the box goes all the same.
+    if link_format::stopping() {
+        let mut deleted = MadeBox::default();
+        deleted.made(made);
+        drop(deleted);
+        drop(stopping);
+        return Err(refused(anyhow!(
+            "the move stopped (Ctrl-C) as its box was made in {account}, so the agent stayed \
+             where it was"
+        )));
+    }
+    drop(stopping);
+    Ok(made)
 }
 
-/// The boxes in `after` that weren't in `before`: those a `lnk box
-/// create` between them made.
-fn left_made(before: &[String], after: &[String]) -> Vec<String> {
+/// The boxes of `account` in `after` that weren't in `before`: those a
+/// `lnk box create` between them made. Only one this computer made: a box
+/// found by its tags alone is someone else's to delete.
+fn left_made(before: &[String], after: &[Listed], account: &str) -> Vec<String> {
     after
         .iter()
-        .filter(|name| !before.contains(name))
-        .cloned()
+        .filter(|b| b.account == account && b.made_here() && !before.contains(&b.name))
+        .map(|b| b.name.clone())
         .collect()
 }
 
@@ -656,9 +748,13 @@ impl Drop for MadeBox {
                     "{}, made for this move, couldn't be deleted, and it bills while it's there.",
                     Name::new("box", &name)
                 ))
+                .why(prose!(
+                    "The reason is above. Where an agent may live only on it, run the command \
+                     named there first."
+                ))
                 .next(
                     cmd!("lnk box delete {}", Name::new("box", &name)),
-                    "delete it",
+                    "then delete it",
                 ),
             );
         }
@@ -728,12 +824,18 @@ mod tests {
         );
     }
 
+    /// A failed create leaves the box it made in that account to delete,
+    /// never one another account holds or one found there by its tags.
     #[test]
     fn a_box_create_that_failed_leaves_the_box_it_made_to_delete() {
         let before = ["gcp-1".to_string()];
-        let after = ["gcp-1".to_string(), "gcp-2".to_string()];
-        assert_eq!(left_made(&before, &after), ["gcp-2"]);
-        assert!(left_made(&after, &after).is_empty());
+        let after = listed(
+            &[("gcp-1", "gcp"), ("gcp-2", "gcp"), ("aws-1", "aws")],
+            &[("c1", "gcp")],
+        );
+        assert_eq!(left_made(&before, &after, "gcp"), ["gcp-2"]);
+        let all = ["gcp-1".to_string(), "gcp-2".to_string()];
+        assert!(left_made(&all, &after, "gcp").is_empty());
     }
 
     /// Boxes this computer made (a `created` time), plus those found in

@@ -87,6 +87,13 @@ pub struct Carried {
     /// `agent.ceo`.
     #[serde(default)]
     pub with: BTreeMap<String, String>,
+    /// What export says of what it carries.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+    /// Whether the thing has something here it doesn't carry, as `notes`
+    /// says.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub missing: bool,
 }
 
 /// One file carried in place of another, or left out.
@@ -214,9 +221,10 @@ mod tests {
     #[test]
     fn each_question_reads_its_protocol() {
         assert_eq!(RUNNING.protocol().current, 1);
-        for protocol in [CHECK.protocol(), CARRY.protocol(), MISSING.protocol()] {
+        for protocol in [CHECK.protocol(), MISSING.protocol()] {
             assert_eq!(protocol.current, 2);
         }
+        assert_eq!(CARRY.protocol().current, 3);
         assert_eq!(ADOPT.protocol().current, 4);
         assert_eq!(QUESTIONS[0], "archive.check");
     }

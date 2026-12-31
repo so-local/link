@@ -3,20 +3,24 @@
 //! secret's copies are, where an agent is and its own tokens (`lnk
 //! secret`), the
 //! folders this module keeps and an owner's ID by its name (`lnk
-//! storage`), the agents running here (`lnk measure`), and an agent's
+//! storage`), the agents running here (`lnk measure`), how far each
+//! agent's memory has read with a model (`lnk model`), and an agent's
 //! files checked and adopted from an archive (`lnk archive`).
 
 use link_format::WithinExt;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use anyhow::{anyhow, bail};
 use link_agent::{home, owners};
 use link_archive_contract as archive;
 use link_measure_contract::client::asked::{self as measure, Agent};
+use link_model_contract::readers;
 use link_secret_contract::{self as secrets, GranteeAt, Place, Reached};
 use link_storage_contract as bucket;
 
 use crate::listing;
+use crate::moving::journal::{End, Journal, Step};
 use link_sandbox_client::grants;
 
 /// Answers `question`, asked on stdin, on stdout.
@@ -38,13 +42,13 @@ pub(crate) fn answer(question: &str) -> anyhow::Result<()> {
             let named = secrets::GRANTEE.input()?;
             secrets::GRANTEE.answer(&grantee_at(&named)?)
         }
-        q if q == secrets::route::TOKEN.name => {
-            let asked = secrets::route::TOKEN.input()?;
-            secrets::route::TOKEN.answer(&token(&asked)?)
-        }
         q if q == grants::GRANTS.name => {
             let asked = grants::GRANTS.input()?;
             grants::GRANTS.answer(&reach_now(&asked)?)
+        }
+        q if q == grants::TOOL_REMOVED.name => {
+            let tool = grants::TOOL_REMOVED.input()?;
+            grants::TOOL_REMOVED.answer(&crate::ungranting::tool_removed(&tool)?)
         }
         q if q == bucket::FOLDERS.name => {
             bucket::FOLDERS.input()?;
@@ -75,6 +79,10 @@ pub(crate) fn answer(question: &str) -> anyhow::Result<()> {
                 .collect();
             measure::INVENTORY.answer(&measure::Inventory { agents, traffic })
         }
+        q if q == readers::QUESTION.name => {
+            let asked = readers::QUESTION.input()?;
+            readers::QUESTION.answer(&crate::memory::readers(&asked.model)?)
+        }
         q if q == archive::CHECK.name => {
             let asked = archive::CHECK.input()?;
             archive::CHECK.answer(&link_agent::archives::check(&asked)?)
@@ -104,42 +112,31 @@ pub(crate) fn answer(question: &str) -> anyhow::Result<()> {
 
 /// What the agent of `asked`'s ID may reach now from its sandbox, for
 /// the sandbox's bridge at each call: not this module's when no agent
-/// here has that ID. The sandbox is `<agent>-<harness>`, a step's
-/// profile adding `-<step>`: its harness is the longest of those that is
-/// the agent's own harness or one with grants here, else the agent's own.
+/// here has that ID.
 fn reach_now(asked: &grants::Asked) -> anyhow::Result<grants::Granted> {
     link_machine::machine::check_id(&asked.agent)?;
+    link_files::try_link_dir()?;
     // Found by its identity alone; only its own settings are read, and
     // with no secret: a failure to read them is said, never taken for an
     // agent this module doesn't keep.
-    let Some(name) = link_agent::settings::names()?
-        .into_iter()
-        .find(|name| link_agent::settings::id_of(name).as_deref() == Some(asked.agent.as_str()))
-    else {
-        return Ok(grants::Granted::NotMine);
-    };
-    let settings = link_agent::settings::Settings::load_without_secrets(&name)?;
-    let harness = asked
-        .sandbox
-        .strip_prefix(&format!("{name}-"))
-        .and_then(|rest| harness_of(rest, settings.harness()))
-        .unwrap_or_else(|| settings.harness().to_string());
-    Ok(grants::Granted::Agent(crate::confine::reach_now(
-        &settings, &harness,
-    )))
-}
-
-/// Of a sandbox's name past its agent's (`claude`, `claude-run`), the
-/// harness it's of: the longest leading part that is `own` or a harness
-/// with grants here.
-fn harness_of(rest: &str, own: &str) -> Option<String> {
-    let mut candidate = rest;
-    loop {
-        if candidate == own || link_agent::grants::exists(candidate) {
-            return Some(candidate.to_string());
+    let mut unread = None;
+    for name in link_agent::settings::names()? {
+        match link_agent::settings::records::known_id(&name) {
+            Ok(Some(id)) if id == asked.agent => {
+                let now = crate::reach::settled(&name, &asked.agent, |settings| {
+                    crate::reach::now(settings, &asked.sandbox)
+                })?;
+                return Ok(grants::Granted::Agent(now));
+            }
+            Ok(_) => {}
+            Err(why) => unread = Some(why),
         }
-        candidate = candidate.rsplit_once('-')?.0;
     }
+    // The one unread may be the agent asked about.
+    if let Some(why) = unread {
+        return Err(why);
+    }
+    Ok(grants::Granted::NotMine)
 }
 
 /// `lnk box delete`'s question ([`link_box_contract::REMOVED`]), in Box's
@@ -157,15 +154,71 @@ const REMOVED: link_core::answers::Question<
 const HELD: link_core::answers::Question<link_box_contract::BoxIdentity, link_box_contract::Held> =
     link_core::answers::Question::new(link_box_contract::HELD, link_box_contract::HELD_PROTOCOL);
 
-/// Whether this computer's note puts its agent on box `on`: by its name,
-/// and its installation ID where both know it.
+/// Whether this computer's note puts its agent on box `on` ([`is_on`]).
 fn noted_on(note: &link_agent::moved::Note, on: &link_box_contract::BoxIdentity) -> bool {
-    !note.to.cloud
-        && note.to.name == on.name
-        && match (&note.to.id, on.machine_id.is_empty()) {
-            (Some(noted), false) => *noted == on.machine_id,
-            _ => true,
-        }
+    is_on(&note.to, on)
+}
+
+/// Whether `place` is box `on`: by its installation ID where both know it,
+/// whatever it's called now, else by its name.
+fn is_on(place: &Place, on: &link_box_contract::BoxIdentity) -> bool {
+    place.is_same(&place_of(on))
+}
+
+fn place_of(on: &link_box_contract::BoxIdentity) -> Place {
+    let id = (!on.machine_id.is_empty()).then(|| on.machine_id.clone());
+    Place::of_box(&on.name, id)
+}
+
+/// Of the boxes noted at `places` under the name of box `gone`, whose own
+/// ID isn't known, the IDs of those that may not be the one that's gone,
+/// each with why: one still listed here, whatever it's called now, and
+/// each of several.
+fn unsure<'a>(
+    gone: &link_box_contract::BoxIdentity,
+    places: impl Iterator<Item = &'a Place>,
+) -> BTreeMap<String, String> {
+    if !gone.machine_id.is_empty() {
+        return BTreeMap::new();
+    }
+    let ids: BTreeSet<&String> = places
+        .filter(|place| is_on(place, gone))
+        .filter_map(|place| place.id.as_ref())
+        .collect();
+    if ids.is_empty() {
+        return BTreeMap::new();
+    }
+    let (listed, unlisted) = match crate::moving::machines::boxes(true) {
+        Ok(listed) => (listed, None),
+        Err(err) => (Vec::new(), Some(format!("{err:#}"))),
+    };
+    let several = ids.len() > 1;
+    ids.into_iter()
+        .filter_map(|id| {
+            let still = listed
+                .iter()
+                .find(|b| b.machine().as_ref() == Some(id) && !b.is_gone());
+            let why = match still {
+                Some(still) => format!(
+                    "What Link gave the box {} had before is on {} now, so it stays noted: lnk box \
+                     delete {} deletes that box.",
+                    gone.name, still.name, still.name
+                ),
+                None if let Some(err) = &unlisted => format!(
+                    "Your boxes couldn't be listed ({err}), so what Link gave the box {} stays \
+                     noted: lnk box delete {}@{id} says it's gone.",
+                    gone.name, gone.name
+                ),
+                None if several => format!(
+                    "Several boxes were called {}, so what Link gave one of them stays noted: lnk \
+                     box delete {}@{id} says it's gone.",
+                    gone.name, gone.name
+                ),
+                None => return None,
+            };
+            Some((id.clone(), why))
+        })
+        .collect()
 }
 
 /// Box `asked`, about to be deleted: each agent this computer's note puts
@@ -175,11 +228,16 @@ fn noted_on(note: &link_agent::moved::Note, on: &link_box_contract::BoxIdentity)
 /// one its cloud no longer has names the restore from its bucket instead,
 /// and what it gives back: this computer can't tell whether that bucket
 /// holds a backup of the agent or only its files, pushed from the box.
-/// A note this computer can't read is an error, never taken as no agent.
+/// One whose move to or from the box hasn't ended ([`moving_on`]) may live
+/// only there whatever a note says, and is said with the start that ends
+/// that move. A note or a move this computer can't read is an error, never
+/// taken as no agent.
 fn held(asked: &link_box_contract::BoxIdentity) -> anyhow::Result<link_box_contract::Held> {
+    let moving = moving_on(&asked.name)?;
     let notes: Vec<_> = link_agent::moved::notes()?
         .into_iter()
         .filter(|note| noted_on(note, asked))
+        .filter(|note| !note.id.as_ref().is_some_and(|id| moving.contains_key(id)))
         .collect();
     // The box asked once, only for a box a note puts an agent on.
     let agents = match notes.is_empty() {
@@ -190,11 +248,8 @@ fn held(asked: &link_box_contract::BoxIdentity) -> anyhow::Result<link_box_contr
     // there comes back from its bucket, never by a move.
     let lost = agents.is_none()
         && !notes.is_empty()
-        && crate::moving::machines::boxes(true).is_ok_and(|boxes| {
-            boxes
-                .iter()
-                .any(|b| b.name == asked.name && b.state == link_cloud_contract::GONE)
-        });
+        && crate::moving::machines::boxes(true)
+            .is_ok_and(|boxes| boxes.iter().any(|b| b.name == asked.name && b.is_gone()));
     let lives = notes
         .into_iter()
         .filter(|note| {
@@ -214,15 +269,126 @@ fn held(asked: &link_box_contract::BoxIdentity) -> anyhow::Result<link_box_contr
                 note.name, asked.name, note.name
             ),
         })
+        .chain(
+            moving
+                .values()
+                .map(|journal| said_moving(journal, &asked.name)),
+        )
         .collect();
     Ok(link_box_contract::Held { lives })
 }
 
-/// Box `gone` deleted: each agent this computer's note puts there (by its
-/// name, and its installation ID where both know it) went with it, so the key
-/// made for that box to reach its buckets is revoked (`lnk storage
-/// revoke`) and its note ends. A key that won't go keeps its note, and is
-/// said with what revokes it.
+/// `journal`, a move that may have its agent on box `on` alone, said with
+/// what ends it. An agent made here since under its name is the one that
+/// name means, so it goes by its ID.
+fn said_moving(journal: &Journal, on: &str) -> String {
+    let name = &journal.name;
+    let agent = match link_agent::settings::id_of(name) {
+        Some(other) if other != journal.id => link_agent::settings::ids::written(&journal.id),
+        _ => name.clone(),
+    };
+    match (journal.step, &journal.to) {
+        (Step::Back, End::Box(to)) if to == on && runs_there(journal, on) => format!(
+            "Your agent {name} runs on {on}, though its move there was taken back, so what it \
+             does there is only there: lnk box run {on} -- agent stop --agent {name} stops it, \
+             before {on} goes with that work."
+        ),
+        (Step::Back, End::Box(to)) if to == on => format!(
+            "A stopped copy of your agent {name} is on {on}, and where the agent runs doesn't \
+             answer that it has it, so that copy may be the last. Once it answers or is gone, \
+             lnk agent start --agent {agent} settles which copy stays; if neither ever happens, \
+             lnk box run {on} -- \
+             agent start --agent {name} runs the copy there."
+        ),
+        // A copy of it here too: its start says which stays.
+        (Step::Back, _) if link_agent::settings::id_of(name).as_ref() == Some(&journal.id) => {
+            format!(
+                "A move of your agent {name} from {on} was taken back, so it may live only there: \
+                 lnk agent start --agent {agent} settles which copy stays."
+            )
+        }
+        (Step::Back, _) => format!(
+            "Your agent {name} lives on {on}: lnk agent move here --agent {agent} brings it \
+             home first."
+        ),
+        _ => format!(
+            "A move of your agent {name} to or from {on} hasn't ended, so it may live only \
+             there: lnk agent start --agent {agent} finishes the move, or takes it back."
+        ),
+    }
+}
+
+/// Each move to or from box `name` that hasn't ended and may have its agent
+/// there alone, the agent's own or its team's, by the agent's ID. A move
+/// still copying doesn't: the agent answers where its note says, and one
+/// that runs holds the box itself ([`link_box_contract::going`]). One taken
+/// back leaves the agent where it came from, and a stopped copy where it
+/// was going, which counts until wherever the agent is answers with it, and
+/// for as long as it runs there, started by hand.
+fn moving_on(name: &str) -> anyhow::Result<std::collections::BTreeMap<String, Journal>> {
+    let on = |end: &End| matches!(end, End::Box(on) if on == name);
+    let mut moves = crate::moving::journal::every()?;
+    moves.extend(crate::moving::teams::members_moving()?);
+    let mut held = std::collections::BTreeMap::new();
+    for journal in moves {
+        let holds = match journal.step {
+            Step::Copy => false,
+            Step::Back if on(&journal.to) => runs_there(&journal, name) || !answered_for(&journal)?,
+            // Its note, where it has one, says where it is.
+            Step::Back => {
+                on(&journal.from)
+                    && !runs_here(&journal.id)?
+                    && link_agent::moved::of_id(&journal.id)?.is_none()
+                    && crate::moving::there::lists(&Some(name.to_string()), &journal.id)
+                        != Some(false)
+            }
+            Step::Paused | Step::Switched | Step::Starting | Step::Answered => {
+                on(&journal.from) || on(&journal.to)
+            }
+        };
+        if holds {
+            held.insert(journal.id.clone(), journal);
+        }
+    }
+    Ok(held)
+}
+
+/// Whether the agent of `journal` runs on box `on`, as that box answers.
+fn runs_there(journal: &Journal, on: &str) -> bool {
+    crate::moving::there::runs_on(on, &journal.name, &journal.id)
+}
+
+/// Whether agent `id` runs on this computer. Its files here say nothing: a
+/// move taken back may have left them, the agent answering elsewhere.
+fn runs_here(id: &str) -> anyhow::Result<bool> {
+    Ok(link_agent::settings::names()?.iter().any(|name| {
+        link_agent::settings::id_of(name).as_deref() == Some(id)
+            && crate::service::running_anywhere(name)
+    }))
+}
+
+/// Whether the agent of `journal`, a move taken back, runs on this computer,
+/// or the place it's at now says it has all of it, running or not.
+fn answered_for(journal: &Journal) -> anyhow::Result<bool> {
+    use crate::moving::there::{hosted, there};
+    let (name, id) = (&journal.name, &journal.id);
+    if runs_here(id)? {
+        return Ok(true);
+    }
+    let whole = match crate::moving::journal::now_at(journal)? {
+        End::Here => there(&None, name, id).has_all(),
+        End::Box(on) => there(&Some(on), name, id).has_all(),
+        End::Hosted(account) => hosted(&account, id),
+    };
+    Ok(whole.is_some())
+}
+
+/// Box `gone` deleted: each agent this computer's note puts there
+/// ([`is_on`]) went with it, so the key made for that box to reach its
+/// buckets is revoked (`lnk storage revoke`) and its note ends. A key that
+/// won't go keeps its note, and is said with what revokes it; so is
+/// anything of a box that may be another ([`unsure`]). So does one whose
+/// move from there hasn't ended, which may answer where it was going.
 fn released(gone: &link_box_contract::BoxIdentity) -> link_box_contract::Released {
     let mut stays = Vec::new();
     // A note this computer can't read (a newer release's, or damaged) is
@@ -235,17 +401,66 @@ fn released(gone: &link_box_contract::BoxIdentity) -> link_box_contract::Release
                  {} had to reach its buckets may still work: {err:#}",
                 gone.name
             ));
-            return link_box_contract::Released { stays };
+            Vec::new()
         }
     };
-    for note in notes {
-        if noted_on(&note, gone)
-            && let Err(stays_on) = crate::forgotten::forget(&note)
+    let unforgotten = |err: anyhow::Error| {
+        format!(
+            "The copies of your secrets on {} went with it, and couldn't be forgotten here: {err:#}",
+            gone.name
+        )
+    };
+    let listed = secrets::list().unwrap_or_else(|err| {
+        stays.push(unforgotten(err));
+        Vec::new()
+    });
+    let noted = notes.iter().map(|note| &note.to);
+    let unsure = unsure(gone, noted.chain(listed.iter().flat_map(|l| &l.copies)));
+    // One noted with no ID may be on any of them, so it waits for them all.
+    let went = |place: &Place| {
+        is_on(place, gone)
+            && match &place.id {
+                Some(id) => !unsure.contains_key(id),
+                None => unsure.is_empty(),
+            }
+    };
+    for note in &notes {
+        if went(&note.to)
+            && let Err(stays_on) = crate::forgotten::forget(note)
         {
             stays.push(stays_on);
         }
     }
+    // Copies an agent that lives there no more left on it.
+    if let Err(err) = forget_copies(&listed, gone, went) {
+        stays.push(unforgotten(err));
+    }
+    stays.extend(unsure.into_values());
     link_box_contract::Released { stays }
+}
+
+/// Each copy `listed` of your secrets that `went` with its box no longer
+/// noted. Only an own secret is ever copied.
+fn forget_copies(
+    listed: &[secrets::Listed],
+    gone: &link_box_contract::BoxIdentity,
+    went: impl Fn(&Place) -> bool,
+) -> anyhow::Result<()> {
+    for listed in listed {
+        let Some(owner) = &listed.owner else {
+            continue;
+        };
+        for place in listed.copies.iter().filter(|place| went(place)) {
+            // Noted with no ID, it's named with the box's own, where that's
+            // known, so another box's of the name stays.
+            let from = match &place.id {
+                Some(_) => place,
+                None => &place_of(gone),
+            };
+            secrets::gone_from(owner.principal.id(), from)?;
+        }
+    }
+    Ok(())
 }
 
 /// Each copy of [`secrets::Copies`] reached ([`reach`]), in order: your
@@ -272,10 +487,13 @@ type Boxes = std::cell::OnceCell<Option<Vec<link_box_contract::Listed>>>;
 /// <use>`); on a cloud
 /// account, gone once the account, listing the agents of the owner the
 /// agent went there as, lists it no longer (it removes an agent's keys
-/// with it), else held there with it. A box that's no longer yours (`lnk
-/// box list` answers without it), or one made since under its name
-/// (another installation ID), took the copy with it, and isn't touched. An
-/// error says why a box couldn't be reached.
+/// with it), else held there with it. A box is found by its installation ID,
+/// whatever it's called now, and by its name only where an ID isn't known.
+/// One its cloud no longer has, as `lnk box list` says, took the copy with
+/// it. Another box under its name says nothing of it, and isn't touched.
+/// One the list lacks isn't known to be gone: the list goes with an
+/// uninstall that keeps your secrets, and a box deleted from here has its copies forgotten then
+/// ([`released`]). An error says why a box couldn't be reached.
 fn reach(boxes: &Boxes, place: &Place, owner: &secrets::Owner) -> anyhow::Result<Reached> {
     if place.cloud {
         return Ok(match hosted_without(place, Some(owner.principal.id())) {
@@ -284,21 +502,36 @@ fn reach(boxes: &Boxes, place: &Place, owner: &secrets::Owner) -> anyhow::Result
         });
     }
     let listed = boxes.get_or_init(|| crate::moving::machines::boxes(false).ok());
+    let mut called = place.name.clone();
     if let Some(listed) = listed {
-        let Some(found) = listed.iter().find(|b| b.name == place.name) else {
-            return Ok(Reached::Removed);
+        // By its ID first, whatever it's called now: another box may have
+        // its name since.
+        let same = |b: &&link_box_contract::Listed| place.id.is_some() && b.machine() == place.id;
+        let named = |b: &&link_box_contract::Listed| b.name == place.name;
+        let Some(found) = listed.iter().find(same).or(listed.iter().find(named)) else {
+            return Ok(Reached::Unreached(format!(
+                "this computer has no record of it, so it wasn't asked. lnk box list finds it once \
+                 the account it's in is connected, and lnk box delete {} says it's gone",
+                selector(place)
+            )));
         };
-        if let (Some(noted), Some(now)) = (&place.id, found.machine())
-            && *noted != now
-        {
+        if place.id.is_some() && found.machine().is_some() && found.machine() != place.id {
+            return Ok(Reached::Unreached(format!(
+                "another box has its name now, so it wasn't asked. lnk box list finds it once the \
+                 account it's in is connected, and lnk box delete {} says it's gone",
+                selector(place)
+            )));
+        }
+        if found.is_gone() {
             return Ok(Reached::Removed);
         }
+        called.clone_from(&found.name);
     }
     let mut remove = link_core::lnk();
     remove.args([
         "box",
         "run",
-        &place.name,
+        &called,
         "--",
         "secret",
         "delete",
@@ -318,7 +551,7 @@ fn reach(boxes: &Boxes, place: &Place, owner: &secrets::Owner) -> anyhow::Result
     if link_core::modules::not_installed(&out.status) {
         return Err(link_format::refused(anyhow!(
             "it has no secret module: lnk box run {} -- module add secret",
-            place.name
+            called
         )));
     }
     let said = String::from_utf8_lossy(&out.stderr);
@@ -329,6 +562,19 @@ fn reach(boxes: &Boxes, place: &Place, owner: &secrets::Owner) -> anyhow::Result
         .unwrap_or("lnk box run failed")
         .trim();
     bail!("{}", link_format::clean(why))
+}
+
+/// The box at `place` as `lnk box delete` takes one with no record here:
+/// with its ID where it's known, so no other of its name is meant.
+fn selector(place: &Place) -> String {
+    match &place.id {
+        Some(id) => link_box_contract::BoxIdentity {
+            name: place.name.clone(),
+            machine_id: id.clone(),
+        }
+        .selector(),
+        None => place.name.clone(),
+    }
 }
 
 /// Whether cloud account `place`, signed in as the owner the agent `of`
@@ -342,14 +588,12 @@ fn hosted_without(place: &Place, of: Option<&str>) -> bool {
     if link_core::owner::account_owner().as_ref() != Some(owner) {
         return false;
     }
-    let listed = link_core::lnk()
-        .args(["agent", "list", "--json"])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok());
+    let listed = crate::answered::json_of::<serde_json::Value>(
+        link_core::lnk()
+            .args(["agent", "list", "--json"])
+            .stdin(std::process::Stdio::null()),
+        "lnk agent list --json",
+    );
     let Some(listed) = listed else {
         return false;
     };
@@ -391,10 +635,10 @@ fn grantee_at(named: &str) -> anyhow::Result<GranteeAt> {
     let out = link_core::lnk()
         .args(["agent", "list", "--json"])
         .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
         .output()
         .within("running lnk agent list")?;
     if !out.status.success() {
+        link_format::aside_failed("list the agents", &crate::answered::why_failed(&out));
         return Ok(GranteeAt::None);
     }
     let listed: serde_json::Value =
@@ -407,6 +651,20 @@ fn grantee_at(named: &str) -> anyhow::Result<GranteeAt> {
         return Ok(GranteeAt::None);
     };
     if let Some(on) = status["location"].as_str() {
+        return Ok(GranteeAt::On {
+            place: on.to_string(),
+        });
+    }
+    // One on a box that answers is listed as the box says, with no
+    // location, by its machine: on the box all the same, by the name you
+    // know the box by.
+    let here = link_machine::installation::installation()
+        .ok()
+        .map(|machine| machine.id);
+    if let Some(machine) = listing::machine_of(status)
+        && here.as_deref() != Some(machine.as_str())
+        && let Some(on) = status["machine"]["name"].as_str()
+    {
         return Ok(GranteeAt::On {
             place: on.to_string(),
         });
@@ -428,35 +686,6 @@ fn grantee_at(named: &str) -> anyhow::Result<GranteeAt> {
     )
 }
 
-/// The own access token of the agent here whose ID is `asked`'s, for its
-/// host and grants, as its machine signs for it ([`link_core::owner::TOKEN`]):
-/// none when no agent here has that ID.
-fn token(asked: &secrets::route::TokenAsk) -> anyhow::Result<Option<secrets::route::Token>> {
-    link_machine::machine::check_id(&asked.workload)?;
-    let mine = link_agent::settings::names()?.iter().any(|name| {
-        link_agent::settings::Settings::load_without_keys(name)
-            .is_ok_and(|s| s.agent_id() == Some(asked.workload.as_str()))
-    });
-    if !mine {
-        return Ok(None);
-    }
-    let made = link_core::owner::signed_token(&link_core::owner::TokenAsk {
-        audience: asked.host.clone(),
-        workload: Some(asked.workload.clone()),
-        grants: Some(asked.grants.clone()),
-    })
-    .map_err(|err| {
-        anyhow::anyhow!(
-            "its machine made it no token for {}: {err:#}",
-            link_format::clean(&asked.host)
-        )
-    })?;
-    Ok(Some(secrets::route::Token {
-        token: made.token,
-        expires_at: made.expires_at,
-    }))
-}
-
 /// The folders this module keeps, each by its owner's ID
 /// ([`owners`]): this machine's agents' files folders, each agent's Home
 /// on a cloud account that hosts it, and each hosted team's folder, by
@@ -475,15 +704,39 @@ fn folders() -> anyhow::Result<bucket::Folders> {
             })
         })
         .collect();
-    owned.extend(listing::hosted_here()?.iter().filter_map(|a| {
+    // An agent a cloud account hosts: its folder here laid out as an
+    // agent's on a machine, whose `home/`, `agent/instructions/` and
+    // `agent/skills/` are its folders there (`hosted_files`). Those the
+    // accounts list, then those that moved from here by their notes.
+    let hosted = |id: &str, name: &str, account: &str| -> Option<bucket::Owned> {
         Some(bucket::Owned {
-            owner: owners::agent(&listing::workload_of(a)?).ok()?,
-            name: a["name"].as_str()?.to_string(),
-            root: a["home"].as_str().map(PathBuf::from)?,
+            owner: owners::agent(id).ok()?,
+            name: name.to_string(),
+            root: link_agent::settings::agent_dir(name),
             running: None,
-            account: Some(a["account"].as_str()?.to_string()),
+            account: Some(account.to_string()),
         })
-    }));
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    for (account, listed) in link_agent::hosted::listed() {
+        for agent in listed.into_iter().flatten() {
+            if seen.insert(agent.id.clone()) {
+                owned.extend(hosted(&agent.id, &agent.name, &account.name));
+            }
+        }
+    }
+    for a in listing::hosted_here()? {
+        let (Some(id), Some(name), Some(account)) = (
+            listing::workload_of(&a),
+            a["name"].as_str(),
+            a["account"].as_str(),
+        ) else {
+            continue;
+        };
+        if seen.insert(id.clone()) {
+            owned.extend(hosted(&id, name, account));
+        }
+    }
     owned.extend(crate::teams::hosted_teams());
     Ok(bucket::Folders { owned })
 }
@@ -607,20 +860,6 @@ fn measured(json: &serde_json::Value) -> Vec<Agent> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A step's sandbox (`claude-run`) is of its agent's own harness.
-    #[test]
-    fn a_steps_sandbox_is_of_its_harness() {
-        assert_eq!(harness_of("claude", "claude").as_deref(), Some("claude"));
-        assert_eq!(
-            harness_of("claude-run", "claude").as_deref(),
-            Some("claude")
-        );
-        assert_eq!(
-            harness_of("my-harness-setup", "my-harness").as_deref(),
-            Some("my-harness")
-        );
-    }
 
     /// A hosted copy is gone only where the account answered with its
     /// agents, without the agent there.

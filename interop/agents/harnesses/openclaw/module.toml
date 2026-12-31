@@ -32,6 +32,10 @@ id = "signal"
 "topic" = "agents/harnesses/openclaw"
 "root" = "docs"
 
+["pins"."node"]
+"file" = "externals.json"
+"pointer" = "/node"
+
 ["pins"."openclaw"]
 "file" = "externals.json"
 "pointer" = "/openclaw"

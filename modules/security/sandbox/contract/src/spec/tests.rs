@@ -180,6 +180,18 @@ fn a_deny_never_widens_through_an_os_table() {
             .unwrap()
             .is_some()
     );
+    // One kept read only would be written, unless what holds it goes too.
+    let kept = parse("[files]\nwrite = [\"/w\"]\nkeep = [\"/w/s\"]\n");
+    let taking = |less: &str| kept.widened_by_taking(&parse(less)).unwrap();
+    assert!(
+        taking("[files]\nkeep = [\"/w/s\"]\n")
+            .unwrap()
+            .contains("/w/s")
+    );
+    assert_eq!(
+        taking("[files]\nwrite = [\"/w\"]\nkeep = [\"/w/s\"]\n"),
+        None
+    );
 }
 
 /// `"*"` is the whole of a list it's in: joined with more, it stays

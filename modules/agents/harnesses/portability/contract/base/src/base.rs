@@ -13,6 +13,19 @@ pub const CHALLENGE_HEADER: &str = "Link-Challenge";
 /// An endpoint's answer to the challenge: [`endpoint_proof`] of it.
 pub const PROOF_HEADER: &str = "Link-Proof";
 
+/// Where an endpoint that keeps no turn's record says how many messages its
+/// harness works on (`HEAD`), in [`TURNS_HEADER`]: a caller that left may
+/// have left one, which keeps the agent awake.
+pub const TURNS_PATH: &str = "/_link/turns";
+
+/// How many messages the harness works on, or has waiting.
+pub const TURNS_HEADER: &str = "Link-Turns";
+
+/// On an endpoint's answers while the gateway behind it hasn't opened yet
+/// (`Link-Starting: 1`): it listens, and nothing has asked its harness
+/// anything. An endpoint with no gateway of its own never says it.
+pub const STARTING_HEADER: &str = "Link-Starting";
+
 /// Whether `challenge` is one an endpoint answers: 32 to 128 hex
 /// characters.
 pub fn is_challenge(challenge: &str) -> bool {
@@ -149,7 +162,7 @@ pub mod layout {
     /// Its standing instructions, in [`INSTRUCTIONS`].
     pub const STANDING: &str = "instructions/instruction.md";
     /// Its notes, in [`INSTRUCTIONS`]: what it noted for itself, written
-    /// by its memory's `remember`.
+    /// by Notepad's `remember`.
     pub const NOTES: &str = "memory/notes.md";
     /// `skills/`: a folder per skill.
     pub const SKILLS: &str = "skills";
@@ -192,7 +205,7 @@ pub struct Folders {
 
 pub use link_sandbox_contract::spec::{TeamFolders, WHOLE, team_paths};
 
-/// A team's shared folder as IAM names it, the bucket `team-<id>`:
+/// A team's shared folder in the `team-<id>` bucket:
 /// `bucket:team-<id>/` for what's at its top, `bucket:team-<id>/<folder>/`
 /// for a folder of it, so a grant reaches either by a pattern
 /// (`bucket:team-<id>/drafts/*`, `bucket:team-<id>/*`).
@@ -264,7 +277,7 @@ impl Folders {
         self.write.iter().any(|n| n == name) || (self.whole() && !seen_collection(name))
     }
 
-    /// Whether memory may write the agent's notes
+    /// Whether Notepad may write the agent's notes
     /// (`memory/notes.md`): where it may write its instructions, or
     /// where they aren't kept from it, as by default.
     pub fn writes_notes(&self) -> bool {

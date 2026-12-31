@@ -1,0 +1,7 @@
+# How many deliveries, the newest, the hub remembers it handed its harness,
+# so one sent again isn't run twice. A failed firing is tried again within
+# half an hour, or when its machine is next on, and none come meanwhile.
+deliveries_most = 1000
+# How many sessions, the newest, the hub notes that a thread had before its
+# own: each return of a chat to a harness leaves one, which is no other chat.
+gone_most = 1000

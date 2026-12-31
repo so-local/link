@@ -124,17 +124,21 @@ update classifications, out-of-bounds ranges, and unsupported versions.
 
 ## Link's own threads
 
-`link` is Link's own connection, [`lnk agent chat send`](../../../../../../../../../agent/docs/agents/chat/README.md#talk-to-it-here)'s, with no account
-and no bot, from the agent's owner alone. Its threads are
-`link:<name>`, and `main` unless a chat names one.
+`link` is Link's own connection, [`lnk agent chat send`](../../../../../../../../../agent/docs/agents/chat/README.md#send-one-message-from-a-script)'s, with no account
+and no bot, from the agent's owner alone. Its threads are the owner's
+chats, each named by its ID, `chat:<id>`.
 
-### A thread's name
+### A chat's and a message's ID
 
-`link_thread` accepts a name of 1 to 64 ASCII letters, digits, `-`, `_`, and `.`, starting with a letter or digit. A single `~` may separate it from a copy suffix with the same character and starting rules, as in `main~hermes`; the complete name still fits within 64 bytes. Other names are refused.
+`new_chat` mints a chat's ID, `chat:` then an ID's id as `link-id` draws
+it, and `new_message` a message's, `message:<id>`. `is_chat` and
+`is_message` say whether a text is one, and `check_chat` refuses one that
+isn't a chat's ID.
 
-### Checking a thread
+### A thread's connection
 
-`is_link_thread` checks the `link:` connection prefix alone. `check_link_thread` additionally validates the thread name through `link_thread`, refusing another connection or an invalid name.
+`connection_of` names the connection a thread is on: `link` for a chat,
+else what comes before its first `:`, as `telegram` of `telegram:42`.
 
 ## What came of a message
 

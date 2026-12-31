@@ -43,14 +43,16 @@ pub(crate) fn find(
     // A path below `folder` is what follows it.
     let below = prefix.len();
     // Depth first, each folder's files before its folders, which are
-    // walked in order: a handle held for each folder on the way down,
-    // with its `.gitignore`.
-    let ignore = Ignore::of(&top);
+    // walked in order. Each is opened again from the top when its turn
+    // comes, so however deep it is, one handle is held.
+    // Files over `searched_max` wait, so one huge file never takes the
+    // time of all the others: each its path below `folder`.
+    let mut large: Vec<(std::path::PathBuf, String)> = Vec::new();
     let mut walk: Vec<Walked> = vec![Walked {
-        dir: top,
+        at: std::path::PathBuf::new(),
         prefix,
         folders: Vec::new(),
-        ignore,
+        ignore: None,
     }];
     let mut fresh = true;
     'walk: loop {
@@ -60,7 +62,19 @@ pub(crate) fn find(
         };
         if fresh {
             fresh = false;
-            let mut names = at.dir.names().unwrap_or_default();
+            // One gone or swapped for a link since: nothing in it.
+            let Ok(dir) = top.below(&at.at) else {
+                walk.pop();
+                fresh = false;
+                continue;
+            };
+            if let Some(at) = walk.last_mut() {
+                at.ignore = Ignore::of(&dir);
+            }
+            let Some(at) = walk.last() else {
+                break;
+            };
+            let mut names = dir.names().unwrap_or_default();
             names.reverse();
             let mut folders = Vec::new();
             for entry in names {
@@ -69,7 +83,7 @@ pub(crate) fn find(
                     break 'walk;
                 }
                 let file_name = entry.to_string_lossy().into_owned();
-                let Ok(kind) = at.dir.kind(&entry) else {
+                let Ok(kind) = dir.kind(&entry) else {
                     continue;
                 };
                 // Links: never.
@@ -106,33 +120,29 @@ pub(crate) fn find(
                     }
                     continue;
                 }
-                // A plain file only, and small: a pipe would hold the
-                // tool for good.
-                let Ok(mut opened) = at.dir.open_file(&entry, libc::O_RDONLY, 0) else {
+                // A plain file only: a pipe would hold the tool for good.
+                let Ok(opened) = dir.open_file(&entry, libc::O_RDONLY, 0) else {
                     continue;
                 };
+                // One whose size can't be read is searched in its turn.
                 if opened
                     .metadata()
-                    .map_or(true, |m| m.len() > limits().searched_max)
+                    .is_ok_and(|m| m.len() > limits().searched_max)
                 {
-                    skipped.large += 1;
+                    large.push((at.at.join(&entry), relative));
                     continue;
                 }
-                let mut bytes = Vec::new();
-                if (&mut opened)
-                    .take(limits().searched_max)
-                    .read_to_end(&mut bytes)
-                    .is_err()
-                {
-                    continue;
-                }
-                let Some((content, _)) = crate::contents::decoded(bytes) else {
-                    skipped.binary += 1;
-                    continue;
-                };
-                if query.found_in(&relative, &content, &mut found) {
-                    stopped = Some("found");
-                    break 'walk;
+                match searched(opened, query, &relative, &mut found, (started, time_max)) {
+                    Searched::Done => {}
+                    Searched::Binary => skipped.binary += 1,
+                    Searched::Full => {
+                        stopped = Some("found");
+                        break 'walk;
+                    }
+                    Searched::Late => {
+                        stopped = Some("time");
+                        break 'walk;
+                    }
                 }
             }
             if let Some(at) = walk.last_mut() {
@@ -150,23 +160,48 @@ pub(crate) fn find(
             }
             Some(next) => {
                 let shown = format!("{}{}/", at.prefix, next.to_string_lossy());
-                if let Ok(next) = at.dir.folder(&next) {
-                    let ignore = Ignore::of(&next);
-                    walk.push(Walked {
-                        dir: next,
-                        prefix: shown,
-                        folders: Vec::new(),
-                        ignore,
-                    });
-                    fresh = true;
-                }
+                let below_top = at.at.join(&next);
+                walk.push(Walked {
+                    at: below_top,
+                    prefix: shown,
+                    folders: Vec::new(),
+                    ignore: None,
+                });
+                fresh = true;
             }
             None => {
                 walk.pop();
             }
         }
     }
+    let mut unsearched = 0;
+    if matches!(stopped, None | Some("looked")) && !large.is_empty() {
+        for (i, (path, shown)) in large.iter().enumerate() {
+            // Reached again as it was, never through a link.
+            let Some(opened) = reopened(&top, path) else {
+                continue;
+            };
+            match searched(opened, query, shown, &mut found, (started, time_max)) {
+                Searched::Done => {}
+                Searched::Binary => skipped.binary += 1,
+                Searched::Full => {
+                    stopped = Some("found");
+                    break;
+                }
+                Searched::Late => {
+                    stopped = Some("time");
+                    unsearched = large.len() - i;
+                    break;
+                }
+            }
+        }
+    } else if stopped == Some("time") {
+        unsearched = large.len();
+    }
     let mut answer = json!({"found": found, "more": stopped.is_some() || skipped.deep > 0});
+    if unsearched > 0 {
+        answer["unsearched"] = unsearched.into();
+    }
     skipped.said(&mut answer);
     if let Some(stopped) = stopped {
         answer["stopped"] = stopped.into();
@@ -174,11 +209,135 @@ pub(crate) fn find(
     Ok(answer)
 }
 
-/// A folder on the way down: its handle, its path as the model
+/// The file at `path` below `top`, opened as the walk opened it; none
+/// once it's gone or isn't a plain file.
+fn reopened(top: &Dir, path: &std::path::Path) -> Option<std::fs::File> {
+    top.below(path.parent()?)
+        .ok()?
+        .open_file(path.file_name()?, libc::O_RDONLY, 0)
+        .ok()
+}
+
+/// How searching one file ended.
+enum Searched {
+    Done,
+    /// Not text: passed over.
+    Binary,
+    /// The answer holds the most it gives.
+    Full,
+    Late,
+}
+
+/// Looks in `file` (`path` to the model) a line at a time, never holding
+/// it whole, so a file of any size is searched in the time there is. A
+/// line past `line_held_max` is looked in by pieces of that. A file that
+/// can't be read part way gives what it gave.
+fn searched(
+    file: std::fs::File,
+    query: &Query,
+    path: &str,
+    found: &mut Vec<Value>,
+    (started, time_max): (std::time::Instant, std::time::Duration),
+) -> Searched {
+    let limits = limits();
+    let mut file = std::io::BufReader::with_capacity(64 << 10, file);
+    // Whether it's text, as its first piece says.
+    match file.fill_buf() {
+        Ok(head) => {
+            let head = head[..file_piece(head)].to_vec();
+            if crate::contents::decoded(head).is_none() {
+                return Searched::Binary;
+            }
+        }
+        Err(_) => return Searched::Done,
+    }
+    let mut matches = query.matches(path);
+    let mut line = Vec::new();
+    loop {
+        if started.elapsed() >= time_max {
+            return Searched::Late;
+        }
+        line.clear();
+        let read = (&mut file)
+            .take(limits.line_held_max)
+            .read_until(b'\n', &mut line);
+        if !matches!(read, Ok(n) if n > 0) {
+            break;
+        }
+        let ended = line.ends_with(b"\n");
+        let end = line.len() - usize::from(ended) - usize::from(line.ends_with(b"\r\n"));
+        let text = match std::str::from_utf8(&line[..end]) {
+            Ok(text) => text.into(),
+            Err(_) => encoding_rs::WINDOWS_1252.decode(&line[..end]).0,
+        };
+        if matches.line(&text, ended, found) {
+            break;
+        }
+    }
+    match matches.end(found) {
+        true => Searched::Full,
+        false => Searched::Done,
+    }
+}
+
+/// How much of a file's `head` says whether it's text: up to its last line
+/// end, so no character is cut; all of it where it has none.
+fn file_piece(head: &[u8]) -> usize {
+    head.iter()
+        .rposition(|b| *b == b'\n')
+        .map_or(head.len(), |at| at + 1)
+}
+
+/// What one file's lines gave, as they're given to it in order.
+pub(crate) struct Matches<'a> {
+    query: &'a Query,
+    path: &'a str,
+    number: usize,
+    count: usize,
+}
+
+impl Matches<'_> {
+    /// Looks in the next `line`, or a piece of one (`ended` false), whose
+    /// rest comes next. Whether no more of the file is wanted.
+    fn line(&mut self, line: &str, ended: bool, found: &mut Vec<Value>) -> bool {
+        let matched = self.query.line(line);
+        let number = self.number + 1;
+        self.number += usize::from(ended);
+        if !matched {
+            return false;
+        }
+        self.count += 1;
+        match self.query.mode {
+            Mode::Files => true,
+            Mode::Count => false,
+            Mode::Content => {
+                let line = &line[..line.floor_char_boundary(limits().line_max)];
+                found.push(json!({"path": self.path, "line": number, "text": line}));
+                found.len() >= limits().found_max
+            }
+        }
+    }
+
+    /// What the file gives at its end. Whether `found` then holds the most
+    /// it gives (`found_max`, [`Limits`]).
+    fn end(self, found: &mut Vec<Value>) -> bool {
+        match self.query.mode {
+            Mode::Files if self.count > 0 => found.push(json!({"path": self.path})),
+            Mode::Count if self.count > 0 => {
+                found.push(json!({"path": self.path, "count": self.count}))
+            }
+            _ => {}
+        }
+        found.len() >= limits().found_max
+    }
+}
+
+/// A folder on the way down: its path as the model
 /// gives it (with a `/` after), the folders in it still to walk, and its
 /// `.gitignore`'s rules.
 struct Walked {
-    dir: Dir,
+    /// Its path below the folder searched.
+    at: std::path::PathBuf,
     prefix: String,
     folders: Vec<std::ffi::OsString>,
     ignore: Option<Ignore>,
@@ -419,36 +578,27 @@ impl Query {
         self.text.as_ref().is_some_and(|text| text.is_match(line))
     }
 
+    /// The [`Matches`] of file `path`, given its lines.
+    fn matches<'a>(&'a self, path: &'a str) -> Matches<'a> {
+        Matches {
+            query: self,
+            path,
+            number: 0,
+            count: 0,
+        }
+    }
+
     /// `found` with what file `path`, `content`, holds, as its [`Mode`]
     /// gives it: the path, each line, or the count. Whether `found` then
     /// holds the most it gives (`found_max`, [`Limits`]).
     pub(crate) fn found_in(&self, path: &str, content: &str, found: &mut Vec<Value>) -> bool {
-        let most = limits().found_max;
-        match self.mode {
-            Mode::Files => {
-                if content.lines().any(|line| self.line(line)) {
-                    found.push(json!({"path": path}));
-                }
-            }
-            Mode::Count => {
-                let count = content.lines().filter(|line| self.line(line)).count();
-                if count > 0 {
-                    found.push(json!({"path": path, "count": count}));
-                }
-            }
-            Mode::Content => {
-                for (n, line) in content.lines().enumerate() {
-                    if found.len() >= most {
-                        break;
-                    }
-                    if self.line(line) {
-                        let line = &line[..line.floor_char_boundary(limits().line_max)];
-                        found.push(json!({"path": path, "line": n + 1, "text": line}));
-                    }
-                }
+        let mut matches = self.matches(path);
+        for line in content.lines() {
+            if matches.line(line, true, found) {
+                break;
             }
         }
-        found.len() >= most
+        matches.end(found)
     }
 }
 
@@ -503,17 +653,37 @@ pub(crate) fn listed(call: &str, answer: &Value) -> String {
     }
     let stopped = match answer["stopped"].as_str() {
         Some("found") => Some(format!(
-            "stopped at the most it gives, {}",
+            "stopped at the most it gives, {}; narrow the 'pattern', 'path' or 'glob' for the rest",
             limits().found_max
         )),
         Some("looked") => Some(format!(
-            "stopped at the most files and folders it looks at, {}",
+            "stopped at the most files and folders it looks at, {}; name a folder in 'path' \
+             to look in less",
             limits().files_max
         )),
-        Some("time") => Some("stopped at its time; name a folder in 'path' to look in less".into()),
+        Some("unread") => Some(format!(
+            "stopped at {}, which couldn't be read: try again, or name a folder in 'path' \
+             without it",
+            answer["unread"].as_str().unwrap_or("a file")
+        )),
+        Some("time") => Some(
+            "stopped at its time; name a folder in 'path', or a 'glob', to look in less".into(),
+        ),
         _ => None,
     };
+    // How much of a bucket's folder it looked at; on disk, how many files
+    // are left isn't known.
+    if let (Some(looked), Some(of)) = (answer["looked"].as_u64(), answer["of"].as_u64()) {
+        notes.push(format!("partial, {looked} of {of} files looked at"));
+    }
     notes.extend(stopped);
+    if let Some(unsearched) = answer["unsearched"].as_u64() {
+        notes.push(format!(
+            "{unsearched} files over {} MiB weren't searched through; name one in 'glob' \
+             to search it alone",
+            limits().searched_max >> 20
+        ));
+    }
     if !notes.is_empty() {
         out.push(format!("[{}]", notes.join("; ")));
     }
@@ -753,6 +923,27 @@ mod tests {
         assert!(paths[0].ends_with("reached.md"), "{found}");
         assert_eq!(found["more"], true, "{found}");
         assert_eq!(found["skipped"]["deep"], 1, "{found}");
+    }
+
+    /// A huge file is searched after the others, so it never takes what
+    /// the search has from them.
+    #[test]
+    fn a_large_file_is_searched_after_the_rest() {
+        let dir = link_test_kit::TempDir::new("file-large-last");
+        let home = dir.join("home");
+        std::fs::create_dir_all(home.join("src")).unwrap();
+        let big = "needle\n".repeat(limits().searched_max as usize / 7 + 1);
+        std::fs::write(home.join("big.log"), big).unwrap();
+        std::fs::write(home.join("src/main.rs"), "needle\n").unwrap();
+        let place = Place {
+            root: home,
+            shown: String::new(),
+            parts: Vec::new(),
+        };
+        let query = Query::of("grep", &json!({"pattern": "needle"})).unwrap();
+        let found = find(&place, &query, limits().find_time_max()).unwrap();
+        assert_eq!(found["found"][0]["path"], "src/main.rs", "{found}");
+        assert_eq!(found["found"][1]["path"], "big.log", "{found}");
     }
 
     /// `grep` and `glob` stop at their time, `find_time_max_ms`,

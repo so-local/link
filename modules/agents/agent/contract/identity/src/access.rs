@@ -18,8 +18,12 @@ use serde::{Deserialize, Serialize};
 
 pub use link_principal::{Principal, PrincipalKind};
 
+pub use crate::constants::OWNER_CALL;
 use crate::constants::{CHAT_ID_MAX, CHAT_ID_PUNCTUATION};
-pub use crate::constants::{STANDING_META, THREAD_META};
+pub use link_interactions_contract::{NO_TURN_HOPS, NO_TURN_NEXT, Standing};
+pub use link_sandbox_bridge::meta::{
+    CALL_META, NUMBER_META, OWNERS_META, READS_META, STANDING_META, STOPS_META, THREAD_META,
+};
 
 /// `[access]`: for each thing someone outside may do, who may.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
@@ -281,58 +285,22 @@ fn is_outside_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || CHAT_ID_PUNCTUATION.as_bytes().contains(&b))
 }
 
-/// How far a message's sender is let in, from its `Said::from`
-/// ([`link_connection_contract::acp::Said::from`]), at most a firing's
-/// `standing` when it carries one ([`Standing::at_most`]). On the wire,
-/// `owner`, `member` or `stranger`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Standing {
-    /// The owner, or the agent on their behalf: no `Said::from`, or its own
-    /// schedule (`schedule:`), subagent (`task:`) or background command
-    /// (`run:`). All the agent can.
-    Owner,
-    /// Let in by its owner: someone in a chat it's shared with
-    /// (`member:`), or a teammate (`agent:`, whom the teams' files let
-    /// in). All the agent can, never as its owner: the agent is the
-    /// cordon.
-    Member,
-    /// Anyone else (`webhook:<name>`, or a sender Link doesn't know): only
-    /// the tools its spec gives strangers (`[tools] strangers`, none by
-    /// default), its conversation narrowed to them.
-    Stranger,
-}
-
-impl Standing {
-    /// The standing of a message whose `Said::from` is `from` (none: the
-    /// owner's).
-    pub fn of(from: Option<&str>) -> Self {
-        let Some(from) = from else {
-            return Self::Owner;
-        };
-        // Only a sender a message may be from stands above a stranger.
-        if !crate::access::is_from(from) {
-            return Self::Stranger;
-        }
-        match from.split_once(':').map(|(kind, _)| kind) {
-            Some("schedule" | "task" | "run") => Self::Owner,
-            Some(MEMBER_KIND | "agent") => Self::Member,
-            _ => Self::Stranger,
-        }
+/// The standing of a message whose `Said::from`
+/// (`link_connection_contract::acp::Said::from`) is `from` (none: the
+/// owner's), at most a firing's own when it carries one
+/// ([`Standing::at_most`]).
+pub fn standing_from(from: Option<&str>) -> Standing {
+    let Some(from) = from else {
+        return Standing::Owner;
+    };
+    // Only a sender a message may be from stands above a stranger.
+    if !crate::access::is_from(from) {
+        return Standing::Stranger;
     }
-
-    /// The lesser of this standing and `cap`: a schedule or subagent
-    /// fires as no more than the conversation that made it stood.
-    pub fn at_most(self, cap: Standing) -> Self {
-        let rank = |standing: Standing| match standing {
-            Self::Stranger => 0,
-            Self::Member => 1,
-            Self::Owner => 2,
-        };
-        match rank(cap) < rank(self) {
-            true => cap,
-            false => self,
-        }
+    match from.split_once(':').map(|(kind, _)| kind) {
+        Some("schedule" | "task" | "run") => Standing::Owner,
+        Some(MEMBER_KIND | "agent") => Standing::Member,
+        _ => Standing::Stranger,
     }
 }
 
@@ -485,7 +453,7 @@ mod tests {
             assert_eq!(from.at_most(cap), is, "{from:?} at most {cap:?}");
         }
         assert_eq!(
-            Standing::of(Some("schedule:aaaaaaaaaaa1")).at_most(Member),
+            standing_from(Some("schedule:aaaaaaaaaaa1")).at_most(Member),
             Member
         );
         assert_eq!(serde_json::to_string(&Member).unwrap(), "\"member\"");
@@ -504,16 +472,16 @@ mod tests {
 
     #[test]
     fn a_senders_standing() {
-        assert_eq!(Standing::of(None), Standing::Owner);
+        assert_eq!(standing_from(None), Standing::Owner);
         for own in [
             "schedule:a1b2c3d4e5f6",
             "task:a1b2c3d4e5f6",
             "run:a1b2c3d4e5f6",
         ] {
-            assert_eq!(Standing::of(Some(own)), Standing::Owner, "{own}");
+            assert_eq!(standing_from(Some(own)), Standing::Owner, "{own}");
         }
         for member in ["member:slack:T0ACME/U0ALICE", "agent:a1b2c3d4e5f6"] {
-            assert_eq!(Standing::of(Some(member)), Standing::Member, "{member}");
+            assert_eq!(standing_from(Some(member)), Standing::Member, "{member}");
         }
         for stranger in [
             "webhook:github",
@@ -527,7 +495,7 @@ mod tests {
             "user:k3m4n5p6q7r8",
         ] {
             assert_eq!(
-                Standing::of(Some(stranger)),
+                standing_from(Some(stranger)),
                 Standing::Stranger,
                 "{stranger}"
             );

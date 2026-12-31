@@ -3,11 +3,29 @@
 use super::When;
 use super::*;
 
+/// The event `line` holds, one of a log or as a driver kept it. One whole
+/// but of a shape this version doesn't read is refused by what its person
+/// can do, and why is logged.
+pub(super) fn kept_event(line: &[u8]) -> anyhow::Result<Event> {
+    link_files::saved::parse_line(line).map_err(|why| {
+        // not an error: a damaged line is told as one, by `why`
+        let whole = serde_json::from_slice::<serde_json::Value>(line).ok();
+        let named = whole.is_some_and(|event| event["schema"].is_u64());
+        if !named || link_files::schema::is_newer(&why) {
+            return why;
+        }
+        crate::warn!("a conversation's event isn't of this version's shape: {why:#}");
+        link_format::refused(anyhow::anyhow!(
+            "this conversation is from an older version of Link, which this one can't read: \
+             lnk agent chat start begins a new one"
+        ))
+    })
+}
+
 /// An event as a driver kept it.
 pub(super) fn event_of(value: serde_json::Value) -> anyhow::Result<Event> {
     let seq = link_store_contract::store::seq_of(&value).within("an event without its number")?;
-    let mut event: Event =
-        link_files::saved::parse_json(&serde_json::to_vec(&value)?).within("reading an event")?;
+    let mut event = kept_event(&serde_json::to_vec(&value)?).within("reading an event")?;
     event.seq = seq;
     Ok(event)
 }
@@ -68,7 +86,8 @@ fn seq_in(line: &[u8]) -> Option<u64> {
 /// read of it before (`logs`) is used, and only the lines added since
 /// are read.
 pub(super) fn read_log(folder: &Held, first: u64, logs: &Logs) -> anyhow::Result<Vec<Event>> {
-    Ok(read_with_tail(folder, first, Some(logs))?.0)
+    let read = || read_with_tail(folder, first, Some(logs));
+    Ok(logs.one_at_a_time(&folder.at(LOG), read)?.0)
 }
 
 pub(super) fn snapshot(folder: &Held) -> anyhow::Result<Snapshot> {
@@ -149,7 +168,7 @@ fn read_with_tail(
         last = Some(seq);
         // Read on from what was read before, every line is kept.
         if seq >= first || start.is_some() {
-            let mut event: Event = link_files::saved::parse_line(&line)?;
+            let mut event: Event = kept_event(&super::depth::clipped(&line))?;
             event.seq = seq;
             events.push(event);
             starts.push(begins);
@@ -271,15 +290,60 @@ pub(super) fn last_seq(file: &mut std::fs::File, cut: bool) -> std::io::Result<O
         .ok_or_else(|| std::io::Error::other("its last line isn't an event"))
 }
 
-/// The answer the file `name` in `folder` (a `turn.recovered`) names, in
+/// A conversation's `turn.recovered`.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Recovered {
+    pub(super) thread: String,
+    pub(super) kept: Vec<Owing>,
+}
+
+/// Why a `turn.recovered` gave no answers.
+pub(super) enum Unread {
+    /// It couldn't be read now: another time it may be.
+    Now(anyhow::Error),
+    /// It was read, and isn't one.
+    Ever(anyhow::Error),
+}
+
+impl Unread {
+    pub(super) fn why(self) -> anyhow::Error {
+        match self {
+            Self::Now(why) | Self::Ever(why) => why,
+        }
+    }
+}
+
+/// The answers the file `name` in `folder` (a `turn.recovered`) names, in
 /// the conversation whose folder is named `named`: only a thread whose
-/// folder that is.
-pub(super) fn recovered_in(folder: &Held, name: &str, named: &str) -> Option<(Thread, u64)> {
-    let kept: serde_json::Value =
-        serde_json::from_slice(&folder.read(name, MARK_MAX).ok()?).ok()?;
-    let thread = kept["thread"]
-        .as_str()
-        .and_then(|name| Thread::new(name).ok())
-        .filter(|thread| thread.folder() == named)?;
-    Some((thread, kept["seq"].as_u64()?))
+/// folder that is. None where there's no such file; one that can't be read
+/// is an error, never no answers.
+pub(super) fn recovered_in(
+    folder: &Held,
+    name: &str,
+    named: &str,
+) -> Result<Option<(Thread, Vec<Owing>)>, Unread> {
+    let at = || format!("reading {}", folder.at(name).display());
+    let bytes = match folder.read(name, RECOVERED_MAX) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => {
+            let size = folder
+                .open(name, libc::O_RDONLY, 0)
+                .and_then(|f| f.metadata());
+            let why = anyhow::Error::from(err).context(at());
+            // One too long to read is never Link's.
+            return Err(match size.is_ok_and(|size| size.len() > RECOVERED_MAX) {
+                true => Unread::Ever(why),
+                false => Unread::Now(why),
+            });
+        }
+    };
+    let ever = |err: anyhow::Error| Unread::Ever(err.context(at()));
+    let read: Recovered = serde_json::from_slice(&bytes).map_err(|err| ever(err.into()))?;
+    let thread = Thread::new(&read.thread)
+        .ok()
+        .filter(|thread| thread.folder() == named)
+        .ok_or_else(|| ever(anyhow::anyhow!("it names another conversation")))?;
+    Ok(Some((thread, read.kept)))
 }

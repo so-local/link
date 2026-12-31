@@ -167,6 +167,9 @@ pub struct Call {
     /// Where that price jumps for a long prompt, where it does.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub above: Vec<crate::Jump>,
+    /// What its provider's cache offers, which prices its writes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub offers: Vec<crate::Offer>,
     /// The chat that asked for its chat's work, where its caller said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
@@ -250,7 +253,8 @@ pub struct Report {
 impl Call {
     /// `price` for this call's prompt: past a jump of `above`, its.
     fn at(&self, price: Price) -> Price {
-        let prompt = self.tokens.as_ref().map_or(0, |t| t.input);
+        // not an error: a call with no measured prompt is past no jump
+        let prompt = self.tokens.as_ref().and_then(Tokens::prompt).unwrap_or(0);
         crate::price_at(price, &self.above, prompt)
     }
 
@@ -258,7 +262,7 @@ impl Call {
     /// remainder to the largest remainders so they add up to it exactly;
     /// the weights where nothing was measured.
     pub fn shares(&self) -> Vec<Share> {
-        let measured = self.tokens.as_ref().map(|t| t.input);
+        let measured = self.tokens.as_ref().and_then(Tokens::prompt);
         let total: u128 = self.parts.iter().map(|p| u128::from(p.weight)).sum();
         let (how, tokens) = match measured {
             Some(input) if total > 0 => (How::Apportioned, apportion(input, &self.parts, total)),
@@ -274,11 +278,15 @@ impl Call {
             ),
         };
         // The prompt's cost, its cache's share in it, split as its tokens.
-        let prompt = self.tokens.as_ref().filter(|t| t.input > 0);
-        let per_token = self
-            .price
-            .zip(prompt)
-            .map(|(price, t)| self.at(price).of(t.input, t.cached, 0) / t.input as f64);
+        let prompt = self
+            .tokens
+            .as_ref()
+            .and_then(|t| Some((t, t.prompt().filter(|n| *n > 0)?)));
+        let per_token = self.price.zip(prompt).and_then(|(price, (t, n))| {
+            // not an error: a bucket without a price leaves the cost unknown
+            let cost = self.at(price).of(&t.prompt_part(), &self.offers).ok()?;
+            Some(cost / n as f64)
+        });
         self.parts
             .iter()
             .zip(tokens)
@@ -302,7 +310,8 @@ impl Call {
             answer_cost: self
                 .price
                 .zip(self.tokens.as_ref())
-                .map(|(price, tokens)| self.at(price).of(0, 0, tokens.output)),
+                // not an error: a bucket without a price leaves the cost unknown
+                .and_then(|(price, tokens)| self.at(price).of(&tokens.answer_part(), &[]).ok()),
             parts: self.shares(),
         }
     }

@@ -14,7 +14,8 @@ pub use link_component::Kind;
 pub struct Listed {
     /// Its name: the module is `lnk-<name>`.
     pub name: String,
-    /// Whether its program is next to `lnk` or on the PATH.
+    /// Whether its program is next to `lnk`, or, for a build from source,
+    /// on the PATH.
     pub installed: bool,
     /// Its declared component kind, when this build supplies it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -77,11 +78,17 @@ struct Listing {
 /// process: as `lnk` handed it ([`LNK_MODULES`]), else asked. Empty when
 /// `lnk` can't say, and asked again next time.
 pub fn list() -> Vec<Listed> {
+    listed().unwrap_or_default()
+}
+
+/// [`list`], or none when `lnk` can't say: for what must not take that for
+/// there being no module.
+pub fn listed() -> Option<Vec<Listed>> {
     let mut listing = LISTED
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(known) = &listing.known {
-        return known.clone();
+        return Some(known.clone());
     }
     let handed = listing
         .handed
@@ -93,7 +100,7 @@ pub fn list() -> Vec<Listed> {
         })
         .flatten();
     listing.known = handed.or_else(asked);
-    listing.known.clone().unwrap_or_default()
+    listing.known.clone()
 }
 
 /// The listing `variable` ([`LNK_MODULES`]) hands process `this`: none
@@ -105,14 +112,18 @@ fn handed(variable: Option<&str>, this: u32) -> Option<Vec<Listed>> {
 
 /// What `lnk module list --json` says: none when it can't say.
 fn asked() -> Option<Vec<Listed>> {
-    crate::lnk()
+    let output = crate::lnk()
         .args(["module", "list", "--json"])
         .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| serde_json::from_slice::<Vec<Listed>>(&o.stdout).ok())
+        .output();
+    let output = link_format::answered("list the modules", output)?;
+    match serde_json::from_slice::<Vec<Listed>>(&output.stdout) {
+        Ok(listed) => Some(listed),
+        Err(why) => {
+            link_format::aside_failed("read the module list", &why);
+            None
+        }
+    }
 }
 
 /// Forgets the listing once a module is installed, so the next question
@@ -125,29 +136,6 @@ fn forget() {
     listing.handed = false;
 }
 
-/// Cached identity returned by the account provider: no credential.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct AccountLogin {
-    pub username: Option<String>,
-    pub owner: Option<String>,
-    pub accounts: Option<String>,
-    pub relay: Option<String>,
-}
-
-impl AccountLogin {
-    /// The account service only while its provider reports a login.
-    pub fn account_service(&self) -> Option<&str> {
-        match (&self.username, &self.owner, &self.accounts) {
-            (Some(username), Some(owner), Some(accounts))
-                if !username.is_empty() && !owner.is_empty() =>
-            {
-                Some(accounts)
-            }
-            _ => None,
-        }
-    }
-}
-
 /// Set up components this core's trusted registry associates with its
 /// cached sign-in. The core chooses them; no service chooses a program.
 pub fn setup_account() -> anyhow::Result<()> {
@@ -158,8 +146,11 @@ pub fn setup_account() -> anyhow::Result<()> {
         .stdin(std::process::Stdio::null());
     #[cfg(unix)]
     {
-        if let Ok(stderr) = link_format::streams::child_stderr() {
-            setup.stdout(stderr);
+        match link_format::streams::child_stderr() {
+            Ok(stderr) => {
+                setup.stdout(stderr);
+            }
+            Err(why) => link_format::aside_failed("hand account setup's output to stderr", &why),
         }
     }
     let status = setup.status().within("running account setup")?;
@@ -216,13 +207,11 @@ fn get(module: &str, why: &str, asked: Asked) -> anyhow::Result<std::path::PathB
 /// needs (`--dry`); the module alone when `lnk` can't say, which
 /// only words what [`getting`] says.
 fn wanted(module: &str) -> Vec<String> {
-    crate::lnk()
+    let output = crate::lnk()
         .args(["module", "add", "--dry", module])
         .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
+        .output();
+    link_format::answered("ask what installing it needs", output)
         .map(|o| {
             String::from_utf8_lossy(&o.stdout)
                 .lines()
@@ -388,8 +377,11 @@ fn install(modules: &[&str]) -> anyhow::Result<()> {
         .stdin(std::process::Stdio::null());
     #[cfg(unix)]
     {
-        if let Ok(stderr) = link_format::streams::child_stderr() {
-            add.stdout(stderr);
+        match link_format::streams::child_stderr() {
+            Ok(stderr) => {
+                add.stdout(stderr);
+            }
+            Err(why) => link_format::aside_failed("hand the install's output to stderr", &why),
         }
     }
     // Its lines and Cargo's are its own: no spinner of the command that

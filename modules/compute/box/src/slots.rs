@@ -4,8 +4,8 @@
 use link_format::{Exit, Foreign, Report, sentence};
 use link_workplace::{Known, Refusal, Slots, Target};
 
-use crate::listing::accounts;
-use link_box::said::said;
+use crate::listing::{accounts, unlisted};
+use link_box::said::{failed, said};
 use link_box::state::Boxes;
 
 /// A refusal as a usage report.
@@ -22,13 +22,8 @@ pub(super) fn target(slots: &Slots) -> anyhow::Result<Option<Target>> {
         return Ok(None);
     };
     if matches!(named, Target::On(_) | Target::Cloud { .. }) {
-        let clouds = accounts();
-        let machines: Vec<String> = Boxes::load()
-            .unwrap_or_default()
-            .boxes
-            .into_iter()
-            .map(|b| b.name)
-            .collect();
+        let clouds = accounts().map_err(|err| said(failed(unlisted(), err)))?;
+        let machines: Vec<String> = Boxes::load()?.boxes.into_iter().map(|b| b.name).collect();
         named
             .check(&Known {
                 machines: &machines,

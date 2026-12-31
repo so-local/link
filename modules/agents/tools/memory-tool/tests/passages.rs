@@ -138,7 +138,15 @@ fn a_one_line_edit_rewrites_one_passage() {
     let new: Vec<_> = after.difference(&before).collect();
     assert_eq!((gone.len(), new.len()), (1, 1), "{gone:?} {new:?}");
 
-    let hits = index.search("zanzibar", None, 10).unwrap();
+    // Isolate the edited passage's location; adjacent context has its own
+    // citation tests and may correctly start before this matching line.
+    let mut algorithm = link_memory_tool::algorithm::current().clone();
+    algorithm.context = None;
+    let (searched, _) = index
+        .reader()
+        .search_with_algorithm("zanzibar", None, 10, &algorithm)
+        .unwrap();
+    let hits = searched.hits;
     assert_eq!(hits.len(), 1, "{hits:?}");
     assert_eq!(hits[0].line, middle + 1);
     assert!(

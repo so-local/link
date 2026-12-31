@@ -5,7 +5,7 @@
 # it may only go down.
 
 [promises]
-left = 252
+left = 246
 
 [runtime-folders]
 files = [
@@ -20,7 +20,7 @@ files = [
 files = [
     "interop/agents/connections/telegram/src/bridge/tests.rs",
     "packages/fetch/tests/fetch/blocking.rs",
-    "packages/secretive/src/process.rs",
+    "packages/secretive/src/process/tests.rs",
     "packages/secretive/tests/process.rs",
     "modules/agents/agent/contract/src/bridge.rs",
     "modules/agents/agent/src/idle/reaching.rs",
@@ -31,7 +31,7 @@ files = [
     "modules/agents/agent/tests/up.rs",
     "modules/agents/harnesses/link/src/window.rs",
     "modules/agents/harnesses/link/tests/blank.rs",
-    "modules/agents/harnesses/link/tests/busy.rs",
+    "modules/agents/harnesses/link/tests/busy/calls.rs",
     "modules/agents/harnesses/link/tests/commands.rs",
     "modules/agents/harnesses/link/tests/shared.rs",
     "modules/agents/harnesses/link/tests/tools/sessions.rs",
@@ -44,10 +44,9 @@ files = [
     "modules/agents/tools/memory-tool/tests/home/documents.rs",
     "modules/agents/tools/memory-tool/tests/service.rs",
     "modules/agents/tools/run-tool/tests/run/background.rs",
-    "modules/agents/tools/scheduler-tool/src/runner.rs",
+    "modules/agents/tools/scheduler-tool/src/runner/tests.rs",
     "modules/agents/tools/web-tool/tests/mcp.rs",
     "modules/compute/env/tests/env/images.rs",
-    "modules/security/sandbox/confine/src/linux/execs.rs",
     "modules/security/sandbox/proxy/src/tests/dialing.rs",
     "modules/security/sandbox/proxy/src/tests/watching.rs",
     "modules/security/sandbox/src/bridges/shared/hub.rs",
@@ -70,16 +69,15 @@ files = [
     "interop/agents/connections/telegram/tests/pushed.rs",
     "interop/agents/connections/telegram/tests/telegram.rs",
     "packages/fetch/tests/proxy.rs",
-    "packages/secretive/src/process.rs",
+    "packages/secretive/src/process/tests.rs",
     "packages/secretive/tests/process.rs",
-    "modules/agents/agent/src/pushed.rs",
+    "modules/agents/agent/src/pushed/tests.rs",
     "modules/agents/harnesses/link/tests/storage.rs",
 ]
 
 [temp-folders]
 files = [
     "interop/agents/harnesses/hermes/src/configuring.rs",
-    "interop/agents/harnesses/openclaw/src/configuring.rs",
     "interop/agents/harnesses/openclaw/src/providers.rs",
     "packages/component/build/src/lib.rs",
     "modules/agents/agent/contract/src/folder.rs",
@@ -105,7 +103,6 @@ files = [
     "modules/security/sandbox/proxy/src/tests/relaying.rs",
     "modules/security/sandbox/proxy/src/tests/watching.rs",
     "modules/security/sandbox/src/bridges/shared.rs",
-    "modules/security/sandbox/src/lib.rs",
     "modules/security/sandbox/tests/blank.rs",
     "modules/security/sandbox/tests/tcp.rs",
 ]
@@ -132,17 +129,12 @@ files = [
 [programs-by-hand]
 files = [
     "packages/files/src/lib.rs",
-    "packages/machine/src/machine.rs",
     "modules/agents/agent/contract/src/bridge.rs",
     "modules/agents/agent/src/machine_settings.rs",
-    "modules/agents/connections/contract/src/connection/endpoint.rs",
-    "modules/agents/harnesses/link/src/store/tests/folders.rs",
-    "modules/agents/tools/memory-tool/tests/home/bindings.rs",
     "modules/compute/box/src/image.rs",
     "modules/compute/box/src/ssh/copying.rs",
     "modules/compute/box/tests/box/setup.rs",
     "modules/compute/env/src/here/confining.rs",
-    "modules/security/sandbox/src/wrap/launch.rs",
     "modules/security/sandbox/tests/blank.rs",
     "modules/security/secret/contract/src/secrets/keeper.rs",
 ]
@@ -154,10 +146,9 @@ files = [
     "interop/agents/connections/slack/tests/connection/bridge.rs",
     "interop/agents/connections/telegram/src/bridge.rs",
     "interop/agents/connections/telegram/tests/connection/bridge.rs",
-    "packages/secretive/src/process.rs",
+    "packages/secretive/src/process/tests.rs",
     "modules/agents/agent/contract/src/bridge.rs",
     "modules/agents/agent/src/bridge/tests/taking.rs",
-    "modules/agents/agent/src/idle/listening.rs",
     "modules/agents/agent/tests/egress/upstream.rs",
     "modules/agents/agent/tests/moving/hosted.rs",
     "modules/agents/agent/tests/terminal.rs",
@@ -171,14 +162,14 @@ files = [
     "modules/agents/harnesses/link/tests/shared.rs",
     "modules/agents/harnesses/link/tests/shared_bridge.rs",
     "modules/agents/tools/browser-tool/src/cdp.rs",
-    "modules/agents/tools/code-tool/tests/protocol.rs",
+    "modules/agents/tools/code-tool/tests/fake/mod.rs",
     "modules/agents/tools/memory-tool/tests/agent.rs",
     "modules/agents/tools/memory-tool/tests/home.rs",
     "modules/agents/tools/memory-tool/tests/home/bindings.rs",
     "modules/agents/tools/memory-tool/tests/home/serving.rs",
     "modules/agents/tools/memory-tool/tests/service.rs",
     "modules/agents/tools/run-tool/tests/run/command.rs",
-    "modules/agents/tools/scheduler-tool/src/runner.rs",
+    "modules/agents/tools/scheduler-tool/src/runner/tests.rs",
     "modules/agents/tools/scheduler-tool/tests/scheduler/cron.rs",
     "modules/agents/tools/scheduler-tool/tests/scheduler/many.rs",
     "modules/agents/tools/web-tool/tests/mcp.rs",

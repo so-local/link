@@ -8,13 +8,24 @@ use link_agent::{
     settings::{self, Settings},
 };
 use link_format::{
-    Done, Exit, Foreign, Name, Note, Out, Prose, Report, Sentence, WithinExt, cmd, prose, sentence,
+    Done, Exit, Foreign, Name, Note, Out, Prose, Report, Section, Sentence, Table, Value,
+    WithinExt, cmd, phrase, prose, sentence,
 };
 
 use crate::granting::restart_with;
-use crate::launching::up_on;
-use crate::model::{first_run, set_fallback};
+use crate::launching::{Started, launch};
+use crate::model::{first_run, reach, set_fallback};
 use crate::{absolute, moving, tools};
+
+mod asked;
+pub(crate) use asked::{create, with_a_model};
+
+mod guest;
+mod on_path;
+pub(crate) use guest::{new_in_guest, start_in_guest};
+
+mod taking;
+use taking::Taking;
 
 /// `lnk agent start`, for `agent`.
 pub(crate) async fn start(
@@ -54,17 +65,28 @@ pub(crate) async fn start_member(agent: &mut Settings) -> Result<(), Report> {
 /// them all), and each harness's needs. Each answer is this process's,
 /// so every member takes it unasked.
 pub(crate) async fn ask_for_members(out: &mut Out, members: &[Settings]) -> Result<(), Report> {
+    // A return cut short here: what waited for each, put back first.
+    for agent in members {
+        crate::moving::receiving::rest_of_home(out, agent)?;
+    }
     let mut asked = std::collections::BTreeSet::new();
     for agent in members.iter().filter(|agent| agent.model.is_none()) {
         let wanted = model_default(false, None, agent.own_spec()?.as_ref());
-        if !asked.insert(wanted.clone()) {
+        let spec = agent.spec()?;
+        let request = (
+            wanted.clone(),
+            serde_json::to_string(&spec.spec.model)
+                .within("naming a team member's model request")?,
+        );
+        if !asked.insert(request) {
             continue;
         }
         // Asked for a stand-in, never saved: its folder given, so only
         // its model is asked.
         let mut standin = Settings::new(&agent.name);
         standin.files = Some(agent.files());
-        first_run(out, &mut standin, wanted, Some(&agent.spec()?)).await?;
+        let (harness, spec) = (agent.harness(), Some(&spec));
+        first_run(out, &mut standin, harness, wanted, spec, None).await?;
     }
     let mut harnesses = std::collections::BTreeSet::new();
     for agent in members {
@@ -84,8 +106,55 @@ async fn start_as(
     starting: &Starting,
     starts: Starts,
 ) -> Result<Done, Report> {
+    let own = agent.name.clone();
+    let mut taking = Taking::of(&own);
+    let began = begin_taking(out, agent, starting, starts, &mut taking).await;
+    match began.map_err(|err| taking.stopped_for(&own, err))? {
+        Began::Ended(done) => Ok(done),
+        Began::Waits(started) => {
+            let name = agent.harness().to_string();
+            started
+                .answer(out, agent, &name, starting.machine.as_deref())
+                .map_err(|err| taking.stopped_for(&own, err))
+        }
+    }
+}
+
+/// How far [`begin`] got.
+pub(crate) enum Began {
+    /// Nothing is left to wait for.
+    Ended(Done),
+    /// Its service started, and its harness is still to answer.
+    Waits(Started),
+}
+
+/// A start up to its harness's service started: everything that asks,
+/// installs or sets up.
+pub(crate) async fn begin(
+    out: &mut Out,
+    agent: &mut Settings,
+    starting: &Starting,
+    starts: Starts,
+) -> Result<Began, Report> {
+    let name = agent.name.clone();
+    let mut taking = Taking::of(&name);
+    begin_taking(out, agent, starting, starts, &mut taking)
+        .await
+        .map_err(|err| taking.stopped_for(&name, err))
+}
+
+/// [`begin`], `taking` what it gives an agent that runs less of.
+async fn begin_taking(
+    out: &mut Out,
+    agent: &mut Settings,
+    starting: &Starting,
+    starts: Starts,
+    taking: &mut Taking,
+) -> Result<Began, Report> {
     // Never started here: no settings saved yet.
     let new = !agent.path().exists();
+    // One not whole yet is asked nothing, and nothing of it is changed.
+    crate::migrate::check_in(&agent.name)?;
     if new && let Some(guest) = crate::machine::create(&agent.name, None, starting)? {
         return new_in_guest(
             out,
@@ -94,7 +163,8 @@ async fn start_as(
             agent.harness.as_deref(),
             starting,
             false,
-        );
+        )
+        .map(Began::Ended);
     }
     if !new
         && (starting.fields.get(&["isolation", "vm"]).is_some()
@@ -113,17 +183,50 @@ async fn start_as(
         )
         .exit(Exit::Usage));
     }
+    // What it's granted, read before anything of it is written, and a new
+    // agent's from its first save on: one cut short is never left with
+    // Link's own.
+    let granted = starting
+        .sandbox_file()
+        .map(|path| sandbox_file::read_from(&agent.name, path))
+        .transpose()?;
+    if new {
+        agent.first_grants = granted.clone();
+    }
     // A new agent's environment, set up here: captured before anything
     // is asked, so a file it can't take refuses the agent too.
     let environment = match new {
-        true => crate::environment::capture(starting)?,
+        true => crate::environment::capture(out, starting)?,
         false => None,
     };
+    // No sandbox from `--no-sandbox` until `--sandbox`: neither given, as
+    // it was.
+    if starting.no_sandbox {
+        if link_sandbox_contract::run_by_an_agents_tool() {
+            return Err(Report::error(sentence!(
+                "Only you start an agent without its sandbox: type that in your own terminal."
+            ))
+            .exit(link_format::Exit::Usage));
+        }
+        link_agent::machine_settings::check_unsandboxed().within("starting without a sandbox")?;
+    }
     // A supplied spec must be installed before choosing any start settings.
     let had_model = agent.model.is_some();
     let supplied = supplied(agent, starting)?;
+    reach::check_typed(agent, supplied.as_ref().map(|(spec, _)| spec), starting)?;
+    if !new {
+        answered_for(agent, starting, supplied.as_ref().map(|(spec, _)| spec))?;
+    }
+    // Before anything is saved: a no, or an agent's tool, leaves no trace.
+    let chosen = supplied
+        .as_ref()
+        .and_then(|(spec, _)| spec.run.as_ref()?.files.clone());
+    on_path::asked(out, agent, chosen, starting.yes)?;
     match &supplied {
-        Some((spec, origin)) => keep(agent, spec, origin)?,
+        Some((spec, origin)) => {
+            let less = taking.spec_takes(agent, spec)?;
+            taking.save(agent, less, |agent| keep(agent, spec, origin))?;
+        }
         None if new && !Settings::path_of(&agent.name).exists() => keep_defaults(agent)?,
         None => {}
     }
@@ -135,19 +238,23 @@ async fn start_as(
     }
     // Its programs found where yours are: the folders of your `PATH`.
     agent.programs = link_agent::programs::caller();
-    // No sandbox from `--no-sandbox` until `--sandbox`: neither given, as
-    // it was.
     if starting.no_sandbox {
-        link_agent::machine_settings::check_unsandboxed().within("starting without a sandbox")?;
         agent.sandbox = false;
     }
+    let confined = starting.sandbox.is_some() && !agent.sandbox;
     if starting.sandbox.is_some() {
         agent.sandbox = true;
     }
     // A sandbox this machine can't make, said before anything is asked:
     // a model's questions and its key answered for nothing otherwise.
     if agent.sandbox {
-        crate::confine::sandbox_can_run()?;
+        // One not kept yet is named by nothing here: what was typed makes
+        // it.
+        let typed = out.typed();
+        crate::confine::sandbox_can_run(match new {
+            true => typed.without(&[("--sandbox", false)]).and("--no-sandbox"),
+            false => crate::confine::start_without(&agent.name),
+        })?;
     }
     let running = service::running(&agent.name);
     let model_of = |agent: &Settings| {
@@ -162,11 +269,16 @@ async fn start_as(
     // an agent that has none yet, the supplied spec's, else its own's (a
     // readymade team's member names one).
     let own = agent.own_spec()?;
-    let wanted = starting
-        .given(&["model", "default"])
-        .or_else(|| model_default(had_model, supplied.as_ref().map(|(s, _)| s), own.as_ref()));
-    first_run(out, agent, wanted, Some(&spec)).await?;
-    set_fallback(out, agent)?;
+    let selecting_fields = ["level", "service", "maker"]
+        .iter()
+        .any(|field| starting.given(&["model", field]).is_some());
+    let wanted = starting.given(&["model", "default"]).or_else(|| {
+        (!selecting_fields)
+            .then(|| model_default(had_model, supplied.as_ref().map(|(s, _)| s), own.as_ref()))
+            .flatten()
+    });
+    reach::first_run(out, agent, wanted, &spec, &starting.fields).await?;
+    set_fallback(out, agent).await?;
     if let Some(note) = agent.check_files()? {
         out.block(Note(Sentence::adopt(&note)));
     }
@@ -175,9 +287,10 @@ async fn start_as(
         .harness
         .get_or_insert_with(|| settings::DEFAULT_HARNESS.into());
     agent.settle_owner()?;
-    agent.save()?;
-    if let Some(path) = starting.sandbox_file() {
-        let sandbox = sandbox_file::keep(&agent.name, path)?;
+    taking.save(agent, confined, |agent| agent.save_held())?;
+    crate::naming::nexts_name(out, &agent.name, None);
+    if let Some(sandbox) = granted {
+        taking.grants(agent, &sandbox)?;
         out.block(Note(sentence!(
             "Its grants: {}.",
             Foreign::new(&sandbox_file::summary(&sandbox))
@@ -199,10 +312,24 @@ async fn start_as(
     agent.save()?;
     // Its environment, set up natively the first time, and its services
     // started with it: in the agent's sandboxes, or directly as it runs.
-    match environment {
-        Some(environment) => crate::environment::create(&agent.name, environment, !agent.sandbox),
-        None => crate::environment::start(&agent.name, !agent.sandbox),
-    }?;
+    if !agent.sandbox && (environment.is_some() || crate::environment::kept(&agent.name)?) {
+        // Which run with none now, so what the sandbox left goes first.
+        link_agent::adapter::Adapter::find_or_add(agent.harness())?;
+        let boxed = link_agent::adapter::Boxed::new(agent, agent.harness())?;
+        drop(crate::launching::leave_sandbox(&boxed, true)?);
+    }
+    let environment = match crate::environment::of(&agent.name, environment)? {
+        Some(mut environment) => {
+            let using = crate::environment::using(&agent.name)?;
+            let started = crate::environment::start(&agent.name, &mut environment, !agent.sandbox);
+            let environment = Some((environment, using));
+            if let Err(err) = started {
+                return without_environment(&agent.name, environment, Err(err)).map(Began::Ended);
+            }
+            environment
+        }
+        None => None,
+    };
     // Started again while it runs: say so, and what changed.
     let after = model_of(agent);
     if let (Some(was), Some(now)) = (&before, &after)
@@ -221,175 +348,36 @@ async fn start_as(
         )));
     }
     let name = agent.harness().to_string();
-    up_on(
-        out,
-        agent,
-        &name,
-        starting.foreground,
-        starting.machine.as_deref(),
-    )
-    .await
-}
-
-/// The complete agent command, including hooks and harness installation, runs in the guest.
-pub(crate) fn new_in_guest(
-    out: &mut Out,
-    on: &str,
-    name: &str,
-    harness: Option<&str>,
-    starting: &Starting,
-    yes: bool,
-) -> Result<Done, Report> {
-    let args = guest_args(out, on, name, harness, starting, yes)?;
-    Ok(Done::passed(crate::machine::forward(out, on, args)?))
-}
-
-/// What `lnk agent create` is run with in the guest `on`, its inputs copied there.
-fn guest_args(
-    out: &mut Out,
-    on: &str,
-    name: &str,
-    harness: Option<&str>,
-    starting: &Starting,
-    yes: bool,
-) -> anyhow::Result<Vec<std::ffi::OsString>> {
-    moving::machines::ready_box(out, on, false, harness, &Name::new("agent", name))?;
-    let mut args: Vec<std::ffi::OsString> = ["agent", "create", name]
-        .into_iter()
-        .map(Into::into)
-        .collect();
-    if let Some(harness) = harness {
-        args.extend(["--harness".into(), harness.into()]);
-    }
-    guest_inputs(on, name, starting, yes, args)
-}
-
-/// What `lnk agent start` of agent `name`, which lives in the guest `on`,
-/// is run with there: its spec as here, a file with its flags over it,
-/// copied as `new_in_guest` copies a new agent's, since the guest has
-/// neither the file nor the folder its path fields were given from.
-/// Flags alone are forwarded: they're over the agent's own spec, which
-/// is the guest's.
-pub(crate) fn start_in_guest(
-    out: &mut Out,
-    on: &str,
-    name: &str,
-    starting: &Starting,
-    yes: bool,
-    arguments: &[std::ffi::OsString],
-) -> Result<Done, Report> {
-    let args: Vec<std::ffi::OsString> = match starting.spec {
-        Some(_) => {
-            let start = ["agent", "start", "--agent", name].map(Into::into).to_vec();
-            guest_inputs(on, name, starting, yes, start)?
-        }
-        // This program's arguments never hold its namespace: `lnk agent`
-        // runs it again there.
-        None => std::iter::once("agent".into())
-            .chain(arguments.iter().cloned())
-            .collect(),
-    };
-    Ok(Done::passed(crate::machine::forward(out, on, args)?))
-}
-
-/// `args` with a start's own flags, and its spec and sandbox file copied
-/// into the guest `on` and named there.
-fn guest_inputs(
-    on: &str,
-    name: &str,
-    starting: &Starting,
-    yes: bool,
-    mut args: Vec<std::ffi::OsString>,
-) -> anyhow::Result<Vec<std::ffi::OsString>> {
-    if starting.no_sandbox {
-        args.push("--no-sandbox".into());
-    }
-    if starting.foreground {
-        args.push("--foreground".into());
-    }
-    if starting.let_sleep {
-        args.push("--let-sleep".into());
-    }
-    if yes {
-        args.push("--yes".into());
-    }
-    // The spec it starts with, as here: its file with its flags over it,
-    // or the flags over Link's defaults. A copied agent spec
-    // cannot recursively select another VM: inputs were sealed here.
-    let spec = supplied(&Settings::new(name), starting)?
-        .map(|(mut spec, _)| {
-            spec.isolation = Default::default();
-            spec.env = None;
-            link_spec::print_spec(&spec)
-        })
-        .transpose()?;
-    let sandbox = starting
-        .sandbox_file()
-        .map(std::fs::read_to_string)
-        .transpose()?;
-    // A folder of its own there, made new (`mktemp -d`), never one named
-    // after the agent, which anyone on the guest could make first.
-    let mut staged = None;
-    for (flag, text, basename) in [
-        ("--spec", spec, "agent.toml"),
-        ("--sandbox", sandbox, "sandbox.toml"),
-    ] {
-        if let Some(text) = text {
-            let dir = match &staged {
-                Some(dir) => dir,
-                None => staged.insert(staging_dir(on)?),
-            };
-            let dest = format!("{dir}/{basename}");
-            let mut copy = link_core::lnk();
-            copy.args(["box", "ssh", on, "--"])
-                .arg(format!("umask 077; cat > '{dest}'"))
-                .stdin(std::process::Stdio::piped());
-            let mut child = copy.spawn()?;
-            std::io::Write::write_all(
-                &mut child.stdin.take().within("the guest spec input")?,
-                text.as_bytes(),
-            )?;
-            anyhow::ensure!(
-                child.wait()?.success(),
-                "could not copy the agent's inputs into the guest {on}"
-            );
-            args.extend([flag.into(), dest.into()]);
+    match launch(out, agent, &name, starting.foreground).await {
+        // Its service is there: whatever stops or deletes it from here on
+        // ends its environment too.
+        Ok(Some(started)) => Ok(Began::Waits(started)),
+        ended => {
+            let ended = ended.map(|_| Done::shown());
+            without_environment(&agent.name, environment, ended).map(Began::Ended)
         }
     }
-    Ok(args)
 }
 
-/// A new folder for an agent's inputs in the guest `on`, only its user's:
-/// `mktemp -d` there, its path read back and checked.
-fn staging_dir(on: &str) -> anyhow::Result<String> {
-    let made = link_core::lnk()
-        .args(["box", "ssh", on, "--"])
-        .arg(STAGING)
-        .stdin(std::process::Stdio::null())
-        .output()?;
-    anyhow::ensure!(
-        made.status.success(),
-        "could not make a folder for the agent's inputs in the guest {on}"
-    );
-    staged_path(&String::from_utf8_lossy(&made.stdout))
-}
-
-/// What makes [`staging_dir`]'s folder in the guest, under [`STAGED`].
-const STAGING: &str = "umask 077; mktemp -d /tmp/lnk-agent.XXXXXXXXXX";
-
-/// What every folder [`STAGING`] makes starts with.
-const STAGED: &str = "/tmp/lnk-agent.";
-
-/// The folder `said`, what [`STAGING`] printed, if it's one `mktemp`
-/// makes: `/tmp/lnk-agent.` and letters and digits, nothing a shell's
-/// quotes would end at.
-fn staged_path(said: &str) -> anyhow::Result<String> {
-    let path = said.trim();
-    let plain = path
-        .strip_prefix(STAGED)
-        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric()));
-    anyhow::ensure!(plain, "the guest made no folder for the agent's inputs");
-    Ok(path.to_string())
+/// What a start of agent `name` came to, `up`, its `environment` ended
+/// where nothing of the agent runs with it: a run in a terminal over, or
+/// a start that failed, unless the agent runs on as it did or another
+/// start of it is under way.
+fn without_environment(
+    name: &str,
+    environment: Option<(crate::environment::Kept, crate::environment::Using)>,
+    up: Result<Done, Report>,
+) -> Result<Done, Report> {
+    if let Some((environment, using)) = environment
+        && let Err(err) = crate::environment::end(name, &environment, using)
+    {
+        // The start's own error is the one answered.
+        if up.is_ok() {
+            return Err(err);
+        }
+        link_format::aside(err);
+    }
+    up
 }
 
 /// The spec a start supplies, and where it's from: its `--spec` file
@@ -416,6 +404,43 @@ pub(crate) fn supplied(
     Ok(Some((spec, "its field flags".into())))
 }
 
+/// Refuses what `starting`, with `spec` its own, would run of agent `agent`
+/// with no sandbox while its person is still to answer for a folder. Before
+/// any of it is saved, so a start with no one to ask, a boot's most of all,
+/// still runs it as it was.
+fn answered_for(
+    agent: &Settings,
+    starting: &Starting,
+    spec: Option<&link_agent_spec::Spec>,
+) -> Result<(), Report> {
+    let mut then = Settings::load_without_keys(&agent.name)?;
+    then.harness = agent.harness.clone();
+    then.sandbox = agent.sandbox;
+    if starting.no_sandbox {
+        then.sandbox = false;
+    }
+    if starting.sandbox.is_some() {
+        then.sandbox = true;
+    }
+    if then.sandbox {
+        return Ok(());
+    }
+    if let Some(harness) = spec.and_then(|spec| spec.harness.as_ref()) {
+        then.harness = Some(harness.name.clone());
+    }
+    let run = match spec {
+        Some(spec) => agent.resolve_spec(Some(spec))?.spec.run,
+        None => agent.spec()?.spec.run,
+    };
+    if let Some(files) = run.and_then(|run| run.files) {
+        then.files = Some(absolute(link_agent::transfer::workspace_here(&files))?);
+    }
+    match link_agent::adapter::Boxed::new(&then, then.harness())?.unanswered()? {
+        Some(asks) => Err(asks.refusal()),
+        None => Ok(()),
+    }
+}
+
 /// The model a start chooses for an agent unasked, when it has none yet
 /// (`had_model` false): the supplied spec's `[model] default`, else its
 /// own spec's, as an imported archive's member names one.
@@ -438,7 +463,8 @@ fn keep_defaults(agent: &mut Settings) -> anyhow::Result<()> {
 }
 
 /// Keeps `spec`, read as `text` from `origin`, as `agent`'s own: checked
-/// first, and the one it ran before kept when the whole fails.
+/// first, and the one it ran before kept when the whole fails. Its caller
+/// holds the agent.
 fn keep(agent: &mut Settings, spec: &link_agent_spec::Spec, origin: &str) -> anyhow::Result<()> {
     link_agent_spec::check(spec).within(format!("in {origin}"))?;
     let mut behavior = agent
@@ -450,7 +476,7 @@ fn keep(agent: &mut Settings, spec: &link_agent_spec::Spec, origin: &str) -> any
     behavior.harness = None;
     let existing = agent.path().exists();
     if existing {
-        agent.save()?;
+        agent.save_held()?;
         settings::configuration::write_behavior(agent, &link_spec::print_spec(&behavior)?)?;
     } else {
         // A new agent stays in memory until model selection has succeeded.
@@ -461,7 +487,7 @@ fn keep(agent: &mut Settings, spec: &link_agent_spec::Spec, origin: &str) -> any
         Adapter::find_or_add(&harness.name)?;
         agent.harness = Some(harness.name.clone());
         if existing {
-            agent.save()?;
+            agent.save_held()?;
         }
     }
     Ok(())
@@ -500,9 +526,22 @@ pub(crate) async fn new(
     let started = start(out, &mut agent, starting).await;
     // A refused create's own error is the one it reports.
     let retired = unsaved(&agent, &id);
-    let done = started?;
+    let done = started.map_err(|report| made(report, out, name))?;
     retired?;
     Ok(done)
+}
+
+/// `report`, a create's refused start, naming what starts agent `name`
+/// when it was made all the same: it's listed and stopped, and the same
+/// create again is refused.
+fn made(report: Report, out: &Out, name: &str) -> Report {
+    match Settings::path_of(name).exists() {
+        true => report.never_again(&out.typed()).next(
+            cmd!("lnk agent start --agent {}", Name::new("agent", name)),
+            "start it, once it can",
+        ),
+        false => report,
+    }
 }
 
 /// `lnk agent create <name> --from <agent>`: another agent here, made from
@@ -556,7 +595,7 @@ pub(crate) async fn new_from(
         }
     }
     .await;
-    let _ = std::fs::remove_dir_all(&dir);
+    link_format::aside_unless_missing(&dir, std::fs::remove_dir_all(&dir));
     let Some(imported) = imported? else {
         return Err(Report::error(sentence!(
             "{} is a team of agents, imported whole.",
@@ -584,17 +623,9 @@ pub(crate) async fn new_from(
         agent.harness = Some(harness);
         agent.save()?;
     }
-    // Made, then refused its start: it's listed and stopped, and the report
-    // says what starts it.
-    start(out, &mut agent, starting).await.map_err(|report| {
-        match Settings::path_of(name).exists() {
-            true => report.next(
-                cmd!("lnk agent start --agent {}", &shown),
-                "start it, once it can",
-            ),
-            false => report,
-        }
-    })
+    start(out, &mut agent, starting)
+        .await
+        .map_err(|report| made(report, out, name))
 }
 
 /// Retires the IDs a create reserved for `agent` when its settings were
@@ -690,6 +721,95 @@ pub(crate) fn new_hosted(
     starting: &Starting,
     yes: bool,
 ) -> Result<Done, Report> {
+    let account = hosting(cloud, name, harness, starting)?;
+    crate::moving::hosted_billed(out, cloud, name, yes)?;
+    let reply = link_agent::hosted::call(&account, "agent-create", |request| {
+        request.create = Some(link_agent_place::Create {
+            name: name.into(),
+            from: from.map(str::to_string),
+        });
+    })?;
+    link_agent::hosted::unless_refused(&account.name, &reply)?;
+    let agent = reply
+        .agent
+        .within("the hosting account named no created agent")?;
+    link_agent_place::check_hosted(std::slice::from_ref(&agent))?;
+    created_hosted(&account.name, name, agent.id, agent.owner, &agent.name)
+}
+
+/// `lnk agent create <name> --cloud <cloud> --archive <file>`: the
+/// archive sent whole to the cloud account, which makes the agent from
+/// it, as one typed call through its adapter's `agent-call`
+/// (`agent.agent.create` with `archive`, a file the adapter sends as a
+/// transfer before the call).
+pub(crate) async fn new_hosted_from_archive(
+    out: &mut Out,
+    cloud: &str,
+    name: &str,
+    archive: &std::path::Path,
+    harness: Option<&str>,
+    starting: &Starting,
+    yes: bool,
+) -> Result<Done, Report> {
+    let account = hosting(cloud, name, harness, starting)?;
+    let archive = absolute(archive.to_path_buf()).within("finding the archive")?;
+    if !archive.is_file() {
+        return Err(Report::error(sentence!(
+            "There's no archive at {}.",
+            Foreign::new(&archive.display().to_string())
+        ))
+        .exit(Exit::Usage)
+        .next(cmd!("lnk archive export"), "write an agent's archive"));
+    }
+    crate::moving::hosted_billed(out, cloud, name, yes)?;
+    let args = serde_json::json!({
+        "name": name,
+        "archive": archive.to_string_lossy(),
+    });
+    let call = link_agent::hosted::call_of(&account, "agent.agent.create", args, None)?;
+    let sent = link_agent_place::send(&account, &call, |_| Ok(())).await?;
+    let output = link_agent::hosted::output(&account.name, sent)?;
+    let made: link_agent_spec::declared::LifeAgentEntry =
+        serde_json::from_value(output).within("reading the agent the hosting account created")?;
+    let id = made
+        .workload
+        .as_deref()
+        .and_then(|workload| workload.strip_prefix("agent:"))
+        .within("the hosting account named no created agent")?
+        .to_string();
+    link_machine::machine::check_id(&id)?;
+    let done = created_hosted(&account.name, name, id, None, &made.name)?;
+    if let Some(left) = &made.left {
+        left_to_connect(out, left);
+    }
+    Ok(done)
+}
+
+/// What an agent made from an archive still lacks, as its cloud account
+/// answered it: each connection and secret, by name, never a value.
+fn left_to_connect(out: &mut Out, left: &link_agent_spec::declared::LifeAgentLeft) {
+    let mut table = Table::new(["Name", "Kind"], sentence!("Nothing is left to connect."));
+    for connection in &left.connections {
+        table.row([
+            Name::new("connection", connection).into(),
+            Value::from("connection"),
+        ]);
+    }
+    for secret in &left.secrets {
+        table.row([Name::new("secret", secret).into(), Value::from("secret")]);
+    }
+    out.block(Section::new(phrase!("Left to Connect")).with(table));
+}
+
+/// The account `cloud`, where it hosts agents and creation from here
+/// asks nothing it decides itself: no harness but Link's, no start's own
+/// settings.
+fn hosting(
+    cloud: &str,
+    name: &str,
+    harness: Option<&str>,
+    starting: &Starting,
+) -> Result<link_agent_place::Account, Report> {
     link_machine::machine::check_name(name)?;
     let usage = |headline: Sentence, why: Prose| Report::error(headline).why(why).exit(Exit::Usage);
     let Some(account) = link_agent_place::account(cloud).filter(link_agent::hosted::runs_agents)
@@ -716,33 +836,47 @@ pub(crate) fn new_hosted(
             prose!("Leave out the local start settings."),
         ));
     }
-    crate::moving::hosted_billed(out, cloud, name, yes)?;
-    let reply = link_agent::hosted::call(&account, "agent-create", |request| {
-        request.create = Some(link_agent_place::Create {
-            name: name.into(),
-            from: from.map(str::to_string),
-        });
-    })?;
-    link_agent::hosted::unless_refused(&account.name, &reply)?;
-    let agent = reply
-        .agent
-        .within("the hosting account named no created agent")?;
-    link_agent_place::check_hosted(std::slice::from_ref(&agent))?;
-    if agent.name != name {
+    Ok(account)
+}
+
+/// Agent `name`, created on cloud account `account` as `id`, owned by
+/// `owner` where it said, noted here so `--agent <name>` finds it; the
+/// account answering `made`, another name, is refused, and so is an ID an
+/// agent has or had here: noted, it would say that agent runs elsewhere.
+fn created_hosted(
+    account: &str,
+    name: &str,
+    id: String,
+    owner: Option<String>,
+    made: &str,
+) -> Result<Done, Report> {
+    if made != name {
         return Err(Report::error(sentence!(
             "The hosting account created another agent's name."
         )));
     }
+    if link_agent::settings::ids::AGENTS.knows(&id)?
+        || crate::moved::of_id(&id)?.is_some_and(|note| note.name != name)
+    {
+        return Err(Report::error(sentence!(
+            "The hosting account answered with an ID an agent has or had here."
+        ))
+        .why(prose!(
+            "An agent's ID is its own for good, so {} isn't kept here. The account may still \
+             run it, and bill it: look there.",
+            Name::new("agent", name)
+        )));
+    }
     crate::moved::Note::new(
-        Some(agent.id),
+        Some(id),
         name,
-        crate::moved::Place::of_account(&account.name, agent.owner),
+        crate::moved::Place::of_account(account, owner),
     )
     .save()?;
     Ok(Done::success(sentence!(
         "Created {} on {}.",
         Name::new("agent", name),
-        Name::new("account", &account.name)
+        Name::new("account", account)
     ))
     .next(cmd!("lnk agent list"), "see it"))
 }
@@ -761,6 +895,8 @@ pub(crate) fn new_on(
 ) -> Result<Done, Report> {
     link_machine::machine::check_name(name)?;
     let usage = |headline: Sentence, why: Prose| Report::error(headline).why(why).exit(Exit::Usage);
+    // Not deleted until the agent is there and noted here.
+    let _held = moving::machines::stays(on)?;
     if let Some(selector) = crate::machine::borrow(name, on)? {
         return new_in_guest(out, &selector, name, harness, starting, yes);
     }
@@ -787,12 +923,17 @@ pub(crate) fn new_on(
             "move it once made",
         ));
     }
+    // A box that uses this home would make it here, noted as there.
+    let didnt = sentence!("Didn't make {}.", Name::new("agent", name));
+    let apart = moving::there::refuse_same_early(&didnt, &None, on)?;
     let key = crate::model::answered::to_hand(
-        out,
-        name,
         starting.given(&["model", "default"]).as_deref(),
+        starting.given(&["model", "service"]).as_deref(),
     )?;
     moving::machines::ready_box(out, on, false, harness, &Name::new("agent", name))?;
+    if !apart {
+        moving::there::refuse_same(&didnt, &None, on)?;
+    }
     let mut args: Vec<std::ffi::OsString> = ["box", "run", on, "--", "agent", "create", name]
         .map(Into::into)
         .to_vec();
@@ -855,48 +996,4 @@ pub(crate) fn new_on(
 }
 
 #[cfg(test)]
-mod tests {
-    /// An agent with no model yet starts on the model its own spec names
-    /// (a readymade team's member), unasked; the supplied spec's comes
-    /// first, and an agent with a model keeps it.
-    #[test]
-    fn a_start_takes_its_own_specs_model_unasked() {
-        let spec = |model: &str| -> link_agent_spec::Spec {
-            toml::from_str(&format!("[model]\ndefault = \"{model}\"\n")).unwrap()
-        };
-        let own = spec("local/qa-standin");
-        let supplied = spec("anthropic/claude-haiku-5-5");
-        assert_eq!(
-            super::model_default(false, None, Some(&own)).as_deref(),
-            Some("local/qa-standin")
-        );
-        assert_eq!(
-            super::model_default(false, Some(&supplied), Some(&own)).as_deref(),
-            Some("anthropic/claude-haiku-5-5")
-        );
-        assert_eq!(super::model_default(true, None, Some(&own)), None);
-        assert_eq!(
-            super::model_default(false, None, Some(&link_agent_spec::Spec::default())),
-            None
-        );
-    }
-
-    /// An agent's inputs in a guest go in a folder `mktemp -d` made new,
-    /// read back as one: never a path named after the agent, nor one
-    /// that ends a shell's quotes.
-    #[test]
-    fn an_agent_made_on_a_box_stages_in_a_folder_of_its_own() {
-        assert!(super::STAGING.contains("mktemp -d"));
-        let made = format!("{}a1B2c3D4e5", super::STAGED);
-        assert_eq!(super::staged_path(&format!("{made}\n")).unwrap(), made);
-        let named = super::STAGED.replace('.', "-");
-        for bad in [
-            String::new(),
-            format!("{named}main"),
-            format!("{}x'y", super::STAGED),
-            super::STAGED.to_string(),
-        ] {
-            assert!(super::staged_path(&bad).is_err(), "{bad:?}");
-        }
-    }
-}
+mod tests;

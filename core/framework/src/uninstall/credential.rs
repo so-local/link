@@ -32,9 +32,7 @@ macro_rules! credentials {
 }
 
 credentials! {
-    InstallationKey => ("installation-key", "This installation's signing secret", "installation.md#installation-signer"),
     InstallationSealingKey => ("installation-sealing-key", "This installation's sealing secret", "installation.md#sealing-secret"),
-    InstallationAssertion => ("installation-assertion", "An installation assertion", "installation.md#installation-assertion"),
     DeviceCode => ("device-code", "A device code", "installation.md#device-code"),
     AccessToken => ("access-token", "An access token", "access-token.md"),
     AgentKey => ("agent-key", "An agent's key", "agent.md#an-agents-key"),

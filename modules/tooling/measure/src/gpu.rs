@@ -50,7 +50,10 @@ pub fn output(program: &Path, args: &[&str], within: Duration) -> Option<String>
     let mut stdout = child.stdout.take()?;
     let reader = std::thread::spawn(move || {
         let mut out = Vec::new();
-        let _ = stdout.read_to_end(&mut out);
+        link_format::Reported::reported(
+            stdout.read_to_end(&mut out),
+            "read what the GPU program printed",
+        );
         out
     });
     let start = Instant::now();
@@ -62,8 +65,8 @@ pub fn output(program: &Path, args: &[&str], within: Duration) -> Option<String>
             }
             Ok(None) if start.elapsed() < within => std::thread::sleep(Duration::from_millis(5)),
             _ => {
-                let _ = child.kill();
-                let _ = child.wait();
+                link_format::Reported::reported(child.kill(), "stop a child program");
+                link_format::Reported::reported(child.wait(), "wait for a child program");
                 return None;
             }
         }

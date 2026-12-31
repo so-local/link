@@ -112,11 +112,12 @@ A shape may carry keywords of Link's own, each starting `x-link-`:
 - **`x-link-resource`:** this shape is a resource, and which property
   is its ID.
 - **`x-link-kind`:** this string is an ID of the kind named,
-  `<kind>:<id>`, generated as a typed ID. On a runtime argument, a
+  `<kind>:<id>`, generated as a typed ID, or of [any kind](access.md#action-resources)
+  where it's `"*"`. On a runtime argument, a
   program may look up a name typed for it on the command line: it gives
   `link_actions::cli::names` a lookup for the kind before parsing, and
-  the parser sends the ID the lookup finds, so no action receives a
-  name. A module looks a name up among the things of that kind you have.
+  the parser sends the ID the lookup finds. A module looks a name up
+  among those you have.
 - **`x-link-path`:** this string is a path, resolved from the file's
   folder or the current folder. `"confined"` also keeps it inside the
   specification's own folder.

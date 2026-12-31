@@ -4,6 +4,7 @@
 //! the batch it was writing, and the next start's walk finds the rest.
 
 use super::*;
+use crate::titles::{Titled, title};
 use crate::writing::{Batch, grow, write_body};
 use link_format::{Foreign, sentence};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -39,13 +40,17 @@ impl Index {
         // writer of the same file may write it.
         if !matches!(more, Ok(true)) {
             self.common.words.release();
+            let journal = &self.common.journal;
+            self.common.walks.stop(|| journal.news());
         }
         more
     }
 
     fn take_turn(&mut self) -> Result<bool> {
         self.reconcile_words()?;
-        if self.queue.is_none() && (self.common.journal.take_walk() || self.due()) {
+        let journal = &self.common.journal;
+        // One that failed waits its turn, due or not.
+        if self.queue.is_none() && (journal.take_walk() || (self.due() && !journal.unlisted())) {
             self.walk()?;
         } else {
             // Ahead of what a walk queued: a file written while the index
@@ -107,14 +112,19 @@ impl Index {
     /// keeps, a tree reached through a bridge) is found by a walk instead:
     /// at once for a folder here, or once the queue is written while one
     /// is, and [`SETTLE`] after the last change for a tree listed only on
-    /// a change, so a burst of writes is listed once.
+    /// a change, so a burst of writes is listed once, or at once when a
+    /// call waits for it.
     fn drain(&mut self) -> Result<()> {
         let journal = self.common.journal.clone();
-        if journal.waiting() == 0 {
+        if !journal.ready() {
             return Ok(());
         }
         if self.tree.on_change() {
-            if self.queue.is_none() && journal.last().is_some_and(|at| at.elapsed() >= SETTLE) {
+            if self.queue.is_none()
+                && !journal.unlisted()
+                && (self.common.walks.asked()
+                    || journal.last().is_some_and(|at| at.elapsed() >= SETTLE))
+            {
                 self.walk()?;
             }
             return Ok(());
@@ -139,10 +149,11 @@ impl Index {
                     continue;
                 }
                 None => return self.walk(),
-                // Tried again at the writer's next turn.
+                // Tried again after a while.
                 Some(Err(err)) => {
-                    crate::warn(sentence!("{} isn't reached.", Foreign::new(&path)), &err);
-                    journal.retry(&path);
+                    if journal.retry(&path) {
+                        crate::warn(sentence!("{} isn't reached.", Foreign::new(&path)), &err);
+                    }
                     continue;
                 }
                 Some(Ok(None)) => {
@@ -198,9 +209,18 @@ impl Index {
 
     /// Lists the folder and notes what to read again (new or changed,
     /// the newest first) and what's gone, for the batches that follow.
+    /// Failed, it's tried again after a while: what was noted before it is
+    /// found then.
     fn walk(&mut self) -> Result<()> {
+        let listed = self.list_folder();
+        self.common.journal.walked(listed.is_ok());
+        listed
+    }
+
+    fn list_folder(&mut self) -> Result<()> {
         // What was noted until now is listed by this: noted meanwhile,
         // it's indexed after.
+        self.common.walks.begin();
         self.common.journal.clear();
         // Documents read by their name alone while Link Document Converter wasn't
         // installed: read again, now that it is.
@@ -219,14 +239,31 @@ impl Index {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()
-            .ok()
-            .flatten()
+            .unwrap_or_else(|err| {
+                crate::warn(
+                    sentence!("{} isn't found in the index.", Foreign::new(path)),
+                    &err.into(),
+                );
+                None
+            })
         };
         let found = self.tree.list(&known_of)?;
+        self.common.walks.listed();
+        let passed = self.tree.passed();
+        let before = self.common.progress().passed;
+        for (folder, why) in &passed.named {
+            // Said once, not at each walk.
+            if !before.named.iter().any(|(said, _)| said == folder) {
+                crate::warn(
+                    sentence!("{} isn't read.", Foreign::new(folder)),
+                    &anyhow::anyhow!("{why}"),
+                );
+            }
+        }
         // The first walk finds what was there before memory: first seen
         // when last changed, so none of it is new.
         let walked: bool = self.db.query_row(
-            "SELECT count(*) FROM meta WHERE key = 'walked'",
+            "SELECT count(*) FROM meta WHERE key = 'first_read'",
             [],
             |row| row.get::<_, i64>(0),
         )? > 0;
@@ -241,9 +278,11 @@ impl Index {
                 .collect::<rusqlite::Result<_>>()?
         };
         self.listed_total = found.len();
+        self.common
+            .set_progress(|progress| progress.passed = passed.clone());
         let removed: Vec<(String, i64)> = known
             .iter()
-            .filter(|(path, _)| !found.contains_key(*path))
+            .filter(|(path, _)| !found.contains_key(*path) && !passed.unread(path))
             .map(|(path, (id, _, _))| (path.clone(), *id))
             .collect();
         let mut changed: Vec<(String, tree::Found)> = found
@@ -257,10 +296,16 @@ impl Index {
             .collect();
         if walked && removed.is_empty() && changed.is_empty() {
             // Nothing to write.
+            self.walked(false);
             self.listed();
             self.extract_pending()?;
             return Ok(());
         }
+        // One that still can't be read is no change.
+        let journal = &self.common.journal;
+        let found = |(path, _): &(String, tree::Found)| !journal.failing(path);
+        let found = !removed.is_empty() || changed.iter().any(found);
+        self.walked(found);
         // The newest last, taken first.
         changed.sort_by(|a, b| a.1.modified.cmp(&b.1.modified).then(b.0.cmp(&a.0)));
         self.queue = Some(Queue {
@@ -382,7 +427,7 @@ impl Index {
             tx.execute("DELETE FROM documents WHERE id = ?1", [id])?;
             tx.execute("DELETE FROM passages WHERE document = ?1", [id])?;
             changes.push(crate::index::words::Change::DocumentGone(*id));
-            tx.execute("DELETE FROM derived WHERE document = ?1", [id])?;
+            crate::source::forget(&tx, *id)?;
             tx.execute("DELETE FROM links WHERE document = ?1", [id])?;
             tx.execute("DELETE FROM unread WHERE path = ?1", [path])?;
         }
@@ -432,12 +477,16 @@ impl Index {
                 }
             }
             // Gone, grown or a link since the walk: the next walk finds it.
-            // Not reached now: tried again at the writer's next turn.
+            // Not reached now: tried again after a while.
             let read = match self.tree.read(path, file) {
-                Ok(read) => read,
+                Ok(read) => {
+                    self.common.journal.reached(path);
+                    read
+                }
                 Err(err) => {
-                    crate::warn(sentence!("{} isn't read.", Foreign::new(path)), &err);
-                    self.common.journal.retry(path);
+                    if self.common.journal.retry(path) {
+                        crate::warn(sentence!("{} isn't read.", Foreign::new(path)), &err);
+                    }
                     None
                 }
             };
@@ -558,8 +607,8 @@ impl Index {
             )?;
         }
         self.db.execute(
-            "INSERT OR IGNORE INTO meta (key, value) VALUES ('walked', 1)",
-            [],
+            "INSERT OR IGNORE INTO meta (key, value) VALUES ('first_read', ?1)",
+            [queue.now.max(0) / 1_000_000_000 + 1],
         )?;
         if queue.walk {
             self.listed();
@@ -585,6 +634,7 @@ impl Index {
     fn listed(&mut self) {
         self.refreshed = Some(std::time::Instant::now());
         self.common.set_progress(|progress| progress.walked = true);
+        self.settled();
     }
 
     /// Extracts the text of the documents waiting for it
@@ -675,7 +725,10 @@ impl Index {
                     let Ok(mut db) = open_file(&file) else {
                         return;
                     };
-                    let _ = db.busy_timeout(std::time::Duration::from_secs(10));
+                    link_format::Reported::reported(
+                        db.busy_timeout(std::time::Duration::from_secs(10)),
+                        "set the pending list's database timeout",
+                    );
                     for job in jobs {
                         if stop.load(Ordering::Relaxed) {
                             return;
@@ -714,7 +767,9 @@ impl Extraction {
     /// left running past its index.
     pub(super) fn stop(self) {
         self.stopping.store(true, Ordering::Relaxed);
-        let _ = self.thread.join();
+        if self.thread.join().is_err() {
+            link_format::aside_failed("wait for a thread in stop", &"it panicked");
+        }
     }
 }
 
@@ -776,53 +831,6 @@ fn write_extracted(
         extract::Outcome::Retry(_) => {}
     }
     words.commit(tx, changes)
-}
-
-/// A title's most characters; the rest is dropped.
-const MAX_TITLE: usize = 200;
-
-/// A document's title: its first heading (`# ...`), else its
-/// conversation's folder or its file's name, at most [`MAX_TITLE`]
-/// characters.
-pub(super) fn title(path: &str, kind: Kind, body: &str, titled: Titled) -> String {
-    whole_title(path, kind, body, titled)
-        .chars()
-        .take(MAX_TITLE)
-        .collect()
-}
-
-fn whole_title(path: &str, kind: Kind, body: &str, titled: Titled) -> String {
-    let heading = match titled {
-        Titled::ByHeading => body
-            .lines()
-            .take(40)
-            .find_map(|line| line.strip_prefix("# "))
-            .map(str::trim)
-            .filter(|h| !h.is_empty()),
-        Titled::ByName => None,
-    };
-    if let Some(heading) = heading {
-        return heading.to_string();
-    }
-    let parts: Vec<&str> = path.split('/').collect();
-    match kind {
-        Kind::Conversation if parts.len() > 2 => parts[parts.len() - 2].to_string(),
-        // Every skill's file has one name: a skill is called by its folder.
-        _ if parts.len() > 1 && parts[parts.len() - 1] == link_harness_wire::skill::FILE => {
-            parts[parts.len() - 2].to_string()
-        }
-        _ => parts[parts.len() - 1].to_string(),
-    }
-}
-
-/// Where a document's title comes from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Titled {
-    /// Its first heading, else its name.
-    ByHeading,
-    /// Its name alone: its text is unread, so a heading in it may be a
-    /// message's, not the document's.
-    ByName,
 }
 
 /// What a walk found to write, taken a batch at a time.
@@ -982,19 +990,5 @@ mod tests {
         assert!(ours.queue.is_none());
         assert_eq!(ours.search("sails", None, 10).unwrap().len(), 1);
         assert_eq!(ours.list(&crate::Filter::default(), 10).unwrap().total, 1);
-    }
-
-    #[test]
-    fn a_title_is_the_heading_else_the_name() {
-        let by = Titled::ByHeading;
-        assert_eq!(
-            title("a/b.md", Kind::File, "text\n# Plans \nmore", by),
-            "Plans"
-        );
-        assert_eq!(title("a/b.md", Kind::File, "no heading", by), "b.md");
-        assert_eq!(
-            title("chats/t42/conversation.md", Kind::Conversation, "", by),
-            "t42"
-        );
     }
 }

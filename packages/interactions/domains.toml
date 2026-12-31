@@ -55,9 +55,3 @@ id = "configuration.change"
 label = "Configuration Change"
 sources = ["owner"]
 authorization = true
-
-[[domain]]
-id = "file.operation"
-label = "File Operation"
-sources = ["files"]
-authorization = true

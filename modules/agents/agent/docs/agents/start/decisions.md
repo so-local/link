@@ -184,22 +184,16 @@ where it may write it.
 
 #### How does a restore know a backup carries the agent's own folder?
 
-Its buckets say so: each backup labels them `lnk-layout=2` through your
-cloud accounts (`lnk storage label`), and a restore reads the label
-before what the backup folder holds.
+By whether `Agent.tar` is there: every backup writes it beside the
+harness's archive, and a restore puts back the agent's own folder only
+from it.
 
-##### Why not the backup folder
+##### Why nothing else says so
 
 The backup folder sits in Home, which the agent writes, so nothing in it
-can say how it's laid out: a version written into the harness's archive
-could be removed as easily as `Agent.tar` itself, and so would say no
-more than whether `Agent.tar` is there.
-
-##### Why the label
-
-The label is set with your accounts, which the agent never holds, and
-the key a box gets for an agent's bucket reaches its objects alone,
-never its labels.
+can be trusted to say how it's laid out: a version written into the
+harness's archive could be removed as easily as `Agent.tar` itself, and
+so would say no more.
 
 #### Why are the agent's folders' names lowercase?
 
@@ -258,7 +252,7 @@ its object, since it ends it.
 `lnk agent delete` takes everything Link keeps for the agent on this
 machine, as a move away does, but leaves no note of where it went. Its
 buckets stay, since they hold the person's files and removing an agent
-is often a mistake found a day later; [`lnk storage remove`](../../../../../storage/storage/docs/services/storage/guide.md#remove-from-your-clouds) deletes them.
+is often a mistake found a day later; [`lnk storage remove`](../../../../../storage/storage/docs/services/storage/README.md#remove-from-your-clouds) deletes them.
 
 ### Its files
 
@@ -307,7 +301,7 @@ top of the first.
 
 Because it trades a fault kept to one agent for fewer processes. Each
 agent's bridge is a service of its own, with a scheduler runner beside
-it: two processes an agent, idle or not. One bridge for every agent on
+it: two processes an agent, awake or asleep. One bridge for every agent on
 the machine, `~/.lnk/safe/agents/policy.toml`'s `shared_bridge`, carries them all from one
 process, with one runner a time zone, since a runner's times are its
 process's zone.
@@ -323,8 +317,9 @@ each agent still has its own way in, key and connections' bridges.
 With one bridge for every agent, a fault in it stops every agent's
 connections until it's back, where a bridge each stopped one. That's a
 trade a person makes for their machine, so it's a switch they set, which
-no agent's sandbox reaches. An idle agent then holds no process of the
-bridge's, which is what lets one with no turn running hold none at all.
+no agent's sandbox reaches. An idle agent sleeps either way. With a
+bridge of its own, the bridge and its runner stay to wake it, and with
+the shared one it holds no process at all.
 
 ### Why one scheduler runner a time zone?
 
@@ -337,9 +332,9 @@ the runner, and no job is fired twice.
 
 ### Why does the bridge listen on an idle agent's port?
 
-Because something must hear a message to wake an agent that holds
-nothing. Connections and schedules reach an agent at its endpoint's
-port, so where one bridge carries every agent, the bridge listens there.
+Because something must hear a message to wake an agent whose harness has
+stopped. Connections and schedules reach an agent at its endpoint's
+port, so its bridge listens there.
 On Linux behind its proxy it does so always, in the proxy's place,
 passing each connection into the sandbox through the proxy's folder, and
 on every byte it knows the agent is busy, whatever its harness.
@@ -358,7 +353,50 @@ key as before.
 
 It stops once nothing has come for `[run] idle_after`, no answer is
 still coming through its door, no turn runs and no background command
-holds its lock.
+holds its lock. Link Harness's lease says that a turn runs. Any other
+harness's hub is asked how many messages it works on, since one goes on
+when its caller leaves.
+
+#### A command left running
+
+A command a harness runs its own way holds no lock, so before the agent
+sleeps, its bridge looks for one: a program the harness started in a
+session of its own, which outlives a turn, or on Linux one whose shell has
+ended, which the sandbox's proxy took in. A Mac hands such a program to
+launchd, where the bridge can't tell whose it was.
+
+#### What a harness keeps for itself
+
+A harness or a tool's server may keep helpers in sessions of their own
+(OpenClaw keeps three), which look just as work does. So while a harness
+starts, its bridge notes each one's command line, until the harness
+listens: nobody could have asked it anything by then, so none is work.
+Where a gateway starts behind an endpoint that listens already, as
+OpenClaw's and Hermes's do, the endpoint
+[says so](../../../../harnesses/portability/contract/docs/agents/harnesses/more/protocol/endpoint.md#link-starting),
+and the bridge notes them until the gateway has opened.
+
+#### A helper started again
+
+A helper that runs the same later is known by it, and whatever starts
+under a helper is work, in its session or not.
+
+#### What outlives the agent
+
+What several agents share, such as the sandbox's bridge and the tools'
+servers it runs, may have been started by a call of this one, and so run
+under it. Link writes down each such session as kept apart, and a stop
+leaves it running. So nothing in one keeps an agent awake: its sleep
+would end none of it.
+
+#### When a helper keeps it awake
+
+Where the two can't be told apart, the agent stays awake, since a stop
+would end work. That's so of a helper that first starts after its harness
+has opened, such as a browser a tool's server opens at its first call, for
+as long as it runs. It's so of every helper of a harness whose bridge
+started again after it, until the agent next starts. Work that runs a
+helper's exact command line is taken for the helper.
 
 #### What counts as an answer
 
@@ -374,8 +412,24 @@ ends, like a turn that never ends, keeps the agent awake.
 #### How long it waits
 
 How long an idle agent waits before it sleeps is an opinion, memory
-against a start from cold, so a key of the specification, and Link's is five
-minutes: a person's back-and-forth never waits on a start, without keeping the agent's processes running through a longer pause.
+against a start from cold, so a key of the specification. Left out, its
+harness says. Link Harness waits an hour, so a person's back-and-forth
+never waits the second a start takes. Awake and idle it holds little: the
+servers of its tools end after the sandbox's `tool_idle`, five minutes,
+and one starts again at the next call of its tools.
+
+#### Why the other harnesses stay awake
+
+DeepSeek, Hermes and OpenClaw take longer to start than Link Harness, so
+an agent asleep on one would answer later than the harness does on its
+own. They stay awake until you set `idle_after` for one.
+
+### Does a change restart an agent that's asleep?
+
+Yes, as it does an agent that's awake. An agent asleep is on duty, so a
+grant, a connection or a new model restarts it with the change, and a
+stop, a pause or a move ends it. What was changed by hand is noticed by
+its bridge, which starts it anew.
 
 ### How fast does an idle agent answer?
 

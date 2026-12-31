@@ -48,7 +48,7 @@ pub const ABBREVIATIONS: &[&str] = &["vm"];
 pub const TOOL_MODULE: &str = "-tool";
 
 /// What joins a tool and its call in the name a model calls
-/// (`memory__remember`): the one spelling every reader of such a name
+/// (`memory__search`): the one spelling every reader of such a name
 /// splits it by.
 pub const TOOL_SEPARATOR: &str = "__";
 
@@ -57,3 +57,7 @@ pub const TOOL_SEPARATOR: &str = "__";
 /// platform's overlay (`tools.linux`), never a third time, so a shape
 /// naming itself is walked a bounded number of times.
 pub const DEFINITION_ENTRIES: usize = 2;
+
+/// The longest example a field's own line shows: a longer one is in Every
+/// Option.
+pub(crate) const EXAMPLE_LENGTH: usize = 60;

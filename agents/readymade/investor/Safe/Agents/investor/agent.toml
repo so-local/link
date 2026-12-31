@@ -4,11 +4,9 @@
 # from Link's defaults, where every tool is off, is set here.
 schema = 1
 
+# Recommend medium intelligence; the owner chooses the model service.
 [behavior.model]
-default = "anthropic/claude-sonnet-5-5"   # an analysis is Python to write and numbers to check; Link's default is a small model
-
-[behavior.turns]
-rounds = 24   # fetching, charting and checking a company takes more rounds than Link's 8
+level = "medium"
 
 # It keeps your watchlist, portfolio and reports as plain files you can read.
 [behavior.tool.file]

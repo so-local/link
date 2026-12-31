@@ -2,6 +2,7 @@
 
 pub mod execution;
 pub mod folders;
+pub mod labels;
 pub mod output;
 pub use folders::{link_dir, try_link_dir};
 

@@ -10,6 +10,10 @@ use link_test_kit::TempDir;
 
 use crate::common;
 
+mod fakes;
+mod owned_port;
+use fakes::{SLACK, TELEGRAM};
+
 /// Records the base port it was given, and, as the harness, tries to read
 /// main's files. HOME is its home, ~/.lnk/data/agents/<agent>/harnesses/fake:
 /// the real home is six up. It serves none of its ports, which nothing
@@ -32,28 +36,6 @@ case "$1" in
   command) printf '{"argv":["/bin/true"],"ports":[18789]}' ;;
   *) exit 0 ;;
 esac
-"#;
-
-/// A Telegram module, as `lnk-telegram` answers `describe` and `rule`,
-/// and its `connect` refusing the bot agent main has.
-const TELEGRAM: &str = r#"#!/bin/sh
-case "$1" in
-  describe) echo '{"protocol": 1, "title":"Telegram","secret_fields":["bot_token"],"bridged":true,"hosts":["api.telegram.org"]}' ;;
-  rule) echo '{"field":"bot_token","root":"api_root","host":"api.telegram.org","paths":[{"prefix":"bot{secret}/","rest":"name"},{"prefix":"file/bot{secret}/","rest":"path"}],"refuse":["bot{secret}/setwebhook","bot{secret}/logout","bot{secret}/close"],"methods":["GET","POST"],"public":":"}' ;;
-  connect)
-    case "$*" in
-      *'"id":"123456","agent":"main"'*) echo "Error: that bot is agent main's already" >&2 ;;
-      *) echo "Error: no bot here" >&2 ;;
-    esac
-    exit 1 ;;
-  *) exit 1 ;;
-esac
-"#;
-
-/// A Slack module, as `lnk-slack describe` answers.
-const SLACK: &str = r#"#!/bin/sh
-[ "$1" = describe ] && { echo '{"protocol": 1, "title":"Slack","secret_fields":["bot_token","app_token"],"bridged":true}'; exit 0; }
-exit 1
 "#;
 
 struct World {
@@ -114,9 +96,16 @@ impl World {
             .env("PATH", format!("{}:/usr/bin:/bin", self.bin.display()))
             .env("LNK_EXE", &self.core)
             .env("LNK_TELEGRAM_API", "http://127.0.0.1:9")
+            // A test's made-up key is asked of no real provider: one that
+            // can't be reached refuses nothing.
+            .env("HTTPS_PROXY", crate::common::UNREACHED)
+            .env("NO_PROXY", "")
             .stdin(Stdio::null());
         if variable {
             command.env("ANTHROPIC_API_KEY", "sk-ant-test-key");
+            command
+                .env("HTTPS_PROXY", crate::common::UNREACHED)
+                .env("NO_PROXY", "");
         }
         command.output().unwrap()
     }
@@ -127,68 +116,8 @@ impl World {
         self.start_keyed(name, args, true)
     }
 
-    fn start_keyed(&self, name: &str, args: &[&str], variable: bool) -> Output {
-        let files = self.agent(name).join("home").display().to_string();
-        let mut args = args.to_vec();
-        args.extend(["--foreground", "--run.files", &files]);
-        if !self.sandboxed {
-            args.push("--no-sandbox");
-        }
-        self.lnk_keyed(&args, variable)
-    }
-
     fn agent(&self, name: &str) -> PathBuf {
         self.home.join("Link/Agents").join(name)
-    }
-
-    /// Creation writes the configuration before asking the adapter for its
-    /// contract. Stop at that boundary to give the fixture its owned proxy
-    /// port before the launcher rereads and fits its block. The fake serves
-    /// no harness port; only its proxy binds on the host.
-    fn start_on_owned_port(&self, name: &str, args: &[&str]) -> Output {
-        let port = link_test_kit::HeldNumber::port();
-        let ready = self.bin.join("contract-ready");
-        let proceed = self.bin.join("contract-proceed");
-        let _ = std::fs::remove_file(&ready);
-        let _ = std::fs::remove_file(&proceed);
-        let contract = "  contract) here=$(dirname \"$0\"); touch \"$here/contract-ready\"; while [ ! -f \"$here/contract-proceed\" ]; do sleep 0.01; done; printf '{\"version\":1,\"ports\":1}' ;;\n";
-        link_test_kit::write_program(
-            &self.bin.join("lnk-fake"),
-            ADAPTER.replacen(
-                "case \"$1\" in\n",
-                &format!("case \"$1\" in\n{contract}"),
-                1,
-            ),
-        )
-        .unwrap();
-        // Release the child also when fixture preparation panics, before
-        // the scoped thread joins it.
-        struct Release<'a>(&'a Path);
-        impl Drop for Release<'_> {
-            fn drop(&mut self) {
-                let _ = std::fs::write(self.0, "");
-            }
-        }
-        std::thread::scope(|scope| {
-            let running = scope.spawn(|| self.start(name, args));
-            let release = Release(&proceed);
-            link_test_kit::wait::appears(
-                "the adapter contract request",
-                &ready,
-                std::time::Duration::from_secs(30),
-            );
-            let path = link_files::layout::Home::AgentSettings
-                .at(&self.home.join("Link"))
-                .join(name)
-                .join("agent.toml");
-            assert!(path.is_file(), "{}", path.display());
-            let base = i64::from(port.port_number()) - 1;
-            crate::common::set_record(&self.home, name, "here.toml", "port", base.into());
-            crate::common::set_record(&self.home, name, "here.toml", "block", 2.into());
-            self.proxy_ports.lock().unwrap().push(port);
-            drop(release);
-            running.join().unwrap()
-        })
     }
 }
 
@@ -222,6 +151,8 @@ fn a_first_start_without_a_terminal_takes_the_default_folder() {
         "main",
         "--harness",
         "fake",
+        "--model.service",
+        "anthropic",
         "--foreground",
         "--tool.mcp.enabled",
         "true",
@@ -269,7 +200,7 @@ fn a_first_start_without_a_terminal_takes_the_default_folder() {
                 .is_some_and(|name| name.starts_with("mcp-"))
         })
         .expect("an agent given Link MCP has it");
-    assert_eq!(mcp["ask"], "none");
+    assert_eq!(mcp["ask"], "others");
     assert!(
         mcp["argv"]
             .as_array()
@@ -280,6 +211,24 @@ fn a_first_start_without_a_terminal_takes_the_default_folder() {
             .unwrap()
             .ends_with("lnk-mcp")
     );
+    // What it does is said where it's chosen, and once it's given.
+    let runs = "Runs any lnk command as you, outside its sandbox, without asking you while only \
+                you talk to it";
+    // Its readout and a start's summary say it too, in the same rows.
+    let shown = ok(&world.lnk(&["show", "main"]));
+    let row = |label: &str| {
+        let at = shown
+            .lines()
+            .find(|line| line.trim_start().starts_with(label));
+        at.unwrap_or_else(|| panic!("no {label} row: {shown}"))
+    };
+    assert!(row("Tools").contains("mcp"), "{shown}");
+    assert!(row("Its mcp tool").contains(runs), "{shown}");
+    let listed = ok(&world.lnk(&["tool", "list"]));
+    assert!(listed.contains(runs), "{listed}");
+    ok(&world.lnk(&["tool", "remove", "mcp"]));
+    let added = ok(&world.lnk(&["tool", "add", "mcp"]));
+    assert!(added.contains(runs), "{added}");
     let context = world.lnk(&["tool", "list", "--json"]);
     assert!(
         context.status.success(),
@@ -425,6 +374,8 @@ fn two_agents_on_one_machine_stay_apart() {
     assert_eq!(status["name"], "moltbot-2");
     assert_eq!(status["port"], port);
     assert!(failed(&world.lnk(&["show", "-a", "nobody"])).contains("no agent named nobody here"));
+    let unfound = failed(&world.lnk(&["show", "nobody"]));
+    assert!(!unfound.contains("Couldn't find agent"), "{unfound}");
 
     // Both, listed.
     let list = world.lnk(&["list", "--json"]);
@@ -467,6 +418,12 @@ fn two_agents_on_one_machine_stay_apart() {
             .any(|l| l.starts_with("moltbot-2  fake") && l.contains("stopped")),
         "{text}"
     );
+    // One line an agent, in 80 columns: no column nobody fills, and no
+    // folder that is where every agent's is.
+    let header = text.lines().find(|l| l.starts_with("NAME")).expect(&text);
+    for blank in ["MEMORY", "SPEND", "FILES", "CONNECTIONS"] {
+        assert!(!header.contains(blank), "{text}");
+    }
 
     // Its sandbox check tries the other agents' folders.
     if world.sandboxed {
@@ -548,12 +505,18 @@ esac
 fn stripe_key_granted(world: &World) -> String {
     common::write_adapter(&world.bin.join("lnk-teller"), TELLER).unwrap();
     ok(&world.start("main", &["create", "main", "--harness", "teller"]));
-    let identity = crate::common::record(&world.home, "main", "identity.toml");
+    grant_stripe_key(&world.home)
+}
+
+/// The key `STRIPE_KEY`, sealed for Stripe's API, granted to agent
+/// `main`: the store as written.
+pub(crate) fn grant_stripe_key(home: &std::path::Path) -> String {
+    let identity = crate::common::record(home, "main", "identity.toml");
     let (service, id) = (
         identity["service"].as_str().unwrap(),
         identity["id"].as_str().unwrap(),
     );
-    let store = world.home.join(".lnk/safe/secrets/secrets.toml");
+    let store = home.join(".lnk/safe/secrets/secrets.toml");
     let kept = format!(
         "{}\n[entry.str1pek3y000]\nkind = \"named\"\nname = \"STRIPE_KEY\"\nvalue = \"sk_live_granted\"\n\
          sealed = {{ host = \"api.stripe.com\" }}\n\
@@ -569,21 +532,6 @@ fn teller_home(world: &World) -> std::path::PathBuf {
     link_files::layout::Hidden::AgentData
         .in_home(&world.home)
         .join("main/harnesses/teller")
-}
-
-/// A sealed secret granted to an agent is named to its harness with how a
-/// program calls it (host, and header with `$<NAME>`), never its value.
-#[test]
-fn a_sealed_secret_granted_to_an_agent_is_named_to_its_harness_with_how_to_call_it() {
-    let world = World::new("sealed-named");
-    stripe_key_granted(&world);
-    ok(&world.start("main", &["start"]));
-    let told = read(&teller_home(&world).join("told.json"));
-    assert!(!told.contains("sk_live_granted"), "{told}");
-    let told: serde_json::Value = serde_json::from_str(&told).unwrap();
-    let sealed = r#"[{"name":"STRIPE_KEY","host":"api.stripe.com","header":"Authorization","value":"Bearer $STRIPE_KEY"}]"#;
-    let sealed: serde_json::Value = serde_json::from_str(sealed).unwrap();
-    assert_eq!(told["environment"]["sealed"], sealed);
 }
 
 /// A secret granted to an agent (`lnk secret add --to`) is sealed:
@@ -614,11 +562,25 @@ fn a_sealed_secret_granted_to_an_agent_reaches_its_harness_as_a_placeholder() {
         ),
         "{env}"
     );
+    // Git sends one kept for HTTP Basic, by its host's own address.
+    assert!(!env.contains("GIT_CONFIG_COUNT"), "{env}");
+    let store = world.home.join(".lnk/safe/secrets/secrets.toml");
+    let basic = kept.replace(
+        "host = \"api.stripe.com\"",
+        "host = \"api.stripe.com\", header = \"Authorization\", format = \"Basic {}\", \
+         basic = \"x-access-token\"",
+    );
+    link_files::write_private(&store, basic.as_bytes()).unwrap();
+    ok(&world.start("main", &["start"]));
+    let env = read(&teller_home(&world).join("env.txt"));
+    assert!(
+        env.contains("GIT_CONFIG_VALUE_0=https://api.stripe.com/\n"),
+        "{env}"
+    );
     // A plain one, which its grant reads, is never given to an agent.
     let plain = kept
         .replace("sealed = { host = \"api.stripe.com\" }\n", "")
         .replace("secret.secret.pass", "secret.secret.read");
-    let store = world.home.join(".lnk/safe/secrets/secrets.toml");
     link_files::write_private(&store, plain.as_bytes()).unwrap();
     let out = world.start("main", &["start"]);
     assert!(!out.status.success());
@@ -753,32 +715,6 @@ fn field_of(world: &World, name: &str, field: &str, kind: &str) -> String {
     id.to_string()
 }
 
-/// A delete whose interaction store can't be written stops before the
-/// agent's settings or files go, so the same delete runs again once the
-/// store can be.
-#[test]
-fn a_delete_that_cant_forget_its_reader_leaves_the_agent_to_delete_again() {
-    let world = World::new("delete-again");
-    ok(&world.start_on_owned_port("work", &["create", "work", "--harness", "fake"]));
-    common::owner_reader(&world.home, "work");
-    let state = link_files::layout::Hidden::Approvals
-        .in_home(&world.home)
-        .join("interactions.json");
-    let saved = std::fs::read(&state).unwrap();
-    std::fs::write(&state, b"{").unwrap();
-    let said = failed(&world.lnk(&["delete", "work", "--yes"]));
-    assert!(said.contains("interaction store"), "{said}");
-    let config = world.home.join("Link/Safe/Agents");
-    assert!(config.join("work/agent.toml").is_file());
-    assert!(world.agent("work").exists());
-    std::fs::write(&state, saved).unwrap();
-    ok(&world.lnk(&["delete", "work", "--yes"]));
-    assert!(!config.join("work").exists());
-    assert!(!common::owner_reads(&world.home, "work"));
-    let left = link_test_kit::left_under(&world._root);
-    assert!(left.is_empty(), "{left:?}");
-}
-
 /// `lnk agent delete`: one agent goes, after asking, its files put aside
 /// unless asked to go too, and the other agent stays as it was. Neither
 /// is main.
@@ -790,26 +726,32 @@ fn removing_an_agent_takes_only_it() {
     std::fs::write(world.agent("work").join("home/notes.md"), "WORK'S").unwrap();
     let config = world.home.join("Link/Safe/Agents");
     assert!(config.join("work/agent.toml").is_file());
-    common::owner_reader(&world.home, "work");
-    common::owner_reader(&world.home, "keep");
 
     // Without a terminal and without --yes: asked, so nothing goes.
     let asked = failed(&world.lnk(&["delete", "work"]));
     assert!(asked.contains("--yes"), "{asked}");
     assert!(config.join("work/agent.toml").is_file());
-    assert!(common::owner_reads(&world.home, "work"));
-    assert!(failed(&world.lnk(&["delete", "nobody", "--yes"])).contains("no agent named nobody"));
+    let nobody = failed(&world.lnk(&["delete", "nobody", "--yes"]));
+    assert!(nobody.contains("no agent named nobody"));
+    // Said once: the refusal, with no warning that the lookup failed.
+    assert!(!nobody.contains("Couldn't look up"), "{nobody}");
+
+    // Its questions and its stops, each agent's in a folder of its own.
+    let approvals = link_files::layout::Hidden::Approvals.in_home(&world.home);
+    let asked_in = |name: &str| approvals.join(id_of(&world, name));
+    let (works, keeps) = (asked_in("work"), asked_in("keep"));
+    for folder in [&works, &keeps] {
+        std::fs::create_dir_all(folder.join("open")).unwrap();
+    }
 
     // --yes: it goes, its files put aside.
     let said = ok(&world.lnk(&["delete", "work", "--yes"]));
+    assert!(!works.exists(), "its questions and stops go with it");
+    assert!(keeps.exists(), "another agent's stay");
     assert!(said.contains("Removed work."), "{said}");
     assert!(!config.join("work/agent.toml").exists());
     assert!(!config.join("work").exists());
     assert!(!world.agent("work").exists());
-    // Its owner delivery never reads the outbox again: nothing waits for
-    // it there. The other agent's still reads.
-    assert!(!common::owner_reads(&world.home, "work"));
-    assert!(common::owner_reads(&world.home, "keep"));
     let archives = || -> Vec<PathBuf> {
         std::fs::read_dir(world.home.join("Link/Archive"))
             .unwrap()
@@ -852,6 +794,7 @@ fn removing_an_agent_takes_only_it() {
 
     // --files: its files go too.
     ok(&world.lnk(&["delete", "keep", "--yes", "--delete-files"]));
+    assert!(!keeps.exists());
     assert!(!world.agent("keep").exists());
     assert!(!config.join("keep/agent.toml").exists());
     assert_eq!(archives().len(), 1);
@@ -896,6 +839,8 @@ fn running_agents_are_listed_from_one_show() {
             name,
             "--harness",
             "fake",
+            "--model.service",
+            "anthropic",
             "--no-sandbox",
             "--run.files",
             &files,
@@ -960,6 +905,7 @@ fn a_harness_installed_in_the_home_folder_runs() {
     let lnk = |name: &str, args: &[&str]| {
         let files = world.agent(name).join("home").display().to_string();
         let mut args = args.to_vec();
+        args.extend(["--model.service", "anthropic"]);
         args.extend(["--foreground", "--run.files", &files]);
         let mut command = Command::new(env!("CARGO_BIN_EXE_lnk-agent"));
         command
@@ -976,6 +922,8 @@ fn a_harness_installed_in_the_home_folder_runs() {
             )
             .env("LNK_EXE", &world.core)
             .env("ANTHROPIC_API_KEY", "sk-ant-test-key")
+            .env("HTTPS_PROXY", crate::common::UNREACHED)
+            .env("NO_PROXY", "")
             .stdin(Stdio::null());
         command.output().unwrap()
     };
@@ -991,8 +939,12 @@ fn a_harness_installed_in_the_home_folder_runs() {
     assert!(err.contains("is, holds or is in"), "{err}");
 }
 
+mod defined;
+mod deleted;
+mod diagnosis;
 mod first_start;
 mod flags;
 mod ids;
+mod model_address;
 mod ports;
 mod services;

@@ -12,10 +12,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{bail, ensure};
+use anyhow::{Context, bail, ensure};
 use futures_util::StreamExt;
 
-use crate::discover;
+use crate::{constants, discover};
+
+mod asking;
+mod leaving;
+pub use asking::{ollama_running, start_installed, yours};
+pub use leaving::{RUNTIMES_PART, kept};
 use link_format::{
     Address, Name, Note, Out, Question, Refuser, Report, Sentence, WithinExt, cmd, phrase, sentence,
 };
@@ -129,11 +134,6 @@ pub fn ollama_installed() -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// Whether Ollama answers at [`OLLAMA`].
-pub async fn ollama_running() -> bool {
-    discover::probe_one("Ollama", OLLAMA).await.is_some()
-}
-
 /// Starts an installed Ollama that isn't running, and waits until it
 /// answers. Best effort: false if it doesn't within 30 s.
 pub async fn start_ollama(installed: &Path) -> bool {
@@ -185,18 +185,31 @@ async fn start_ollama_with(
                 return false;
             }
         } else if !service {
-            let mut command = link_secretive::process::command(installed);
-            command
-                .arg("serve")
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null());
-            #[cfg(unix)]
-            std::os::unix::process::CommandExt::process_group(&mut command, 0);
-            let _ = command.spawn();
+            // Its failure is said with its cause; the wait below then ends
+            // at its deadline, and the caller says it didn't start.
+            if let Err(err) = serve_unmanaged(installed) {
+                link_format::aside_failed("start Ollama", &format!("{err:#}"));
+            }
         }
     }
     wait_for_ollama(endpoint, timeout).await
+}
+
+/// Runs `installed serve` in a process group of its own, unattended, for
+/// an Ollama with no service to start.
+fn serve_unmanaged(installed: &Path) -> anyhow::Result<()> {
+    let mut command = link_secretive::process::command(installed);
+    command
+        .arg("serve")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    command
+        .spawn()
+        .map(drop)
+        .with_context(|| format!("running {} serve", installed.display()))
 }
 
 #[expect(clippy::disallowed_methods, reason = "polls Ollama until it answers")]
@@ -214,7 +227,13 @@ async fn wait_for_ollama(endpoint: &str, timeout: Duration) -> bool {
 /// Makes sure Ollama is installed and running: installs it (asking first,
 /// unless `yes`) and starts it.
 pub async fn ensure_ollama(out: &mut Out, yes: bool) -> Result<(), Report> {
+    yours()?;
     if ollama_running().await {
+        // Only Linux says whose it is, so a person reads where it goes.
+        out.block(Note(sentence!(
+            "Using the Ollama already running at {}.",
+            Address::new(OLLAMA)
+        )));
         return Ok(());
     }
     if let Some(installed) = ollama_installed() {
@@ -241,7 +260,7 @@ pub async fn ensure_ollama(out: &mut Out, yes: bool) -> Result<(), Report> {
         )));
     }
     let adding =
-        |why: anyhow::Error| your_runtime(Report::error(Sentence::adopt(&why.to_string())));
+        |why: anyhow::Error| your_runtime(Report::error(Sentence::adopt(&format!("{why:#}"))));
     if cfg!(target_os = "macos") {
         install_mac(out).await.map_err(adding)?;
     } else if cfg!(target_os = "linux") {
@@ -277,7 +296,13 @@ async fn start(out: &mut Out, installed: &Path) -> Result<(), Report> {
 async fn install_mac(out: &mut Out) -> anyhow::Result<()> {
     let dir = temp_dir("ollama-app")?;
     let zip = dir.join("Ollama-darwin.zip");
-    download_to(out, download_url("macos"), &zip).await?;
+    download_to(
+        out,
+        download_url("macos"),
+        &zip,
+        constants::OLLAMA_APP_BYTES,
+    )
+    .await?;
     run(link_secretive::process::command("/usr/bin/ditto")
         .args(["-x", "-k"])
         .arg(&zip)
@@ -296,11 +321,13 @@ async fn install_mac(out: &mut Out) -> anyhow::Result<()> {
     } else {
         link_files::home_dir().join("Applications/Ollama.app")
     };
-    run(link_secretive::process::command("/usr/bin/ditto")
-        .arg(&app)
-        .arg(&target))
+    put_app(&target, |staged| {
+        run(link_secretive::process::command("/usr/bin/ditto")
+            .arg(&app)
+            .arg(staged))
+    })
     .within(format!("copying Ollama to {}", target.display()))?;
-    let _ = std::fs::remove_dir_all(&dir);
+    link_format::aside_unless_missing(&dir, std::fs::remove_dir_all(&dir));
     out.block(Note(sentence!(
         "Installed Ollama in {}.",
         link_format::Path::new(target)
@@ -308,12 +335,34 @@ async fn install_mac(out: &mut Out) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Puts at `target` the app `copy` writes at the path it's given: beside
+/// `target`, and renamed into place once it's whole, so one cut off on the
+/// way (a full disk, a kill) is never taken for an installed one.
+fn put_app(target: &Path, copy: impl FnOnce(&Path) -> anyhow::Result<()>) -> anyhow::Result<()> {
+    let folder = target.parent().within("the app's folder")?;
+    std::fs::create_dir_all(folder).within(format!("making {}", folder.display()))?;
+    let staged = folder.join(format!("Ollama-{}.partial", link_files::random_token()?));
+    let put = copy(&staged).and_then(|()| {
+        std::fs::rename(&staged, target).within(format!("putting {} in place", target.display()))
+    });
+    if put.is_err() {
+        link_format::aside_unless_missing(&staged, std::fs::remove_dir_all(&staged));
+    }
+    put
+}
+
 /// Ollama's own install script, which asks for sudo and sets Ollama up
 /// as a system service.
 async fn install_linux(out: &mut Out) -> anyhow::Result<()> {
     let dir = temp_dir("ollama-script")?;
     let script = dir.join("install.sh");
-    download_to(out, download_url("linux"), &script).await?;
+    download_to(
+        out,
+        download_url("linux"),
+        &script,
+        constants::OLLAMA_SCRIPT_BYTES,
+    )
+    .await?;
     out.block(Note(sentence!(
         "Running Ollama's installer ({}); it may ask for your password.",
         Address::new(download_url("linux"))
@@ -324,7 +373,7 @@ async fn install_linux(out: &mut Out) -> anyhow::Result<()> {
         .arg(&script)
         .status()
         .within("running Ollama's installer")?;
-    let _ = std::fs::remove_dir_all(&dir);
+    link_format::aside_unless_missing(&dir, std::fs::remove_dir_all(&dir));
     ensure!(
         status.success(),
         "{}",
@@ -336,10 +385,11 @@ async fn install_linux(out: &mut Out) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// What Ollama's installer failing says: with no terminal, that its
-/// password question had none to ask on, and what to run instead.
+/// What Ollama's installer failing says: the way that needs no sudo (a
+/// running `ollama serve` is used as it is), and with no terminal, that
+/// its password question had none to ask on.
 fn installer_failed(status: &str, terminal: bool) -> String {
-    match terminal {
+    let asked = match terminal {
         true => format!("Ollama's installer failed ({status})"),
         false => format!(
             "Ollama's installer failed ({status}): it asks for your password with sudo, and \
@@ -347,13 +397,18 @@ fn installer_failed(status: &str, terminal: bool) -> String {
              Ollama yourself from {} and run it again",
             download_url("linux")
         ),
-    }
+    };
+    format!(
+        "{asked}. Without sudo: unpack Ollama's Linux archive from \
+         https://github.com/ollama/ollama/releases into a folder of yours, run its \
+         bin/ollama serve, then run this command again"
+    )
 }
 
 fn writable(dir: &Path) -> bool {
     let probe = dir.join(format!("lnk-probe-{}", std::process::id()));
     let ok = std::fs::write(&probe, b"").is_ok();
-    let _ = std::fs::remove_file(&probe);
+    link_format::aside_unless_missing(&probe, std::fs::remove_file(&probe));
     ok
 }
 
@@ -363,23 +418,50 @@ fn temp_dir(name: &str) -> anyhow::Result<PathBuf> {
     Ok(link_files::private_temp_dir(name)?)
 }
 
-async fn download_to(out: &mut Out, url: &str, path: &Path) -> anyhow::Result<()> {
-    let mut res = http(Duration::from_secs(60))?
+/// What `url` serves saved at `path`, up to `most` bytes: over HTTPS
+/// alone, wherever it redirects, since what's saved is then run.
+async fn download_to(out: &mut Out, url: &str, path: &Path, most: u64) -> anyhow::Result<()> {
+    let client = link_fetch::Client::builder()
+        .https_only()
+        .follow_redirects(constants::DOWNLOAD_REDIRECTS)
+        .streaming(constants::DOWNLOAD_STALL)
+        .outside()
+        .build()?;
+    save_answer(out, &client, url, path, most).await
+}
+
+/// [`download_to`] on `client`. One that fails leaves nothing at `path`.
+async fn save_answer(
+    out: &mut Out,
+    client: &link_fetch::Client,
+    url: &str,
+    path: &Path,
+    most: u64,
+) -> anyhow::Result<()> {
+    let downloading = || format!("downloading {url}");
+    let mut answer = client
         .get(url)
-        .send()
+        .limit(most)
+        .stream()
         .await
-        .and_then(|r| r.error_for_status())
-        .within(format!("downloading {url}"))?;
+        .within(downloading())?;
     let mut file = std::fs::File::create(path)?;
     let mut bar = out.bar(
         phrase!("Downloading {}", Address::new(url)),
-        res.content_length().unwrap_or(0),
+        answer.length().unwrap_or(0),
     );
-    while let Some(chunk) = res.chunk().await.within(format!("downloading {url}"))? {
-        file.write_all(&chunk)?;
-        bar.add(chunk.len() as u64);
+    let saved = async {
+        while let Some(chunk) = answer.chunk().await.within(downloading())? {
+            file.write_all(&chunk)?;
+            bar.add(chunk.len() as u64);
+        }
+        Ok(())
     }
-    Ok(())
+    .await;
+    if saved.is_err() {
+        link_format::aside_unless_missing(path, std::fs::remove_file(path));
+    }
+    saved
 }
 
 fn http(read_timeout: Duration) -> anyhow::Result<reqwest::Client> {
@@ -388,7 +470,8 @@ fn http(read_timeout: Duration) -> anyhow::Result<reqwest::Client> {
         .user_agent(concat!("lnk/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(15))
         .read_timeout(read_timeout)
-        .build()?)
+        .build()
+        .map_err(link_fetch::unmade)?)
 }
 
 /// Pulls `model` into the Ollama at `base`, its progress a bar on `out`.
@@ -515,81 +598,15 @@ pub async fn delete(base: &str, model: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The part of [`kept`] that is Ollama's models.
-pub const MODELS_PART: &str = "models";
-
-/// The part of [`kept`] that is the Ollama app.
-pub const OLLAMA_PART: &str = "ollama";
-
-/// What `lnk uninstall` may delete of what this module installed, for a
-/// person whose home is `home`: the models Ollama runs and the runtimes
-/// they added (`models`), and on a Mac the Ollama app (`ollama`). Ollama
-/// on Linux is a system service its own installer set up as root, which
-/// stays.
-pub fn kept(home: &Path) -> link_core::uninstall::Kept {
-    use link_core::uninstall::{Kept, Part};
-    let apps: Vec<PathBuf> = [
-        PathBuf::from("/Applications/Ollama.app"),
-        home.join("Applications/Ollama.app"),
-    ]
-    .into_iter()
-    .filter(|app| cfg!(target_os = "macos") && app.is_dir())
-    .collect();
-    let mut parts = vec![Part {
-        name: MODELS_PART.into(),
-        about: "every model Ollama runs here, each a few GB, and the runtimes you added".into(),
-        paths: vec![crate::added::path()],
-        secrets: Some(Vec::new()),
-        ..Part::default()
-    }];
-    if !apps.is_empty() {
-        parts.push(Part {
-            name: OLLAMA_PART.into(),
-            about: "the Ollama app, which runs local models".into(),
-            paths: apps,
-            secrets: Some(Vec::new()),
-            ..Part::default()
-        });
-    }
-    Kept {
-        parts,
-        stays: match cfg!(target_os = "linux") && ollama_installed().is_some() {
-            true => "Ollama, which its installer set up as a system service: remove it as Ollama's documentation says".into(),
-            false => String::new(),
-        },
-        ..Kept::default()
-    }
-}
-
-/// Deletes what of `picked` isn't a file: for [`MODELS_PART`], every model
-/// the Ollama here runs, started first if it's installed and stopped.
-pub async fn delete_parts(picked: &[String]) -> anyhow::Result<()> {
-    if !picked.iter().any(|part| part == MODELS_PART) {
-        return Ok(());
-    }
-    if !ollama_running().await {
-        match ollama_installed() {
-            None => return Ok(()),
-            Some(installed) => ensure!(
-                start_ollama(&installed).await,
-                "Ollama didn't start, so its models weren't deleted: start it (ollama serve) and delete them again"
-            ),
-        }
-    }
-    let runtime = discover::probe_one("Ollama", OLLAMA)
-        .await
-        .within("Ollama stopped before its models were deleted")?;
-    for model in &runtime.models {
-        delete(OLLAMA, model).await?;
-    }
-    Ok(())
-}
-
 fn run(command: &mut std::process::Command) -> anyhow::Result<()> {
-    let output = command.output().within(format!("running {command:?}"))?;
+    // Its program alone: a command's own words include its environment.
+    let output = command
+        .output()
+        .within(format!("running {:?}", command.get_program()))?;
     ensure!(
         output.status.success(),
-        "{command:?} failed: {}",
+        "{:?} failed: {}",
+        command.get_program(),
         String::from_utf8_lossy(&output.stderr).trim()
     );
     Ok(())
@@ -599,40 +616,85 @@ fn run(command: &mut std::process::Command) -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
-    /// An installer that failed with no terminal says why and what to
-    /// run; with one, only that it failed.
+    /// An installer that failed says the way with no sudo, and with no
+    /// terminal, why it failed and what else to run.
     #[test]
-    fn a_failed_installer_with_no_terminal_says_what_to_run() {
+    fn a_failed_installer_says_the_way_without_sudo() {
         let said = installer_failed("exit status: 1", false);
         assert!(
             said.contains("sudo") && said.contains("in a terminal"),
             "{said}"
         );
         assert!(said.contains("ollama.com"), "{said}");
-        assert_eq!(
-            installer_failed("exit status: 1", true),
-            "Ollama's installer failed (exit status: 1)"
-        );
+        for said in [said, installer_failed("exit status: 1", true)] {
+            assert!(
+                said.contains("Without sudo") && said.contains("bin/ollama serve"),
+                "{said}"
+            );
+        }
     }
 
-    /// What `lnk uninstall` may delete names the models, which keep no
-    /// secret, and the runtimes added; the app is a part only where it is,
-    /// on a Mac.
+    /// A program that fails is named with what it said, and never with its
+    /// environment, which may hold a secret.
+    #[cfg(unix)]
     #[test]
-    fn its_removal_names_the_models_and_the_app_where_it_is() {
-        let home = link_test_kit::TempDir::new("model-removal");
-        let kept = kept(&home);
-        let names: Vec<&str> = kept.parts.iter().map(|p| p.name.as_str()).collect();
-        assert_eq!(names, [MODELS_PART]);
-        let models = &kept.parts[0];
-        assert!(models.about.contains("every model Ollama runs"));
-        assert_eq!(models.paths, [crate::added::path()]);
-        assert_eq!(models.secrets, Some(Vec::new()));
-        if cfg!(target_os = "macos") {
-            std::fs::create_dir_all(home.join("Applications/Ollama.app")).unwrap();
-            let kept = super::kept(&home);
-            assert_eq!(kept.parts[1].name, OLLAMA_PART);
+    fn a_program_that_fails_is_named_without_its_environment() {
+        for program in ["/bin/sh", "/nowhere/program"] {
+            let mut command = link_secretive::process::command(program);
+            command
+                .args(["-c", "echo no room >&2; exit 1"])
+                .env("KEPT", "hush");
+            let said = format!("{:#}", run(&mut command).unwrap_err());
+            assert!(said.contains(program), "{said}");
+            // Said without its words, which would show what they hold.
+            assert!(
+                !said.contains("KEPT") && !said.contains("hush"),
+                "{program}'s environment is shown"
+            );
         }
+    }
+
+    /// An app cut off as it's copied leaves nothing that would be taken
+    /// for an installed one; a whole one is put in place.
+    #[test]
+    fn an_app_cut_off_on_the_way_is_never_in_place() {
+        let home = link_test_kit::TempDir::new("model-app");
+        let target = home.join("Applications/Ollama.app");
+        let half = |at: &Path| std::fs::create_dir_all(at.join("Contents")).map_err(Into::into);
+        let cut_off = put_app(&target, |staged| {
+            half(staged)?;
+            assert!(!target.exists(), "in place before it's whole");
+            bail!("No space left on device")
+        });
+        assert!(cut_off.is_err());
+        let left = || std::fs::read_dir(target.parent().unwrap()).unwrap().count();
+        assert_eq!(left(), 0);
+        put_app(&target, half).unwrap();
+        assert!(target.join("Contents").is_dir());
+        assert_eq!(left(), 1);
+    }
+
+    /// What `lnk uninstall` may delete is the runtimes added, which keep no
+    /// secret, and nothing of Ollama's.
+    #[test]
+    fn its_removal_names_the_added_runtimes_alone() {
+        let kept = kept();
+        let names: Vec<&str> = kept.parts.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, [RUNTIMES_PART]);
+        assert_eq!(kept.parts[0].paths, [crate::added::path()]);
+        assert_eq!(kept.parts[0].secrets, Some(Vec::new()));
+    }
+
+    /// A server that can't be run says why, never silently: the wait for
+    /// it would only time out.
+    #[test]
+    fn a_server_that_cannot_run_says_why() {
+        let home = link_test_kit::TempDir::new("model-serve");
+        let missing = home.join("no-ollama");
+        let err = serve_unmanaged(&missing).unwrap_err();
+        let said = format!("{err:#}");
+        assert!(said.contains("no-ollama serve"), "{said}");
+        assert!(said.to_lowercase().contains("no such file"), "{said}");
     }
 
     #[cfg(target_os = "linux")]
@@ -684,7 +746,7 @@ mod tests {
                         } else {
                             StatusCode::SERVICE_UNAVAILABLE
                         },
-                        Json(serde_json::json!({"data":[{"id":"qa-owned-ollama"}]})),
+                        Json(serde_json::json!({"data":[{"id":"test-owned-ollama"}]})),
                     )
                 }
             }),
@@ -774,7 +836,8 @@ mod tests {
     }
 
     /// A fake Ollama: `/api/pull` streams a pull of `qwen3:8b` and fails
-    /// any other model; `/api/delete` deletes only `qwen3:8b`.
+    /// any other model; `/v1/models` lists both, and `/api/delete` deletes
+    /// only `qwen3:8b`.
     async fn fake_ollama() -> String {
         use axum::{
             Json,
@@ -804,6 +867,12 @@ mod tests {
                 }),
             )
             .route(
+                "/v1/models",
+                axum::routing::get(|| async {
+                    Json(serde_json::json!({"data": [{"id": "nope"}, {"id": "qwen3:8b"}]}))
+                }),
+            )
+            .route(
                 "/api/delete",
                 delete(|Json(body): Json<serde_json::Value>| async move {
                     match body["model"].as_str() {
@@ -816,6 +885,39 @@ mod tests {
         let url = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await });
         url
+    }
+
+    /// An installer comes over HTTPS alone, whatever address it's at, and
+    /// is given up past its limit.
+    #[tokio::test]
+    async fn an_installer_is_never_downloaded_in_the_clear() {
+        let dir = link_test_kit::TempDir::new("ollama-plain");
+        let path = dir.join("install.sh");
+        // One that doesn't say how long it is, and never ends.
+        let endless = async || {
+            let chunks = futures_util::stream::repeat_with(|| Ok::<_, std::io::Error>("echo\n"));
+            axum::body::Body::from_stream(chunks)
+        };
+        let app = axum::Router::new()
+            .route("/install.sh", axum::routing::get(async || "echo hello\n"))
+            .route("/endless.sh", axum::routing::get(endless));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/install.sh", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let (mut out, _) = Out::capture(false, &["lnk-model", "model", "install"]);
+        let err = download_to(&mut out, &url, &path, 1024).await.unwrap_err();
+        assert!(format!("{err:#}").contains("https"), "{err:#}");
+        assert!(!path.exists(), "nothing of it is kept");
+        // Past its limit, whoever serves it, nothing of it is kept either.
+        let here = link_fetch::Client::new().unwrap();
+        save_answer(&mut out, &here, &url, &path, 11).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "echo hello\n");
+        let endless = url.replace("install.sh", "endless.sh");
+        let err = save_answer(&mut out, &here, &endless, &path, 11)
+            .await
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("11"), "{err:#}");
+        assert!(!path.exists(), "nothing of it is kept");
     }
 
     #[tokio::test]

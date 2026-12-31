@@ -88,6 +88,7 @@ fn a_projects_dot_files_are_read_only() {
         name: "dots".into(),
         write: vec![app.clone()],
         write_dot_files: Vec::new(),
+        keep: Vec::new(),
         read: Vec::new(),
         read_home: false,
         hide: Vec::new(),
@@ -140,4 +141,181 @@ fn a_projects_dot_files_are_read_only() {
         "{}",
         String::from_utf8_lossy(&wrote.stderr)
     );
+}
+
+/// What a program writes stays where it is: it can't rename, remove or
+/// replace its grant, or a folder on the way to one inside another, so no
+/// link of its own is there for the next start to follow. What's inside is
+/// written as ever, and a grant that isn't there yet is made, used and
+/// removed, though never as a link.
+#[test]
+fn a_program_never_replaces_its_grants_with_a_link() {
+    use link_sandbox_confine::macos::seatbelt::profile as seatbelt_profile;
+    use link_sandbox_confine::{Rules, resolve};
+
+    let temp = TempDir::new("seatbelt-grants");
+    let root = resolve(&temp);
+    let (home, caches) = (root.join("home"), root.join("home/.cache/tool"));
+    std::fs::create_dir_all(&caches).unwrap();
+    for folder in ["other", "secret"] {
+        std::fs::create_dir(root.join(folder)).unwrap();
+    }
+    std::fs::write(root.join("state.json"), "{}").unwrap();
+    let mut rules = Rules::default();
+    rules.common.home = root.clone();
+    rules.common.write = vec![
+        home.clone(),
+        caches,
+        root.join("other"),
+        root.join("state.json"),
+        root.join("lock"),
+    ];
+    let profile = root.join("p.sb");
+    std::fs::write(&profile, seatbelt_profile(&rules.common, &rules.macos)).unwrap();
+    let run = |script: &str| {
+        link_test_kit::env::command("/usr/bin/sandbox-exec", &root)
+            .arg("-f")
+            .arg(&profile)
+            .args(["/bin/sh", "-c", script])
+            .current_dir(&root)
+            .output()
+            .unwrap()
+    };
+    for (what, script) in [
+        ("moved its grant into another", "mv home other/home"),
+        (
+            "moved its grant into another",
+            "mv home/.cache/tool home/tool",
+        ),
+        ("moved a folder above a grant", "mv home/.cache home/cache"),
+        ("removed an empty grant", "rmdir home/.cache/tool"),
+        ("removed its file", "rm -f state.json"),
+        ("moved its file away", "mv state.json home/state.json"),
+        (
+            "renamed a link over its file",
+            "ln -s ../secret home/link && mv -f home/link state.json",
+        ),
+        ("made its missing grant a link", "ln -s secret lock"),
+        (
+            "renamed a link to its missing grant",
+            "ln -s ../secret home/late && mv home/late lock",
+        ),
+    ] {
+        let out = run(script);
+        assert!(!out.status.success(), "the program {what}");
+    }
+    for folder in ["home", "home/.cache", "home/.cache/tool"] {
+        let at = root.join(folder);
+        assert!(std::fs::symlink_metadata(&at).unwrap().is_dir(), "{folder}");
+    }
+    assert!(std::fs::symlink_metadata(root.join("lock")).is_err());
+    for (what, script) in [
+        ("its file's contents", "echo written > state.json"),
+        ("its own mode and times", "chmod 700 home && touch home"),
+        (
+            "all inside",
+            "cd home && mkdir -p a/b && echo x > a/b/f && mv a c && ln -s c/b d && rm -r c d",
+        ),
+        ("in the inner grant", "echo x > home/.cache/tool/f"),
+        (
+            "a grant it makes",
+            "mkdir lock && echo x > lock/pid && rm -r lock",
+        ),
+    ] {
+        let out = run(script);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{what}: {said}");
+    }
+    assert_eq!(read(&root.join("state.json")), "written\n");
+}
+
+/// A run with no folder granted for temporary files has one of its own, so a
+/// C compiler works, and nothing in the shared one beside it is opened.
+#[test]
+fn a_run_makes_temporary_files_only_in_a_folder_of_its_own() {
+    let root = TempDir::new("scratch-run");
+    let home = root.join("home");
+    let work = home.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(work.join("hello.c"), "int main(void) { return 0; }\n").unwrap();
+    let run = |script: String| {
+        let out = link_test_kit::env::command(env!("CARGO_BIN_EXE_lnk-sandbox"), &home)
+            .current_dir(&work)
+            .args(["run", "--files.write", "."])
+            .args(["--commands.toolchains", "c"])
+            .args(["--commands.toolchains", "shell"])
+            .args(["--", "sh", "-c", &script])
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        (
+            out.status.success(),
+            String::from_utf8(out.stdout).unwrap(),
+            said,
+        )
+    };
+    let (worked, own, said) = run("printf %s \"$TMPDIR\" && touch \"$TMPDIR/file\"".into());
+    assert!(worked, "{said}");
+    let own = std::path::PathBuf::from(own);
+    let shared = own.parent().unwrap();
+    assert!(shared.starts_with("/private/var/folders"), "{own:?}");
+    assert!(!own.exists(), "{own:?} outlived its run");
+    let (worked, _, said) = run("cc hello.c -o hello".into());
+    assert!(worked && work.join("hello").is_file(), "{said}");
+    // The real one, with its SDK: Apple's launcher of it asks xcrun, which
+    // says it can't write its cache here.
+    assert_eq!(said, "");
+    let word = format!("lnk-test-{}", std::process::id());
+    let (other, beside) = (shared.join(&word), shared.join(word + "-beside"));
+    std::fs::write(&other, "synthetic").unwrap();
+    for script in [
+        format!("cat '{}'", other.display()),
+        format!("ls '{}'", shared.display()),
+        format!("touch '{}'", beside.display()),
+        "ls \"$TMPDIR/..\"".to_string(),
+    ] {
+        let (worked, read, _) = run(script.clone());
+        assert!(!worked && read.is_empty(), "{script}: {read}");
+    }
+    std::fs::remove_file(&other).unwrap();
+    assert!(!beside.exists());
+}
+
+/// With the developer tools open, a program syncs its own preferences, as
+/// Codex does before it reads its settings, and still reads no other
+/// program's: the login window's, which a program outside does read.
+#[test]
+fn a_program_with_developer_tools_syncs_its_preferences() {
+    use link_sandbox_confine::macos::seatbelt::profile as seatbelt_profile;
+    use link_sandbox_confine::{Rules, resolve};
+
+    let root = TempDir::new("preferences");
+    let home = resolve(&root);
+    let mut policy = Rules::default();
+    policy.common.home = home.clone();
+    policy.common.write = vec![home.clone()];
+    policy.macos.developer_tools = true;
+    let profile = home.join("p.sb");
+    std::fs::write(&profile, seatbelt_profile(&policy.common, &policy.macos)).unwrap();
+    let ask = |program: &str, before: &[&str], script: &str| {
+        let out = link_test_kit::env::command(program, &home)
+            .args(before)
+            .args(["-l", "JavaScript", "-e", script])
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{said}");
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    let osascript = "/usr/bin/osascript";
+    let inside = ["-f", profile.to_str().unwrap(), osascript];
+    let inside = |script| ask("/usr/bin/sandbox-exec", &inside, script);
+    let sync = "ObjC.import('CoreFoundation'); \
+                $.CFPreferencesAppSynchronize($('com.example.lnk-test'))";
+    assert_eq!(inside(sync), "true");
+    let hidden = "ObjC.import('Foundation'); \
+                  $.NSUserDefaults.alloc.initWithSuiteName('com.apple.loginwindow')\
+                  .objectForKey('lastUserName').isNil()";
+    assert_eq!(ask(osascript, &[], hidden), "false");
+    assert_eq!(inside(hidden), "true");
 }

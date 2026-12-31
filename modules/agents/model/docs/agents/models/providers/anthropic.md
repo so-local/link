@@ -11,7 +11,7 @@ model. The start reads the key from `ANTHROPIC_API_KEY` in the
 environment you start it from, or asks you to paste it.
 
 ```sh
-lnk agent start --model.default anthropic/claude-sonnet-5-5
+lnk agent start --model.default anthropic/claude-sonnet-5-6
 ```
 
 ### Your Anthropic API Key
@@ -48,9 +48,10 @@ lnk agent model set anthropic/claude-haiku-5-5
 
 A Claude model's ID is `anthropic/<model>`, with Anthropic's own name
 for the model, which has no slash and spells its version with dashes,
-as in `anthropic/claude-sonnet-5-5`. A bare name starting `claude-`
-goes to Anthropic too. A misspelling such as `claude-haiku-5.5` is
-refused with `claude-haiku-5-5` suggested. The same model through
+as in `anthropic/claude-sonnet-5-6`. A name with no maker, such as
+`claude-sonnet-5-6`, is refused with `anthropic/claude-sonnet-5-6`
+suggested, and a misspelling such as `anthropic/claude-haiku-5.5` with
+`claude-haiku-5-5`, as [Model IDs](../ids.md) says. The same model through
 [OpenRouter](openrouter.md) is `openrouter/anthropic/claude-haiku-5.5`,
 billed by OpenRouter instead.
 
@@ -79,16 +80,25 @@ shows.
 
 An Anthropic API key, starting `sk-ant-api03-`, goes in the
 `x-api-key` header. An Anthropic OAuth token, starting `sk-ant-oat01-`,
-goes in `Authorization` as a bearer token. The harness holds a
-placeholder that keeps the key's prefix, which clients look at, and the
-proxy puts the real key in the right header on the way out.
+goes in `Authorization` as a bearer token, with `oauth-2025-04-20` added
+to the request's `anthropic-beta`, as Anthropic asks of one. The harness
+holds a placeholder that keeps the key's prefix, which clients look at,
+and the proxy puts the real key in the right header on the way out.
 
 ### Anthropic's Prompt Cache
 
 Anthropic keeps a prompt for five minutes at 1.25 times the input price
 to write, or for an hour at twice the input price. Local Link's model
 client marks the system prompt and the latest message for the cache, so
-the next turn reads everything before its own message cheaply. Link
+the next turn reads everything before its own message cheaply. A
+request's `cache` asks for a lifetime, the provider's own unasked, or
+for no cache at all.
+
+#### What Keeps the Prompt Cache
+
+Every request of a conversation offers the same
+tools and the same `tool_choice`, since a change to `tool_choice` makes
+Anthropic write every message again. Link
 Harness chooses the cheaper lifetime for each conversation, as its
 [Decisions](../../../../../harnesses/link/docs/agents/harnesses/link/decisions.md#the-prompt-cache)
 explain.

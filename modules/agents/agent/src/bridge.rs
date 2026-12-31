@@ -29,33 +29,48 @@ use crate::settings::{self, Settings};
 mod asking;
 mod bridging;
 mod carrying;
+mod chats;
+pub use chats::became;
+mod expected;
+mod failing;
+pub(crate) use failing::waiting_of;
 mod holding;
+mod offline;
 pub(crate) mod outbox;
+pub(crate) use chats::show_question;
+pub(crate) mod owing;
+pub mod own_files;
+pub(crate) mod schedules_down;
 mod storage;
 mod team_files;
+mod unheard;
+pub(crate) use unheard::{dir as held_dir, forget_spec as forget_held_spec};
 pub(crate) mod way_in;
-pub use asking::{forget_owner_reader, owner_reader};
-pub use bridging::{carried, forget, keep_out, link, links, module_state, request, run, state};
+mod work;
+pub use bridging::{
+    carried, forget, keep_out, link, links, module_state, own, request, run, state,
+};
 use bridging::{keep, make_state, section};
 #[cfg(test)]
 use carrying::listen_storage;
-pub use carrying::{carry, pause_mark, paused, quiet_mark, unpause};
+pub use carrying::{carry, pause_mark, paused, quiet_mark, quieted, stop_all, unpause};
 use carrying::{real_folders, sleep_unless};
 use holding::give_held_until;
 pub use holding::{
-    HELD, deliver_held, for_generation, generation, generation_file, give_held, held_file,
-    keep_held, saved_held, set_generation,
+    HELD, HELD_MAX, for_generation, generation, generation_file, give_held, held_file, keep_held,
+    saved_held, set_generation,
 };
+pub(crate) use holding::{held_carried, held_waiting, put_held};
+pub use offline::{Offline, Reach};
 pub use storage::StoragePlan;
-use team_files::serve_team_files;
 pub use team_files::{FILES_SOCKET, TeamFilesPlan};
+pub use way_in::Kept;
 use way_in::{RETRY_FIRST, RETRY_MOST};
 
 /// Send through the configured connection's recipient checks, including
 /// connections the harness carries itself. Credentials stay in this process.
 pub fn send_owner(agent: &Settings, thread: &str, text: &str) -> anyhow::Result<()> {
-    let (connection, _) = thread
-        .split_once(':')
+    let connection = link_connection_contract::connection_of(thread)
         .within("a connection thread is required")?;
     outgoing(agent, connection)?.send_owner(thread, text)
 }
@@ -64,6 +79,26 @@ pub fn send_owner(agent: &Settings, thread: &str, text: &str) -> anyhow::Result<
 pub fn send_connection(agent: &Settings, connection: &str, text: &str) -> anyhow::Result<()> {
     let connection = connection_name(connection);
     outgoing(agent, connection)?.send_connection(connection, text)
+}
+
+/// Sends the file at `file`, a staged copy, to the chat `thread` is.
+pub fn send_file_owner(
+    agent: &Settings,
+    thread: &str,
+    file: &std::path::Path,
+) -> anyhow::Result<()> {
+    let connection = link_connection_contract::connection_of(thread)
+        .within("a connection thread is required")?;
+    outgoing(agent, connection)?.send_file(thread, file)
+}
+
+/// [`send_file_owner`], to the owner's own chat on `connection`.
+pub fn send_file_connection(
+    agent: &Settings,
+    connection: &str,
+    file: &std::path::Path,
+) -> anyhow::Result<()> {
+    outgoing(agent, connection)?.send_file_connection(connection, file)
 }
 
 fn connection_name(connection: &str) -> &str {
@@ -152,12 +187,17 @@ pub struct Plan {
     /// the folder's service with the agent's own token.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub files: Option<TeamFilesPlan>,
+    /// How it's stopped when idle and woken at its next message, where its
+    /// own bridge does it; none for one that stays awake, or that this
+    /// machine's one bridge carries, whose record says it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sleep: Option<crate::idle::Sleep>,
 }
 
 /// The store bridge's socket, in the harness's own folder.
 pub const STORE_SOCKET: &str = "link-store.sock";
 
-/// The agent's notes, the one file its memory's `remember` writes.
+/// The agent's notes, the one file Notepad's `remember` writes.
 pub const NOTES: &str = link_harness_contract::harness::layout::NOTES;
 
 /// Where `owner`'s agent keyed `key` has its memory reach its storage
@@ -178,12 +218,17 @@ impl Plan {
     }
 
     pub fn load(agent: &str) -> anyhow::Result<Self> {
-        let path = Self::path(agent);
+        let path = settings::try_config_of(agent)?.join("bridge.json");
         let bytes = std::fs::read(&path).within(format!(
             "reading {} (lnk agent start writes it)",
             path.display()
         ))?;
-        link_files::saved::parse_json(&bytes).within(format!("reading {}", path.display()))
+        let mut plan: Self =
+            link_files::saved::parse_json(&bytes).within(format!("reading {}", path.display()))?;
+        if let Some(storage) = &mut plan.storage {
+            storage.agent = agent.to_string();
+        }
+        Ok(plan)
     }
 
     /// Saves it readable only by the user: it holds the endpoint's key.
@@ -214,18 +259,18 @@ pub struct Carrying {
     runner: Option<crate::kept::Kept>,
     /// The way in it listens at, if it does.
     way_in: Option<PathBuf>,
-    /// The store bridge's socket, if it runs one.
-    store: Option<PathBuf>,
+    /// The store bridge's sockets, if it runs one: its own, and memory's.
+    store: Vec<PathBuf>,
     /// What asks the harness for the answers nobody took, when it hands
     /// them over.
     recovery: Option<WayIn>,
-    threads: Vec<std::thread::JoinHandle<()>>,
+    threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
 }
 
-/// A connection's bridge, running: its stdin, held open while it runs, so
-/// it ends once that closes.
+/// A connection's bridge, running: its stdin, held open until it's to
+/// stop, since it ends once that closes.
 struct Running {
-    stdin: std::process::ChildStdin,
+    stdin: Option<std::process::ChildStdin>,
 }
 
 /// What the way in takes at once and waits for
@@ -250,12 +295,15 @@ pub const WAY_IN: link_sandbox_binding::Limits = link_sandbox_binding::Limits {
 /// it ([`link_connection_contract::Terms`]).
 pub struct WayIn {
     interaction_agent: String,
-    interactions: Option<link_interactions::Store>,
+    presences: Option<link_interactions::presence::Presences>,
     /// Whose calls it takes, and their keys: this machine's keyring.
     keys: Arc<dyn link_sandbox_binding::Keys>,
     /// Where each conversation's answer goes, while it's owed
     /// ([`Owed`]).
     owed: PathBuf,
+    /// Whether the harness keeps an answer until it's told it went
+    /// ([`Plan::recover`]).
+    recovers: bool,
     /// What reaches the harness's endpoint.
     endpoint: link_connection_contract::Bridge,
     /// The terms it takes a message on: the agent, whether the harness
@@ -277,6 +325,10 @@ pub struct WayIn {
     /// spec doesn't resolve, so nothing from a teammate is taken.
     received: PathBuf,
     per_day: Option<u32>,
+    /// Whether the spec doesn't resolve, for a message refused by it.
+    unread: bool,
+    /// The schedules held as nobody would hear their answer ([`unheard`]).
+    unheard: PathBuf,
     /// How many agents' messages a conversation takes since a person
     /// last spoke in it ([`link_interactions::chains`]): its scheduler's
     /// `hops`; none when the spec doesn't resolve, so none is taken.
@@ -286,6 +338,9 @@ pub struct WayIn {
     chains: Option<link_interactions::chains::Chains>,
     /// One count at a time, so two at once never both take the last.
     counting: Arc<std::sync::Mutex<()>>,
+    /// Whose reply is waited for, which a look at what the harness keeps
+    /// leaves to it.
+    expected: Arc<expected::Expected>,
 }
 
 /// A teammate's messages taken on one day (UTC): [`WayIn`]'s cap on what
@@ -295,10 +350,12 @@ type Received = link_connection_contract::Received;
 /// What became of agent `agent`'s held messages, as each was given.
 #[derive(Debug, Default)]
 pub struct Given {
-    /// Given to it, and its answer sent.
+    /// Given to it: an answer that couldn't go waits by itself.
     pub given: usize,
-    /// Still kept: it couldn't be reached, or its answer couldn't go.
+    /// Still kept: it couldn't be reached, or their chats take none yet.
     pub waiting: usize,
+    /// How many of those it couldn't be reached for, or gave back.
+    pub failed: usize,
     /// Never to be given here (a connection Link doesn't carry for it, a
     /// sender it isn't paired with), and why: for the caller to show
     /// whole, kept only when it asked.
@@ -317,6 +374,10 @@ pub(crate) struct Owed {
     standing: link_connection_contract::access::Standing,
     #[serde(default)]
     sent: bool,
+    /// The number of the message that asked it, which its answer keeps:
+    /// none isn't known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    number: Option<link_interactions::stops::Number>,
 }
 
 /// For a test: owed nowhere, as a stranger.
@@ -329,6 +390,7 @@ impl Default for Owed {
             answer: link_connection_contract::AnswerTo::default(),
             standing: link_connection_contract::access::Standing::Stranger,
             sent: false,
+            number: None,
         }
     }
 }
@@ -338,7 +400,12 @@ impl Default for Owed {
 pub(crate) struct Taken {
     thread: String,
     owed: Owed,
+    /// The teammate whose message it is, counted as it was taken.
+    counted: Option<String>,
     accepted: link_connection_contract::Accepted,
+    delivery: Option<link_connection_contract::TransportEventId>,
+    /// Held until its answer went, or couldn't.
+    _reply: expected::Reply,
 }
 
 #[cfg(test)]

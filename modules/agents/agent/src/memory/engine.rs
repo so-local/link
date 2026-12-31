@@ -3,7 +3,9 @@
 
 use super::*;
 use link_format::WithinExt;
-use link_memory_tool_contract::declared::{Launch, LaunchShowArgs, MemoryInstallArgs};
+use link_memory_tool_contract::declared::{
+    Launch, LaunchShowArgs, MemoryInstallArgs, Progress, ProgressShowArgs,
+};
 
 /// A memory engine's adapter, `lnk-<module>`.
 pub struct Engine {
@@ -16,10 +18,6 @@ pub struct Engine {
 pub(super) struct Serving {
     pub(super) spec: String,
     pub(super) sandbox: bool,
-    /// Whether the agent's harness is sent messages from others (its
-    /// contract's `from`), so its memory notes only in the owner's
-    /// conversations ([`FROM_ENV`]).
-    pub(super) from: bool,
 }
 
 impl Serving {
@@ -27,16 +25,20 @@ impl Serving {
         Ok(Self {
             spec: serde_json::to_string(&agent.spec()?.tool("memory"))?,
             sandbox: agent.sandbox,
-            // A harness that can't say is taken to be sent them.
-            from: match link_agent::adapter::Adapter::find(agent.harness()) {
-                Ok(adapter) => adapter.contract()?.from,
-                Err(_) => true,
-            },
         })
     }
 }
 
 impl Engine {
+    /// The adapter of engine `name`, when its module is installed.
+    pub(super) fn here(name: &str) -> Option<Self> {
+        let program = link_core::find_module(settings::memory_module_of(name))?;
+        Some(Self {
+            name: name.to_string(),
+            program,
+        })
+    }
+
     /// The adapter of engine `name`, installing its module first (`lnk
     /// module add`) if it's one Link knows and it's missing: said first,
     /// for `whose` memory, and asked in a terminal unless it was `chosen`.
@@ -102,27 +104,18 @@ impl Engine {
     /// wrote), with the state folder as its HOME, confined
     /// unless the agent's sandbox is off: it writes only `state`, reads
     /// its own program and `read`, and reaches no network.
-    /// `notes`, the agent's notes file when it may write them, is in its
-    /// environment ([`NOTES_ENV`]).
     fn run(
         &self,
         serving: &Serving,
         state: &Path,
         read: &[&Path],
-        notes: Option<&Path>,
         args: Vec<String>,
     ) -> anyhow::Result<Command> {
         let mut argv = vec![self.program.display().to_string()];
         argv.extend(args);
         // Its opinions, from the agent's spec: memory's table, never
         // dropped for the engine's own.
-        let mut env = vec![(link_memory_tool_contract::SPEC_ENV, serving.spec.clone())];
-        if let Some(notes) = notes {
-            env.push((NOTES_ENV, notes.display().to_string()));
-            if serving.from {
-                env.push((FROM_ENV, "1".to_string()));
-            }
-        }
+        let env = [(link_memory_tool_contract::SPEC_ENV, serving.spec.clone())];
         let mut command = match serving.sandbox {
             true => {
                 let env: Vec<String> = env.iter().map(|(k, v)| format!("{k}={v}")).collect();
@@ -159,19 +152,37 @@ impl Engine {
     /// The command [`Engine::install`] runs: confined, writing `state`,
     /// with no network.
     fn installing(&self, serving: &Serving, state: &Path) -> anyhow::Result<Command> {
-        self.run(serving, state, &[], None, MemoryInstallArgs {}.argv())
+        self.run(serving, state, &[], MemoryInstallArgs {}.argv())
+    }
+
+    /// How much of what it keeps in `state` can be searched by meaning.
+    pub(super) fn progress(&self, serving: &Serving, state: &Path) -> anyhow::Result<Progress> {
+        let args = ProgressShowArgs {
+            state: state.to_path_buf(),
+        }
+        .argv();
+        let mut command = self.run(serving, state, &[], args)?;
+        let output = output_within(&mut command, ANSWERS)
+            .within(format!("running lnk-{} progress", self.name))?;
+        if !output.status.success() {
+            bail!(
+                "lnk-{} progress failed: {}",
+                self.name,
+                crate::answered::why_failed(&output)
+            );
+        }
+        serde_json::from_slice(&output.stdout)
+            .within(format!("reading what lnk-{} progress printed", self.name))
     }
 
     /// How it serves `folder`, with the agent's own folder and its data
-    /// `own` (its conversations and skills), keeping its state in `state`,
-    /// writing the agent's notes at `notes` when it may.
+    /// `own` (its conversations and skills), keeping its state in `state`.
     pub(super) fn serve(
         &self,
         serving: &Serving,
         folder: &Path,
         own: Option<(&Path, &Path)>,
         state: &Path,
-        notes: Option<&Path>,
     ) -> anyhow::Result<Launch> {
         let args = LaunchShowArgs {
             folder: folder.to_path_buf(),
@@ -186,7 +197,7 @@ impl Engine {
         let mut read: Vec<&Path> = vec![folder];
         read.extend(own_reads.iter().map(PathBuf::as_path));
         let output = self
-            .run(serving, state, &read, notes, args)?
+            .run(serving, state, &read, args)?
             .stderr(Stdio::inherit())
             .output()
             .within(format!("running lnk-{} command", self.name))?;
@@ -210,6 +221,36 @@ impl Engine {
         }
         Ok(serve)
     }
+}
+
+/// The most an engine takes to say how far it is.
+const ANSWERS: Duration = Duration::from_secs(10);
+
+/// What `command` prints, a few lines, ended with what it started once
+/// `most` has passed.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "polls a program of its own until it ends or its time is up"
+)]
+fn output_within(command: &mut Command, most: Duration) -> anyhow::Result<std::process::Output> {
+    use std::os::unix::process::CommandExt;
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn()?;
+    let until = std::time::Instant::now() + most;
+    while child.try_wait()?.is_none() {
+        if std::time::Instant::now() >= until {
+            // SAFETY: signals the group of a child not yet waited for.
+            unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+            child.wait()?;
+            bail!("it didn't answer in {} s", most.as_secs());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Ok(child.wait_with_output()?)
 }
 
 /// `lnk sandbox run` of `argv`, whose program is `program`, with HOME
@@ -353,7 +394,6 @@ mod tests {
         let serving = Serving {
             spec: "{}".into(),
             sandbox: false,
-            from: false,
         };
         for (names, ok) in [
             (program.display().to_string(), true),
@@ -364,10 +404,46 @@ mod tests {
                 format!("#!/bin/sh\nprintf '{{\"argv\":[\"%s\",\"serve\"]}}' '{names}'\n"),
             )
             .unwrap();
-            let served = engine.serve(&serving, &dir, None, &dir, None);
+            let served = engine.serve(&serving, &dir, None, &dir);
             assert_eq!(served.is_ok(), ok, "{names}: {served:?}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An engine says how far it is, and one that fails says why.
+    #[test]
+    fn an_engine_says_how_much_it_has_read() {
+        let dir = link_test_kit::TempDir::new("engine-progress");
+        let program = dir.join("lnk-fake-memory");
+        let engine = Engine {
+            name: "fake-memory".into(),
+            program: program.clone(),
+        };
+        let serving = Serving {
+            spec: "{}".into(),
+            sandbox: false,
+        };
+        let asked = |script: &str| {
+            link_test_kit::write_program(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
+            engine.progress(&serving, &dir)
+        };
+        let far = asked(
+            r#"[ "$1 $2" = "progress show" ] && echo '{"passages": 3951, "embedded": 101, "seconds_left": 770}'"#,
+        )
+        .unwrap();
+        assert_eq!((far.embedded, far.passages), (101, 3951));
+        assert_eq!(
+            super::super::reading_said(&far),
+            "101 of 3951 passages so far, the rest in about 13 minutes"
+        );
+        let mut slow = link_secretive::process::command("sleep");
+        let err = output_within(slow.arg("600"), Duration::from_millis(50)).unwrap_err();
+        assert!(format!("{err:#}").contains("didn't answer"), "{err:#}");
+        let err = asked("echo its index is broken >&2; exit 1").unwrap_err();
+        assert!(
+            format!("{err:#}").contains("its index is broken"),
+            "{err:#}"
+        );
     }
 
     /// A confined engine installs with no network, so memory installs on
@@ -381,7 +457,6 @@ mod tests {
         let serving = Serving {
             spec: "{}".into(),
             sandbox: true,
-            from: false,
         };
         let command = engine.installing(&serving, Path::new("/state")).unwrap();
         let args: Vec<String> = command

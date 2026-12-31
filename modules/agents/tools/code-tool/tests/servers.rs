@@ -150,6 +150,7 @@ fn rust_analyzer_answers_in_its_sandbox() {
     }
     let code = Code::new(Config {
         env: Vec::new(),
+        yours: Vec::new(),
         files: files.clone(),
         path: toolchain.path,
         sandbox,
@@ -265,6 +266,7 @@ fn jvm_code(language: &str, server: &Path, files: &Path) -> Option<Code> {
     Some(
         Code::new(Config {
             env: Vec::new(),
+            yours: Vec::new(),
             files: files.to_path_buf(),
             path,
             sandbox,

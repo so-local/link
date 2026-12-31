@@ -12,6 +12,10 @@ mod evidence;
 pub(crate) use carried::{carried, goes_on};
 pub(super) use evidence::session;
 
+use link_agent_state_protocol::forms::{
+    COMMAND_META, COMMAND_RAN as RAN, COMMAND_REFUSED as REFUSED,
+};
+
 /// Every event of a conversation that a person reads, as the updates
 /// that would have streamed it: the messages, the agent's answers, its
 /// calls and their answers, a command as its owner typed it. Summaries
@@ -24,8 +28,15 @@ pub fn replayed(events: &[Event]) -> Vec<SessionUpdate> {
             continue;
         }
         match event.role.as_str() {
-            event::USER | event::COMMAND => {
+            event::USER => {
                 updates.push(SessionUpdate::UserMessageChunk(chunk(&event.text)));
+            }
+            event::COMMAND => {
+                let ran = if event.failed { REFUSED } else { RAN };
+                let said = chunk(&event.text).meta(link_connection_contract::acp::Meta::from_iter(
+                    [(COMMAND_META.to_string(), ran.into())],
+                ));
+                updates.push(SessionUpdate::UserMessageChunk(said));
             }
             event::ASSISTANT if !event.text.trim().is_empty() => {
                 updates.push(SessionUpdate::AgentMessageChunk(chunk(&event.text)));
@@ -66,23 +77,6 @@ pub fn archived(
             updates.push(SessionUpdate::AgentThoughtChunk(chunk));
         }
         let mut native = replayed(std::slice::from_ref(event));
-        if event.from.is_some() {
-            let said = link_connection_contract::acp::Said {
-                from: event.from.clone(),
-                from_name: event.from_name.clone(),
-                hops: event.hops,
-                ..Default::default()
-            };
-            for update in &mut native {
-                if let SessionUpdate::UserMessageChunk(chunk) = update {
-                    chunk.meta = Some(
-                        said.clone()
-                            .into_meta(link_connection_contract::acp::Meta::new()),
-                    );
-                }
-            }
-        }
-
         for file in &event.parts {
             let bytes = part(file)?;
             let media = event::Media::new(&file.media, file.name.as_deref(), bytes)
@@ -113,6 +107,25 @@ pub fn archived(
                 } else {
                     SessionUpdate::UserMessageChunk(chunk)
                 });
+            }
+        }
+        // Every part of the message, its media too: whose it was, and the
+        // most it stands as.
+        if event.from.is_some() || event.standing.is_some() {
+            let said = link_connection_contract::acp::Said {
+                from: event.from.clone(),
+                from_name: event.from_name.clone(),
+                hops: event.hops,
+                standing: event.standing,
+                ..Default::default()
+            };
+            for update in &mut native {
+                if let SessionUpdate::UserMessageChunk(chunk) = update {
+                    chunk.meta = Some(
+                        said.clone()
+                            .into_meta(link_connection_contract::acp::Meta::new()),
+                    );
+                }
             }
         }
         updates.extend(native);
@@ -258,6 +271,12 @@ fn chunk(text: &str) -> ContentChunk {
     ContentChunk::new(ContentBlock::Text(TextContent::new(text)))
 }
 
+/// The file `call` writes, as it names it; none when it writes none.
+pub(crate) fn written(call: &event::Call) -> Option<&str> {
+    let file = || call.arguments["file_path"].as_str();
+    (kind(&call.name) == ToolKind::Edit).then(file).flatten()
+}
+
 /// What a tool's call does, as ACP sorts them for a client's icons:
 /// by the tool and call of its name (`file__read`).
 fn kind(name: &str) -> ToolKind {
@@ -291,6 +310,41 @@ mod tests {
             ("file__grep", ToolKind::Search),
         ] {
             assert_eq!(kind(name), sorted, "{name}");
+        }
+    }
+
+    /// Who set off a message goes with it and its media, written out and
+    /// read back: one capped at a member's or a stranger's standing never
+    /// returns as the owner's.
+    #[test]
+    fn a_messages_standing_goes_with_its_history() {
+        use link_connection_contract::access::Standing;
+        let png = b"\x89PNG\r\n\x1a\n".to_vec();
+        for standing in [Some(Standing::Member), Some(Standing::Stranger), None] {
+            let event = Event {
+                from: Some("schedule:a1b2c3d4e5f6".into()),
+                standing,
+                parts: vec![event::Part {
+                    kind: event::Kind::Image,
+                    media: "image/png".into(),
+                    file: "1.png".into(),
+                    bytes: png.len() as u64,
+                    name: None,
+                }],
+                ..Event::user("the report")
+            };
+            let updates = archived(&[event], |_| Ok(png.clone())).unwrap();
+            let back = carried::carried(&updates);
+            let said: Vec<_> = back
+                .iter()
+                .map(|(event, _)| event)
+                .filter(|event| event.role == event::USER)
+                .collect();
+            assert_eq!(said.len(), 2, "its text, then its picture");
+            for said in said {
+                assert_eq!(said.from.as_deref(), Some("schedule:a1b2c3d4e5f6"));
+                assert_eq!(said.standing, standing);
+            }
         }
     }
 

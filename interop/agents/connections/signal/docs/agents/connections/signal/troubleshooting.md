@@ -12,6 +12,17 @@ terminal and scan the code from the agent's phone.
 lnk agent connect signal
 ```
 
+## Your agent doesn't answer
+
+Text it from the number you gave as yours, since your agent ignores every
+other. Then check that the agent is running, and read its log for anything
+that failed.
+
+```sh
+lnk agent show
+lnk agent log show
+```
+
 ## `connect signal` says the phone is another number
 
 The QR code was scanned from a phone of another number, such as yours.
@@ -19,7 +30,13 @@ Scan it from the agent's own phone, the number you gave as the agent's.
 
 ## A Mac's `signal-cli` can't reach Signal
 
-`signal-cli`'s Java can't send the secret the sandbox's proxy needs on a
-Mac, so Signal's servers answer through the proxy with a `407`. Give
-the agent `[network] mode = "host"` in its sandbox file, or run it on
-Linux.
+On a Mac, `signal-cli` can't get through the proxy that filters your agent's
+network, so Signal answers `407`. Turn that filter off for this agent, or run
+the agent on Linux, where Signal works as it is. With the filter off, your
+agent can reach any address on the internet and your own network, not only the
+ones you allowed. The second command puts the filter back.
+
+```sh
+lnk agent permission add --network.mode host
+lnk agent permission remove --network.mode host
+```

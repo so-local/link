@@ -191,7 +191,7 @@ fault.
 ### Why does Next go to stderr?
 
 What is about the run goes to stderr, so a pipe gets only the result:
-[`lnk box list | wc -l`](../../../../../../../modules/compute/box/docs/services/boxes/guide.md#list-your-boxes) counts boxes, not suggestions. The result is held
+[`lnk box list | wc -l`](../../../../../../../modules/compute/box/docs/services/boxes/README.md#list-your-boxes) counts boxes, not suggestions. The result is held
 to the end on stdout so the success line leads it.
 
 ### Why cap output at 80 columns?
@@ -290,7 +290,7 @@ Next is how a person learns Link without its help, manual or website.
 
 ### Why does every command end on Next?
 
-On success it leads on, such as [`lnk agent connect telegram`](../../../../../../../modules/agents/agent/docs/agents/connections/connect/README.md#choose-an-app) after a first
+On success it leads on, such as [`lnk agent connect telegram`](../../../../../../../modules/agents/connections/docs/agents/connections/README.md#connect-an-app) after a first
 [`lnk agent start`](../../../../../../../modules/agents/agent/docs/agents/README.md#start-your-agent), and on failure it is the way out. A report's Next is
 never empty, and when nothing can be done it says how to report it with
 the record. A Next is a typed command, parsed against the command line

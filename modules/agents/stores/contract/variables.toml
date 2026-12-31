@@ -19,6 +19,6 @@ context = "runtime"
 
 [readers]
 "store::serving::start" = "The variables a store's driver is given as it serves, from its specification (`env`)."
-"store::driver::contract" = "The variables a store's driver is given, from its specification (`env`)."
+"store::driver::contract_within" = "The variables a store's driver is given, from its specification (`env`)."
 "store::driver::call" = "The variables a store's driver is given, from its specification (`env`)."
-"store::driver::call_once" = "The variables a store's driver is given for one call, from its specification (`env`)."
+"store::driver::call_within" = "The variables a store's driver is given for one call, from its specification (`env`)."

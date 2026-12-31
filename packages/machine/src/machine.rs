@@ -136,8 +136,13 @@ pub fn kind_at(path: &Path, owner: u32) -> anyhow::Result<Kind> {
 /// read. Read into a buffer of its own (`getpwuid_r`), never the one
 /// `getpwuid` shares with every other thread's lookup.
 pub fn user_name() -> Option<String> {
+    user_name_of(user_id())
+}
+
+/// The ID of the user this program runs as.
+pub fn user_id() -> u32 {
     // SAFETY: geteuid has no failure.
-    user_name_of(unsafe { libc::geteuid() })
+    unsafe { libc::geteuid() }
 }
 
 /// The name of the user whose ID is `uid`, as [`user_name`] reads it:
@@ -148,7 +153,7 @@ pub fn user_name_of(uid: u32) -> Option<String> {
 
 /// The home folder the user database gives the user this program runs
 /// as: where their own tools are installed (uv's Python in
-/// `~/.local`), which `HOME` may not be: an agent and a QA case each run
+/// `~/.local`), which `HOME` may not be: an agent and a test each run
 /// with a home of their own. None where no entry names it, or it can't
 /// be read.
 pub fn account_home() -> Option<std::path::PathBuf> {
@@ -224,12 +229,30 @@ pub(crate) fn host_name() -> String {
             }
         }
     }
-    link_secretive::process::command("hostname")
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    let asked = match link_secretive::process::command("hostname").output() {
+        Ok(output) if output.status.success() => {
+            Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
+        }
+        Ok(output) => {
+            let said = String::from_utf8_lossy(&output.stderr);
+            let from = said.trim().len().saturating_sub(1024);
+            let from = (from..=said.trim().len())
+                .find(|at| said.trim().is_char_boundary(*at))
+                .unwrap_or(0);
+            link_format::aside_failed(
+                "ask hostname for this machine's name",
+                &format!("{}: {}", output.status, &said.trim()[from..]),
+            );
+            None
+        }
+        // Not every machine has the program.
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => None,
+        Err(why) => {
+            link_format::aside_failed("run hostname for this machine's name", &why);
+            None
+        }
+    };
+    asked
         .or_else(|| std::env::var("HOSTNAME").ok())
         .unwrap_or_default()
 }

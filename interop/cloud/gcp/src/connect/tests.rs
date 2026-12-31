@@ -66,7 +66,7 @@ fn a_machine_names_its_account_project_and_zone() {
         email,
         project,
         zone,
-    }) = this_machine(&metadata, &options(None, None))
+    }) = this_machine(&typed(), &metadata, &options(None, None))
     else {
         panic!("not this machine's account");
     };
@@ -78,9 +78,11 @@ fn a_machine_names_its_account_project_and_zone() {
 #[test]
 fn flags_name_the_project_and_zone_instead() {
     let metadata = compute_engine();
-    let Ok(Who::Machine { project, zone, .. }) =
-        this_machine(&metadata, &options(Some("other"), Some("us-east1-b")))
-    else {
+    let Ok(Who::Machine { project, zone, .. }) = this_machine(
+        &typed(),
+        &metadata,
+        &options(Some("other"), Some("us-east1-b")),
+    ) else {
         panic!("not this machine's account");
     };
     // Connect takes the flags' own; the machine's aren't read.
@@ -97,17 +99,22 @@ fn a_machine_with_no_metadata_server_is_refused() {
         values: None,
         asked: RefCell::default(),
     };
-    let Err(report) = this_machine(&metadata, &options(None, None)) else {
+    let Err(report) = this_machine(&typed(), &metadata, &options(None, None)) else {
         panic!("connected with no metadata server");
     };
     assert!(headline(&report).contains("no Google metadata server"));
     assert_eq!(report.exit, Exit::Usage);
+    // Under the account's own name: another's is replaced else.
+    assert_eq!(
+        report.next.0[0].command.text(),
+        "lnk cloud connect gcp --name work --credential-file key.json"
+    );
 }
 
 #[test]
 fn a_machine_with_no_service_account_is_refused() {
     let metadata = Fake::new(&[("project/project-id", "my-project")]);
-    let Err(report) = this_machine(&metadata, &options(None, None)) else {
+    let Err(report) = this_machine(&typed(), &metadata, &options(None, None)) else {
         panic!("connected with no service account");
     };
     assert!(headline(&report).contains("no service account attached"));
@@ -149,6 +156,20 @@ fn key_of(email: &str) -> String {
     .to_string()
 }
 
+/// As `lnk cloud connect` runs it, for an account with a name of its own.
+fn typed() -> Out {
+    let words = [
+        "lnk",
+        "cloud",
+        "connect",
+        "gcp",
+        "--name",
+        "work",
+        "--machine",
+    ];
+    Out::capture(false, &words).0
+}
+
 fn refusal(result: anyhow::Result<Who>) -> String {
     match result {
         Ok(_) => panic!("connected"),
@@ -159,7 +180,9 @@ fn refusal(result: anyhow::Result<Who>) -> String {
 #[test]
 fn the_signed_in_service_accounts_named_key_connects() {
     let (_dir, path) = written("key.json", &key_of(SIGNED_IN));
-    let Ok(Who::Service { email, project, .. }) = service_key(SIGNED_IN, Some(&path)) else {
+    let Ok(Who::Service { email, project, .. }) =
+        service_key(SIGNED_IN, Some(&path), &by_key(&typed()))
+    else {
         panic!("not the service account");
     };
     assert_eq!(email, SIGNED_IN);
@@ -168,9 +191,10 @@ fn the_signed_in_service_accounts_named_key_connects() {
 
 #[test]
 fn no_named_key_is_refused_naming_the_flag() {
-    let said = refusal(service_key(SIGNED_IN, None));
+    let said = refusal(service_key(SIGNED_IN, None, &by_key(&typed())));
     assert!(said.contains(SIGNED_IN), "{said}");
-    assert!(said.contains("--credential-file key.json"), "{said}");
+    let again = "lnk cloud connect gcp --name work --credential-file key.json";
+    assert!(said.contains(again), "{said}");
     assert!(!said.contains("GOOGLE_APPLICATION_CREDENTIALS"), "{said}");
 }
 
@@ -178,7 +202,7 @@ fn no_named_key_is_refused_naming_the_flag() {
 fn another_accounts_key_is_refused_naming_the_variable() {
     let other = "someone@other-project.iam.gserviceaccount.com";
     let (_dir, path) = written("key.json", &key_of(other));
-    let said = refusal(service_key(SIGNED_IN, Some(&path)));
+    let said = refusal(service_key(SIGNED_IN, Some(&path), &by_key(&typed())));
     assert!(said.contains(other), "{said}");
     assert!(
         said.contains("--credential-file \"$GOOGLE_APPLICATION_CREDENTIALS\""),
@@ -190,7 +214,7 @@ fn another_accounts_key_is_refused_naming_the_variable() {
 fn a_logins_credentials_are_not_a_service_accounts_key() {
     let login = r#"{"type":"authorized_user","client_id":"x","refresh_token":"y"}"#;
     let (_dir, path) = written("adc.json", login);
-    let said = refusal(service_key(SIGNED_IN, Some(&path)));
+    let said = refusal(service_key(SIGNED_IN, Some(&path), &by_key(&typed())));
     assert!(said.contains("not its key"), "{said}");
 }
 
@@ -198,7 +222,7 @@ fn a_logins_credentials_are_not_a_service_accounts_key() {
 fn a_missing_or_broken_file_is_refused() {
     let (dir, broken) = written("broken.json", "not json");
     for path in [broken, dir.join("missing.json")] {
-        let said = refusal(service_key(SIGNED_IN, Some(&path)));
+        let said = refusal(service_key(SIGNED_IN, Some(&path), &by_key(&typed())));
         assert!(said.contains("isn't its key"), "{said}");
         assert!(said.contains("--credential-file key.json"), "{said}");
     }
@@ -219,7 +243,7 @@ fn a_refused_credential_file_names_the_flag_and_the_file() {
 fn a_service_account_file_with_no_private_key_is_refused() {
     let (_dir, path) = written(
         "no-private-key.json",
-        r#"{"type":"service_account","project_id":"p","client_email":"qa@p.iam.gserviceaccount.com"}"#,
+        r#"{"type":"service_account","project_id":"p","client_email":"test@p.iam.gserviceaccount.com"}"#,
     );
     let said = refusal(given_credential_file(&path));
     assert!(said.contains("--credential-file"), "{said}");

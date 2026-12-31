@@ -19,6 +19,7 @@ enum Child {
     Handed,
     HandedLarge,
     LeftDumpable,
+    Replaced,
     InFront {
         #[arg(value_parser = ["passed", "reaches"], default_value = "reaches")]
         terminal: String,
@@ -66,6 +67,10 @@ fn main() {
         }
         return;
     }
+    if matches!(given.child, Some(Child::Replaced)) {
+        replaced_while_it_runs();
+        return;
+    }
     if matches!(given.child, Some(Child::HandedLarge)) {
         // A secret as large as a proxy's routes for an agent of many
         // tools, read whole.
@@ -99,6 +104,7 @@ fn main() {
             // SAFETY: one thread, before the child starts.
             unsafe { libc::signal(signal, libc::SIG_DFL) };
         }
+        process::adopt_children().unwrap();
         let mut child = process::command("sleep").arg("60").spawn().unwrap();
         process::stand_in_front(child.id(), terminal);
         println!("{}", child.id());
@@ -123,6 +129,10 @@ fn main() {
         (
             "our_programs_are_handed_secrets_on_a_pipe",
             our_programs_are_handed_secrets_on_a_pipe,
+        ),
+        (
+            "a_program_replaced_while_it_runs_is_found_where_it_was",
+            a_program_replaced_while_it_runs_is_found_where_it_was,
         ),
         #[cfg(unix)]
         (
@@ -250,7 +260,7 @@ fn our_programs_are_handed_secrets_on_a_pipe() {
     unsafe { std::env::set_var("LNK_PROCESS_HANDED_TOKEN", "handed-1") };
     let more = Secret::new("more-2".to_string());
     let status = process::ours_with(
-        std::env::current_exe().unwrap(),
+        link_secretive::process::program().unwrap(),
         [("LNK_PROCESS_MORE_KEY", &more)],
     )
     .arg("handed")
@@ -260,7 +270,7 @@ fn our_programs_are_handed_secrets_on_a_pipe() {
     // A proxy's routes for an agent of many tools are handed whole.
     let large = Secret::new("r".repeat(LARGE));
     let status = process::ours_with(
-        std::env::current_exe().unwrap(),
+        link_secretive::process::program().unwrap(),
         [("LNK_PROCESS_LARGE_KEY", &large)],
     )
     .arg("handed-large")
@@ -276,9 +286,38 @@ fn our_programs_are_handed_secrets_on_a_pipe() {
     assert!(started.elapsed() < std::time::Duration::from_secs(5));
 }
 
+/// In a copy of this program: another is put in its place, as an install
+/// or an upgrade does, and it still says where it is and can be started.
+fn replaced_while_it_runs() {
+    let path = process::program().unwrap();
+    let new = path.with_extension("new");
+    std::fs::copy(&path, &new).unwrap();
+    std::fs::rename(&new, &path).unwrap();
+    let now = process::program().unwrap();
+    assert_eq!(now, path);
+    assert!(process::ours(&now).arg("--help").output().is_ok());
+}
+
+/// Installing a module replaces `lnk` while the command that asked for it
+/// runs, and the system then says that program's path is a deleted file's.
+fn a_program_replaced_while_it_runs_is_found_where_it_was() {
+    let home = link_test_kit::TempDir::new("program-replaced");
+    // Its real name may end as a deleted one's does.
+    for name in ["lnk", "lnk (deleted)"] {
+        let program = home.join(name);
+        link_test_kit::copy_program(&process::program().unwrap(), &program).unwrap();
+        let ran = process::command(&program).arg("replaced").output().unwrap();
+        assert!(
+            ran.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
+    }
+}
+
 #[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
 fn debug_builds_may_be_left_dumpable() {
-    let me = std::env::current_exe().unwrap();
+    let me = link_secretive::process::program().unwrap();
     let status = std::process::Command::new(me)
         .arg("left-dumpable")
         .env(DUMPABLE_ENV, "1")
@@ -308,7 +347,7 @@ fn a_stop_is_passed_to_the_child_in_front() {
         // Ignored in front: the SIGTERM after it is what ends the child.
         ("reaches", libc::SIGINT, libc::SIGTERM),
     ] {
-        let mut front = std::process::Command::new(std::env::current_exe().unwrap())
+        let mut front = std::process::Command::new(link_secretive::process::program().unwrap())
             .args(["in-front", terminal])
             .stdout(std::process::Stdio::piped())
             .spawn()

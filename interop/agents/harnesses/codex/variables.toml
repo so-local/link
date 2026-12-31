@@ -4,6 +4,18 @@ schema = 1
 type = "string"
 description = "Codex's own folder, which Link sets in the harness's launch to its folder in the harness's home, never the owner's `~/.codex`"
 
+[defines.INITIAL_AGENT_MODE]
+type = "string"
+description = "The mode codex-acp starts each Codex session in, which Link sets by the sandbox that guards it: agent-full-access in Link's sandbox, agent in its own with --no-sandbox"
+
+[defines.CODEX_CONFIG]
+type = "string"
+description = "Configuration codex-acp lays over every settings file of Codex's, which keeps its own sandbox as Link set it with --no-sandbox"
+
+[defines.DISABLE_MCP_CONFIG_FILTERING]
+type = "string"
+description = "Has codex-acp give Codex every tool of a session, one its settings name too, laid over them, so Link sets how long Codex waits for each; Link always sets it to true"
+
 [[uses]]
 name = "LNK_AGENT"
 access = ["read"]
@@ -37,4 +49,19 @@ context = "runtime"
 [[uses]]
 name = "npm_config_update_notifier"
 access = ["set", "forward"]
+context = "runtime"
+
+[[uses]]
+name = "INITIAL_AGENT_MODE"
+access = ["set", "forward"]
+context = "runtime"
+
+[[uses]]
+name = "DISABLE_MCP_CONFIG_FILTERING"
+access = ["set"]
+context = "runtime"
+
+[[uses]]
+name = "CODEX_CONFIG"
+access = ["set"]
 context = "runtime"

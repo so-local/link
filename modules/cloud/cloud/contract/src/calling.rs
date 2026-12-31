@@ -4,6 +4,27 @@
 use super::*;
 use link_format::WithinExt;
 
+/// Set by `lnk cloud connect` on the adapter it runs to sign in: the
+/// account an adapter describes holds its keys, so without it an adapter's
+/// `connect` prints none ([`connecting`]).
+pub const CONNECTING: &str = "LNK_ACCOUNT_CONNECTING";
+
+/// In an adapter of `kind`, before its `connect` asks anything: a retry
+/// from here on is `lnk cloud connect <kind>`, with what was given. Run by
+/// anything else, or to a terminal, it's refused: the account it prints
+/// holds its keys, and only `lnk cloud connect` keeps it.
+pub fn connecting(out: &mut link_format::Out, kind: &str) -> Result<(), link_format::Report> {
+    out.run_by("connect", &["lnk", "cloud", "connect", kind]);
+    if std::env::var_os(CONNECTING).is_some() && !out.shown() {
+        return Ok(());
+    }
+    Err(link_format::Report::error(link_format::sentence!(
+        "Only lnk cloud connect runs this, as what it prints holds the account's keys."
+    ))
+    .next(out.typed(), "connect the account")
+    .exit(link_format::Exit::Usage))
+}
+
 /// The adapter for `kind`, installing it first (`lnk module add <kind>`)
 /// if it's one Link knows and it's missing, as `lnk agent harness set` does.
 pub fn adapter(kind: &str) -> anyhow::Result<PathBuf> {
@@ -15,6 +36,27 @@ pub fn adapter(kind: &str) -> anyhow::Result<PathBuf> {
     link_core::find_module(kind).ok_or_else(|| unknown_kind(kind))
 }
 
+/// The kind of cloud a person's `word` for one names: `word` where its
+/// adapter is `lnk-<word>`, else `<word>-cloud` where that one is here.
+/// `word` itself where neither is, for a refusal to name.
+pub fn kind_named(word: &str) -> String {
+    let own = KNOWN.iter().any(|(kind, _)| *kind == word) || link_core::module_present(word);
+    let longer = format!("{word}-cloud");
+    match !own && link_core::module_present(&longer) {
+        true => longer,
+        false => word.to_string(),
+    }
+}
+
+/// What a person calls a cloud of `kind`: the shorter word where it
+/// names this kind here ([`kind_named`]), else `kind`.
+pub fn word_of(kind: &str) -> &str {
+    match kind.strip_suffix("-cloud") {
+        Some(word) if kind_named(word) == kind => word,
+        _ => kind,
+    }
+}
+
 /// No adapter for `kind`: a refusal, since a person most often gave an
 /// account's name where a kind goes, and its next step connects an
 /// account of a kind Link has under that name.
@@ -23,8 +65,8 @@ pub fn unknown_kind(kind: &str) -> anyhow::Error {
     let first = known.first().copied().unwrap_or("gcp");
     link_format::refused(anyhow::anyhow!(
         "{kind} isn't a kind of cloud Link has an adapter for (lnk-{kind}, next to lnk or on \
-         your PATH); Link's are {}. To call an account {kind}: lnk cloud connect {first} \
-         --name {kind}",
+         your PATH); Link's are {}. Run lnk cloud connect {first} --name {kind} to call \
+         an account {kind}",
         known.join(", ")
     ))
 }
@@ -62,7 +104,11 @@ pub fn call_as<Q: Serialize, A: DeserializeOwned>(
 
 /// What an adapter says when it has no such command: a hand-written
 /// adapter's own words, or a generated command line's.
-const NO_COMMAND: &[&str] = &["has no command", "unrecognized subcommand"];
+const NO_COMMAND: &[&str] = &[
+    "has no command",
+    "There is no command",
+    "unrecognized subcommand",
+];
 
 /// Whether what a failed adapter said is that it has no such command.
 fn lacks_command(said: &str) -> bool {
@@ -439,7 +485,12 @@ mod tests {
             "{err:#}"
         );
         let said = err.to_string();
-        assert!(said.contains("lnk cloud connect aws --name work"), "{said}");
+        // Words follow the command, so the full stop a refusal ends with
+        // never lands on what a person copies.
+        assert!(
+            said.contains("lnk cloud connect aws --name work to call"),
+            "{said}"
+        );
         assert!(said.contains("Link's are aws, gcp"), "{said}");
     }
 }

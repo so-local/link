@@ -79,8 +79,9 @@ work this way](id/decisions.md) has the reasons.
 ### Candidates
 
 `candidate` draws a new ID's id at random: 12 lowercase letters and
-digits, each as likely as another, which fit a file name, a service
-name, a cloud label and a bucket name. Its length and alphabet are in
+digits, which fit a file name, a service name, a cloud label and a
+bucket name. One with no digit is drawn again, so a name ending in an ID
+is told from one ending in a word. Its length and alphabet are in
 `src/limits.toml`. `is_candidate` says whether an id has that shape. A
 candidate is only a proposal, since two draws may meet.
 

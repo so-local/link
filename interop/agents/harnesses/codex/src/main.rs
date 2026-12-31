@@ -14,17 +14,21 @@
 //! handed to it in its environment, never on a command line.
 
 mod features;
+mod sandbox;
+mod telemetry;
 
 use link_codex::cli::Command;
 use std::{io::Read, path::PathBuf};
 
 use anyhow::bail;
 use link_format::{
-    Done, Exit, Foreign, Note, Out, Path, Prose, Report, Sentence, WithinExt, cmd, phrase, prose,
-    sentence,
+    Done, Exit, Foreign, Note, Out, Path, Prose, Report, Sentence, WithinExt, cmd, phrase, sentence,
 };
+use link_harness_contract::harness::guarding::SandboxedBy;
+use link_harness_contract::harness::home_files::Kept;
+use link_harness_contract::harness::set_aside;
 use link_harness_contract::harness::traces::{self, Kind, Trace};
-use link_harness_contract::harness::{self, Launch, Settings, identity};
+use link_harness_contract::harness::{self, Launch, Settings, identity, tool_limits};
 use serde_json::Value;
 
 // Installer pins are generated from this owner's authoritative records.
@@ -102,18 +106,19 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
         Command::CodexWritten(_) => {
             answer(out, serde_json::to_string(&traces::Written::default()))?
         }
+        Command::CodexLogins(_) => answer(out, serde_json::to_string(&logins()))?,
         Command::CodexTraces(_) => answer(out, serde_json::to_string(&*TRACES))?,
         Command::StateExport(_) => answer(out, serde_json::to_string(&export(&root())?))?,
         Command::StateShow(_) => answer(out, serde_json::to_string(&state()))?,
         Command::CodexInternetHosts(_) => answer(out, serde_json::to_string(&HOSTS))?,
         // Only any program: it runs the Node it installed in its home. It
         // runs in Link's sandbox with its own turned off, its model
-        // through Link's proxy.
+        // through Link's proxy ([`sandbox`]).
         Command::CodexNeeds(_) => {
             let needs = harness::Needs {
                 needs: vec![harness::Need::runs(
                     &programs_root(),
-                    "it runs the Node it installed in its home, and the commands its tools run",
+                    "Codex runs its own programs, and the commands your agent asks for",
                 )],
                 // Its install unpacks Node and runs its npm in the folder
                 // it installs into.
@@ -134,15 +139,41 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
 /// switch names its conversations as left behind.
 fn contract() -> harness::Contract {
     harness::Contract {
+        providers: ["openai", "openrouter", "ollama", "local"]
+            .map(String::from)
+            .to_vec(),
         proof: true,
         agent: true,
         from: true,
+        // Its images; the hub fits the rest to what it reads.
+        parts: true,
         // Who the agent is, in its AGENTS.md's Link block.
         identity: true,
+        set_aside: SET_ASIDE.clone(),
         instructions: true,
         features: Some(features::honors()),
+        logins: true,
         ..harness::Contract::new(true)
     }
+}
+
+/// What stays in its home as its agent leaves Link's sandbox
+/// (`set_aside.toml`): the rest goes aside.
+static SET_ASIDE: std::sync::LazyLock<set_aside::Declared> = std::sync::LazyLock::new(|| {
+    set_aside::Declared::read(include_str!("set_aside.toml")).expect("the adapter's set_aside.toml")
+});
+
+/// The providers a login of Codex's own reaches past Link: none. Link
+/// makes `link` its model provider, at Link's address and with a key from
+/// the environment ([`own_config`]), without `requires_openai_auth`.
+/// Codex 0.179.0 sends such a provider's requests to its `base_url`
+/// whatever the login (`ModelProviderInfo::to_api_provider`) and never
+/// with the login (`resolve_provider_auth`, whose own test is
+/// `custom_provider_does_not_inherit_ambient_auth_headers`); codex-acp
+/// 2.17.0 starts and resumes each thread with the configured provider
+/// (`getResumeModelProvider`).
+fn logins() -> harness::logins::Logins {
+    harness::logins::Logins::default()
 }
 
 /// Where it writes when it isn't boxed: its folder, Codex's own
@@ -157,6 +188,7 @@ static TRACES: std::sync::LazyLock<Vec<Trace>> = std::sync::LazyLock::new(|| {
                 .display()
         )
         .into(),
+        ran: None,
     }]
 });
 
@@ -273,13 +305,9 @@ fn kept_paths(homes: &[(String, PathBuf)], home: &std::path::Path) -> Vec<PathBu
 /// with. Its env file also holds a copy of the agent's model key, which
 /// the harness module lists.
 fn held(homes: &[(String, PathBuf)]) -> Vec<link_core::uninstall::Held> {
-    homes
-        .iter()
-        .map(|(agent, home)| (agent, link_env_in(&root_in(home))))
-        // Only whether it's there: its value stays where it's kept.
-        .filter(|(_, env)| {
-            harness::read_env_file(env, "ENDPOINT_KEY").is_some_and(|k| !k.is_empty())
-        })
+    let file = |home: &std::path::Path| link_env_in(&root_in(home));
+    harness::home_files::holding(homes, file, "ENDPOINT_KEY")
+        .into_iter()
         .map(|(agent, env)| link_core::uninstall::Held {
             what: link_core::uninstall::CredentialKind::AgentKey.into(),
             of: format!("{agent}'s endpoint, in Codex (ENDPOINT_KEY)"),
@@ -367,7 +395,7 @@ fn install_adapter() -> anyhow::Result<()> {
             .env("npm_config_cache", &cache)
             .env("npm_config_update_notifier", "false"),
     );
-    let _ = std::fs::remove_dir_all(&cache);
+    link_format::aside_unless_missing(&cache, std::fs::remove_dir_all(&cache));
     result.within("installing Codex's ACP adapter with npm")?;
     if installed_version().as_deref() != Some(VERSION) {
         bail!(
@@ -400,7 +428,7 @@ fn install_node() -> anyhow::Result<()> {
         ))?;
         std::fs::write(&download, bytes)?;
         let aside = node_aside();
-        let _ = std::fs::remove_dir_all(&aside);
+        link_format::aside_unless_missing(&aside, std::fs::remove_dir_all(&aside));
         std::fs::create_dir_all(&aside)?;
         harness::run(
             link_secretive::process::command("tar")
@@ -413,13 +441,13 @@ fn install_node() -> anyhow::Result<()> {
         std::fs::rename(&aside, node_dir())?;
         anyhow::Ok(())
     })();
-    let _ = std::fs::remove_file(&download);
+    link_format::aside_unless_missing(&download, std::fs::remove_file(&download));
     result
 }
 
 /// Copies this program into the home, unless it's there as it is.
 fn copy_self() -> anyhow::Result<()> {
-    let me = std::env::current_exe().within("finding this program")?;
+    let me = link_secretive::process::program().within("finding this program")?;
     let to = installed();
     if std::fs::read(&to).ok() == Some(std::fs::read(&me)?) {
         return Ok(());
@@ -456,23 +484,24 @@ fn write_instructions(dir: &std::path::Path, settings: &Settings) -> anyhow::Res
 }
 
 fn write_config(settings: &Settings, own: toml::Table) -> anyhow::Result<()> {
+    let home = link_files::home_dir();
     let dir = codex_dir(&root());
-    std::fs::create_dir_all(&dir)?;
-    let path = dir.join("config.toml");
-    let mut config: toml::Table = match std::fs::read_to_string(&path) {
-        Ok(text) => toml::from_str(&text).within(format!("reading {}", path.display()))?,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => toml::Table::new(),
-        Err(err) => return Err(err.into()),
-    };
+    let file = Kept::in_home(&home, dir.join("config.toml"));
+    let mut config: toml::Table = file
+        .settings(|text| toml::from_str(text))?
+        .unwrap_or_default();
     config.extend(own);
-    // Link's tools once written here go: each session is given them.
-    config.remove("mcp_servers");
-    link_harness_hub::Tools::of(settings).keep(&tools_file())?;
-    link_files::write_private(&path, toml::to_string(&config)?.as_bytes())?;
+    link_harness_hub::Tools::of(settings).keep(&home, &tools_file())?;
+    file.write(toml::to_string(&config)?.as_bytes())?;
     write_instructions(&dir, settings)?;
+    identity::link_skills(
+        &link_files::home_dir(),
+        &dir.join("skills"),
+        settings.identity.as_ref().map_or(&[], |who| &who.skills),
+    )?;
     let key = model_key(&settings.model);
     harness::merge_env_file(
-        &link_env(),
+        &Kept::in_home(&home, link_env()),
         &[
             (
                 "ENDPOINT_KEY",
@@ -508,10 +537,11 @@ fn table(key: &str, value: impl Into<toml::Value>) -> toml::Value {
 /// Link's keys of Codex's `config.toml`, each replaced whole: the model
 /// as a provider of its own (`link`) over the Responses API, reached at
 /// its address (Link's proxy's, or a runtime's on this machine, when
-/// there is one), its key read from [`KEY_ENV`]; its mode that never
-/// asks and its own sandbox off, Link's sandbox guarding the machine, as
-/// nobody is there to answer; no update checks or analytics; and each
-/// tool an MCP server at its address on Link's proxy.
+/// there is one), its key read from [`KEY_ENV`]; the sandbox that guards
+/// it, Link's with its own off, or its own with `--no-sandbox`, never
+/// asking, as nobody is there to answer ([`sandbox`]); no update checks
+/// or telemetry ([`telemetry`]); and how long it waits for each tool
+/// ([`patience`]).
 fn own_config(settings: &Settings) -> Result<toml::Table, Report> {
     let model = &settings.model;
     let local = |base: &str| format!("{}/v1", base.trim_end_matches('/'));
@@ -557,12 +587,41 @@ fn own_config(settings: &Settings) -> Result<toml::Table, Report> {
     config.insert("model".into(), name.into());
     config.insert("model_provider".into(), "link".into());
     config.insert("model_providers".into(), table("link", provider));
-    config.insert("approval_policy".into(), "never".into());
-    config.insert("sandbox_mode".into(), "danger-full-access".into());
-    config.insert("check_for_update_on_startup".into(), false.into());
-    config.insert("analytics".into(), table("enabled", false));
+    let guard = sandbox::of(settings.unsandboxed);
+    config.insert(
+        "approval_policy".into(),
+        guard.approval_policy.clone().into(),
+    );
+    config.insert("sandbox_mode".into(), guard.sandbox_mode.clone().into());
+    // Its update checks and its telemetry, each off (`telemetry.toml`).
+    config.extend(telemetry::TELEMETRY.config.clone());
+    config.insert("mcp_servers".into(), patience(settings).into());
     Ok(config)
 }
+
+/// How long Codex waits for each of Link's tools: longer than the tool's
+/// own limit ([`tool_limits::PATIENCE`]). A session can't be given it, so
+/// it's in Codex's own settings, which the session's address of the tool is
+/// laid over ([`SESSIONS_TOOLS`]). A server there needs an address: one
+/// that reaches nothing, as a call without its session's says nothing of
+/// whose it is.
+fn patience(settings: &Settings) -> toml::Table {
+    let server: toml::Table = [
+        ("url".to_string(), "http://link.invalid/".into()),
+        (
+            "tool_timeout_sec".to_string(),
+            tool_limits::PATIENCE.as_secs().cast_signed().into(),
+        ),
+    ]
+    .into_iter()
+    .collect();
+    let names = settings.mcp_servers().into_keys();
+    names.map(|name| (name, server.clone().into())).collect()
+}
+
+/// The variable that has `codex-acp` give Codex a session's tools whose
+/// names its settings hold too, laid over them, never left out.
+const SESSIONS_TOOLS: &str = "DISABLE_MCP_CONFIG_FILTERING";
 
 /// What it holds of its own in ASP's portable forms: its `AGENTS.md`
 /// outside Link's block, as the persona. Its conversations and memory
@@ -631,25 +690,25 @@ fn launch() -> Result<Launch, Report> {
 }
 
 /// The endpoint: ACP on its port until stopped, `codex-acp`
-/// behind it, the model's key in its environment.
+/// behind it, the model's key in its environment, and each session in
+/// the mode of the sandbox Link says guards it ([`SandboxedBy::said`]),
+/// with that sandbox's session config.
 fn serve() -> Result<(), Report> {
-    let files = std::env::var("LNK_FILES").map_err(|_| {
-        Report::error(sentence!("The variable LNK_FILES isn't set."))
-            .why(prose!(
-                "{} runs it with the agent's files.",
-                cmd!("lnk agent start")
-            ))
-            .next(cmd!("lnk agent start"), phrase!("start the agent"))
-            .exit(Exit::Usage)
-    })?;
-    let key = harness::read_env_file(&link_env(), "ENDPOINT_KEY").filter(|k| !k.is_empty());
-    let model_key = harness::read_env_file(&link_env(), KEY_ENV).unwrap_or_default();
+    let files = harness::guarding::served_files()?;
+    let key = harness::read_env_file(&link_env(), "ENDPOINT_KEY")?.filter(|k| !k.is_empty());
+    let model_key = harness::read_env_file(&link_env(), KEY_ENV)?.unwrap_or_default();
+    let guard = sandbox::of(SandboxedBy::said()?.unsandboxed());
+    let mode = guard.agent_mode.as_str();
+    let session = serde_json::to_string(&guard.session).within("writing Codex's session config")?;
     let start = link_harness_hub::spawning({
         let files = files.clone();
         move || {
             let mut acp = link_secretive::process::command(node_dir().join("bin/node"));
             acp.arg(entry())
                 .env(KEY_ENV, &model_key)
+                .env("INITIAL_AGENT_MODE", mode)
+                .env(SESSIONS_TOOLS, "true")
+                .env("CODEX_CONFIG", &session)
                 .current_dir(&files);
             acp
         }
@@ -663,6 +722,7 @@ fn serve() -> Result<(), Report> {
         state: None,
         tools: link_harness_hub::Tools::kept(&tools_file())?,
     })
+    .with_gone("no rollout found for thread id {id}")
     .serve(port())
     .within("serving its endpoint")?;
     Ok(())

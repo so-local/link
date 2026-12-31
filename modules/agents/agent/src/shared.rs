@@ -4,7 +4,7 @@
 //! proxy as ever.
 //!
 //! Each agent's service runs its proxy alone (`lnk sandbox proxy
-//! --hold`), and keeps in `~/.lnk/data/agents/shared-harnesses/<owner>/agents/<agent
+//! --hold`), and keeps in `~/.lnk/data/agents/shared-harnesses/<owner>/members/<agent
 //! id>.json` ([`Member`]) what the shared sandbox needs for it: its
 //! sandbox as it would run alone, its proxy's folder and port, and the harness's
 //! environment as it would have had it alone. The owner's harness (`lnk
@@ -22,13 +22,17 @@
 //! shares; any other keeps a sandbox of its own.
 
 use link_format::WithinExt;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use anyhow::bail;
 use link_agent::adapter::Boxed;
+use link_agent::layout::{clear_for, own_folder};
+use link_agent::service;
 use link_agent::settings::{self, Settings};
+use link_files::nofollow::{Dir, Kind};
 use link_harness_contract::harness::{Contract, Launch, SharedAgent, SharedAgents};
 use link_sandbox_client::{At, Confinement, Net, Programs, Reached, Way};
 use link_sandbox_contract::spec::{Localhost, Port, Spec};
@@ -97,7 +101,7 @@ pub fn join(
     boxed: &Boxed,
     launch: &Launch,
     confinement: &Confinement,
-    env: &std::collections::BTreeMap<String, String>,
+    env: &BTreeMap<String, String>,
     foreground: bool,
 ) -> anyhow::Result<()> {
     let owner = settings.owner()?;
@@ -131,12 +135,48 @@ pub fn join(
         },
         argv: launch.argv.clone(),
     };
-    let record = settings::shared_record_of(&owner, &settings.key());
-    let records = record.parent().within("no folder")?;
-    link_files::create_private_dir(records).within(format!("creating {}", records.display()))?;
-    link_files::write_private(&record, &link_files::saved::print_json(&member)?)
-        .within(format!("writing {}", record.display()))?;
+    record(&dir, &settings.key(), &member)?;
     start(&dir, &owner, foreground)
+}
+
+/// Keeps `member`'s record in `dir`, keyed `key`.
+fn record(dir: &Path, key: &str, member: &Member) -> anyhow::Result<()> {
+    let name = format!("{key}.json");
+    let bytes = link_files::saved::print_json(member)?;
+    folder(dir)
+        .and_then(|dir| own_folder(&dir, settings::SHARED_RECORDS))
+        .and_then(|records| write(&records, &name, &bytes))
+        .within(format!("writing {name} in {}", dir.display()))
+}
+
+/// The harness's folder `dir`, made if it's missing, and held open: what's
+/// in it is reached through this handle, never by its path, since a
+/// harness that wrote the whole folder may have left a link at any name.
+fn folder(dir: &Path) -> std::io::Result<Dir> {
+    link_files::create_private_dir(dir)?;
+    Dir::open_unlinked(dir)
+}
+
+/// The file `name` in `dir`, made if it's missing, opened with `flags`.
+fn own_file(dir: &Dir, name: &str, flags: libc::c_int) -> std::io::Result<std::fs::File> {
+    clear_for(dir, name, Kind::File)?;
+    dir.open_file(name.as_ref(), flags | libc::O_CREAT, 0o600)
+}
+
+/// Writes `bytes` as the file `name` in `dir`, whole or not at all.
+fn write(dir: &Dir, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+    let staged = link_files::layout::temporary_name();
+    let written = dir
+        .create_new(staged.as_ref(), 0o600)
+        .and_then(|mut file| {
+            std::io::Write::write_all(&mut file, bytes)?;
+            file.sync_all()
+        })
+        .and_then(|()| dir.rename(staged.as_ref(), name.as_ref()));
+    if written.is_err() {
+        link_format::aside_unless_missing(Path::new(&staged), dir.remove_file(staged.as_ref()));
+    }
+    written
 }
 
 /// Held while one of the owner's agents configures its harness and
@@ -149,12 +189,8 @@ pub struct Configuring {
 /// Waits until no other start of the owner's agents is configuring
 /// their harness in `dir`, then holds it ([`Configuring`]).
 pub fn configuring(dir: &Path) -> anyhow::Result<Configuring> {
-    link_files::create_private_dir(dir).within(format!("creating {}", dir.display()))?;
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(dir.join("configure.lock"))
+    let lock = folder(dir)
+        .and_then(|dir| own_file(&dir, "configure.lock", libc::O_RDONLY))
         .within(format!("opening {}", dir.display()))?;
     lock.lock()
         .within(format!("waiting to configure in {}", dir.display()))?;
@@ -166,7 +202,7 @@ pub fn configuring(dir: &Path) -> anyhow::Result<Configuring> {
 /// a word (killed, or its machine's power cut) leaves it at the next look,
 /// and those asleep for being idle, so one stopping or waking leaves the
 /// sandbox as it is.
-fn members(dir: &Path) -> anyhow::Result<std::collections::BTreeMap<String, Member>> {
+fn members(dir: &Path) -> anyhow::Result<BTreeMap<String, Member>> {
     let mut members = recorded(dir)?;
     members.retain(|key, member| {
         link_agent::idle::asleep(key)
@@ -177,7 +213,7 @@ fn members(dir: &Path) -> anyhow::Result<std::collections::BTreeMap<String, Memb
 
 /// Whether every one of `members` is asleep: then nothing needs the
 /// harness until one wakes, which starts it again.
-fn all_asleep(members: &std::collections::BTreeMap<String, Member>) -> bool {
+fn all_asleep(members: &BTreeMap<String, Member>) -> bool {
     !members.is_empty() && members.keys().all(|key| link_agent::idle::asleep(key))
 }
 
@@ -196,26 +232,33 @@ fn end_service(dir: &Path) {
     }
 }
 
+/// The most a member's record holds, in bytes: far more than one is.
+const MAX_RECORD: u64 = 16 << 20;
+
 /// Every agent's record in `dir`, by key, running or not.
-fn recorded(dir: &Path) -> anyhow::Result<std::collections::BTreeMap<String, Member>> {
-    let mut members = std::collections::BTreeMap::new();
-    let entries = match std::fs::read_dir(dir.join("agents")) {
-        Ok(entries) => entries,
+fn recorded(dir: &Path) -> anyhow::Result<BTreeMap<String, Member>> {
+    let mut members = BTreeMap::new();
+    let records = match Dir::open_unlinked(dir)
+        .and_then(|dir| dir.folder(settings::SHARED_RECORDS.as_ref()))
+    {
+        Ok(records) => records,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(members),
         Err(err) => return Err(err).within(format!("reading {}", dir.display())),
     };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Some(key) = path
-            .file_name()
-            .and_then(|n| n.to_str())
+    let names = records
+        .names()
+        .within(format!("reading {}", dir.display()))?;
+    for name in names {
+        let Some(key) = name
+            .to_str()
             .and_then(|n| n.strip_suffix(".json"))
             .filter(|key| settings::is_key(key))
         else {
             continue;
         };
         // One being written is read at the next look.
-        let Ok(member) = std::fs::read(&path)
+        let Ok(member) = records
+            .read(&name, MAX_RECORD)
             .map_err(anyhow::Error::from)
             .and_then(|bytes| link_files::saved::parse_json::<Member>(&bytes))
         else {
@@ -228,7 +271,7 @@ fn recorded(dir: &Path) -> anyhow::Result<std::collections::BTreeMap<String, Mem
 
 /// What `members` are, named: the same members served the same way are
 /// the same sandbox.
-fn generation(members: &std::collections::BTreeMap<String, Member>) -> String {
+fn generation(members: &BTreeMap<String, Member>) -> String {
     let json = serde_json::to_vec(members).unwrap_or_default();
     link_digest::sha256(&json)[..16].to_string()
 }
@@ -253,68 +296,69 @@ fn names(owner: &str) -> (String, String) {
 /// else (in a terminal, or with no user's systemd) in a session of its
 /// own. One runs at a time ([`serve`]'s lock).
 fn start(dir: &Path, owner: &str, foreground: bool) -> anyhow::Result<()> {
-    let program = std::env::current_exe().within("finding lnk-agent")?;
+    let program = link_secretive::process::program().within("finding lnk-agent")?;
     let argv = vec![
         program.display().to_string(),
         "shared".into(),
         dir.display().to_string(),
     ];
+    // Opened before a service is, which opens it by its path: what's there
+    // then is its own.
+    let opened = open_log(dir)?;
     let log = dir.join("shared.log");
     let (label, unit) = names(owner);
     if link_service::managed() && !foreground {
         if link_service::running(&label, &unit) {
             return Ok(());
         }
-        let mut env: std::collections::BTreeMap<String, String> =
-            link_secretive::process::variables(|key| {
-                matches!(key, "HOME" | "PATH" | "LANG" | "XDG_CONFIG_HOME")
-                    || key.starts_with("LNK_")
-            })
-            .collect();
+        let mut env = link_secretive::process::variables(|key| {
+            key == "LANG" || link_service::places(key) || key.starts_with("LNK_")
+        })
+        .collect::<BTreeMap<_, _>>();
         env.insert("PATH".into(), "/usr/bin:/bin:/usr/sbin:/sbin".into());
+        link_agent::adapter::service_network(&mut env);
         let job = link_service::Job {
             argv: argv.clone(),
             env,
             workdir: dir.to_path_buf(),
-            log: log.clone(),
+            log,
         };
         match link_service::start(&label, &unit, &job) {
             Ok(()) => return Ok(()),
             // No service runs it: in a session of its own, as below.
             Err(_) => {
-                let _ = link_service::stop(&label, &unit);
+                link_format::Reported::reported(
+                    link_service::stop(&label, &unit),
+                    "stop the shared service before it starts again",
+                );
             }
         }
     }
-    let log = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&log)
-        .within(format!("opening {}", log.display()))?;
     let mut command = link_secretive::process::command(&argv[0]);
     command
         .args(&argv[1..])
         .current_dir(dir)
         .stdin(Stdio::null())
-        .stdout(log.try_clone()?)
-        .stderr(log);
-    // No agent's: a session of its own, and, forked once more with the
-    // middle process gone, no agent's process's child, so the agent that
-    // started it ending, or waited for, isn't its end.
-    unsafe {
-        std::os::unix::process::CommandExt::pre_exec(&mut command, || {
-            match libc::fork() {
-                -1 => return Err(std::io::Error::last_os_error()),
-                0 => {}
-                _ => libc::_exit(0),
-            }
-            libc::setsid();
-            Ok(())
-        });
-    }
-    let mut middle = command.spawn().within("starting the shared harness")?;
-    let _ = middle.wait();
+        .stdout(opened.try_clone()?)
+        .stderr(opened);
+    // No agent's: the end of the one that started it isn't its end.
+    link_service::apart::start(&mut command).within("starting the shared harness")?;
     Ok(())
+}
+
+/// The log of the harness whose folder is `dir`, opened to add to.
+fn open_log(dir: &Path) -> anyhow::Result<std::fs::File> {
+    let (name, flags) = ("shared.log", libc::O_WRONLY | libc::O_APPEND);
+    let open = || {
+        let dir = folder(dir)?;
+        own_file(&dir, name, flags).or_else(|_| {
+            // Another name of a file elsewhere (a hard link), which nothing
+            // is written through: a log of its own takes the name.
+            dir.remove_file(name.as_ref())?;
+            own_file(&dir, name, flags)
+        })
+    };
+    open().within(format!("opening {}", dir.join(name).display()))
 }
 
 /// How often the owner's harness looks at who it serves.
@@ -330,18 +374,14 @@ const ENDING: Duration = Duration::from_secs(2);
 
 /// `lnk agent shared <dir>`: the owner's harness, serving the agents
 /// `dir` names, again whenever they change, until none is left. One at
-/// a time: another already serving is left to it.
+/// a time: another is left to it. Once replaced, it starts anew then too.
 #[expect(
     clippy::disallowed_methods,
     reason = "polls a lock and its members, which nothing announces"
 )]
 pub fn serve(dir: &Path) -> anyhow::Result<()> {
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(dir.join("serve.lock"))
-        .within(format!("opening {}", dir.display()))?;
+    let program = link_core::anew::Program::here().within("finding this program")?;
+    let lock = serving(dir)?;
     // Another runs it: it takes this one's agent at its next look, and
     // never ends while an agent's record is new. One ending a moment ago,
     // between its last look and letting go, is waited for, and this one
@@ -368,14 +408,8 @@ pub fn serve(dir: &Path) -> anyhow::Result<()> {
             // is kept, for the harness started for it.
             let mut fresh = false;
             for key in recorded(dir)?.keys() {
-                let record = dir.join("agents").join(format!("{key}.json"));
-                let stale = std::fs::metadata(&record)
-                    .and_then(|m| m.modified())
-                    .is_ok_and(|at| at.elapsed().unwrap_or_default() >= none_since.elapsed());
-                match stale {
-                    true => {
-                        let _ = std::fs::remove_file(record);
-                    }
+                match service::leave_shared(dir, key, Some(none_since.elapsed())) {
+                    true => {}
                     false => fresh = true,
                 }
             }
@@ -403,14 +437,22 @@ pub fn serve(dir: &Path) -> anyhow::Result<()> {
             let now = self::members(dir)?;
             if all_asleep(&now) {
                 link_format::daemon::info!("Every agent served is asleep: ending until one wakes.");
-                let _ = child.kill();
-                let _ = child.wait();
+                stop(&mut child, &agents_file(dir, &generation));
+                // One woken as it ended found it running, and started none.
+                if !all_asleep(&self::members(dir)?) {
+                    none_since = std::time::Instant::now();
+                    break;
+                }
                 end_service(dir);
                 return Ok(());
             }
             if self::generation(&now) != generation {
                 link_format::daemon::info!("The agents served changed: starting again.");
                 stop(&mut child, &agents_file(dir, &generation));
+                if link_agent::bridges::replaced(&program) {
+                    let err = program.start();
+                    link_format::daemon::warn!("starting as its new program: {err}");
+                }
                 none_since = std::time::Instant::now();
                 break;
             }
@@ -418,9 +460,61 @@ pub fn serve(dir: &Path) -> anyhow::Result<()> {
     }
 }
 
+/// The file the one that serves in `dir` holds locked, not yet locked.
+fn serving(dir: &Path) -> anyhow::Result<std::fs::File> {
+    folder(dir)
+        .and_then(|dir| own_file(&dir, "serve.lock", libc::O_RDONLY))
+        .within(format!("opening {}", dir.display()))
+}
+
 /// The file naming the agents that the harness of `generation` serves.
 fn agents_file(dir: &Path, generation: &str) -> PathBuf {
-    dir.join(format!("agents-{generation}.json"))
+    served(dir).join(format!("agents-{generation}.json"))
+}
+
+/// Writes the file naming `agents`, whom the harness of `generation`
+/// serves, and gives its path.
+fn serve_agents(dir: &Path, generation: &str, agents: &SharedAgents) -> anyhow::Result<PathBuf> {
+    let file = agents_file(dir, generation);
+    let name = file
+        .file_name()
+        .and_then(|name| name.to_str())
+        .within("no name")?;
+    let bytes = link_files::saved::print_json(agents)?;
+    folder(dir)
+        .and_then(|dir| own_folder(&dir, SERVED))
+        .and_then(|served| write(&served, name, &bytes))
+        .within(format!("writing {}", file.display()))?;
+    Ok(file)
+}
+
+/// [`served`]'s name.
+const SERVED: &str = "served";
+
+/// The folder of the agents files ([`agents_file`]), which the harness
+/// only reads: the folder and not the file alone, so it sees the file
+/// removed ([`stop`]).
+fn served(dir: &Path) -> PathBuf {
+    dir.join(SERVED)
+}
+
+/// The harness's HOME, all it writes of `dir`: the records its next
+/// sandbox is made from, the locks and the log stay beside it, out of
+/// its reach.
+fn home(dir: &Path) -> PathBuf {
+    dir.join("home")
+}
+
+/// Makes the harness's HOME in `dir` and its temporary folder, and gives
+/// that folder's path. An earlier harness wrote both, so anything else it
+/// left at either name goes, never followed.
+fn make_home(dir: &Path) -> anyhow::Result<PathBuf> {
+    let tmp = home(dir).join("tmp");
+    folder(dir)
+        .and_then(|dir| own_folder(&dir, "home"))
+        .and_then(|home| own_folder(&home, "tmp"))
+        .within(format!("creating {}", tmp.display()))?;
+    Ok(tmp)
 }
 
 /// Stops the shared harness for a change of its agents: asked first, by
@@ -444,8 +538,8 @@ fn stop(child: &mut std::process::Child, file: &Path) {
             std::thread::sleep(Duration::from_millis(100));
         }
     }
-    let _ = child.kill();
-    let _ = child.wait();
+    link_format::Reported::reported(child.kill(), "stop a child program");
+    link_format::Reported::reported(child.wait(), "wait for a child program");
 }
 
 /// The owner whose harness's folder is `dir`.
@@ -462,41 +556,56 @@ fn owner_of(dir: &Path) -> Option<String> {
 )]
 fn run(
     dir: &Path,
-    members: &std::collections::BTreeMap<String, Member>,
+    members: &BTreeMap<String, Member>,
     generation: &str,
 ) -> anyhow::Result<std::process::Child> {
     let first = members.values().next().within("no agent")?;
     let agents = SharedAgents {
         agents: members.values().map(|m| m.agent.clone()).collect(),
     };
-    let file = agents_file(dir, generation);
-    link_files::write_private(&file, &link_files::saved::print_json(&agents)?)?;
+    let file = serve_agents(dir, generation, &agents)?;
+    // Made before the sandbox is: a grant of its HOME follows no link.
+    let tmp = make_home(dir)?;
     let confinement = together(dir, members, generation)?;
     let mut argv = first.argv.clone();
     argv.extend(["--agents".into(), file.display().to_string()]);
     let wrapped = link_sandbox_client::wrap(&confinement, &argv)?;
     let mut env = wrapped.env;
     env.insert("PATH".into(), "/usr/bin:/bin".into());
-    env.insert("HOME".into(), dir.display().to_string());
-    let tmp = dir.join("tmp");
-    link_files::create_private_dir(&tmp)?;
+    let home = home(dir);
+    env.insert("HOME".into(), home.display().to_string());
     env.insert("TMPDIR".into(), tmp.display().to_string());
-    Command::new(&wrapped.argv[0])
-        .args(&wrapped.argv[1..])
-        .env_clear()
-        .envs(&env)
-        .current_dir(dir)
-        .spawn()
-        .within("starting the shared harness's sandbox")
+    link_secretive::process::persons_umask(
+        Command::new(&wrapped.argv[0])
+            .args(&wrapped.argv[1..])
+            .env_clear()
+            .envs(&env)
+            .current_dir(home),
+    )
+    .spawn()
+    .within("starting the shared harness's sandbox")
+}
+
+/// Whether a link lies on the way to `path` below one of `roots`, such as
+/// the folders of agents and teams: none there is the system's, so an agent
+/// that writes there made it, and a sandbox granted it wouldn't start.
+fn linked(path: &Path, roots: &[PathBuf]) -> bool {
+    roots.iter().any(|root| {
+        path.starts_with(root)
+            && path
+                .ancestors()
+                .take_while(|at| at != root)
+                .any(Path::is_symlink)
+    })
 }
 
 /// One sandbox for every member's: their folders written and read
 /// together, every other agent's hidden, the ports each serves, each
-/// proxy reached at its own port, the folder of this harness (its
-/// agents' file, its HOME) written, and the programs each member runs.
+/// proxy reached at its own port, this harness's HOME written and its
+/// agents' file read, and the programs each member runs.
 fn together(
     dir: &Path,
-    members: &std::collections::BTreeMap<String, Member>,
+    members: &BTreeMap<String, Member>,
     generation: &str,
 ) -> anyhow::Result<Confinement> {
     let ports: Vec<Port> = members
@@ -522,7 +631,8 @@ fn together(
             way: Way::Reaching(members.values().map(|m| m.reached.clone()).collect()),
         },
     )?;
-    confinement.write = vec![dir.to_path_buf()];
+    confinement.write = vec![home(dir)];
+    confinement.read.push(served(dir));
     confinement.tmp_prefix = members
         .values()
         .next()
@@ -536,9 +646,45 @@ fn together(
     };
     for member in members.values() {
         let alone = &member.confinement;
+        // A folder replaced with a link since its member started is left
+        // out alone: one agent's never keeps the others from starting.
+        let kept_below = |paths: &[PathBuf], roots: &[PathBuf]| -> Vec<PathBuf> {
+            let (linked, kept): (Vec<_>, Vec<_>) =
+                paths.iter().cloned().partition(|path| linked(path, roots));
+            for path in linked {
+                link_format::daemon::warn!(
+                    "{} starts without {}: there's a link on the way to it now, which Link doesn't follow.",
+                    link_format::clean(&member.agent.name),
+                    link_format::clean(&path.display().to_string())
+                );
+            }
+            kept
+        };
+        let kept = |paths: &[PathBuf]| kept_below(paths, &alone.hide);
+        let mut alone = alone.duplicate();
+        alone.write = kept(&alone.write);
+        alone.builds_written();
+        // One it can't keep now takes the folder it's in with it. Any agent
+        // that writes that folder may have made the link, in a project too.
+        let held = kept_below(&alone.keep, &[&alone.hide[..], &alone.write].concat());
+        let lost: Vec<PathBuf> = alone
+            .keep
+            .iter()
+            .filter(|k| !held.contains(k))
+            .cloned()
+            .collect();
+        alone
+            .write
+            .retain(|write| !lost.iter().any(|k| k.starts_with(write)));
+        let within = |k: &PathBuf| alone.write.iter().any(|write| k.starts_with(write));
+        let held: Vec<PathBuf> = held.into_iter().filter(within).collect();
+        add(&mut confinement.keep, &held);
         add(&mut confinement.write, &alone.write);
-        add(&mut confinement.read, &alone.read);
-        add(&mut confinement.write_dot_files, &alone.write_dot_files);
+        add(&mut confinement.read, &kept(&alone.read));
+        add(
+            &mut confinement.write_dot_files,
+            &kept(&alone.write_dot_files),
+        );
         add(&mut confinement.hide, &alone.hide);
         add(&mut confinement.builds, &alone.builds);
         for (name, folder) in &alone.variables {
@@ -563,132 +709,4 @@ fn together(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn member(name: &str, port: u16, proxy: u16) -> Member {
-        Member {
-            agent: SharedAgent {
-                name: name.into(),
-                id: format!("{name}0000000000")[..12].to_string(),
-                owner: "me@here".into(),
-                home: PathBuf::from(format!("/agents/{name}/home")),
-                files: PathBuf::from(format!("/agents/{name}/files")),
-                agent: None,
-                data: None,
-                port,
-                env: Default::default(),
-            },
-            confinement: Confinement {
-                name: format!("{name}-link"),
-                write: vec![PathBuf::from(format!("/agents/{name}/home"))],
-                write_dot_files: Vec::new(),
-                read: vec![
-                    PathBuf::from("/bin/lnk-harness"),
-                    PathBuf::from(format!("/agents/{name}/files")),
-                ],
-                read_home: false,
-                hide: vec![PathBuf::from("/agents")],
-                tmp_prefix: None,
-                terminal: false,
-                commands: link_sandbox_client::Programs::Only(vec![PathBuf::from(
-                    "/bin/lnk-harness",
-                )]),
-                developer_tools: false,
-                builds: Vec::new(),
-                variables: Default::default(),
-                values: Default::default(),
-                net: Net::Closed,
-            },
-            reached: Reached {
-                dir: PathBuf::from(format!("/net/{name}")),
-                port: proxy,
-            },
-            argv: vec!["/bin/lnk-harness".into(), "serve".into()],
-        }
-    }
-
-    /// A second start configuring waits until the first has joined.
-    #[test]
-    fn two_starts_configure_in_turn() {
-        let dir = link_test_kit::TempDir::new("shared-configuring");
-        let first = configuring(&dir).unwrap();
-        let (tx, rx) = std::sync::mpsc::channel();
-        let waiting = {
-            let dir = dir.to_path_buf();
-            std::thread::spawn(move || {
-                let second = configuring(&dir).unwrap();
-                tx.send(()).unwrap();
-                drop(second);
-            })
-        };
-        // Still held by the first: the second hasn't got it.
-        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
-        drop(first);
-        rx.recv_timeout(Duration::from_secs(30)).unwrap();
-        waiting.join().unwrap();
-    }
-
-    /// The shared sandbox holds each member's folders, once, reaches each
-    /// one's proxy at its own port, and has no network of its own.
-    #[test]
-    fn the_sandbox_is_every_members_together() {
-        let members = [
-            ("ada".to_string(), member("ada", 20000, 20001)),
-            ("bea".to_string(), member("bea", 20002, 20003)),
-        ]
-        .into_iter()
-        .collect();
-        let shared = together(Path::new("/shared"), &members, "0123456789abcdef").unwrap();
-        assert_eq!(shared.name, "shared-0123456789ab");
-        for path in ["/shared", "/agents/ada/home", "/agents/bea/home"] {
-            assert!(shared.write.contains(&PathBuf::from(path)), "{shared:?}");
-        }
-        let harness = shared
-            .read
-            .iter()
-            .filter(|p| *p == Path::new("/bin/lnk-harness"))
-            .count();
-        assert_eq!(harness, 1);
-        assert_eq!(shared.hide, [PathBuf::from("/agents")]);
-        let Net::Reaching { reached, ports } = &shared.net else {
-            panic!("{:?}", shared.net)
-        };
-        assert_eq!(*ports, [20000, 20002].into_iter().collect());
-        assert_eq!(
-            reached.iter().map(|r| r.port).collect::<Vec<_>>(),
-            [20001, 20003]
-        );
-        assert!(!shared.read_home);
-        assert_eq!(
-            shared.commands,
-            link_sandbox_client::Programs::Only(vec![PathBuf::from("/bin/lnk-harness")]),
-            "each member's programs, once"
-        );
-    }
-
-    /// The same members are the same sandbox; one more, or one served
-    /// otherwise, is another.
-    #[test]
-    fn a_change_of_members_is_a_new_sandbox() {
-        let one: std::collections::BTreeMap<_, _> =
-            [("ada".to_string(), member("ada", 20000, 20001))]
-                .into_iter()
-                .collect();
-        let mut two = one.duplicate();
-        assert_eq!(generation(&one), generation(&two));
-        two.insert("bea".into(), member("bea", 20002, 20003));
-        assert_ne!(generation(&one), generation(&two));
-    }
-
-    /// An owner's `@` never names a systemd template.
-    #[test]
-    fn its_service_is_named_by_a_hash_of_the_owner() {
-        let (label, unit) = names("me@here");
-        assert!(
-            !unit.contains('@') && unit.starts_with("lnk-shared-"),
-            "{unit}"
-        );
-        assert!(label.starts_with("link.shared."), "{label}");
-    }
-}
+mod tests;

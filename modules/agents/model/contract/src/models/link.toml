@@ -15,11 +15,290 @@
 #   cache     what its provider's prompt cache offers, the one it keeps
 #             unasked first: how long each `lasts`, and what a token
 #             written to it costs (`write`, a multiple of the input price)
+#   listed    where its price, maker, weights, tools and release were
+#             read, and the day: a catalogue's listing of it
+#   title     its name a person reads, from the same listing
+#   maker     the lab that made it, a key of [maker.*]
+#   weights   open or closed
+#   tools     whether it can call tools; a model that can't is never offered
+#   released  its release day
+#   routed    its id on OpenRouter, where that differs from its name here
+#   license   optional: the name of its license (mit, apache-2.0, a maker's
+#             own terms), with where it was read and the day; what a name
+#             allows is licenses.toml's to say
+#   score     optional: its score on [index], at its highest reported
+#             effort, with the index version, its source and the day
+# A required fact (price, released, tools, maker) with no source
+# and day is absent, and a model missing one is never recommended. A license,
+# a score and a maker's country are optional. A maker's country is read
+# from its own filing, never from a listing: [maker.*] country.
+# [index] is the one version every score is from, and a score is optional.
+# A level is the highest score floor (rules.toml) a model's score reaches.
 
 schema = 1
 version = 1
 
-# Anthropic.
+[index]
+name = "Artificial Analysis Intelligence Index"
+version = "listed 2026-12-22"
+dated = "2026-12"
+
+# What each direct service's own terms say of your prompts, read from the
+# terms themselves and the day: trains is whether they let it train on
+# prompts, and keeps whether they let it keep them. A service with no
+# entry is one Link has not read, and it recommends none of its models.
+
+[handling."anthropic"]
+trains = false
+keeps = true
+reading = "Anthropic may not train models on Customer Content from the Services; the terms promise no zero retention."
+source = "https://www.anthropic.com/legal/commercial-terms"
+checked = "2026-12-21"
+
+[handling."openai"]
+trains = false
+keeps = true
+reading = "OpenAI will not use Customer Content to develop or improve the Services unless the customer explicitly agrees; the terms promise no zero retention."
+source = "https://openai.com/policies/business-terms"
+checked = "2026-12-21"
+
+[maker."aion-labs"]
+name = "AionLabs"
+
+[maker."amazon"]
+name = "Amazon"
+country = { value = "US", source = "where the company is registered, as commonly known", checked = "2026-12-21" }
+
+[maker."anthropic"]
+name = "Anthropic"
+country = { value = "US", source = "where the company is registered, as commonly known", checked = "2026-12-21" }
+
+[maker."baidu"]
+name = "Baidu"
+country = { value = "CN", source = "where the company is registered, as commonly known", checked = "2026-12-21" }
+
+[maker."bytedance-seed"]
+name = "ByteDance Seed"
+country = { value = "CN", source = "where the company is registered, as commonly known", checked = "2026-12-21" }
+
+[maker."cohere"]
+name = "Cohere"
+country = { value = "CA", source = "where the company is registered, as commonly known", checked = "2026-12-21" }
+
+[maker."deepseek"]
+name = "DeepSeek"
+country = { value = "CN", source = "where the company is registered, as commonly known", checked = "2026-12-21" }
+
+[maker."elorian"]
+name = "Elorian"
+country = { value = "US", source = "where the company is registered, as commonly known", checked = "2026-12-21" }
+
+[maker."fireworks"]
+name = "Fireworks"
+country = { value = "US", source = "where the company is registered, as commonly known", checked = "2026-12-21" }
+
+[maker."google"]
+name = "Google"
+country = { value = "US", source = "where the company is registered, as commonly known", checked = "2026-12-21" }
+
+[maker."ibm-granite"]
+name = "IBM"
+country = { value = "US", source = "where the company is registered, as commonly known", checked = "2026-12-21" }
+
+[maker."inclusionai"]
+name = "inclusionAI"
+country = { value = "CN", source = "where the company is registered, as commonly known", checked = "2026-12-21" }
+
+[maker."kt"]
+name = "KT"
+country = { value = "KR", source = "where the company is registered, as commonly known", checked = "2026-12-21" }
+
+[maker."liquid"]
+name = "LiquidAI"
+country = { value = "US", source = "where the company is registered, as commonly known", checked = "2026-12-21" }
+
+[maker."meta"]
+name = "Meta"
+country = { value = "US", source = "where the company is registered, as commonly known", checked = "2026-12-21" }
+
+[maker."minimax"]
+name = "MiniMax"
+country = { value = "CN", source = "where the company is registered, as commonly known", checked = "2026-12-21" }
+
+[maker."mistralai"]
+name = "Mistral"
+country = { value = "FR", source = "where the company is registered, as commonly known", checked = "2026-12-21" }
+
+[maker."moonshotai"]
+name = "MoonshotAI"
+country = { value = "CN", source = "where the company is registered, as commonly known", checked = "2026-12-21" }
+
+[maker."motif-technologies"]
+name = "Motif Technologies"
+country = { value = "KR", source = "where the company is registered, as commonly known", checked = "2026-12-21" }
+
+[maker."nex-agi"]
+name = "Nex AGI"
+country = { value = "CN", source = "where the company is registered, as commonly known", checked = "2026-12-21" }
+
+[maker."nvidia"]
+name = "NVIDIA"
+country = { value = "US", source = "where the company is registered, as commonly known", checked = "2026-12-21" }
+
+[maker."openai"]
+name = "OpenAI"
+country = { value = "US", source = "where the company is registered, as commonly known", checked = "2026-12-21" }
+
+[maker."particle-ai"]
+name = "Particle AI"
+country = { value = "US", source = "where the company is registered, as commonly known", checked = "2026-12-21" }
+
+[maker."perceptron"]
+name = "Perceptron"
+country = { value = "US", source = "where the company is registered, as commonly known", checked = "2026-12-21" }
+
+[maker."prime-intellect"]
+name = "Prime Intellect"
+country = { value = "US", source = "where the company is registered, as commonly known", checked = "2026-12-21" }
+
+[maker."prism-ml"]
+name = "PrismML"
+country = { value = "US", source = "where the company is registered, as commonly known", checked = "2026-12-21" }
+
+[maker."qwen"]
+name = "Qwen"
+country = { value = "CN", source = "where the company is registered, as commonly known", checked = "2026-12-21" }
+
+[maker."radixark"]
+name = "RadixArk"
+country = { value = "US", source = "where the company is registered, as commonly known", checked = "2026-12-21" }
+
+[maker."reflection"]
+name = "Reflection"
+country = { value = "US", source = "where the company is registered, as commonly known", checked = "2026-12-21" }
+
+[maker."sakana"]
+name = "Sakana"
+country = { value = "JP", source = "where the company is registered, as commonly known", checked = "2026-12-21" }
+
+[maker."stepfun"]
+name = "StepFun"
+country = { value = "CN", source = "where the company is registered, as commonly known", checked = "2026-12-21" }
+
+[maker."subquadratic"]
+name = "Subquadratic"
+
+[maker."tencent"]
+name = "Tencent"
+country = { value = "CN", source = "where the company is registered, as commonly known", checked = "2026-12-21" }
+
+[maker."thinkingmachines"]
+name = "Thinking Machines"
+country = { value = "US", source = "where the company is registered, as commonly known", checked = "2026-12-21" }
+
+[maker."upstage"]
+name = "Upstage"
+country = { value = "KR", source = "where the company is registered, as commonly known", checked = "2026-12-21" }
+
+[maker."x-ai"]
+name = "SpaceXSI"
+country = { value = "US", source = "where the company is registered, as commonly known", checked = "2026-12-21" }
+
+[maker."xiaomi"]
+name = "Xiaomi"
+country = { value = "CN", source = "where the company is registered, as commonly known", checked = "2026-12-21" }
+
+[maker."z-ai"]
+name = "Z.ai"
+country = { value = "CN", source = "where the company is registered, as commonly known", checked = "2026-12-21" }
+
+[model."aion-labs/aion-3.0"]
+window = 131072
+answer = 32768
+thinking = "effort"
+price = { input = 3.0, output = 6.0, cached = 0.75 }
+listed = { source = "https://openrouter.ai/api/v1/models (aion-labs/aion-3.0)", checked = "2026-12-22" }
+title = "Aion-3.0"
+maker = "aion-labs"
+weights = "closed"
+tools = true
+released = "2026-07-07"
+
+[model."aion-labs/aion-3.5"]
+window = 262144
+answer = 32768
+thinking = "effort"
+price = { input = 3.0, output = 6.0, cached = 0.75 }
+listed = { source = "https://openrouter.ai/api/v1/models (aion-labs/aion-3.5)", checked = "2026-12-22" }
+title = "Aion 3.5"
+maker = "aion-labs"
+weights = "closed"
+tools = true
+released = "2026-09-23"
+
+[model."aion-labs/aion-3.5-mini"]
+window = 262144
+answer = 32768
+thinking = "effort"
+price = { input = 0.7, output = 1.4, cached = 0.18 }
+listed = { source = "https://openrouter.ai/api/v1/models (aion-labs/aion-3.5-mini)", checked = "2026-12-22" }
+title = "Aion 3.5 Mini"
+maker = "aion-labs"
+weights = "closed"
+tools = true
+released = "2026-09-23"
+
+[model."amazon/ergo-1.0"]
+window = 1048576
+answer = 131072
+thinking = "effort"
+price = { input = 1.0, output = 3.0, cached = 0.03 }
+weights_read = { source = "Amazon's Ergo open-weights release (aws.amazon.com/products/ergo)", checked = "2026-12-21" }
+listed = { source = "https://openrouter.ai/api/v1/models (amazon/ergo-1.0)", checked = "2026-12-22" }
+title = "Amazon Ergo"
+maker = "amazon"
+weights = "open"
+tools = true
+released = "2026-12-01"
+score = { value = 35.0, version = "listed 2026-12-22", source = "https://openrouter.ai/api/v1/models (amazon/ergo-1.0) benchmarks.artificial_analysis.intelligence_index", checked = "2026-12-22" }
+
+[model."baidu/ernie-5.5-flash-preview"]
+window = 1024000
+answer = 921600
+thinking = "effort"
+price = { input = 0.28, output = 1.13, cached = 0.028 }
+weights_read = { source = "the maker's Hugging Face page, as press reports it", checked = "2026-12-21" }
+listed = { source = "https://openrouter.ai/api/v1/models (baidu/ernie-5.5-flash-preview)", checked = "2026-12-22" }
+title = "ERNIE-5.5-Flash-Preview"
+maker = "baidu"
+weights = "open"
+tools = true
+released = "2026-11-10"
+score = { value = 29.0, version = "listed 2026-12-22", source = "https://openrouter.ai/api/v1/models (baidu/ernie-5.5-flash-preview) benchmarks.artificial_analysis.intelligence_index", checked = "2026-12-22" }
+
+[model."baidu/ernie-light-dt-1.0-intl"]
+window = 1024000
+answer = 131072
+thinking = "effort"
+price = { input = 1.13, output = 3.94, cached = 0.113 }
+listed = { source = "https://openrouter.ai/api/v1/models (baidu/ernie-light-dt-1.0-intl)", checked = "2026-12-22" }
+title = "ERNIE-Light-DT-1.0"
+maker = "baidu"
+weights = "closed"
+tools = true
+released = "2026-11-10"
+
+[model."bytedance-seed/seed-2-1-turbo"]
+window = 262144
+answer = 235929
+thinking = "effort"
+price = { input = 0.5, output = 2.5 }
+listed = { source = "https://openrouter.ai/api/v1/models (bytedance-seed/seed-2-1-turbo)", checked = "2026-12-22" }
+title = "Seed 2.1 Turbo"
+maker = "bytedance-seed"
+weights = "closed"
+tools = true
+released = "2026-08-12"
 
 [model."claude-fable-5-2"]
 window = 1000000
@@ -27,20 +306,15 @@ answer = 128000
 thinking = "adaptive"
 price = { input = 8.0, output = 40.0, cached = 0.2 }
 cache = [{ lasts = "5m", write = 1.25 }, { lasts = "1h", write = 2.0 }]
-
-[model."claude-opus-5-5"]
-window = 1000000
-answer = 128000
-thinking = "adaptive"
-price = { input = 4.0, output = 20.0, cached = 0.2 }
-cache = [{ lasts = "5m", write = 1.25 }, { lasts = "1h", write = 2.0 }]
-
-[model."claude-sonnet-5-5"]
-window = 1000000
-answer = 128000
-thinking = "adaptive"
-price = { input = 2.0, output = 10.0, cached = 0.1 }
-cache = [{ lasts = "5m", write = 1.25 }, { lasts = "1h", write = 2.0 }]
+listed = { source = "https://openrouter.ai/api/v1/models (anthropic/claude-fable-5.2)", checked = "2026-12-22" }
+title = "Claude Fable 5.2"
+maker = "anthropic"
+weights = "closed"
+tools = true
+released = "2026-11-09"
+routed = "anthropic/claude-fable-5.2"
+license = { name = "anthropic-commercial-terms", source = "https://www.anthropic.com/legal/commercial-terms (A.1, effective Jun 17, 2025)", checked = "2026-12-21" }
+score = { value = 62.0, version = "listed 2026-12-22", source = "https://openrouter.ai/api/v1/models (anthropic/claude-fable-5.2) benchmarks.artificial_analysis.intelligence_index", checked = "2026-12-22" }
 
 [model."claude-haiku-5-5"]
 window = 1000000
@@ -49,32 +323,276 @@ thinking = "adaptive"
 price = { input = 0.1, output = 0.5, cached = 0.01 }
 above = [{ tokens = 100000, price = { input = 0.5, output = 2.5, cached = 0.05 } }]
 cache = [{ lasts = "5m", write = 1.25 }, { lasts = "1h", write = 2.0 }]
+listed = { source = "https://openrouter.ai/api/v1/models (anthropic/claude-haiku-5.5)", checked = "2026-12-22" }
+title = "Claude Haiku 5.5"
+maker = "anthropic"
+weights = "closed"
+tools = true
+released = "2026-10-07"
+routed = "anthropic/claude-haiku-5.5"
+license = { name = "anthropic-commercial-terms", source = "https://www.anthropic.com/legal/commercial-terms (A.1, effective Jun 17, 2025)", checked = "2026-12-21" }
+score = { value = 34.0, version = "listed 2026-12-22", source = "https://openrouter.ai/api/v1/models (anthropic/claude-haiku-5.5) benchmarks.artificial_analysis.intelligence_index", checked = "2026-12-22" }
 
-# OpenAI.
-
-[model."gpt-6-astra"]
-window = 1050000
+[model."claude-mythos-5-2"]
+window = 1000000
 answer = 128000
-thinking = "effort"
-price = { input = 10.0, output = 50.0, cached = 1.0 }
-above = [{ tokens = 272000, price = { input = 20.0, output = 75.0, cached = 2.0 } }]
-cache = [{ lasts = "30m", write = 1.25 }]
+thinking = "adaptive"
+price = { input = 8.0, output = 40.0, cached = 0.2 }
+listed = { source = "https://openrouter.ai/api/v1/models (anthropic/claude-mythos-5.2)", checked = "2026-12-22" }
+title = "Claude Mythos 5.2"
+maker = "anthropic"
+weights = "closed"
+tools = true
+released = "2026-11-09"
+routed = "anthropic/claude-mythos-5.2"
 
-[model."gpt-6.1-sol"]
-window = 1050000
+[model."claude-opus-5-5"]
+window = 1000000
 answer = 128000
-thinking = "effort"
+thinking = "adaptive"
+price = { input = 4.0, output = 20.0, cached = 0.2 }
+cache = [{ lasts = "5m", write = 1.25 }, { lasts = "1h", write = 2.0 }]
+listed = { source = "https://openrouter.ai/api/v1/models (anthropic/claude-opus-5.5)", checked = "2026-12-22" }
+title = "Claude Opus 5.5"
+maker = "anthropic"
+weights = "closed"
+tools = true
+released = "2026-09-22"
+routed = "anthropic/claude-opus-5.5"
+superseded = true
+license = { name = "anthropic-commercial-terms", source = "https://www.anthropic.com/legal/commercial-terms (A.1, effective Jun 17, 2025)", checked = "2026-12-21" }
+score = { value = 55.0, version = "listed 2026-12-22", source = "https://openrouter.ai/api/v1/models (anthropic/claude-opus-5.5) benchmarks.artificial_analysis.intelligence_index", checked = "2026-12-22" }
+
+[model."claude-opus-5-6"]
+window = 1000000
+answer = 128000
+thinking = "adaptive"
+price = { input = 4.0, output = 20.0, cached = 0.2 }
+cache = [{ lasts = "5m", write = 1.25 }, { lasts = "1h", write = 2.0 }]
+listed = { source = "https://openrouter.ai/api/v1/models (anthropic/claude-opus-5.6)", checked = "2026-12-22" }
+title = "Claude Opus 5.6"
+maker = "anthropic"
+weights = "closed"
+tools = true
+released = "2026-12-21"
+routed = "anthropic/claude-opus-5.6"
+license = { name = "anthropic-commercial-terms", source = "https://www.anthropic.com/legal/commercial-terms (A.1, effective Jun 17, 2025)", checked = "2026-12-21" }
+score = { value = 65.0, version = "listed 2026-12-22", source = "https://openrouter.ai/api/v1/models (anthropic/claude-opus-5.6) benchmarks.artificial_analysis.intelligence_index", checked = "2026-12-22" }
+
+[model."claude-sonnet-5-5"]
+window = 1000000
+answer = 128000
+thinking = "adaptive"
 price = { input = 2.0, output = 10.0, cached = 0.1 }
-above = [{ tokens = 272000, price = { input = 4.0, output = 15.0, cached = 0.2 } }]
-cache = [{ lasts = "30m", write = 1.25 }]
+cache = [{ lasts = "5m", write = 1.25 }, { lasts = "1h", write = 2.0 }]
+listed = { source = "https://openrouter.ai/api/v1/models (anthropic/claude-sonnet-5.5)", checked = "2026-12-22" }
+title = "Claude Sonnet 5.5"
+maker = "anthropic"
+weights = "closed"
+tools = true
+released = "2026-09-28"
+routed = "anthropic/claude-sonnet-5.5"
+superseded = true
+license = { name = "anthropic-commercial-terms", source = "https://www.anthropic.com/legal/commercial-terms (A.1, effective Jun 17, 2025)", checked = "2026-12-21" }
+score = { value = 52.0, version = "listed 2026-12-22", source = "https://openrouter.ai/api/v1/models (anthropic/claude-sonnet-5.5) benchmarks.artificial_analysis.intelligence_index", checked = "2026-12-22" }
 
-[model."gpt-6.1-terra"]
-window = 1050000
+[model."claude-sonnet-5-6"]
+window = 1000000
+answer = 128000
+thinking = "adaptive"
+price = { input = 2.0, output = 10.0, cached = 0.1 }
+cache = [{ lasts = "5m", write = 1.25 }, { lasts = "1h", write = 2.0 }]
+listed = { source = "https://openrouter.ai/api/v1/models (anthropic/claude-sonnet-5.6)", checked = "2026-12-22" }
+title = "Claude Sonnet 5.6"
+maker = "anthropic"
+weights = "closed"
+tools = true
+released = "2026-12-21"
+routed = "anthropic/claude-sonnet-5.6"
+license = { name = "anthropic-commercial-terms", source = "https://www.anthropic.com/legal/commercial-terms (A.1, effective Jun 17, 2025)", checked = "2026-12-21" }
+score = { value = 59.0, version = "listed 2026-12-22", source = "https://openrouter.ai/api/v1/models (anthropic/claude-sonnet-5.6) benchmarks.artificial_analysis.intelligence_index", checked = "2026-12-22" }
+
+[model."cohere/command-a-plus"]
+window = 192000
+answer = 64000
+thinking = "effort"
+price = { input = 0.3, output = 1.5, cached = 0.15 }
+weights_read = { source = "https://huggingface.co/CohereLabs/command-a-plus-05-2026", checked = "2026-12-21" }
+listed = { source = "https://openrouter.ai/api/v1/models (cohere/command-a-plus)", checked = "2026-12-22" }
+title = "Command A+"
+maker = "cohere"
+weights = "open"
+tools = true
+released = "2026-09-22"
+license = { name = "apache-2.0", source = "https://huggingface.co/CohereLabs/command-a-plus-05-2026-bf16 (license: apache-2.0)", checked = "2026-12-21" }
+score = { value = 6.0, version = "listed 2026-12-22", source = "https://openrouter.ai/api/v1/models (cohere/command-a-plus) benchmarks.artificial_analysis.intelligence_index", checked = "2026-12-22" }
+
+[model."deepseek/deepseek-v4-flash-0731"]
+window = 1048576
+answer = 384000
+thinking = "effort"
+price = { input = 0.06, output = 0.18, cached = 0.015 }
+weights_read = { source = "the maker's Hugging Face page, as press reports it", checked = "2026-12-21" }
+listed = { source = "https://openrouter.ai/api/v1/models (deepseek/deepseek-v4-flash-0731)", checked = "2026-12-22" }
+title = "DeepSeek V4 Flash 0731"
+maker = "deepseek"
+weights = "open"
+tools = true
+released = "2026-07-31"
+
+[model."deepseek/deepseek-v4-flash-vision-exp"]
+window = 1048576
+answer = 262144
+thinking = "effort"
+price = { input = 0.2156, output = 0.6468, cached = 0.00686 }
+listed = { source = "https://openrouter.ai/api/v1/models (deepseek/deepseek-v4-flash-vision-exp)", checked = "2026-12-22" }
+title = "DeepSeek V4 Flash Vision Exp"
+maker = "deepseek"
+weights = "open"
+tools = true
+released = "2026-08-21"
+
+[model."deepseek/deepseek-v4-pro-0813"]
+window = 1048576
+answer = 393216
+thinking = "effort"
+price = { input = 0.66, output = 1.98, cached = 0.022 }
+weights_read = { source = "the maker's Hugging Face page, as press reports it", checked = "2026-12-21" }
+listed = { source = "https://openrouter.ai/api/v1/models (deepseek/deepseek-v4-pro-0813)", checked = "2026-12-22" }
+title = "DeepSeek V4 Pro 0813"
+maker = "deepseek"
+weights = "open"
+tools = true
+released = "2026-08-12"
+license = { name = "mit", source = "https://huggingface.co/deepseek-ai/DeepSeek-V4-Pro-0813 (license: mit)", checked = "2026-12-21" }
+
+[model."deepseek/deepseek-v4.1-flash-1214"]
+window = 1048576
+answer = 393216
+thinking = "effort"
+price = { input = 0.15, output = 0.6, cached = 0.003 }
+weights_read = { source = "the maker's Hugging Face page, as press reports it", checked = "2026-12-21" }
+listed = { source = "https://openrouter.ai/api/v1/models (deepseek/deepseek-v4.1-flash-1214)", checked = "2026-12-22" }
+title = "DeepSeek V4.1 Flash 1214"
+maker = "deepseek"
+weights = "open"
+tools = true
+released = "2026-12-14"
+score = { value = 38.0, version = "listed 2026-12-22", source = "https://openrouter.ai/api/v1/models (deepseek/deepseek-v4.1-flash-1214) benchmarks.artificial_analysis.intelligence_index", checked = "2026-12-22" }
+
+[model."elorian/glimpse"]
+window = 262144
+answer = 256000
+thinking = "effort"
+price = { input = 0.6, output = 3.0, cached = 0.06 }
+listed = { source = "https://openrouter.ai/api/v1/models (elorian/glimpse)", checked = "2026-12-22" }
+title = "Glimpse"
+maker = "elorian"
+weights = "closed"
+tools = true
+released = "2026-10-17"
+
+[model."fireworks/ember-1"]
+window = 1048576
+answer = 943718
+thinking = "effort"
+price = { input = 3.0, output = 15.0, cached = 0.3 }
+listed = { source = "https://openrouter.ai/api/v1/models (fireworks/ember-1)", checked = "2026-12-22" }
+title = "Ember-1"
+maker = "fireworks"
+weights = "closed"
+tools = true
+released = "2026-09-24"
+
+[model."google/gemini-3.5-flash-lite"]
+window = 1048576
+answer = 65536
+thinking = "effort"
+price = { input = 0.3, output = 2.5, cached = 0.03 }
+listed = { source = "https://openrouter.ai/api/v1/models (google/gemini-3.5-flash-lite)", checked = "2026-12-22" }
+title = "Gemini 3.5 Flash Lite"
+maker = "google"
+weights = "closed"
+tools = true
+released = "2026-07-21"
+
+[model."google/gemini-4-argon"]
+window = 1048576
+answer = 943718
+thinking = "effort"
+price = { input = 4.0, output = 20.0, cached = 0.2 }
+listed = { source = "https://openrouter.ai/api/v1/models (google/gemini-4-argon)", checked = "2026-12-22" }
+title = "Gemini 4 Argon"
+maker = "google"
+weights = "closed"
+tools = true
+released = "2026-10-13"
+
+[model."google/gemini-4-carbon"]
+window = 1048576
+answer = 943718
+thinking = "effort"
+price = { input = 4.0, output = 20.0, cached = 0.2 }
+listed = { source = "https://openrouter.ai/api/v1/models (google/gemini-4-carbon)", checked = "2026-12-22" }
+title = "Gemini 4 Carbon"
+maker = "google"
+weights = "closed"
+tools = true
+released = "2026-11-10"
+score = { value = 55.0, version = "listed 2026-12-22", source = "https://openrouter.ai/api/v1/models (google/gemini-4-carbon) benchmarks.artificial_analysis.intelligence_index", checked = "2026-12-22" }
+
+[model."google/gemini-4-hydrogen"]
+window = 1048576
+answer = 943718
+thinking = "effort"
+price = { input = 1.5, output = 7.5, cached = 0.075 }
+listed = { source = "https://openrouter.ai/api/v1/models (google/gemini-4-hydrogen)", checked = "2026-12-22" }
+title = "Gemini 4 Hydrogen"
+maker = "google"
+weights = "closed"
+tools = true
+released = "2026-11-12"
+score = { value = 50.0, version = "listed 2026-12-22", source = "https://openrouter.ai/api/v1/models (google/gemini-4-hydrogen) benchmarks.artificial_analysis.intelligence_index", checked = "2026-12-22" }
+
+[model."google/gemini-4-neon"]
+window = 1048576
+answer = 943718
+thinking = "effort"
+price = { input = 3.0, output = 15.0, cached = 0.15 }
+listed = { source = "https://openrouter.ai/api/v1/models (google/gemini-4-neon)", checked = "2026-12-22" }
+title = "Gemini 4 Neon"
+maker = "google"
+weights = "closed"
+tools = true
+released = "2026-11-18"
+score = { value = 59.0, version = "listed 2026-12-22", source = "https://openrouter.ai/api/v1/models (google/gemini-4-neon) benchmarks.artificial_analysis.intelligence_index", checked = "2026-12-22" }
+
+[model."google/gemini-helium"]
+window = 1048576
+answer = 65536
+thinking = "effort"
+price = { input = 1.5, output = 7.5, cached = 0.075 }
+listed = { source = "https://openrouter.ai/api/v1/models (google/gemini-helium)", checked = "2026-12-22" }
+title = "Gemini Helium"
+maker = "google"
+weights = "closed"
+tools = true
+released = "2026-12-18"
+score = { value = 55.0, version = "listed 2026-12-22", source = "https://openrouter.ai/api/v1/models (google/gemini-helium) benchmarks.artificial_analysis.intelligence_index", checked = "2026-12-22" }
+
+[model."gpt-5.6-cyber"]
+window = 400000
 answer = 128000
 thinking = "effort"
-price = { input = 1.0, output = 5.0, cached = 0.05 }
-above = [{ tokens = 272000, price = { input = 2.0, output = 7.5, cached = 0.1 } }]
-cache = [{ lasts = "30m", write = 1.25 }]
+price = { input = 12.5, output = 75.0, cached = 1.25 }
+listed = { source = "https://openrouter.ai/api/v1/models (openai/gpt-5.6-cyber)", checked = "2026-12-22" }
+title = "GPT-5.6 Cyber"
+maker = "openai"
+weights = "closed"
+tools = true
+released = "2026-10-29"
+routed = "openai/gpt-5.6-cyber"
+superseded = true
 
 [model."gpt-6-luna"]
 window = 1050000
@@ -83,9 +601,901 @@ thinking = "effort"
 price = { input = 0.1, output = 0.5, cached = 0.01 }
 above = [{ tokens = 272000, price = { input = 0.2, output = 0.75, cached = 0.02 } }]
 cache = [{ lasts = "30m", write = 1.25 }]
+listed = { source = "https://openrouter.ai/api/v1/models (openai/gpt-6-luna)", checked = "2026-12-22" }
+title = "GPT-6 Luna"
+maker = "openai"
+weights = "closed"
+tools = true
+released = "2026-09-22"
+routed = "openai/gpt-6-luna"
+license = { name = "openai-services-agreement", source = "https://openai.com/policies/business-terms (OpenAI Services Agreement 4.1, effective Jan 1, 2026)", checked = "2026-12-21" }
+score = { value = 24.0, version = "listed 2026-12-22", source = "https://openrouter.ai/api/v1/models (openai/gpt-6-luna) benchmarks.artificial_analysis.intelligence_index", checked = "2026-12-22" }
 
-# OpenRouter. Its auto router sends each prompt to a model of its
-# choosing, and reports what that one cost: no price of its own.
+[model."gpt-6-luna-pro"]
+window = 1050000
+answer = 128000
+thinking = "effort"
+price = { input = 0.1, output = 0.5, cached = 0.01 }
+listed = { source = "https://openrouter.ai/api/v1/models (openai/gpt-6-luna-pro)", checked = "2026-12-22" }
+title = "GPT-6 Luna Pro"
+maker = "openai"
+weights = "closed"
+tools = true
+released = "2026-09-22"
+routed = "openai/gpt-6-luna-pro"
 
-[model."openrouter/auto"]
-window = 2000000
+[model."gpt-6.1-terra"]
+window = 1050000
+answer = 128000
+thinking = "effort"
+price = { input = 1.0, output = 5.0, cached = 0.05 }
+above = [{ tokens = 272000, price = { input = 2.0, output = 7.5, cached = 0.1 } }]
+cache = [{ lasts = "30m", write = 1.25 }]
+listed = { source = "https://openrouter.ai/api/v1/models (openai/gpt-6.1-terra)", checked = "2026-12-22" }
+title = "GPT-6.1 Terra"
+maker = "openai"
+weights = "closed"
+tools = true
+released = "2026-10-26"
+routed = "openai/gpt-6.1-terra"
+license = { name = "openai-services-agreement", source = "https://openai.com/policies/business-terms (OpenAI Services Agreement 4.1, effective Jan 1, 2026)", checked = "2026-12-21" }
+score = { value = 47.0, version = "listed 2026-12-22", source = "https://openrouter.ai/api/v1/models (openai/gpt-6.1-terra) benchmarks.artificial_analysis.intelligence_index", checked = "2026-12-22" }
+
+[model."gpt-6.1-terra-pro"]
+window = 1050000
+answer = 128000
+thinking = "effort"
+price = { input = 1.0, output = 5.0, cached = 0.05 }
+listed = { source = "https://openrouter.ai/api/v1/models (openai/gpt-6.1-terra-pro)", checked = "2026-12-22" }
+title = "GPT-6.1 Terra Pro"
+maker = "openai"
+weights = "closed"
+tools = true
+released = "2026-10-26"
+routed = "openai/gpt-6.1-terra-pro"
+
+[model."gpt-6.2-astra-pro"]
+window = 1050000
+answer = 128000
+thinking = "effort"
+price = { input = 8.0, output = 40.0, cached = 0.4 }
+listed = { source = "https://openrouter.ai/api/v1/models (openai/gpt-6.2-astra-pro)", checked = "2026-12-22" }
+title = "GPT-6.2 Astra Pro"
+maker = "openai"
+weights = "closed"
+tools = true
+released = "2026-11-17"
+routed = "openai/gpt-6.2-astra-pro"
+
+[model."gpt-6.2-sol"]
+window = 1050000
+answer = 128000
+thinking = "effort"
+price = { input = 2.0, output = 10.0, cached = 0.1 }
+above = [{ tokens = 272000, price = { input = 4.0, output = 15.0, cached = 0.2 } }]
+cache = [{ lasts = "30m", write = 1.25 }]
+listed = { source = "https://openrouter.ai/api/v1/models (openai/gpt-6.2-sol)", checked = "2026-12-22" }
+title = "GPT-6.2 Sol"
+maker = "openai"
+weights = "closed"
+tools = true
+released = "2026-11-17"
+routed = "openai/gpt-6.2-sol"
+license = { name = "openai-services-agreement", source = "https://openai.com/policies/business-terms (OpenAI Services Agreement 4.1, effective Jan 1, 2026)", checked = "2026-12-21" }
+score = { value = 54.0, version = "listed 2026-12-22", source = "https://openrouter.ai/api/v1/models (openai/gpt-6.2-sol) benchmarks.artificial_analysis.intelligence_index", checked = "2026-12-22" }
+
+[model."gpt-6.2-sol-pro"]
+window = 1050000
+answer = 128000
+thinking = "effort"
+price = { input = 2.0, output = 10.0, cached = 0.1 }
+listed = { source = "https://openrouter.ai/api/v1/models (openai/gpt-6.2-sol-pro)", checked = "2026-12-22" }
+title = "GPT-6.2 Sol Pro"
+maker = "openai"
+weights = "closed"
+tools = true
+released = "2026-11-17"
+routed = "openai/gpt-6.2-sol-pro"
+
+[model."gpt-6.3-astra"]
+window = 1050000
+answer = 128000
+thinking = "effort"
+price = { input = 8.0, output = 40.0, cached = 0.4 }
+above = [{ tokens = 272000, price = { input = 16.0, output = 60.0, cached = 0.8 } }]
+cache = [{ lasts = "30m", write = 1.25 }]
+listed = { source = "https://openrouter.ai/api/v1/models (openai/gpt-6.3-astra)", checked = "2026-12-22" }
+title = "GPT-6.3 Astra"
+maker = "openai"
+weights = "closed"
+tools = true
+released = "2026-12-11"
+routed = "openai/gpt-6.3-astra"
+license = { name = "openai-services-agreement", source = "https://openai.com/policies/business-terms (OpenAI Services Agreement 4.1, effective Jan 1, 2026)", checked = "2026-12-21" }
+score = { value = 61.0, version = "listed 2026-12-22", source = "https://openrouter.ai/api/v1/models (openai/gpt-6.3-astra) benchmarks.artificial_analysis.intelligence_index", checked = "2026-12-22" }
+
+[model."ibm-granite/granite-4.2-8b"]
+window = 131072
+answer = 117964
+thinking = "effort"
+price = { input = 0.06, output = 0.15, cached = 0.015 }
+weights_read = { source = "https://www.ibm.com/granite/docs/models/granite4-2", checked = "2026-12-21" }
+listed = { source = "https://openrouter.ai/api/v1/models (ibm-granite/granite-4.2-8b)", checked = "2026-12-22" }
+title = "Granite 4.2 8B"
+maker = "ibm-granite"
+weights = "open"
+tools = true
+released = "2026-08-31"
+
+[model."inclusionai/ling-3.2-air"]
+window = 262144
+answer = 32768
+thinking = "effort"
+price = { input = 0.5, output = 1.0, cached = 0.05 }
+weights_read = { source = "the maker's Hugging Face page, as press reports it", checked = "2026-12-21" }
+listed = { source = "https://openrouter.ai/api/v1/models (inclusionai/ling-3.2-air)", checked = "2026-12-22" }
+title = "Ling 3.2 Air"
+maker = "inclusionai"
+weights = "open"
+tools = true
+released = "2026-11-25"
+
+[model."inclusionai/ling-3.2-flash"]
+window = 262144
+answer = 235929
+thinking = "effort"
+price = { input = 0.3, output = 0.9, cached = 0.06 }
+weights_read = { source = "the maker's Hugging Face page, as press reports it", checked = "2026-12-21" }
+listed = { source = "https://openrouter.ai/api/v1/models (inclusionai/ling-3.2-flash)", checked = "2026-12-22" }
+title = "Ling 3.2 Flash"
+maker = "inclusionai"
+weights = "open"
+tools = true
+released = "2026-11-13"
+score = { value = 29.0, version = "listed 2026-12-22", source = "https://openrouter.ai/api/v1/models (inclusionai/ling-3.2-flash) benchmarks.artificial_analysis.intelligence_index", checked = "2026-12-22" }
+
+[model."kt/midm-k-3.0-pro"]
+window = 261795
+answer = 235615
+thinking = "effort"
+price = { input = 0.2, output = 0.8, cached = 0.04 }
+listed = { source = "https://openrouter.ai/api/v1/models (kt/midm-k-3.0-pro)", checked = "2026-12-22" }
+title = "Mi:dm K 3.0 Pro"
+maker = "kt"
+weights = "closed"
+tools = true
+released = "2026-11-05"
+
+[model."liquid/lfm-2.5-24b-a2b"]
+window = 128000
+answer = 8192
+thinking = "effort"
+price = { input = 0.05, output = 0.7, cached = 0.025 }
+weights_read = { source = "https://huggingface.co/LiquidAI/LFM2.5-24B-a2b", checked = "2026-12-21" }
+listed = { source = "https://openrouter.ai/api/v1/models (liquid/lfm-2.5-24b-a2b)", checked = "2026-12-22" }
+title = "LFM2.5-24B-A2B"
+maker = "liquid"
+weights = "open"
+tools = true
+released = "2026-10-13"
+
+[model."liquid/lfm-3-1.7b"]
+window = 262144
+answer = 8192
+thinking = "effort"
+price = { input = 0.08, output = 0.2, cached = 0.02 }
+listed = { source = "https://openrouter.ai/api/v1/models (liquid/lfm-3-1.7b)", checked = "2026-12-22" }
+title = "LFM3-1.7B"
+maker = "liquid"
+weights = "open"
+tools = true
+released = "2026-11-06"
+
+[model."meta/muse-ember-1.1"]
+window = 1048576
+answer = 943718
+thinking = "effort"
+price = { input = 0.07, output = 0.35, cached = 0.002 }
+weights_read = { source = "the maker's API-only release, as press reports it", checked = "2026-12-21" }
+listed = { source = "https://openrouter.ai/api/v1/models (meta/muse-ember-1.1)", checked = "2026-12-22" }
+title = "Muse Ember 1.1"
+maker = "meta"
+weights = "closed"
+tools = true
+released = "2026-12-08"
+score = { value = 37.0, version = "listed 2026-12-22", source = "https://openrouter.ai/api/v1/models (meta/muse-ember-1.1) benchmarks.artificial_analysis.intelligence_index", checked = "2026-12-22" }
+
+[model."meta/muse-glimmer-1.5"]
+window = 1048576
+answer = 943718
+thinking = "effort"
+price = { input = 0.3, output = 1.2, cached = 0.04 }
+listed = { source = "https://openrouter.ai/api/v1/models (meta/muse-glimmer-1.5)", checked = "2026-12-22" }
+title = "Muse Glimmer 1.5"
+maker = "meta"
+weights = "open"
+tools = true
+released = "2026-12-18"
+score = { value = 31.0, version = "listed 2026-12-22", source = "https://openrouter.ai/api/v1/models (meta/muse-glimmer-1.5) benchmarks.artificial_analysis.intelligence_index", checked = "2026-12-22" }
+
+[model."meta/muse-glimmer-30b"]
+window = 131072
+answer = 16384
+thinking = "effort"
+price = { input = 0.3, output = 1.2, cached = 0.04 }
+weights_read = { source = "the maker's Hugging Face page, as press reports it", checked = "2026-12-21" }
+listed = { source = "https://openrouter.ai/api/v1/models (meta/muse-glimmer-30b)", checked = "2026-12-22" }
+title = "Muse Glimmer 30B"
+maker = "meta"
+weights = "open"
+tools = true
+released = "2026-08-09"
+score = { value = 6.0, version = "listed 2026-12-22", source = "https://openrouter.ai/api/v1/models (meta/muse-glimmer-30b) benchmarks.artificial_analysis.intelligence_index", checked = "2026-12-22" }
+
+[model."meta/muse-spark-1.3"]
+window = 1048576
+answer = 943718
+thinking = "effort"
+price = { input = 1.25, output = 4.25, cached = 0.15 }
+listed = { source = "https://openrouter.ai/api/v1/models (meta/muse-spark-1.3)", checked = "2026-12-22" }
+title = "Muse Spark 1.3"
+maker = "meta"
+weights = "closed"
+tools = true
+released = "2026-09-02"
+
+[model."meta/muse-spark-open"]
+window = 1048576
+answer = 943718
+thinking = "effort"
+price = { input = 1.25, output = 4.25, cached = 0.15 }
+weights_read = { source = "the maker's Hugging Face page, as press reports it", checked = "2026-12-21" }
+listed = { source = "https://openrouter.ai/api/v1/models (meta/muse-spark-open)", checked = "2026-12-22" }
+title = "Muse Spark Open"
+maker = "meta"
+weights = "open"
+tools = true
+released = "2026-10-15"
+
+[model."meta/muse-wonder"]
+window = 1048576
+answer = 943718
+thinking = "effort"
+price = { input = 4.0, output = 20.0, cached = 0.2 }
+weights_read = { source = "the maker's API-only release, as press reports it", checked = "2026-12-21" }
+listed = { source = "https://openrouter.ai/api/v1/models (meta/muse-wonder)", checked = "2026-12-22" }
+title = "Muse Wonder"
+maker = "meta"
+weights = "closed"
+tools = true
+released = "2026-10-12"
+score = { value = 40.0, version = "listed 2026-12-22", source = "https://openrouter.ai/api/v1/models (meta/muse-wonder) benchmarks.artificial_analysis.intelligence_index", checked = "2026-12-22" }
+
+[model."minimax/minimax-m3.1-flash"]
+window = 1048576
+answer = 524288
+thinking = "effort"
+price = { input = 0.15, output = 0.6, cached = 0.015 }
+listed = { source = "https://openrouter.ai/api/v1/models (minimax/minimax-m3.1-flash)", checked = "2026-12-22" }
+title = "MiniMax M3.1 Flash"
+maker = "minimax"
+weights = "open"
+tools = true
+released = "2026-10-19"
+license = { name = "minimax-community", source = "https://huggingface.co/MiniMaxAI/MiniMax-M3.1-Flash/blob/main/LICENSE (license_name: minimax-community)", checked = "2026-12-21" }
+
+[model."minimax/minimax-m4"]
+window = 1048576
+answer = 943718
+thinking = "effort"
+price = { input = 0.8, output = 3.1, cached = 0.05 }
+weights_read = { source = "MiniMax's own release note, weights promised and not yet published", checked = "2026-12-21" }
+listed = { source = "https://openrouter.ai/api/v1/models (minimax/minimax-m4)", checked = "2026-12-22" }
+title = "MiniMax M4"
+maker = "minimax"
+weights = "closed"
+tools = true
+released = "2026-12-03"
+score = { value = 43.0, version = "listed 2026-12-22", source = "https://openrouter.ai/api/v1/models (minimax/minimax-m4) benchmarks.artificial_analysis.intelligence_index", checked = "2026-12-22" }
+
+[model."mistralai/mistral-5-flash"]
+window = 1048576
+answer = 262144
+thinking = "effort"
+price = { input = 0.084, output = 0.24, cached = 0.01 }
+weights_read = { source = "the maker's Hugging Face page, as press reports it", checked = "2026-12-21" }
+listed = { source = "https://openrouter.ai/api/v1/models (mistralai/mistral-5-flash)", checked = "2026-12-22" }
+title = "Mistral 5 Flash"
+maker = "mistralai"
+weights = "open"
+tools = true
+released = "2026-12-17"
+score = { value = 37.0, version = "listed 2026-12-22", source = "https://openrouter.ai/api/v1/models (mistralai/mistral-5-flash) benchmarks.artificial_analysis.intelligence_index", checked = "2026-12-22" }
+
+[model."mistralai/mistral-5-nano"]
+window = 1048576
+answer = 262144
+thinking = "effort"
+price = { input = 0.042, output = 0.12, cached = 0.005 }
+weights_read = { source = "the maker's Hugging Face page, as press reports it", checked = "2026-12-21" }
+listed = { source = "https://openrouter.ai/api/v1/models (mistralai/mistral-5-nano)", checked = "2026-12-22" }
+title = "Mistral 5 Nano"
+maker = "mistralai"
+weights = "open"
+tools = true
+released = "2026-12-17"
+score = { value = 33.0, version = "listed 2026-12-22", source = "https://openrouter.ai/api/v1/models (mistralai/mistral-5-nano) benchmarks.artificial_analysis.intelligence_index", checked = "2026-12-22" }
+
+[model."mistralai/mistral-large-4-0"]
+window = 1048576
+answer = 262144
+thinking = "effort"
+price = { input = 0.7, output = 2.1, cached = 0.07 }
+weights_read = { source = "https://mistral.ai/news/mistral-large-4-oss/", checked = "2026-12-21" }
+listed = { source = "https://openrouter.ai/api/v1/models (mistralai/mistral-large-4-0)", checked = "2026-12-22" }
+title = "Mistral Large 4"
+maker = "mistralai"
+weights = "open"
+tools = true
+released = "2026-10-06"
+score = { value = 24.0, version = "listed 2026-12-22", source = "https://openrouter.ai/api/v1/models (mistralai/mistral-large-4-0) benchmarks.artificial_analysis.intelligence_index", checked = "2026-12-22" }
+
+[model."moonshotai/kimi-k3"]
+window = 1048576
+answer = 943718
+thinking = "effort"
+price = { input = 0.192, output = 15.9, cached = 0.182 }
+listed = { source = "https://openrouter.ai/api/v1/models (moonshotai/kimi-k3)", checked = "2026-12-22" }
+title = "Kimi K3"
+maker = "moonshotai"
+weights = "open"
+tools = true
+released = "2026-07-16"
+
+[model."moonshotai/kimi-k3.1-pro"]
+window = 1048576
+answer = 943718
+thinking = "effort"
+price = { input = 0.2298, output = 8.991, cached = 0.17205 }
+weights_read = { source = "the maker's Hugging Face page, as press reports it", checked = "2026-12-21" }
+listed = { source = "https://openrouter.ai/api/v1/models (moonshotai/kimi-k3.1-pro)", checked = "2026-12-22" }
+title = "Kimi K3.1 Pro"
+maker = "moonshotai"
+weights = "open"
+tools = true
+released = "2026-10-23"
+license = { name = "kimi-k3.1-pro", source = "https://huggingface.co/moonshotai/Kimi-K3.1-Pro/blob/main/LICENSE (license_name: kimi-k3.1-pro)", checked = "2026-12-21" }
+score = { value = 43.0, version = "listed 2026-12-22", source = "https://openrouter.ai/api/v1/models (moonshotai/kimi-k3.1-pro) benchmarks.artificial_analysis.intelligence_index", checked = "2026-12-22" }
+
+[model."motif-technologies/motif-3"]
+window = 262144
+answer = 235929
+thinking = "effort"
+price = { input = 0.3, output = 1.2, cached = 0.06 }
+weights_read = { source = "https://huggingface.co/Motif-Technologies/Motif-3", checked = "2026-12-21" }
+listed = { source = "https://openrouter.ai/api/v1/models (motif-technologies/motif-3)", checked = "2026-12-22" }
+title = "Motif 3"
+maker = "motif-technologies"
+weights = "open"
+tools = true
+released = "2026-11-02"
+
+[model."nex-agi/nex-ic"]
+window = 262144
+answer = 235929
+thinking = "effort"
+price = { input = 0.6, output = 2.4, cached = 0.012 }
+listed = { source = "https://openrouter.ai/api/v1/models (nex-agi/nex-ic)", checked = "2026-12-22" }
+title = "Nex-IC"
+maker = "nex-agi"
+weights = "open"
+tools = true
+released = "2026-12-17"
+
+[model."nvidia/nemotron-3.5-lightning"]
+window = 262144
+answer = 235929
+thinking = "effort"
+price = { input = 0.025, output = 0.1, cached = 0.005 }
+weights_read = { source = "the maker's Hugging Face page, as press reports it", checked = "2026-12-21" }
+listed = { source = "https://openrouter.ai/api/v1/models (nvidia/nemotron-3.5-lightning)", checked = "2026-12-22" }
+title = "Nemotron 3.5 Lightning"
+maker = "nvidia"
+weights = "open"
+tools = true
+released = "2026-08-11"
+license = { name = "openmdw-1.1", source = "https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16 (license_name: openmdw-1.1)", checked = "2026-12-21" }
+
+[model."nvidia/nemotron-3.5-super-vl"]
+window = 1048576
+answer = 943718
+thinking = "effort"
+price = { input = 0.15, output = 0.47, cached = 0.02 }
+weights_read = { source = "the maker's Hugging Face page, as press reports it", checked = "2026-12-21" }
+listed = { source = "https://openrouter.ai/api/v1/models (nvidia/nemotron-3.5-super-vl)", checked = "2026-12-22" }
+title = "Nemotron 3.5 Super VL"
+maker = "nvidia"
+weights = "open"
+tools = true
+released = "2026-10-15"
+license = { name = "openmdw-1.1", source = "https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16 (license_name: openmdw-1.1)", checked = "2026-12-21" }
+score = { value = 13.0, version = "listed 2026-12-22", source = "https://openrouter.ai/api/v1/models (nvidia/nemotron-3.5-super-vl) benchmarks.artificial_analysis.intelligence_index", checked = "2026-12-22" }
+
+[model."particle-ai/particle-1"]
+window = 1048576
+answer = 943718
+thinking = "effort"
+price = { input = 0.07, output = 0.5, cached = 0.03 }
+listed = { source = "https://openrouter.ai/api/v1/models (particle-ai/particle-1)", checked = "2026-12-22" }
+title = "Particle-1"
+maker = "particle-ai"
+weights = "closed"
+tools = true
+released = "2026-10-28"
+
+[model."perceptron/perceptron-mk1.5"]
+window = 36864
+answer = 8192
+thinking = "effort"
+price = { input = 0.15, output = 1.5 }
+listed = { source = "https://openrouter.ai/api/v1/models (perceptron/perceptron-mk1.5)", checked = "2026-12-22" }
+title = "Perceptron Mk1.5"
+maker = "perceptron"
+weights = "closed"
+tools = true
+released = "2026-09-25"
+
+[model."prime-intellect/intellect-4"]
+window = 1048576
+answer = 131072
+thinking = "effort"
+price = { input = 0.1, output = 0.4, cached = 0.01 }
+listed = { source = "https://openrouter.ai/api/v1/models (prime-intellect/intellect-4)", checked = "2026-12-22" }
+title = "INTELLECT-4"
+maker = "prime-intellect"
+weights = "open"
+tools = true
+released = "2026-12-19"
+
+[model."prism-ml/ternary-bonsai-2-27b"]
+window = 262144
+answer = 32768
+thinking = "effort"
+price = { input = 0.075, output = 0.5, cached = 0.0375 }
+weights_read = { source = "the maker's Hugging Face page, as press reports it", checked = "2026-12-21" }
+listed = { source = "https://openrouter.ai/api/v1/models (prism-ml/ternary-bonsai-2-27b)", checked = "2026-12-22" }
+title = "Ternary Bonsai 2 27B"
+maker = "prism-ml"
+weights = "open"
+tools = true
+released = "2026-09-18"
+
+[model."prism-ml/ternary-bonsai-2-9b"]
+window = 262144
+answer = 65536
+thinking = "effort"
+price = { input = 0.08, output = 0.13, cached = 0.04 }
+listed = { source = "https://openrouter.ai/api/v1/models (prism-ml/ternary-bonsai-2-9b)", checked = "2026-12-22" }
+title = "Ternary Bonsai 2 9B"
+maker = "prism-ml"
+weights = "open"
+tools = true
+released = "2026-10-16"
+
+[model."qwen/qwen3.8-2.4t-a95b"]
+window = 1000000
+answer = 900000
+thinking = "effort"
+price = { input = 2.0, output = 6.0, cached = 0.25 }
+weights_read = { source = "the maker's Hugging Face page, as press reports it", checked = "2026-12-21" }
+listed = { source = "https://openrouter.ai/api/v1/models (qwen/qwen3.8-2.4t-a95b)", checked = "2026-12-22" }
+title = "Qwen3.8 2.4T A95B"
+maker = "qwen"
+weights = "open"
+tools = true
+released = "2026-08-12"
+
+[model."qwen/qwen3.8-27b"]
+window = 1024000
+answer = 235929
+thinking = "effort"
+price = { input = 0.06, output = 1.96, cached = 0.059 }
+weights_read = { source = "the maker's Hugging Face page, as press reports it", checked = "2026-12-21" }
+listed = { source = "https://openrouter.ai/api/v1/models (qwen/qwen3.8-27b)", checked = "2026-12-22" }
+title = "Qwen3.8 27B"
+maker = "qwen"
+weights = "open"
+tools = true
+released = "2026-08-14"
+
+[model."qwen/qwen3.8-flash"]
+window = 1000000
+answer = 131072
+thinking = "effort"
+price = { input = 0.15, output = 0.47, cached = 0.016 }
+listed = { source = "https://openrouter.ai/api/v1/models (qwen/qwen3.8-flash)", checked = "2026-12-22" }
+title = "Qwen3.8 Flash"
+maker = "qwen"
+weights = "closed"
+tools = true
+released = "2026-08-26"
+
+[model."qwen/qwen3.8-max-prime"]
+window = 1000000
+answer = 131072
+thinking = "effort"
+price = { input = 4.0, output = 12.0, cached = 0.5 }
+listed = { source = "https://openrouter.ai/api/v1/models (qwen/qwen3.8-max-prime)", checked = "2026-12-22" }
+title = "Qwen3.8 Max Prime"
+maker = "qwen"
+weights = "closed"
+tools = true
+released = "2026-09-23"
+
+[model."qwen/qwen3.8-omni-flash"]
+window = 1000000
+answer = 131072
+thinking = "effort"
+price = { input = 0.15, output = 0.47, cached = 0.016 }
+listed = { source = "https://openrouter.ai/api/v1/models (qwen/qwen3.8-omni-flash)", checked = "2026-12-22" }
+title = "Qwen3.8 Omni Flash"
+maker = "qwen"
+weights = "closed"
+tools = true
+released = "2026-09-21"
+
+[model."qwen/qwen4-35b-a3b"]
+window = 1048576
+answer = 65536
+thinking = "effort"
+price = { input = 0.02, output = 0.15 }
+weights_read = { source = "the maker's Hugging Face page, as press reports it", checked = "2026-12-21" }
+listed = { source = "https://openrouter.ai/api/v1/models (qwen/qwen4-35b-a3b)", checked = "2026-12-22" }
+title = "Qwen4 35B A3B"
+maker = "qwen"
+weights = "open"
+tools = true
+released = "2026-12-04"
+license = { name = "apache-2.0", source = "https://huggingface.co/Qwen/Qwen4-35B-A3B (license: apache-2.0)", checked = "2026-12-21" }
+score = { value = 24.0, version = "listed 2026-12-22", source = "https://openrouter.ai/api/v1/models (qwen/qwen4-35b-a3b) benchmarks.artificial_analysis.intelligence_index", checked = "2026-12-22" }
+
+[model."qwen/qwen4-max"]
+window = 1000000
+answer = 131072
+thinking = "effort"
+price = { input = 1.425, output = 4.275, cached = 0.07125 }
+weights_read = { source = "the maker's API-only release, as press reports it", checked = "2026-12-21" }
+listed = { source = "https://openrouter.ai/api/v1/models (qwen/qwen4-max)", checked = "2026-12-22" }
+title = "Qwen4 Max"
+maker = "qwen"
+weights = "closed"
+tools = true
+released = "2026-11-16"
+score = { value = 39.0, version = "listed 2026-12-22", source = "https://openrouter.ai/api/v1/models (qwen/qwen4-max) benchmarks.artificial_analysis.intelligence_index", checked = "2026-12-22" }
+
+[model."radixark/daisyrose-27b"]
+window = 262144
+answer = 235929
+thinking = "effort"
+price = { input = 0.2, output = 2.5, cached = 0.05 }
+weights_read = { source = "https://huggingface.co/RadixArk/DaisyRose-27B", checked = "2026-12-21" }
+listed = { source = "https://openrouter.ai/api/v1/models (radixark/daisyrose-27b)", checked = "2026-12-22" }
+title = "DaisyRose 27B"
+maker = "radixark"
+weights = "open"
+tools = true
+released = "2026-11-21"
+
+[model."reflection/beam-1.0-501b-a23b"]
+window = 1048576
+answer = 131072
+thinking = "effort"
+price = { input = 0.125, output = 0.4, cached = 0.015 }
+weights_read = { source = "the maker's Hugging Face page, as press reports it", checked = "2026-12-21" }
+listed = { source = "https://openrouter.ai/api/v1/models (reflection/beam-1.0-501b-a23b)", checked = "2026-12-22" }
+title = "Beam 1.0 501B A23B"
+maker = "reflection"
+weights = "open"
+tools = true
+released = "2026-10-16"
+score = { value = 15.0, version = "listed 2026-12-22", source = "https://openrouter.ai/api/v1/models (reflection/beam-1.0-501b-a23b) benchmarks.artificial_analysis.intelligence_index", checked = "2026-12-22" }
+
+[model."sakana/fugu-max"]
+window = 1000000
+answer = 128000
+thinking = "effort"
+price = { input = 2.0, output = 6.0, cached = 0.25 }
+weights_read = { source = "the maker's API-only release, as press reports it", checked = "2026-12-21" }
+listed = { source = "https://openrouter.ai/api/v1/models (sakana/fugu-max)", checked = "2026-12-22" }
+title = "Fugu Max"
+maker = "sakana"
+weights = "closed"
+tools = true
+released = "2026-09-11"
+
+[model."sakana/fugu-ultra-v2"]
+window = 1000000
+answer = 128000
+thinking = "effort"
+price = { input = 5.0, output = 30.0, cached = 0.5 }
+weights_read = { source = "the maker's API-only release, as press reports it", checked = "2026-12-21" }
+listed = { source = "https://openrouter.ai/api/v1/models (sakana/fugu-ultra-v2)", checked = "2026-12-22" }
+title = "Fugu Ultra v2"
+maker = "sakana"
+weights = "closed"
+tools = true
+released = "2026-09-11"
+
+[model."sakana/sakana-namazu"]
+window = 262144
+answer = 65536
+thinking = "effort"
+price = { input = 1.9, output = 6.0, cached = 0.3 }
+listed = { source = "https://openrouter.ai/api/v1/models (sakana/sakana-namazu)", checked = "2026-12-22" }
+title = "Sakana Namazu"
+maker = "sakana"
+weights = "closed"
+tools = true
+released = "2026-08-11"
+
+[model."stepfun/step-5"]
+window = 1048576
+answer = 64000
+thinking = "effort"
+price = { input = 1.0, output = 2.7, cached = 0.1 }
+listed = { source = "https://openrouter.ai/api/v1/models (stepfun/step-5)", checked = "2026-12-22" }
+title = "Step 5"
+maker = "stepfun"
+weights = "open"
+tools = true
+released = "2026-11-30"
+score = { value = 36.0, version = "listed 2026-12-22", source = "https://openrouter.ai/api/v1/models (stepfun/step-5) benchmarks.artificial_analysis.intelligence_index", checked = "2026-12-22" }
+
+[model."subquadratic/subq-savant-1.5"]
+window = 4194304
+answer = 32768
+thinking = "effort"
+price = { input = 0.05, output = 0.25, cached = 0.005 }
+listed = { source = "https://openrouter.ai/api/v1/models (subquadratic/subq-savant-1.5)", checked = "2026-12-22" }
+title = "SubQ Savant 1.5"
+maker = "subquadratic"
+weights = "closed"
+tools = true
+released = "2026-12-21"
+score = { value = 37.0, version = "listed 2026-12-22", source = "https://openrouter.ai/api/v1/models (subquadratic/subq-savant-1.5) benchmarks.artificial_analysis.intelligence_index", checked = "2026-12-22" }
+
+[model."tencent/hy4"]
+window = 1048576
+answer = 65536
+thinking = "effort"
+price = { input = 0.417, output = 1.2505, cached = 0.021 }
+weights_read = { source = "the maker's Hugging Face page, as press reports it", checked = "2026-12-21" }
+listed = { source = "https://openrouter.ai/api/v1/models (tencent/hy4)", checked = "2026-12-22" }
+title = "Hy4"
+maker = "tencent"
+weights = "open"
+tools = true
+released = "2026-11-04"
+score = { value = 32.0, version = "listed 2026-12-22", source = "https://openrouter.ai/api/v1/models (tencent/hy4) benchmarks.artificial_analysis.intelligence_index", checked = "2026-12-22" }
+
+[model."tencent/hy4-flash"]
+window = 1048576
+answer = 65536
+thinking = "effort"
+price = { input = 0.07, output = 0.281, cached = 0.003 }
+weights_read = { source = "https://huggingface.co/tencent/Hy4-flash", checked = "2026-12-21" }
+listed = { source = "https://openrouter.ai/api/v1/models (tencent/hy4-flash)", checked = "2026-12-22" }
+title = "Hy4 flash"
+maker = "tencent"
+weights = "open"
+tools = true
+released = "2026-11-16"
+score = { value = 22.0, version = "listed 2026-12-22", source = "https://openrouter.ai/api/v1/models (tencent/hy4-flash) benchmarks.artificial_analysis.intelligence_index", checked = "2026-12-22" }
+
+[model."thinkingmachines/inkling"]
+window = 1048576
+answer = 262144
+thinking = "effort"
+price = { input = 1.2, output = 5.0, cached = 0.27 }
+weights_read = { source = "https://huggingface.co/thinkingmachines/inkling", checked = "2026-12-21" }
+listed = { source = "https://openrouter.ai/api/v1/models (thinkingmachines/inkling)", checked = "2026-12-22" }
+title = "Inkling"
+maker = "thinkingmachines"
+weights = "open"
+tools = true
+released = "2026-07-17"
+
+[model."thinkingmachines/inkling-2-mini"]
+window = 1048576
+answer = 65536
+thinking = "effort"
+price = { input = 0.02475, output = 0.099, cached = 0.01176 }
+weights_read = { source = "the maker's Hugging Face page, as press reports it", checked = "2026-12-21" }
+listed = { source = "https://openrouter.ai/api/v1/models (thinkingmachines/inkling-2-mini)", checked = "2026-12-22" }
+title = "Inkling 2 Mini"
+maker = "thinkingmachines"
+weights = "open"
+tools = true
+released = "2026-11-21"
+score = { value = 19.0, version = "listed 2026-12-22", source = "https://openrouter.ai/api/v1/models (thinkingmachines/inkling-2-mini) benchmarks.artificial_analysis.intelligence_index", checked = "2026-12-22" }
+
+[model."thinkingmachines/inkling-2-small"]
+window = 1048576
+answer = 943718
+thinking = "effort"
+price = { input = 0.15, output = 0.5, cached = 0.03 }
+listed = { source = "https://openrouter.ai/api/v1/models (thinkingmachines/inkling-2-small)", checked = "2026-12-22" }
+title = "Inkling 2 Small"
+maker = "thinkingmachines"
+weights = "open"
+tools = true
+released = "2026-11-09"
+score = { value = 28.0, version = "listed 2026-12-22", source = "https://openrouter.ai/api/v1/models (thinkingmachines/inkling-2-small) benchmarks.artificial_analysis.intelligence_index", checked = "2026-12-22" }
+
+[model."upstage/solar-mini-4-5"]
+window = 524288
+answer = 131072
+thinking = "effort"
+price = { input = 0.03, output = 0.12, cached = 0.003 }
+listed = { source = "https://openrouter.ai/api/v1/models (upstage/solar-mini-4-5)", checked = "2026-12-22" }
+title = "Solar Mini 4.5"
+maker = "upstage"
+weights = "closed"
+tools = true
+released = "2026-11-24"
+score = { value = 23.0, version = "listed 2026-12-22", source = "https://openrouter.ai/api/v1/models (upstage/solar-mini-4-5) benchmarks.artificial_analysis.intelligence_index", checked = "2026-12-22" }
+
+[model."upstage/solar-pro-4-contributor"]
+window = 524288
+answer = 131072
+thinking = "effort"
+price = { input = 0.09, output = 0.36, cached = 0.018 }
+listed = { source = "https://openrouter.ai/api/v1/models (upstage/solar-pro-4-contributor)", checked = "2026-12-22" }
+title = "Solar Pro 4 Contributor"
+maker = "upstage"
+weights = "closed"
+tools = true
+released = "2026-11-24"
+
+[model."upstage/solar-pro4"]
+window = 524288
+answer = 131072
+thinking = "effort"
+price = { input = 0.15, output = 0.6, cached = 0.03 }
+weights_read = { source = "the maker's API-only release, as press reports it", checked = "2026-12-21" }
+listed = { source = "https://openrouter.ai/api/v1/models (upstage/solar-pro4)", checked = "2026-12-22" }
+title = "Solar Pro 4"
+maker = "upstage"
+weights = "closed"
+tools = true
+released = "2026-08-10"
+
+[model."x-ai/grok-4.7"]
+window = 500000
+answer = 450000
+thinking = "effort"
+price = { input = 2.0, output = 6.0, cached = 0.5 }
+listed = { source = "https://openrouter.ai/api/v1/models (x-ai/grok-4.7)", checked = "2026-12-22" }
+title = "Grok 4.7"
+maker = "x-ai"
+weights = "closed"
+tools = true
+released = "2026-09-21"
+score = { value = 34.0, version = "listed 2026-12-22", source = "https://openrouter.ai/api/v1/models (x-ai/grok-4.7) benchmarks.artificial_analysis.intelligence_index", checked = "2026-12-22" }
+
+[model."xiaomi/mimo-v2.6-flash"]
+window = 1048576
+answer = 131072
+thinking = "effort"
+price = { input = 0.14, output = 0.28, cached = 0.0028 }
+weights_read = { source = "the maker's Hugging Face page, as press reports it", checked = "2026-12-21" }
+listed = { source = "https://openrouter.ai/api/v1/models (xiaomi/mimo-v2.6-flash)", checked = "2026-12-22" }
+title = "MiMo-V2.6-Flash"
+maker = "xiaomi"
+weights = "open"
+tools = true
+released = "2026-09-21"
+license = { name = "mit", source = "https://huggingface.co/XiaomiMiMo/MiMo-V2.6-Flash-RL (license: mit)", checked = "2026-12-21" }
+
+[model."xiaomi/mimo-v2.6-flash-mopd"]
+window = 1048576
+answer = 32768
+thinking = "effort"
+price = { input = 0.5, output = 1.0, cached = 0.05 }
+listed = { source = "https://openrouter.ai/api/v1/models (xiaomi/mimo-v2.6-flash-mopd)", checked = "2026-12-22" }
+title = "MiMo-V2.6-Flash-MOPD"
+maker = "xiaomi"
+weights = "open"
+tools = true
+released = "2026-11-23"
+
+[model."xiaomi/mimo-v2.6-pro"]
+window = 1048576
+answer = 131072
+thinking = "effort"
+price = { input = 0.435, output = 0.87, cached = 0.0036 }
+weights_read = { source = "the maker's Hugging Face page, as press reports it", checked = "2026-12-21" }
+listed = { source = "https://openrouter.ai/api/v1/models (xiaomi/mimo-v2.6-pro)", checked = "2026-12-22" }
+title = "MiMo-V2.6-Pro"
+maker = "xiaomi"
+weights = "open"
+tools = true
+released = "2026-09-21"
+license = { name = "mit", source = "https://huggingface.co/XiaomiMiMo/MiMo-V2.6-Pro-RL (license: mit)", checked = "2026-12-21" }
+score = { value = 27.0, version = "listed 2026-12-22", source = "https://openrouter.ai/api/v1/models (xiaomi/mimo-v2.6-pro) benchmarks.artificial_analysis.intelligence_index", checked = "2026-12-22" }
+
+[model."xiaomi/mimo-v2.6-pro-ultraspeed"]
+window = 1048576
+answer = 131072
+thinking = "effort"
+price = { input = 4.35, output = 8.7, cached = 0.036 }
+listed = { source = "https://openrouter.ai/api/v1/models (xiaomi/mimo-v2.6-pro-ultraspeed)", checked = "2026-12-22" }
+title = "MiMo-V2.6-Pro-UltraSpeed"
+maker = "xiaomi"
+weights = "closed"
+tools = true
+released = "2026-09-21"
+
+[model."z-ai/glm-5.3-flash"]
+window = 1048576
+answer = 943718
+thinking = "effort"
+price = { input = 0.11, output = 0.6, cached = 0.02 }
+weights_read = { source = "https://huggingface.co/zai-org/GLM-5.3-Flash", checked = "2026-12-21" }
+listed = { source = "https://openrouter.ai/api/v1/models (z-ai/glm-5.3-flash)", checked = "2026-12-22" }
+title = "GLM 5.3 Flash"
+maker = "z-ai"
+weights = "open"
+tools = true
+released = "2026-08-26"
+license = { name = "mit", source = "https://huggingface.co/zai-org/GLM-5.3-Flash (license: mit)", checked = "2026-12-21" }
+score = { value = 26.0, version = "listed 2026-12-22", source = "https://openrouter.ai/api/v1/models (z-ai/glm-5.3-flash) benchmarks.artificial_analysis.intelligence_index", checked = "2026-12-22" }
+
+[model."z-ai/glm-5.3-flashx"]
+window = 1048576
+answer = 131072
+thinking = "effort"
+price = { input = 0.37, output = 1.25, cached = 0.075 }
+listed = { source = "https://openrouter.ai/api/v1/models (z-ai/glm-5.3-flashx)", checked = "2026-12-22" }
+title = "GLM 5.3 FlashX"
+maker = "z-ai"
+weights = "closed"
+tools = true
+released = "2026-09-18"
+
+[model."z-ai/glm-5.3-flashx-legal"]
+window = 1048576
+answer = 131072
+thinking = "effort"
+price = { input = 0.37, output = 1.25, cached = 0.075 }
+listed = { source = "https://openrouter.ai/api/v1/models (z-ai/glm-5.3-flashx-legal)", checked = "2026-12-22" }
+title = "GLM 5.3 FlashX Legal"
+maker = "z-ai"
+weights = "closed"
+tools = true
+released = "2026-11-02"
+
+[model."z-ai/glm-5.3-prime"]
+window = 1000000
+answer = 131072
+thinking = "effort"
+price = { input = 1.68, output = 5.28, cached = 0.336 }
+listed = { source = "https://openrouter.ai/api/v1/models (z-ai/glm-5.3-prime)", checked = "2026-12-22" }
+title = "GLM 5.3 Prime"
+maker = "z-ai"
+weights = "closed"
+tools = true
+released = "2026-09-23"
+
+[model."z-ai/glm-5.4"]
+window = 1048576
+answer = 943718
+thinking = "effort"
+price = { input = 1.4, output = 4.4, cached = 0.26 }
+listed = { source = "https://openrouter.ai/api/v1/models (z-ai/glm-5.4)", checked = "2026-12-22" }
+title = "GLM 5.4"
+maker = "z-ai"
+weights = "open"
+tools = true
+released = "2026-12-02"
+score = { value = 37.0, version = "listed 2026-12-22", source = "https://openrouter.ai/api/v1/models (z-ai/glm-5.4) benchmarks.artificial_analysis.intelligence_index", checked = "2026-12-22" }

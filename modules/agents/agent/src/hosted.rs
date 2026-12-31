@@ -13,22 +13,24 @@ use link_agent_place::{self as cloud, Account, HostedAgent, Refused, Reply, Requ
 use link_secretive::Duplicate;
 use serde::{Deserialize, Serialize};
 
-/// Your cloud accounts (`lnk cloud list --json`), by their names; none
-/// when that can't say.
+/// Your cloud accounts (`lnk cloud list --json`), by their names; none,
+/// the failure said, when that can't say.
 pub fn accounts() -> Vec<String> {
     #[derive(Deserialize)]
     struct Listed {
         name: String,
     }
-    link_core::lnk()
-        .args(["cloud", "list", "--json"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| serde_json::from_slice::<Vec<Listed>>(&o.stdout).ok())
-        .map_or_else(Vec::new, |a| a.into_iter().map(|a| a.name).collect())
+    if !link_core::module_present("cloud") {
+        return Vec::new();
+    }
+    crate::answered::json_of::<Vec<Listed>>(
+        link_core::lnk()
+            .args(["cloud", "list", "--json"])
+            .stdin(Stdio::null()),
+        "lnk cloud list --json",
+    )
+    // `json_of` says its failure where it happens.
+    .map_or_else(Vec::new, |a| a.into_iter().map(|a| a.name).collect())
 }
 
 /// Whether `account` runs agents: its adapter answers `agent-runs`
@@ -56,7 +58,7 @@ pub fn hosting() -> Vec<Account> {
         .iter()
         .fold(false, |learned, account| kept.learn(account) | learned);
     if learned {
-        let _ = kept.save();
+        link_format::Reported::reported(kept.save(), "save the accounts that run agents");
     }
     accounts
         .into_iter()
@@ -103,12 +105,16 @@ impl RunsAgents {
             .join(name))
     }
 
-    /// What's kept; none when it can't be read, so each is asked again.
+    /// What's kept; none, the failure said, when it can't be read, so
+    /// each is asked again.
     pub fn load() -> Self {
-        Self::path()
-            .ok()
-            .and_then(|path| link_files::saved::read(&path).ok())
-            .unwrap_or_default()
+        match Self::path().and_then(|path| link_files::saved::read(&path)) {
+            Ok(kept) => kept,
+            Err(err) => {
+                link_format::aside_failed("read which accounts run agents", &format!("{err:#}"));
+                Self::default()
+            }
+        }
     }
 
     pub fn save(&self) -> anyhow::Result<()> {
@@ -175,6 +181,29 @@ pub fn call(
     cloud::call_quietly(&account.kind, command, &request)
 }
 
+/// Move `move_id` in `account` ended (`agent-abort`): how it ended, or an
+/// error when that can't be told.
+pub fn abort(account: &Account, move_id: &str) -> anyhow::Result<cloud::Ended> {
+    let request = Request {
+        account: account.duplicate(),
+        r#move: Some(move_id.to_string()),
+        ..Request::default()
+    };
+    cloud::abort(&account.kind, &request)
+}
+
+/// Move `move_id` in `account` taken back ([`abort`]): an error when it had
+/// switched already, or it can't be told.
+pub fn undo(account: &Account, move_id: &str) -> anyhow::Result<()> {
+    match abort(account, move_id)? {
+        cloud::Ended::Undone(_) => Ok(()),
+        cloud::Ended::Switched(at) => bail!(
+            "the move had switched already: the agent answers on {}",
+            link_format::clean(&at.machine)
+        ),
+    }
+}
+
 /// What [`check_member_move`] found of the teams accounts hosting agents
 /// keep.
 #[derive(Debug, Default)]
@@ -182,31 +211,24 @@ pub struct MemberTeams {
     /// Every such team, by ID: a copy of one's file here isn't a team kept
     /// here.
     pub kept_there: std::collections::BTreeSet<String>,
-    /// Each of them the agent is on that keeps it where it goes, a
-    /// machine, to carry there ([`crate::hosted_teams::keep`]).
-    pub carried: Vec<crate::hosted_teams::Carried>,
 }
 
 /// An error, the whole team's move, when agent `id`, a member of a team
 /// an account hosting agents keeps, goes alone where that team's
 /// guarantees can't hold ([`link_agent_team::moving::check`]): `to` says
 /// where it goes from each account. The ways back are the ones its
-/// `agent-team list` says reach each team from a machine (its relay, its
-/// folder service), the roster is its team's file there now, and `own`
+/// `agent-team list` says reach each team from a machine (its folder
+/// service), the roster is its team's file there now, and `own`
 /// is the agent's sandbox file's grants of the teams' folders when it's
-/// here. A team a move brought word of here, the agent on it, that no
-/// account here lists now while one doesn't answer, refuses too: the
-/// cloud that keeps it can't be asked, unless the agent goes to it. An
-/// account that answers no team commands keeps no team of its.
+/// here. An account that answers no team commands keeps no team of its.
 pub fn check_member_move(
     id: &str,
     own: Option<&std::collections::BTreeMap<String, link_harness_contract::harness::TeamFolders>>,
     to: impl Fn(&Account) -> link_agent_team::moving::Toward,
 ) -> anyhow::Result<MemberTeams> {
     use link_agent_place::teams::Action;
-    use link_agent_team::moving::{Kept, Toward, Verdict, Ways, check, keeps_every};
+    use link_agent_team::moving::{Kept, Verdict, Ways, check, keeps_every};
     let mut found = MemberTeams::default();
-    let mut unanswered = Vec::new();
     for account in hosting() {
         let to = to(&account);
         let reply = match call(&account, "agent-team", |r| {
@@ -214,9 +236,10 @@ pub fn check_member_move(
         }) {
             Ok(reply) => reply,
             Err(err) => {
-                if !keeps_every(to) {
-                    unanswered.push((account.name.clone(), err));
-                }
+                link_format::daemon::warn!(
+                    "{} didn't list the teams it keeps: {err:#}",
+                    account.name
+                );
                 continue;
             }
         };
@@ -227,51 +250,247 @@ pub fn check_member_move(
                 continue;
             }
             let mut ways = Ways::default();
-            if listed.relay.is_some() {
-                ways.conversation.insert(listed.id.clone());
-            }
             if listed.files.is_some() {
                 ways.folder.insert(listed.id.clone());
             }
-            let carried = crate::hosted_teams::Carried::read(&account, &listed)?;
-            let team = carried.team()?;
+            let team = team_file(&account, &listed)?;
             let grant = own.map(|own| own.get(&team.name).cloned().unwrap_or_default());
             if let Verdict::Refuses(refusal) =
                 check(&team, Kept::Hosted, id, grant.as_ref(), to, &ways)?
             {
                 return Err(refusal.into());
             }
-            if to == Toward::Machine {
-                found.carried.push(carried);
-            }
-        }
-    }
-    for (team, known) in crate::hosted_teams::Known::load().teams {
-        if found.kept_there.contains(&team) || !known.members.iter().any(|m| m == id) {
-            found.kept_there.insert(team);
-            continue;
-        }
-        found.kept_there.insert(team);
-        if let Some((account, err)) = unanswered.first() {
-            anyhow::bail!(
-                "this agent is on team {}, which a cloud hosting agents keeps, and {account} \
-                 didn't answer whether it keeps the team's guarantees there ({err:#}): try again \
-                 once it answers",
-                known.name
-            );
         }
     }
     Ok(found)
 }
 
-/// Each of your accounts that hosts agents, with what `agent-list`
-/// says of `owner`'s there (`None`: an answer without them), or why it
-/// didn't answer.
-pub fn listed(owner: Option<&str>) -> Vec<(Account, anyhow::Result<Option<Vec<HostedAgent>>>)> {
+/// The file of team `listed`, as its account `account` answers now,
+/// checked as the team its listing names.
+fn team_file(
+    account: &Account,
+    listed: &link_agent_place::teams::HostedTeam,
+) -> anyhow::Result<link_agent_spec::Team> {
+    use link_agent_place::teams::Action;
+    let file = call(account, "agent-team", |r| {
+        r.team = Some(Action::Get(link_agent_place::teams::TeamActionGet {
+            team: listed.id.clone(),
+        }))
+    })?
+    .team
+    .and_then(|t| t.file)
+    .within("the cloud gave no team's file")?
+    .file;
+    link_machine::machine::check_id(&listed.id)?;
+    link_machine::machine::check_name(&listed.name)?;
+    let team = link_agent_spec::parse_team(&file)?;
+    anyhow::ensure!(
+        team.id == listed.id && team.name == listed.name,
+        "the cloud returned another team's file"
+    );
+    Ok(team)
+}
+
+/// Every team the accounts hosting agents here list: an account that
+/// doesn't answer is said in the log, and lists none.
+pub fn listed_teams() -> Vec<link_agent_place::teams::HostedTeam> {
+    use link_agent_place::teams::Action;
+    let mut teams = Vec::new();
+    for account in hosting() {
+        match call(&account, "agent-team", |r| {
+            r.team = Some(Action::List(link_agent_place::teams::TeamActionList {}))
+        }) {
+            Ok(reply) => teams.extend(reply.team.and_then(|t| t.teams).unwrap_or_default()),
+            Err(err) => link_format::daemon::warn!(
+                "{} didn't list the teams it keeps: {err:#}",
+                account.name
+            ),
+        }
+    }
+    teams
+}
+
+/// A typed call of `action` with `args`, acting on `resource`, as
+/// `account`'s customer: what `agent-call` carries
+/// ([`link_agent_place::send`]).
+pub fn call_of(
+    account: &Account,
+    action: &str,
+    args: serde_json::Value,
+    resource: Option<String>,
+) -> anyhow::Result<cloud::Call> {
+    Ok(cloud::Call {
+        action: action
+            .parse()
+            .map_err(|err| anyhow::anyhow!("{action:?} isn't an action: {err}"))?,
+        args,
+        spec: serde_json::Value::Null,
+        caller: account.identity.clone(),
+        resource,
+    })
+}
+
+/// What a call that came back as `sent` answered, from `account`: its
+/// output when it completed, else why not, in a sentence. One the account
+/// refused is marked [`link_format::Refused`]: the person's to put right,
+/// never a fault of Link's to report. A call refused
+/// before it was sent ([`cloud::Sent::Unsent`]) is
+/// [`crate::hosted::Unsent`], for its caller to point elsewhere; one
+/// refused for now ([`cloud::Sent::Later`]) is [`cloud::Later`], for its
+/// caller to send again then.
+pub fn output(account: &str, sent: cloud::Sent) -> anyhow::Result<serde_json::Value> {
+    use link_actions::call::Outcome;
+    let account = link_format::clean(account);
+    match sent {
+        cloud::Sent::Ended(Outcome::Completed { output }) => Ok(output),
+        cloud::Sent::Ended(Outcome::Refused { reason } | Outcome::Declined { reason }) => Err(
+            link_format::refused(anyhow!("{account}: {}", link_format::clean(&reason))),
+        ),
+        cloud::Sent::Ended(Outcome::Failed { reason } | Outcome::Interrupted { reason }) => {
+            bail!("{account}: {}", link_format::clean(&reason))
+        }
+        cloud::Sent::Later(later) => Err(later.into()),
+        cloud::Sent::Unsent(why) => Err(Unsent(why).into()),
+    }
+}
+
+/// The chat `named` names of agent `id`, which `account` hosts, by its ID
+/// or its title (`agent.chat.list` there); named none, a new chat titled
+/// `title` (`agent.chat.create`). An ID is taken as it is: the account
+/// refuses one its agent hasn't.
+pub async fn chat_of(
+    account: &Account,
+    id: &str,
+    named: Option<&str>,
+    title: Option<&str>,
+) -> anyhow::Result<String> {
+    #[derive(Deserialize)]
+    struct Chat {
+        id: String,
+        title: Option<String>,
+    }
+    #[derive(Deserialize)]
+    struct Chats {
+        chats: Vec<Chat>,
+    }
+    let agent = crate::settings::ids::written(id);
+    let ask = |action: &str, args: serde_json::Value| -> anyhow::Result<cloud::Call> {
+        call_of(account, action, args, Some(agent.clone()))
+    };
+    let answered = |sent| output(&account.name, sent);
+    match named {
+        Some(named) if link_connection_contract::is_chat(named) => Ok(named.to_string()),
+        Some(named) => {
+            let call = ask(&ACTIONS.chat_list, serde_json::json!({"agent": agent}))?;
+            let listed: Chats =
+                serde_json::from_value(answered(cloud::send(account, &call, |_| Ok(())).await?)?)
+                    .within("the chats the account listed")?;
+            let titled: Vec<String> = listed
+                .chats
+                .into_iter()
+                .filter(|chat| chat.title.as_deref() == Some(named))
+                .map(|chat| chat.id)
+                .collect();
+            match &titled[..] {
+                [one] => Ok(one.clone()),
+                [] => bail!("its agent has no chat titled {}", link_format::clean(named)),
+                many => bail!(
+                    "{} chats are titled {}: {}; name one by its ID",
+                    many.len(),
+                    link_format::clean(named),
+                    many.join(", ")
+                ),
+            }
+        }
+        None => {
+            let mut args = serde_json::json!({"agent": agent});
+            if let Some(title) = title {
+                args["title"] = title.into();
+            }
+            let call = ask(&ACTIONS.chat_create, args)?;
+            let made: Chat =
+                serde_json::from_value(answered(cloud::send(account, &call, |_| Ok(())).await?)?)
+                    .within("the chat the account created")?;
+            Ok(made.id)
+        }
+    }
+}
+
+/// The actions called on an account that hosts agents
+/// (`hosted_actions.toml`).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Actions {
+    list: String,
+    chat_list: String,
+    chat_create: String,
+}
+
+static ACTIONS: std::sync::LazyLock<Actions> = std::sync::LazyLock::new(|| {
+    toml::from_str(include_str!("hosted_actions.toml")).expect("checked hosted_actions.toml")
+});
+
+/// A call an account's API can't take, refused before it was sent: why,
+/// naming the action or its argument.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unsent(pub String);
+
+impl std::fmt::Display for Unsent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unsent {}
+
+/// The agents `account` hosts for you, as its API lists them
+/// (`agent.agent.list` through `agent-call`), each checked.
+pub fn hosted_agents(account: &Account) -> anyhow::Result<Vec<HostedAgent>> {
+    #[derive(Deserialize)]
+    struct Listed {
+        agents: Vec<Entry>,
+    }
+    #[derive(Deserialize)]
+    struct Entry {
+        name: String,
+        workload: Option<String>,
+        state: Option<String>,
+    }
+    let call = call_of(
+        account,
+        &ACTIONS.list,
+        serde_json::Value::Object(Default::default()),
+        None,
+    )?;
+    let sent = cloud::send_blocking(account, &call, |_| Ok(()))?;
+    let listed: Listed = serde_json::from_value(output(&account.name, sent)?)
+        .within(format!("what {} listed", link_format::clean(&account.name)))?;
+    let agents: Vec<HostedAgent> = listed
+        .agents
+        .into_iter()
+        .map(|entry| {
+            let workload = entry.workload.within("a listed agent has no ID")?;
+            Ok(HostedAgent {
+                id: crate::settings::ids::parse(&workload)?,
+                name: entry.name,
+                owner: None,
+                state: entry.state,
+                since: None,
+            })
+        })
+        .collect::<anyhow::Result<_>>()?;
+    cloud::check_hosted(&agents)
+        .within(format!("what {} listed", link_format::clean(&account.name)))?;
+    Ok(agents)
+}
+
+/// Each of your accounts that hosts agents, with the agents it lists for
+/// you, or why it didn't answer.
+pub fn listed() -> Vec<(Account, anyhow::Result<Vec<HostedAgent>>)> {
     hosting()
         .into_iter()
         .map(|account| {
-            let agents = cloud::hosted_agents(&account, owner);
+            let agents = hosted_agents(&account);
             (account, agents)
         })
         .collect()
@@ -288,12 +507,11 @@ pub struct TeamFolderAt {
 }
 
 /// Every team the accounts hosting agents keep a folder of and name a
-/// folder service for, each checked: as they list them, else as a move
-/// brought word of them ([`crate::hosted_teams::listed`]). An account
+/// folder service for, each checked, as they list them ([`listed_teams`]). An account
 /// that doesn't answer is said in the log and keeps none, so its teams'
 /// folders are reached as folders here until it answers again.
 pub fn team_folders() -> Vec<TeamFolderAt> {
-    crate::hosted_teams::listed()
+    listed_teams()
         .into_iter()
         .filter_map(|team| {
             let (owner, files) = (team.owner?, team.files?);
@@ -351,7 +569,7 @@ pub fn local_time(at: u64) -> String {
 
 /// `YYYY-MM-DD` and `HH:MM` of Unix seconds `at`, this machine's time.
 fn local(at: u64) -> (String, String) {
-    let Ok(at) = libc::time_t::try_from(at) else {
+    let Ok(at) = at.try_into() else {
         return ("a far date".into(), "--:--".into());
     };
     // SAFETY: `tm` is written by localtime_r, which reads only `at`.
@@ -437,6 +655,38 @@ pub fn unless_refused(account: &str, reply: &Reply) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The actions an account is called with read, each an action's name.
+    #[test]
+    fn the_hosted_actions_read() {
+        for action in [&ACTIONS.list, &ACTIONS.chat_list, &ACTIONS.chat_create] {
+            assert_eq!(action.split('.').count(), 3, "{action}");
+        }
+    }
+
+    /// What a cloud account refused is its owner's to put right: said as it
+    /// was, never as a fault of Link's to report. One that failed is.
+    #[test]
+    fn a_call_refused_is_never_a_bug_to_report() {
+        use link_actions::call::Outcome;
+        let ended = |outcome| {
+            link_format::Report::from(output("link", cloud::Sent::Ended(outcome)).unwrap_err())
+        };
+        let reason = || "The file is 11 bytes, past the 10 a file may be".to_string();
+        for outcome in [
+            Outcome::Refused { reason: reason() },
+            Outcome::Declined { reason: reason() },
+        ] {
+            let said = ended(outcome);
+            assert!(!said.is_bug(), "{said:?}");
+            assert!(
+                said.headline.to_string().contains("11 bytes"),
+                "{}",
+                said.headline
+            );
+        }
+        assert!(ended(Outcome::Failed { reason: reason() }).is_bug());
+    }
 
     /// The file is where its schema says, so `lnk upgrade` finds it.
     #[test]

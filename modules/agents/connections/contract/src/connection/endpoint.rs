@@ -1,7 +1,9 @@
 use super::*;
+use crate::constants::{STARTED_LOOK, STARTED_LOOK_MOST};
 
-/// The longest wait for a harness's answer, token to token.
-pub(super) const ANSWER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+/// The longest wait for the next piece of what an endpoint answers a
+/// request with. A turn's answer has none ([`crate::acp`]).
+const ANSWER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// The longest wait to connect to the harness's endpoint.
 const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -21,6 +23,15 @@ pub(super) struct Sent<'a> {
     /// The most its message stands ([`crate::acp::Said::standing`]): a
     /// firing's, which its schedule or subagent recorded.
     pub(super) standing: Option<link_agent_identity::access::Standing>,
+    /// The number the message was made under ([`crate::acp::Said::number`]).
+    pub(super) number: link_interactions::stops::Number,
+    /// The call that made it ([`crate::acp::Said::made`]).
+    pub(super) made: Option<&'a crate::acp::Made>,
+    /// What it does while a turn runs. None: as the harness's settings say.
+    pub(super) busy: Option<link_agent_state_protocol::steering::Busy>,
+    /// Whether whoever sends it knows others write in its conversation, or
+    /// in the one that set it off ([`Bridge::shares`]).
+    pub(super) shared: bool,
 }
 
 /// The body of each request on an endpoint's connection.
@@ -31,10 +42,37 @@ type Body = http_body_util::Full<hyper::body::Bytes>;
 /// proxy): proved first, with [`Bridge::proof`], and opened with the
 /// agent's headers and key on that same connection, so whatever else
 /// took the port (while the harness started, or restarted) gets
-/// neither. A connection closed before it answers is tried again, as a
+/// neither. A connection closed before it opens is tried again, as a
 /// refused one is: a harness starting again lets its port's connections
 /// go until it's up.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "retries while what holds the port starts"
+)]
 pub(super) async fn upgraded(bridge: &Bridge) -> anyhow::Result<crate::acp::Socket> {
+    let began = tokio::time::Instant::now();
+    loop {
+        match opened(bridge).await? {
+            Opened::Open(socket) => return Ok(*socket),
+            // A harness stopping proves itself, then lets the connection
+            // go as it's opened. Nothing of a message was sent.
+            Opened::Closed(_) if began.elapsed() < crate::constants::WAKING => {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            Opened::Closed(err) => anyhow::bail!("reaching the agent: {err}"),
+        }
+    }
+}
+
+/// What opening the harness's ACP once came to, when it wasn't refused.
+enum Opened {
+    Open(Box<crate::acp::Socket>),
+    /// The connection closed before the harness answered: it has nothing.
+    Closed(hyper::Error),
+}
+
+/// Opens the harness's ACP on one connection ([`upgraded`]).
+async fn opened(bridge: &Bridge) -> anyhow::Result<Opened> {
     use tokio_tungstenite::tungstenite::{handshake::client::generate_key, protocol::Role};
     let (mut sender, endpoint) = reached(bridge, true).await?;
     let request = headed(hyper::Request::get(crate::acp::ACP_PATH), bridge, &endpoint)
@@ -43,32 +81,47 @@ pub(super) async fn upgraded(bridge: &Bridge) -> anyhow::Result<crate::acp::Sock
         .header(hyper::header::SEC_WEBSOCKET_VERSION, "13")
         .header(hyper::header::SEC_WEBSOCKET_KEY, generate_key())
         .body(Body::default())?;
-    sender
-        .ready()
-        .await
-        .map_err(|err| anyhow::anyhow!("reaching the agent: {err}"))?;
-    let mut response = tokio::time::timeout(CONNECT_TIMEOUT, sender.send_request(request))
-        .await
-        .map_err(|_| anyhow::anyhow!("the agent didn't answer"))?
-        .map_err(|err| anyhow::anyhow!("reaching the agent: {err}"))?;
+    if let Err(err) = sender.ready().await {
+        return Ok(Opened::Closed(err));
+    }
+    let mut response =
+        match tokio::time::timeout(CONNECT_TIMEOUT, sender.send_request(request)).await {
+            Err(_) => anyhow::bail!("the agent didn't answer"),
+            Ok(Ok(response)) => response,
+            Ok(Err(err)) if closed(&err) => return Ok(Opened::Closed(err)),
+            Ok(Err(err)) => anyhow::bail!("reaching the agent: {err}"),
+        };
     let status = response.status();
     if status != hyper::StatusCode::SWITCHING_PROTOCOLS {
-        let body = read_all(&mut response).await.unwrap_or_default();
-        let why = serde_json::from_slice::<serde_json::Value>(&body)
-            .ok()
-            .and_then(|v| v["error"]["message"].as_str().map(str::to_string))
-            .unwrap_or_default();
-        anyhow::bail!("the agent answered {status} {}", link_format::clean(&why));
+        let body = match read_all(&mut response).await {
+            Ok(body) => body,
+            Err(err) => format!("its answer couldn't be read: {err:#}").into_bytes(),
+        };
+        return Err(anyhow::Error::new(Refused::of(status.as_u16(), &body)));
     }
     let upgraded = hyper::upgrade::on(response)
         .await
         .map_err(|err| anyhow::anyhow!("reaching the agent: {err}"))?;
-    Ok(tokio_tungstenite::WebSocketStream::from_raw_socket(
+    let socket = tokio_tungstenite::WebSocketStream::from_raw_socket(
         hyper_util::rt::TokioIo::new(upgraded),
         Role::Client,
-        None,
+        Some(
+            tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
+                .max_message_size(Some(crate::constants::ACP_MESSAGE_MOST))
+                .max_frame_size(Some(crate::constants::ACP_MESSAGE_MOST)),
+        ),
     )
-    .await)
+    .await;
+    Ok(Opened::Open(Box::new(socket)))
+}
+
+/// Whether `err` is a connection that closed before its answer began.
+fn closed(err: &hyper::Error) -> bool {
+    use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset};
+    let reset = std::error::Error::source(err)
+        .and_then(|source| source.downcast_ref::<std::io::Error>())
+        .is_some_and(|err| matches!(err.kind(), BrokenPipe | ConnectionAborted | ConnectionReset));
+    reset || err.is_canceled() || err.is_closed() || err.is_incomplete_message()
 }
 
 /// A connection to the harness's endpoint, on this machine's loopback
@@ -89,7 +142,7 @@ async fn reached(
 ) -> anyhow::Result<(hyper::client::conn::http1::SendRequest<Body>, Endpoint)> {
     let endpoint = endpoint_parts(&bridge.endpoint)?;
     let (authority, port) = (&endpoint.authority, endpoint.reach.to_string());
-    let started = std::time::Instant::now();
+    let started = tokio::time::Instant::now();
     let sender = loop {
         let stream = tokio::time::timeout(CONNECT_TIMEOUT, connect_starting(&endpoint.reach))
             .await
@@ -114,8 +167,9 @@ async fn reached(
             Asked::Proved => break sender,
             // What held the port let the connection go unanswered: a
             // sandbox's proxy with no harness behind it yet, or a harness
-            // ending as another starts. The next connection may reach it.
-            Asked::Closed if started.elapsed() < STARTING => {
+            // ending as another starts. The next connection may reach it,
+            // and nothing was sent, so it has as long as one woken.
+            Asked::Closed if started.elapsed() < crate::constants::WAKING => {
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             }
             Asked::Closed => anyhow::bail!(
@@ -140,6 +194,98 @@ impl std::fmt::Display for Unreached {
 }
 
 impl std::error::Error for Unreached {}
+
+/// That what answers on the agent's port, named here, couldn't prove it
+/// holds the agent's key: another program's, or the harness of a start that
+/// ended before this key was made. The next start gives both sides one.
+#[derive(Debug)]
+pub struct Unproved(pub String);
+
+impl std::fmt::Display for Unproved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "what answers on the agent's {} isn't its harness (it couldn't prove it holds the \
+             agent's key): nothing was sent to it",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for Unproved {}
+
+/// What the endpoint answers, as JSON, when it won't open the harness's
+/// ACP: `{"error": {"message", "told"?}}`. A harness says only why; what
+/// relays to a harness on another machine says too what the person in the
+/// chat is told when it can't reach it. Both sides read and write this
+/// one shape.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Refusal {
+    pub error: Refused,
+}
+
+/// Why the endpoint wouldn't open the harness's ACP, with its status:
+/// `message` for the bridge's log, and `told`, when the endpoint says it,
+/// what the person in the chat is told ([`crate::couldnt_answer`]):
+/// what failed, whose fault it is and what to do.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Refused {
+    /// The answer's HTTP status, as the bridge read it.
+    #[serde(skip)]
+    pub status: u16,
+    /// Why, for the bridge's log.
+    pub message: String,
+    /// What the person in the chat is told; none, the bridge's own words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub told: Option<String>,
+}
+
+impl Refused {
+    /// The endpoint's refusal with `status` and `body`: a [`Refusal`],
+    /// or why in its own words, cleaned, when it isn't one.
+    fn of(status: u16, body: &[u8]) -> Self {
+        match serde_json::from_slice::<Refusal>(body) {
+            Ok(Refusal { error }) => Self {
+                status,
+                message: link_format::clean(&error.message),
+                told: error
+                    .told
+                    .map(|told| {
+                        link_format::clean(&told)
+                            .chars()
+                            .take(crate::constants::TOLD_MAX)
+                            .collect()
+                    })
+                    .filter(|told: &String| !told.trim().is_empty()),
+            },
+            Err(_) => Self {
+                status,
+                message: link_format::clean(&String::from_utf8_lossy(body))
+                    .chars()
+                    .take(crate::constants::TOLD_MAX)
+                    .collect(),
+                told: None,
+            },
+        }
+    }
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let reason = hyper::StatusCode::from_u16(self.status)
+            .ok()
+            .and_then(|status| status.canonical_reason())
+            .unwrap_or_default();
+        write!(f, "the agent answered {} {reason}", self.status)?;
+        match self.message.trim() {
+            "" => Ok(()),
+            message => write!(f, " {message}"),
+        }
+    }
+}
+
+impl std::error::Error for Refused {}
 
 /// A failed connection to the endpoint, an [`Unreached`] where nothing
 /// listens there.
@@ -226,11 +372,9 @@ async fn prove(
         Ok(Ok(None)) => return Ok(Asked::Closed),
         answered => answered.ok().and_then(Result::ok).flatten().flatten(),
     };
-    anyhow::ensure!(
-        proof.is_some_and(|proof| crate::harness::proof_matches(key, &challenge, &proof)),
-        "what answers on the agent's {port} isn't its harness (it couldn't prove it \
-         holds the agent's key): nothing was sent to it"
-    );
+    if !proof.is_some_and(|proof| crate::harness::proof_matches(key, &challenge, &proof)) {
+        return Err(Unproved(port.to_string()).into());
+    }
     Ok(Asked::Proved)
 }
 
@@ -334,9 +478,9 @@ trait Stream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
 
 impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Stream for S {}
 
-/// How long a refused connection to an agent, or one closed unanswered,
-/// is tried again: one woken from idle, or started again, starts within
-/// it.
+/// How long a refused connection to an agent is tried again: what holds
+/// its port, a door or a sandbox's proxy, takes it within that. One closed
+/// unanswered has [`crate::constants::WAKING`].
 const STARTING: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The longest answer read whole (an error's, or one not streamed), and
@@ -491,357 +635,16 @@ pub(super) async fn started(bridge: &Bridge) {
             UP.store(true, Ordering::Relaxed);
             return;
         }
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        tokio::time::sleep(look_again(start.elapsed())).await;
     }
+}
+
+/// How long to wait before looking again for an endpoint waited for
+/// `waited`: a tenth of that, so what a look comes late by stays small
+/// beside the start itself.
+fn look_again(waited: std::time::Duration) -> std::time::Duration {
+    (waited / 10).clamp(STARTED_LOOK, STARTED_LOOK_MOST)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// What one connection to a stand-in endpoint carried, request by
-    /// request: each one's head and body.
-    type Carried = std::sync::Arc<std::sync::Mutex<Vec<Vec<String>>>>;
-
-    /// How a stand-in endpoint answers the challenge.
-    #[derive(Clone, Copy)]
-    enum Answer {
-        /// 200 to everything, with no proof: a program that took the port.
-        Anything,
-        /// A proof made with another key.
-        OtherKey,
-        /// The proof, with the key: the harness.
-        Harness,
-    }
-
-    /// A stand-in endpoint on a port of its own, answering `answer`, and
-    /// what each connection to it carried. Its ACP's WebSocket opens.
-    async fn stand_in(answer: Answer) -> (u16, Carried) {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let carried: Carried = Default::default();
-        let all = carried.clone();
-        tokio::spawn(async move {
-            while let Ok((stream, _)) = listener.accept().await {
-                tokio::spawn(stand_in_carries(stream, answer, all.clone()));
-            }
-        });
-        (port, carried)
-    }
-
-    /// [`stand_in`] on a Unix socket at `path`, as a sandbox's `in.sock`
-    /// is when `port` (two bytes, which it checks) comes first.
-    async fn stand_in_socket(answer: Answer, path: &std::path::Path, port: Option<u16>) -> Carried {
-        use tokio::io::AsyncReadExt;
-        let listener = tokio::net::UnixListener::bind(path).unwrap();
-        let carried: Carried = Default::default();
-        let all = carried.clone();
-        tokio::spawn(async move {
-            while let Ok((mut stream, _)) = listener.accept().await {
-                if let Some(port) = port
-                    && stream.read_u16().await.ok() != Some(port)
-                {
-                    continue;
-                }
-                tokio::spawn(stand_in_carries(stream, answer, all.clone()));
-            }
-        });
-        carried
-    }
-
-    /// What a stand-in endpoint does with one connection: answers each
-    /// request, kept in `carried`.
-    async fn stand_in_carries<S>(stream: S, answer: Answer, carried: Carried)
-    where
-        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
-    {
-        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
-        let n = {
-            let mut carried = carried.lock().unwrap();
-            carried.push(Vec::new());
-            carried.len() - 1
-        };
-        let mut stream = tokio::io::BufReader::new(stream);
-        loop {
-            let mut head = String::new();
-            loop {
-                let mut line = String::new();
-                if stream.read_line(&mut line).await.unwrap_or(0) == 0 {
-                    return;
-                }
-                head.push_str(&line);
-                if line == "\r\n" {
-                    break;
-                }
-            }
-            let header = |name: &str| {
-                head.lines()
-                    .find_map(|l| {
-                        let (k, v) = l.split_once(':')?;
-                        k.eq_ignore_ascii_case(name).then(|| v.trim().to_string())
-                    })
-                    .unwrap_or_default()
-            };
-            let length: usize = header("content-length").parse().unwrap_or(0);
-            let mut body = vec![0; length];
-            stream.read_exact(&mut body).await.unwrap();
-            let request = format!("{head}{}", String::from_utf8_lossy(&body));
-            carried.lock().unwrap()[n].push(request);
-            let answer = if head.starts_with("GET /_link/proof") {
-                let challenge = header("link-challenge");
-                let proof = match answer {
-                    Answer::Anything => String::new(),
-                    Answer::OtherKey => {
-                        let proof = crate::harness::endpoint_proof(
-                            &link_secretive::Secret::from("other".to_string()),
-                            &challenge,
-                        );
-                        format!("Link-Proof: {proof}\r\n")
-                    }
-                    Answer::Harness => {
-                        let proof = crate::harness::endpoint_proof(
-                            &link_secretive::Secret::from("the-key".to_string()),
-                            &challenge,
-                        );
-                        format!("Link-Proof: {proof}\r\n")
-                    }
-                };
-                format!("HTTP/1.1 200 OK\r\n{proof}Content-Length: 0\r\n\r\n")
-            } else {
-                // ACP's WebSocket, opened: what it then carries is the
-                // ACP client's to test.
-                let accept = tokio_tungstenite::tungstenite::handshake::derive_accept_key(
-                    header("sec-websocket-key").as_bytes(),
-                );
-                let _ = stream
-                    .get_mut()
-                    .write_all(
-                        format!(
-                            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\
-                             Connection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
-                        )
-                        .as_bytes(),
-                    )
-                    .await;
-                return;
-            };
-            if stream.get_mut().write_all(answer.as_bytes()).await.is_err() {
-                return;
-            }
-        }
-    }
-
-    /// [`stand_in`] that first closes `closed` connections unanswered,
-    /// as a sandbox's proxy does while its harness starts again.
-    async fn stand_in_after(closed: usize, answer: Answer) -> (u16, Carried) {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let carried: Carried = Default::default();
-        let all = carried.clone();
-        tokio::spawn(async move {
-            for _ in 0..closed {
-                drop(listener.accept().await);
-            }
-            while let Ok((stream, _)) = listener.accept().await {
-                tokio::spawn(stand_in_carries(stream, answer, all.clone()));
-            }
-        });
-        (port, carried)
-    }
-
-    fn bridge_to(port: u16, proof: bool) -> Bridge {
-        Bridge {
-            agent: "main".into(),
-            endpoint: format!("http://127.0.0.1:{port}/acp"),
-            key: "the-key".to_string().into(),
-            proof,
-            ..Bridge::default()
-        }
-    }
-
-    /// Whatever else took the agent's port, answering anything, or with a
-    /// proof made with another key, gets neither the key nor the message.
-    #[tokio::test]
-    async fn a_stand_in_that_cant_prove_gets_neither_the_key_nor_the_message() {
-        for answer in [Answer::Anything, Answer::OtherKey] {
-            let (port, carried) = stand_in(answer).await;
-            let (progress, _) = tokio::sync::watch::channel(Progress::default());
-            let err = ask(
-                &bridge_to(port, true),
-                "telegram:42",
-                "my secret plans",
-                &progress,
-            )
-            .await
-            .unwrap_err();
-            assert!(format!("{err:#}").contains("isn't its harness"), "{err:#}");
-            let carried = format!("{:?}", carried.lock().unwrap());
-            assert!(carried.contains("/_link/proof"), "{carried}");
-            for never in ["the-key", "my secret plans", "uthorization", "telegram:42"] {
-                assert!(!carried.contains(never), "{never} reached it: {carried}");
-            }
-        }
-    }
-
-    /// The harness proves it holds the key, and the key and its ACP's
-    /// WebSocket go on the connection that proved it. Without `proof` (an
-    /// adapter that can't), the WebSocket opens as it always did.
-    #[tokio::test]
-    async fn the_harness_proves_it_and_gets_the_message_on_that_connection() {
-        let (port, carried) = stand_in(Answer::Harness).await;
-        upgraded(&bridge_to(port, true)).await.unwrap();
-        let carried = carried.lock().unwrap().clone();
-        let proved: Vec<&Vec<String>> = carried
-            .iter()
-            .filter(|c| c.iter().any(|r| r.starts_with("GET /_link/proof")))
-            .collect();
-        assert_eq!(proved.len(), 1, "{carried:?}");
-        assert_eq!(proved[0].len(), 2, "{carried:?}");
-        let opened = &proved[0][1];
-        assert!(opened.starts_with("GET /acp"), "{opened}");
-        assert!(opened.contains("authorization: Bearer the-key"), "{opened}");
-        // Each names its agent, the proof too.
-        for request in proved[0] {
-            assert!(request.contains("link-agent: main"), "{request}");
-        }
-
-        let (port, carried) = stand_in(Answer::Anything).await;
-        upgraded(&bridge_to(port, false)).await.unwrap();
-        let carried = format!("{:?}", carried.lock().unwrap());
-        assert!(!carried.contains("/_link/proof"), "{carried}");
-        assert!(carried.contains("Bearer the-key"), "{carried}");
-    }
-
-    /// A harness starting again closes connections unanswered until it's
-    /// up; the message waits for it, and goes on the connection that
-    /// proved it, never "isn't its harness".
-    #[tokio::test]
-    async fn a_connection_closed_unanswered_is_tried_again() {
-        let (port, carried) = stand_in_after(2, Answer::Harness).await;
-        upgraded(&bridge_to(port, true)).await.unwrap();
-        // Another test's probe of a port it once held can reach this one.
-        let carried = carried.lock().unwrap().clone();
-        let proved: Vec<&Vec<String>> = carried
-            .iter()
-            .filter(|c| c.iter().any(|r| r.starts_with("GET /_link/proof")))
-            .collect();
-        assert_eq!(proved.len(), 1, "{carried:?}");
-        assert!(proved[0][1].contains("Bearer the-key"), "{carried:?}");
-    }
-
-    /// An endpoint over a Unix socket (`unix:`): the proof and the ACP's
-    /// WebSocket go on it, to a socket that speaks HTTP itself, and to a
-    /// sandbox's `in.sock`, told the port inside first. What can't prove
-    /// it's the harness there gets neither the key nor the message.
-    #[tokio::test]
-    async fn an_endpoint_on_a_unix_socket_is_asked_after_its_proof() {
-        let dir = link_test_kit::TempDir::new("unix-endpoint");
-        let (progress, _) = tokio::sync::watch::channel(Progress::default());
-        for (name, port) in [("harness.sock", None), ("in.sock", Some(18800))] {
-            let path = dir.join(name);
-            let carried = stand_in_socket(Answer::Harness, &path, port).await;
-            let endpoint = match port {
-                None => format!("unix:{}", path.display()),
-                Some(port) => format!("unix:{}:{port}", path.display()),
-            };
-            let bridge = Bridge {
-                endpoint,
-                ..bridge_to(0, true)
-            };
-            upgraded(&bridge).await.unwrap();
-            let carried = carried.lock().unwrap().clone();
-            let proved: Vec<&Vec<String>> = carried
-                .iter()
-                .filter(|c| c.iter().any(|r| r.starts_with("GET /_link/proof")))
-                .collect();
-            assert_eq!(proved.len(), 1, "{carried:?}");
-            let opened = &proved[0][1];
-            assert!(opened.starts_with("GET /acp"), "{opened}");
-            assert!(opened.contains("authorization: Bearer the-key"), "{opened}");
-            let host = match port {
-                None => "host: localhost".to_string(),
-                Some(port) => format!("host: 127.0.0.1:{port}"),
-            };
-            assert!(opened.contains(&host), "{opened}");
-        }
-
-        let path = dir.join("other.sock");
-        let carried = stand_in_socket(Answer::OtherKey, &path, None).await;
-        let bridge = Bridge {
-            endpoint: format!("unix:{}", path.display()),
-            ..bridge_to(0, true)
-        };
-        let err = ask(&bridge, "telegram:42", "my secret plans", &progress)
-            .await
-            .unwrap_err();
-        assert!(format!("{err:#}").contains("isn't its harness"), "{err:#}");
-        let carried = format!("{:?}", carried.lock().unwrap());
-        for never in ["the-key", "my secret plans"] {
-            assert!(!carried.contains(never), "{never} reached it: {carried}");
-        }
-
-        for bad in [
-            "unix:",
-            "unix:relative.sock",
-            "unix:/a\nb.sock",
-            "unix:/x/in.sock:80",
-            "unix:/x/in.sock:99999",
-        ] {
-            assert!(endpoint_parts(bad).is_err(), "{bad:?}");
-        }
-    }
-
-    /// An endpoint's socket is reached as itself, and only when what
-    /// listens on it runs as its owner, who owns its folder too: a link
-    /// put in its place (by whoever writes that folder), a socket of
-    /// another user's there, or one whose listener is someone else, is
-    /// refused before anything is sent, so nothing else is handed the
-    /// key or the message.
-    #[tokio::test]
-    async fn an_endpoint_socket_swapped_for_another_gets_nothing() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = link_test_kit::TempDir::new("unix-swapped");
-        let ask_at = |path: &std::path::Path| Bridge {
-            endpoint: format!("unix:{}:18800", path.display()),
-            ..bridge_to(0, true)
-        };
-        // Another socket on the machine, a harness that would prove.
-        let elsewhere = dir.join("elsewhere");
-        std::fs::create_dir(&elsewhere).unwrap();
-        let target = elsewhere.join("in.sock");
-        let carried = stand_in_socket(Answer::Harness, &target, Some(18800)).await;
-        let folder = dir.join("unit");
-        std::fs::create_dir(&folder).unwrap();
-        let swapped = folder.join("in.sock");
-        std::os::unix::fs::symlink(&target, &swapped).unwrap();
-        let err = upgraded(&ask_at(&swapped)).await.unwrap_err();
-        assert!(format!("{err:#}").contains("isn't"), "{err:#}");
-        assert!(
-            carried.lock().unwrap().is_empty(),
-            "a link is never followed"
-        );
-        // The real one, there, is asked.
-        std::fs::remove_file(&swapped).unwrap();
-        let carried = stand_in_socket(Answer::Harness, &swapped, Some(18800)).await;
-        upgraded(&ask_at(&swapped)).await.unwrap();
-        assert!(!carried.lock().unwrap().is_empty());
-
-        // SAFETY: geteuid has no preconditions.
-        if unsafe { libc::geteuid() } != 0 {
-            return;
-        }
-        // Its folder another user's, the socket not: refused.
-        let theirs = dir.join("theirs");
-        std::fs::create_dir(&theirs).unwrap();
-        std::fs::set_permissions(&theirs, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let path = theirs.join("in.sock");
-        let carried = stand_in_socket(Answer::Harness, &path, Some(18800)).await;
-        std::os::unix::fs::chown(&theirs, Some(65534), Some(65534)).unwrap();
-        assert!(upgraded(&ask_at(&path)).await.is_err());
-        // Both that user's, but what listens isn't: refused too.
-        std::os::unix::fs::chown(&path, Some(65534), Some(65534)).unwrap();
-        let err = upgraded(&ask_at(&path)).await.unwrap_err();
-        assert!(format!("{err:#}").contains("isn't"), "{err:#}");
-        assert!(carried.lock().unwrap().is_empty(), "nothing reached it");
-    }
-}
+mod tests;

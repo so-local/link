@@ -35,7 +35,7 @@ pub(super) fn run(driver: &Driver, store: &Store, unit: &str, epoch: &str) -> an
     })?;
     let mut active: Option<OwnedChild> = None;
     let mut active_revision = 0;
-    let mut ready_path = None;
+    let mut ready_path: Option<std::path::PathBuf> = None;
     let mut restart = Instant::now();
     let result = (|| -> anyhow::Result<()> {
         'supervise: loop {
@@ -58,7 +58,7 @@ pub(super) fn run(driver: &Driver, store: &Store, unit: &str, epoch: &str) -> an
             {
                 active.take().expect("active worker").finish()?;
                 if let Some(path) = ready_path.take() {
-                    let _ = std::fs::remove_file(path);
+                    link_format::aside_unless_missing(&path, std::fs::remove_file(&path));
                 }
                 store.update(|saved| {
                     let record = current(saved, epoch)?;
@@ -105,7 +105,7 @@ pub(super) fn run(driver: &Driver, store: &Store, unit: &str, epoch: &str) -> an
                 command
                     .stdin(Stdio::piped())
                     .stdout(Stdio::null())
-                    .stderr(Stdio::null());
+                    .stderr(store.stderr_of("worker")?);
                 link_secretive::process::ends_with_parent(&mut command, libc::SIGTERM);
                 let mut child = OwnedChild::spawn(&mut command)?;
                 let worker = Identity::of(child.child().id())?;
@@ -240,14 +240,23 @@ pub(super) fn run(driver: &Driver, store: &Store, unit: &str, epoch: &str) -> an
     })();
     // Finish before clearing identities, even on malformed intent or I/O failure.
     let cleanup = active.take().map(OwnedChild::finish).transpose();
-    if let Some(path) = ready_path {
-        let _ = std::fs::remove_file(path);
-    }
-    let failure = result
-        .as_ref()
-        .err()
-        .map(|_| "guest controller failed".to_owned());
-    let _ = store.update(|saved| {
+    let removed = match ready_path {
+        Some(path) => match std::fs::remove_file(&path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                Err(anyhow::Error::new(error).context(format!("removing {}", path.display())))
+            }
+            _ => Ok(()),
+        },
+        None => Ok(()),
+    };
+    let failure = result.as_ref().err().map(|error| {
+        let said = store.stderr_tail("worker");
+        match said.is_empty() {
+            true => format!("guest controller failed: {error:#}"),
+            false => format!("guest controller failed: {error:#}; its worker said: {said}"),
+        }
+    });
+    let recorded = store.update(|saved| {
         let record = current(saved, epoch)?;
         if cleanup.is_ok() && record.cleanup_confirmed()? {
             record.worker = None;
@@ -258,7 +267,17 @@ pub(super) fn run(driver: &Driver, store: &Store, unit: &str, epoch: &str) -> an
         Ok(())
     });
     cleanup?;
-    result
+    // The first failure ends this, the others said beside it.
+    let mut ended = result;
+    for later in [removed, recorded] {
+        if let Err(later) = later {
+            ended = match ended {
+                Ok(()) => Err(later),
+                Err(first) => Err(first.context(format!("and then: {later:#}"))),
+            };
+        }
+    }
+    ended
 }
 fn current<'a>(saved: &'a mut Option<Record>, epoch: &str) -> anyhow::Result<&'a mut Record> {
     let record = saved.as_mut().context("missing guest service")?;

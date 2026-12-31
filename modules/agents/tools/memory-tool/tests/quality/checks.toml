@@ -1,0 +1,125 @@
+# New independent questions after the retained-window regression was identified.
+name = "memory-retained-window-check"
+cutoff = 5
+minimum_first = 0
+minimum_evidence = 0
+
+[[documents]]
+path = "memory/checks/meter.md"
+modified = "2026-06-01"
+text = "# Meter cabinet\n\nThe meter cabinet location needs confirmation.\n\n## Service contact\n\nThe facilities desk maintains the meter cabinet map.\n\n## Confirmed location\n\nThe water meter is inside the grey service cabinet beside the loading bay.\n"
+
+[[documents]]
+path = "memory/checks/badges.md"
+modified = "2026-06-01"
+text = "# Visitor badges\n\nThe visitor badge guide asks where badges are stored.\n\n## Storage\n\nVisitor badges are in the shallow drawer underneath the reception printer.\n"
+
+[[documents]]
+path = "memory/checks/router.md"
+modified = "2026-06-01"
+text = "# Router restart\n\nThe router restart request needs an approved maintenance date.\n\n## Approved date\n\nRestart the router on the second Monday in October at 05:30.\n"
+
+[[documents]]
+path = "memory/checks/crates.md"
+modified = "2026-06-01"
+text = "# Library shipment\n\nThe library shipment plan needs a final crate quantity.\n\n## Confirmed quantity\n\nThe shipment consists of seven crates containing the bound journals.\n"
+
+[[documents]]
+path = "memory/checks/projector.md"
+modified = "2026-06-01"
+text = "# Projector connector\n\nThe projector connector guide still needs a final requirement.\n\n## Required connector\n\nUse the wide rectangular HDMI connector. The narrow adapter is only for the old display.\n"
+
+[[documents]]
+path = "memory/checks/ferry.md"
+modified = "2026-06-01"
+text = "# Ferry reservation\n\nThe ferry reservation date is awaiting confirmation.\n\n## Confirmed date\n\nThe ferry reservation is confirmed for September twenty second.\n"
+
+[[documents]]
+path = "memory/checks/calibration.md"
+modified = "2026-06-01"
+text = "# Calibration log retention\n\nThe calibration log retention procedure needs approval.\n\n## Procedure owner\n\nThe laboratory manager maintains the calibration log retention procedure.\n\n## Approved retention\n\nKeep the calibration log for five years after the instrument is retired.\n"
+
+[[documents]]
+path = "memory/checks/recycling.md"
+modified = "2026-06-01"
+text = "# Paper recycling\n\nThe paper recycling guide has an unapproved sorting proposal.\n\n## Approved sorting\n\nPut clean office paper in the bin labeled blue paper. Keep padded envelopes out.\n"
+
+[[questions]]
+id = "check-meter"
+query = "Where is the water meter cabinet?"
+category = "retained-window"
+split = "tuning"
+[[questions.judgments]]
+path = "memory/checks/meter.md"
+grade = 3
+evidence = "grey service cabinet beside the loading bay"
+
+[[questions]]
+id = "check-badges"
+query = "Where are the visitor badges stored?"
+category = "retained-window"
+split = "tuning"
+[[questions.judgments]]
+path = "memory/checks/badges.md"
+grade = 3
+evidence = "shallow drawer underneath the reception printer"
+
+[[questions]]
+id = "check-router"
+query = "When should the router be restarted?"
+category = "retained-window"
+split = "tuning"
+[[questions.judgments]]
+path = "memory/checks/router.md"
+grade = 3
+evidence = "second Monday in October at 05:30"
+
+[[questions]]
+id = "check-crates"
+query = "How many crates are in the library shipment?"
+category = "retained-window"
+split = "tuning"
+[[questions.judgments]]
+path = "memory/checks/crates.md"
+grade = 3
+evidence = "seven crates containing the bound journals"
+
+[[questions]]
+id = "check-projector"
+query = "Which connector is required for the projector?"
+category = "retained-window"
+split = "held-out"
+[[questions.judgments]]
+path = "memory/checks/projector.md"
+grade = 3
+evidence = "wide rectangular HDMI connector"
+
+[[questions]]
+id = "check-ferry"
+query = "What date is the ferry reservation confirmed for?"
+category = "retained-window"
+split = "held-out"
+[[questions.judgments]]
+path = "memory/checks/ferry.md"
+grade = 3
+evidence = "September twenty second"
+
+[[questions]]
+id = "check-calibration"
+query = "How long should the calibration log be retained?"
+category = "retained-window"
+split = "held-out"
+[[questions.judgments]]
+path = "memory/checks/calibration.md"
+grade = 3
+evidence = "five years after the instrument is retired"
+
+[[questions]]
+id = "check-recycling"
+query = "Which bin should clean office paper go in?"
+category = "retained-window"
+split = "held-out"
+[[questions.judgments]]
+path = "memory/checks/recycling.md"
+grade = 3
+evidence = "bin labeled blue paper"

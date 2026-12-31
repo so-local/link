@@ -1,6 +1,8 @@
 # Specification Kinds
 
-`lnk spec` lists every specification kind, shows one's fields and rewrites a file in its current schema.
+> Every File Link Reads, Described
+
+`lnk spec` lists every specification kind, shows one's fields and rewrites a file in its current schema. [Troubleshooting](troubleshooting.md) covers its refusals.
 
 <!-- quickstart -->
 
@@ -22,7 +24,8 @@ lnk spec list
 command-line flag, how to write its value, and what it means. The flag is
 the field's key path in the file, such as `--model.thinking`. The command
 also names the commands that use the kind and the owner's retired
-spellings. With `--json`, it prints the kind's JSON Schema, the standard
+spellings. It lists what each schema renamed, removed or refused, with
+the reason a field was removed or refused. With `--json`, it prints the kind's JSON Schema, the standard
 description of a document's shape that editors read to check and complete a
 file.
 
@@ -59,3 +62,11 @@ itself, the same request `lnk` uses to discover a module. A program
 answers before any of its own startup. `lnk spec` names a program that
 doesn't answer and passes over it. It refuses two modules that export one
 kind.
+
+<!-- docs-tree:start -->
+
+## Docs
+
+- [Troubleshooting](troubleshooting.md): What to do when `lnk spec` refuses a kind or a file, symptom by symptom
+
+<!-- docs-tree:end -->

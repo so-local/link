@@ -107,3 +107,13 @@ context = "runtime"
 
 [readers]
 "owner_network::here" = "The owner's network: each variable `owner_network.toml` names, read once to decide how the machine reaches the internet."
+
+[[uses]]
+name = "PATH"
+access = ["read"]
+context = "runtime"
+
+[[uses]]
+name = "LNK_SANDBOX_CALLER_ID"
+access = ["read"]
+context = "runtime"

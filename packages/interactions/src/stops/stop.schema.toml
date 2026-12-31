@@ -1,0 +1,10 @@
+# What the owner stopped, paused, archived or deleted of one conversation.
+schema = 1
+kind = "conversation stop"
+current = 1
+command = "lnk agent"
+
+[[files]]
+location = "lnk.approvals"
+path = "*/stops/of/*.json"
+encoding = "json"

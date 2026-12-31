@@ -89,6 +89,17 @@ impl Cli {
 
     /// Runs it with `args`; its output, or an error with what it said.
     pub fn run(&self, args: &[&str]) -> anyhow::Result<Vec<u8>> {
+        Ok(self.output(args)?.stdout)
+    }
+
+    /// [`Cli::json`], with what it warned of though it succeeded.
+    pub fn json_and_warnings(&self, args: &[&str]) -> anyhow::Result<(serde_json::Value, String)> {
+        let output = self.output(args)?;
+        let warned = String::from_utf8_lossy(&output.stderr).into_owned();
+        Ok((self.read_json(output.stdout, args)?, warned))
+    }
+
+    fn output(&self, args: &[&str]) -> anyhow::Result<std::process::Output> {
         let output = self
             .command(args)
             .output()
@@ -99,7 +110,7 @@ impl Cli {
                 link_format::clean(String::from_utf8_lossy(&output.stderr).trim())
             );
         }
-        Ok(output.stdout)
+        Ok(output)
     }
 
     /// [`Cli::run`] for a change to the project's IAM policy: tried again
@@ -125,7 +136,7 @@ impl Cli {
     fn retried(&self, args: &[&str], waits: fn(&str) -> bool) -> anyhow::Result<Vec<u8>> {
         for wait in [1, 2, 4, 8, 16, 30] {
             match self.run(args) {
-                Err(err) if waits(&err.to_string()) => {
+                Err(err) if waits(&format!("{err:#}")) => {
                     std::thread::sleep(std::time::Duration::from_secs(wait));
                 }
                 done => return done,
@@ -198,7 +209,7 @@ impl Cli {
 impl Drop for Cli {
     fn drop(&mut self) {
         if let Some(config) = &self.config {
-            let _ = std::fs::remove_dir_all(config);
+            link_format::aside_unless_missing(config, std::fs::remove_dir_all(config));
         }
     }
 }
@@ -281,7 +292,7 @@ impl PrivateFile {
 
 impl Drop for PrivateFile {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
+        link_format::aside_unless_missing(&self.dir, std::fs::remove_dir_all(&self.dir));
     }
 }
 
@@ -306,7 +317,8 @@ impl Gcp {
     pub fn new(account: &Account, zone: Option<&str>) -> anyhow::Result<Self> {
         let project = account.project.clone().ok_or_else(|| {
             link_format::refused(anyhow!(
-                "the gcp account has no project: lnk cloud connect gcp --project <id>"
+                "the gcp account has no project: lnk cloud connect gcp --name {} --project <id>",
+                link_format::clean(&account.name)
             ))
         })?;
         let zone = zone

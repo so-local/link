@@ -10,12 +10,27 @@ lnk agent show
 ## `harness set` says there's no harness by that name
 
 Add it first, from Link or from its own repository, then switch to it
-by its name: [Use another harness](README.md#use-another-harness).
+by its name: [Use another harness](README.md#choose-a-harness).
 
 ## "runs in a terminal"
 
 Stop the foreground agent with Ctrl-C in that terminal or
 `lnk agent stop --agent <name>`, then switch its harness.
+
+## "a switch of the agent's harness didn't finish"
+
+Its conversations haven't reached the harness it switched to, or the switch
+was cut short. Nothing of them is lost. Set the harness again, the new one
+or the one it had, and messages go through once they're in.
+
+```sh
+lnk agent harness set <harness>
+```
+
+## Another Switch Under Way
+
+One switch of an agent runs at a time. Let the other end, or stop it with
+Ctrl-C in its terminal, then set the harness again.
 
 ## "<harness> doesn't speak Slack"
 

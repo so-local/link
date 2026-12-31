@@ -7,7 +7,7 @@ and how a command runs in the background.
 
 So code runs only in a sandbox the agent's sandbox file makes. Link
 Harness runs no code: it calls `run` and `file` as tools outside its
-sandbox, through its proxy, and their calls run under [`lnk sandbox run`](../../../../../../../../security/sandbox/docs/tooling/sandbox/guide.md#sandbox-guide)
+sandbox, through its proxy, and their calls run under [`lnk sandbox run`](../../../../../../../../security/sandbox/docs/tooling/sandbox/README.md#sandbox)
 with flags made from the file. A program a `run` call leaves running is
 gone at the next call, on Linux always and on macOS unless it [left the
 call's process group](../README.md#programs-that-leave-on-macos). `file`
@@ -147,9 +147,10 @@ and what happens to it when the agent stops.
 
 Under a supervisor of its own, `lnk-run-tool supervise`, which `run`
 starts and which is up only while its command runs, so an agent with
-none costs nothing. `run`'s server ends with its turn, so it can't own a
-command that outlives it. The command runs in the sandbox a
-`task__run` call gets, in a process group of its own.
+none costs nothing. `run`'s server ends once no turn uses it, with what
+it started in its process group, so the supervisor is in a group of its
+own. The agent's stop finds it by its record. The command runs in the
+sandbox a `task__run` call gets, in a process group of its own too.
 
 ### Its lock
 
@@ -165,16 +166,18 @@ Bash's, and three more calls of the `run` tool reach it (list, read and
 stop), not a tool of their own: a second tool would repeat the shell,
 the sandbox, `[commands]` and the grant, and could disagree with the
 first. The flag asks nothing, since `run` asks nothing.
-The defaults are opinions, so they're the specification's: 4 at once (a build, a
-test run, a server and a download), an hour's timeout (a long test
-suite), and output kept a day (a morning's builds read in the evening).
+The defaults are opinions, so they're the specification's: 16 at once (past 4 only
+while 1 GB of memory is free), a day's timeout (a long job left
+overnight), and output kept a day (a morning's builds read in the evening).
 
 ### When is an agent told a background command ended?
 
 When it ends, through the agent's bridge, as a message from `run:<id>`
 to the conversation that started it, so it's never taken as yours. It
 says how the command ended and its output's end, half of `[tool.run]
-output` as a command's end is kept.
+output` as a command's end is kept. It stands no higher than whoever
+started the command, or as a member's when no one is named: an ending
+opens a turn, and a member's command must not open one for the owner.
 
 ### At most once
 

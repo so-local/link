@@ -338,6 +338,98 @@ fn a_repeated_message_is_found_reading_only_what_was_added() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// What a store keeps of the logs it read holds to a limit in bytes,
+/// however few they are: large answers of tools in several chats aren't
+/// all held, and the one read last is.
+#[test]
+fn what_a_store_keeps_of_its_logs_has_a_limit_in_bytes() {
+    let (root, agents) = world("kept-bytes");
+    let store = Files::new(agents);
+    let main = Agent::new("main").unwrap();
+    let large = "x".repeat(4 << 20);
+    let chat = |n: usize| Thread::new(&format!("telegram:{n}")).unwrap();
+    for n in 0..12 {
+        for seq in 1..=2 {
+            store
+                .append(&main, &chat(n), &said(seq, &large), &[])
+                .unwrap();
+        }
+        assert_eq!(store.read(&main, &chat(n)).unwrap().len(), 2);
+    }
+    let held = store.logs.held_bytes();
+    assert!(held <= 32 << 20, "it holds {held} bytes of 12 chats");
+    let parsed = store.parsed();
+    assert_eq!(store.read(&main, &chat(11)).unwrap().len(), 2);
+    assert_eq!(store.parsed(), parsed, "the last read is held");
+    assert_eq!(store.read(&main, &chat(0)).unwrap().len(), 2);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The logs a store read are let go once no one has read them for a while,
+/// and read whole when they're next taken up; one read a moment ago isn't.
+#[test]
+fn a_log_no_one_reads_is_let_go() {
+    let (root, agents) = world("kept-idle");
+    let store = Files::new(agents);
+    let main = Agent::new("main").unwrap();
+    let thread = Thread::new("telegram:42").unwrap();
+    for seq in 1..=100 {
+        store
+            .append(&main, &thread, &said(seq, "words"), &[])
+            .unwrap();
+    }
+    assert_eq!(store.read(&main, &thread).unwrap().len(), 100);
+    let held = store.logs.held();
+    assert_eq!(held, 100);
+    store.rest();
+    assert_eq!(store.logs.held(), held, "read a moment ago");
+    store.rest_after(std::time::Duration::ZERO);
+    assert_eq!(store.logs.held(), 0);
+    assert_eq!(store.read(&main, &thread).unwrap().len(), 100);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The same in a conversation that's no log: once it was looked through,
+/// only what was added since is read, though its window starts well past
+/// its first message. One begun again in its place is read again.
+#[test]
+fn a_repeated_message_is_found_in_a_compact_conversation_reading_only_what_was_added() {
+    use link_interactions::TransportEventId;
+    let (root, agents) = world("repeats-compact");
+    let store = Files::new(agents);
+    let main = Agent::new("main").unwrap();
+    let thread = Thread::new("telegram:42").unwrap();
+    let delivered = |seq: u64, id: &str| Event {
+        delivery: Some(TransportEventId::new(id).unwrap()),
+        window: (seq > 1).then(|| crate::window::Mark {
+            seq: seq - 1,
+            ..Default::default()
+        }),
+        ..said(seq, &format!("message {seq}"))
+    };
+    let add = |event: &Event| store.append(&main, &thread, event, &[]).unwrap();
+    let find = |id: &str| {
+        let repeat = Repeat::Delivery(TransportEventId::new(id).unwrap());
+        let found = store.first_of(&main, &thread, &repeat).unwrap();
+        found.map(|e| (e.seq, e.text))
+    };
+    add(&delivered(1, "d-1"));
+    store.move_conversations(&main, &Way::Compact).unwrap();
+    for seq in 2..=200 {
+        add(&delivered(seq, &format!("d-{seq}")));
+    }
+    assert_eq!(find("d-7"), Some((7, "message 7".to_string())));
+    let read = store.recent.fetched();
+    for seq in 201..=210 {
+        assert_eq!(find(&format!("d-{seq}")), None);
+        add(&delivered(seq, &format!("d-{seq}")));
+    }
+    let read = store.recent.fetched() - read;
+    assert!(read <= 20, "10 messages read {read} events");
+    assert_eq!(find("d-205"), Some((205, "message 205".to_string())));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// What a store keeps of a log it read follows the latest window mark,
 /// not the log's length: the events before the first a turn reads by it
 /// are let go.
@@ -368,4 +460,83 @@ fn what_a_store_keeps_of_a_log_follows_its_window() {
     assert_eq!(store.read_from(&main, &thread, 960).unwrap().len(), 41);
     assert_eq!(store.parsed(), parsed);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A line nested deeper than JSON is read, kept before a write refused
+/// one: the conversation reads, goes on, resets and exports, all it said
+/// kept but what nested too deep. A write refuses such a line.
+#[test]
+fn a_line_nested_too_deep_is_read_without_its_depths() {
+    let deep = |levels: usize| {
+        (1..levels).fold(
+            serde_json::json!({}),
+            |inner, _| serde_json::json!({ "a": inner }),
+        )
+    };
+    for way in [LOG, link_store_contract::store::compact::FRAMES] {
+        let (root, agents) = world("deep");
+        let store = Files::new(agents);
+        let main = Agent::new("main").unwrap();
+        let thread = Thread::new("telegram:42").unwrap();
+        let folder = root.join("main/data/chats/telegram-42");
+        if way != LOG {
+            std::fs::create_dir_all(&folder).unwrap();
+            let held = Held::root(&folder, false).unwrap().unwrap();
+            frames::start(&held, thread.name()).unwrap();
+        }
+        store.append(&main, &thread, &said(1, "Hi"), &[]).unwrap();
+        let mut called = Event {
+            seq: 2,
+            role: event::ASSISTANT.into(),
+            text: "Let me look.".into(),
+            calls: vec![event::Call {
+                id: "one".into(),
+                name: "memory__search".into(),
+                arguments: serde_json::json!({"query": "[{\"", "deep": deep(140)}),
+            }],
+            ..Event::default()
+        };
+        // Kept without its depths.
+        store.append(&main, &thread, &called, &[]).unwrap();
+        // Another, its line written with them.
+        called.seq = 3;
+        use std::io::Write;
+        let line = link_files::saved::line(&called).unwrap();
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(folder.join(LOG))
+            .unwrap()
+            .write_all(&line)
+            .unwrap();
+        // Enough after it that a compact conversation folds.
+        let last = link_store_contract::store::compact::FRAME_EVENTS as u64;
+        for seq in 4..=last {
+            store
+                .append(&main, &thread, &said(seq, "More"), &[])
+                .unwrap();
+        }
+        let within = link_test_kit::wait::scaled(std::time::Duration::from_secs(30));
+        assert!(link_store_contract::store::compact::settled_within(within));
+        if way != LOG {
+            assert_eq!(
+                std::fs::read(folder.join(LOG)).unwrap(),
+                b"",
+                "never folded"
+            );
+        }
+        let events = store.read(&main, &thread).unwrap();
+        assert_eq!(
+            events.iter().map(|e| e.seq).collect::<Vec<_>>(),
+            (1..=last).collect::<Vec<_>>()
+        );
+        let read = &events[2];
+        assert_eq!(events[1].calls, read.calls);
+        assert_eq!(read.calls[0].arguments["query"], "[{\"");
+        assert!(read.calls[0].arguments["deep"].is_object());
+        called.calls[0].arguments = read.calls[0].arguments.clone();
+        assert_eq!(*read, called);
+        let snapshot = store.snapshot(&main, &thread).unwrap();
+        assert_eq!(snapshot.events, events);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

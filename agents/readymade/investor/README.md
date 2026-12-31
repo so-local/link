@@ -15,8 +15,7 @@ and hands you a report to decide from.
 
 ## What Investor Comes With
 
-Investor runs on Link Harness. Its model is `claude-sonnet-5-5` on
-Anthropic, the current Sonnet, since an analysis is Python to write and
+Investor runs on Link Harness. It recommends a medium intelligence model, since an analysis is Python to write and
 numbers to check.
 
 - **Tools:** file, scheduler, run, and web, which fetches news and pages.

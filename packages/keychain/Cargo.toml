@@ -13,6 +13,7 @@ owner = "packages/keychain"
 
 [dependencies]
 link-secretive.workspace = true
+link-digest.workspace = true
 link-files.workspace = true
 link-format.workspace = true
 anyhow.workspace = true

@@ -92,7 +92,7 @@ pub fn pack(folder: &Path, out: &Path) -> anyhow::Result<()> {
         writer.finish()?.flush()?;
         std::fs::hard_link(&beside, out).with_context(|| format!("writing {}", out.display()))
     })();
-    let _ = std::fs::remove_file(&beside);
+    link_format::aside_unless_missing(&beside, std::fs::remove_file(&beside));
     written
 }
 

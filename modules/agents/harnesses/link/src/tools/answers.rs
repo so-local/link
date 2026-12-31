@@ -10,11 +10,17 @@ pub struct Answered {
     pub failed: bool,
     pub media: Vec<Media>,
     pub media_sources: Vec<usize>,
+    /// The bytes of each part the model gets marked, as they were sent, by
+    /// its place among `media`: the owner's file of it.
+    pub media_sent: std::collections::BTreeMap<usize, Vec<u8>>,
     pub media_omissions: std::collections::BTreeMap<usize, String>,
     pub observation: Observation,
     pub original_text_bytes: usize,
     pub cut_text_bytes: usize,
     pub read_authority: Option<link_harness_wire::evidence::ReadAuthority>,
+    /// What the bridge says holds in the conversation, where the call
+    /// wasn't made for that.
+    pub held: Option<link_interactions::stops::News>,
 }
 
 impl Answered {
@@ -40,8 +46,8 @@ impl Answered {
 /// (`image`) and the images and documents of its resources (`blob`), as
 /// a message's are taken, at most [`crate::event::PARTS_MAX`] (one that
 /// isn't taken is named, and why); and whether it says it failed.
-pub fn answered(result: &Value, max: usize) -> Answered {
-    let mut parts = Vec::new();
+pub fn answered(result: Value, max: usize) -> Answered {
+    let mut parts = Vec::<std::borrow::Cow<'_, str>>::new();
     let mut media = Vec::new();
     let mut media_sources = Vec::new();
     let mut media_omissions = std::collections::BTreeMap::new();
@@ -80,24 +86,26 @@ pub fn answered(result: &Value, max: usize) -> Answered {
         .enumerate()
     {
         match part["type"].as_str() {
-            Some("text") => parts.push(part["text"].as_str().unwrap_or_default().to_string()),
+            Some("text") => parts.push(part["text"].as_str().unwrap_or_default().into()),
             Some("image") => {
-                parts.push(take(index, "image", None, &part["data"], &part["mimeType"]))
+                parts.push(take(index, "image", None, &part["data"], &part["mimeType"]).into())
             }
             Some("resource") => {
                 let resource = &part["resource"];
                 match (resource["text"].as_str(), resource.get("blob")) {
-                    (Some(text), _) => parts.push(text.to_string()),
+                    (Some(text), _) => parts.push(text.into()),
                     (None, Some(blob)) => {
                         let name = resource["uri"]
                             .as_str()
                             .and_then(|uri| uri.rsplit('/').next());
-                        parts.push(take(index, "a resource", name, blob, &resource["mimeType"]));
+                        parts.push(
+                            take(index, "a resource", name, blob, &resource["mimeType"]).into(),
+                        );
                     }
                     (None, None) => parts.push("[a resource]".into()),
                 }
             }
-            Some(kind) => parts.push(format!("[{}]", link_format::clean(kind))),
+            Some(kind) => parts.push(format!("[{}]", link_format::clean(kind)).into()),
             None => {}
         }
     }
@@ -107,20 +115,33 @@ pub fn answered(result: &Value, max: usize) -> Answered {
     {
         text = structured.to_string();
     }
+    drop(parts);
+    let failed = result["isError"] == true;
+    let held = held(&result);
     Answered {
         original_text_bytes: text.len(),
-        cut_text_bytes: text.len().saturating_sub(fit(&text, max)),
+        cut_text_bytes: text.len().saturating_sub(text.floor_char_boundary(max)),
         text: cut(text, max),
-        failed: result["isError"] == true,
+        failed,
         media,
         media_sources,
+        media_sent: std::collections::BTreeMap::new(),
         media_omissions,
-        observation: Observation::Reply(result.clone()),
+        observation: Observation::Reply(result),
         read_authority: None,
+        held,
     }
 }
 
-pub(super) fn checked(result: &Value, max: usize) -> anyhow::Result<Answered> {
+fn held(result: &Value) -> Option<link_interactions::stops::News> {
+    let news = result["_meta"].get(link_connection_contract::access::STOPS_META)?;
+    serde::Deserialize::deserialize(news)
+        .inspect_err(|err| crate::warn!("a call was held, and why can't be read: {err}"))
+        // Logged above. The bridge refuses the turn's next call too.
+        .ok()
+}
+
+pub(super) fn checked(result: Value, max: usize) -> anyhow::Result<Answered> {
     anyhow::ensure!(result.is_object(), "a tools/call result isn't an object");
     let content = result
         .get("content")
@@ -167,38 +188,44 @@ pub(super) fn checked(result: &Value, max: usize) -> anyhow::Result<Answered> {
     Ok(answered(result, max))
 }
 
-/// `text` in at most `max` bytes, cut at a character, saying how much
-/// was left out.
-pub(super) fn cut(mut text: String, max: usize) -> String {
-    if text.len() <= max {
-        return text;
-    }
-    let end = fit(&text, max);
-    let left = text.len() - end;
-    text.truncate(end);
-    text.push_str(&format!("\n[{left} more bytes cut]"));
-    text
-}
-
-fn fit(text: &str, max: usize) -> usize {
-    let mut end = max.min(text.len());
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    end
-}
-
-/// Failed calls reach the process log as well as the model's tool answer,
-/// placed there by the conversation and call IDs the log line carries.
+/// What the process log says of a failed call: its tool, the kind of
+/// failure and its answer's size, found by the conversation and call IDs
+/// the line carries. Never the answer, which may hold anything: the
+/// conversation has it.
 pub(super) fn failure_notice(call: &crate::event::Call, answered: &Answered) -> Option<String> {
-    answered
-        .failed
-        .then(|| format!("Tool {} failed: {}", call.name, answered.text))
+    let how = match &answered.observation {
+        Observation::Refused => "it was never sent".to_string(),
+        Observation::Reply(_) => "it answered that it failed".to_string(),
+        Observation::RemoteError { code, .. } => format!("its server refused it, code {code}"),
+        Observation::Unknown => "no whole answer came".to_string(),
+    };
+    answered.failed.then(|| {
+        format!(
+            "Tool {} failed: {how}. The chat holds its answer, {} bytes.",
+            call.name,
+            answered.text.len()
+        )
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What's kept of an answer is the answer that came, not a copy of it.
+    #[test]
+    fn an_answer_is_taken_and_not_copied() {
+        let text = "x".repeat(1 << 20);
+        let result = json!({"content": [{"type": "text", "text": text}]});
+        let at = |result: &Value| result["content"][0]["text"].as_str().unwrap().as_ptr();
+        let came = at(&result);
+        let answer = checked(result, 10).unwrap();
+        let Observation::Reply(kept) = &answer.observation else {
+            panic!("no reply kept");
+        };
+        assert_eq!(at(kept), came);
+        assert_eq!(answer.original_text_bytes, 1 << 20);
+    }
 
     #[test]
     fn malformed_known_content_is_not_a_completed_mcp_reply() {
@@ -207,27 +234,47 @@ mod tests {
             json!({"type":"image","data":7,"mimeType":"image/png"}),
             json!({"type":"resource","resource":{"uri":"file:///x","text":"both","blob":"both"}}),
         ] {
-            assert!(checked(&json!({"content":[part]}), 1024).is_err());
+            assert!(checked(json!({"content":[part]}), 1024).is_err());
         }
-        assert!(checked(&json!({"content":null}), 1024).is_err());
-        assert!(checked(&Value::Null, 1024).is_err());
+        assert!(checked(json!({"content":null}), 1024).is_err());
+        assert!(checked(Value::Null, 1024).is_err());
     }
 
+    /// The log says which tool failed, how, and how long its answer was,
+    /// never what the answer or the call held: both are in the
+    /// conversation.
     #[test]
-    fn tool_failures_have_a_log_notice_with_the_error_and_no_call_arguments() {
+    fn a_failed_calls_log_notice_holds_none_of_its_answer() {
         let call = crate::event::Call {
             name: "browser__open".into(),
             arguments: serde_json::json!({"url":"https://example.org/private-input"}),
             ..Default::default()
         };
-        let notice = failure_notice(
-            &call,
-            &Answered::failed("Chrome: Library not loaded: Chrome Framework"),
-        )
-        .unwrap();
-        assert!(notice.contains("browser__open"));
-        assert!(notice.contains("Library not loaded: Chrome Framework"));
-        assert!(!notice.contains("private-input"));
+        for (observation, how) in [
+            (Observation::Refused, "it was never sent"),
+            (
+                Observation::Reply(json!({"content": "blue heron"})),
+                "it answered that it failed",
+            ),
+            (
+                Observation::RemoteError {
+                    code: -32602,
+                    message: "blue heron".into(),
+                    data: None,
+                },
+                "its server refused it, code -32602",
+            ),
+            (Observation::Unknown, "no whole answer came"),
+        ] {
+            let failed = Answered {
+                observation,
+                ..Answered::failed("Saved for Dana:\nblue heron")
+            };
+            assert_eq!(
+                failure_notice(&call, &failed).unwrap(),
+                format!("Tool browser__open failed: {how}. The chat holds its answer, 26 bytes.")
+            );
+        }
         assert!(failure_notice(&call, &Answered::default()).is_none());
     }
 
@@ -237,7 +284,7 @@ mod tests {
     #[test]
     fn answers_as_text_and_parts() {
         let mixed = answered(
-            &json!({"content": [
+            json!({"content": [
                 {"type": "text", "text": "one"},
                 {"type": "image", "data": PNG, "mimeType": "image/png"},
                 {"type": "image", "data": "...", "mimeType": "image/png"},
@@ -256,13 +303,13 @@ mod tests {
         let kinds: Vec<_> = mixed.media.iter().map(|m| m.media.as_str()).collect();
         assert_eq!(kinds, ["image/png", "application/pdf"]);
         let failed = answered(
-            &json!({"content": [], "structuredContent": {"n": 1}, "isError": true}),
+            json!({"content": [], "structuredContent": {"n": 1}, "isError": true}),
             1 << 10,
         );
         assert_eq!(failed.text, r#"{"n":1}"#);
         assert!(failed.failed);
         let long = answered(
-            &json!({"content": [{"type": "text", "text": "é".repeat(32 << 10)}]}),
+            json!({"content": [{"type": "text", "text": "é".repeat(32 << 10)}]}),
             32 << 10,
         )
         .text;

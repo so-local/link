@@ -1,6 +1,6 @@
 // The share card: what a link shows when it's posted, on X, in Messages
 // or anywhere else that reads Open Graph. It's the header's wordmark,
-// large, on white: the sunflower, as tall as both lines, beside
+// large, on sky blue: the sunflower, as tall as both lines, beside
 // "local.link" (look.ts's `brand`), and the tagline centered under the
 // name. Nothing else, so the
 // card still reads as a thumbnail a few hundred pixels wide. Every
@@ -76,7 +76,7 @@ export async function shareCard(tagline: string = shareTagline): Promise<ImageRe
           gap: Math.round(WORDMARK * 0.25),
           width: "100%",
           height: "100%",
-          background: "#ffffff",
+          background: "#87ceeb",
           fontFamily: "Geist",
           fontWeight: 600,
           color: palette[brand.ink],
@@ -86,7 +86,7 @@ export async function shareCard(tagline: string = shareTagline): Promise<ImageRe
         {/* Two lines of one width, flush left: the renderer draws the name's first letter its tracking in, so the tagline starts there too. */}
         <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 20 }}>
           <div style={{ fontSize: WORDMARK, lineHeight: 1, letterSpacing: `${brand.tracking}em`, paddingBottom: Math.round(WORDMARK * 0.08) }}>{brand.name}</div>
-          <div style={{ marginLeft: Math.round(-brand.tracking * WORDMARK), fontSize: WORDMARK * TAGLINE, lineHeight: 1.1, letterSpacing: "-0.03em", color: palette["zinc-500"] }}>{tagline}</div>
+          <div style={{ marginLeft: Math.round(-brand.tracking * WORDMARK), fontSize: WORDMARK * TAGLINE, lineHeight: 1.1, letterSpacing: "-0.03em", color: palette["zinc-700"] }}>{tagline}</div>
         </div>
       </div>
     ),

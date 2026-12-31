@@ -1,6 +1,6 @@
 # Web Researcher
 
-Web Researcher is a readymade research agent that searches the web, reads its sources, and writes a cited report into its files folder. Every factual claim in a report names its source, and what Web Researcher couldn't confirm is said rather than filled in.
+**Web Researcher is a readymade research agent that searches the web and writes cited reports.** Web Researcher reads its sources and writes each report into its files folder. Every factual claim in a report names its source, and what Web Researcher couldn't confirm is said rather than filled in.
 
 ## Who Web Researcher Is For
 
@@ -42,8 +42,8 @@ what a search would have added.
 
 ## What Web Researcher Comes With
 
-Web Researcher runs on Link Harness with `claude-haiku-5-5` on
-Anthropic, the current Haiku, which its settings name. Its tools are file,
+Web Researcher runs on Link Harness and recommends a low intelligence model.
+You choose its model service at the first start. Its tools are file,
 scheduler, and web, and it runs no program. Two skills hold its method:
 `plan-investigation` writes down the question, where to look first, and
 what the report must answer, and `check-claims` checks each claim's
@@ -65,7 +65,7 @@ reads it before every question in that field.
 A house style for reports, such as a summary first or your preferred
 sources, goes in Web Researcher's instructions, and memory lets Web Researcher
 search its earlier reports by meaning.
-[Make an Agent Worth Sharing](../../../../modules/agents/agent/docs/agents/share/worth-sharing.md) shows how to
+[Prepare an Agent](../../../../modules/agents/agent/docs/agents/share/worth-sharing.md) shows how to
 change each.
 
 ```sh

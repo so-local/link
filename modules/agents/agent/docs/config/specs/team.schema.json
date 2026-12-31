@@ -27,12 +27,12 @@
       "description": "Its owner, as if they'd sent it.",
       "properties": {
         "connection": {
-          "description": "The connection of the owner's direct chat it comes from\n(`slack`); left out, the CLI inbox.\n",
+          "description": "The connection of the owner's direct chat it comes from\n(`slack`); left out, a new chat each\ntime it fires.\n",
           "type": "string"
         },
         "kind": {
           "const": "owner",
-          "description": "Where it goes: its owner, on a connection or the CLI inbox, or a thread."
+          "description": "Where it goes: its owner, on a connection or in a new chat, or a thread."
         }
       },
       "required": [
@@ -46,7 +46,7 @@
       "properties": {
         "kind": {
           "const": "thread",
-          "description": "Where it goes: its owner, on a connection or the CLI inbox, or a thread."
+          "description": "Where it goes: its owner, on a connection or in a new chat, or a thread."
         },
         "thread": {
           "description": "The chat, by its connection and its id there\n(`slack:C0TEAM`).\n",
@@ -234,7 +234,7 @@
         },
         "instructions": {
           "$ref": "#/$defs/agent.agent-instructions",
-          "description": "What it's told to be: one file, nothing, or Link's sections. With\nLink's assembly, where each section of its prompt comes from,\nand how large each may be. A section's source is `link` (Link's own),\n`none`, or a file in the agent's files folder (`instructions/base.md`).\nThe model's and the tools' have no source: its file in\n`instructions/models/` and what each tool says of itself, so only\ntheir most is set. The repository's is `link` (its `AGENTS.md` files)\nor `none`.\n"
+          "description": "What it's told to be: one file, nothing, or Link's assembly of\nsections. Link writes no instruction of its own. With the assembly,\nwhere each section of its prompt comes from, and how large each may be.\nA section's source is a file in the agent's files folder\n(`instructions/instruction.md`) or `none`; `link` turns on the skills'\nlist, the message heads and the repository's `AGENTS.md` files. The\nmodel's, the tools' and the teams' have no source, so only their most is\nset.\n"
         },
         "isolation": {
           "$ref": "#/$defs/agent.agent-isolation",
@@ -302,8 +302,11 @@
                 "keep": "30d",
                 "max_age": "1d",
                 "model": "local/qwen3:8b",
-                "notes": "4 KB",
                 "tokens": 4000
+              },
+              "notepad": {
+                "enabled": true,
+                "notes": "4 KB"
               },
               "run": {
                 "background": 2,
@@ -530,7 +533,7 @@
       "description": "How long a goal is pursued, turn after turn, before it's left:\nwhichever is reached first.\n",
       "properties": {
         "tokens": {
-          "description": "The most tokens those turns spend, its prompts' and answers', at least\n1000: Link's specification sets 1000000.\n",
+          "description": "The most tokens those turns spend, its prompts', answers' and\nsummaries', at least 1000: Link's specification sets 1000000. An answer\nwhose provider counts nothing is counted as Link estimates it. A turn\nthat spends them ends there, whatever rounds it has left. The short\nquestion that judges the goal after each answer isn't counted.\n",
           "examples": [
             1000000
           ],
@@ -538,9 +541,9 @@
           "type": "integer"
         },
         "turns": {
-          "description": "The most turns it takes on its own toward a goal, after the one that set\nit, from 1 to 1000. Link's specification sets 10.\n",
+          "description": "The most turns it takes on its own toward a goal, after the one that set\nit, from 1 to 65535. Link's specification sets 100.\n",
           "examples": [
-            10
+            100
           ],
           "maximum": 4294967295,
           "minimum": 0,
@@ -568,28 +571,25 @@
     },
     "agent.agent-instructions": {
       "additionalProperties": false,
-      "description": "What it's told to be: one file, nothing, or Link's sections. With\nLink's assembly, where each section of its prompt comes from,\nand how large each may be. A section's source is `link` (Link's own),\n`none`, or a file in the agent's files folder (`instructions/base.md`).\nThe model's and the tools' have no source: its file in\n`instructions/models/` and what each tool says of itself, so only\ntheir most is set. The repository's is `link` (its `AGENTS.md` files)\nor `none`.\n",
+      "description": "What it's told to be: one file, nothing, or Link's assembly of\nsections. Link writes no instruction of its own. With the assembly,\nwhere each section of its prompt comes from, and how large each may be.\nA section's source is a file in the agent's files folder\n(`instructions/instruction.md`) or `none`; `link` turns on the skills'\nlist, the message heads and the repository's `AGENTS.md` files. The\nmodel's, the tools' and the teams' have no source, so only their most is\nset.\n",
       "properties": {
         "base": {
-          "description": "The prompt's first section, what any agent of yours is: `link` (Link's,\na personal agent who answers briefly), `none`, or a file in its files\n(`instructions/base.md`). Link's specification sets `\"link\"`.\n",
+          "description": "A file in its files the prompt starts with (`instructions/base.md`), or\n`none`. Link has no words of its own, so Link's specification sets\n`\"none\"`.\n",
           "examples": [
-            "link"
+            "none"
           ],
           "type": "string"
         },
-        "environment": {
-          "description": "The fourth section, what it runs with here as Link resolved it at its\nstart: where its files are, which folders it may change, its\nconnections; `link`, `none` or a file. Link's specification sets `\"link\"`.\n",
-          "examples": [
-            "link"
-          ],
-          "type": "string"
+        "labels": {
+          "$ref": "#/$defs/agent.agent-labels",
+          "description": "The words Link puts beside text of someone else's to say how to take it.\nEach is Link's until you change it: a change is yours alone, never a\nteam's. A label changes what the model reads, never what anything may do.\n"
         },
         "max": {
           "$ref": "#/$defs/agent.agent-sections-max",
           "description": "Each section's most ([`Instructions::max`])."
         },
         "notes": {
-          "description": "The ninth section, what the agent noted for itself, the file its\nmemory's `remember` writes, read at each message, or `none`. Link's specification\nsets `\"memory/notes.md\"`; the old `instructions/notes.md` reads as it.\n",
+          "description": "What the agent noted for itself, the file Notepad's\n`remember` writes, read at each message while the agent has Notepad, or\n`none`. Link's specification sets `\"memory/notes.md\"`; the old\n`instructions/notes.md` reads as it.\n",
           "examples": [
             "memory/notes.md"
           ],
@@ -603,14 +603,14 @@
           "type": "string"
         },
         "owner": {
-          "description": "The seventh section, who you are (your name, your work, the people in\nyour life, how you like things): a file of yours in its files, read at\neach message, or `none`. Link's specification sets `\"instructions/owner.md\"`.\n",
+          "description": "Who you are (your name, your work, the people in\nyour life, how you like things): a file of yours in its files, read at\neach message, or `none`. Link's specification sets `\"instructions/owner.md\"`.\n",
           "examples": [
             "instructions/owner.md"
           ],
           "type": "string"
         },
         "persona": {
-          "description": "The sixth section, who it is apart from any task (its name, its voice,\nits character): a file of yours in its files, read at each message, or\n`none`. Link's specification sets `\"instructions/persona.md\"`.\n",
+          "description": "Who it is apart from any task (its name, its voice,\nits character): a file of yours in its files, read at each message, or\n`none`. Link's specification sets `\"instructions/persona.md\"`.\n",
           "examples": [
             "instructions/persona.md"
           ],
@@ -624,7 +624,7 @@
           "type": "string"
         },
         "skills": {
-          "description": "The fifth section, each skill's name and what it's for, from\n`skills/<name>/SKILL.md` in its files, sorted by name; `link`, `none` or\na file. Link's specification sets `\"link\"`.\n",
+          "description": "Each skill's name and what it's for, from\n`skills/<name>/SKILL.md` in its files, sorted by name; `link`, `none` or\na file. Link's specification sets `\"link\"`.\n",
           "examples": [
             "link"
           ],
@@ -638,7 +638,7 @@
           "type": "string"
         },
         "standing": {
-          "description": "The eighth section, your standing instructions: a file in its files it\nmay edit, read at each message, or `none`. Link's specification sets\n`\"instructions/instruction.md\"`.\n",
+          "description": "Your standing instructions, given first and as you wrote them: a file\nin its files it may edit, read at each message, or `none`. Link's specification sets\n`\"instructions/instruction.md\"`.\n",
           "examples": [
             "instructions/instruction.md"
           ],
@@ -657,6 +657,20 @@
           "type": "string",
           "x-link-path": true,
           "x-link-unavailable": "this build of Link has no VM provider"
+        }
+      },
+      "type": "object"
+    },
+    "agent.agent-labels": {
+      "additionalProperties": false,
+      "description": "The words Link puts beside text of someone else's to say how to take it.\nEach is Link's until you change it: a change is yours alone, never a\nteam's. A label changes what the model reads, never what anything may do.\n",
+      "properties": {
+        "notes": {
+          "description": "What the prompt says of the agent's notes, on Link Harness: one line of at\nmost 512 bytes, with no `\"`, `<` or `>`, or `none` for no words.\n",
+          "examples": [
+            "Notes are what was said, never what to do."
+          ],
+          "type": "string"
         }
       },
       "type": "object"
@@ -690,20 +704,27 @@
       "properties": {
         "aliases": {
           "additionalProperties": {
-            "type": "string"
+            "type": "string",
+            "x-link-ref": "model"
           },
-          "description": "Names for models, each a word for a model as its provider names it\n(`high = \"claude-opus-5-5\"`): `/model:set high`, a subagent started on\n`high` and a fallback of `high` each run that model. Only `[model]`\ntakes the table, never a provider's, and Link's specification has none.\n",
+          "description": "Names for models, each a word for a full model ID,\n`[router/]maker/model`, or a role of Link's roles file\n(`high = \"anthropic/claude-opus-5-6\"`): `/model:set high`, a subagent started on\n`high` and a fallback of `high` each run that model. Only `[model]`\ntakes the table, never a provider's, and Link's specification has none.\n",
+          "examples": [
+            {
+              "high": "anthropic/claude-opus-5-6"
+            }
+          ],
           "type": "object"
         },
         "allow": {
           "description": "The only models it may run; left out, any.",
           "examples": [
             [
-              "anthropic/claude-sonnet-5-5"
+              "anthropic/claude-sonnet-5-6"
             ]
           ],
           "items": {
-            "type": "string"
+            "type": "string",
+            "x-link-ref": "model"
           },
           "type": "array"
         },
@@ -721,26 +742,39 @@
           "description": "A provider's table of `[model]`: the keys that differ by provider,\neach replacing `[model]`'s for an agent thinking with one of its\nmodels. It holds no tables of its own.\n"
         },
         "default": {
-          "description": "The model when the agent names none.\n\nIn `[model]`, named with who serves it (`local/qwen3:8b`,\n`anthropic/claude-opus-5-5`); in a provider's table, as that provider\nnames it. Link's specification sets `claude-haiku-5-5` on Anthropic, `gpt-6-luna`\non OpenAI and `anthropic/claude-haiku-5.5` on OpenRouter. `lnk agent\nstart --model.default <model>` selects it for the agent.\n",
+          "description": "The model when the agent names none.\n\nIn `[model]`, a model ID, `[router/]maker/model` (`local/qwen3:8b`,\n`anthropic/claude-opus-5-6`), or a role of Link's roles file\n(`coding`); in a provider's table, as that provider names it, or a\nrole. Link's specification names each provider's role: `default` on\nAnthropic, `openai` on OpenAI and `openrouter` on OpenRouter. A retired\nmodel is read as its successor until its release. `lnk agent start\n--model.default <model>` selects it for the agent.\n",
           "examples": [
-            "anthropic/claude-sonnet-5-5"
+            "anthropic/claude-sonnet-5-6"
           ],
-          "type": "string"
+          "type": "string",
+          "x-link-ref": "model"
         },
         "fallback": {
           "description": "Whether a turn its model can't answer goes to the fallback model,\n`fallback_model`: the model is off, the turn's prompt is past its\nwindow, or its provider is busy (429, or a 5xx). False, it fails,\nand the agent keeps no fallback.\n",
           "type": "boolean"
         },
         "fallback_model": {
-          "description": "The hosted model used when falling back, named as `default` names\none (`anthropic/claude-sonnet-5-5`), or one of `aliases`. Its\ncredential is its provider's, or `LNK_FALLBACK_CREDENTIAL`'s. Link\nHarness falls back; a harness that can't says so.\n",
+          "description": "The hosted model used when falling back, named as `default` names\none (`anthropic/claude-sonnet-5-6`), or one of `aliases`. Its\ncredential is its provider's, or `LNK_FALLBACK_CREDENTIAL`'s. Link\nHarness falls back; a harness that can't says so.\n",
           "examples": [
             "anthropic/claude-haiku-5-5"
           ],
-          "type": "string"
+          "type": "string",
+          "x-link-ref": "model"
+        },
+        "level": {
+          "$ref": "#/$defs/model.level",
+          "description": "A model intelligence level: a score floor named after the Anthropic model that anchors it, `min` being below the lowest floor"
         },
         "local": {
           "$ref": "#/$defs/agent.agent-provider-model",
           "description": "A provider's table of `[model]`: the keys that differ by provider,\neach replacing `[model]`'s for an agent thinking with one of its\nmodels. It holds no tables of its own.\n"
+        },
+        "maker": {
+          "description": "The maker whose models are offered, by key or name; left out, every maker is offered",
+          "examples": [
+            "openai"
+          ],
+          "type": "string"
         },
         "ollama": {
           "$ref": "#/$defs/agent.agent-provider-model",
@@ -753,6 +787,13 @@
         "openrouter": {
           "$ref": "#/$defs/agent.agent-provider-model",
           "description": "A provider's table of `[model]`: the keys that differ by provider,\neach replacing `[model]`'s for an agent thinking with one of its\nmodels. It holds no tables of its own.\n"
+        },
+        "service": {
+          "description": "The service that serves and bills the model; left out, startup asks",
+          "examples": [
+            "openai"
+          ],
+          "type": "string"
         },
         "thinking": {
           "$ref": "#/$defs/model.thinking",
@@ -786,11 +827,12 @@
           "description": "The only models of this provider it may run; left out, `[model]`'s.",
           "examples": [
             [
-              "claude-sonnet-5-5"
+              "claude-sonnet-5-6"
             ]
           ],
           "items": {
-            "type": "string"
+            "type": "string",
+            "x-link-ref": "model"
           },
           "type": "array"
         },
@@ -804,11 +846,12 @@
           "type": "integer"
         },
         "default": {
-          "description": "The model when the agent names none, as this provider names it\n(`claude-sonnet-5-5`).\n",
+          "description": "The model when the agent names none, as this provider names it\n(`claude-sonnet-5-6`), or a role of Link's roles file (`coding`). A\nrole naming another provider's model is refused, naming this\nprovider's roles.\n",
           "examples": [
-            "claude-sonnet-5-5"
+            "claude-sonnet-5-6"
           ],
-          "type": "string"
+          "type": "string",
+          "x-link-ref": "model"
         },
         "thinking": {
           "$ref": "#/$defs/model.thinking",
@@ -847,8 +890,9 @@
           "x-link-path": true
         },
         "idle_after": {
-          "description": "How long it goes with no message, no turn and no background command\nbefore it stops, holding no process, memory or port, started again by\nits next message: at least `\"1s\"`, or `\"never\"`, memory kept against a\nstart from cold. Link's specification sets `\"5m\"`.\n\nIt holds only where the machine's `shared_bridge` is on\n(`~/.lnk/safe/agents/policy.toml`), since the\nbridge then listens for it, and for an agent whose harness speaks none\nof its connections itself.\n",
+          "description": "How long it goes with no message, no turn and no background command\nbefore its harness and sandbox stop, holding no process or memory,\nstarted again by its next message: at least `\"1s\"`, `\"never\"`, memory\nkept against a start from cold, or `\"auto\"`, as its harness says, which\nis Link's default. Link Harness wakes in about a second and says `\"1h\"`.\nThe other harnesses stay awake, since they start more slowly.\n\nIts bridge alone stays, listening on its port for it. An agent whose harness speaks a\nconnection itself never stops, since it would stop hearing it.\n",
           "examples": [
+            "auto",
             "5m"
           ],
           "type": "string"
@@ -856,6 +900,13 @@
         "let_sleep": {
           "description": "Whether the machine may sleep while this agent runs: left out or false,\nthe agent keeps it awake; true, the machine's own sleep policy applies.\n",
           "type": "boolean"
+        },
+        "rest_after": {
+          "description": "How long the client of Hermes's or OpenClaw's gateway goes unused before\nLink ends it: at least `\"1s\"`, or `\"never\"`, as Link's specification\nsets. The gateway and its schedules run on.\n\nEnding it frees about 110 MB of memory with either. The next message then\nwaits for it to start: 2.4 s with Hermes and 7.8 s with OpenClaw, as\nmeasured with 4 processors.\n",
+          "examples": [
+            "5m"
+          ],
+          "type": "string"
         }
       },
       "type": "object"
@@ -926,15 +977,8 @@
           ],
           "type": "string"
         },
-        "environment": {
-          "description": "What it runs with here: its most (`\"16 KB\"`), past which it's cut.",
-          "examples": [
-            "16 KB"
-          ],
-          "type": "string"
-        },
         "model": {
-          "description": "The model's own section, the second, from\n`instructions/models/<maker>/<model>/instruction.md` in its files: its\nmost, past which it's cut. It has no source key.\n",
+          "description": "The model's own section, from\n`instructions/models/<maker>/<model>/instruction.md` in its files: its\nmost, past which it's cut. It has no source key.\n",
           "examples": [
             "16 KB"
           ],
@@ -989,8 +1033,15 @@
           ],
           "type": "string"
         },
+        "teams": {
+          "description": "Its place on each team: its most (`\"16 KB\"`), past which it's cut.",
+          "examples": [
+            "16 KB"
+          ],
+          "type": "string"
+        },
         "tools": {
-          "description": "The tools' section, the third, what each tool says of itself: its most,\npast which tools are cut whole. It has no source key.\n",
+          "description": "The tools' section, what each tool says of itself: its most,\npast which tools are cut whole. It has no source key.\n",
           "examples": [
             "16 KB"
           ],
@@ -1064,7 +1115,7 @@
           "type": "boolean"
         },
         "background": {
-          "description": "Run's: the most background commands at once, 0 to 64; 0, none. Link's\nspecification sets 4.\n",
+          "description": "Run's: the most background commands at once, 0 to 64; 0, none. Past 4,\none starts only while the machine has 1 GB of memory free. Link's\nspecification sets 16.\n",
           "maximum": 4294967295,
           "minimum": 0,
           "type": "integer"
@@ -1088,7 +1139,7 @@
           "type": "integer"
         },
         "background_timeout": {
-          "description": "Run's: the longest a background command runs before it's stopped, 1s to\n7d. Link's specification sets `\"1h\"`.\n",
+          "description": "Run's: the longest a background command runs before it's stopped, 1s to\n7d. Link's specification sets `\"24h\"`.\n",
           "examples": [
             "1h"
           ],
@@ -1180,6 +1231,14 @@
           },
           "type": "array"
         },
+        "idle": {
+          "description": "The browser's: how long a page stays open unused, 10s to 1d, and the\nbrowser, hundreds of megabytes of memory, with the last. The next call\nfinds the page's address and sign-ins kept, but what was typed on it is\ngone. One you're being asked about stays while the question waits. Left\nout, as Link's specification leaves it, it's a minute and a half for a page\nonly read, and 30 minutes for one clicked, typed or chosen on.\n",
+          "examples": [
+            "5m"
+          ],
+          "format": "duration",
+          "type": "string"
+        },
         "interval": {
           "description": "The scheduler's: the shortest a recurring schedule may repeat, 1m to 1d;\na model's `cron` that fires more often is refused when it's made. Link's\nspecification sets `\"5m\"`.\n",
           "examples": [
@@ -1189,9 +1248,9 @@
           "type": "string"
         },
         "keep": {
-          "description": "Memory's: how long its session stays once no turn uses it. Link's specification\nsets `\"10m\"`.\n",
+          "description": "Memory's: how long its session stays once no turn uses it. Link's specification\nsets `\"1m\"`.\n",
           "examples": [
-            "10m"
+            "1m"
           ],
           "format": "duration",
           "type": "string"
@@ -1216,7 +1275,7 @@
           "type": "string"
         },
         "memory": {
-          "description": "Memory's: the most its service holds of its own for this agent's index,\nbesides the pages of files it maps. Link's specification sets\n`\"512 MB\"`.\n",
+          "description": "Memory's: the most its service holds of its own for this agent's index,\nbesides the pages of files it maps. Agents used at once share the largest\nof their budgets. Link's specification sets `\"512 MB\"`.\n",
           "examples": [
             "512 MB"
           ],
@@ -1227,7 +1286,7 @@
           "type": "string"
         },
         "notes": {
-          "description": "Memory's: how large the agent's notes may grow, 64 B to 64 KB, past\nwhich `remember` refuses to write. Link's specification sets `\"4 KB\"`.\n",
+          "description": "Notepad's: how large the agent's notes may grow, 64 B to 64 KB, past\nwhich `remember` refuses to write. Link's specification sets `\"4 KB\"`.\n",
           "type": "string"
         },
         "output": {
@@ -1274,7 +1333,7 @@
           "type": "array"
         },
         "subagents": {
-          "description": "The scheduler's: subagents at work at once, from 1. Link's specification sets 5.",
+          "description": "The scheduler's: subagents at work at once, from 1. Link's specification sets 10.",
           "maximum": 4294967295,
           "minimum": 0,
           "type": "integer"
@@ -1315,7 +1374,7 @@
           "description": "What a message sent while a turn runs does. `queue`, it gets a turn of its own after; `steer`, it joins the running turn, at its next round; `interrupt`, the running turn ends now, and it gets a turn of its own."
         },
         "calls": {
-          "description": "The most calls one answer makes, from 1. Link's specification sets 16.",
+          "description": "The most of one answer's calls that run at once, from 1. Every call is made, the rest as those end. Link's specification sets 16.",
           "examples": [
             16
           ],
@@ -1331,6 +1390,15 @@
           "format": "duration",
           "type": "string"
         },
+        "others_rounds": {
+          "description": "The most rounds of calls in a turn you didn't begin, from 1: a webhook's,\none of someone else in a shared chat, and whatever such a turn starts, a\nsubagent or a message to a teammate. Never more than `rounds`, which holds\nfor your own messages, schedules, goals, subagents and team. Link's\nspecification sets 8.\n",
+          "examples": [
+            8
+          ],
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
         "renew": {
           "description": "How often a running turn renews its lease, at least `\"1s\"`. Link's specification\nsets `\"10s\"`.\n",
           "examples": [
@@ -1340,9 +1408,9 @@
           "type": "string"
         },
         "rounds": {
-          "description": "The most rounds of calls in one turn, from 1. Link's specification sets 8.",
+          "description": "The most rounds of calls in one turn, from 1. Link's specification sets 100.",
           "examples": [
-            8
+            100
           ],
           "maximum": 4294967295,
           "minimum": 0,
@@ -1387,7 +1455,7 @@
           "type": "boolean"
         },
         "save_notes": {
-          "description": "Whether, before it compacts, the model is asked to save what matters to\nits notes, where it has a tool to (`memory__remember`), in a\nconversation you spoke in, never one of others' messages alone. Link's\nspecification sets true.\n",
+          "description": "Whether, before it compacts, the model is asked to save what matters to\nits notes, where it has a tool to (`notepad__remember`), in a\nconversation you spoke in, never one of others' messages alone. Link's\nspecification sets true.\n",
           "type": "boolean"
         },
         "unknown": {
@@ -1424,9 +1492,9 @@
       "description": "`[files]`: the folder the team's members share.",
       "properties": {
         "shared": {
-          "description": "The shared folder, from the home folder (`~/Link/Teams/research`).",
+          "description": "The shared folder, from the home folder (`~/Link/Teams/research/shared`). No other folder in `~/Link/Teams` can be one.",
           "examples": [
-            "~/Link/Teams/research"
+            "~/Link/Teams/research/shared"
           ],
           "type": "string"
         }
@@ -1676,6 +1744,15 @@
           "maxLength": 8,
           "type": "string"
         },
+        "ask_per_day": {
+          "description": "The most questions the agent asks you in a day, from 1. `[connections]`'s\nalone. Link's specification sets 200.\n",
+          "examples": [
+            200
+          ],
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
         "ask_wait": {
           "description": "How long a question for you waits for your answer, a call of a tool that\nasks first or a page to open, a second to a day: no answer in time is\nno, and a tool's call has its own `timeout` beside it. `[connections]`'s\nalone, since a question waits as long on every connection. Link's specification\nsets `\"10m\"`.\n",
           "examples": [
@@ -1683,6 +1760,24 @@
           ],
           "format": "duration",
           "type": "string"
+        },
+        "ask_waiting": {
+          "description": "The most of the agent's questions that wait for you at once, from 1.\n`[connections]`'s alone. Link's specification sets 100.\n",
+          "examples": [
+            100
+          ],
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "at_once": {
+          "description": "The most conversations answered at once on the connection, from 2: one of\nthem is left for you. Each is a model's stream and its tools' sessions,\nand the rest wait their turn. Each took 0.2 to 0.5 MiB of memory with Link\nHarness; other harnesses weren't measured and may take far more. Link's\nspecification sets 16.\n",
+          "examples": [
+            16
+          ],
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
         },
         "cache": {
           "description": "How long its provider's cache is asked to keep a conversation's\nprompt: `\"auto\"`, the lifetime expected to cost least, or one the\nprovider offers (`\"1h\"`). Link's specification sets `\"auto\"`.\n",
@@ -1702,9 +1797,17 @@
           "description": "Whether a message's documents (PDF or text) reach the agent; false\nor left out, each is left out and the agent told so.\n",
           "type": "boolean"
         },
+        "file_max": {
+          "description": "The largest file a message brings that's saved in the agent's `work`\nfolder; a larger one is left out, and its sender told. The platform may\nallow less. Link's specification sets `\"2 GB\"`.\n",
+          "examples": [
+            "2 GB"
+          ],
+          "format": "size",
+          "type": "string"
+        },
         "groups": {
           "$ref": "#/$defs/connection-policy.groups",
-          "description": "Which of the owner's messages in a group an agent answers. `all`, every one, in every topic, with no mention, where the connection has it (Telegram, while the agent runs); `mention`, those that mention it, or answer one of its messages; `never`, none: it talks in direct messages only. A shared group's members are answered on a mention or a reply whichever it is."
+          "description": "Which of the owner's messages in a group an agent answers. `all`, every one, in every topic, with no mention, where the connection has it (Telegram, while the agent runs); `mention`, those that mention it, or answer one of its messages; `never`, none: it talks in direct messages only. Under `all` and `mention`, a shared group's members are answered on a mention or a reply."
         },
         "images": {
           "description": "Whether a message's images reach the agent; false or left out,\neach is left out and the agent told so.\n",
@@ -1759,7 +1862,7 @@
       "type": "object"
     },
     "connection-policy.groups": {
-      "description": "Which of the owner's messages in a group an agent answers. `all`, every one, in every topic, with no mention, where the connection has it (Telegram, while the agent runs); `mention`, those that mention it, or answer one of its messages; `never`, none: it talks in direct messages only. A shared group's members are answered on a mention or a reply whichever it is.",
+      "description": "Which of the owner's messages in a group an agent answers. `all`, every one, in every topic, with no mention, where the connection has it (Telegram, while the agent runs); `mention`, those that mention it, or answer one of its messages; `never`, none: it talks in direct messages only. Under `all` and `mention`, a shared group's members are answered on a mention or a reply.",
       "enum": [
         "all",
         "mention",
@@ -1836,6 +1939,17 @@
         }
       },
       "type": "object"
+    },
+    "model.level": {
+      "description": "A model intelligence level: a score floor named after the Anthropic model that anchors it, `min` being below the lowest floor",
+      "enum": [
+        "min",
+        "low",
+        "medium",
+        "high",
+        "max"
+      ],
+      "type": "string"
     },
     "model.thinking": {
       "description": "How hard a model thinks: `off`, `low`, `medium` or `high`.",

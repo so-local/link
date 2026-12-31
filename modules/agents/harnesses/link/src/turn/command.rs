@@ -39,7 +39,8 @@ impl Harness {
             Does::ModelGet => self.set_model(agent, thread, "").await?,
             Does::Verbose => self.verbose(agent, thread, &run.arguments)?,
             Does::Compact => {
-                commands::Done::from(self.compact_command(agent, thread, pieces).await?)
+                let work = message.work();
+                commands::Done::from(self.compact_command(agent, thread, pieces, work).await?)
             }
             // Neither the question nor its answer is kept.
             Does::Btw => {
@@ -49,7 +50,9 @@ impl Harness {
                     }
                     question => self.btw(agent, thread, question).await?,
                 };
-                let _ = pieces.send(told.clone()).await;
+                if pieces.send(told.clone()).await.is_err() {
+                    link_format::aside_failed("send to a listener", &"nothing is listening");
+                }
                 return Ok(Asked::Answered(Box::new(Event {
                     role: event::COMMAND.into(),
                     text: told,
@@ -57,7 +60,7 @@ impl Harness {
                     ..Event::default()
                 })));
             }
-            _ => commands::Done::from(self.told(agent, thread, &events, &run).await?),
+            _ => commands::Done::from(self.told(agent, thread, &events, &run, message).await?),
         };
         let mut ran = Event {
             role: event::COMMAND.into(),
@@ -75,19 +78,22 @@ impl Harness {
             Does::Compact => done.told,
             _ => commands::response(&self.config(agent)?.opinions(), &done.told),
         };
-        let _ = pieces.send(told.clone()).await;
+        if pieces.send(told.clone()).await.is_err() {
+            link_format::aside_failed("send to a listener", &"nothing is listening");
+        }
         Ok(Asked::Answered(Box::new(Event { text: told, ..ran })))
     }
 
     /// What the owner is told of `run`, a command that keeps nothing
     /// but its own event, in `thread`, whose events since its window's
-    /// start are `events`.
+    /// start are `events`, as `message` asked it.
     async fn told(
         &self,
         agent: &Agent,
         thread: &Thread,
         events: &[Event],
         run: &Run,
+        message: &Event,
     ) -> anyhow::Result<String> {
         Ok(match &run.command.does {
             Does::Action(path) => {
@@ -95,7 +101,10 @@ impl Harness {
                     &self.config(agent)?.actions,
                     path,
                     &self.given(agent, thread, path, &run.arguments)?,
-                    thread.name(),
+                    link_agent_contract::namespace::client::Told {
+                        thread: thread.name(),
+                        number: message.number.0,
+                    },
                 )
                 .await?;
                 if path == "task stop"
@@ -116,11 +125,12 @@ impl Harness {
             Does::New => commands::NEW.to_string(),
             Does::Skills => commands::skills::listed(&self.found_skills(agent)?),
             Does::Stop => {
-                let running = off_runtime(|| self.store.turn_running(agent, thread));
-                self.interrupt(agent, thread)?;
-                match running {
-                    true => commands::STOPPED,
-                    false => commands::NOTHING_TO_STOP,
+                let answering = off_runtime(|| self.store.turn_running(agent, thread));
+                match (answering, self.stop(agent, thread)?) {
+                    (true, true) => commands::STOPPED_GOAL,
+                    (true, false) => commands::STOPPED,
+                    (false, true) => commands::GOAL_STOPPED,
+                    (false, false) => commands::NOTHING_TO_STOP,
                 }
                 .to_string()
             }
@@ -198,7 +208,7 @@ impl Harness {
 
     /// What `/task:stop`'s words stop here beside what its providers
     /// did, `stopped` their answer: `--all` the answer being written in
-    /// `thread` too, and a subagent's turn, under way in its own
+    /// `thread` too, with its goal, and a subagent's turn, under way in its own
     /// conversation, each one stopped or refused, as it's already begun.
     fn stop_too(
         &self,
@@ -208,7 +218,7 @@ impl Harness {
         stopped: &serde_json::Value,
     ) -> anyhow::Result<()> {
         if stopping == tasks::Stopping::All {
-            self.interrupt(agent, thread)?;
+            self.stop(agent, thread)?;
         }
         let agents = ["stopped", "failed"]
             .iter()
@@ -242,24 +252,24 @@ impl Harness {
 
     /// What `/chat:compact` says once its turn has run, its lease taken
     /// as a turn's is, waiting for one running to end.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the turn's own period of looking, as a message waiting for its turn"
-    )]
     async fn compact_command(
         &self,
         agent: &Agent,
         thread: &Thread,
         pieces: &mpsc::Sender<String>,
+        work: link_interactions::stops::Work,
     ) -> anyhow::Result<String> {
         let holder = super::holder()?;
+        let mut waits = super::Wait::new();
         loop {
+            let mut ended = std::pin::pin!(self.compacting.waiting());
+            ended.as_mut().enable();
             if off_runtime(|| self.store.take_turn(agent, thread, &holder))?
                 != crate::store::Took::Held
             {
                 break;
             }
-            tokio::time::sleep(super::LOOK_EVERY).await;
+            waits.next(ended).await;
         }
         let told = std::sync::Mutex::new(None);
         let done = self
@@ -268,11 +278,15 @@ impl Harness {
                 thread,
                 &holder,
                 None,
-                (pieces, &told),
-                super::Work::Compact,
+                super::Caller::new(pieces, &told, false),
+                super::Work::Compact(work),
             )
             .await?;
-        Ok(done.text)
+        match done {
+            Asked::Answered(done) | Asked::Along(done) => Ok(done.text),
+            Asked::Steered | Asked::Repeated => Ok(commands::NOT_COMPACTED.into()),
+            Asked::NotStarted(why) => Ok(commands::not_compacted(&why)),
+        }
     }
 
     /// The events of the conversation `thread` is on, of `events`, read
@@ -295,9 +309,9 @@ impl Harness {
     /// `thread` is on, whose every event is `events`, as people read
     /// it, to a file of its own in the agent's `exports/`.
     fn export(&self, agent: &Agent, thread: &Thread, events: &[Event]) -> anyhow::Result<String> {
-        let (all, on) = commands::conversations(events);
-        let held: Vec<Event> = all[on].events.iter().map(|i| events[*i].clone()).collect();
-        let name = format!("{}-{}.md", thread.folder(), on + 1);
+        let (held, number) = commands::held(events);
+        let held: Vec<Event> = held.iter().map(|i| events[*i].clone()).collect();
+        let name = format!("{}-{number}.md", thread.folder());
         let path = off_runtime(|| {
             self.store.export(
                 agent,
@@ -306,8 +320,7 @@ impl Harness {
             )
         })?;
         Ok(format!(
-            "Exported conversation {} to {path}, in the agent's folder.",
-            on + 1
+            "Exported conversation {number} to {path}, in the agent's folder."
         ))
     }
 

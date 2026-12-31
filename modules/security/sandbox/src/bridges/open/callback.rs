@@ -103,7 +103,10 @@ async fn serve_callback(
         acceptor.abort();
     }
     let finishing = async { while relays.join_next().await.is_some() {} };
-    let _ = tokio::time::timeout(CALLBACK_REQUEST, finishing).await;
+    link_format::Reported::reported(
+        tokio::time::timeout(CALLBACK_REQUEST, finishing).await,
+        "serve the sign-in callback",
+    );
     Ok(())
 }
 

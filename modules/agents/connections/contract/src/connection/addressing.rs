@@ -76,7 +76,8 @@ pub async fn deliver(lnk: std::process::Command, address: &Address) -> anyhow::R
         command.args(["--member", member]);
     }
     let mut child = command
-        .args(["--message", "-", "--json"])
+        // With no message named, it's read from its input.
+        .arg("--json")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -116,7 +117,11 @@ pub(super) async fn said(text: &str) -> Option<String> {
         Ok(address) => address,
         Err(why) => return Some(format!("Not delivered: {why}.")),
     };
-    Some(match deliver(link_core::lnk(), &address).await {
+    // Its target may go on with it, and nobody keeps its answer.
+    if let Err(err) = super::threads::Turn::current().handing() {
+        return Some(format!("Not delivered to {}: {err:#}", address.shown()));
+    }
+    Some(match deliver(link_core::lnk_for_caller(), &address).await {
         Ok(answer) => format!("{}: {answer}", address.shown()),
         Err(err) => format!("Not delivered to {}: {err:#}", address.shown()),
     })
@@ -189,8 +194,7 @@ mod tests {
         assert_eq!(answer, "On it.");
         let seen_text = std::fs::read_to_string(&seen).unwrap();
         assert!(
-            seen_text
-                .starts_with("agent chat send --team research --member writer --message - --json"),
+            seen_text.starts_with("agent chat send --team research --member writer --json\n"),
             "{seen_text}"
         );
         assert!(seen_text.ends_with("Draft it."), "{seen_text}");

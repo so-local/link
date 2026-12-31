@@ -15,11 +15,15 @@ use link_harness_contract::asp::forms::Session;
 use link_harness_contract::asp::methods::{
     Describe, Described, Export, Exported, Import, Imported, NotTaken,
 };
+use link_harness_contract::asp::parts::Pages;
 use link_harness_contract::asp::{AgentState, Kind, State};
+use link_harness_contract::harness::transcript::Once;
 
 use crate::Hub;
 use crate::activity::Capture;
+use crate::continuity::{Archive, LeftOut};
 use crate::harness::{Route, To, Up};
+use crate::sessions::Sessions;
 
 /// The harness's own store of what the agent is and said, as its adapter
 /// reads and writes it, for a harness whose ACP speaks no agent state.
@@ -29,6 +33,13 @@ pub trait Store: Send + Sync {
     fn kinds(&self) -> AgentState;
     /// The `kinds` asked for, of those it gives.
     fn export(&self, kinds: &[Kind]) -> anyhow::Result<State>;
+    /// [`Self::export`], giving `each` conversation as it's read and none in
+    /// its answer, so one that can read them one at a time never holds all.
+    fn export_each(&self, kinds: &[Kind], each: &mut dyn FnMut(Session)) -> anyhow::Result<State> {
+        let mut state = self.export(kinds)?;
+        state.sessions.take().into_iter().flatten().for_each(each);
+        Ok(state)
+    }
     /// `state` written into the harness's store: each session's new id
     /// by its id in `state`, and each kind it couldn't take, with why.
     fn import(&self, state: State) -> anyhow::Result<Imported>;
@@ -83,85 +94,116 @@ impl Hub {
     }
 
     pub(crate) async fn describe(&self) -> anyhow::Result<Described> {
-        if self.continuity.is_some() {
-            return Ok(counted(&self.export(Kind::ALL.to_vec()).await?.state));
-        }
         let capture = self.activity.capture().await?;
         let up = self.up().await?;
-        if let Source::Harness = self.source(&up) {
-            return Ok(up.cx.send_request(Describe {}).block_task().await?);
+        let kinds = match (&self.continuity, self.source(&up)) {
+            (Some(_), _) => Kind::ALL.to_vec(),
+            (None, Source::Harness) => {
+                return Ok(up.cx.send_request(Describe {}).block_task().await?);
+            }
+            (None, Source::Kept { .. }) => self.advertised(&up).unwrap_or_default().export,
+        };
+        let mut described = counted(&self.captured(&up, kinds, &capture).await?);
+        if let Some(archive) = &self.continuity {
+            (described.kinds).insert(Kind::Sessions, archive.threads().len());
         }
-        let kinds = self.advertised(&up).unwrap_or_default().export;
-        Ok(counted(&self.kept(&up, kinds, &capture).await?))
+        Ok(described)
     }
 
-    pub(crate) async fn export(&self, kinds: Vec<Kind>) -> anyhow::Result<Exported> {
-        let capture = self.activity.capture().await?;
-        let up = self.up().await?;
-        let sessions_requested = kinds.contains(&Kind::Sessions);
-        let mut state = match self.source(&up) {
-            Source::Harness => {
-                up.cx
-                    .send_request(Export { kinds })
-                    .block_task()
-                    .await?
-                    .state
+    /// The page of the state that's asked for. `held` keeps what's still to
+    /// give, and the harness from going on until it's given.
+    pub(crate) async fn export(
+        &self,
+        asked: Export,
+        held: &mut Option<Leaving>,
+    ) -> anyhow::Result<Exported> {
+        let Export { kinds, cursor } = asked;
+        // An export begun again ends the one before.
+        let held_before = held.take();
+        let (capture, pages, mut state) = match cursor {
+            Some(cursor) => {
+                let (capture, pages) = held_before.unzip();
+                let pages = Pages::go_on(pages, &cursor)?;
+                (capture, pages, State::default())
             }
-            Source::Kept { .. } => self.kept(&up, kinds, &capture).await?,
+            None => {
+                drop(held_before);
+                let capture = self.activity.capture().await?;
+                let up = self.up().await?;
+                let sessions_requested = kinds.contains(&Kind::Sessions);
+                let state = self.captured(&up, kinds, &capture).await?;
+                let archive = self.continuity.as_ref().filter(|_| sessions_requested);
+                let Some(archive) = archive else {
+                    let next_cursor = None;
+                    return Ok(Exported { state, next_cursor });
+                };
+                (Some(capture), Pages::new(archive.threads()), state)
+            }
         };
-        let mut seen = std::collections::BTreeSet::new();
-        for session in state.sessions.iter_mut().flatten() {
-            anyhow::ensure!(
-                seen.insert(session.session_id.0.to_string()),
-                "native export repeats a session identity"
-            );
-            if let Some(thread) = self.sessions.thread_of(&session.session_id.0)? {
-                session.session_id = SessionId::new(thread);
-            } else if let Some(archive) = &self.continuity {
-                let native = session.session_id.0.to_string();
-                let thread = link_harness_contract::harness::continuation::native_thread(
-                    archive.adapter(),
-                    &native,
-                );
-                session.session_id = SessionId::new(thread);
-            }
-            if let Some(archive) = &self.continuity {
-                archive.backfill(session.clone())?;
-            }
-        }
-        if sessions_requested && let Some(archive) = &self.continuity {
-            state.sessions = Some(archive.sessions()?);
-        }
-        Ok(Exported { state })
+        let (Some(archive), Some(capture)) = (self.continuity.clone(), capture) else {
+            anyhow::bail!("this harness gives its state in one page");
+        };
+        let (state, next) = blocking(capture.clone(), move || {
+            let next = archive.page(&mut state, pages)?;
+            Ok((state, next))
+        })
+        .await?;
+        let next_cursor = next.as_ref().map(Pages::cursor);
+        *held = next.map(|pages| (capture, pages));
+        Ok(Exported { state, next_cursor })
     }
 
-    /// The `kinds` asked for, from the store and the harness's replays.
-    async fn kept(&self, up: &Up, kinds: Vec<Kind>, capture: &Capture) -> anyhow::Result<State> {
-        let Source::Kept { store, replays } = self.source(up) else {
-            unreachable!("asked only of a harness that speaks no agent state");
+    /// The harness's state of `kinds` as it is now. Each of its conversations
+    /// is taken into the archive as it's read, where there's one, and none of
+    /// them is given.
+    async fn captured(
+        &self,
+        up: &Up,
+        kinds: Vec<Kind>,
+        capture: &Capture,
+    ) -> anyhow::Result<State> {
+        let mut taking = Taking {
+            archive: self.continuity.clone(),
+            sessions: self.sessions.clone(),
+            once: Once::default(),
+            omissions: Vec::new(),
+            given: Vec::new(),
+            failed: None,
         };
-        let gives = store
-            .as_ref()
-            .map(|store| store.kinds().export)
-            .unwrap_or_default();
-        let replayed =
-            replays && kinds.contains(&Kind::Sessions) && !gives.contains(&Kind::Sessions);
-        let asked: Vec<Kind> = kinds.into_iter().filter(|k| gives.contains(k)).collect();
-        let mut state = match store {
-            Some(store) if !asked.is_empty() => {
-                blocking(capture.clone(), move || store.export(&asked)).await?
+        let asked = kinds.contains(&Kind::Sessions);
+        let (mut state, taking) = match self.source(up) {
+            Source::Harness => (given(up, kinds, &mut taking).await?, taking),
+            Source::Kept { store, replays } => {
+                let gives = (store.as_ref()).map_or_else(Vec::new, |store| store.kinds().export);
+                let replayed = replays && asked && !gives.contains(&Kind::Sessions);
+                let kinds: Vec<Kind> = kinds.into_iter().filter(|k| gives.contains(k)).collect();
+                let (state, mut taking) = match store {
+                    Some(store) if !kinds.is_empty() => {
+                        blocking(capture.clone(), move || {
+                            let state =
+                                store.export_each(&kinds, &mut |session| taking.take(session))?;
+                            Ok((state, taking))
+                        })
+                        .await?
+                    }
+                    _ => (State::default(), taking),
+                };
+                if replayed {
+                    self.replayed(up, &mut taking).await?;
+                }
+                (state, taking)
             }
-            _ => State::default(),
         };
-        if replayed {
-            state.sessions = Some(self.replayed(up).await?);
+        if let Some(failed) = taking.failed {
+            return Err(failed);
         }
+        state.omissions.extend(taking.omissions);
+        state.sessions = (asked && self.continuity.is_none()).then_some(taking.given);
         Ok(state)
     }
 
-    /// Each session the harness lists, as its `session/load` replays it.
-    async fn replayed(&self, up: &Up) -> anyhow::Result<Vec<Session>> {
-        let mut sessions = Vec::new();
+    /// Takes each session the harness lists, as its `session/load` replays it.
+    async fn replayed(&self, up: &Up, taking: &mut Taking) -> anyhow::Result<()> {
         let mut cursor = None;
         loop {
             let mut asked = ListSessionsRequest::new();
@@ -175,18 +217,28 @@ impl Hub {
                     session: info.session_id.clone(),
                 };
                 let routing = up.replay_route(&id, route);
-                let asked = LoadSessionRequest::new(info.session_id.clone(), self.cwd.clone());
+                // Loading it sets its tools: one that's open keeps its own.
+                let caps = &up.initialized.agent_capabilities;
+                let (servers, word) = match (self.sessions.thread_of(&id)?, up.given(&id)) {
+                    (Some(thread), Some(word)) => self.servers_at(caps, &thread, Some(word)),
+                    (Some(thread), None) => self.servers(caps, &thread)?,
+                    (None, _) => (Vec::new(), None),
+                };
+                let asked = LoadSessionRequest::new(info.session_id.clone(), self.cwd.clone())
+                    .mcp_servers(servers)
+                    .meta(self.session_meta.clone());
                 let loaded = up.cx.send_request(asked).block_task().await;
                 drop(routing);
                 loaded?;
-                up.open(&id);
+                up.open(&id, word);
                 let mut updates = Vec::new();
                 while let Ok(update) = heard.try_recv() {
                     updates.push(update);
                 }
-                sessions.push(Session {
+                taking.take(Session {
                     evidence: None,
                     harness: None,
+                    tools: None,
                     session_id: info.session_id,
                     title: info.title,
                     updates,
@@ -194,16 +246,20 @@ impl Hub {
             }
             match listed.next_cursor {
                 Some(next) => cursor = Some(next),
-                None => break,
+                None => return Ok(()),
             }
         }
-        Ok(sessions)
     }
 
     pub(crate) async fn import(&self, mut state: State) -> anyhow::Result<Imported> {
+        if state == State::default() {
+            // A part whose one conversation goes on in the next.
+            return Ok(Imported::default());
+        }
         let capture = self.activity.capture().await?;
         let up = self.up().await?;
         let native_incoming = state.sessions.clone();
+        let limits = NotTaken::tool_limits(state.sessions.as_deref().unwrap_or_default());
         let omissions = std::mem::take(&mut state.omissions);
         let takes_sessions = match self.source(&up) {
             Source::Harness => AgentState::of(&up.initialized.agent_capabilities)
@@ -217,12 +273,19 @@ impl Hub {
         } else {
             None
         };
-        // Validate and retain the portable input before touching native state.
-        if let (Some(archive), Some(sessions)) = (&self.continuity, &portable) {
-            archive.import_all(sessions)?;
-        }
+        // Retain the portable input before touching native state: one that
+        // parted from what's kept here goes beside it.
+        let portable = match (&self.continuity, portable) {
+            (Some(archive), Some(sessions)) => Some(retained(archive, sessions)?),
+            _ => None,
+        };
         let mut imported = match self.source(&up) {
-            Source::Harness => up.cx.send_request(Import { state }).block_task().await?,
+            Source::Harness => {
+                up.cx
+                    .send_request(Import { state, more: false })
+                    .block_task()
+                    .await?
+            }
             Source::Kept {
                 store: Some(store), ..
             } => blocking(capture.clone(), move || store.import(state)).await?,
@@ -252,35 +315,143 @@ impl Hub {
             *new = SessionId::new(named);
         }
         if !bindings.is_empty() {
-            self.sessions.keep_all(bindings)?;
+            self.sessions.keep_all(bindings.clone())?;
             up.forget_sessions();
         }
         if portable.is_none()
             && let (Some(archive), Some(sessions)) = (&self.continuity, native_incoming)
         {
+            let mut refused = Vec::new();
             for mut session in sessions {
-                if let Some(thread) = imported.sessions.get(&session.session_id) {
-                    session.session_id = thread.clone();
-                    archive.backfill(session)?;
+                match imported.sessions.get(&session.session_id) {
+                    Some(thread) => {
+                        session.session_id = thread.clone();
+                        let kept = archive.backfill(session, &bindings[&*thread.0]);
+                        (imported.not_taken).extend(LeftOut::said(&thread.0, kept)?);
+                    }
+                    None if takes_sessions => refused.push(session),
+                    None => {}
                 }
             }
+            // One the harness didn't take goes on as in a harness that takes
+            // none: from what's kept here, or beside it where it parted.
+            let (sessions, not_taken) = retained(archive, refused)?;
+            for id in sessions.values() {
+                imported.not_taken.push(NotTaken {
+                    kind: Kind::Sessions,
+                    reason: format!(
+                        "{} isn't in the harness's own history; Link keeps it whole, and its next \
+                         message brings what fits of it",
+                        id.0
+                    ),
+                });
+            }
+            imported.not_taken.extend(not_taken);
+            imported.sessions.extend(sessions);
         }
-        if let Some(sessions) = portable {
-            if let Some(archive) = &self.continuity {
-                imported.not_taken.extend(archive.limitations(&sessions));
-            }
-            for session in sessions {
-                imported
-                    .sessions
-                    .insert(session.session_id.clone(), session.session_id);
-            }
+        if let Some((sessions, not_taken)) = portable {
+            imported.sessions.extend(sessions);
+            imported.not_taken.extend(not_taken);
             imported.taken.push(Kind::Sessions);
             imported.not_taken.push(NotTaken {kind:Kind::Sessions, reason:
                 "native session state cannot be imported; complete portable history is retained and bounded context will accompany the next turn; historical tools will not execute".into()});
         }
+        imported.not_taken.extend(limits);
         imported.not_taken.extend(omissions);
         Ok(imported)
     }
+}
+
+/// An export under way: what keeps the harness from going on, and the pages
+/// still to give.
+pub(crate) type Leaving = (Capture, Pages);
+
+/// Takes in a harness's conversations as they're read, so no more than one
+/// is held where there's an archive.
+struct Taking {
+    archive: Option<Arc<Archive>>,
+    sessions: Arc<Sessions>,
+    once: Once,
+    omissions: Vec<NotTaken>,
+    /// Those there's no archive for, by their threads.
+    given: Vec<Session>,
+    failed: Option<anyhow::Error>,
+}
+
+impl Taking {
+    fn take(&mut self, session: Session) {
+        if self.failed.is_none()
+            && let Err(failed) = self.taken(session)
+        {
+            self.failed = Some(failed);
+        }
+    }
+
+    fn taken(&mut self, mut session: Session) -> anyhow::Result<()> {
+        if !self.once.is_first(&session, &mut self.omissions) {
+            return Ok(());
+        }
+        if let Some(archive) = &self.archive {
+            (self.omissions).extend(archive.take_in(session, &self.sessions)?);
+            return Ok(());
+        }
+        if let Some(thread) = self.sessions.thread_of(&session.session_id.0)? {
+            session.session_id = SessionId::new(thread);
+        }
+        self.given.push(session);
+        Ok(())
+    }
+}
+
+/// What the harness itself gives of `kinds`, every page of it, its
+/// conversations taken as each is whole.
+async fn given(up: &Up, kinds: Vec<Kind>, taking: &mut Taking) -> anyhow::Result<State> {
+    let mut cursor = None;
+    let mut whole: Option<State> = None;
+    loop {
+        let asked = Export {
+            kinds: kinds.clone(),
+            cursor,
+        };
+        let page = up.cx.send_request(asked).block_task().await?;
+        let mut state = match whole.take() {
+            Some(mut whole) => {
+                whole.go_on(page.state);
+                whole
+            }
+            None => page.state,
+        };
+        cursor = page.next_cursor;
+        let mut sessions = state.sessions.take().unwrap_or_default();
+        // The last may go on in the next page.
+        let last = cursor.as_ref().and_then(|_| sessions.pop());
+        sessions
+            .into_iter()
+            .for_each(|session| taking.take(session));
+        if cursor.is_none() {
+            return Ok(state);
+        }
+        state.sessions = last.map(|last| vec![last]);
+        whole = Some(state);
+    }
+}
+
+/// Each conversation that came in, by the name it's kept under.
+type Threads = std::collections::HashMap<SessionId, SessionId>;
+
+/// Keeps `sessions` in `archive` for the harness to go on from, one that
+/// parted from what's kept of it beside that. Each has a thread, and what of
+/// it isn't there, or won't be given whole, is said.
+fn retained(
+    archive: &Archive,
+    mut sessions: Vec<Session>,
+) -> anyhow::Result<(Threads, Vec<NotTaken>)> {
+    let asked: Vec<_> = sessions.iter().map(|s| s.session_id.clone()).collect();
+    archive.part(&mut sessions)?;
+    let mut not_taken = archive.import_all(&sessions)?;
+    not_taken.extend(archive.limitations(&sessions));
+    let named = sessions.into_iter().map(|session| session.session_id);
+    Ok((asked.into_iter().zip(named).collect(), not_taken))
 }
 
 /// How many of each kind `state` holds: one for instructions it has.

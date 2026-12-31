@@ -1,7 +1,8 @@
 //! Agent placement uses the box-owned resolver. No guest work runs here.
+use crate::box_chats::{self, There};
 use anyhow::{bail, ensure};
 use link_agent::{
-    cli::{Command, Starting},
+    cli::{Chat, Command, Starting},
     moved,
     settings::Settings,
 };
@@ -292,6 +293,20 @@ fn guest_here(cloud: bool, r#box: bool) -> bool {
     !cloud && r#box
 }
 
+/// Whether agent `name`'s guest here, if it has one, would be box `on`, by
+/// what this computer noted of it: no box is asked.
+pub(crate) fn may_be_on(name: &str, on: &str) -> anyhow::Result<bool> {
+    if let Some(note) = moved::of_name(name)? {
+        return Ok(note.to.name == on);
+    }
+    let path = path(name)?;
+    if !path.exists() {
+        return Ok(false);
+    }
+    let placed: Placement = link_files::saved::parse_json(&std::fs::read(path)?)?;
+    Ok(placed.binding.is_some_and(|binding| binding.name == on))
+}
+
 pub(crate) fn captured(name: &str) -> anyhow::Result<Option<String>> {
     // A placement is saved only under a machine name, so an agent named
     // otherwise has none.
@@ -419,7 +434,20 @@ pub(crate) fn routed(
     // This program's arguments never hold its namespace: `lnk agent` runs
     // it again in the guest.
     let again = std::iter::once("agent".into()).chain(arguments.iter().cloned());
-    let code = forward(out, &selector, again)?;
+    let code = match Chat::of(command) {
+        Some(chat) if link_sandbox_contract::run_by_an_agents_tool() => {
+            let to = There {
+                box_name: &selector,
+                agent: &name,
+                named: name.clone(),
+            };
+            let there = box_chats::command(&selector, arguments);
+            let message = box_chats::message(&chat)?;
+            let status = box_chats::run(there, &to, message.as_deref())?;
+            status.code().unwrap_or(1)
+        }
+        _ => forward(out, &selector, again)?,
+    };
     if code == 0 && matches!(command, Command::AgentDelete(_)) {
         remove(&name, &selector)?;
     }
@@ -441,6 +469,8 @@ pub(crate) fn wake(selector: &str) -> anyhow::Result<()> {
         "the agent's captured guest was removed; no native fallback"
     );
     if binding.state == BoxState::Stopped {
+        // Not deleted as it starts.
+        let _held = crate::moving::machines::stays(&binding.name)?;
         let _ = call(
             None,
             HereOperation::Start {
@@ -482,7 +512,7 @@ pub(crate) fn remove(name: &str, selector: &str) -> anyhow::Result<()> {
         }
         std::fs::remove_file(path)?;
     }
-    if let Some(note) = moved::of_name(name)? {
+    if let Some(mut note) = moved::of_name(name)? {
         note.remove();
     }
     Ok(())
@@ -657,7 +687,7 @@ pub(crate) fn forward(
     selector: &str,
     args: impl IntoIterator<Item = std::ffi::OsString>,
 ) -> anyhow::Result<i32> {
-    let mut command = link_core::lnk();
+    let mut command = link_core::lnk_for_caller();
     command.args(["box", "run", selector, "--"]).args(args);
     for key in link_agent::settings::key_vars() {
         command.env_remove(key);

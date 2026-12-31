@@ -13,13 +13,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::{
-    Json, Router,
-    extract::State,
-    http::HeaderMap,
-    response::{IntoResponse, Response},
-    routing::post,
-};
+use axum::{Json, Router, http::HeaderMap, response::IntoResponse, routing::post};
 use link_harness::{
     agent::{Agent, Agents, Thread},
     config::Config,
@@ -27,6 +21,7 @@ use link_harness::{
     store::{Files, Lease, Store, TURN},
 };
 use link_harness_contract::harness::{Model, SharedAgent};
+use link_model_stand_in::{Listening, Rule, Script, StandIn};
 use serde_json::{Value, json};
 
 /// An MCP server named `name`, with one tool, `search`, whose answers
@@ -66,43 +61,53 @@ async fn fake_tool(name: &'static str) -> String {
     url
 }
 
-/// A model that searches once for each new message, then answers with
-/// what the tool said, or, asked to go on after a crash, says so; it keeps
-/// what it was asked.
-async fn fake_model() -> (String, Arc<Mutex<Vec<Value>>>) {
-    let asked = Arc::new(Mutex::new(Vec::<Value>::new()));
-    let app = Router::new()
-        .route(
-            "/v1/chat/completions",
-            post(
-                |State(asked): State<Arc<Mutex<Vec<Value>>>>, Json(body): Json<Value>| async move {
-                    asked.lock().unwrap().push(body.clone());
-                    let messages = body["messages"].as_array().unwrap();
-                    let last = messages.last().unwrap();
-                    let data = |v: Value| format!("data: {v}\n\n");
-                    let said = last["content"].as_str().unwrap_or_default();
-                    let text = match last["role"].as_str() {
-                        Some("user") if said.contains("Bea's unfinished") || said.contains("go on") => {
-                            data(json!({"id": "g", "choices": [{"delta": {"content": "Finished at last"}}]}))
-                        }
-                        Some("user") => data(json!({"id": "g", "choices": [{"delta": {"tool_calls": [
-                            {"index": 0, "id": format!("call_{}", messages.len()), "type": "function",
-                             "function": {"name": "memory__search", "arguments": "{}"}}]}}]})),
-                        _ => data(json!({"id": "g", "choices": [{"delta": {"content":
-                            format!("Found {said}")}}]})),
-                    };
-                    Response::builder()
-                        .header("content-type", "text/event-stream")
-                        .body(axum::body::Body::from(text + "data: [DONE]\n\n"))
-                        .unwrap()
-                },
-            ),
-        )
-        .with_state(asked.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    (url, asked)
+/// A model that searches its memory for each secret it's told, then
+/// says it found it, or, asked to go on after a crash, says it finished;
+/// the stand-in, keeping what it was asked, on a port of its own while
+/// the [`Listening`] lives.
+fn fake_model() -> (String, Listening, StandIn) {
+    let finished = |when: &str| Rule {
+        when: when.into(),
+        say: "Finished at last".into(),
+        tool: None,
+        arguments: None,
+        no_tool: "I have no tool for that.".into(),
+        calls: Vec::new(),
+        pick: None,
+        before: String::new(),
+        again: false,
+    };
+    let stand_in = StandIn::new(Script {
+        rules: vec![
+            finished("Bea's unfinished"),
+            finished("go on"),
+            Rule {
+                tool: Some("memory__search".into()),
+                arguments: Some(json!({})),
+                say: "Found".into(),
+                ..finished("secret")
+            },
+        ],
+        ..Script::default()
+    })
+    .unwrap();
+    let listening = stand_in.listen(0).unwrap();
+    (listening.url(), listening, stand_in)
+}
+
+/// The tool results `stand_in` was sent with the owner's `words`.
+fn found_with(stand_in: &StandIn, words: &str) -> Vec<String> {
+    (stand_in.inferences().into_iter())
+        .filter(|asked| asked.body.to_string().contains(words))
+        .flat_map(|asked| {
+            asked.body["messages"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .filter(|m| m["role"] == "tool")
+        .map(|m| m["content"].to_string())
+        .collect()
 }
 
 /// Asks the harness on `port` over ACP as a bridge would, naming the
@@ -139,7 +144,7 @@ async fn one_process_answers_each_agent_as_itself() {
     link_fetch::install_crypto_provider();
     let root = std::env::temp_dir().join(format!("lnk-shared-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
-    let (model_url, asked) = fake_model().await;
+    let (model_url, _model, asked) = fake_model();
     let ada = Agent::with_identity("ada", "ada000000001", "me@here").unwrap();
     let bea = Agent::with_identity("bea", "bea000000002", "me@here").unwrap();
     let mut shared = Vec::new();
@@ -243,9 +248,22 @@ async fn one_process_answers_each_agent_as_itself() {
 
     // Each on its own port, named or not, with its own tool.
     let (status, said) = ask(ada_port, None, "ada-key", "Ada's secret").await;
-    assert_eq!((status, said.as_str()), (200, "Found ada's memory"));
+    assert_eq!((status, said.as_str()), (200, "Found"));
     let (status, said) = ask(bea_port, Some("bea"), "bea-key", "Bea's secret").await;
-    assert_eq!((status, said.as_str()), (200, "Found bea's memory"));
+    assert_eq!((status, said.as_str()), (200, "Found"));
+    // Each found what its own tool said.
+    let ada_found = found_with(&asked, "Ada's secret");
+    assert!(
+        ada_found.iter().any(|r| r.contains("ada's memory"))
+            && !ada_found.iter().any(|r| r.contains("bea's memory")),
+        "{ada_found:?}"
+    );
+    let bea_found = found_with(&asked, "Bea's secret");
+    assert!(
+        bea_found.iter().any(|r| r.contains("bea's memory"))
+            && !bea_found.iter().any(|r| r.contains("ada's memory")),
+        "{bea_found:?}"
+    );
 
     // Neither's key opens the other's endpoint, by its port or its name.
     let (status, _) = ask(bea_port, None, "ada-key", "Let me in").await;
@@ -289,8 +307,8 @@ async fn one_process_answers_each_agent_as_itself() {
         bea_kept.contains("Bea's secret") && !bea_kept.contains("Ada's"),
         "{bea_kept}"
     );
-    for body in asked.lock().unwrap().iter() {
-        let text = body.to_string();
+    for asked in asked.inferences() {
+        let text = asked.body.to_string();
         assert!(
             !(text.contains("Ada's secret") && text.contains("Bea's")),
             "one prompt held both: {text}"
@@ -316,10 +334,13 @@ async fn a_connection_open_as_it_stops_is_answered() {
     };
     link_fetch::install_crypto_provider();
     let root = link_test_kit::TempDir::new("shared-stopping");
-    let (model, _) = common::fake_model(|_, _| {
-        vec![common::delta(json!({"content": "Answered after the stop"}))]
+    let stand_in = StandIn::new(Script {
+        otherwise: "Answered after the stop".into(),
+        ..Script::default()
     })
-    .await;
+    .unwrap();
+    let listening = stand_in.listen(0).unwrap();
+    let model = listening.port();
     let ada = Agent::with_identity("ada", "ada000000001", "me@here").unwrap();
     let (home, files) = (root.join("home"), root.join("files"));
     std::fs::create_dir_all(&home).unwrap();
